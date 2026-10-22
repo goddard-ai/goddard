@@ -27,7 +27,13 @@ uses GPUI's popup and saved foreground HWND. Native metadata identifies the
 active application's display without capturing its contents.
 
 Phonon runs in an owned Python subprocess after `uv` provisions pinned
-`ptts==0.4.1` and `sounddevice==0.5.3`. Rust owns Python directly, so cleanup
+`ptts==0.4.1` and `sounddevice==0.5.3` in a persistent Python 3.11 venv beside
+the local app state under `duo-phonon/`. `uv venv` creates it, and `uv pip
+install --python <venv-python> --link-mode copy` installs the pinned packages.
+Do not discover a standalone interpreter with `uv run --with`: its environment
+can be temporary and disappear when uv exits. Provisioning and installation
+remain cancellable; failure messages identify their stage. Rust owns Python
+directly, so cleanup
 kills and reaps the process containing the resident model. The public default
 English 31m model is pinned by ptts; no gated 40m model is provisioned.
 Only completed sentences/bounded phrases leave the text buffer, preserving
@@ -76,6 +82,7 @@ Focused checks:
 ```sh
 mbx check -p waku --lib
 mbx test -p waku --lib duo_
+mbx test -p waku --lib duo_phonon_interpreter_survives -- --ignored
 mbx check -p waku-daemon -p waku-server -p waku-agent
 mbx test -p waku-daemon --lib duo::tests
 rustc --edition=2024 --test src/app/duo_speech/text.rs -o /tmp/goddard-duo-text-tests

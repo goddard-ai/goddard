@@ -1,7 +1,12 @@
 //! A resident, local Phonon worker. Process and pipe I/O stay off the UI thread.
 
 use std::io::{BufRead, Write};
+use std::path::Path;
 use std::process::{Command, Stdio};
+
+use anyhow::Context as _;
+
+mod environment;
 
 const MAX_OUTSTANDING: usize = 32;
 
@@ -36,7 +41,7 @@ impl Drop for InferenceProcess {
 
 impl InferenceProcess {
     fn spawn(
-        interpreter: &str,
+        interpreter: &Path,
         voice: &str,
         script: &str,
         epoch: u64,
@@ -62,7 +67,13 @@ impl InferenceProcess {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .spawn()?;
+            .spawn()
+            .with_context(|| {
+                format!(
+                    "Could not launch the Phonon Python worker at {}",
+                    interpreter.display()
+                )
+            })?;
         let input = child.stdin.take().expect("piped Phonon stdin");
         let output = child.stdout.take().expect("piped Phonon stdout");
         let reader = std::thread::spawn(move || {
@@ -93,7 +104,7 @@ impl InferenceProcess {
 }
 
 fn supervise(
-    interpreter: &str,
+    interpreter: &Path,
     voice: &str,
     script: &str,
     commands: smol::channel::Receiver<serde_json::Value>,
@@ -222,58 +233,14 @@ impl SpeechWorker {
         let (controls, control_receiver) = smol::channel::unbounded::<serde_json::Value>();
         std::thread::spawn(move || {
             let result = (|| -> anyhow::Result<()> {
-                let mut command = Command::new("uv");
-                if let Some(path) = waku_client::command_env::executable_search_path() {
-                    command.env("PATH", path);
-                }
-                #[cfg(target_os = "windows")]
-                {
-                    use std::os::windows::process::CommandExt;
-                    command.creation_flags(0x08000000);
-                }
-                let mut provisioning = command
-                    .args([
-                        "run",
-                        "--no-project",
-                        "--with",
-                        "ptts==0.4.1",
-                        "--with",
-                        "sounddevice==0.5.3",
-                        "python",
-                        "-c",
-                        "import sys; print(sys.executable)",
-                    ])
-                    .stdin(Stdio::null())
-                    .stderr(Stdio::null())
-                    .stdout(Stdio::piped())
-                    .spawn()?;
-                loop {
-                    if receiver.is_closed() {
-                        let _ = provisioning.kill();
-                        let _ = provisioning.wait();
-                        return Ok(());
-                    }
-                    if provisioning.try_wait()?.is_some() {
-                        break;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                }
-                let environment = provisioning.wait_with_output()?;
-                anyhow::ensure!(
-                    environment.status.success(),
-                    "could not provision the Phonon Python environment"
-                );
-                let interpreter = String::from_utf8(environment.stdout)?;
-                let interpreter = interpreter.trim();
-                anyhow::ensure!(
-                    !interpreter.is_empty(),
-                    "Phonon Python interpreter is unavailable"
-                );
-                if receiver.is_closed() {
+                let directory = super::StateStore::default_path()
+                    .with_file_name("duo-phonon")
+                    .join("ptts-0.4.1-sounddevice-0.5.3-python-3.11");
+                let Some(interpreter) = environment::prepare(&directory, &receiver)? else {
                     return Ok(());
-                }
+                };
                 supervise(
-                    interpreter,
+                    &interpreter,
                     &voice,
                     include_str!("duo_phonon.py"),
                     receiver,
@@ -283,7 +250,7 @@ impl SpeechWorker {
                 Ok(())
             })();
             if let Err(error) = result {
-                let _ = events.try_send(serde_json::json!({"type":"error", "message":format!("Could not start local Phonon (uv is required): {error}")}));
+                let _ = events.try_send(serde_json::json!({"type":"error", "message":format!("Could not start local Phonon: {error:#}")}));
             }
         });
         Self { commands, controls }
@@ -357,7 +324,7 @@ sys.modules["sounddevice"] = types.SimpleNamespace(OutputStream=Speaker)
             let script = format!("{DOUBLES}\n{}", include_str!("duo_phonon.py"));
             let thread = std::thread::spawn(move || {
                 supervise(
-                    "python3",
+                    Path::new("python3"),
                     "default",
                     &script,
                     receiver,

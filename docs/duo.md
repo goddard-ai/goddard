@@ -12,9 +12,9 @@ selection, separate from Boss. Project context applies to individual messages.
    speaking speed, then select **Enable Duo**. The default shortcut is
    **Control + Alt + Space** (**Control + Option + Space** on macOS).
 4. Wait for the local voice runtime to load. The first start downloads an
-   isolated Python environment, Phonon, and its English model. Later starts
-   reuse the downloaded files. Shortcut conflicts and voice failures appear
-   in Duo's settings and chat.
+   persistent, isolated Python 3.11 environment, Phonon, and its English model.
+   Later starts reuse that environment and the downloaded files. Shortcut
+   conflicts and voice failures appear in Duo's settings and chat.
 
 Goddard must remain running. Speech is synthesized locally, with no cloud TTS
 fallback. The language model still uses the provider selected for Duo.
