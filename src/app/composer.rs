@@ -4622,6 +4622,10 @@ impl Waku {
             // leaves the composer as it was rather than revealing it.
             return;
         }
+        if self.duo.session_id() == Some(session_id) && self.restore_duo_submission(&submission, cx)
+        {
+            return;
+        }
         if self.side_chat_composers.contains_key(&session_id) {
             self.restore_side_chat_submission(session_id, submission, cx);
             return;
@@ -6045,6 +6049,17 @@ impl Waku {
             .filter(|session| session.quarantined && session.detail_loaded)
             .map(|session| session.id);
         let field = self.render_composer_field(window, cx);
+        let field = if self.duo.session_id().is_some()
+            && self.duo.session_id() == self.state.selected_session
+        {
+            div()
+                .flex()
+                .flex_col()
+                .child(self.render_duo_transport(cx))
+                .child(field)
+        } else {
+            field
+        };
         let Some(session_id) = quarantined else {
             return field;
         };
@@ -8450,6 +8465,10 @@ impl Waku {
                     .pl(px(2.0))
                     .child(self.boss_avatar(&identity, 16.0, cx))
                     .child(SharedString::from(identity.name))
+            })
+            .or_else(|| {
+                (subject_session_id.is_some() && subject_session_id == self.duo.session_id())
+                    .then(|| div().flex().items_center().child("Duo"))
             });
         // With no workspace choice to make, the selector follows the branch
         // chip and drops out entirely. A bound worktree keeps it — "Local"

@@ -12,6 +12,9 @@ pub(super) fn inputs() -> Value {
 
 pub(super) fn availability(path: &str) -> Value {
     match path {
+        "boss script" => {
+            json!({"roles":["boss","planning","duo","human"],"conditions":["Duo scripts may only invoke duo.delegate; all other Boss operations are rejected for Duo"]})
+        }
         path if path.starts_with("boss instructions ") => {
             json!({"roles":["boss","human"],"conditions":["Only the live Boss chat can use scoped credentials","Employee and planning credentials cannot read or modify user obligations","Boss-created pins must cite a visible original human message"]})
         }
@@ -290,7 +293,19 @@ pub(super) fn aggregate() -> Value {
         } else {
             json!({"command":"boss script","signature":"op(operation: map) -> tagged script result map","operationType":name,"input":"Rhai map matching inputContract; use () for null","authorization":"Identical daemon checks as direct commands; script does not elevate authority"})
         };
-        operations.insert(name.into(), json!({"commandPaths":paths,"inputContract":input,"actionAvailability":if name == "personaDefault" { json!({"keep":{"roles":["human"],"scopedAgentCallable":false},"adopt":{"roles":["human"],"scopedAgentCallable":false},"chooseEmployeeBase":{"roles":["human"],"scopedAgentCallable":false,"humanRoute":"Settings > Boss > Personas","cli":false}}) } else { Value::Null },"outputContract":contract["definitions"]["BossResult"]["anyOf"].as_array().expect("BossResult is tagged").iter().find(|result| result["properties"]["type"]["const"] == output).cloned().expect("operation result tag exists"),"access":{"clientOwned":client_owned,"humanOnly":human_only,"cli":!paths.is_empty(),"scripting":script},"availability":paths.first().map(|path| availability(path)).unwrap_or_else(|| if human_only {json!({"roles":["human"],"scopedAgentCallable":false,"humanRoute":"Avatar style selector in the app"})} else if client_owned {json!({"roles":["boss","planning","human"],"preferredRoute":"Client app","notes":"Client-owned protocol state; generic script op retains owner checks; no CLI leaf is invented"})} else {json!({"roles":["boss","planning","human"],"conditions":["Owner authority"]})})}));
+        let result_definitions = contract["definitions"]["BossResult"]["anyOf"]
+            .as_array()
+            .expect("BossResult is tagged");
+        let output_contract = if name == "duo" {
+            json!({"anyOf": result_definitions.iter().filter(|result| matches!(result["properties"]["type"]["const"].as_str(), Some("session" | "duoDelegated" | "saved"))).collect::<Vec<_>>()})
+        } else {
+            result_definitions
+                .iter()
+                .find(|result| result["properties"]["type"]["const"] == output)
+                .cloned()
+                .expect("operation result tag exists")
+        };
+        operations.insert(name.into(), json!({"commandPaths":paths,"inputContract":input,"actionAvailability":if name == "duo" { json!({"open":{"roles":["human"],"scopedAgentCallable":false},"delegate":{"roles":["duo"],"scopedAgentCallable":true},"report":{"roles":["boss"],"scopedAgentCallable":true}}) } else if name == "personaDefault" { json!({"keep":{"roles":["human"],"scopedAgentCallable":false},"adopt":{"roles":["human"],"scopedAgentCallable":false},"chooseEmployeeBase":{"roles":["human"],"scopedAgentCallable":false,"humanRoute":"Settings > Boss > Personas","cli":false}}) } else { Value::Null },"outputContract":output_contract,"access":{"clientOwned":client_owned,"humanOnly":human_only,"cli":!paths.is_empty(),"scripting":script},"availability":if name == "duo" { json!({"roles":["duo","boss","human"],"conditions":["Action-specific principal checks apply; Duo delegates to Boss, and only the active Boss reports back"]}) } else { paths.first().map(|path| availability(path)).unwrap_or_else(|| if human_only {json!({"roles":["human"],"scopedAgentCallable":false,"humanRoute":"Avatar style selector in the app"})} else if client_owned {json!({"roles":["boss","planning","human"],"preferredRoute":"Client app","notes":"Client-owned protocol state; generic script op retains owner checks; no CLI leaf is invented"})} else {json!({"roles":["boss","planning","human"],"conditions":["Owner authority"]})}) }}));
     }
     let mut commands = super::schema()["commands"].clone();
     // All currently advertised companions are useful in the comprehensive guide;
@@ -309,6 +324,7 @@ fn script_contract() -> Value {
 
 fn script_examples() -> Value {
     json!({
+        "duo":"op(#{type: \"duo\", action: #{type: \"delegate\", prompt: \"The requested work\"}})",
         "createOutcome":"op(#{type: \"createOutcome\", outcome: \"Ship CLI guide\", successCriteria: \"Complete offline guide\"})",
         "setOutcomeState":"op(#{type: \"setOutcomeState\", outcome: \"OUTCOME_UUID\", state: \"completed\", evidence: \"Guide delivered and checked\"})",
         "resolveHandoff":"op(#{type: \"resolveHandoff\", outcome: \"OUTCOME_UUID\", handoff: \"HANDOFF_UUID\", decision: #{type: \"dismiss\"}})",

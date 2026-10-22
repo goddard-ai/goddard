@@ -2942,6 +2942,10 @@ pub struct BossFile {
     deny_unknown_fields
 )]
 pub enum BossOperation {
+    /// Duo has its own global conversation; delegation still belongs to Boss.
+    Duo {
+        action: crate::duo::DuoOperation,
+    },
     InstructionPin {
         action: crate::instruction_pins::InstructionPinOperation,
     },
@@ -3663,6 +3667,10 @@ fn default_true() -> bool {
     rename_all_fields = "camelCase"
 )]
 pub enum BossResult {
+    DuoDelegated {
+        request_id: Uuid,
+        boss_session_id: Uuid,
+    },
     InstructionPins {
         pins: Vec<crate::instruction_pins::InstructionPin>,
     },

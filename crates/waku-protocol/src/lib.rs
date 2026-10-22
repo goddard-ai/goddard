@@ -42,6 +42,7 @@ pub mod composer;
 pub mod computer_use;
 pub mod custom_commands;
 mod driver_wire;
+pub mod duo;
 pub mod eval;
 pub mod exposure;
 pub mod friends;

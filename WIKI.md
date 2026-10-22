@@ -115,6 +115,9 @@ For delegated work in experimental Boss, see
 [Boss concepts](docs/boss-concepts.md): employees, assignments, outcomes,
 plans, personas, and memory, including how approval differs from completion.
 
+For a separate assistant you can reach from another app with a global
+shortcut, see [Duo](docs/duo.md).
+
 ### Projects
 
 A project is a folder on your machine (or on the daemon host, for remote

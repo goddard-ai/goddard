@@ -1,7 +1,105 @@
 {
   "definitions": {
+    "DuoOperation": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "open"
+            },
+            "provider": {
+              "$ref": "#/definitions/ProviderKind"
+            },
+            "model": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "mode": {
+              "$ref": "#/definitions/RuntimeMode"
+            }
+          },
+          "required": [
+            "type",
+            "provider",
+            "model",
+            "mode"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "delegate"
+            },
+            "prompt": {
+              "type": "string"
+            },
+            "projectId": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "prompt",
+            "projectId"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "report"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "requestId",
+            "text"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
     "BossOperation": {
       "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "duo"
+            },
+            "action": {
+              "$ref": "#/definitions/DuoOperation"
+            }
+          },
+          "required": [
+            "type",
+            "action"
+          ],
+          "additionalProperties": false
+        },
         {
           "type": "object",
           "properties": {
@@ -4073,6 +4171,26 @@
     },
     "BossResult": {
       "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "duoDelegated"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "bossSessionId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "requestId",
+            "bossSessionId"
+          ],
+          "additionalProperties": false
+        },
         {
           "type": "object",
           "properties": {

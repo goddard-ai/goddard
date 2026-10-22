@@ -5,4 +5,4 @@
  * project — chats and transfers from friends materialize sessions
  * here, grouped under one "Friends" header.
  */
-export type ProjectKind = "friends";
+export type ProjectKind = "friends" | "duo";

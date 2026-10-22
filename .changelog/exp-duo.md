@@ -1,0 +1,1 @@
+- Enable Duo in Settings → General for a persistent assistant chat with a global shortcut, per-message project context, local streaming speech with pause and stop controls, failed-send recovery, and Boss delegation. Requires uv; desktop compatibility and latency remain experimental.

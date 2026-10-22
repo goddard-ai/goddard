@@ -1126,6 +1126,8 @@ pub struct Project {
 #[serde(rename_all = "camelCase")]
 pub enum ProjectKind {
     Friends,
+    /// Private workspace for the global Duo conversation.
+    Duo,
 }
 
 /// Filesystem context a task runs in.
@@ -1274,7 +1276,13 @@ impl Project {
     }
 
     pub fn is_projectless(&self) -> bool {
-        crate::projectless::is_projectless_path(&self.path)
+        self.kind == Some(ProjectKind::Duo) || crate::projectless::is_projectless_path(&self.path)
+    }
+
+    /// Storage managed by the projectless archive/restore lifecycle. Duo is
+    /// projectless in the UI, but its private workspace belongs to the daemon.
+    pub fn has_projectless_workspace(&self) -> bool {
+        self.kind != Some(ProjectKind::Duo) && crate::projectless::is_projectless_path(&self.path)
     }
 
     /// Re-derive [`Self::resolved_name`] across a project set: unique names

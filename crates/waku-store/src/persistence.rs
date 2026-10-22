@@ -2243,14 +2243,31 @@ impl StateStore {
             &self.blobs,
         );
 
-        // A draft that has not started yet owns no row, so it counts as
-        // removed until it does. Incognito sessions never own rows: they stay
-        // out of `live_ids` (harmless — the delete sweep only walks
-        // `persisted_sessions`, which they never enter) and skip both upserts.
+        // Ordinary unstarted drafts own no row. Duo's global conversation
+        // must retain its configuration even before its first prompt; Boss
+        // agent requests are durable intent even if provider launch fails.
+        let duo_projects: HashSet<Uuid> = state
+            .projects
+            .iter()
+            .filter(|project| project.kind == Some(crate::model::ProjectKind::Duo))
+            .map(|project| project.id)
+            .collect();
+        let should_persist = |session: &AgentSession| {
+            !session.incognito
+                && (session.has_started()
+                    || duo_projects.contains(&session.project_id)
+                    || (session.boss_managed
+                        && session.queued_messages.iter().any(|message| {
+                            matches!(
+                                message.source,
+                                crate::model::QueuedMessageSource::Agent { .. }
+                            )
+                        })))
+        };
         let live_ids = state
             .sessions
             .iter()
-            .filter(|session| session.has_started() && !session.incognito)
+            .filter(|session| should_persist(session))
             .map(|session| session.id)
             .collect();
         let persisted = self.persisted_session_ids();
@@ -2258,7 +2275,7 @@ impl StateStore {
             .sessions
             .iter()
             .filter(|session| {
-                if !session.has_started() || session.incognito {
+                if !should_persist(session) {
                     return false;
                 }
                 // A skeleton's empty transcript means "not fetched", not

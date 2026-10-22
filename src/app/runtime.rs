@@ -676,7 +676,9 @@ pub(super) fn prepare_submission(
             // as the existence check on the daemon host — the role
             // `EnsureWorktree` plays above. Archive cleanup may have zipped
             // a projectless workspace away; restore brings it back.
-            if project.is_projectless() && !crate::projectless::is_legacy_root_path(&project.path) {
+            if project.has_projectless_workspace()
+                && !crate::projectless::is_legacy_root_path(&project.path)
+            {
                 match workspace_client.request(
                     waku_client::WorkspaceOperation::RestoreProjectlessWorkspace {
                         path: project.path.clone(),
@@ -7780,7 +7782,10 @@ impl Waku {
             .or_else(|| self.boss_ui.projects.get(&project_id))
             .cloned()
         else {
-            if selected {
+            if self.duo.session_id() == Some(session_id) {
+                self.restore_composer_submission(session_id, submission, cx);
+                self.record_duo_error(tr!("errors.prepare_task_project_not_found"), cx);
+            } else if selected {
                 self.restore_composer_submission(session_id, submission, cx);
                 self.show_toast(tr!("errors.prepare_task_project_not_found"));
             }
@@ -8006,7 +8011,13 @@ impl Waku {
         cx.notify();
 
         let Some(workspace_client) = self.workspace_client_for_session(session_id) else {
-            self.show_toast(tr!("errors.daemon_disconnected"));
+            self.finish_submission_preparation(
+                session_id,
+                submission,
+                Err(anyhow::anyhow!(tr!("errors.daemon_disconnected"))),
+                preparation_turn,
+                cx,
+            );
             return;
         };
         let sync_default_branch = self.state.new_worktree_sync_default_branch;
@@ -8123,7 +8134,10 @@ impl Waku {
                     }
                     self.splice_transcript_rows_after_visibility_change(&previous_kinds);
                 }
-                if selected || boss_send {
+                if self.duo.session_id() == Some(session_id) {
+                    self.restore_composer_submission(session_id, submission, cx);
+                    self.record_duo_error(format!("Could not send Duo message: {error}"), cx);
+                } else if selected || boss_send {
                     self.restore_composer_submission(session_id, submission, cx);
                     self.show_toast(tr!("errors.create_worktree", error = error));
                 }
@@ -8452,6 +8466,10 @@ impl Waku {
                 }
                 failed_to_start = true;
                 let message = tr!("errors.start_agent", error = error);
+                if self.duo.session_id() == Some(session_id) {
+                    self.restore_duo_submission(&submission, cx);
+                    self.record_duo_error(message.clone(), cx);
+                }
                 if let Some(session) = self.state.session_mut(session_id) {
                     session.status = SessionStatus::Failed;
                     session.push_notice_message(
@@ -8929,5 +8947,107 @@ mod remote_retry_delay_tests {
         let delays: std::collections::HashSet<_> =
             (0..16).map(|_| remote_retry_delay(3).as_secs()).collect();
         assert!(delays.len() > 1, "jitter produced a single delay");
+    }
+}
+
+#[cfg(test)]
+mod duo_preparation_tests {
+    use super::*;
+    use waku_protocol::{
+        ClientMessage, Command, ResponseOutcome, ResponsePayload, ServerMessage,
+        WorkspaceOperation, WorkspaceResult,
+    };
+
+    #[test]
+    fn duo_submission_uses_managed_workspace_without_projectless_restoration() {
+        // Exercise the actual preparation and RPC path; only the daemon's
+        // filesystem boundary is replaced. Ordinary projectless restore
+        // must remain enabled while Duo bypasses that storage lifecycle.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let daemon = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut socket = tungstenite::accept(stream).unwrap();
+            let mut operations = Vec::new();
+            while let Ok(tungstenite::Message::Text(text)) = socket.read() {
+                let response = match serde_json::from_str::<ClientMessage>(&text).unwrap() {
+                    ClientMessage::Hello { .. } => ServerMessage::Hello {
+                        protocol_version: waku_protocol::PROTOCOL_VERSION,
+                        daemon_version: "test".into(),
+                        daemon_commit: None,
+                        agent_cli_available: false,
+                    },
+                    ClientMessage::Request(request) => {
+                        let Command::Workspace { operation } = request.command else {
+                            panic!("unexpected command");
+                        };
+                        let result = match &operation {
+                            WorkspaceOperation::RestoreProjectlessWorkspace { .. } => {
+                                WorkspaceResult::Bool { value: false }
+                            }
+                            WorkspaceOperation::CaptureTurnStart { .. } => WorkspaceResult::Ack,
+                            _ => panic!("unexpected operation: {operation:?}"),
+                        };
+                        operations.push(operation);
+                        ServerMessage::Response {
+                            request_id: request.request_id,
+                            outcome: ResponseOutcome::Ok {
+                                payload: ResponsePayload::Workspace { result },
+                            },
+                        }
+                    }
+                    _ => break,
+                };
+                socket
+                    .send(tungstenite::Message::Text(
+                        serde_json::to_string(&response).unwrap().into(),
+                    ))
+                    .unwrap();
+            }
+            operations
+        });
+        let client = waku_client::DaemonClient::connect(&address, "test".into()).unwrap();
+        let mut duo = Project::from_path(std::env::temp_dir().join("boss/workspace/duo"));
+        duo.kind = Some(waku_protocol::model::ProjectKind::Duo);
+        assert!(duo.is_projectless());
+        assert!(!duo.has_projectless_workspace());
+        let projectless = Project::from_path(
+            crate::projectless::workspace_root()
+                .unwrap()
+                .join("ordinary-chat"),
+        );
+        assert!(projectless.has_projectless_workspace());
+        for project in [&duo, &projectless] {
+            let prepared = prepare_submission(
+                waku_client::WorkspaceClient::new(client.clone()),
+                project.clone(),
+                SessionWorkspace::default(),
+                None,
+                None,
+                Uuid::new_v4(),
+                1,
+                false,
+                Vec::new(),
+                false,
+                None,
+            )
+            .unwrap();
+            assert!(prepared.checkpoint_warning.is_none());
+        }
+        client.force_disconnect();
+        let operations = daemon.join().unwrap();
+        assert_eq!(operations.len(), 3);
+        assert!(
+            matches!(&operations[0], WorkspaceOperation::CaptureTurnStart { cwd, .. } if cwd == &duo.path)
+        );
+        assert!(
+            matches!(&operations[1], WorkspaceOperation::RestoreProjectlessWorkspace { path } if path == &projectless.path)
+        );
+        assert!(
+            matches!(&operations[2], WorkspaceOperation::CaptureTurnStart { cwd, .. } if cwd == &projectless.path)
+        );
     }
 }

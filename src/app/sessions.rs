@@ -6789,9 +6789,14 @@ impl Waku {
                 self.transcript_anchor_following.set(false);
             }
             self.splice_transcript_rows_after_visibility_change(&previous_kinds);
-            if let Some((_, _, submission)) = resend {
-                self.restore_composer_submission(session_id, submission, cx);
+        }
+        if (selected || self.duo.session_id() == Some(session_id))
+            && let Some((_, message_id, mut submission)) = resend
+        {
+            if self.duo.session_id() == Some(session_id) {
+                submission.queued_id = Some(message_id);
             }
+            self.restore_composer_submission(session_id, submission, cx);
         }
         self.drain_pending_workspace_cleanups(cx);
         self.state.mark_session_dirty(session_id);
@@ -6800,6 +6805,12 @@ impl Waku {
     }
 
     pub(super) fn cancel_session_turn(&mut self, session_id: Uuid, cx: &mut Context<Self>) {
+        if self.duo.session_id() == Some(session_id) {
+            self.cancel_duo_opening();
+            // A replacement prompt also cancels the previous response here.
+            // Only the explicit Stop speaking control mutes that new prompt.
+            self.interrupt_duo_speaking();
+        }
         self.escape_stop_confirmation.clear();
         if !self.runtimes.contains_key(&session_id)
             && self.state.sessions.iter().any(|session| {

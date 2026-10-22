@@ -121,6 +121,7 @@ export type { DaemonSettings } from "./DaemonSettings";
 export type { DaemonStatsSample } from "./DaemonStatsSample";
 export type { DaySlice } from "./DaySlice";
 export type { DispatchNotification } from "./DispatchNotification";
+export type { DuoOperation } from "./DuoOperation";
 export type { EmployeeChain } from "./EmployeeChain";
 export type { EmployeeComposerReceipt } from "./EmployeeComposerReceipt";
 export type { EmployeeControl } from "./EmployeeControl";

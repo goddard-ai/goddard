@@ -409,6 +409,12 @@ pub(super) fn wrap_boss_outbound_prompt(
     session_id: Uuid,
     prompt: String,
 ) -> String {
+    if session_id == waku_protocol::duo::session_id(boss.identity_and_session().0.id) {
+        return format!(
+            "{}\n\n{prompt}",
+            provider_context_block(waku_protocol::duo::INSTRUCTIONS)
+        );
+    }
     let prompt = boss.prompt_with_context(session_id, prompt);
     if !boss.is_boss(session_id) {
         return prompt;

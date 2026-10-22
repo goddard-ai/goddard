@@ -311,7 +311,7 @@ impl WakuBackend {
                 report_trigger: report_trigger.clone(),
             },
         );
-        let managed = self.boss.is_managed(target);
+        let managed = self.boss.is_managed(target) || target == self.duo_session_id();
         if managed {
             // Result indexes must survive a failed supervisor launch and a
             // subsequent daemon restart, even when the supervisor was idle.

@@ -7280,3 +7280,44 @@ workspace.no_existing_worktrees:
   en: No existing worktrees.
 workspace.no_matching_worktrees:
   en: No matching worktrees.
+
+duo.popup_hint:
+  en: 'Duo · @ for project context · Enter to send · Escape to dismiss'
+duo.placeholder:
+  en: 'Ask Duo…'
+duo.message:
+  en: 'Message Duo'
+duo.stop_speaking:
+  en: 'Stop speaking'
+duo.stop_response:
+  en: 'Stop response'
+duo.opening:
+  en: 'Duo is opening. Press Enter again in a moment.'
+duo.apply:
+  en: 'Apply'
+duo.open_chat:
+  en: 'Open chat'
+duo.speed_hint:
+  en: 'Speed: −0.3 faster, 0 normal, +0.3 slower'
+duo.speech_disabled:
+  en: 'Speech disabled'
+duo.speech_ready:
+  en: 'Local Phonon ready'
+duo.speech_loading:
+  en: 'Loading local Phonon; see errors below if unavailable'
+duo.disable:
+  en: 'Disable Duo'
+duo.enable:
+  en: 'Enable Duo'
+duo.shortcut:
+  en: 'Shortcut'
+duo.voice:
+  en: 'Voice'
+duo.speed:
+  en: 'Speed (−/+)'
+duo.clear_project:
+  en: '@%{project} · Clear'
+duo.open:
+  en: 'Open Duo'
+duo.description:
+  en: 'Global assistant: configure the shortcut, local Phonon voice, and speaking speed.'

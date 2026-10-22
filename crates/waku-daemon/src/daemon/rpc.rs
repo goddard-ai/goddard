@@ -2278,7 +2278,7 @@ impl Backend for WakuBackend {
                         report_trigger: None,
                         reference_context: None,
                     };
-                    if self.boss.is_managed(session_id) {
+                    if self.boss.is_managed(session_id) || session_id == self.duo_session_id() {
                         record_boss_event(
                             &self.task_state,
                             &self.task_store,
@@ -2350,7 +2350,7 @@ impl Backend for WakuBackend {
                         // accept echo to wait on.
                         self.agent.mark_parent_index_prepended(session_id);
                     }
-                    if self.boss.is_managed(session_id) {
+                    if self.boss.is_managed(session_id) || session_id == self.duo_session_id() {
                         *prompt = self.boss_outbound_prompt(session_id, std::mem::take(prompt));
                     }
                 }

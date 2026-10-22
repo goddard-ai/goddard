@@ -2510,7 +2510,8 @@ fn is_subprocess_heavy(command: &Command) -> bool {
             | Command::Workspace { .. }
             | Command::EmployeeComposerPrompt { .. }
             | Command::Boss {
-                operation: waku_protocol::boss::BossOperation::Summon { .. }
+                operation: waku_protocol::boss::BossOperation::Duo { .. }
+                    | waku_protocol::boss::BossOperation::Summon { .. }
                     | waku_protocol::boss::BossOperation::CreatePlan { .. }
                     | waku_protocol::boss::BossOperation::Automation { .. }
                     | waku_protocol::boss::BossOperation::Control { .. }
@@ -3038,7 +3039,8 @@ fn task_catalog_action(command: &Command) -> TaskCatalogAction {
                 project_id: *project_id,
             }
         }
-        Command::Boss { operation: waku_protocol::boss::BossOperation::Open { .. }
+        Command::Boss { operation: waku_protocol::boss::BossOperation::Duo { .. }
+            | waku_protocol::boss::BossOperation::Open { .. }
             | waku_protocol::boss::BossOperation::Clear
             | waku_protocol::boss::BossOperation::Automation { .. }
             | waku_protocol::boss::BossOperation::Summon { .. }

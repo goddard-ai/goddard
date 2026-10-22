@@ -709,6 +709,7 @@ mod catalog_ops;
 mod chain_exec;
 mod chain_handoff;
 mod driver_commands;
+mod duo;
 mod events;
 mod idle;
 mod instruction_pins;

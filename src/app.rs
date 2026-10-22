@@ -2454,6 +2454,7 @@ pub(super) struct VoiceBriefingPlayback {
 }
 
 pub struct Waku {
+    duo: duo::DuoUi,
     /// Owns the headless provider process for exactly as long as the desktop
     /// app entity. Debug builds can replace it independently after a rebuild;
     /// all live driver handles below are lightweight RPC proxies.
@@ -4465,6 +4466,8 @@ mod daemon_degraded;
 mod deep_link;
 mod diagnostics_page;
 mod drafts;
+mod duo;
+mod duo_speech;
 mod element_inspector;
 mod file_finder;
 mod file_search;
@@ -8046,6 +8049,7 @@ impl Waku {
                 git_panel_pane: git_panel_pane.clone(),
                 time_label_wake: Cell::new(None),
                 time_label_wake_generation: Cell::new(0),
+                duo: duo::DuoUi::new(window, cx),
                 fps_last_frame: Instant::now(),
                 fps_frame_count: 0,
                 fps_value: 0,
@@ -8070,6 +8074,7 @@ impl Waku {
             // the UI state carried across the last quit — history, scroll
             // positions, open panels.
             this.restore_ui_state(window, cx);
+            this.init_duo(cx);
             // A dormant task keeps its collapsed home on relaunch — the
             // reveal only gives the restored selection a visible row.
             if let Some(session_id) = this.state.selected_session {

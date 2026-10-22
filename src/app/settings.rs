@@ -1752,6 +1752,16 @@ impl Waku {
         .into_iter()
         .flatten()
         .collect();
+        if self.state.boss_experiment_enabled {
+            head_cards.extend(setting_card(
+                "icons/chat.svg",
+                "Duo",
+                tr!("duo.description"),
+                self.render_duo_settings(theme, cx),
+                theme,
+                search,
+            ));
+        }
         if updater_available {
             let enabled = self.automatic_updates_enabled;
             head_cards.extend(setting_card(
@@ -7516,6 +7526,7 @@ impl Waku {
 
     fn set_boss_experiment_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.state.boss_experiment_enabled = enabled;
+        self.sync_duo_enabled(cx);
         if !enabled {
             self.boss_ui.page = None;
             self.boss_ui.command_deliverable = None;

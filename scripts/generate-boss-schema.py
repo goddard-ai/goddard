@@ -75,7 +75,7 @@ def load(name):
     raw = re.sub('/\\*.*?\\*/', '', raw, flags=re.S)
     body = re.search('export type ' + name + '\\s*=\\s*(.*);', raw, re.S)[1]
     defs[name] = parse_type(body)
-for name in ['BossOperation', 'EmployeeControl', 'MemoryOperation', 'AutomationOperation', 'PersonaDefaultAction', 'ComputerUseRunRequest']:
+for name in ['DuoOperation', 'BossOperation', 'EmployeeControl', 'MemoryOperation', 'AutomationOperation', 'PersonaDefaultAction', 'ComputerUseRunRequest']:
     load(name)
 while refs - set(defs):
     load(sorted(refs - set(defs))[0])
@@ -116,7 +116,7 @@ def patch_obj(schema, fragment):
             if m[2].strip().startswith('u') and v.get('type') == 'integer':
                 v['minimum'] = 0
 for name in ['BossOperation', 'EmployeeControl', 'MemoryOperation', 'PersonaDefaultAction', 'ChainOperation', 'InstructionPinOperation', 'InstructionPinRetirement']:
-    file = 'chains.rs' if name == 'ChainOperation' else 'instruction_pins.rs' if name.startswith('InstructionPin') else 'boss.rs'
+    file = 'duo.rs' if name == 'DuoOperation' else 'chains.rs' if name == 'ChainOperation' else 'instruction_pins.rs' if name.startswith('InstructionPin') else 'boss.rs'
     enum_source = pathlib.Path('crates/waku-protocol/src', file).read_text()
     schema = defs[name]
     for variant in schema.get('anyOf', [schema]):

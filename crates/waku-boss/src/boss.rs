@@ -4354,7 +4354,8 @@ impl BossService {
         operation: BossOperation,
     ) -> anyhow::Result<BossResult> {
         match operation {
-            BossOperation::Chain { .. }
+            BossOperation::Duo { .. }
+            | BossOperation::Chain { .. }
             | BossOperation::InstructionPin { .. }
             | BossOperation::Context
             | BossOperation::Projects { .. }

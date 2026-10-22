@@ -236,6 +236,9 @@ impl Waku {
     /// already moving. A move during a turn could split one turn's files
     /// across two directories, so busy tasks wait.
     pub(super) fn can_move_session_to_worktree(&self, session_id: Uuid) -> bool {
+        if self.duo.session_id() == Some(session_id) {
+            return false;
+        }
         if self
             .boss_ui
             .states
@@ -475,6 +478,9 @@ impl Waku {
     /// switch rebinds metadata now and the move notice reaches the provider
     /// as a hidden steer or a folded preamble on the next prompt.
     pub(super) fn can_switch_session_project(&self, session_id: Uuid) -> bool {
+        if self.duo.session_id() == Some(session_id) {
+            return false;
+        }
         if self
             .boss_ui
             .states
@@ -1211,7 +1217,9 @@ impl Waku {
             .projects
             .iter()
             .find(|project| project.id == project_id)?;
-        if !project.is_projectless() || crate::projectless::is_legacy_root_path(&project.path) {
+        if !project.has_projectless_workspace()
+            || crate::projectless::is_legacy_root_path(&project.path)
+        {
             return None;
         }
         let all_retired = self
@@ -1250,7 +1258,8 @@ impl Waku {
                     .find(|project| project.id == session.project_id)
             })
             .filter(|project| {
-                project.is_projectless() && !crate::projectless::is_legacy_root_path(&project.path)
+                project.has_projectless_workspace()
+                    && !crate::projectless::is_legacy_root_path(&project.path)
             })
             .map(|project| project.path.clone())
         else {

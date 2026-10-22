@@ -16,6 +16,10 @@ impl WakuBackend {
         events: EventSink,
     ) -> anyhow::Result<ResponsePayload> {
         self.require_agent_tools()?;
+        anyhow::ensure!(
+            sender != Some(self.duo_session_id()),
+            "Duo delegates work through Boss, not agent create"
+        );
         if sender.is_some_and(|id| self.boss.is_managed(id)) {
             bail!("Boss roles summon employees through `goddard-agent boss`, not `create`");
         }
@@ -263,7 +267,8 @@ impl WakuBackend {
                 }
                 None => prompt,
             };
-            let prompt = if self.boss.is_managed(session_id) {
+            let prompt = if self.boss.is_managed(session_id) || session_id == self.duo_session_id()
+            {
                 self.boss_outbound_prompt(session_id, prompt)
             } else {
                 prompt

@@ -236,6 +236,7 @@ impl WakuBackend {
             self.drive_chains();
         }
         match operation {
+            BossOperation::Duo { action } => self.handle_duo_operation(caller, action, events),
             BossOperation::InstructionPin { action } => self.handle_instruction_pin(caller, action),
             BossOperation::Chain { action } => {
                 use waku_protocol::chains::{ChainControl, ChainOperation};
@@ -1281,8 +1282,9 @@ impl WakuBackend {
                 Ok(BossResult::Saved)
             }
             BossOperation::Eval { script } => {
-                if caller.is_some_and(|id| !self.boss.has_boss_authority(id)) {
-                    bail!("only the boss or a human can eval boss scripts");
+                let duo = caller == Some(self.duo_session_id());
+                if !duo && caller.is_some_and(|id| !self.boss.has_boss_authority(id)) {
+                    bail!("only the boss, Duo, or a human can eval boss scripts");
                 }
                 // The scope keys on the boss session, so a human client and
                 // the boss itself share it; a replaced boss chat gets a
@@ -1291,6 +1293,13 @@ impl WakuBackend {
                     .or_else(|| self.boss.document().session_id)
                     .unwrap_or_else(Uuid::nil);
                 self.boss.eval(session, &script, &|operation| {
+                    // Duo gets only its delegation adapter, never the Boss's
+                    // scripting authority over employees, files, or settings.
+                    if duo && !matches!(&operation, BossOperation::Duo {
+                        action: waku_protocol::duo::DuoOperation::Delegate { .. }
+                    }) {
+                        bail!("Duo scripts may only delegate work through Boss");
+                    }
                     self.handle_boss_operation(caller, operation, events)
                 })
             }

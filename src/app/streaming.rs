@@ -249,6 +249,14 @@ impl Waku {
         // The daemon owning this runtime restarted; its provider process is
         // gone. The exit arm below settles the session, but a resumable turn
         // gets one labeled continuation on a fresh runtime first.
+        if allow_queue_drain
+            && !matches!(
+                event,
+                DriverEvent::PromptSubmitted { .. } | DriverEvent::TextDelta(_)
+            )
+        {
+            self.observe_duo_event(session_id, &event, cx);
+        }
         let runtime_lost = matches!(event, DriverEvent::RuntimeLost);
         match event {
             DriverEvent::BossTerminalIntent {
@@ -377,6 +385,7 @@ impl Waku {
                     }
                     self.state.mark_session_dirty(session_id);
                 }
+                self.begin_duo_turn(session_id, turn_id, Some(message_id), cx);
             }
             DriverEvent::QueuedMessagesChanged { messages } => {
                 // The daemon owns the agent-sourced slice of the follow-up
@@ -453,6 +462,7 @@ impl Waku {
             }
             DriverEvent::TextDelta(delta) => {
                 if self.accepts_turn_output(session_id) {
+                    self.observe_duo_text(session_id, &delta, cx);
                     self.append_text_delta(session_id, runtime, delta);
                 }
             }

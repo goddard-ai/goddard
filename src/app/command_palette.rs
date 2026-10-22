@@ -215,6 +215,7 @@ impl PaletteIdentifier {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum PaletteAction {
+    OpenDuo,
     NewTask,
     NewTaskIn,
     /// "New terminal in…" — the project picker; the pick floats a fresh
@@ -3160,6 +3161,17 @@ impl Waku {
                 next(),
             ));
         }
+        if self.state.boss_experiment_enabled {
+            commands.push(CommandPaletteItem::command(
+                PaletteSection::Commands,
+                tr!("duo.open"),
+                "icons/chat.svg",
+                None,
+                PaletteAction::OpenDuo,
+                "duo global assistant chat speech",
+                next(),
+            ));
+        }
         if self.state.automations_enabled {
             commands.push(CommandPaletteItem::command(
                 PaletteSection::Commands,
@@ -5656,6 +5668,7 @@ impl Waku {
             PaletteAction::OpenProject => self.new_project_action(&NewProject, window, cx),
             PaletteAction::GoToProjects => self.open_projects_page(None, window, cx),
             PaletteAction::GoToInbox => self.open_inbox(window, cx),
+            PaletteAction::OpenDuo => self.open_duo_chat(cx),
             PaletteAction::GoToAutomations => self.open_automations_page(window, cx),
             PaletteAction::AddRemoteHost => {
                 self.open_settings_action(&OpenSettings, window, cx);

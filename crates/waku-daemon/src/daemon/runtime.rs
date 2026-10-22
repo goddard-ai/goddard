@@ -177,7 +177,7 @@ impl WakuBackend {
         // The native helper and the REPL approval channel live on this host.
         // A cloud process or sandbox guest cannot reach either one directly.
         options.computer_use_enabled &= !cloud_launch && !environment.is_sandbox();
-        if managed && cloud_launch {
+        if (managed || session_id == self.duo_session_id()) && cloud_launch {
             bail!("Boss roles require a provider runtime that can reach this daemon");
         }
         if !cloud_launch {
@@ -211,7 +211,11 @@ impl WakuBackend {
         // routing and subagents share one user-editable map. Do not hand a
         // no-op driver the roster: that makes an enabled experiment look
         // successful while the provider silently ignores it.
-        if !managed && !cloud_launch && daemon_settings.subagents_enabled {
+        if !managed
+            && session_id != self.duo_session_id()
+            && !cloud_launch
+            && daemon_settings.subagents_enabled
+        {
             match crate::subagents::support_for(provider) {
                 crate::subagents::SupportLevel::Unsupported => {
                     if let Ok(wire) = event_to_wire(DriverEvent::localized_error(localized!(
@@ -628,8 +632,12 @@ impl WakuBackend {
             daemon_address,
             cli_path,
             shim_directory,
-            task_tools: settings.agent_tools_enabled || self.boss.is_managed(session_id),
-            settings_writes: settings.agent_settings_enabled && !self.boss.is_managed(session_id),
+            task_tools: settings.agent_tools_enabled
+                || self.boss.is_managed(session_id)
+                || session_id == self.duo_session_id(),
+            settings_writes: settings.agent_settings_enabled
+                && !self.boss.is_managed(session_id)
+                && session_id != self.duo_session_id(),
             boss: self.boss.is_boss_principal(session_id),
             // `memory` rides the bucket store the Boss experiment owns, and
             // only a session with a real registered project has a shared
