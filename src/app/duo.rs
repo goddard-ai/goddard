@@ -1220,7 +1220,10 @@ impl Waku {
                 cx.new(|cx| {
                     let input = cx.new(|cx| {
                         let mut input = TextInput::new(window, cx)
+                            .multi_line()
                             .submit_on_enter()
+                            .auto_height()
+                            .max_lines(3)
                             .accessibility_label(tr!("duo.message"))
                             .placeholder(tr!("duo.placeholder"));
                         input.set_content(draft.borrow().text.clone(), cx);
