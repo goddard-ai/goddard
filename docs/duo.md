@@ -53,8 +53,10 @@ returns relevant results to Duo, which decides whether to give you an update.
 ## Voice and speed
 
 Duo sends completed sentences and useful opening clauses to Phonon while
-the written reply is still arriving. Playback starts as audio is generated;
-it does not wait for the full reply.
+the written reply is still arriving. Each short phrase is buffered before
+playback, and the next phrase is prepared while it plays. Duo does not wait
+for the full reply. On a busy machine, speech may start later or pause between
+phrases while the next one is prepared.
 Long replies retain their waiting text while speech catches up or the popup
 pauses playback. Dismissing the popup resumes the remaining speech in order.
 

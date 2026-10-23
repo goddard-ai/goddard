@@ -555,6 +555,16 @@ impl Waku {
                                     this.duo.speech_worker_revision.wrapping_add(1);
                                 this.record_duo_error(format!("Phonon: {message}"), cx);
                             }
+                            Some("playbackUnderrun") => {
+                                this.journal_session_error(
+                                    "duo-audio",
+                                    &format!(
+                                        "Audio device underruns in phrase: {}",
+                                        event["count"]
+                                    ),
+                                    this.duo.session.unwrap_or_default(),
+                                );
+                            }
                             Some(kind @ ("firstAudio" | "playbackSubmitted")) => {
                                 if event["notice"].as_bool() == Some(true) {
                                     return;

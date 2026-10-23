@@ -306,6 +306,8 @@ class Speaker:
             event(type="deviceBlocked")
             while True: time.sleep(0.01)
     def abort(self): pass
+    def stop(self): pass
+    def start(self): pass
 sys.modules["ptts"] = types.SimpleNamespace(TTS=TTS)
 sys.modules["sounddevice"] = types.SimpleNamespace(OutputStream=Speaker)
 "#;

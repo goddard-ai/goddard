@@ -54,8 +54,19 @@ blocked `next` call, so it cannot provide independent cancellation. Idle
 workers stay warm; canceling active speech reloads the model and can delay
 the next utterance. Process epochs reject the retired worker's buffered
 events, and completion ids distinguish idle from outstanding speech.
-Playback writes at most 20 ms at a time. That bound is not a measurement of
-physical speaker silence or OS/device buffering.
+Playback buffers each complete phrase before opening the output device, using
+the device's high-latency setting for scheduling headroom. A separate producer
+prepares the next phrase during playback. At most two phrases own PCM slots,
+including synthesis in progress, with a 30-second audio limit per phrase;
+exceeding it reports an error rather than growing memory indefinitely. Native
+decoder chunks are retained and written in order without overlap or truncation.
+Slow inference can delay the next phrase but cannot starve playback mid-phrase.
+Pause drains and stops the device stream before waiting, then restarts it on
+resume. Stop still kills the owned worker, including both threads and buffered
+PCM. Playback writes at most 20 ms at a time. That bound is not a measurement
+of physical speaker silence or OS/device buffering. Device underruns are
+counted per phrase and recorded in the `duo-audio` journal; buffering cannot
+guarantee against OS scheduling or hardware failures.
 
 Speech receives text only through the transcript's accepted-output gate.
 Turn ids make submission echoes idempotent. Error speech owns a fresh audio
