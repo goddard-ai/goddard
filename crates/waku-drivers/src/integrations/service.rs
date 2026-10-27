@@ -237,7 +237,8 @@ impl IntegrationService {
             ),
         );
         // Override every managed entry, including denied ones inherited from
-        // provider files. The proxy denies endpoints outside this token's grants.
+        // provider files. Codex disables denied entries; other drivers retain
+        // proxy denial where they cannot suppress inherited configuration.
         settings
             .integrations
             .iter()
@@ -247,6 +248,7 @@ impl IntegrationService {
                     self.endpoint_url(&setting.id),
                     token.clone(),
                 )
+                .with_http_access(settings.integrations_enabled && grants.contains(&setting.id))
             })
             .chain(
                 settings
@@ -262,7 +264,11 @@ impl IntegrationService {
                             waku_protocol::integrations::McpServerTransport::Http { .. }
                         ) || settings.integrations_enabled && grants.contains(&server.id)
                     })
-                    .map(|server| self.server_spec(server, token.clone())),
+                    .map(|server| {
+                        self.server_spec(server, token.clone()).with_http_access(
+                            settings.integrations_enabled && grants.contains(&server.id),
+                        )
+                    }),
             )
             .collect()
     }
@@ -573,6 +579,59 @@ mod boss_tests {
         let denied = service.scoped_mcp_servers(task, &[]);
         assert_eq!(denied.len(), 1);
         assert!(denied[0].stdio_parts().is_none());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn scoped_codex_launch_disables_ungranted_http_without_escalating_access() {
+        let (service, root) = fixture(|settings| {
+            settings.integrations = vec![IntegrationSetting {
+                id: "notion".into(),
+                variant_id: String::new(),
+                providers: vec![ProviderKind::Codex],
+                auth: IntegrationAuthState::default(),
+            }];
+            settings.mcp_servers = vec![user_http("remote"), user_stdio("local")];
+        });
+        let task = Uuid::new_v4();
+        for grants in [vec![], vec!["notion".into()], vec!["remote".into()]] {
+            let specs = service.scoped_mcp_servers(task, &grants);
+            assert_eq!(specs.len(), 2); // Ungranted stdio is never launched.
+            for (spec, id) in specs.iter().zip(["notion", "remote"]) {
+                let (_, url, token) = spec.http_parts().unwrap();
+                let allowed = grants.iter().any(|grant| grant == id);
+                assert_eq!(service.inner.permits(token, id), allowed);
+                let args = super::super::deliver::codex_config_args(spec);
+                if allowed {
+                    assert!(args.contains(&format!("mcp_servers.goddard_{id}.enabled=true")));
+                    assert!(args.iter().any(|arg| arg.contains("bearer_token_env_var")));
+                } else {
+                    assert_eq!(
+                        args,
+                        vec![
+                            "-c".to_owned(),
+                            format!("mcp_servers.goddard_{id}.url={url}"),
+                            "-c".to_owned(),
+                            format!("mcp_servers.goddard_{id}.enabled=false")
+                        ]
+                    );
+                }
+                assert!(!args.iter().any(|arg| arg.contains(token)));
+            }
+        }
+        // Disabling integrations overrides even explicit grants.
+        let mut settings = service.inner.settings.get();
+        settings.integrations_enabled = false;
+        service.inner.settings.replace(settings).unwrap();
+        let specs =
+            service.scoped_mcp_servers(task, &["notion".into(), "remote".into(), "local".into()]);
+        assert_eq!(specs.len(), 2);
+        for spec in specs {
+            assert!(spec.http_access_denied());
+            let (_, _, token) = spec.http_parts().unwrap();
+            assert!(!service.inner.permits(token, "notion"));
+            assert!(!service.inner.permits(token, "remote"));
+        }
         let _ = std::fs::remove_dir_all(root);
     }
 

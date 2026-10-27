@@ -1,0 +1,1 @@
+- Boss employees using Codex no longer attempt to start Notion or other HTTP integrations they have not been granted access to.

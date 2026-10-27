@@ -26,6 +26,9 @@ pub enum McpServerSpec {
         name: String,
         url: String,
         token: String,
+        /// Whether this session may use the endpoint. Drivers without a
+        /// disable override retain the scoped proxy denial as a fallback.
+        granted: bool,
     },
 }
 
@@ -53,7 +56,22 @@ impl McpServerSpec {
             name: name.into(),
             url: url.into(),
             token: token.into(),
+            granted: true,
         }
+    }
+
+    pub(crate) fn with_http_access(mut self, granted: bool) -> Self {
+        if let Self::Http {
+            granted: access, ..
+        } = &mut self
+        {
+            *access = granted;
+        }
+        self
+    }
+
+    pub(crate) fn http_access_denied(&self) -> bool {
+        matches!(self, Self::Http { granted: false, .. })
     }
 
     pub(crate) fn name(&self) -> &str {
@@ -64,7 +82,9 @@ impl McpServerSpec {
 
     pub(crate) fn http_parts(&self) -> Option<(&str, &str, &str)> {
         match self {
-            Self::Http { name, url, token } => Some((name, url, token)),
+            Self::Http {
+                name, url, token, ..
+            } => Some((name, url, token)),
             Self::Stdio { .. } => None,
         }
     }

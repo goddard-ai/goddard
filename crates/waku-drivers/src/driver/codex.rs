@@ -332,7 +332,9 @@ fn configure_computer_use_command(
             .arg(DISABLE_EXTERNAL_COMPUTER_USE_SKILL);
     }
     for server in servers {
-        if let Some((_, _, token)) = server.http_parts() {
+        if !server.http_access_denied()
+            && let Some((_, _, token)) = server.http_parts()
+        {
             command.env("GODDARD_MCP_PROXY_TOKEN", token);
         }
         command.args(crate::integrations::deliver::codex_config_args(server));
@@ -4014,6 +4016,42 @@ mod tests {
         assert!(is_visible_stderr_notice(
             "Error: error loading default config after config error: invalid transport"
         ));
+    }
+
+    #[test]
+    fn denied_http_servers_do_not_inject_credentials_into_codex() {
+        let denied = super::super::McpServerSpec::http(
+            "goddard_notion",
+            "http://127.0.0.1:9/mcp/notion",
+            "denied-token",
+        )
+        .with_http_access(false);
+        let mut command = Command::new("/usr/bin/true");
+        configure_computer_use_command(&mut command, false, &[denied.clone()]);
+        assert!(
+            command
+                .get_args()
+                .any(|arg| arg == "mcp_servers.goddard_notion.enabled=false")
+        );
+        assert!(
+            !command
+                .get_envs()
+                .any(|(name, _)| name == "GODDARD_MCP_PROXY_TOKEN")
+        );
+
+        let allowed = super::super::McpServerSpec::http(
+            "goddard_linear",
+            "http://127.0.0.1:9/mcp/linear",
+            "allowed-token",
+        );
+        // A denied entry after a permitted one must not replace its token.
+        configure_computer_use_command(&mut command, false, &[allowed, denied]);
+        assert!(
+            command
+                .get_envs()
+                .any(|(name, value)| name == "GODDARD_MCP_PROXY_TOKEN"
+                    && value == Some(std::ffi::OsStr::new("allowed-token")))
+        );
     }
 
     #[test]

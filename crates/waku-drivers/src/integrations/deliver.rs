@@ -324,6 +324,18 @@ pub(super) fn write_atomic_json(path: &PathBuf, document: &Value) -> anyhow::Res
 /// Codex launch flags for one integration: the URL and an env-var-referenced
 /// bearer, so the token stays out of argv.
 pub(crate) fn codex_config_args(server: &McpServerSpec) -> Vec<String> {
+    // Merely omitting a denied server could expose an inherited entry carrying
+    // a broader credential. Disable it explicitly without delivering a token.
+    if server.http_access_denied() {
+        let (name, url, _) = server.http_parts().expect("denied HTTP server");
+        // Codex validates the transport even when the server is disabled.
+        return vec![
+            "-c".to_owned(),
+            format!("mcp_servers.{name}.url={url}"),
+            "-c".to_owned(),
+            format!("mcp_servers.{name}.enabled=false"),
+        ];
+    }
     let mut args = Vec::new();
     if let Some((name, command, server_args, env)) = server.stdio_parts() {
         let args_toml = toml::Value::Array(
@@ -353,6 +365,8 @@ pub(crate) fn codex_config_args(server: &McpServerSpec) -> Vec<String> {
             format!("mcp_servers.{name}.url={url}"),
             "-c".to_owned(),
             format!("mcp_servers.{name}.bearer_token_env_var=GODDARD_MCP_PROXY_TOKEN"),
+            "-c".to_owned(),
+            format!("mcp_servers.{name}.enabled=true"),
         ]);
     }
     args
