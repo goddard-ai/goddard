@@ -1000,8 +1000,8 @@ pub(super) fn session_dormant(
     now.saturating_sub(sidebar_session_timestamp(session)) >= threshold
 }
 
-/// The ordering preference's sort key. Date groups bucket by
-/// `sidebar_session_timestamp` instead; see `date_sidebar_groups`.
+/// The ordering preference's sort key. Date grouping uses its own placement
+/// rules in `date_sidebar_groups`.
 fn sidebar_ordering_timestamp(session: &AgentSession, ordering: SidebarOrdering) -> u64 {
     match ordering {
         SidebarOrdering::LastUpdated => sidebar_session_timestamp(session),
@@ -1014,14 +1014,17 @@ fn sort_sidebar_sessions(sessions: &mut Vec<&AgentSession>, ordering: SidebarOrd
         .sort_by_key(|session| std::cmp::Reverse(sidebar_ordering_timestamp(session, ordering)));
 }
 
-/// Date buckets always follow last-updated recency, independent of the
-/// ordering preference: a task created last week but replied to today still
-/// lands under Today, sorted within the group by the ordering's key.
+/// Busy tasks stay in Today across the day boundary. Other tasks are grouped
+/// by activity date. The ordering preference sorts tasks within each group.
 fn date_sidebar_groups(sessions: &[&AgentSession], dates: SidebarDateContext) -> [Vec<Uuid>; 6] {
     let mut grouped_sessions: [Vec<Uuid>; 6] = std::array::from_fn(|_| Vec::new());
     for &session in sessions {
-        grouped_sessions[session_date_group(sidebar_session_timestamp(session), dates).index()]
-            .push(session.id);
+        let group = if session.is_busy() {
+            SessionDateGroup::Today
+        } else {
+            session_date_group(sidebar_session_timestamp(session), dates)
+        };
+        grouped_sessions[group.index()].push(session.id);
     }
     grouped_sessions
 }
@@ -4282,7 +4285,8 @@ impl Waku {
     /// fingerprint is an allocation-free scan of exactly what
     /// [`Self::sidebar_rows`] reads: started sessions with their project and
     /// recency, the presentation preferences, the collapsed-group set,
-    /// the local grouping day, each session's elapsed days, and derived dormancy.
+    /// the local grouping day, each session's elapsed days and busy state for
+    /// Date grouping, and derived dormancy.
     pub(super) fn sidebar_rows_cached(&self) -> Rc<Vec<SidebarRow>> {
         let dates = SidebarDateContext::new(Local::now(), self.state.sidebar_day_start_hour);
         let now = dates.now;
@@ -4358,6 +4362,7 @@ impl Waku {
             fingerprint = mix_uuid(fingerprint, session.project_id);
             fingerprint = mix(fingerprint, sidebar_session_timestamp(session));
             if self.state.sidebar_grouping == SidebarGrouping::Date {
+                fingerprint = mix(fingerprint, u64::from(session.is_busy()));
                 // Crossing an elapsed-day boundary must invalidate the rows
                 // even when neither the session nor the local date changes.
                 fingerprint = mix(
@@ -9934,6 +9939,34 @@ mod tests {
         assert_eq!(
             groups[SessionDateGroup::Yesterday.index()],
             vec![quiet_yesterday.id]
+        );
+    }
+
+    #[test]
+    fn date_groups_keep_running_tasks_in_today_across_day_boundary() {
+        let boundary = Local
+            .with_ymd_and_hms(2026, 8, 12, 4, 0, 0)
+            .earliest()
+            .unwrap();
+        let before_boundary = boundary - chrono::Duration::minutes(1);
+        let mut session = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
+        session.created_at = before_boundary.timestamp() as u64;
+        session.last_reply_at = Some(session.created_at);
+        session.status = SessionStatus::Working;
+
+        let before = date_sidebar_groups(&[&session], SidebarDateContext::new(before_boundary, 4));
+        let dates = SidebarDateContext::new(boundary, 4);
+        let after = date_sidebar_groups(&[&session], dates);
+        assert_eq!(before[SessionDateGroup::Today.index()], vec![session.id]);
+        assert_eq!(after[SessionDateGroup::Today.index()], vec![session.id]);
+        assert!(after[SessionDateGroup::Yesterday.index()].is_empty());
+
+        session.status = SessionStatus::Idle;
+        let settled = date_sidebar_groups(&[&session], dates);
+        assert!(settled[SessionDateGroup::Today.index()].is_empty());
+        assert_eq!(
+            settled[SessionDateGroup::Yesterday.index()],
+            vec![session.id]
         );
     }
 
