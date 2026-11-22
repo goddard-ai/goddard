@@ -6852,8 +6852,16 @@ impl Waku {
             .id(SharedString::from(format!("session-{}", session.id)))
             .debug_selector(|| format!("session-row-{}", session.id))
             .relative()
+            // GPUI also reports hover after layout moves a row under a
+            // stationary pointer, so the actions can take space on the next frame.
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                if *hovered {
+                    this.sidebar_hovered_session = Some(session_id);
+                } else if this.sidebar_hovered_session == Some(session_id) {
+                    this.sidebar_hovered_session = None;
+                }
                 this.set_transcript_preload_hover(session_id, *hovered, cx);
+                cx.notify();
             }))
             .w_full()
             .min_w_0()
@@ -6889,6 +6897,7 @@ impl Waku {
                 session_id,
                 grouped_by_project,
                 group_alt,
+                Some(self.sidebar_hovered_session == Some(session_id)),
                 cx,
             ))
             .when(!renaming, |element| {
@@ -7478,6 +7487,7 @@ impl Waku {
         session_id: Uuid,
         grouped_by_project: bool,
         group_alt: bool,
+        sidebar_hovered: Option<bool>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         // Group-local Option stacks with a physical hold — either one swaps
@@ -7695,7 +7705,12 @@ impl Waku {
             .justify_center()
             .cursor_default()
             .opacity(0.0)
-            .group_hover(group_name.clone(), |style| style.w(px(20.0)).opacity(1.0))
+            .when(sidebar_hovered == Some(true), |element| {
+                element.w(px(20.0)).opacity(1.0)
+            })
+            .when(sidebar_hovered.is_none(), |element| {
+                element.group_hover(group_name.clone(), |style| style.w(px(20.0)).opacity(1.0))
+            })
             .focus_visible(|style| style.w(px(20.0)).opacity(1.0).bg(theme.focus_highlight()))
             .hover(|style| style.bg(theme.overlay))
             .active(|style| style.bg(theme.overlay_strong))
@@ -7741,7 +7756,12 @@ impl Waku {
             .justify_center()
             .cursor_default()
             .opacity(0.0)
-            .group_hover(group_name.clone(), |style| style.w(px(20.0)).opacity(1.0))
+            .when(sidebar_hovered == Some(true), |element| {
+                element.w(px(20.0)).opacity(1.0)
+            })
+            .when(sidebar_hovered.is_none(), |element| {
+                element.group_hover(group_name.clone(), |style| style.w(px(20.0)).opacity(1.0))
+            })
             .focus_visible(|style| style.w(px(20.0)).opacity(1.0).bg(theme.focus_highlight()))
             .hover(|style| style.bg(theme.overlay))
             .active(|style| style.bg(theme.overlay_strong))
@@ -7797,7 +7817,9 @@ impl Waku {
                 }
             }));
         div()
-            .group(group_name.clone())
+            .when(sidebar_hovered.is_none(), |element| {
+                element.group(group_name.clone())
+            })
             .w_full()
             .min_w_0()
             .flex()
@@ -7830,7 +7852,12 @@ impl Waku {
                                 .items_center()
                                 .justify_center()
                                 .gap(px(4.0))
-                                .group_hover(group_name.clone(), |style| style.invisible())
+                                .when(sidebar_hovered == Some(true), |element| {
+                                    element.invisible()
+                                })
+                                .when(sidebar_hovered.is_none(), |element| {
+                                    element.group_hover(group_name.clone(), |style| style.invisible())
+                                })
                                 .when(session.incognito, |element| {
                                     element.child(
                                         div()

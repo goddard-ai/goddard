@@ -3760,6 +3760,7 @@ pub struct Waku {
     /// deferred exit at menu close is suppressed — the overlay stays until
     /// the pointer next enters and leaves it.
     sidebar_peek_action_hold: bool,
+    sidebar_hovered_session: Option<Uuid>,
     /// Pointer is inside the sidebar's bottom strip — the whole footer row,
     /// not just the settings button — which raises the quick-action dock.
     sidebar_dock_zone_hovered: bool,
@@ -8053,6 +8054,7 @@ impl Waku {
                 sidebar_peek: SidebarPeek::Hidden,
                 sidebar_peek_exit_hold: false,
                 sidebar_peek_action_hold: false,
+                sidebar_hovered_session: None,
                 sidebar_dock_zone_hovered: false,
                 sidebar_dock_hovered: false,
                 sidebar_dock_hover_item: None,
