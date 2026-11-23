@@ -8184,6 +8184,7 @@ impl Waku {
             if writes.len() == 1 {
                 self.persist_next_desktop_follow_up(session_id, daemon, cx);
             }
+            cx.notify();
             return;
         }
         let restore_position = persist_follow_up && message.durable;
@@ -8573,7 +8574,12 @@ impl Waku {
         message_id: Uuid,
         cx: &mut Context<Self>,
     ) {
-        if self.pending_desktop_queue_removals.contains(&message_id) {
+        if self.pending_desktop_queue_removals.contains(&message_id)
+            || self
+                .pending_desktop_queue_writes
+                .get(&session_id)
+                .is_some_and(|writes| writes.iter().any(|write| write.id == message_id))
+        {
             return;
         }
         self.paused_desktop_queue_sends.remove(&message_id);

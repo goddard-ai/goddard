@@ -5760,17 +5760,46 @@ impl Waku {
     }
 
     fn has_visible_queued_messages(&self, session: &AgentSession) -> bool {
-        let session_id = session.id;
-        let boss_chat = self.is_boss_chat_session(session_id);
-        session.queued_messages.iter().any(|message| {
-            // A steer parked mid-turn renders at the transcript's end, not
-            // in this card.
-            // Employee notifications stay in the durable queue, where the
-            // daemon waits behind user prompts; they are not Boss chat drafts.
-            (!boss_chat || !message.is_agent_owned())
-                && !super::runtime::queued_message_is_pending_steer(session, message)
-                && (!message.hidden || queued_message_is_continue(message))
-        })
+        self.visible_queued_messages(session).next().is_some()
+    }
+
+    /// Show pending writes in the card without adding them to the queue
+    /// that dispatch and edit actions operate on.
+    fn visible_queued_messages<'a>(
+        &'a self,
+        session: &'a AgentSession,
+    ) -> impl Iterator<Item = (&'a QueuedMessage, bool)> {
+        let boss_chat = self.is_boss_chat_session(session.id);
+        let pending = self.pending_desktop_queue_writes.get(&session.id);
+        session
+            .queued_messages
+            .iter()
+            .map(move |message| {
+                let optimistic =
+                    pending.is_some_and(|writes| writes.iter().any(|write| write.id == message.id));
+                (message, optimistic)
+            })
+            .chain(
+                pending
+                    .into_iter()
+                    .flatten()
+                    .filter(|message| {
+                        !session
+                            .queued_messages
+                            .iter()
+                            .any(|queued| queued.id == message.id)
+                    })
+                    .map(|message| (message, true)),
+            )
+            .filter(move |(message, _)| {
+                // A steer parked mid-turn renders at the transcript's end, not
+                // in this card.
+                // Employee notifications stay in the durable queue, where the
+                // daemon waits behind user prompts; they are not Boss chat drafts.
+                (!boss_chat || !message.is_agent_owned())
+                    && !super::runtime::queued_message_is_pending_steer(session, message)
+                    && (!message.hidden || queued_message_is_continue(message))
+            })
     }
 
     fn is_boss_chat_session(&self, session_id: Uuid) -> bool {
@@ -5789,10 +5818,10 @@ impl Waku {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let session_id = session.id;
-        if !self.has_visible_queued_messages(session) {
+        let mut messages = self.visible_queued_messages(session).peekable();
+        if messages.peek().is_none() {
             return None;
         }
-        let boss_chat = self.is_boss_chat_session(session_id);
         let theme = Theme::current(cx);
         let steerable = self.session_can_steer(session)
             || (!session.is_busy() && Self::latest_turn_was_user_stopped(session))
@@ -5807,7 +5836,7 @@ impl Waku {
         // rounded corners — so the first rendered row carries the card's top
         // radii itself and only later rows draw a separator.
         let mut rows = 0usize;
-        for message in &session.queued_messages {
+        for (message, optimistic) in messages {
             let message_id = message.id;
             // The parked continue nudge is client work too: it renders as a
             // labelled row with a remove control instead of hiding, so the
@@ -5852,17 +5881,6 @@ impl Waku {
                 rows += 1;
                 continue;
             }
-            if boss_chat && message.is_agent_owned() {
-                continue;
-            }
-            if message.hidden {
-                continue;
-            }
-            // A parked steer's preview trails the working indicator at the
-            // transcript's end — it is not a queue card row.
-            if super::runtime::queued_message_is_pending_steer(session, message) {
-                continue;
-            }
             // A daemon-owned agent prompt is a parked delivery, not a draft:
             // it renders with the agent badge, and the only local action is
             // cancelling it — edit and steer stay client-owned.
@@ -5878,7 +5896,8 @@ impl Waku {
                 waku_protocol::model::atom_visible_text(message.visible_content())
             };
             let retryable = !session.is_busy() && message.durable;
-            let steer_control = ((steerable || retryable) && !agent_owned).then(|| {
+            let interactive = !agent_owned && !optimistic;
+            let steer_control = ((steerable || retryable) && interactive).then(|| {
                 div()
                     .id(SharedString::from(format!(
                         "queued-message-steer-{message_id}"
@@ -5986,7 +6005,7 @@ impl Waku {
                     .items_start()
                     .gap(px(9.0))
                     .cursor_default()
-                    .when(!agent_owned, |row| {
+                    .when(interactive, |row| {
                         row.tab_index(0)
                             .focus_visible(|style| style.bg(theme.focus_highlight()))
                             .hover(|element| element.bg(theme.overlay))
@@ -6007,21 +6026,21 @@ impl Waku {
                     // Three lines is enough to recognise a prompt without
                     // the queue becoming a second transcript.
                     .child(queued_preview_body(message, &content, &theme))
-                    .child(
-                        div()
-                            .h(px(30.0))
-                            .flex()
-                            .items_center()
-                            .gap(px(2.0))
-                            .children(steer_control)
-                            .child(
-                                self.queued_message_remove_button(
+                    .when(!optimistic, |row| {
+                        row.child(
+                            div()
+                                .h(px(30.0))
+                                .flex()
+                                .items_center()
+                                .gap(px(2.0))
+                                .children(steer_control)
+                                .child(self.queued_message_remove_button(
                                     session_id, message_id, &theme, cx,
-                                ),
-                            )
-                            .child(more_control),
-                    )
-                    .when(!agent_owned, |row| {
+                                ))
+                                .child(more_control),
+                        )
+                    })
+                    .when(interactive, |row| {
                         row.on_click(cx.listener(move |this, _, window, cx| {
                             this.edit_queued_message(session_id, message_id, window, cx);
                         }))

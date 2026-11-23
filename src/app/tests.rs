@@ -11688,6 +11688,51 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
+    fn queued_follow_up_is_visible_before_daemon_ack(cx: &mut gpui::TestAppContext) {
+        let (_env, daemon, _supervisor, view, vcx, session_id, _) = model_selection_app(cx, true);
+        let message_id = update_app(vcx, &view, |waku, _, cx| {
+            let session = waku.state.session_mut(session_id).unwrap();
+            session.incognito = false;
+            session.begin_turn("active prompt");
+            session.status = SessionStatus::Working;
+            // This test uses a saved task. Keep the daemon's catalog in
+            // sync so a refresh cannot prune the formerly private fixture.
+            daemon.sessions.lock()[0] = session.clone();
+            *daemon.response_hook.lock() = None;
+            assert!(!waku.queued_messages_visible());
+
+            waku.enqueue_follow_up_submission(
+                session_id,
+                ComposerSubmission::plain("this should show immediately".into()),
+                cx,
+            );
+            let session = waku
+                .state
+                .sessions
+                .iter()
+                .find(|s| s.id == session_id)
+                .unwrap();
+            assert!(session.queued_messages.is_empty());
+            assert!(waku.queued_messages_visible());
+            waku.pending_desktop_queue_writes[&session_id][0].id
+        });
+        wait_for(vcx, &view, |waku| {
+            !waku.pending_desktop_queue_writes.contains_key(&session_id)
+        });
+        read_app(vcx, &view, |waku| {
+            let session = waku
+                .state
+                .sessions
+                .iter()
+                .find(|s| s.id == session_id)
+                .unwrap();
+            assert_eq!(session.queued_messages.len(), 1);
+            assert_eq!(session.queued_messages[0].id, message_id);
+            assert!(waku.queued_messages_visible());
+        });
+    }
+
+    #[gpui::test]
     fn stopped_turn_keeps_follow_ups_until_explicit_steer_finishes(cx: &mut gpui::TestAppContext) {
         let (_env, daemon, _supervisor, view, vcx, session_id, runtime_id) =
             model_selection_app(cx, true);
