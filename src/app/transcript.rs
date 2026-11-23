@@ -683,10 +683,20 @@ impl Waku {
         };
         self.refresh_transcript_row_kinds();
         let row_kinds = self.transcript_row_kinds.borrow();
-        let Some(first_row) = row_kinds
-            .iter()
-            .position(|row| row_turn_id(session, *row) == Some(turn_id))
-        else {
+        let mut live_report_ids = None;
+        let Some(first_row) = row_kinds.iter().position(|row| match *row {
+            TranscriptRowKind::BossTrigger(id) => live_report_ids
+                .get_or_insert_with(|| {
+                    session
+                        .messages
+                        .iter()
+                        .filter(|message| message.turn_id == Some(turn_id))
+                        .map(|message| message.id)
+                        .collect::<HashSet<_>>()
+                })
+                .contains(&id),
+            row => row_turn_id(session, row) == Some(turn_id),
+        }) else {
             return false;
         };
         // The turn runs to the end of the list, so its first row not being
@@ -1641,30 +1651,60 @@ pub(super) fn assistant_response_footer(
         return Some(message.content.clone());
     };
     let rows = turn_rows(session, turn_id);
-    Some(
-        rows[turn_answer_start(session, &rows)..]
-            .iter()
-            .filter_map(|row| match *row {
-                TranscriptRowKind::Message(index) => session.messages.get(index),
-                TranscriptRowKind::TurnBlock(_)
-                | TranscriptRowKind::TurnFold(_)
-                | TranscriptRowKind::ResponseFooter(_, _)
-                | TranscriptRowKind::ChangedFiles(_)
-                | TranscriptRowKind::WorkingIndicator
-                | TranscriptRowKind::BossTrigger(_)
-                | TranscriptRowKind::BossHistory(..)
-                | TranscriptRowKind::BossHistoryBoundary(_)
-                | TranscriptRowKind::HistoryBoundary
-                | TranscriptRowKind::FutureBoundary
-                | TranscriptRowKind::PendingPrompt(_)
-                | TranscriptRowKind::QueuedEmployee
-                | TranscriptRowKind::CounselRecommendation(_) => None,
-            })
-            .filter(|part| !part.content.trim().is_empty())
-            .map(|part| part.content.as_str())
-            .collect::<Vec<_>>()
-            .join("\n\n"),
-    )
+    Some(response_footer_copy(session, &rows))
+}
+
+fn response_footer_copy(session: &AgentSession, rows: &[TranscriptRowKind]) -> String {
+    rows[turn_answer_start(session, rows)..]
+        .iter()
+        .filter_map(|row| match *row {
+            TranscriptRowKind::Message(index) => session.messages.get(index),
+            _ => None,
+        })
+        .filter(|part| !part.content.trim().is_empty())
+        .map(|part| part.content.as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// Precompute an immutable transcript's footers together. Looking up the
+/// final part and answer rows separately for every message rescans the
+/// whole transcript once per reply.
+pub(super) fn archived_response_footers(
+    session: &AgentSession,
+) -> HashMap<usize, (SharedString, u64)> {
+    let rows_by_turn = response_rows_by_turn(session, raw_transcript_row_kinds(session));
+    let mut turns = HashMap::new();
+    for turn in &session.turns {
+        turns.entry(turn.id).or_insert(turn);
+    }
+    let mut footers = HashMap::new();
+    for (id, rows) in rows_by_turn {
+        let turn = turns.get(&id);
+        if turn.is_some_and(|turn| turn.status == TurnStatus::Running) {
+            continue;
+        }
+        let Some(index) = rows.iter().rev().find_map(|row| match *row {
+            TranscriptRowKind::Message(index) => Some(index),
+            _ => None,
+        }) else {
+            continue;
+        };
+        let message = &session.messages[index];
+        if !message.streaming {
+            let time = turn
+                .and_then(|turn| turn.completed_at)
+                .unwrap_or(message.created_at);
+            footers.insert(index, (response_footer_copy(session, &rows).into(), time));
+        }
+    }
+    for (index, message) in session.messages.iter().enumerate() {
+        if message.role == MessageRole::Assistant && message.turn_id.is_none() && !message.streaming
+        {
+            footers.insert(index, (message.content.clone().into(), message.created_at));
+        }
+    }
+    footers
 }
 
 pub(super) fn assistant_response_footer_time(
@@ -1965,6 +2005,33 @@ fn mix_turn_id(hash: u64, turn_id: Option<Uuid>) -> u64 {
     }
 }
 
+fn raw_transcript_row_kinds(session: &AgentSession) -> Vec<TranscriptRowKind> {
+    let anchors = session
+        .transcript_blocks
+        .iter()
+        .map(|block| block.after_message)
+        .collect::<Vec<_>>();
+    transcript_row_kinds(session.messages.len(), &anchors)
+}
+
+fn response_rows_by_turn(
+    session: &AgentSession,
+    raw_rows: impl IntoIterator<Item = TranscriptRowKind>,
+) -> HashMap<Uuid, Vec<TranscriptRowKind>> {
+    // Bucket every turn's rows in one pass: the owner of a row is the turn
+    // id its assistant message or block already carries, and `raw_rows`
+    // order is the transcript order `turn_rows` reproduces. Rebuilding each
+    // turn's list with a full scan instead made the fold O(turns × rows) on
+    // the render thread.
+    let mut rows_by_turn: HashMap<Uuid, Vec<TranscriptRowKind>> = HashMap::new();
+    for row in raw_rows {
+        if let Some(turn_id) = response_row_turn_id(session, row) {
+            rows_by_turn.entry(turn_id).or_default().push(row);
+        }
+    }
+    rows_by_turn
+}
+
 /// A settled turn presents its answer — the trailing run of assistant text —
 /// under a single work summary row standing in for everything that came
 /// before it: reasoning, tool activity and interim commentary alike.
@@ -1982,36 +2049,19 @@ pub(super) fn folded_transcript_row_kinds(
     expanded_turns: &HashSet<Uuid>,
     pending_turn: Option<Uuid>,
 ) -> Vec<TranscriptRowKind> {
-    let anchors = session
-        .transcript_blocks
-        .iter()
-        .map(|block| block.after_message)
-        .collect::<Vec<_>>();
     // Compaction is provider bookkeeping, not transcript content.
-    let raw_rows = transcript_row_kinds(session.messages.len(), &anchors)
-        .into_iter()
-        .filter(|row| match row {
-            TranscriptRowKind::TurnBlock(index) => {
-                let activities = &session.transcript_blocks[*index].activities;
-                activities.is_empty()
-                    || activities
-                        .iter()
-                        .any(|activity| !crate::model::is_context_compaction(activity))
-            }
-            _ => true,
-        })
-        .collect::<Vec<_>>();
-    // Bucket every turn's rows in one pass: the owner of a row is the turn
-    // id its assistant message or block already carries, and `raw_rows`
-    // order is the transcript order `turn_rows` reproduces. Rebuilding each
-    // turn's list with a full scan instead made the fold O(turns × rows) on
-    // the render thread.
-    let mut rows_by_turn: HashMap<Uuid, Vec<TranscriptRowKind>> = HashMap::new();
-    for row in raw_rows.iter().copied() {
-        if let Some(turn_id) = response_row_turn_id(session, row) {
-            rows_by_turn.entry(turn_id).or_default().push(row);
+    let mut raw_rows = raw_transcript_row_kinds(session);
+    raw_rows.retain(|row| match row {
+        TranscriptRowKind::TurnBlock(index) => {
+            let activities = &session.transcript_blocks[*index].activities;
+            activities.is_empty()
+                || activities
+                    .iter()
+                    .any(|activity| !crate::model::is_context_compaction(activity))
         }
-    }
+        _ => true,
+    });
+    let rows_by_turn = response_rows_by_turn(session, raw_rows.iter().copied());
     let mut hidden_rows = HashSet::new();
     let mut fold_anchors = HashMap::new();
     let mut response_footers = HashMap::new();
@@ -2050,6 +2100,7 @@ pub(super) fn folded_transcript_row_kinds(
     // report of a turn collapses into the first one's row, and an accepted
     // steer run shares one row only while no boss output separates it.
     let mut opened_trigger_turns = HashSet::new();
+    let mut trigger_turns = HashMap::new();
     let mut steer_run_open = false;
     let opening_finish_turns = session
         .messages
@@ -2083,6 +2134,7 @@ pub(super) fn folded_transcript_row_kinds(
                 Some(crate::model::ReportTriggerBoundary::Opening) => {
                     if opened_trigger_turns.insert(message.turn_id.unwrap_or(message.id)) {
                         rows.push(TranscriptRowKind::BossTrigger(message.id));
+                        trigger_turns.insert(message.id, message.turn_id);
                     }
                     steer_run_open = false;
                 }
@@ -2096,6 +2148,7 @@ pub(super) fn folded_transcript_row_kinds(
                     }
                     if !steer_run_open {
                         rows.push(TranscriptRowKind::BossTrigger(message.id));
+                        trigger_turns.insert(message.id, message.turn_id);
                         steer_run_open = true;
                     }
                 }
@@ -2132,6 +2185,12 @@ pub(super) fn folded_transcript_row_kinds(
     }
     // Pending steers close the transcript, stacked in the order they parked.
     rows.extend(pending_steer_rows);
+    let folded_row_turn = |row| match row {
+        // A report row carries a message id, so the general lookup would
+        // scan the transcript for every marker in these full-row passes.
+        TranscriptRowKind::BossTrigger(id) => trigger_turns.get(&id).copied().flatten(),
+        row => row_turn_id(session, row),
+    };
 
     // A response with copyable assistant text renders its file summary inside
     // the footer row. Only turns without a footer need a standalone row;
@@ -2154,7 +2213,7 @@ pub(super) fn folded_transcript_row_kinds(
     if !changed_turns.is_empty() {
         let mut last_row_by_turn = HashMap::new();
         for (index, row) in rows.iter().copied().enumerate() {
-            if let Some(turn_id) = row_turn_id(session, row)
+            if let Some(turn_id) = folded_row_turn(row)
                 && changed_turns.contains(&turn_id)
             {
                 last_row_by_turn.insert(turn_id, index);
@@ -2182,7 +2241,7 @@ pub(super) fn folded_transcript_row_kinds(
     if !response_footers.is_empty() {
         let mut last_row_by_turn = HashMap::new();
         for (index, row) in rows.iter().copied().enumerate() {
-            if let Some(turn_id) = row_turn_id(session, row)
+            if let Some(turn_id) = folded_row_turn(row)
                 && response_footers.contains_key(&turn_id)
             {
                 last_row_by_turn.insert(turn_id, index);

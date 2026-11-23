@@ -1,4 +1,5 @@
 //! Read-only, demand-loaded predecessors of the live Boss chat.
+use super::transcript::archived_response_footers;
 use super::*;
 use crate::ui::ActivationExt;
 use waku_client::DaemonKey;
@@ -17,7 +18,7 @@ pub(super) struct BossHistorySession {
     predecessor: Option<Uuid>,
     pub reference_contexts: HashMap<Uuid, crate::model::ReferenceContext>,
     rows: RefCell<Option<BossHistoryRows>>,
-    footers: HashMap<usize, (Option<SharedString>, Option<u64>)>,
+    footers: HashMap<usize, (SharedString, u64)>,
 }
 
 struct BossHistoryRows {
@@ -29,22 +30,7 @@ struct BossHistoryRows {
 
 impl BossHistorySession {
     fn new(session: AgentSession) -> Self {
-        let footers = session
-            .messages
-            .iter()
-            .enumerate()
-            .filter_map(|(index, message)| {
-                (message.role == MessageRole::Assistant).then(|| {
-                    (
-                        index,
-                        (
-                            assistant_response_footer(&session, index).map(SharedString::from),
-                            assistant_response_footer_time(&session, index),
-                        ),
-                    )
-                })
-            })
-            .collect();
+        let footers = archived_response_footers(&session);
         let predecessor = boss_chat_predecessor(&session);
         let mut seen = HashSet::new();
         let mut reference_contexts = HashMap::new();
@@ -583,7 +569,7 @@ impl Waku {
             self.boss_history_session(id)?
                 .footers
                 .get(&index)
-                .cloned()
+                .map(|(copy, time)| (Some(copy.clone()), Some(*time)))
                 .unwrap_or((None, None)),
         )
     }
@@ -655,6 +641,39 @@ mod tests {
         session.push_message(MessageRole::Assistant, format!("Answer to {prompt}"));
         session.finish_active_turn(TurnStatus::Completed);
         session
+    }
+
+    #[test]
+    fn archived_footers_keep_only_the_copyable_answer_and_its_completion_time() {
+        let mut session = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
+        session
+            .messages
+            .push(Message::new(MessageRole::Assistant, "Older reply."));
+        session.messages[0].created_at = 10;
+        session.begin_turn("Check the result");
+        session.push_message(MessageRole::Assistant, "Interim update.");
+        session.push_message(MessageRole::Assistant, " ");
+        session.push_message(MessageRole::Assistant, "First answer part.");
+        session.push_message(MessageRole::Assistant, "Second answer part.");
+        session.finish_active_turn(TurnStatus::Completed);
+        session.turns[0].completed_at = Some(20);
+        session.begin_turn("Keep checking");
+        session.push_message(MessageRole::Assistant, "Working.");
+
+        let history = BossHistorySession::new(session);
+        assert_eq!(
+            history.footers,
+            HashMap::from([
+                (0, (SharedString::from("Older reply."), 10)),
+                (
+                    5,
+                    (
+                        SharedString::from("First answer part.\n\nSecond answer part."),
+                        20
+                    )
+                ),
+            ])
+        );
     }
 
     fn rotate(old: &mut AgentSession, next: &mut AgentSession) {
@@ -1001,10 +1020,7 @@ mod tests {
         assert!(Arc::ptr_eq(&cached, &entry.cached_rows()));
         assert!(Arc::ptr_eq(&navigation, &entry.navigation()));
         assert_eq!(entry.content_index(BossHistoryRow::Message(0)), Some(0));
-        assert_eq!(
-            entry.footers[&1].0.as_ref().map(|text| text.as_ref()),
-            Some("Answer to Old")
-        );
+        assert_eq!(entry.footers[&1].0.as_ref(), "Answer to Old");
     }
 
     #[test]
