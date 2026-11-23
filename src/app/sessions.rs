@@ -1075,7 +1075,11 @@ impl Waku {
         // Dormant containers stay put — the reveal only makes the selected
         // row exist inside them.
         self.reveal_dormant_sidebar_session(session_id, cx);
-        self.reveal_sidebar_session(session_id);
+        if transition == SessionActivationTransition::Handoff {
+            self.reveal_sidebar_handoff(session_id);
+        } else {
+            self.reveal_sidebar_session(session_id);
+        }
         self.pending_session_activation = None;
         self.finish_session_activation(session_id, transition, cx);
     }
@@ -1093,7 +1097,9 @@ impl Waku {
         // session. Back and Forward still match the id the stack recorded.
         let target = self.live_boss_chat_target(session_id).unwrap_or(session_id);
         match transition {
-            SessionActivationTransition::Visit | SessionActivationTransition::Inspect => {
+            SessionActivationTransition::Visit
+            | SessionActivationTransition::Handoff
+            | SessionActivationTransition::Inspect => {
                 // `current` resolves through the same swap: a `/clear`
                 // landing on the successor while the retired chat is still
                 // selected must not record the dead id as a back target —
@@ -3175,7 +3181,11 @@ impl Waku {
             self.state.prefer_starred_when_nothing_unread,
         ) {
             Some(UnreadTarget::Session(session_id)) => {
-                self.request_session_activation(session_id, SessionActivationTransition::Visit, cx);
+                self.request_session_activation(
+                    session_id,
+                    SessionActivationTransition::Handoff,
+                    cx,
+                );
             }
             Some(UnreadTarget::Deliverable(key, deliverable_id)) => {
                 self.open_deliverable_task(key, deliverable_id, cx);
@@ -3534,7 +3544,7 @@ impl Waku {
                 if let Some(next_id) = next {
                     self.request_session_activation(
                         next_id,
-                        SessionActivationTransition::Visit,
+                        SessionActivationTransition::Handoff,
                         cx,
                     );
                 } else {
@@ -3548,7 +3558,7 @@ impl Waku {
             if let Some(session_id) = self.state.selected_session {
                 // Activation can change grouping (for example by clearing
                 // attention), so reveal against the final destination rows.
-                self.reveal_sidebar_session(session_id);
+                self.reveal_sidebar_handoff(session_id);
             }
             self.flash_sidebar_session(self.state.selected_session, cx);
         }
@@ -3806,7 +3816,7 @@ impl Waku {
             // session wherever its group placed it.
             let next = self.next_sidebar_session_from_row(landing_row.unwrap_or(0));
             if let Some(next_id) = next {
-                self.request_session_activation(next_id, SessionActivationTransition::Visit, cx);
+                self.request_session_activation(next_id, SessionActivationTransition::Handoff, cx);
             } else {
                 self.compose_new_task(project_id, projectless, window, cx);
             }

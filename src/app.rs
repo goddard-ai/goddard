@@ -2065,6 +2065,8 @@ impl SettingsNavigation {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum SessionActivationTransition {
     Visit,
+    /// Select a replacement for a task that just left the active sidebar.
+    Handoff,
     /// A read-only look at a retained record — history search hits open
     /// archived sources without restoring them to the active list.
     Inspect,
@@ -6506,6 +6508,11 @@ impl Waku {
         let transcript_rows = ListState::new(0, ListAlignment::Bottom, px(2048.0));
         let anchored_transcript_rows = ListState::new(0, ListAlignment::Top, px(2048.0));
         let sidebar_list_state = ListState::new(0, ListAlignment::Top, px(256.0));
+        let sidebar_scrollbar = ScrollbarState::new();
+        sidebar_list_state.set_scroll_handler({
+            let sidebar_scrollbar = sidebar_scrollbar.clone();
+            move |_, _, _| sidebar_scrollbar.record_manual_scroll()
+        });
         let usage_projects_list = ListState::new(0, ListAlignment::Top, px(256.0));
         let branch_picker_list_state = ListState::new(0, ListAlignment::Top, px(152.0));
         let transcript_is_scrolled = Rc::new(Cell::new(false));
@@ -8257,7 +8264,7 @@ impl Waku {
                 transcript_rows,
                 anchored_transcript_rows,
                 sidebar_list_state,
-                sidebar_scrollbar: ScrollbarState::new(),
+                sidebar_scrollbar,
                 sidebar_row_cache: RefCell::new(Vec::new()),
                 sidebar_rows_fingerprint: Cell::new(None),
                 sidebar_rows_snapshot: RefCell::new(Rc::new(Vec::new())),

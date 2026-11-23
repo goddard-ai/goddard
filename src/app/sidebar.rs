@@ -3921,6 +3921,17 @@ impl Waku {
         }
     }
 
+    pub(super) fn reveal_sidebar_handoff(&self, session_id: Uuid) {
+        if self
+            .sidebar_scrollbar
+            .last_manual_scroll()
+            .is_some_and(|last| last.elapsed() < Duration::from_secs(8))
+        {
+            return;
+        }
+        self.reveal_sidebar_session(session_id);
+    }
+
     /// Keep a terminal row visible without disturbing the sidebar when it
     /// is already fully inside the viewport.
     pub(super) fn reveal_sidebar_terminal(&self, terminal_id: Uuid) {

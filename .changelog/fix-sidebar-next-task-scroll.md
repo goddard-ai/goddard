@@ -1,0 +1,1 @@
+- When archiving or moving a task to Dormant opens the next task, the sidebar keeps your scroll position if you scrolled it in the last eight seconds.
