@@ -2917,6 +2917,7 @@ status_markers.aligned: 已对齐
 status_markers.blocked: 受阻
 status_markers.complete: 已完成
 status_markers.answered: 已回答
+status_markers.proposed: 已提出方案
 status_markers.nothing_to_do: 无需处理
 status_markers.pushed_back: 提出异议
 status_markers.drifted: 已偏离

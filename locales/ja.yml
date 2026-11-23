@@ -2965,6 +2965,7 @@ status_markers.aligned: 認識一致
 status_markers.blocked: ブロック中
 status_markers.complete: 完了
 status_markers.answered: 回答済み
+status_markers.proposed: 提案済み
 status_markers.nothing_to_do: 対応不要
 status_markers.pushed_back: 異議あり
 status_markers.drifted: 脱線

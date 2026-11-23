@@ -75,9 +75,25 @@ const ENDING_QUESTION: &str = waku_protocol::eval::TURN_ENDING_QUESTION;
 const ENDING_OTHER_OPTION: &str = waku_protocol::eval::TURN_ENDING_OTHER;
 const INPUT_QUESTION: &str = "awaiting-input-kind";
 const INPUT_OTHER_OPTION: &str = "other";
+const PROPOSAL_ACTION_QUESTION: &str = "proposal-action";
 const PARTIAL_QUESTION: &str = "partial-kind";
 const FAILURE_QUESTION: &str = "failure-kind";
 const VERIFICATION_QUESTION: &str = "verification-kind";
+const PROPOSED_MARKER: StatusMarker = StatusMarker {
+    id: "proposed",
+    label_key: "status_markers.proposed",
+    icon: "icons/compass.svg",
+    tone: MarkerTone::Info,
+    threshold: 0.60,
+    instructions: "The main deliverable is a concrete direction or plan the \
+        user could pursue, including a set of concrete candidate approaches. \
+        The proposed work has not been carried out. Choose this over `answered` \
+        when the user asked what to do and the response proposes what to do. \
+        A suggestion appended to an answer or completed work keeps that ending. \
+        Use `awaiting-input` when the assistant needs approval or a decision \
+        to finish requested work, and `pushed-back` when the turn mainly \
+        declines or redirects requested work.",
+};
 const ENDING_MARKERS: &[StatusMarker] = &[
     StatusMarker {
         id: "complete",
@@ -98,6 +114,7 @@ const ENDING_MARKERS: &[StatusMarker] = &[
         threshold: waku_protocol::eval::TURN_ENDING_ANSWERED_THRESHOLD,
         instructions: waku_protocol::eval::ENDING_ANSWERED,
     },
+    PROPOSED_MARKER,
     StatusMarker {
         id: "nothing-to-do",
         label_key: "status_markers.nothing_to_do",
@@ -276,8 +293,18 @@ pub(super) struct PendingMarkerVerdict {
     pub(super) suggested: Vec<String>,
 }
 
+fn proposal_is_actionable(evaluation: &Evaluation) -> bool {
+    matches!(
+        evaluation.answers.get(PROPOSAL_ACTION_QUESTION),
+        Some(EvalAnswer::Noul { noul }) if *noul >= 0.75
+    )
+}
+
 fn suggested_actions(evaluation: &Evaluation) -> Vec<StatusSuggestedAction> {
     let marker = cleared_markers(evaluation).into_iter().find(|(marker, _)| {
+        if marker.id == "proposed" {
+            return proposal_is_actionable(evaluation);
+        }
         matches!(
             marker.id,
             "go-ahead"
@@ -295,7 +322,7 @@ fn suggested_actions(evaluation: &Evaluation) -> Vec<StatusSuggestedAction> {
     });
     match marker.map(|(marker, _)| marker.id) {
         Some("go-ahead") => vec![StatusSuggestedAction::Proceed],
-        Some("aligned") => vec![StatusSuggestedAction::MakeItHappen],
+        Some("aligned" | "proposed") => vec![StatusSuggestedAction::MakeItHappen],
         Some("decision") | Some("awaiting-input") => vec![StatusSuggestedAction::YouDecide],
         // A typed prompt can't perform the step — it reports it done.
         Some("action-needed") => vec![StatusSuggestedAction::Done],
@@ -329,6 +356,12 @@ fn waiting_for_user_input(evaluation: &Evaluation) -> bool {
             "awaiting-input" | "go-ahead" | "decision" | "details" | "action-needed" | "aligned"
         )
     })
+}
+
+fn reserves_status_suggestion_slot(evaluation: &Evaluation) -> bool {
+    waiting_for_user_input(evaluation)
+        || cleared_subtype(evaluation, ENDING_QUESTION, ENDING_MARKERS)
+            .is_some_and(|(marker, _)| marker.id == "proposed")
 }
 
 /// Old verdicts must not interrupt a newer turn or an already parked goal.
@@ -393,6 +426,7 @@ fn marker_action_signal(markers: &[String], action: &str) -> &'static str {
             // An unfinished turn that the user resumes; a redirected prompt
             // says nothing either way.
             "partial" | "needs-continuation" if action == "keep-going" => confirmed = true,
+            "proposed" if action == "make-it-happen" => confirmed = true,
             "unverified" | "not-tested" if action == "run-tests" => confirmed = true,
             _ => {}
         }
@@ -551,10 +585,29 @@ const STATUS_MARKER_MEASURE_SPAN: usize = 64;
 /// The question map sent with every turn evaluation: one `Choice` for the
 /// ending, conditional subtype choices, plus one `Noul` per flag.
 fn status_marker_questions() -> BTreeMap<String, EvalQuestion> {
-    let mut questions = BTreeMap::from([(
-        ENDING_QUESTION.to_owned(),
-        waku_protocol::eval::turn_ending_question(),
-    )]);
+    let mut ending = waku_protocol::eval::turn_ending_question();
+    if let EvalQuestion::Choice { criteria, .. } = &mut ending {
+        // The desktop marker distinguishes proposals from ordinary answers.
+        // Counsel uses the shared ending question to detect answered turns.
+        criteria.insert(
+            PROPOSED_MARKER.id.to_owned(),
+            Some(PROPOSED_MARKER.instructions.to_owned()),
+        );
+    }
+    let mut questions = BTreeMap::from([(ENDING_QUESTION.to_owned(), ending)]);
+    questions.insert(
+        PROPOSAL_ACTION_QUESTION.to_owned(),
+        EvalQuestion::Noul {
+            instructions: "Is the turn's main deliverable one clearly recommended, \
+                concrete direction the assistant can carry out if asked? Answer no \
+                when alternatives are left open, the user must supply missing \
+                information or act outside the chat first, or the response gives \
+                advice the assistant cannot carry out. A recommended approach may \
+                have several steps or mention alternatives."
+                .to_owned(),
+            criteria: None,
+        },
+    );
     questions.insert(
         INPUT_QUESTION.to_owned(),
         EvalQuestion::Choice {
@@ -1440,10 +1493,8 @@ impl Waku {
                         .cloned()
                         .collect::<Vec<_>>();
                         self.note_marker_verdict(session_id, turn_id, &evaluation, &offered);
-                        // A request for the user's own details or a choice
-                        // still reserves the row so predictions cannot
-                        // suggest continuing past that request.
-                        if !actions.is_empty() || waiting_for_user_input(&evaluation) {
+                        // Preserve an empty row when a verdict rules out generic follow-ups.
+                        if !actions.is_empty() || reserves_status_suggestion_slot(&evaluation) {
                             self.turn_status_suggestions.insert(turn_id, actions);
                         }
                     }
@@ -2033,7 +2084,7 @@ mod tests {
     #[test]
     fn questions_split_the_ending_choice_from_flag_nouls() {
         let questions = status_marker_questions();
-        assert_eq!(questions.len(), FLAG_MARKERS.len() + 5);
+        assert_eq!(questions.len(), FLAG_MARKERS.len() + 6);
         let Some(EvalQuestion::Choice { criteria, .. }) = questions.get(ENDING_QUESTION) else {
             panic!("the ending question must be a choice");
         };
@@ -2306,6 +2357,36 @@ mod tests {
             .map(|(marker, _)| marker.id)
             .collect();
         assert_eq!(ids, ["aligned", "assumed"]);
+    }
+
+    #[test]
+    fn a_proposal_offers_adoption_only_for_one_actionable_recommendation() {
+        let mut verdict = evaluation(BTreeMap::from([(
+            ENDING_QUESTION.to_owned(),
+            ending_choice("proposed", &[("proposed", 0.9), ("answered", 0.1)]),
+        )]));
+        assert_eq!(cleared_markers(&verdict)[0].0.id, "proposed");
+        assert!(reserves_status_suggestion_slot(&verdict));
+        assert!(!waiting_for_user_input(&verdict));
+        assert!(suggested_actions(&verdict).is_empty());
+
+        for (noul, expected) in [
+            (0.30, [].as_slice()),
+            (0.90, [StatusSuggestedAction::MakeItHappen].as_slice()),
+        ] {
+            verdict.answers.insert(
+                PROPOSAL_ACTION_QUESTION.to_owned(),
+                EvalAnswer::Noul { noul },
+            );
+            assert_eq!(suggested_actions(&verdict), expected);
+        }
+
+        verdict.answers.insert(
+            ENDING_QUESTION.to_owned(),
+            ending_choice("answered", &[("answered", 0.9), ("proposed", 0.1)]),
+        );
+        assert!(!reserves_status_suggestion_slot(&verdict));
+        assert!(suggested_actions(&verdict).is_empty());
     }
 
     #[test]

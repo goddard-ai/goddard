@@ -1212,6 +1212,8 @@ status_markers.complete:
   en: Complete
 status_markers.answered:
   en: Answered
+status_markers.proposed:
+  en: Proposed
 status_markers.nothing_to_do:
   en: Nothing to do
 status_markers.pushed_back:
