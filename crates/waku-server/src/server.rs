@@ -2595,7 +2595,10 @@ impl RequestDispatcher {
             )
         {
             (RequestPoolKind::FileTree, &self.file_tree_requests)
-        } else if matches!(&request.command, Command::SaveTaskState { .. }) {
+        } else if matches!(
+            &request.command,
+            Command::SaveTaskState { .. } | Command::SetDesktopQueuedPrompt { .. }
+        ) {
             (RequestPoolKind::TaskSave, &self.task_save_requests)
         } else if let Command::AgentResources { operation } = &request.command {
             if matches!(
@@ -4215,6 +4218,7 @@ fn command_kind(command: &Command) -> &'static str {
         Command::AgentProposeArchive { .. } => "agentProposeArchive",
         Command::AgentMergeSubmit => "agentMergeSubmit",
         Command::CancelQueuedPrompt { .. } => "cancelQueuedPrompt",
+        Command::SetDesktopQueuedPrompt { .. } => "setDesktopQueuedPrompt",
         Command::GetFriends => "getFriends",
         Command::SendFriendRequest { .. } => "sendFriendRequest",
         Command::RespondFriendRequest { .. } => "respondFriendRequest",
@@ -4439,6 +4443,7 @@ fn task_catalog_action(command: &Command) -> TaskCatalogAction {
         | Command::AgentRenameSelf { .. }
         | Command::AgentProposeArchive { .. }
         | Command::CancelQueuedPrompt { .. }
+        | Command::SetDesktopQueuedPrompt { .. }
         // Renames the friend's delivery project, not just their card.
         | Command::SetFriendNickname { .. } => TaskCatalogAction::Changed,
         _ => TaskCatalogAction::None,

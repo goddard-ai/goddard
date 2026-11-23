@@ -580,6 +580,7 @@ struct ComposerSubmission {
     /// the daemon's stored copy included, retires the queue entry in the
     /// same write that records the delivery instead of rehydrating it.
     queued_id: Option<Uuid>,
+    from_durable_queue: bool,
     /// Provider-facing text no transcript renders — the internal "continue"
     /// nudge. Never user input: no title, no restored draft, no bubble.
     hidden: bool,
@@ -629,6 +630,7 @@ impl ComposerSubmission {
             atoms: Vec::new(),
             annotations: Vec::new(),
             queued_id: None,
+            from_durable_queue: false,
             hidden: false,
         }
     }
@@ -652,6 +654,7 @@ impl ComposerSubmission {
         message.atoms = self.message_atoms;
         message.hidden = self.hidden;
         message.configuration = self.configuration;
+        message.durable = self.from_durable_queue;
         // A re-parked submission keeps the chip it came from: the stored
         // queue entry stays the same row delivery will later consume.
         if let Some(queued_id) = self.queued_id {
@@ -684,6 +687,7 @@ impl ComposerSubmission {
             // cleared.
             annotations: Vec::new(),
             queued_id,
+            from_durable_queue: message.durable,
             hidden: message.hidden,
         }
     }
@@ -4544,6 +4548,10 @@ pub struct Waku {
     /// Sets drained into a queued follow-up, keyed by `QueuedMessage::id`;
     /// the message picks them back up when it leaves the queue.
     queued_annotations: HashMap<Uuid, Vec<TranscriptAnnotation>>,
+    pending_desktop_queue_writes: HashMap<Uuid, VecDeque<QueuedMessage>>,
+    pending_desktop_queue_removals: HashSet<Uuid>,
+    paused_desktop_queue_sends: HashSet<Uuid>,
+    desktop_queue_preparations: HashMap<Uuid, ComposerSubmission>,
     /// File annotations from the selected session's draft whose editor does
     /// not exist yet, keyed by workspace-relative path. Seeded into the
     /// editor when the file opens (or comes back with parked panel state);
@@ -8383,6 +8391,10 @@ impl Waku {
                 annotation_press: None,
                 sent_annotations: HashMap::new(),
                 queued_annotations: HashMap::new(),
+                pending_desktop_queue_writes: HashMap::new(),
+                pending_desktop_queue_removals: HashSet::new(),
+                paused_desktop_queue_sends: HashSet::new(),
+                desktop_queue_preparations: HashMap::new(),
                 pending_file_annotations,
                 annotation_ref_hover: None,
                 annotation_ref_sets: RefCell::new(HashMap::new()),

@@ -48,6 +48,47 @@ enum SubmissionRuntime {
     },
 }
 
+fn desktop_queue_command(id: Uuid, message: Option<QueuedMessage>) -> waku_client::Command {
+    waku_client::Command::SetDesktopQueuedPrompt {
+        queued_message_id: id,
+        message: message.map(Box::new),
+    }
+}
+
+/// Keep local follow-ups across a refresh that can race with queue edits.
+/// A message already in the reloaded transcript has left the queue.
+pub(super) fn carry_local_follow_ups(current: Vec<QueuedMessage>, reloaded: &mut AgentSession) {
+    reloaded
+        .queued_messages
+        .retain(QueuedMessage::is_agent_owned);
+    reloaded
+        .queued_messages
+        .extend(current.into_iter().filter(|queued| {
+            !queued.is_agent_owned()
+                && !reloaded
+                    .messages
+                    .iter()
+                    .any(|message| message.id == queued.id)
+        }));
+}
+
+#[cfg(test)]
+#[test]
+fn refreshing_a_task_keeps_the_current_follow_up_order() {
+    let mut reloaded = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
+    let first = QueuedMessage::new("first");
+    let second = QueuedMessage::new("queued after the snapshot");
+    let removed = QueuedMessage::new("removed after the snapshot");
+    let sent = QueuedMessage::new("already sent");
+    let agent = QueuedMessage::agent("daemon prompt", None);
+    reloaded.queued_messages = vec![first.clone(), removed, agent.clone()];
+    let mut delivered = Message::new(MessageRole::User, &sent.content);
+    delivered.id = sent.id;
+    reloaded.messages.push(delivered);
+    carry_local_follow_ups(vec![first.clone(), sent, second.clone()], &mut reloaded);
+    assert_eq!(reloaded.queued_messages, [agent, first, second]);
+}
+
 fn check_submission_runtime(
     daemon: waku_client::DaemonSupervisor,
     session_id: Uuid,
@@ -3765,7 +3806,7 @@ impl Waku {
             return Ok(());
         };
         // Incognito and internal prompts retain their in-memory lifetime.
-        if session.incognito || submission.hidden {
+        if session.incognito || submission.hidden || submission.from_durable_queue {
             return Ok(());
         }
         let id = submission.queued_id.unwrap_or_else(Uuid::new_v4);
@@ -3836,6 +3877,10 @@ impl Waku {
             .remove(&host)
             .unwrap_or_default()
         {
+            if submission.from_durable_queue {
+                self.park_unconfirmed_follow_up(session_id, submission);
+                continue;
+            }
             if self.state.selected_session == Some(session_id) {
                 self.restore_composer_submission(session_id, submission, cx);
                 continue;
@@ -6177,6 +6222,7 @@ impl Waku {
                 atoms: Vec::new(),
                 annotations: Vec::new(),
                 queued_id: None,
+                from_durable_queue: false,
                 hidden: false,
             },
             cx,
@@ -8072,7 +8118,17 @@ impl Waku {
     pub(super) fn enqueue_follow_up_submission(
         &mut self,
         session_id: Uuid,
+        submission: ComposerSubmission,
+        cx: &mut Context<Self>,
+    ) {
+        self.park_follow_up_submission(session_id, submission, true, cx);
+    }
+
+    fn park_follow_up_submission(
+        &mut self,
+        session_id: Uuid,
         mut submission: ComposerSubmission,
+        persist_follow_up: bool,
         cx: &mut Context<Self>,
     ) {
         let session_id = self.resolve_boss_chat_session(session_id);
@@ -8103,10 +8159,45 @@ impl Waku {
         // set parks under the queued id so the follow-up's replies can still
         // resolve its "Annotation N" citations once it sends.
         let annotations = std::mem::take(&mut submission.annotations);
-        let message = submission.into_queued_message();
+        let mut message = submission.into_queued_message();
         if !annotations.is_empty() {
             self.queued_annotations.insert(message.id, annotations);
         }
+        if persist_follow_up
+            && !message.durable
+            && !message.hidden
+            && self.state.sessions.iter().any(|session| {
+                session.id == session_id
+                    && session.has_started()
+                    && !session.incognito
+                    && !session.boss_managed
+                    && !self.session_is_boss_owned(session)
+            })
+            && let Some(daemon) = self.daemon_for_session(session_id)
+        {
+            message.durable = true;
+            let writes = self
+                .pending_desktop_queue_writes
+                .entry(session_id)
+                .or_default();
+            writes.push_back(message);
+            if writes.len() == 1 {
+                self.persist_next_desktop_follow_up(session_id, daemon, cx);
+            }
+            return;
+        }
+        let restore_position = persist_follow_up && message.durable;
+        self.append_queued_follow_up(session_id, message, restore_position);
+        self.save();
+        cx.notify();
+    }
+
+    fn append_queued_follow_up(
+        &mut self,
+        session_id: Uuid,
+        message: QueuedMessage,
+        restore_position: bool,
+    ) {
         if let Some(session) = self.state.session_mut(session_id) {
             // A user's follow-up outranks an automatic goal reminder: pull
             // the parked reminder and let the next resting settle re-decide
@@ -8116,11 +8207,101 @@ impl Waku {
                     .queued_messages
                     .retain(|queued| !goal_dialog::queued_message_is_managed_goal(queued));
             }
-            session.queued_messages.push(message);
+            if !message.durable
+                || (!session
+                    .queued_messages
+                    .iter()
+                    .any(|queued| queued.id == message.id)
+                    && !session.messages.iter().any(|sent| sent.id == message.id))
+            {
+                if restore_position {
+                    // The head was removed to attempt delivery, but another
+                    // turn or attachment won the race. It is still first.
+                    session.queued_messages.insert(0, message);
+                } else {
+                    session.queued_messages.push(message);
+                }
+            }
             session.updated_at = unix_time();
         }
-        self.save();
-        cx.notify();
+    }
+
+    fn persist_next_desktop_follow_up(
+        &mut self,
+        session_id: Uuid,
+        daemon: waku_client::DaemonSupervisor,
+        cx: &mut Context<Self>,
+    ) {
+        let message = self.pending_desktop_queue_writes[&session_id]
+            .front()
+            .expect("queue write is pending")
+            .clone();
+        let client = daemon.client();
+        let request = client.begin_request(
+            session_id,
+            Uuid::nil(),
+            desktop_queue_command(message.id, Some(message)),
+        );
+        cx.spawn(async move |waku, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let response = request?.wait()?;
+                    anyhow::ensure!(
+                        matches!(response, waku_client::ResponsePayload::Ack),
+                        "invalid queue acknowledgement"
+                    );
+                    Ok::<_, anyhow::Error>(())
+                })
+                .await;
+            let _ = waku.update(cx, |waku, cx| {
+                let writes = waku
+                    .pending_desktop_queue_writes
+                    .get_mut(&session_id)
+                    .expect("queue write is pending");
+                let message = writes.pop_front().expect("queue write is pending");
+                let has_more = !writes.is_empty();
+                if !has_more {
+                    waku.pending_desktop_queue_writes.remove(&session_id);
+                }
+                match result {
+                    Ok(()) => waku.append_queued_follow_up(session_id, message, false),
+                    Err(error) => {
+                        let project_id = waku
+                            .state
+                            .sessions
+                            .iter()
+                            .find(|session| session.id == session_id)
+                            .map(|session| session.project_id);
+                        if let Some(project_id) = project_id {
+                            let annotations = waku
+                                .queued_annotations
+                                .remove(&message.id)
+                                .unwrap_or_default();
+                            let mut submission = ComposerSubmission::from_queued_message(message);
+                            submission.from_durable_queue = false;
+                            submission.annotations = annotations;
+                            waku.recover_runtime_submissions(
+                                session_id,
+                                project_id,
+                                VecDeque::from([submission]),
+                                cx,
+                            );
+                        }
+                        waku.show_toast(format!(
+                            "Could not confirm the follow-up was queued: {error}"
+                        ));
+                    }
+                }
+                if has_more {
+                    waku.persist_next_desktop_follow_up(session_id, daemon, cx);
+                } else {
+                    waku.drain_queued_message(session_id, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(super) fn enqueue_steer_follow_up_submission(
@@ -8131,7 +8312,7 @@ impl Waku {
     ) {
         let queued_id = submission.queued_id.unwrap_or_else(Uuid::new_v4);
         submission.queued_id = Some(queued_id);
-        self.enqueue_follow_up_submission(session_id, submission, cx);
+        self.park_follow_up_submission(session_id, submission, false, cx);
         let Some(session) = self.state.session_mut(session_id) else {
             return;
         };
@@ -8161,7 +8342,7 @@ impl Waku {
         // the parked prompt and the `queuedMessagesChanged` echo removes the
         // row here. Mutating locally would only hide a prompt that still
         // delivers.
-        if self
+        let message = self
             .state
             .sessions
             .iter()
@@ -8172,9 +8353,13 @@ impl Waku {
                     .iter()
                     .find(|message| message.id == message_id)
             })
-            .is_some_and(|message| message.is_agent_owned())
-        {
+            .cloned();
+        if message.as_ref().is_some_and(QueuedMessage::is_agent_owned) {
             self.cancel_queued_agent_prompt(session_id, message_id, cx);
+            return;
+        }
+        if message.is_some_and(|message| message.durable) {
+            self.request_desktop_queue_removal(session_id, message_id, false, cx);
             return;
         }
         if let Some(session) = self.state.session_mut(session_id) {
@@ -8229,6 +8414,17 @@ impl Waku {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.state.sessions.iter().any(|session| {
+            session.id == session_id
+                && session
+                    .queued_messages
+                    .iter()
+                    .any(|message| message.id == message_id && message.durable)
+        }) {
+            self.request_desktop_queue_removal(session_id, message_id, true, cx);
+            self.focus_queued_message_composer(session_id, window, cx);
+            return;
+        }
         let Some(message) = self.state.session_mut(session_id).and_then(|session| {
             let index = session
                 .queued_messages
@@ -8251,6 +8447,17 @@ impl Waku {
             .remove(&message_id)
             .unwrap_or_default();
         self.restore_composer_submission(session_id, submission, cx);
+        self.focus_queued_message_composer(session_id, window, cx);
+        self.save();
+        cx.notify();
+    }
+
+    fn focus_queued_message_composer(
+        &self,
+        session_id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // The restored draft lands in the composer the message was queued
         // from — a side chat's lane when one holds the session's composer.
         let focus_handle = self
@@ -8259,8 +8466,101 @@ impl Waku {
             .map(|chat| chat.composer.read(cx).focus())
             .unwrap_or_else(|| self.composer_focus(cx));
         window.focus(&focus_handle, cx);
-        self.save();
-        cx.notify();
+    }
+
+    fn request_desktop_queue_removal(
+        &mut self,
+        session_id: Uuid,
+        message_id: Uuid,
+        edit: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(daemon) = self.daemon_for_session(session_id) else {
+            self.show_toast(tr!("errors.daemon_disconnected"));
+            return;
+        };
+        if !self.pending_desktop_queue_removals.insert(message_id) {
+            return;
+        }
+        let editing = edit
+            .then(|| {
+                self.state
+                    .sessions
+                    .iter()
+                    .find(|session| session.id == session_id)
+                    .and_then(|session| {
+                        session
+                            .queued_messages
+                            .iter()
+                            .find(|message| message.id == message_id)
+                            .map(|message| (session.project_id, message.clone()))
+                    })
+            })
+            .flatten();
+        cx.spawn(async move |waku, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    daemon.client().request(
+                        session_id,
+                        Uuid::nil(),
+                        desktop_queue_command(message_id, None),
+                    )
+                })
+                .await;
+            let _ = waku.update(cx, |waku, cx| {
+                waku.pending_desktop_queue_removals.remove(&message_id);
+                match result {
+                    Ok(waku_client::ResponsePayload::Ack) => {
+                        if let Some(session) = waku.state.session_mut(session_id) {
+                            session
+                                .queued_messages
+                                .retain(|message| message.id != message_id);
+                            session.messages.retain(|message| message.id != message_id);
+                        }
+                        let annotations = waku
+                            .queued_annotations
+                            .remove(&message_id)
+                            .unwrap_or_default();
+                        waku.paused_desktop_queue_sends.remove(&message_id);
+                        if let Some((project_id, message)) = editing {
+                            let mut submission = ComposerSubmission::from_queued_message(message);
+                            submission.queued_id = None;
+                            submission.from_durable_queue = false;
+                            submission.annotations = annotations;
+                            if waku
+                                .side_chat_composers
+                                .get(&session_id)
+                                .is_some_and(|chat| {
+                                    chat.composer.read(cx).content(cx).is_empty()
+                                        && chat.atoms.is_empty()
+                                        && chat.attachments.is_empty()
+                                })
+                            {
+                                waku.restore_composer_submission(session_id, submission, cx);
+                            } else {
+                                waku.recover_runtime_submissions(
+                                    session_id,
+                                    project_id,
+                                    VecDeque::from([submission]),
+                                    cx,
+                                );
+                            }
+                        }
+                    }
+                    result => {
+                        let error = result
+                            .err()
+                            .map(|error| error.to_string())
+                            .unwrap_or_else(|| "invalid queue acknowledgement".into());
+                        waku.show_toast(tr!("composer.remove_followup_failed", error = error));
+                    }
+                }
+                waku.drain_queued_message(session_id, cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Deliver a queued follow-up into the running turn right away instead of
@@ -8273,6 +8573,10 @@ impl Waku {
         message_id: Uuid,
         cx: &mut Context<Self>,
     ) {
+        if self.pending_desktop_queue_removals.contains(&message_id) {
+            return;
+        }
+        self.paused_desktop_queue_sends.remove(&message_id);
         if self.state.sessions.iter().any(|session| {
             session.id == session_id
                 && !session.is_busy()
@@ -8342,6 +8646,8 @@ impl Waku {
     pub(super) fn drain_queued_message(&mut self, session_id: Uuid, cx: &mut Context<Self>) {
         if self.response_fork_preparations.contains_key(&session_id)
             || self.provider_switch_in_flight.contains(&session_id)
+            || self.pending_desktop_queue_writes.contains_key(&session_id)
+            || self.runtime_submission_checks.contains_key(&session_id)
         {
             return;
         }
@@ -8396,8 +8702,12 @@ impl Waku {
             || self.session_is_draining_cancel(session_id)
         {
             if self.runtime_attach_pending.contains(&session_id)
-                || (self.stopped_queue_sends.contains_key(&session_id)
-                    && self.ending_checkpoint_pending(session_id))
+                || (self.ending_checkpoint_pending(session_id)
+                    && (self.stopped_queue_sends.contains_key(&session_id)
+                        || session
+                            .queued_messages
+                            .iter()
+                            .any(|message| message.durable)))
             {
                 self.defer_queue_drain(session_id);
             }
@@ -8408,6 +8718,8 @@ impl Waku {
         // deliver once the daemon's own drain fires.
         let stopped = Self::latest_turn_was_user_stopped(session);
         let requested = self.stopped_queue_sends.remove(&session_id);
+        let pending_removals = &self.pending_desktop_queue_removals;
+        let paused = &self.paused_desktop_queue_sends;
         let Some(message) = self.state.session_mut(session_id).and_then(|session| {
             let explicitly_requested = requested.as_ref().and_then(|ids| {
                 session
@@ -8424,6 +8736,12 @@ impl Waku {
                     .iter()
                     .position(|queued| !queued.is_agent_owned())
             })?;
+            let queued = &session.queued_messages[index];
+            if pending_removals.contains(&queued.id)
+                || (explicitly_requested.is_none() && paused.contains(&queued.id))
+            {
+                return None;
+            }
             Some(session.queued_messages.remove(index))
         }) else {
             return;
@@ -8561,6 +8879,10 @@ impl Waku {
             && self.composer_attachments.is_empty()
             && self.composer_inline_atoms.is_empty();
         for submission in submissions.into_iter().rev() {
+            if submission.from_durable_queue {
+                self.park_unconfirmed_follow_up(session_id, submission);
+                continue;
+            }
             if submission.hidden {
                 continue;
             }
@@ -8585,6 +8907,29 @@ impl Waku {
             }
         }
         self.save();
+    }
+
+    pub(super) fn park_unconfirmed_follow_up(
+        &mut self,
+        session_id: Uuid,
+        mut submission: ComposerSubmission,
+    ) {
+        let Some(session) = self.state.session_mut(session_id) else {
+            return;
+        };
+        let annotations = std::mem::take(&mut submission.annotations);
+        let message = submission.into_queued_message();
+        if !annotations.is_empty() {
+            self.queued_annotations.insert(message.id, annotations);
+        }
+        self.paused_desktop_queue_sends.insert(message.id);
+        if !session
+            .queued_messages
+            .iter()
+            .any(|queued| queued.id == message.id)
+        {
+            session.queued_messages.insert(0, message);
+        }
     }
 
     pub(super) fn cancel_session_turn(&mut self, session_id: Uuid, cx: &mut Context<Self>) {
@@ -8673,13 +9018,16 @@ impl Waku {
                 self.transcript_views.remove(&session_id);
                 self.cancel_drains.remove(&session_id);
                 self.mark_background_work_lost(session_id);
-                if let Some(session) = session {
+                if let Some(mut session) = session {
                     let index = self
                         .state
                         .sessions
                         .iter()
                         .position(|session| session.id == session_id)
                         .expect("unchanged task exists");
+                    let follow_ups =
+                        std::mem::take(&mut self.state.sessions[index].queued_messages);
+                    carry_local_follow_ups(follow_ups, &mut session);
                     self.state.sessions[index] = session;
                     self.stale_task_details.remove(&session_id);
                 }
@@ -8691,8 +9039,20 @@ impl Waku {
                 if has_runtime {
                     // The existing attachment path serializes subscription
                     // creation. Preserve user order while it binds the new owner.
+                    let mut durable = Vec::new();
                     for submission in submissions {
-                        self.enqueue_follow_up_submission(session_id, submission, cx);
+                        if submission.from_durable_queue {
+                            durable.push(submission);
+                        } else {
+                            self.enqueue_follow_up_submission(session_id, submission, cx);
+                        }
+                    }
+                    for submission in durable.into_iter().rev() {
+                        let queued_id = submission.queued_id;
+                        self.park_unconfirmed_follow_up(session_id, submission);
+                        if let Some(id) = queued_id {
+                            self.paused_desktop_queue_sends.remove(&id);
+                        }
                     }
                     self.start_runtime_attachment(session_id, cx);
                     self.defer_queue_drain(session_id);
@@ -8728,13 +9088,20 @@ impl Waku {
             .iter()
             .any(|session| session.id == session_id && !self.session_detail_is_ready(session))
         {
-            self.restore_composer_submission(session_id, submission, cx);
+            if submission.from_durable_queue {
+                self.park_unconfirmed_follow_up(session_id, submission);
+            } else {
+                self.restore_composer_submission(session_id, submission, cx);
+            }
             self.ensure_session_loaded(session_id, cx);
             cx.notify();
             return;
         }
         self.capture_submission_configuration(session_id, &mut submission);
         if self.response_fork_preparations.contains_key(&session_id) {
+            if submission.from_durable_queue {
+                self.park_unconfirmed_follow_up(session_id, submission);
+            }
             return;
         }
         // A fresh send supersedes whatever the sign-in gate parked — the
@@ -8910,7 +9277,10 @@ impl Waku {
             .or_else(|| self.boss_ui.projects.get(&project_id))
             .cloned()
         else {
-            if selected {
+            if submission.from_durable_queue {
+                self.park_unconfirmed_follow_up(session_id, submission);
+                self.show_toast(tr!("errors.prepare_task_project_not_found"));
+            } else if selected {
                 self.restore_composer_submission(session_id, submission, cx);
                 self.show_toast(tr!("errors.prepare_task_project_not_found"));
             }
@@ -8925,7 +9295,9 @@ impl Waku {
         // reconciliation pass.
         if !projectless && !self.is_remote_project(project_id) && !project.path.is_dir() {
             self.missing_projects.insert(project_id);
-            if selected {
+            if submission.from_durable_queue {
+                self.park_unconfirmed_follow_up(session_id, submission);
+            } else if selected {
                 self.restore_composer_submission(session_id, submission, cx);
             }
             self.show_toast_with_tone(
@@ -9104,6 +9476,10 @@ impl Waku {
                 has_input,
             });
         self.submission_preparations.insert(session_id);
+        if submission.from_durable_queue {
+            self.desktop_queue_preparations
+                .insert(session_id, submission.clone());
+        }
         let stage_slot = Arc::new(AtomicU8::new(SubmissionStage::Workspace as u8));
         self.submission_stages
             .insert(session_id, stage_slot.clone());
@@ -9181,6 +9557,18 @@ impl Waku {
         cx.notify();
 
         let Some(workspace_client) = self.workspace_client_for_session(session_id) else {
+            if let Some(submission) = self.desktop_queue_preparations.remove(&session_id) {
+                if let Some(session) = self.state.session_mut(session_id) {
+                    if let Some(turn_id) = preparation_turn {
+                        session.unwind_unstarted_turn(turn_id);
+                    }
+                    session.status = SessionStatus::Idle;
+                }
+                self.submission_preparations.remove(&session_id);
+                self.submission_stages.remove(&session_id);
+                self.park_unconfirmed_follow_up(session_id, submission);
+                self.refresh_runtime_submission_indicator(session_id, cx);
+            }
             self.show_toast(tr!("errors.daemon_disconnected"));
             return;
         };
@@ -9267,6 +9655,7 @@ impl Waku {
             }
             return;
         }
+        self.desktop_queue_preparations.remove(&session_id);
         let selected = self.transcript_session_id() == Some(session_id);
         let prepared = match prepared {
             Ok(prepared) => prepared,
@@ -9320,7 +9709,10 @@ impl Waku {
                 }
                 eprintln!("could not prepare the workspace for task {session_id}: {error:#}");
                 let needs_recovery = error.downcast_ref::<WorkspaceRecoveryRequired>().is_some();
-                if selected || boss_send || needs_recovery {
+                if submission.from_durable_queue {
+                    self.park_unconfirmed_follow_up(session_id, submission);
+                    self.show_toast(tr!("errors.send_workspace_preparation"));
+                } else if selected || boss_send || needs_recovery {
                     if needs_recovery && !selected && !boss_send {
                         self.enqueue_follow_up_submission(session_id, submission, cx);
                     } else {
@@ -9630,13 +10022,15 @@ impl Waku {
                 let presentation = (!hidden
                     && (driver_prompt != submission.prompt
                         || submission.display_content.is_some()
-                        || !submission.message_atoms.is_empty()))
-                .then(|| waku_client::PromptPresentation {
-                    content: (driver_prompt != submission.prompt)
-                        .then(|| submission.prompt.clone()),
-                    display_content: submission.display_content.clone(),
-                    atoms: submission.message_atoms.clone(),
-                });
+                        || !submission.message_atoms.is_empty()
+                        || submission.from_durable_queue))
+                    .then(|| waku_client::PromptPresentation {
+                        content: (driver_prompt != submission.prompt)
+                            .then(|| submission.prompt.clone()),
+                        display_content: submission.display_content.clone(),
+                        atoms: submission.message_atoms.clone(),
+                        from_durable_queue: submission.from_durable_queue,
+                    });
                 let owner = driver.clone();
                 // Enqueue on the caller's turn so a later Stop or Close
                 // cannot be overtaken by a delayed background send.
@@ -9704,12 +10098,22 @@ impl Waku {
                                             )
                                     });
                                 if refused && let Some(turn_id) = turn_id {
-                                    waku.fail_unstarted_turn(
-                                        session_id,
-                                        turn_id,
-                                        error.to_string(),
-                                        cx,
-                                    );
+                                    if submission.from_durable_queue {
+                                        if let Some(session) = waku.state.session_mut(session_id) {
+                                            session.unwind_unstarted_turn(turn_id);
+                                            session.status = SessionStatus::Idle;
+                                        }
+                                        waku.park_unconfirmed_follow_up(session_id, submission);
+                                        waku.show_toast(error.to_string());
+                                        waku.refresh_runtime_submission_indicator(session_id, cx);
+                                    } else {
+                                        waku.fail_unstarted_turn(
+                                            session_id,
+                                            turn_id,
+                                            error.to_string(),
+                                            cx,
+                                        );
+                                    }
                                 } else if let Some(runtime) = waku.runtimes.get_mut(&session_id) {
                                     runtime.pending_events.push_back(DriverEvent::Error(format!(
                                         "Could not confirm prompt delivery: {error}"
@@ -9787,6 +10191,21 @@ impl Waku {
                 }
                 failed_to_start = true;
                 let message = tr!("errors.start_agent", error = error);
+                if submission.from_durable_queue {
+                    if let Some(session) = self.state.session_mut(session_id) {
+                        if let Some(turn_id) = session.active_turn_id() {
+                            session.unwind_unstarted_turn(turn_id);
+                        }
+                        session.status = SessionStatus::Failed;
+                    }
+                    self.park_unconfirmed_follow_up(session_id, submission);
+                    self.show_toast(message);
+                    self.submission_preparations.remove(&session_id);
+                    self.submission_stages.remove(&session_id);
+                    self.drain_pending_workspace_cleanups(cx);
+                    self.refresh_runtime_submission_indicator(session_id, cx);
+                    return;
+                }
                 if let Some(session) = self.state.session_mut(session_id) {
                     session.status = SessionStatus::Failed;
                     session.push_notice_message(

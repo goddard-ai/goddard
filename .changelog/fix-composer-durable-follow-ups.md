@@ -1,0 +1,1 @@
+- Desktop follow-ups stay queued when you reopen a long task or when its agent runtime changes.

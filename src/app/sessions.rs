@@ -7568,6 +7568,7 @@ impl Waku {
         };
         // The original submission is parked inside the discarded background
         // task, so the unstarted turn's own message rebuilds the draft.
+        let durable = self.desktop_queue_preparations.remove(&session_id);
         let resend = self
             .state
             .sessions
@@ -7594,9 +7595,12 @@ impl Waku {
                 self.transcript_anchor_following.set(false);
             }
             self.splice_transcript_rows_after_visibility_change(&previous_kinds);
-            if let Some((_, _, submission)) = resend {
+            if durable.is_none() && let Some((_, _, submission)) = resend {
                 self.restore_composer_submission(session_id, submission, cx);
             }
+        }
+        if let Some(submission) = durable {
+            self.park_unconfirmed_follow_up(session_id, submission);
         }
         self.drain_pending_workspace_cleanups(cx);
         self.state.mark_session_dirty(session_id);

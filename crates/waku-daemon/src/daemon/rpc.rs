@@ -2,6 +2,75 @@ use super::*;
 use waku_base::request_timing::phase;
 
 impl WakuBackend {
+    fn set_desktop_queued_prompt(
+        &self,
+        session_id: Uuid,
+        id: Uuid,
+        message: Option<crate::model::QueuedMessage>,
+    ) -> anyhow::Result<ResponsePayload> {
+        anyhow::ensure!(!id.is_nil(), "queued prompt requires an id");
+        let mut state = self.task_state.lock();
+        let session = state
+            .session_mut(session_id)
+            .ok_or_else(|| anyhow!("task {session_id} is unknown to the daemon"))?;
+        self.task_store.hydrate(session)?;
+        anyhow::ensure!(
+            !session.incognito && !session.boss_managed && session.has_started(),
+            "task does not support durable desktop follow-ups"
+        );
+        let previous = session.queued_messages.clone();
+        if let Some(mut message) = message {
+            anyhow::ensure!(
+                session.archived_at.is_none()
+                    && message.id == id
+                    && !message.hidden
+                    && !message.is_agent_owned()
+                    && !message.content.trim().is_empty(),
+                "invalid desktop follow-up"
+            );
+            if session.messages.iter().any(|stored| stored.id == id) {
+                return Ok(ResponsePayload::Ack);
+            }
+            message.durable = true;
+            if let Some(existing) = session
+                .queued_messages
+                .iter_mut()
+                .find(|queued| queued.id == id)
+            {
+                anyhow::ensure!(
+                    !existing.is_agent_owned(),
+                    "queued prompt id is already in use"
+                );
+                if existing.durable {
+                    anyhow::ensure!(*existing == message, "queued prompt id was reused");
+                    return Ok(ResponsePayload::Ack);
+                }
+                *existing = message;
+            } else {
+                session.queued_messages.push(message);
+            }
+        } else {
+            session
+                .queued_messages
+                .retain(|queued| queued.id != id || !queued.durable);
+            if session.queued_messages.len() == previous.len() {
+                anyhow::ensure!(
+                    !session.messages.iter().any(|stored| stored.id == id),
+                    "the queued prompt has already been sent"
+                );
+                return Ok(ResponsePayload::Ack);
+            }
+        }
+        state.mark_session_dirty(session_id);
+        if let Err(error) = self.task_store.save(&mut state) {
+            if let Some(session) = state.session_mut(session_id) {
+                session.queued_messages = previous;
+            }
+            return Err(error.into());
+        }
+        Ok(ResponsePayload::Ack)
+    }
+
     fn persist_user_steer_submission(
         &self,
         session_id: Uuid,
@@ -41,7 +110,7 @@ impl WakuBackend {
         {
             anyhow::ensure!(
                 existing.role == crate::model::MessageRole::User
-                    && existing.content == queued.content,
+                    && (queued.durable || existing.content == queued.content),
                 "steer submission id was reused with different content"
             );
             return Ok((queued.id, false));
@@ -52,15 +121,17 @@ impl WakuBackend {
             .find(|message| message.id == queued.id)
         {
             anyhow::ensure!(
-                existing.content == queued.content
-                    && existing.display_content == queued.display_content
-                    && existing.attachments == queued.attachments
-                    && existing.atoms == queued.atoms,
+                (existing.durable && queued.durable)
+                    || (existing.content == queued.content
+                        && existing.display_content == queued.display_content
+                        && existing.attachments == queued.attachments
+                        && existing.atoms == queued.atoms),
                 "steer submission id was reused with different content"
             );
             return Ok((queued.id, true));
         }
 
+        anyhow::ensure!(!queued.durable, "the saved follow-up no longer exists");
         session.queued_messages.push(queued.clone());
         session
             .queued_messages
@@ -1705,6 +1776,9 @@ impl Backend for WakuBackend {
                             merge_stale_session_metadata(existing, session);
                             true
                         } else {
+                            // A daemon restart leaves catalog rows cold.
+                            // Recover the durable queue before replacing detail.
+                            self.task_store.hydrate(existing)?;
                             preserve_daemon_checkpoints(existing, &mut session);
                             preserve_daemon_queued_messages(existing, &mut session);
                             honor_details_pruned(existing, &mut session);
@@ -2910,6 +2984,17 @@ impl Backend for WakuBackend {
             Command::CancelQueuedPrompt { queued_message_id } => {
                 self.cancel_queued_prompt(session_id, queued_message_id, &events)
             }
+            Command::SetDesktopQueuedPrompt {
+                queued_message_id,
+                message,
+            } => {
+                anyhow::ensure!(agent.is_none(), "queue edits require user authority");
+                self.set_desktop_queued_prompt(
+                    session_id,
+                    queued_message_id,
+                    message.map(|message| *message),
+                )
+            }
             command => {
                 // The user's next prompt or steer is the resume the held
                 // deliveries waited for — release the hold.
@@ -3214,6 +3299,16 @@ impl Backend for WakuBackend {
                         "Boss coordination is fenced while an ownership transition is reconciled"
                     );
                     let submitted_message_id = message_id.unwrap_or_else(Uuid::new_v4);
+                    if prompt_stopped
+                        && prompt_presentation
+                            .as_ref()
+                            .is_some_and(|presentation| presentation.from_durable_queue)
+                    {
+                        return Err(waku_protocol::RpcError::configuration_rejected(
+                            "the queued follow-up stayed parked after Stop",
+                        )
+                        .into());
+                    }
                     let transcript_prompt = prompt_presentation
                         .as_ref()
                         .and_then(|presentation| presentation.content.as_ref())

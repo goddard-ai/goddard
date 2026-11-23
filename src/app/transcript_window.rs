@@ -769,7 +769,9 @@ impl Waku {
                 let Some(session) = waku.state.session_mut(session_id) else {
                     return;
                 };
+                let follow_ups = std::mem::take(&mut session.queued_messages);
                 let view = materialize_session(session, &window);
+                super::runtime::carry_local_follow_ups(follow_ups, session);
                 waku.transcript_views.insert(session_id, view);
                 waku.transcript_navigation_turns_fingerprint.set(None);
                 waku.sync_transcript_rows();

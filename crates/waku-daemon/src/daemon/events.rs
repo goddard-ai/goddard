@@ -37,6 +37,28 @@ pub(super) fn record_event_with_prompt(
         return Ok(());
     };
     task_store.hydrate(session)?;
+    let durable_submission = if let DriverEvent::PromptSubmitted { message_id, .. } = event
+        && presentation.is_some_and(|presentation| presentation.from_durable_queue)
+    {
+        anyhow::ensure!(
+            session
+                .queued_messages
+                .iter()
+                .any(|queued| queued.id == *message_id && queued.durable),
+            "the saved follow-up was already sent or removed"
+        );
+        if session.active_turn_id().is_some() {
+            return Err(waku_protocol::RpcError::configuration_rejected(
+                "the saved follow-up is no longer ready to send",
+            )
+            .into());
+        }
+        // Consumption and the transcript row commit together before an
+        // attempted provider call. A failed write leaves the chip parked.
+        Some(session.clone())
+    } else {
+        None
+    };
     let user_stopped = session.turns.last().is_some_and(|turn| {
         turn.status == TurnStatus::Interrupted
             && turn.interruption == Some(crate::model::TurnInterruption::You)
@@ -376,8 +398,15 @@ pub(super) fn record_event_with_prompt(
     }
     session.updated_at = crate::model::unix_time();
     state.mark_session_dirty(session_id);
-    if !stream_projection_event(event) {
-        task_store.save(&mut state)?;
+    if !stream_projection_event(event)
+        && let Err(error) = task_store.save(&mut state)
+    {
+        if let Some(previous) = durable_submission
+            && let Some(session) = state.session_mut(session_id)
+        {
+            *session = previous;
+        }
+        return Err(error.into());
     }
     Ok(())
 }

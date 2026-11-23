@@ -819,6 +819,11 @@ pub enum Command {
     CancelQueuedPrompt {
         queued_message_id: Uuid,
     },
+    /// Persist or delete one desktop follow-up without saving a transcript.
+    SetDesktopQueuedPrompt {
+        queued_message_id: Uuid,
+        message: Option<Box<crate::model::QueuedMessage>>,
+    },
     /// Read the daemon-owned friends document (friend code, friends,
     /// pending requests, transfers). Global command — nil session id.
     GetFriends,
@@ -1236,6 +1241,9 @@ pub struct PromptPresentation {
     pub display_content: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub atoms: Vec<crate::model::MessageAtom>,
+    /// Require the queued message to still exist at the dispatch boundary.
+    #[serde(default, skip_serializing_if = "crate::model::is_false")]
+    pub from_durable_queue: bool,
 }
 
 impl PromptConfiguration {

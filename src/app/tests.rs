@@ -1326,6 +1326,7 @@ fn voice_pad_appends_composer_annotations_atoms_and_attachments() {
         atoms: vec![atom],
         annotations: vec![annotation],
         queued_id: None,
+        from_durable_queue: false,
         hidden: false,
     };
 
@@ -11690,7 +11691,8 @@ mod live_employee_approvals {
     fn stopped_turn_keeps_follow_ups_until_explicit_steer_finishes(cx: &mut gpui::TestAppContext) {
         let (_env, daemon, _supervisor, view, vcx, session_id, runtime_id) =
             model_selection_app(cx, true);
-        let parked = QueuedMessage::new("keep this queued");
+        let mut parked = QueuedMessage::new("keep this queued");
+        parked.durable = true;
         let steer = QueuedMessage::new("send this first");
         let steer_id = steer.id;
         update_app(vcx, &view, |waku, _, cx| {

@@ -1457,6 +1457,10 @@ pub struct QueuedMessage {
     /// field existed — those are all composer-owned, so `User` is default.
     #[serde(default, skip_serializing_if = "QueuedMessageSource::is_user")]
     pub source: QueuedMessageSource,
+    /// Visible desktop follow-up committed by a queue mutation. Transcript
+    /// saves carry a projection of this entry and cannot change it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub durable: bool,
     pub created_at: u64,
 }
 
@@ -1479,6 +1483,7 @@ impl QueuedMessage {
             report_trigger: None,
             outcome_reminder: Vec::new(),
             source: QueuedMessageSource::User,
+            durable: false,
             created_at: unix_time(),
         }
     }

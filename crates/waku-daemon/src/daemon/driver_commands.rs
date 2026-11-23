@@ -211,6 +211,7 @@ pub(super) fn handle_driver_command(
         | Command::AgentComputerUseRun { .. }
         | Command::AgentComputerUseReset
         | Command::CancelQueuedPrompt { .. }
+        | Command::SetDesktopQueuedPrompt { .. }
         | Command::UpsertCustomCommand { .. }
         | Command::RemoveCustomCommand { .. }
         | Command::ListCustomCommands

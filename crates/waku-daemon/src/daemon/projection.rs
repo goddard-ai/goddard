@@ -96,6 +96,10 @@ pub(super) fn preserve_task_view_projection(existing: &AgentSession, incoming: &
             .messages
             .iter()
             .find(|message| message.turn_id == Some(turn.id) && message.role == MessageRole::User)
+        && !existing
+            .queued_messages
+            .iter()
+            .any(|queued| queued.durable && queued.id == prompt.id)
     {
         turns.push(turn.clone());
         messages.push(prompt.clone());
@@ -391,6 +395,7 @@ pub(super) fn merge_stale_session_metadata(existing: &mut AgentSession, incoming
         // daemon-owned either way.
         existing.queued_messages.retain(|queued| {
             queued.is_agent_owned()
+                || queued.durable
                 || incoming
                     .queued_messages
                     .iter()
@@ -401,7 +406,7 @@ pub(super) fn merge_stale_session_metadata(existing: &mut AgentSession, incoming
         // Client saves never create daemon-owned entries: a mirrored agent
         // prompt absent from the daemon's copy was delivered or cancelled,
         // and re-adding it would resurrect — then re-deliver — the prompt.
-        if queued.is_agent_owned() {
+        if queued.is_agent_owned() || queued.durable {
             continue;
         }
         if !existing
@@ -417,21 +422,43 @@ pub(super) fn merge_stale_session_metadata(existing: &mut AgentSession, incoming
 }
 
 /// Client saves never mutate the daemon-owned slice of a follow-up queue:
-/// `existing` entries are the truth, `incoming` agent entries are only
+/// `existing` entries are the truth, `incoming` copies are only
 /// echoes of them. Union them back before the wholesale replace so a
 /// projection written before a mirror arrived cannot erase a parked prompt.
 pub(super) fn preserve_daemon_queued_messages(
     existing: &AgentSession,
     incoming: &mut AgentSession,
 ) {
+    let queued_ids: HashSet<_> = existing
+        .queued_messages
+        .iter()
+        .filter(|queued| queued.durable)
+        .map(|queued| queued.id)
+        .collect();
+    if !queued_ids.is_empty() {
+        // A transcript save cannot turn a provisional prompt into a send.
+        if let Some(turn_id) = incoming.messages.iter().find_map(|message| {
+            if queued_ids.contains(&message.id) {
+                message.turn_id
+            } else {
+                None
+            }
+        }) {
+            incoming.unwind_unstarted_turn(turn_id);
+            incoming.status = existing.status;
+        }
+        incoming
+            .messages
+            .retain(|message| !queued_ids.contains(&message.id));
+    }
     incoming
         .queued_messages
-        .retain(|queued| !queued.is_agent_owned());
+        .retain(|queued| !queued.is_agent_owned() && !queued.durable);
     incoming.queued_messages.extend(
         existing
             .queued_messages
             .iter()
-            .filter(|queued| queued.is_agent_owned())
+            .filter(|queued| queued.is_agent_owned() || queued.durable)
             .cloned(),
     );
     incoming

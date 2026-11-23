@@ -520,6 +520,7 @@ pub(super) fn undelivered_turn_resend(
             atoms: Vec::new(),
             annotations: Vec::new(),
             queued_id: None,
+            from_durable_queue: false,
             hidden: message.hidden,
         },
     ))
@@ -4189,6 +4190,7 @@ impl Waku {
             atoms,
             annotations,
             queued_id: None,
+            from_durable_queue: false,
             hidden: false,
         })
     }
@@ -4540,6 +4542,7 @@ impl Waku {
             atoms,
             annotations,
             queued_id: None,
+            from_durable_queue: false,
             hidden: false,
         })
     }
@@ -5874,7 +5877,8 @@ impl Waku {
             } else {
                 waku_protocol::model::atom_visible_text(message.visible_content())
             };
-            let steer_control = (steerable && !agent_owned).then(|| {
+            let retryable = !session.is_busy() && message.durable;
+            let steer_control = ((steerable || retryable) && !agent_owned).then(|| {
                 div()
                     .id(SharedString::from(format!(
                         "queued-message-steer-{message_id}"
