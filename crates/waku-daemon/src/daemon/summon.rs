@@ -1425,6 +1425,7 @@ impl WakuBackend {
         provider: Option<ProviderKind>,
         model: Option<String>,
         reasoning_effort: Option<String>,
+        service_tier: Option<String>,
         workspace: Option<AgentWorkspace>,
         base_branch: Option<String>,
         adopt_worktree: Option<PathBuf>,
@@ -1490,6 +1491,9 @@ impl WakuBackend {
             "plan": plan, "item": item, "assignmentKind": assignment_kind,
             "needsAttention": needs_attention,
         });
+        if let Some(tier) = &service_tier {
+            fingerprint_fields["serviceTier"] = serde_json::json!(tier);
+        }
         let legacy_fingerprint = serde_json::to_string(&fingerprint_fields)?;
         if let Some(purpose) = purpose {
             fingerprint_fields["purpose"] = serde_json::to_value(purpose)?;
@@ -1540,7 +1544,7 @@ impl WakuBackend {
             model,
             title: Some(employee.identity.name.clone()),
             reasoning_effort,
-            service_tier: None,
+            service_tier: service_tier.clone(),
             context_window: None,
         };
         let resolved = self.resolve_agent_task_selection(
@@ -1570,6 +1574,7 @@ impl WakuBackend {
             provider: resolved.provider,
             model: model_id,
             reasoning_effort: resolved.reasoning_effort.clone(),
+            service_tier,
             prompt: prompt.clone(),
             project: project.clone(),
             workspace,
@@ -1832,7 +1837,7 @@ impl WakuBackend {
                 model: Some(ticket.model.clone()),
                 reasoning_effort: ticket.reasoning_effort.clone(),
                 title: Some(employee.identity.name.clone()),
-                service_tier: None,
+                service_tier: ticket.service_tier.clone(),
                 context_window: None,
             },
             &project_root,
@@ -2448,6 +2453,7 @@ impl WakuBackend {
             ticket.provider = provider;
             ticket.model = model_id.clone();
             ticket.reasoning_effort = effort.clone();
+            ticket.service_tier = None;
             // The turn this reconfigure cut answers with a continuation
             // note behind whatever parked — a never-started shell has no
             // turn to pick back up.
@@ -2696,6 +2702,7 @@ impl WakuBackend {
                 provider,
                 model,
                 reasoning_effort: effort,
+                service_tier: None,
                 prompt: String::new(),
                 project,
                 workspace: Some(workspace),

@@ -38,6 +38,8 @@ fn purpose_cli_preserves_explicit_intent_and_classifies_existing_work() {
                 "/repo",
                 "--purpose",
                 "helping",
+                "--service-tier",
+                "fast",
                 "--assignment-kind",
                 "implementation",
             ],
@@ -80,6 +82,7 @@ fn purpose_cli_preserves_explicit_intent_and_classifies_existing_work() {
         let control = args[1] == "employee";
         let persona = args[1] == "persona";
         let persona_summon = args.contains(&"--persona");
+        let expected_tier = args.contains(&"--service-tier").then_some("fast");
         let daemon = std::thread::spawn(move || {
             for index in 0..if persona_summon { 2 } else { 1 } {
                 let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -156,8 +159,8 @@ fn purpose_cli_preserves_explicit_intent_and_classifies_existing_work() {
                         ));
                     } else {
                         assert!(matches!(operation, BossOperation::Summon {
-                    purpose: Some(EmployeePurpose::Helping), assignment_kind, ..
-                } if assignment_kind == expected_kind));
+                    purpose: Some(EmployeePurpose::Helping), assignment_kind, service_tier, ..
+                } if assignment_kind == expected_kind && service_tier.as_deref() == expected_tier));
                     }
                     BossResult::Saved
                 };

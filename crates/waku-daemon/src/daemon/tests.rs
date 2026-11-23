@@ -8639,6 +8639,7 @@ fn boss_summon_runs_the_employee_in_a_managed_worktree() {
             provider: Some(ProviderKind::Codex),
             model: None,
             reasoning_effort: None,
+            service_tier: None,
             workspace: Some(AgentWorkspace::Worktree),
             base_branch: Some("main".into()),
             adopt_worktree: None,
@@ -8724,6 +8725,7 @@ fn boss_summon_marker_freezes_the_card_identity() {
             provider: Some(ProviderKind::Codex),
             model: None,
             reasoning_effort: None,
+            service_tier: None,
             workspace: None,
             base_branch: None,
             adopt_worktree: None,
@@ -8964,6 +8966,7 @@ impl AdoptFixture {
                 provider: Some(ProviderKind::Codex),
                 model: None,
                 reasoning_effort: None,
+                service_tier: None,
                 workspace,
                 base_branch: Some("main".into()),
                 adopt_worktree,
@@ -9325,6 +9328,7 @@ fn boss_summon_validates_the_requested_reasoning_effort() {
                 provider: Some(ProviderKind::Codex),
                 model: Some(model_id.clone()),
                 reasoning_effort: effort.map(str::to_owned),
+                service_tier: None,
                 workspace: None,
                 base_branch: None,
                 adopt_worktree: None,
@@ -9637,6 +9641,7 @@ fn summon_op(
         provider: Some(provider),
         model: model.map(str::to_owned),
         reasoning_effort: None,
+        service_tier: None,
         workspace: None,
         base_branch: None,
         adopt_worktree: None,
@@ -10704,20 +10709,21 @@ fn a_queued_ticket_dispatches_after_restart() {
     let (backend, boss) = summon_test_backend(&root);
     set_model_policy(&backend, ProviderKind::Codex, "gpt-5.5", 1, 1);
     let (held_task, held) = hold_model_slot(&backend, ProviderKind::Codex, "gpt-5.5");
+    let mut operation = summon_op(
+        &backend,
+        &root,
+        "queued job",
+        ProviderKind::Codex,
+        Some("gpt-5.5"),
+    );
+    let BossOperation::Summon { service_tier, .. } = &mut operation else {
+        unreachable!();
+    };
+    *service_tier = Some("fast".into());
     let BossResult::Summoned {
         session_id, state, ..
     } = backend
-        .handle_boss_operation(
-            Some(boss),
-            summon_op(
-                &backend,
-                &root,
-                "queued job",
-                ProviderKind::Codex,
-                Some("gpt-5.5"),
-            ),
-            &EventSink::detached(),
-        )
+        .handle_boss_operation(Some(boss), operation, &EventSink::detached())
         .expect("at capacity the summon must still be accepted")
     else {
         panic!("expected a summoned result")
@@ -10729,7 +10735,14 @@ fn a_queued_ticket_dispatches_after_restart() {
         .release_admission(held_task, held);
     drop(backend);
 
-    let backend = reopen_backend(&root);
+    let mut backend = reopen_backend(&root);
+    backend.remove_session_shell(session_id);
+    backend.runtime_test_start = Some(Arc::new(|_, options, _| {
+        assert_eq!(options.service_tier.as_deref(), Some("fast"));
+        Ok(DriverHandle::from_control(Arc::new(
+            CaptureDriver::default(),
+        )))
+    }));
     *backend.broker_root.lock() = Some(root.join("broker"));
     backend.run_summon_scheduler();
     let employee = backend.boss.employee(session_id).unwrap();
@@ -17784,6 +17797,7 @@ fn summon_with_tag(
         provider: Some(ProviderKind::Codex),
         model: None,
         reasoning_effort: None,
+        service_tier: None,
         workspace: None,
         base_branch: None,
         adopt_worktree: None,
@@ -20402,6 +20416,7 @@ fn chain_api_validates_every_step_before_acceptance_and_never_launches() {
         provider: ProviderKind::Codex,
         model: "gpt-5.5".into(),
         reasoning_effort: None,
+        service_tier: None,
         permissions: PersonaPermissions::default(),
         resources: Default::default(),
         workspace: AgentWorkspace::Local,
@@ -20844,6 +20859,7 @@ fn chain_test_definition(
                 provider: ProviderKind::Codex,
                 model: "gpt-5.5".into(),
                 reasoning_effort: None,
+                service_tier: None,
                 permissions: waku_protocol::boss::PersonaPermissions::default(),
                 resources: waku_protocol::resources::ResourceSet::default(),
                 workspace: waku_protocol::AgentWorkspace::Worktree,
@@ -20867,6 +20883,7 @@ fn chain_test_definition(
                 provider: ProviderKind::Codex,
                 model: "gpt-5.5".into(),
                 reasoning_effort: None,
+                service_tier: None,
                 permissions: waku_protocol::boss::PersonaPermissions::default(),
                 resources: waku_protocol::resources::ResourceSet::default(),
                 workspace: waku_protocol::AgentWorkspace::Local,
@@ -22154,19 +22171,16 @@ fn chain_restart_recovers_at_admission_and_handoff_boundaries() {
         .boss
         .create_outcome(Some(boss), "Investigate then verify", "Evidence verified")
         .unwrap();
+    let mut definition =
+        chain_test_definition(project, outcome.id, personas[0].id, 0, head.clone());
+    definition.steps[0].service_tier = Some("fast".into());
     let BossResult::State { state } = backend
         .handle_boss_operation(
             Some(boss),
             BossOperation::Chain {
                 action: ChainOperation::Create {
                     request_id: Uuid::new_v4(),
-                    definition: chain_test_definition(
-                        project,
-                        outcome.id,
-                        personas[0].id,
-                        0,
-                        head.clone(),
-                    ),
+                    definition,
                 },
             },
             &EventSink::detached(),
@@ -22181,7 +22195,14 @@ fn chain_restart_recovers_at_admission_and_handoff_boundaries() {
     // Restart after admission but before dispatch — the durable ticket and
     // binding survive; driving replays the same identity, never a second
     // admission.
-    let backend = reopen_backend(&root);
+    let mut backend = reopen_backend(&root);
+    backend.remove_session_shell(first.session_id);
+    backend.runtime_test_start = Some(Arc::new(|_, options, _| {
+        assert_eq!(options.service_tier.as_deref(), Some("fast"));
+        Ok(DriverHandle::from_control(Arc::new(
+            CaptureDriver::default(),
+        )))
+    }));
     backend.drive_chains();
     let document = backend.boss.document();
     // The admission-boundary attempt never executed — no pause, no

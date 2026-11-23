@@ -1,0 +1,1 @@
+- Set an employee’s service tier with `boss summon --service-tier` or the `serviceTier` field on a Boss chain step.

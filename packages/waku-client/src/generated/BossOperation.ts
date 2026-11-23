@@ -46,6 +46,10 @@ personaId: string | null, jobTitle: string, prompt: string, project: string, pro
  */
 reasoningEffort: string | null,
 /**
+ * Omit to inherit the supervisor’s tier when compatible, or use "default" to override it.
+ */
+serviceTier?: string,
+/**
  * Where the employee's checkout runs; `None` uses the project
  * itself, `worktree` forks a daemon-managed Git worktree, and
  * `adopt` hands it a finished employee's worktree (see

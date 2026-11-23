@@ -1149,6 +1149,10 @@ pub struct SummonTicket {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub reasoning_effort: Option<String>,
+    /// The explicit tier override, including "default", for shell recovery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub service_tier: Option<String>,
     /// The assignment as the summoner wrote it — dispatch resolves the
     /// Boss employee wrapper and appends `pending_prompts` in order.
     pub prompt: String,
@@ -3516,6 +3520,10 @@ pub enum BossOperation {
         /// the summon rather than silently applying another effort.
         #[serde(default)]
         reasoning_effort: Option<String>,
+        /// Omit to inherit the supervisor’s tier when compatible, or use "default" to override it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        service_tier: Option<String>,
         /// Where the employee's checkout runs; `None` uses the project
         /// itself, `worktree` forks a daemon-managed Git worktree, and
         /// `adopt` hands it a finished employee's worktree (see

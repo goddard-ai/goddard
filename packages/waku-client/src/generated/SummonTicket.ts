@@ -31,6 +31,10 @@ generation: number,
  */
 provider: ProviderKind, model: string, reasoningEffort?: string,
 /**
+ * The explicit tier override, including "default", for shell recovery.
+ */
+serviceTier?: string,
+/**
  * The assignment as the summoner wrote it — dispatch resolves the
  * Boss employee wrapper and appends `pending_prompts` in order.
  */

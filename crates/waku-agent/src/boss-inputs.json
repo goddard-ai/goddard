@@ -378,6 +378,17 @@
                 }
               ]
             },
+            "serviceTier": {
+              "description": "Provider tier ID. Omit to inherit when compatible, or use default to override it.",
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "workspace": {
               "anyOf": [
                 {
@@ -3046,6 +3057,17 @@
           "type": "string"
         },
         "reasoningEffort": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "serviceTier": {
+          "description": "Provider tier ID. Omit to inherit when compatible, or use default to override it.",
           "anyOf": [
             {
               "type": "string"

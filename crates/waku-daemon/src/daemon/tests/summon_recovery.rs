@@ -241,8 +241,8 @@ fn summon_request_id_survives_retirement_and_restart() {
     assert!(backend.boss.document().employees.is_empty());
     assert_eq!(backend.boss.document().retired_employees.len(), 1);
 
-    if let BossOperation::Summon { prompt, .. } = &mut operation {
-        *prompt = "Different work using the same request ID".into();
+    if let BossOperation::Summon { service_tier, .. } = &mut operation {
+        *service_tier = Some("fast".into());
     }
     let error = backend
         .handle_boss_operation(Some(boss), operation, &EventSink::detached())
