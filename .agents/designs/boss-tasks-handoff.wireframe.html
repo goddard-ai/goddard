@@ -29,8 +29,10 @@
     .meta { display: flex; gap: 5px; color: var(--wf-secondary); font-size: 11px; line-height: 1.4; flex-wrap: wrap; }
     .handoff-task { width: 100%; min-height: 44px; align-content: center; padding: 8px; border-radius: 0; cursor: pointer; }
     .handoff-task:hover { background: var(--wf-inset); }
-    .row-heading { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
-    .row-heading time { color: var(--wf-secondary); font-size: 11px; font-variant-numeric: tabular-nums; }
+    .handoff-meta { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+    .handoff-meta time { color: var(--wf-secondary); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .project { display: inline-flex; align-items: center; gap: 4px; }
+    .project svg { width: 12px; height: 12px; flex: none; }
     .empty { padding: 26px 8px; text-align: center; }
     .empty h2 { margin: 0 0 4px; font-size: 14px; }
     .empty p { margin: 0; color: var(--wf-secondary); }
@@ -40,7 +42,7 @@
   <!-- Proposal: keep the existing outcome list as the default Tasks view.
        Build Needs handoff from employee tasks, including tasks without an outcome.
        Each row represents an employee task, sorted by last activity, newest first.
-       Show the job title, project, linked outcome title when present, and short relative last-activity time.
+       Show the job title once. Below it show the project icon and name, the linked outcome when present, and the short relative time at the far right.
        The whole row opens the employee task.
        Flag only settled attempts with verified changes attributable to the task and no successful
        submission or published deliverable covering those changes. Resolve when the changes are
@@ -58,7 +60,7 @@
       <div class="filters">
         <input type="search" aria-label="Search tasks" placeholder="Search tasks" data-wireframe-id="search">
         <select aria-label="Filter by project" data-wireframe-id="project">
-          <option selected>All projects</option><option>Goddard</option><option>Coreframe</option>
+          <option selected>All projects</option><option>goddard</option><option>coreframe-web</option>
         </select>
       </div>
       <div class="modes" role="group" aria-label="Task view">
@@ -70,20 +72,20 @@
       <section class="section" aria-label="Blocked tasks">
         <h2>Blocked <span class="count">1</span></h2>
         <ul class="rows">
-          <li class="row"><button type="button" class="task"><span class="subject">› Restore saved project filters</span><span class="meta">Goddard · Waiting for review</span></button></li>
+          <li class="row"><button type="button" class="task"><span class="subject">› Keep project settings across launches</span><span class="meta"><span class="project"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 3.2A1.7 1.7 0 0 1 2.7 1.5H5l1.2 1.5h3A1.8 1.8 0 0 1 11 4.8v3.5A1.7 1.7 0 0 1 9.3 10H2.6A1.6 1.6 0 0 1 1 8.4Z"/><path d="M3.5 5.5h5.7A1.8 1.8 0 0 1 11 7.3"/></svg>goddard</span> <span aria-hidden="true">·</span> Waiting for review</span></button></li>
         </ul>
       </section>
       <section class="section" aria-label="Tasks in progress">
         <h2>In progress <span class="count">1</span></h2>
         <ul class="rows">
-          <li class="row"><button type="button" class="task"><span class="subject">› Keep queued tasks visible during Boss rotation</span><span class="meta">Goddard · 1 employee working</span></button></li>
+          <li class="row"><button type="button" class="task"><span class="subject">› Keep queued tasks visible during Boss rotation</span><span class="meta"><span class="project"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 3.2A1.7 1.7 0 0 1 2.7 1.5H5l1.2 1.5h3A1.8 1.8 0 0 1 11 4.8v3.5A1.7 1.7 0 0 1 9.3 10H2.6A1.6 1.6 0 0 1 1 8.4Z"/><path d="M3.5 5.5h5.7A1.8 1.8 0 0 1 11 7.3"/></svg>goddard</span> <span aria-hidden="true">·</span> 1 employee working</span></button></li>
         </ul>
       </section>
       <section class="section" aria-label="Finished tasks">
         <h2>Finished <span class="count">2</span></h2>
         <ul class="rows">
-          <li class="row"><button type="button" class="task"><span class="subject">› Preserve drafts when switching tasks</span><span class="meta">Goddard · Finished 2h ago</span></button></li>
-          <li class="row"><button type="button" class="task"><span class="subject">› Improve form error messages</span><span class="meta">Coreframe · Finished 1d ago</span></button></li>
+          <li class="row"><button type="button" class="task"><span class="subject">› Prevent lost work during task navigation</span><span class="meta"><span class="project"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 3.2A1.7 1.7 0 0 1 2.7 1.5H5l1.2 1.5h3A1.8 1.8 0 0 1 11 4.8v3.5A1.7 1.7 0 0 1 9.3 10H2.6A1.6 1.6 0 0 1 1 8.4Z"/><path d="M3.5 5.5h5.7A1.8 1.8 0 0 1 11 7.3"/></svg>goddard</span> <span aria-hidden="true">·</span> Finished 2h ago</span></button></li>
+          <li class="row"><button type="button" class="task"><span class="subject">› Improve form error messages</span><span class="meta"><span class="project"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.5 3.8 5.5 3.8 9S14.5 18.5 12 21c-2.5-2.5-3.8-5.5-3.8-9S9.5 5.5 12 3Z"/></svg>coreframe-web</span> <span aria-hidden="true">·</span> Finished 1d ago</span></button></li>
         </ul>
       </section>
     </div>
@@ -99,7 +101,7 @@
       <div class="filters">
         <input type="search" aria-label="Search tasks" placeholder="Search tasks" data-wireframe-id="search">
         <select aria-label="Filter by project" data-wireframe-id="project">
-          <option selected>All projects</option><option>Goddard</option><option>Coreframe</option>
+          <option selected>All projects</option><option>goddard</option><option>coreframe-web</option>
         </select>
       </div>
       <div class="modes" role="group" aria-label="Task view">
@@ -111,29 +113,29 @@
       <ul class="rows" aria-label="Tasks confirmed to need handoff" data-wireframe-id="handoff-list">
         <li data-wireframe-id="submit-failed">
           <button type="button" class="task handoff-task">
-            <span class="row-heading">
-              <span class="subject">Fix project filter restoration on launch</span>
+            <span class="subject">Fix project filter restoration on launch</span>
+            <span class="handoff-meta">
+              <span class="meta"><span class="project"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 3.2A1.7 1.7 0 0 1 2.7 1.5H5l1.2 1.5h3A1.8 1.8 0 0 1 11 4.8v3.5A1.7 1.7 0 0 1 9.3 10H2.6A1.6 1.6 0 0 1 1 8.4Z"/><path d="M3.5 5.5h5.7A1.8 1.8 0 0 1 11 7.3"/></svg>goddard</span> <span aria-hidden="true">·</span> Keep project settings across launches</span>
               <time aria-label="42 minutes ago" title="Last activity 42 minutes ago">42m</time>
             </span>
-            <span class="meta">Goddard <span aria-hidden="true">·</span> Restore saved project filters</span>
           </button>
         </li>
         <li data-wireframe-id="uncommitted-changes">
           <button type="button" class="task handoff-task">
-            <span class="row-heading">
-              <span class="subject">Save drafts before switching tasks</span>
+            <span class="subject">Save drafts before switching tasks</span>
+            <span class="handoff-meta">
+              <span class="meta"><span class="project"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 3.2A1.7 1.7 0 0 1 2.7 1.5H5l1.2 1.5h3A1.8 1.8 0 0 1 11 4.8v3.5A1.7 1.7 0 0 1 9.3 10H2.6A1.6 1.6 0 0 1 1 8.4Z"/><path d="M3.5 5.5h5.7A1.8 1.8 0 0 1 11 7.3"/></svg>goddard</span> <span aria-hidden="true">·</span> Prevent lost work during task navigation</span>
               <time aria-label="2 hours ago" title="Last activity 2 hours ago">2h</time>
             </span>
-            <span class="meta">Goddard <span aria-hidden="true">·</span> Preserve drafts when switching tasks</span>
           </button>
         </li>
         <li data-wireframe-id="unsubmitted-commits">
           <button type="button" class="task handoff-task">
-            <span class="row-heading">
-              <span class="subject">Show validation errors beside each field</span>
+            <span class="subject">Show validation errors beside each field</span>
+            <span class="handoff-meta">
+              <span class="meta"><span class="project"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.5 3.8 5.5 3.8 9S14.5 18.5 12 21c-2.5-2.5-3.8-5.5-3.8-9S9.5 5.5 12 3Z"/></svg>coreframe-web</span></span>
               <time aria-label="1 day ago" title="Last activity 1 day ago">1d</time>
             </span>
-            <span class="meta">Coreframe</span>
           </button>
         </li>
       </ul>
@@ -142,11 +144,11 @@
         <ul class="rows">
           <li>
             <button type="button" class="task handoff-task">
-              <span class="row-heading">
-                <span class="subject">Retry paused work after reconnecting</span>
+              <span class="subject">Retry paused work after reconnecting</span>
+              <span class="handoff-meta">
+                <span class="meta"><span class="project"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.5 3.8 5.5 3.8 9S14.5 18.5 12 21c-2.5-2.5-3.8-5.5-3.8-9S9.5 5.5 12 3Z"/></svg>coreframe-web</span></span>
                 <time aria-label="2 days ago" title="Last activity 2 days ago">2d</time>
               </span>
-              <span class="meta">Coreframe</span>
             </button>
           </li>
         </ul>
@@ -164,7 +166,7 @@
       <div class="filters">
         <input type="search" aria-label="Search tasks" placeholder="Search tasks" data-wireframe-id="search">
         <select aria-label="Filter by project" data-wireframe-id="project">
-          <option selected>All projects</option><option>Goddard</option><option>Coreframe</option>
+          <option selected>All projects</option><option>goddard</option><option>coreframe-web</option>
         </select>
       </div>
       <div class="modes" role="group" aria-label="Task view">
