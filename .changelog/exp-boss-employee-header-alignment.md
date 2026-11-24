@@ -1,0 +1,1 @@
+- Employee group buttons and status indicators now align with the Boss row in the sidebar.

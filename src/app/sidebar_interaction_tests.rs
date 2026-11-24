@@ -598,6 +598,70 @@ fn eye_center(
     .center()
 }
 
+#[gpui::test]
+fn employee_header_controls_align_with_boss_row(cx: &mut gpui::TestAppContext) {
+    let (fixture, cx) = open_waku_fixture(cx);
+    let group = SidebarGroup::Outcomes;
+    let boss_sessions = [
+        (DaemonKey::Local, fixture.sessions.today.id),
+        (fixture.sessions.remote_key, fixture.sessions.yesterday.id),
+    ];
+
+    for collapsed in [false, true] {
+        fixture.view.update(cx, |this, cx| {
+            this.set_sidebar_group_collapsed(group, collapsed, cx);
+            for (key, session_id) in boss_sessions {
+                this.boss_ui.states.get_mut(&key).unwrap().session_id = Some(session_id);
+                let session = this
+                    .state
+                    .sessions
+                    .iter_mut()
+                    .find(|session| session.id == session_id)
+                    .unwrap();
+                session.status = if collapsed {
+                    SessionStatus::Working
+                } else {
+                    SessionStatus::Idle
+                };
+            }
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        let rows = painted_rows(&fixture.view, cx);
+        let headers = header_row_indexes(&rows, group);
+        assert_eq!(headers.len(), boss_sessions.len());
+        for (occurrence, &index) in headers.iter().enumerate() {
+            let key = rows[..index]
+                .iter()
+                .rev()
+                .find_map(|row| match row {
+                    SidebarRow::Boss(key) => Some(*key),
+                    _ => None,
+                })
+                .expect("employee group must follow its Boss row");
+            let center = header_center(cx, group, occurrence);
+            move_pointer(cx, center);
+            let eye = eye_center(cx, group, index);
+            let brain = bounds_of(cx, format!("boss-brain-{key:?}")).center();
+            assert_eq!(eye.x, brain.x);
+            assert_eq!(eye.y, center.y);
+
+            let header_status =
+                format!("sidebar-group-status-{}-{occurrence}", group.element_key());
+            let boss_status = format!("boss-sidebar-status-{key:?}");
+            if collapsed {
+                let status = bounds_of(cx, header_status).center();
+                assert_eq!(status.x, bounds_of(cx, boss_status).center().x);
+                assert_eq!(status.y, center.y);
+            } else {
+                assert!(cx.debug_bounds(leaked(header_status)).is_none());
+                assert!(cx.debug_bounds(leaked(boss_status)).is_none());
+            }
+        }
+    }
+}
+
 fn session_row_center(cx: &mut gpui::VisualTestContext, id: Uuid) -> gpui::Point<gpui::Pixels> {
     bounds_of(cx, format!("session-row-{id}")).center()
 }

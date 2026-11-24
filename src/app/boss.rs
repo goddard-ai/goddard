@@ -5262,10 +5262,10 @@ impl Waku {
             .tab_index(0)
             .h(px(42.0))
             .w_full()
-            .px(px(8.0))
+            .px(px(sidebar::BOSS_SIDEBAR_ROW_INSET))
             .flex()
             .items_center()
-            .gap(px(8.0))
+            .gap(px(sidebar::BOSS_SIDEBAR_ROW_GAP))
             .rounded(px(6.0))
             .cursor_pointer()
             .when(selected, |row| row.bg(theme.sidebar_item_background))
@@ -5336,6 +5336,7 @@ impl Waku {
             .child(
                 div()
                     .id(format!("boss-brain-{key:?}"))
+                    .debug_selector(|| format!("boss-brain-{key:?}"))
                     .tab_index(0)
                     .w(px(20.0))
                     .h(px(20.0))
@@ -5364,7 +5365,10 @@ impl Waku {
                     .child(icon("icons/brain.svg", 14.0, theme.text_secondary)),
             )
             .when_some(status_indicator, |row, indicator| {
-                row.child(Waku::sidebar_status_slot(indicator))
+                row.child(
+                    Waku::sidebar_status_slot(indicator)
+                        .debug_selector(|| format!("boss-sidebar-status-{key:?}")),
+                )
             })
             .into_any_element()
     }

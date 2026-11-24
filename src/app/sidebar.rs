@@ -779,6 +779,8 @@ const SIDEBAR_DELIVERABLE_RECENT_SECS: u64 = 24 * 60 * 60;
 /// a list to browse. Pinned rows lead and count toward the cap.
 const SIDEBAR_DELIVERABLE_DEFAULT_VISIBLE: usize = 5;
 const SIDEBAR_GROUP_HEADER_INSET: f32 = 8.0;
+pub(super) const BOSS_SIDEBAR_ROW_INSET: f32 = 8.0;
+pub(super) const BOSS_SIDEBAR_ROW_GAP: f32 = 8.0;
 const SIDEBAR_GROUP_ICON_WIDTH: f32 = 14.0;
 const SIDEBAR_GROUP_ICON_GAP: f32 = 5.0;
 /// A grouped row indents just far enough to align its title's first glyph
@@ -5369,6 +5371,13 @@ impl Waku {
     ) -> Div {
         let theme = Theme::current(cx);
         let collapsed = self.sidebar_group_collapsed(group);
+        let employee_group = matches!(
+            group,
+            SidebarGroup::Errands
+                | SidebarGroup::Outcomes
+                | SidebarGroup::Waiting
+                | SidebarGroup::Employees
+        );
         // A folded group keeps its hidden rows' unread signal: the same dot a
         // session or terminal row earns for an unseen completion surfaces on
         // the header. Pinned terminals stay visible through the fold, so they
@@ -5458,14 +5467,7 @@ impl Waku {
                     }),
                 _ => false,
             };
-        let queued_count = if collapsed
-            && matches!(
-                group,
-                SidebarGroup::Errands
-                    | SidebarGroup::Outcomes
-                    | SidebarGroup::Waiting
-                    | SidebarGroup::Employees
-            ) {
+        let queued_count = if collapsed && employee_group {
             self.sidebar_collapsed_group_members
                 .borrow()
                 .get(&group)
@@ -5479,24 +5481,35 @@ impl Waku {
             0
         };
         let header_status = sidebar_group_header_status(has_unread, has_working, queued_count);
+        let status_indicator = match header_status {
+            SidebarGroupHeaderStatus::None => None,
+            SidebarGroupHeaderStatus::Working => Some(motion::spin_slow(icon(
+                "icons/loader-circle.svg",
+                12.0,
+                theme.accent,
+            ))),
+            SidebarGroupHeaderStatus::Queued => {
+                Some(icon("icons/hourglass.svg", 12.0, theme.text_secondary).into_any_element())
+            }
+            SidebarGroupHeaderStatus::Unread => Some(
+                div()
+                    .size(px(7.0))
+                    .rounded_full()
+                    .bg(theme.info)
+                    .into_any_element(),
+            ),
+        };
         // A folded employee group wears its hidden members' faces on the
         // second line — up to four faces — and counts the rest beside them.
-        let member_strip = (collapsed
-            && matches!(
-                group,
-                SidebarGroup::Errands
-                    | SidebarGroup::Outcomes
-                    | SidebarGroup::Waiting
-                    | SidebarGroup::Employees
-            ))
-        .then(|| {
-            self.sidebar_collapsed_group_members
-                .borrow()
-                .get(&group)
-                .filter(|members| !members.is_empty())
-                .map(|members| self.render_employee_avatar_strip(members, cx))
-        })
-        .flatten();
+        let member_strip = (collapsed && employee_group)
+            .then(|| {
+                self.sidebar_collapsed_group_members
+                    .borrow()
+                    .get(&group)
+                    .filter(|members| !members.is_empty())
+                    .map(|members| self.render_employee_avatar_strip(members, cx))
+            })
+            .flatten();
         let group_key = group.element_key();
         // Repeated employee-section headers each get their own hover group,
         // element ids, and focus handles — a second boss's matching section
@@ -5924,21 +5937,18 @@ impl Waku {
                 .font_weight(FontWeight::NORMAL)
                 .text_size(sp(14.0))
         })
-        // Match the Boss row's brain button and trailing status spacing.
-        .when(group == SidebarGroup::Deliverables, |element| {
-            element.pr(px(8.0)).gap(px(8.0))
-        })
+        .when(
+            employee_group || group == SidebarGroup::Deliverables,
+            |element| {
+                element
+                    .pr(px(BOSS_SIDEBAR_ROW_INSET))
+                    .gap(px(BOSS_SIDEBAR_ROW_GAP))
+            },
+        )
         // The boss-section groups' headers indent to the same column their
         // rows use — they read as nested under the boss block.
         .when(
-            matches!(
-                group,
-                SidebarGroup::Errands
-                    | SidebarGroup::Outcomes
-                    | SidebarGroup::Waiting
-                    | SidebarGroup::Employees
-                    | SidebarGroup::Planning
-            ),
+            employee_group || group == SidebarGroup::Planning,
             |element| element.pl(px(SIDEBAR_GROUP_CHILD_PADDING)),
         )
         .focus_visible(|style| style.bg(theme.focus_highlight()))
@@ -6071,12 +6081,14 @@ impl Waku {
         .when_some(compose, |element, compose| element.child(compose))
         .when_some(open_all, |element, open_all| element.child(open_all))
         .when_some(alt_toggle, |element, alt_toggle| element.child(alt_toggle))
-        // A folded employee group reports work in flight with the spinner
-        // its hidden rows would carry, in the same accent a working row
-        // earns from `status_color`.
-        .when(
-            header_status == SidebarGroupHeaderStatus::Working,
-            |element| {
+        .when_some(status_indicator, |element, indicator| {
+            if employee_group || group == SidebarGroup::Deliverables {
+                element.child(
+                    Self::sidebar_status_slot(indicator).debug_selector(|| {
+                        format!("sidebar-group-status-{group_key}-{occurrence}")
+                    }),
+                )
+            } else {
                 element.child(
                     div()
                         .flex_none()
@@ -6084,48 +6096,10 @@ impl Waku {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(motion::spin_slow(icon(
-                            "icons/loader-circle.svg",
-                            12.0,
-                            theme.accent,
-                        ))),
+                        .child(indicator),
                 )
-            },
-        )
-        .when(
-            header_status == SidebarGroupHeaderStatus::Queued,
-            |element| {
-                element.child(
-                    div()
-                        .flex_none()
-                        .size(px(12.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(icon("icons/hourglass.svg", 12.0, theme.text_secondary)),
-                )
-            },
-        )
-        // The folded group's unread dot takes the same right-edge slot a
-        // session row's indicator does, past the always-reserved compose
-        // box so it stays put whether or not hover reveals the button.
-        .when(
-            header_status == SidebarGroupHeaderStatus::Unread,
-            |element| {
-                element.child(
-                    div()
-                        .flex_none()
-                        .size(px(12.0))
-                        .when(group == SidebarGroup::Deliverables, |slot| {
-                            slot.w(px(20.0)).h(px(18.0))
-                        })
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(div().size(px(7.0)).rounded_full().bg(theme.info)),
-                )
-            },
-        )
+            }
+        })
         .when(first, |element| {
             element.child(self.render_sidebar_header_actions(cx))
         })
@@ -7474,7 +7448,7 @@ impl Waku {
     /// The trailing sidebar control slot is 20 px wide, matching the
     /// hover-revealed archive button. Status glyphs stay centered in that
     /// same slot so changing status does not move their horizontal position.
-    pub(super) fn sidebar_status_slot(indicator: AnyElement) -> AnyElement {
+    pub(super) fn sidebar_status_slot(indicator: AnyElement) -> Div {
         div()
             .flex_none()
             .w(px(20.0))
@@ -7483,7 +7457,6 @@ impl Waku {
             .items_center()
             .justify_center()
             .child(indicator)
-            .into_any_element()
     }
 
     /// The body a session row shares between the sidebar and a Big Picture
