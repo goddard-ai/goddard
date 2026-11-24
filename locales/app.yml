@@ -7589,6 +7589,10 @@ settings.boss:
   en: Boss
 settings.boss_keywords:
   en: boss employees personas planning sessions avatar style sidebar groups grouping outcomes errands waiting search history
+boss.employee_chats_in_panel:
+  en: Open employee chats in the right panel
+boss.employee_chats_in_panel_description:
+  en: Show employee chats next to their Boss. Turn off to open each chat separately in navigation history.
 boss.employee_groups:
   en: Group employees in sidebar
 boss.employee_groups_description:

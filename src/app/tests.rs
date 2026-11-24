@@ -11412,8 +11412,10 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
-    fn boss_task_handoff_row_opens_standalone_employee(cx: &mut gpui::TestAppContext) {
-        use super::super::{RightPanelSurface, SessionActivationTransition};
+    fn boss_task_handoff_opens_employee_panel_with_standalone_opt_out(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::super::{NavigationLocation, RightPanelSurface, SessionActivationTransition};
         use waku_client::boss::{BossOperation, BossResult};
         use waku_protocol::boss::BossTaskHandoff;
 
@@ -11503,14 +11505,42 @@ mod live_employee_approvals {
             window.focus(focus, cx);
         });
         vcx.simulate_keystrokes("enter");
-        assert_eq!(
-            read_app(vcx, &view, |waku| waku.state.selected_session),
-            Some(employee_id)
-        );
+        update_app(vcx, &view, |waku, _, cx| {
+            assert_eq!(waku.state.selected_session, Some(boss_id));
+            assert_eq!(
+                waku.active_right_panel_surface(),
+                Some(&RightPanelSurface::SideChat(employee_id)),
+            );
+            assert_eq!(waku.session_navigation.back_target(), None);
+            let tab = waku.right_panel_active_surface.unwrap();
+            waku.request_session_activation(employee_id, SessionActivationTransition::Visit, cx);
+            assert_eq!(waku.right_panel_active_surface, Some(tab));
+            assert_eq!(
+                waku.right_panel_surfaces
+                    .iter()
+                    .filter(|surface| { **surface == RightPanelSurface::SideChat(employee_id) })
+                    .count(),
+                1,
+            );
+            waku.close_right_panel_surface(tab, cx);
+            assert!(
+                waku.state
+                    .sessions
+                    .iter()
+                    .any(|session| session.id == employee_id)
+            );
+            waku.state.employee_chats_in_boss_panel = false;
+            waku.request_session_activation(employee_id, SessionActivationTransition::Visit, cx);
+            assert_eq!(waku.state.selected_session, Some(employee_id));
+            assert_eq!(
+                waku.session_navigation.back_target(),
+                Some(NavigationLocation::Task(boss_id))
+            );
+        });
     }
 
     #[gpui::test]
-    fn stale_blocked_outcome_employee_click_focuses_retained_task(cx: &mut gpui::TestAppContext) {
+    fn stale_blocked_outcome_opens_retained_employee_in_panel(cx: &mut gpui::TestAppContext) {
         use super::super::{RightPanelSurface, SessionActivationTransition};
         use waku_client::boss::{
             Assignment, AssignmentSettle, AssignmentVerdict, BossOutcome, EmployeeLifecycle,
@@ -11571,17 +11601,28 @@ mod live_employee_approvals {
                 && waku.state.sessions.iter().any(|session| session.id == employee_id)
         });
         update_app(vcx, &view, |waku, _, cx| {
+            cx.set_reduce_motion(true);
             waku.request_session_activation(boss_id, SessionActivationTransition::Visit, cx);
             let key = waku.boss_chat_key().unwrap();
             waku.boss_ui.goals_row_expanded.insert((key, outcome_id));
             waku.open_right_panel_surface(RightPanelSurface::Goals, cx);
             waku.right_panel_slide = None;
         });
-        click(vcx, selector(format!("boss-goal-employee-{employee_id}")));
-        assert_eq!(
-            read_app(vcx, &view, |waku| waku.state.selected_session),
-            Some(employee_id),
-        );
+        vcx.update(|window, cx| window.simulate_next_frame(cx));
+        update_app(vcx, &view, |waku, window, cx| {
+            let key = waku.boss_chat_key().unwrap();
+            let focus_key = format!("entry:{outcome_id}:{employee_id}:1");
+            let focus = &waku.boss_ui.goals_focus_handles[&(key, focus_key)];
+            window.focus(focus, cx);
+        });
+        vcx.simulate_keystrokes("enter");
+        read_app(vcx, &view, |waku| {
+            assert_eq!(waku.state.selected_session, Some(boss_id));
+            assert_eq!(
+                waku.active_right_panel_surface(),
+                Some(&RightPanelSurface::SideChat(employee_id)),
+            );
+        });
     }
 
     #[gpui::test]

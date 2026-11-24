@@ -3673,13 +3673,18 @@ impl Waku {
             }
         }
         let employee_id = self.state.selected_session?;
-        // The user never messages an employee directly — a finished one's
-        // page keeps the same composer, so expiry is not a command context
-        // boundary either. Only the boss's own chat opts out: it already
-        // is the destination.
         if !self.boss_ui.identities.contains_key(&employee_id) {
             return None;
         }
+        self.employee_boss_command(employee_id)
+    }
+
+    pub(super) fn employee_panel_command(&self, session_id: Uuid) -> Option<BossCommand> {
+        self.panel_employee_session(session_id)?;
+        self.employee_boss_command(session_id)
+    }
+
+    fn employee_boss_command(&self, employee_id: Uuid) -> Option<BossCommand> {
         let key = self.daemons.session_owner(employee_id);
         let state = self.boss_ui.states.get(&key)?;
         Some(BossCommand {
@@ -3768,20 +3773,25 @@ impl Waku {
 
     /// Record the destination chip's pick for one boss daemon — `None`
     /// restores the boss chat as the landing.
-    pub(super) fn set_composer_target(
+    pub(super) fn set_composer_target_for(
         &mut self,
         key: DaemonKey,
         target: Option<Uuid>,
+        panel_employee: Option<Uuid>,
         cx: &mut Context<Self>,
     ) {
         if self.boss_ui.composer_targets.get(&key).copied() == target {
             return;
         }
-        let interaction = self.composer_boss_command().and_then(|command| {
+        let command = match panel_employee {
+            Some(employee) => self.employee_panel_command(employee),
+            None => self.composer_boss_command(),
+        };
+        let interaction = command.and_then(|command| {
             let was_boss = matches!(self.composer_target(&command), ComposerTarget::Boss);
             employee_composer_interaction(
                 &command.context,
-                self.state.selected_session,
+                panel_employee.or(self.state.selected_session),
                 target,
                 was_boss,
             )
@@ -3864,7 +3874,12 @@ impl Waku {
         steer: bool,
         cx: &mut Context<Self>,
     ) {
-        let restore_session = self.state.selected_session.unwrap_or(command.session_id);
+        let restore_session = match command.context {
+            BossCommandContext::Employee(id) => id,
+            _ => self.state.selected_session.unwrap_or(command.session_id),
+        };
+        let navigate = self.state.selected_session == Some(restore_session)
+            || !matches!(command.context, BossCommandContext::Employee(_));
         let Some(key) = self.composer_command_daemon(&command) else {
             self.restore_composer_submission(restore_session, submission, cx);
             return;
@@ -3941,7 +3956,7 @@ impl Waku {
                     state.session_id = Some(id);
                 }
                 let (id, submission) =
-                    this.boss_command_submission_parts(send.command, send.submission, cx);
+                    this.boss_command_submission_parts(send.command, send.submission, navigate, cx);
                 if steer && !queue_background {
                     this.steer_session_submission(id, submission, cx);
                 } else {
@@ -3962,10 +3977,11 @@ impl Waku {
     /// folds into the submission, the armed deliverable clears, and the boss
     /// chat comes on screen so the command's destination is visible.
     /// Returns the boss chat session the caller submits or steers to.
-    pub(super) fn boss_command_submission_parts(
+    fn boss_command_submission_parts(
         &mut self,
         command: BossCommand,
         mut submission: ComposerSubmission,
+        navigate: bool,
         cx: &mut Context<Self>,
     ) -> (Uuid, ComposerSubmission) {
         if let BossCommandContext::MemoryFeedback(daemon) = command.context {
@@ -4038,18 +4054,19 @@ impl Waku {
             format!("{prompt} {token}")
         };
         submission.attachments.push(attachment);
-        self.boss_ui.command_deliverable = None;
-        self.unmount_deliverable_page(cx);
-        self.note_user_message_target(command.session_id);
-        // Re-activating the already-viewed boss chat resets its transcript
-        // before the send path can honor the reader's scroll preference.
-        if self.state.selected_session != Some(command.session_id) {
-            self.request_session_activation(
-                command.session_id,
-                SessionActivationTransition::Visit,
-                cx,
-            );
+        if navigate {
+            self.boss_ui.command_deliverable = None;
+            self.unmount_deliverable_page(cx);
+            // Preserve the existing scroll position when the Boss chat is already open.
+            if self.state.selected_session != Some(command.session_id) {
+                self.request_session_activation(
+                    command.session_id,
+                    SessionActivationTransition::Visit,
+                    cx,
+                );
+            }
         }
+        self.note_user_message_target(command.session_id);
         // Activation only syncs the hint when the session actually changed;
         // commanding the already-viewed boss chat leaves it to re-read.
         self.sync_composer_placeholder(cx);
@@ -4063,13 +4080,19 @@ impl Waku {
     pub(super) fn direct_employee_prompt_control(
         &self,
     ) -> Option<waku_client::boss::EmployeePromptControl> {
-        let command = self.composer_boss_command()?;
-        let target = self.composer_target(&command);
+        self.employee_prompt_control(&self.composer_boss_command()?)
+    }
+
+    pub(super) fn employee_prompt_control(
+        &self,
+        command: &BossCommand,
+    ) -> Option<waku_client::boss::EmployeePromptControl> {
+        let target = self.composer_target(command);
         let employee = match target {
             ComposerTarget::Employee(employee) | ComposerTarget::Stale { employee, .. } => employee,
             ComposerTarget::Boss => return None,
         };
-        let key = self.composer_command_daemon(&command)?;
+        let key = self.composer_command_daemon(command)?;
         let state = self.boss_ui.states.get(&key)?;
         let mut control = state
             .employee_prompt_controls
@@ -4104,33 +4127,37 @@ impl Waku {
         if self.big_picture.is_open() {
             return;
         }
-        let placeholder = match self.composer_boss_command() {
-            Some(command) => match self.composer_target(&command) {
-                ComposerTarget::Employee(employee) => tr!(
-                    "boss.command_placeholder_direct",
-                    name = self.employee_target_name(employee)
-                ),
-                // The chip keeps naming the picked employee — the send
-                // itself refuses, so the hint stays honest about intent.
-                ComposerTarget::Stale { name, .. } => {
-                    tr!("boss.command_placeholder_direct", name = name)
-                }
-                ComposerTarget::Boss => match command.context {
-                    BossCommandContext::Employee(..) => {
-                        tr!("boss.command_placeholder_employee")
-                    }
-                    BossCommandContext::Deliverable { .. } => {
-                        tr!("boss.command_placeholder_deliverable")
-                    }
-                    BossCommandContext::MemoryFeedback(_) => {
-                        tr!("boss.command_placeholder_memory_feedback")
-                    }
-                },
-            },
-            None => tr!("input.do_anything"),
-        };
+        let placeholder = self.composer_boss_command().as_ref().map_or_else(
+            || tr!("input.do_anything"),
+            |command| self.boss_command_placeholder(command),
+        );
         self.composer
             .update(cx, |composer, cx| composer.set_placeholder(placeholder, cx));
+    }
+
+    pub(super) fn boss_command_placeholder(&self, command: &BossCommand) -> String {
+        match self.composer_target(command) {
+            ComposerTarget::Employee(employee) => tr!(
+                "boss.command_placeholder_direct",
+                name = self.employee_target_name(employee)
+            ),
+            // The chip keeps naming the picked employee — the send
+            // itself refuses, so the hint stays honest about intent.
+            ComposerTarget::Stale { name, .. } => {
+                tr!("boss.command_placeholder_direct", name = name)
+            }
+            ComposerTarget::Boss => match command.context {
+                BossCommandContext::Employee(..) => {
+                    tr!("boss.command_placeholder_employee")
+                }
+                BossCommandContext::Deliverable { .. } => {
+                    tr!("boss.command_placeholder_deliverable")
+                }
+                BossCommandContext::MemoryFeedback(_) => {
+                    tr!("boss.command_placeholder_memory_feedback")
+                }
+            },
+        }
     }
 
     /// The composer's destination chip while a boss command is armed: the
@@ -4139,16 +4166,20 @@ impl Waku {
     /// control channel instead of commanding the boss. A stale pick keeps
     /// its employee's name so the chip never claims a destination a send
     /// would silently miss.
-    pub(super) fn render_boss_command_chip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let command = self.composer_boss_command()?;
+    pub(super) fn render_boss_command_chip(
+        &self,
+        command: &BossCommand,
+        panel_employee: Option<Uuid>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         // The workspace footer already names the boss when the command's
         // own chat is the viewed session — one avatar and name, not two.
-        if self.workspace_subject().0 == Some(command.session_id) {
+        if panel_employee.is_none() && self.workspace_subject().0 == Some(command.session_id) {
             return None;
         }
         let theme = Theme::current(cx);
-        let key = self.composer_command_daemon(&command)?;
-        let target = self.composer_target(&command);
+        let key = self.composer_command_daemon(command)?;
+        let target = self.composer_target(command);
         let (chip_name, chip_identity) = match &target {
             ComposerTarget::Boss => (
                 command.identity.name.clone(),
@@ -4221,7 +4252,11 @@ impl Waku {
             .map(|(_, identity, _)| self.boss_avatar_cached(identity, 18.0))
             .collect();
         let weak = cx.entity().downgrade();
-        let handle = self.menu_handle("boss-composer-target", cx);
+        let menu_id = panel_employee.map_or_else(
+            || "boss-composer-target".to_owned(),
+            |id| format!("boss-composer-target-{id}"),
+        );
+        let handle = self.menu_handle(menu_id.clone(), cx);
         let trigger = div()
             .id("boss-command-chip")
             .flex_none()
@@ -4259,7 +4294,7 @@ impl Waku {
             ));
         Some(dropdown_menu(
             trigger,
-            "boss-composer-target-menu",
+            SharedString::from(format!("{menu_id}-menu")),
             &handle,
             MenuAlign::AboveLeft,
             move |cx| {
@@ -4287,7 +4322,7 @@ impl Waku {
                         })
                         .on_click(move |_, cx| {
                             let _ = weak.update(cx, |this, cx| {
-                                this.set_composer_target(key, None, cx);
+                                this.set_composer_target_for(key, None, panel_employee, cx);
                             });
                         }),
                     );
@@ -4323,7 +4358,12 @@ impl Waku {
                             })
                             .on_click(move |_, cx| {
                                 let _ = weak.update(cx, |this, cx| {
-                                    this.set_composer_target(key, Some(employee), cx);
+                                    this.set_composer_target_for(
+                                        key,
+                                        Some(employee),
+                                        panel_employee,
+                                        cx,
+                                    );
                                 });
                             }),
                         );
@@ -4507,6 +4547,30 @@ impl Waku {
                 .any(|state| state.session_id == Some(session.id)),
             self.state.boss_experiment_enabled,
         )
+    }
+
+    pub(super) fn panel_employee_session(&self, session_id: Uuid) -> Option<&AgentSession> {
+        self.state.sessions.iter().find(|session| {
+            session.id == session_id
+                && !session.is_side_chat()
+                && self.session_is_employee(session)
+                && !self.session_is_boss_owned(session)
+                && !self.session_is_retired_boss_chat(session)
+        })
+    }
+
+    pub(super) fn employee_panel_boss(&self, session_id: Uuid) -> Option<(DaemonKey, Uuid)> {
+        if !self.state.employee_chats_in_boss_panel || !self.state.boss_experiment_enabled {
+            return None;
+        }
+        self.panel_employee_session(session_id)?;
+        let key = self.daemons.session_owner(session_id);
+        let boss_id = self.resolve_boss_chat_session(self.boss_ui.states.get(&key)?.session_id?);
+        self.state
+            .sessions
+            .iter()
+            .any(|boss| boss.id == boss_id && self.boss_chat_key_for(boss) == Some(key))
+            .then_some((key, boss_id))
     }
 
     /// Whether the session is a Boss chat a rotation retired — an archived

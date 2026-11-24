@@ -3829,6 +3829,7 @@ pub struct Waku {
     /// A freshly opened side-chat tab's composer takes focus on its first
     /// rendered frame, like the terminal and browser pending-focus flags.
     right_panel_pending_side_chat_focus: Option<Uuid>,
+    right_panel_pending_chat_match: Option<PendingTranscriptMatch>,
     right_panel_tabs_scroll_handle: ScrollHandle,
     right_panel_files_scroll_handle: ScrollHandle,
     right_panel_files_scrollbar: Rc<ScrollbarState>,
@@ -8112,6 +8113,7 @@ impl Waku {
                 side_chat_views: HashMap::new(),
                 side_chat_composers: HashMap::new(),
                 right_panel_pending_side_chat_focus: None,
+                right_panel_pending_chat_match: None,
                 right_panel_active_surface: None,
                 right_panel_tabs_scroll_handle: ScrollHandle::new(),
                 right_panel_files_scroll_handle: ScrollHandle::new(),

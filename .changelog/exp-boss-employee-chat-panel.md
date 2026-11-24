@@ -1,0 +1,1 @@
+- Employee chats now open in the Boss chat’s right panel by default. Turn off **Open employee chats in the right panel** in Boss settings to open them as separate chats.

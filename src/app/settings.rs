@@ -7958,6 +7958,27 @@ impl Waku {
                         .collect()
                 },
             );
+            let in_panel = self.state.employee_chats_in_boss_panel;
+            cards.extend(setting_card(
+                "icons/chat.svg",
+                tr!("boss.employee_chats_in_panel"),
+                tr!("boss.employee_chats_in_panel_description"),
+                toggle_switch(
+                    "employee-chats-in-boss-panel-toggle",
+                    in_panel,
+                    false,
+                    theme,
+                    cx,
+                    move |this, _, cx| {
+                        this.state.employee_chats_in_boss_panel = !in_panel;
+                        this.save();
+                        cx.notify();
+                    },
+                ),
+                theme,
+                search,
+            ));
+
             let grouped = self.state.sidebar_employee_groups;
             cards.extend(setting_card(
                 "icons/panel-left.svg",

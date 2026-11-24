@@ -1491,6 +1491,9 @@ pub struct AppSettings {
     /// Show purpose and queue headers for Boss employees in the sidebar.
     #[serde(default = "default_enabled")]
     pub sidebar_employee_groups: bool,
+    /// Open employee chats in the owning Boss chat’s right panel.
+    #[serde(default = "default_enabled")]
+    pub employee_chats_in_boss_panel: bool,
     /// Swap the composer's Enter chords: Enter steers into the running turn
     /// and ⌘⏎ submits the draft instead of the other way around.
     pub composer_enter_steers: bool,
@@ -1779,6 +1782,7 @@ impl Default for AppSettings {
             sidebar_shortcut_tags: true,
             sidebar_composer_drafts: false,
             sidebar_employee_groups: true,
+            employee_chats_in_boss_panel: true,
             composer_enter_steers: false,
             transcript_keep_scroll_on_send: false,
             transcript_compact_on_send: false,
@@ -2401,6 +2405,9 @@ pub struct PersistedState {
     /// Show purpose and queue headers for Boss employees in the sidebar.
     #[serde(default = "default_enabled")]
     pub sidebar_employee_groups: bool,
+    /// Open employee chats in the owning Boss chat’s right panel.
+    #[serde(default = "default_enabled")]
+    pub employee_chats_in_boss_panel: bool,
     /// Whether the composer's Enter chords are swapped: Enter steers into
     /// the running turn and ⌘⏎ submits the draft.
     #[serde(default)]
@@ -3010,6 +3017,7 @@ impl PersistedState {
             sidebar_shortcut_tags: true,
             sidebar_composer_drafts: false,
             sidebar_employee_groups: true,
+            employee_chats_in_boss_panel: true,
             composer_enter_steers: false,
             transcript_keep_scroll_on_send: false,
             transcript_compact_on_send: false,
@@ -3611,6 +3619,7 @@ impl PersistedState {
             sidebar_shortcut_tags: self.sidebar_shortcut_tags,
             sidebar_composer_drafts: self.sidebar_composer_drafts,
             sidebar_employee_groups: self.sidebar_employee_groups,
+            employee_chats_in_boss_panel: self.employee_chats_in_boss_panel,
             composer_enter_steers: self.composer_enter_steers,
             transcript_keep_scroll_on_send: self.transcript_keep_scroll_on_send,
             transcript_compact_on_send: self.transcript_compact_on_send,
@@ -3814,6 +3823,7 @@ impl PersistedState {
         self.sidebar_shortcut_tags = settings.sidebar_shortcut_tags;
         self.sidebar_composer_drafts = settings.sidebar_composer_drafts;
         self.sidebar_employee_groups = settings.sidebar_employee_groups;
+        self.employee_chats_in_boss_panel = settings.employee_chats_in_boss_panel;
         self.composer_enter_steers = settings.composer_enter_steers;
         self.transcript_keep_scroll_on_send = settings.transcript_keep_scroll_on_send;
         self.transcript_compact_on_send = settings.transcript_compact_on_send;
@@ -5839,6 +5849,20 @@ mod tests {
         let mut restored = PersistedState::empty();
         restored.apply_app_settings(serde_json::from_value(settings).unwrap());
         assert!(restored.three_finger_swipe_navigation);
+    }
+
+    #[test]
+    fn employee_chat_panel_defaults_on_and_persists_opt_out() {
+        let older_settings: AppSettings = serde_json::from_str("{}").unwrap();
+        let mut state = PersistedState::empty();
+        state.apply_app_settings(older_settings);
+        assert!(state.employee_chats_in_boss_panel);
+
+        state.employee_chats_in_boss_panel = false;
+        let saved = serde_json::to_vec(&state.app_settings()).unwrap();
+        let mut restored = PersistedState::empty();
+        restored.apply_app_settings(serde_json::from_slice(&saved).unwrap());
+        assert!(!restored.employee_chats_in_boss_panel);
     }
 
     #[test]

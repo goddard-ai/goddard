@@ -4800,6 +4800,11 @@ impl Waku {
         {
             return;
         }
+        if self.visible_side_chat_id() == Some(session_id)
+            && self.panel_employee_session(session_id).is_some()
+        {
+            return;
+        }
         if sidebar::sidebar_session_selected(
             self.state.selected_session,
             self.pending_session_activation
@@ -7758,7 +7763,7 @@ impl Waku {
     /// employee that left the roster after being chosen — refuses closed
     /// instead of rerouting the draft to the boss chat it was not written
     /// for. On refusal the draft returns to the composer untouched.
-    fn submit_composer_employee_send(
+    pub(super) fn submit_composer_employee_send(
         &mut self,
         command: boss::BossCommand,
         target: boss::ComposerTarget,
@@ -7766,7 +7771,10 @@ impl Waku {
         delivery: waku_client::AgentPromptDelivery,
         cx: &mut Context<Self>,
     ) {
-        let restore_session = self.state.selected_session.unwrap_or(command.session_id);
+        let restore_session = match command.context {
+            boss::BossCommandContext::Employee(id) => id,
+            _ => self.state.selected_session.unwrap_or(command.session_id),
+        };
         let session_id = match target {
             boss::ComposerTarget::Employee(session_id) => session_id,
             boss::ComposerTarget::Stale { name, .. } => {
@@ -7779,7 +7787,7 @@ impl Waku {
             boss::ComposerTarget::Boss => return,
         };
         if let Some(reason) = self
-            .direct_employee_prompt_control()
+            .employee_prompt_control(&command)
             .and_then(|control| control.reason)
         {
             self.restore_composer_submission(restore_session, submission, cx);
@@ -7789,7 +7797,7 @@ impl Waku {
         }
         let interaction = boss::employee_composer_interaction(
             &command.context,
-            self.state.selected_session,
+            Some(restore_session),
             Some(session_id),
             self.composer_command_daemon(&command).is_some_and(|key| {
                 self.boss_ui.employee_composer_interactions.get(&key) == Some(&session_id)
@@ -7836,7 +7844,10 @@ impl Waku {
                 .employee_composer_submission(session_id, &prompt, delivery)
         });
         let request = if let Some(submission_id) = submission_id {
-            if self.transcript_session_id() == Some(session_id)
+            if (self.transcript_session_id() == Some(session_id)
+                || (self.right_panel_visible
+                    && self.active_right_panel_surface()
+                        == Some(&RightPanelSurface::SideChat(session_id))))
                 && !was_expired
                 && self.selected_queued_employee().is_none()
                 && self
