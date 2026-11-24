@@ -1,0 +1,1 @@
+- Loading spinners keep animating while the mouse is still and the rest of the window is idle.

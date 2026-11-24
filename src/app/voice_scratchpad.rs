@@ -6693,7 +6693,7 @@ impl Waku {
         // Fades and morphs ride the shared pulse clock — the window
         // repaints at ~30fps only while a transition is in flight.
         if motion_live {
-            motion::pulse_lease(window.current_view(), cx);
+            motion::pulse_lease(window, cx);
         }
         element
     }

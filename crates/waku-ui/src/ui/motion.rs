@@ -3,18 +3,18 @@
 //! A repeating `with_animation` element requests a redraw every display frame
 //! for as long as it is mounted — one working row pinned the whole window at
 //! 120 Hz on a ProMotion panel. Loaders instead read their phase from one
-//! shared clock: it ticks at up to 60 fps, notifies only views that painted a
-//! loader recently, and parks itself once the last lease lapses, so a window
-//! with no loader mounted schedules nothing at all. Every loader shares one
+//! shared clock: it ticks at up to 60 fps and queues one redraw per view on
+//! its next window frame. A rendered loader registers for another tick, so
+//! the clock parks when no loader needs a redraw. Every loader shares one
 //! epoch, keeping multi-instance loaders phase-locked.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Animation, AnimationElement, AnimationExt, AnyElement, App, Div, ElementId, EntityId, Global,
-    Hsla, IntoElement, RenderOnce, Styled, Svg, Transformation, Window, div, ease_out_quint,
-    percentage,
+    Animation, AnimationElement, AnimationExt, AnyElement, AnyWindowHandle, App, Div, ElementId,
+    EntityId, Global, Hsla, IntoElement, RenderOnce, Styled, Svg, Transformation, Window, div,
+    ease_out_quint, percentage,
 };
 
 /// Repeat-tick interval, rounded up so spinner ticks never exceed 60 fps.
@@ -23,11 +23,6 @@ const PULSE_TICK: Duration = Duration::from_nanos(16_666_667);
 /// Non-spinning pulses retain their ~30 fps cadence on the faster clock.
 const PULSE_STRIDE: u32 = 2;
 
-/// How long a view stays on the tick list after it last painted a loader. One
-/// lease outlives a few missed frames; an unmounted loader stops renewing and
-/// its view drops off, letting the clock park.
-const PULSE_LEASE: Duration = Duration::from_millis(300);
-
 /// The rotating `loader-circle` spinners' period.
 const SPINNER_PERIOD: Duration = Duration::from_millis(900);
 
@@ -35,42 +30,10 @@ const SPINNER_PERIOD: Duration = Duration::from_millis(900);
 /// shared period reads as a chase, so one orbit takes twice as long.
 const SPINNER_PERIOD_SLOW: Duration = Duration::from_millis(1_800);
 
-struct Lease {
-    until: Instant,
-    /// Notify this view every `stride`-th tick. A view's whole subtree
-    /// rebuilds per notify, so a loader on an expensive surface can trade
-    /// animation granularity for a cheaper cadence.
-    stride: u32,
-    notified: bool,
-}
-
-impl Lease {
-    fn renew(&mut self, until: Instant, stride: u32) {
-        self.until = until;
-        // The first loader rendered after a notify chooses a fresh cadence;
-        // other loaders in that render can only make it faster.
-        self.stride = if self.notified {
-            stride
-        } else {
-            self.stride.min(stride)
-        };
-        self.notified = false;
-    }
-
-    fn notify_due(&mut self, ticks: u64) -> bool {
-        if ticks % u64::from(self.stride.max(1)) != 0 {
-            return false;
-        }
-        // Keep retrying at this cadence until a render renews the lease or
-        // it expires. A notification is not an acknowledgement of a redraw.
-        self.notified = true;
-        true
-    }
-}
-
 struct PulseClock {
     epoch: Instant,
-    leases: HashMap<EntityId, Lease>,
+    // The fastest loader determines its view's cadence until the next redraw.
+    leases: HashMap<(AnyWindowHandle, EntityId), u32>,
     ticks: u64,
     running: bool,
 }
@@ -88,34 +51,29 @@ impl Default for PulseClock {
     }
 }
 
-/// Keep `view` re-rendering at ~30 fps until the lease lapses. A caller
-/// that stops leasing stops being notified, and the clock parks once no
-/// leases remain — quiescence needs no unsubscribe step.
-pub fn pulse_lease(view: EntityId, cx: &mut App) {
-    pulse_lease_with_stride(view, PULSE_STRIDE, cx);
+/// Keep the current view re-rendering at ~30 fps while it renews its lease.
+pub fn pulse_lease(window: &Window, cx: &mut App) {
+    pulse_lease_with_stride(window, PULSE_STRIDE, cx);
 }
 
 /// [`pulse_lease`] at half rate (~15 fps), for animations whose view
 /// is expensive to rebuild and whose motion survives the coarser step — a
 /// notify re-renders the view's whole subtree, so cadence is priced per
 /// tick, not per animation.
-pub fn pulse_lease_slow(view: EntityId, cx: &mut App) {
-    pulse_lease_with_stride(view, PULSE_STRIDE * 2, cx);
+pub fn pulse_lease_slow(window: &Window, cx: &mut App) {
+    pulse_lease_with_stride(window, PULSE_STRIDE * 2, cx);
 }
 
-fn pulse_lease_with_stride(view: EntityId, stride: u32, cx: &mut App) {
+fn pulse_lease_with_stride(window: &Window, stride: u32, cx: &mut App) {
+    if cx.reduce_motion() {
+        return;
+    }
     let clock = cx.default_global::<PulseClock>();
-    let until = Instant::now() + PULSE_LEASE;
-    // A view hosting both a full-rate and a strided loader keeps full rate.
     clock
         .leases
-        .entry(view)
-        .and_modify(|lease| lease.renew(until, stride))
-        .or_insert(Lease {
-            until,
-            stride,
-            notified: false,
-        });
+        .entry((window.window_handle(), window.current_view()))
+        .and_modify(|current| *current = (*current).min(stride))
+        .or_insert(stride);
     if clock.running {
         return;
     }
@@ -125,23 +83,26 @@ fn pulse_lease_with_stride(view: EntityId, stride: u32, cx: &mut App) {
             cx.background_executor().timer(PULSE_TICK).await;
             let parked = cx.update(|cx| {
                 let clock = cx.default_global::<PulseClock>();
-                let now = Instant::now();
                 clock.ticks += 1;
                 let ticks = clock.ticks;
-                clock.leases.retain(|_, lease| lease.until > now);
-                if clock.leases.is_empty() {
-                    clock.running = false;
-                    return true;
-                }
                 let due = clock
                     .leases
-                    .iter_mut()
-                    .filter_map(|(view, lease)| lease.notify_due(ticks).then_some(*view))
+                    .extract_if(|_, stride| ticks.is_multiple_of(u64::from(*stride)))
+                    .map(|(target, _)| target)
                     .collect::<Vec<_>>();
-                for view in due {
-                    cx.notify(view);
+                // Give queued frames one tick to renew before parking. This
+                // keeps the timer's cadence independent of display timing.
+                let parked = due.is_empty() && clock.leases.is_empty();
+                clock.running = !parked;
+                for (handle, view) in due {
+                    // Keep the redraw pending in GPUI even if the platform
+                    // delays the frame. The next render decides whether to
+                    // renew the lease and which cadence it needs.
+                    let _ = handle.update(cx, |_, window, _| {
+                        window.on_next_frame(move |_, cx| cx.notify(view));
+                    });
                 }
-                false
+                parked
             });
             if parked {
                 break;
@@ -151,17 +112,17 @@ fn pulse_lease_with_stride(view: EntityId, stride: u32, cx: &mut App) {
     .detach();
 }
 
-/// Seconds since the shared clock's epoch, plus a lease keeping `view`
+/// Seconds since the shared clock's epoch, plus a lease keeping the view
 /// re-rendering while its loader stays mounted. Under reduce-motion this is a
 /// constant 0 — every animation's first frame, matching what a repeating
 /// `with_animation` held — and nothing is scheduled.
-fn pulse_elapsed_secs(stride: u32, view: EntityId, cx: &mut App) -> f32 {
+fn pulse_elapsed_secs(stride: u32, window: &Window, cx: &mut App) -> f32 {
     if cx.reduce_motion() {
         return 0.0;
     }
     let clock = cx.default_global::<PulseClock>();
     let elapsed = clock.epoch.elapsed().as_secs_f32();
-    pulse_lease_with_stride(view, stride, cx);
+    pulse_lease_with_stride(window, stride, cx);
     elapsed
 }
 
@@ -223,7 +184,7 @@ impl Pulse {
 
 impl RenderOnce for Pulse {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let elapsed = pulse_elapsed_secs(self.stride, window.current_view(), cx);
+        let elapsed = pulse_elapsed_secs(self.stride, window, cx);
         (self.render)(elapsed)
     }
 }
@@ -343,34 +304,71 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use gpui::{Context, ParentElement, Render, TestAppContext};
+
     use super::*;
 
-    #[test]
-    fn pulse_retries_until_a_delayed_render_renews_its_cadence() {
-        let until = Instant::now() + PULSE_LEASE;
-        let mut lease = Lease {
-            until,
-            stride: 1,
-            notified: false,
-        };
+    struct PulseView {
+        renders: Rc<Cell<usize>>,
+        show_loader: bool,
+    }
 
-        for tick in 1..=3 {
-            assert!(
-                lease.notify_due(tick),
-                "a missed redraw must not stop ticks"
-            );
+    impl Render for PulseView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let renders = self.renders.clone();
+            div().children(self.show_loader.then(|| {
+                pulse_elapsed(move |_| {
+                    renders.set(renders.get() + 1);
+                    div().into_any_element()
+                })
+            }))
         }
+    }
 
-        // The fast spinner disappeared before the delayed render. Two
-        // remaining loaders request different, slower cadences in that render.
-        lease.renew(until, 4);
-        lease.renew(until, 2);
-        assert!(lease.notify_due(4));
-        assert!(!lease.notify_due(5));
-        assert!(
-            lease.notify_due(6),
-            "slower loaders also retry without input"
+    #[gpui::test]
+    fn pulse_resumes_after_a_delayed_frame_and_stops_when_removed(cx: &mut TestAppContext) {
+        let renders = Rc::new(Cell::new(0));
+        let window = cx.add_window(|_, _| PulseView {
+            renders: renders.clone(),
+            show_loader: true,
+        });
+        cx.run_until_parked();
+        assert_eq!(renders.get(), 1);
+
+        // Hold back platform frames much longer than the old lease timeout.
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+        assert_eq!(renders.get(), 1);
+        assert_eq!(
+            window
+                .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+                .unwrap(),
+            1
         );
+        assert_eq!(renders.get(), 2);
+
+        // The delivered frame re-arms the pulse without any input.
+        cx.executor().advance_clock(PULSE_TICK * 3);
+        cx.run_until_parked();
+        window
+            .update(cx, |view, window, cx| {
+                assert_eq!(window.simulate_next_frame(cx), 1);
+                view.show_loader = false;
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.executor().advance_clock(PULSE_TICK * 4);
+        cx.run_until_parked();
+        assert_eq!(
+            window
+                .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+                .unwrap(),
+            0
+        );
+        assert_eq!(renders.get(), 2);
     }
 
     #[test]

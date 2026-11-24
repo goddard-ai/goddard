@@ -148,20 +148,19 @@ one expensive handler or save; measure those separately when input stalls.
 
 **Pulse ticks, ≤ 60 Hz.** All repeating animation rides the shared
 self-parking clock in [src/ui/motion.rs](../../crates/waku-ui/src/ui/motion.rs): loaders read
-a phase from a shared epoch, leases expire 300 ms after the loader last
-painted, and the clock parks when no leases remain. Never use
+a phase from a shared epoch and lease a redraw on their window's next frame.
+The clock parks on an empty tick. Never use
 `with_animation(...).repeat()` — it re-arms `request_animation_frame` every
 display frame. A view's whole subtree rebuilds per tick, so cadence is priced
 per *view*, not per animation: spinners use the full 60 Hz rate, while
 `spin_slow` uses every second tick (≈ 30 Hz). Non-spinning pulses and
 `pulse_lease` retain ≈ 30 Hz; `pulse_lease_slow` and `Pulse::every(2)` use
 ≈ 15 Hz for loaders mounted on expensive surfaces — the working dots set the
-transcript pane's tick floor for the entire turn. After a notification, the
-next render re-establishes the stride from its mounted loaders. Until that
-render, ticks keep notifying at the existing cadence so a missed redraw does
-not stall the animation. Leases still expire after 300 ms without renewal.
-Re-establishing the stride lets a view slow down after its fastest loader
-disappears.
+transcript pane's tick floor for the entire turn. Each due lease queues a
+one-shot callback that stays pending until the platform delivers a frame.
+The callback notifies the hosting view, and its mounted loaders register the
+cadence for the next redraw. This lets the view slow down or stop ticking
+when loaders disappear.
 
 The veil dissolve is a pulse-clock client like everything else: the message
 veil at ≈ 30 Hz, the reasoning veil at ≈ 15 Hz, both leasing

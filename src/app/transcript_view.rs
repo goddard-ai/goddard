@@ -2706,7 +2706,7 @@ impl Waku {
                         // make, and the lease parks once the last chunk
                         // settles. Leasing `current_view` (the transcript
                         // pane) keeps the tick from busting sibling islands.
-                        motion::pulse_lease(window.current_view(), cx);
+                        motion::pulse_lease(window, cx);
                     }
                     rendered
                 })
@@ -5008,7 +5008,7 @@ impl Waku {
                     // tick rebuilds each visible transcript row, and 15 fps
                     // alpha on the dim compact peek is indistinguishable. The
                     // answer text keeps the full-rate dissolve.
-                    motion::pulse_lease_slow(window.current_view(), cx);
+                    motion::pulse_lease_slow(window, cx);
                 }
                 item = item.child(
                     div()

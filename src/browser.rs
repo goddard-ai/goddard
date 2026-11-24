@@ -2619,7 +2619,7 @@ impl Render for BrowserView {
             // flight — ~30 fps rather than display rate for what is only a
             // progress bar — and parks itself once the load ends or the
             // surface unmounts.
-            motion::pulse_lease(window.current_view(), cx);
+            motion::pulse_lease(window, cx);
         }
 
         let body = if let Some(error) = self.host_error.clone() {

@@ -1787,7 +1787,7 @@ impl Waku {
                         cx,
                     );
                     if animate_streaming && view.is_some_and(MarkdownView::is_fading) {
-                        motion::pulse_lease(window.current_view(), cx);
+                        motion::pulse_lease(window, cx);
                     }
                     rendered
                 })

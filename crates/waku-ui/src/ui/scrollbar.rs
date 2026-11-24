@@ -431,7 +431,7 @@ where
                         }
                         // The fade itself animates; ride the shared pulse
                         // clock, which parks shortly after the bar hides.
-                        _ => super::motion::pulse_lease(window.current_view(), cx),
+                        _ => super::motion::pulse_lease(window, cx),
                     }
                 }
             }
