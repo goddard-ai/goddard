@@ -36,7 +36,10 @@
 </head>
 <body>
   <!-- Proposal: keep the existing outcome list as the default Tasks view.
-       Needs handoff lists the affected employee tasks by their last activity, newest first.
+       Build Needs handoff from employee tasks, including tasks without an outcome.
+       Each row represents an employee task, sorted by last activity, newest first.
+       Show the outcome title when linked. Otherwise show Standalone task.
+       The task title opens the employee task in both cases.
        Flag only settled attempts with verified changes attributable to the task and no successful
        submission or published deliverable covering those changes. Resolve when the changes are
        handed off or are verified gone. Keep outstanding entries until resolved.
@@ -78,14 +81,14 @@
         <h2>Finished <span class="count">2</span></h2>
         <ul class="rows">
           <li class="row"><button type="button" class="task"><span class="subject">› Preserve drafts when switching tasks</span><span class="meta">Goddard · Finished 2h ago</span></button></li>
-          <li class="row"><button type="button" class="task"><span class="subject">› Show validation errors beside each field</span><span class="meta">Coreframe · Finished 1d ago</span></button></li>
+          <li class="row"><button type="button" class="task"><span class="subject">› Improve form error messages</span><span class="meta">Coreframe · Finished 1d ago</span></button></li>
         </ul>
       </section>
     </div>
   </section>
 
   <section class="panel" data-wireframe-screen="handoff" aria-label="Needs handoff · With results"
-           data-wireframe-width="460" data-wireframe-height="440">
+           data-wireframe-width="460" data-wireframe-height="490">
     <nav class="tabs" aria-label="Boss panel tabs" data-wireframe-id="tabs">
       <button type="button" aria-current="page">Tasks</button>
       <button type="button">Commits</button>
@@ -106,24 +109,27 @@
       <ul class="rows" aria-label="Tasks confirmed to need handoff" data-wireframe-id="handoff-list">
         <li class="row" data-wireframe-id="submit-failed">
           <button type="button" class="task">
-            <span class="subject">Restore saved project filters</span>
+            <span class="subject">Fix project filter restoration on launch</span>
             <span class="meta">Goddard · Maya · Stopped 42m ago</span>
+            <span class="meta">Outcome: Restore saved project filters</span>
             <span class="signal">Submit failed · 2 local commits</span>
           </button>
-          <button type="button" class="action" aria-label="Review changes for Restore saved project filters">Review changes</button>
+          <button type="button" class="action" aria-label="Review changes for Fix project filter restoration on launch">Review changes</button>
         </li>
         <li class="row" data-wireframe-id="uncommitted-changes">
           <button type="button" class="task">
-            <span class="subject">Preserve drafts when switching tasks</span>
+            <span class="subject">Save drafts before switching tasks</span>
             <span class="meta">Goddard · Noah · Stopped 2h ago</span>
+            <span class="meta">Outcome: Preserve drafts when switching tasks</span>
             <span class="signal">Uncommitted changes · 4 files</span>
           </button>
-          <button type="button" class="action" aria-label="Review changes for Preserve drafts when switching tasks">Review changes</button>
+          <button type="button" class="action" aria-label="Review changes for Save drafts before switching tasks">Review changes</button>
         </li>
         <li class="row" data-wireframe-id="unsubmitted-commits">
           <button type="button" class="task">
             <span class="subject">Show validation errors beside each field</span>
             <span class="meta">Coreframe · Inez · Stopped 1d ago</span>
+            <span class="meta">Standalone task</span>
             <span class="signal">Unsubmitted commits · 1 local commit</span>
           </button>
           <button type="button" class="action" aria-label="Review changes for Show validation errors beside each field">Review changes</button>
@@ -136,6 +142,7 @@
             <button type="button" class="task">
               <span class="subject">Retry paused work after reconnecting</span>
               <span class="meta">Coreframe · Rin · Stopped 2d ago</span>
+              <span class="meta">Standalone task</span>
               <span class="signal">Remote workspace unavailable</span>
             </button>
             <button type="button" class="action" aria-label="Retry check for Retry paused work after reconnecting">Retry check</button>
