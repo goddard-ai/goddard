@@ -60,7 +60,6 @@
     .spread { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
     .quiet { color: var(--secondary); font-size: 12px; }
     .numbers { font-variant-numeric: tabular-nums; white-space: nowrap; }
-    .summary { padding-bottom: 9px; border-bottom: 1px solid var(--edge); }
     .stack { display: grid; gap: 7px; }
     .rows, .lock, .notice {
       border: 1px solid var(--edge);
@@ -100,11 +99,6 @@
       <button type="button" aria-current="page">Resources</button>
     </nav>
     <div class="content">
-      <header class="spread summary" data-wireframe-id="summary">
-        <h1>Host resources</h1>
-        <span class="numbers label">2 pending</span>
-      </header>
-
       <section class="stack" aria-label="Managed host capacity">
         <div class="lock" data-wireframe-id="desktop-lock">
           <header class="spread">
@@ -117,8 +111,7 @@
               <p class="quiet">1 of 1 held · 24m</p>
               <p class="quiet">Showing provider settings</p>
             </div>
-            <div class="spread">
-              <span class="quiet">2 pending</span>
+            <div class="actions">
               <button type="button" data-wireframe-id="clear-lock">Clear lock…</button>
             </div>
           </div>
@@ -138,7 +131,7 @@
       </section>
 
       <section class="stack" aria-labelledby="pending-heading" data-wireframe-id="pending">
-        <h2 id="pending-heading">Pending reservations</h2>
+        <h2 id="pending-heading">Pending reservations (2)</h2>
         <ul class="rows">
           <li>
             <div class="spread">
@@ -201,9 +194,6 @@
       <button type="button" aria-current="page">Resources</button>
     </nav>
     <div class="content">
-      <header class="spread summary">
-        <h1>Host resources</h1><span class="numbers label">2 pending</span>
-      </header>
       <section class="lock" data-wireframe-id="desktop-lock" aria-label="Desktop input remains held while clearing">
         <header class="spread"><h3>Desktop input</h3><span class="label">Clearing…</span></header>
         <div class="lock-body">
@@ -212,7 +202,7 @@
         </div>
       </section>
       <section class="stack" aria-label="Pending reservations" data-wireframe-id="pending">
-        <h2>Pending reservations</h2>
+        <h2>Pending reservations (2)</h2>
         <ul class="rows">
           <li><span class="queue-title">Settings keyboard QA</span><p class="quiet">Waiting for desktop input</p></li>
           <li><span class="queue-title">Onboarding smoke test</span><p class="quiet">Behind Settings keyboard QA</p></li>
@@ -228,16 +218,13 @@
       <button type="button" aria-current="page">Resources</button>
     </nav>
     <div class="content">
-      <header class="spread summary">
-        <h1>Host resources</h1><span class="numbers label">1 pending</span>
-      </header>
       <p class="notice" data-wireframe-id="handoff">Lock cleared. Settings keyboard QA now holds desktop input.</p>
       <section class="stack" aria-label="Managed host capacity">
         <div class="lock" data-wireframe-id="desktop-lock">
           <header class="spread"><h3>Desktop input</h3><span class="label">Blocked</span></header>
           <div class="lock-body">
             <div><p><strong>Settings keyboard QA</strong></p><p class="quiet">1 of 1 held · just granted</p></div>
-            <div class="spread"><span class="quiet">1 pending</span><button type="button">Clear lock…</button></div>
+            <div class="actions"><button type="button">Clear lock…</button></div>
           </div>
         </div>
         <ul class="rows" data-wireframe-id="pools" aria-label="Pools with spare capacity">
@@ -254,7 +241,7 @@
         </ul>
       </section>
       <section class="stack" aria-label="Pending reservations" data-wireframe-id="pending">
-        <h2>Pending reservations</h2>
+        <h2>Pending reservations (1)</h2>
         <ul class="rows">
           <li><span class="queue-title">Onboarding smoke test</span><p class="quiet">Waiting for Settings keyboard QA</p></li>
         </ul>
@@ -278,18 +265,15 @@
       <button type="button" aria-current="page">Resources</button>
     </nav>
     <div class="content">
-      <header class="spread summary">
-        <h1>Host resources</h1><span class="numbers label">2 pending</span>
-      </header>
       <section class="lock" data-wireframe-id="desktop-lock" aria-label="Desktop input remains blocked">
         <header class="spread"><h3>Desktop input</h3><span class="label">Still blocked</span></header>
         <div class="lock-body">
-          <p><strong>Desktop walkthrough</strong> is still running. Both reservations are still waiting.</p>
+          <p><strong>Desktop walkthrough</strong> is still running.</p>
           <div class="actions"><button type="button" data-wireframe-id="retry-stop">Retry stop</button></div>
         </div>
       </section>
       <section class="stack" aria-label="Pending reservations" data-wireframe-id="pending">
-        <h2>Pending reservations</h2>
+        <h2>Pending reservations (2)</h2>
         <ul class="rows">
           <li><span class="queue-title">Settings keyboard QA</span><p class="quiet">Waiting for Desktop walkthrough</p></li>
           <li><span class="queue-title">Onboarding smoke test</span><p class="quiet">Behind Settings keyboard QA</p></li>
