@@ -15,7 +15,6 @@
     .filters { display: grid; grid-template-columns: minmax(0, 1fr) 130px; gap: 8px; padding: 12px; }
     .filters input, .filters select { width: 100%; min-width: 0; height: 32px; }
     .results { display: grid; gap: 8px; padding: 0 12px 12px; }
-    .feed { border: 1px solid var(--wf-border); border-radius: 8px; overflow: hidden; background: var(--wf-surface); }
     .feed ul { list-style: none; margin: 0; padding: 0; }
     .feed li { padding: 6px 10px; }
     .feed li + li { border-top: 1px solid var(--wf-border); }
@@ -27,17 +26,14 @@
     .changes, time { font-variant-numeric: tabular-nums; white-space: nowrap; }
     .added { color: light-dark(#206b39, #81d89b); }
     .removed { color: light-dark(#a32c38, #ff9ca3); }
-    .more { width: 100%; min-height: 29px; border: 0; border-radius: 0; border-top: 1px solid var(--wf-border); background: transparent; color: var(--wf-info); }
     .status { margin: 0; color: var(--wf-secondary); }
     mark { color: inherit; background: transparent; text-decoration: underline; font-weight: 600; }
   </style>
 </head>
 <body>
   <!-- Proposed behavior: include completed employee merge submits from the last 30 days.
-       Search matches commit subjects across that window, including rows below the display limit.
-       Sort the list newest first by submission time.
-       Start with up to 10 rows. Show more appends up to 20 in place.
-       After 10 continuous minutes out of view, reset the list to 10 rows and keep the filters. -->
+       Search matches commit subjects across the full 30-day window.
+       Sort the virtualized list newest first by submission time. -->
   <section class="panel" data-wireframe-screen="recent" aria-label="Recent commits · All projects"
            data-wireframe-width="460" data-wireframe-height="580">
     <nav class="tabs" aria-label="Boss panel tabs" data-wireframe-id="tabs">
@@ -186,7 +182,6 @@
             </span>
           </li>
         </ul>
-        <button type="button" class="more" data-wireframe-id="show-more">Show more (200 in last 30d)</button>
       </div>
     </div>
   </section>
