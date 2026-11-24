@@ -1541,6 +1541,7 @@ impl RightPanelSurface {
             Self::Plan { .. } => "plan",
             Self::Git => "git",
             Self::Goals => "goals",
+            Self::Resources => "resources",
             Self::BossCommits => "boss_commits",
             Self::PastedText { .. } => "pasted_text",
         }
@@ -1575,6 +1576,7 @@ impl RightPanelSurface {
             }
             Self::Git => "Git".to_string(),
             Self::Goals => tr!("right_panel.goals"),
+            Self::Resources => tr!("right_panel.resources"),
             Self::BossCommits => tr!("boss.commits"),
             Self::PastedText { .. } => tr!("composer.pasted_block"),
         }
@@ -1594,6 +1596,7 @@ impl RightPanelSurface {
             Self::Plan { plan_file, .. } => file_icon_for_path(plan_file),
             Self::Git => "icons/git-branch.svg",
             Self::Goals => "icons/target.svg",
+            Self::Resources => "icons/server.svg",
             Self::BossCommits => "icons/git-commit-horizontal.svg",
             Self::PastedText { .. } => "icons/file.svg",
         }
@@ -1607,9 +1610,13 @@ fn ensure_boss_tabs(
 ) -> Option<bool> {
     let first_visit = surfaces.is_empty();
     let mut inserted = false;
-    for (index, tab) in [RightPanelSurface::Goals, RightPanelSurface::BossCommits]
-        .into_iter()
-        .enumerate()
+    for (index, tab) in [
+        RightPanelSurface::Goals,
+        RightPanelSurface::Resources,
+        RightPanelSurface::BossCommits,
+    ]
+    .into_iter()
+    .enumerate()
     {
         if !surfaces.contains(&tab) {
             surfaces.insert(index, tab);
@@ -1621,7 +1628,7 @@ fn ensure_boss_tabs(
         *active_surface = Some(if first_visit {
             0
         } else {
-            2.min(surfaces.len() - 1)
+            3.min(surfaces.len() - 1)
         });
     }
     inserted.then_some(first_visit)
@@ -1630,7 +1637,10 @@ fn ensure_boss_tabs(
 fn right_panel_surface_is_closable(surface: &RightPanelSurface) -> bool {
     !matches!(
         surface,
-        RightPanelSurface::Plan { .. } | RightPanelSurface::Goals | RightPanelSurface::BossCommits
+        RightPanelSurface::Plan { .. }
+            | RightPanelSurface::Goals
+            | RightPanelSurface::Resources
+            | RightPanelSurface::BossCommits
     )
 }
 
@@ -1677,7 +1687,7 @@ fn managed_panel_surface(surface: &RightPanelSurface) -> bool {
 fn session_panel_surface(surface: &RightPanelSurface) -> bool {
     !matches!(
         surface,
-        RightPanelSurface::Goals | RightPanelSurface::BossCommits
+        RightPanelSurface::Goals | RightPanelSurface::Resources | RightPanelSurface::BossCommits
     )
 }
 
@@ -1697,6 +1707,7 @@ pub(super) fn reusable_surface_index(
             matches!(surface, RightPanelSurface::SideChat(candidate) if candidate == session_id)
         }),
         RightPanelSurface::Goals
+        | RightPanelSurface::Resources
         | RightPanelSurface::BossCommits
         | RightPanelSurface::Git
         | RightPanelSurface::Files
@@ -3463,6 +3474,7 @@ mod tests {
             RightPanelSurface::File("README.md".into()),
             RightPanelSurface::GitHub(Uuid::nil()),
             RightPanelSurface::Goals,
+            RightPanelSurface::Resources,
             RightPanelSurface::BossCommits,
         ];
         assert_eq!(
@@ -3470,7 +3482,9 @@ mod tests {
                 .iter()
                 .map(session_panel_surface)
                 .collect::<Vec<_>>(),
-            [true, true, true, true, true, true, true, false, false],
+            [
+                true, true, true, true, true, true, true, false, false, false
+            ],
         );
     }
 
@@ -3485,7 +3499,11 @@ mod tests {
         );
         assert_eq!(
             surfaces,
-            vec![RightPanelSurface::Goals, RightPanelSurface::BossCommits]
+            vec![
+                RightPanelSurface::Goals,
+                RightPanelSurface::Resources,
+                RightPanelSurface::BossCommits
+            ]
         );
         assert_eq!(active_surface, Some(0));
 
@@ -3493,7 +3511,11 @@ mod tests {
         assert_eq!(ensure_boss_tabs(&mut surfaces, &mut active_surface), None);
         assert_eq!(
             surfaces,
-            vec![RightPanelSurface::Goals, RightPanelSurface::BossCommits]
+            vec![
+                RightPanelSurface::Goals,
+                RightPanelSurface::Resources,
+                RightPanelSurface::BossCommits
+            ]
         );
         let mut restored = vec![RightPanelSurface::Files];
         let mut restored_active = Some(0);
@@ -3505,11 +3527,12 @@ mod tests {
             restored,
             vec![
                 RightPanelSurface::Goals,
+                RightPanelSurface::Resources,
                 RightPanelSurface::BossCommits,
                 RightPanelSurface::Files
             ]
         );
-        assert_eq!(restored_active, Some(2));
+        assert_eq!(restored_active, Some(3));
     }
 
     #[test]
@@ -3518,6 +3541,9 @@ mod tests {
             &RightPanelSurface::BossCommits
         ));
         assert!(!right_panel_surface_is_closable(&RightPanelSurface::Goals));
+        assert!(!right_panel_surface_is_closable(
+            &RightPanelSurface::Resources
+        ));
         assert!(!right_panel_surface_is_closable(&RightPanelSurface::Plan {
             session_id: Uuid::nil(),
             plan_file: "plans/plan.md".into(),
@@ -6028,7 +6054,9 @@ impl Waku {
         }
         if self.managed_panel_owner() && !self.git_panel_owner_allowed() {
             return match surface {
-                RightPanelSurface::Goals | RightPanelSurface::BossCommits => {
+                RightPanelSurface::Goals
+                | RightPanelSurface::Resources
+                | RightPanelSurface::BossCommits => {
                     self.boss_ui.page.is_none() && self.boss_chat_key().is_some()
                 }
                 RightPanelSurface::Diff => commit_review,
@@ -6056,7 +6084,9 @@ impl Waku {
                     && self.boss_chat_key() == Some(key)
                     && matches!(
                         surface,
-                        RightPanelSurface::Goals | RightPanelSurface::BossCommits
+                        RightPanelSurface::Goals
+                            | RightPanelSurface::Resources
+                            | RightPanelSurface::BossCommits
                     )
             }
             RightPanelOwner::Drafts | RightPanelOwner::Automations => false,
@@ -7463,6 +7493,9 @@ impl Waku {
             }
             Some(RightPanelSurface::BossCommits) => {
                 self.render_boss_commits_panel(cx).into_any_element()
+            }
+            Some(RightPanelSurface::Resources) => {
+                self.render_boss_resources(window, cx).into_any_element()
             }
             Some(RightPanelSurface::PastedText { key }) => self
                 .render_pasted_text_panel(&key, window, cx)
@@ -9135,7 +9168,9 @@ impl Waku {
                 && !(self.qa_window.is_some() && surface == RightPanelSurface::Diff);
             let boss_tab = matches!(
                 surface,
-                RightPanelSurface::Goals | RightPanelSurface::BossCommits
+                RightPanelSurface::Goals
+                    | RightPanelSurface::Resources
+                    | RightPanelSurface::BossCommits
             );
             let tab_focus = self.transcript_control_focus(format!("right-panel-tab-{index}"), cx);
             let close_focus =
@@ -9149,6 +9184,12 @@ impl Waku {
                         tab.debug_selector(|| "boss-commits-tab".into())
                             .role(gpui::Role::Tab)
                             .aria_label(tr!("boss.commits"))
+                            .aria_selected(active)
+                    })
+                    .when(surface == RightPanelSurface::Resources, |tab| {
+                        tab.debug_selector(|| "boss-resources-tab".into())
+                            .role(gpui::Role::Tab)
+                            .aria_label(tr!("right_panel.resources"))
                             .aria_selected(active)
                     })
                     .track_focus(&tab_focus)

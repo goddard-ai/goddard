@@ -7923,3 +7923,37 @@ counsel.intro_description:
   en: Counsel reviews your recent work and suggests what to do next. Approve a recommendation to send it to Boss.
 counsel.intro_example:
   en: “Based on my recent work, what should I tackle next?”
+right_panel.resources:
+  en: Resources
+resources.native_builds:
+  en: Native builds
+resources.resident_devices:
+  en: Resident devices
+resources.desktop_input:
+  en: Desktop input
+resources.pending:
+  en: Pending reservations (%{count})
+resources.external:
+  en: Running outside Goddard
+resources.held_for:
+  en: Held for %{duration}
+resources.clear:
+  en: Clear lock…
+resources.confirm:
+  en: Clear the lock for %{purpose}?
+resources.confirm_detail:
+  en: "This stops the attached workload and releases its reservation for %{resources}. Capacity stays held while the workload or its devices are still running."
+resources.confirm_action:
+  en: Stop work and clear
+resources.loading:
+  en: Loading resources…
+resources.unavailable:
+  en: Resource status unavailable
+resources.stopping:
+  en: Stopping the workload…
+resources.cleared:
+  en: Lock cleared
+resources.handoff:
+  en: Lock cleared. %{purpose} now has a reservation.
+resources.still_held:
+  en: The reservation still holds capacity. Check whether its workload or device is still running.

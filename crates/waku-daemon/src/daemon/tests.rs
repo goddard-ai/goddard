@@ -20337,6 +20337,31 @@ fn employee_history_search_reaches_itself_and_supervised_only() {
     std::fs::remove_dir_all(root).ok();
 }
 
+#[test]
+fn boss_resource_management_rejects_task_credentials_before_activation() {
+    let root = std::env::temp_dir().join(format!("boss-resource-auth-{}", Uuid::new_v4()));
+    let settings = DaemonSettingsStore::open(root.join("settings.json")).unwrap();
+    let mut document = settings.get();
+    document.boss_experiment_enabled = true;
+    settings.replace(document).unwrap();
+    let (backend, boss_id) = surface_test_backend(&root);
+    backend.boss.set_session_id(boss_id).unwrap();
+    for operation in [
+        BossOperation::ResourceStatus,
+        BossOperation::ClearResourceLock {
+            reservation_id: Uuid::new_v4(),
+        },
+    ] {
+        let error = backend
+            .handle_boss_operation(Some(boss_id), operation, &EventSink::detached())
+            .unwrap_err();
+        assert!(error.to_string().contains("only a human"));
+    }
+    assert!(!backend.boss.is_active());
+    drop(backend);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// The app's History lookup rides `BossOperation::HistorySearch`: the
 /// human searches with the boss's reach — archived and employee records
 /// included — and a scoped agent cannot ride the operation at all, so

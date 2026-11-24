@@ -941,6 +941,7 @@ enum RightPanelSurface {
     },
     /// The employee roster and goal status for the owning Boss chat.
     Goals,
+    Resources,
     BossCommits,
     /// A pasted block opened from a "Pasted text" chip — the
     /// paste's text read-only in a tab. `key` names the paste so a second
@@ -2182,7 +2183,7 @@ fn persisted_panel_surface(surface: &RightPanelSurface) -> Option<PersistedRight
         RightPanelSurface::SideChat(session_id) => {
             Some(PersistedRightPanelSurface::SideChat(*session_id))
         }
-        RightPanelSurface::Goals | RightPanelSurface::BossCommits | RightPanelSurface::Git => None,
+        RightPanelSurface::Goals | RightPanelSurface::Resources | RightPanelSurface::BossCommits | RightPanelSurface::Git => None,
         RightPanelSurface::Terminal(terminal_id) => {
             Some(PersistedRightPanelSurface::Terminal(*terminal_id))
         }
@@ -3815,6 +3816,7 @@ pub struct Waku {
     right_panel_live_owner: RightPanelOwner,
     project_files_panel: Option<(RightPanelOwner, Uuid)>,
     right_panel_surfaces: Vec<RightPanelSurface>,
+    boss_resources: boss_resources::ResourcesPanel,
     /// Content behind the live strip's `PastedText` surfaces — atom
     /// snapshots and blob reads, parked with the strip on an owner swap.
     right_panel_pasted_texts: HashMap<PastedTextKey, PastedTextTab>,
@@ -4653,6 +4655,7 @@ mod boss;
 mod boss_commits;
 mod boss_history;
 mod boss_moods;
+mod boss_resources;
 mod boss_task_handoffs;
 mod branches;
 mod checkout_status;
@@ -8104,6 +8107,7 @@ impl Waku {
                 right_panel_live_owner: RightPanelOwner::Bare,
                 project_files_panel: None,
                 right_panel_surfaces: Vec::new(),
+                boss_resources: Default::default(),
                 right_panel_pasted_texts: HashMap::new(),
                 side_chat_views: HashMap::new(),
                 side_chat_composers: HashMap::new(),

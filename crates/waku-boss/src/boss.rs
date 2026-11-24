@@ -4625,7 +4625,9 @@ impl BossService {
         operation: BossOperation,
     ) -> anyhow::Result<BossResult> {
         match operation {
-            BossOperation::Counsel { .. }
+            BossOperation::ResourceStatus
+            | BossOperation::ClearResourceLock { .. }
+            | BossOperation::Counsel { .. }
             | BossOperation::Chain { .. }
             | BossOperation::InstructionPin { .. }
             | BossOperation::Context

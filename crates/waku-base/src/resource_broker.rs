@@ -119,6 +119,23 @@ impl Broker {
         }
     }
 
+    /// Cancel an exact attached reservation on behalf of an authenticated
+    /// human client. The runner remains responsible for stopping its group.
+    #[cfg(unix)]
+    pub fn clear_lock(&self, id: Uuid) -> Result<ResourceStatus> {
+        self.reconcile(
+            Uuid::nil(),
+            ResourceOperation::Status { id: None },
+            Some(id),
+            cached_observation,
+        )
+    }
+
+    #[cfg(not(unix))]
+    pub fn clear_lock(&self, _id: Uuid) -> Result<ResourceStatus> {
+        bail!("resource workload supervision currently requires a Unix host")
+    }
+
     fn transaction(
         &self,
         task: Uuid,
@@ -132,6 +149,16 @@ impl Broker {
         &self,
         task: Uuid,
         operation: ResourceOperation,
+        observe: impl FnOnce() -> Observation,
+    ) -> Result<ResourceStatus> {
+        self.reconcile(task, operation, None, observe)
+    }
+
+    fn reconcile(
+        &self,
+        task: Uuid,
+        operation: ResourceOperation,
+        clear_lock: Option<Uuid>,
         observe: impl FnOnce() -> Observation,
     ) -> Result<ResourceStatus> {
         crate::fs_ext::create_private_dir_all(&self.root)?;
@@ -201,6 +228,29 @@ impl Broker {
             }
             live_work || live_device || (!r.cancelled && !r.released && holder_alive)
         });
+        if let Some(id) = clear_lock {
+            if let Some(r) = ledger.reservations.iter_mut().find(|r| r.id == id) {
+                anyhow::ensure!(
+                    r.granted_at.is_some() && r.admission.is_none() && !r.resources.is_empty(),
+                    "this reservation cannot be cleared as an attached workload"
+                );
+                let pid = r
+                    .workload_pid
+                    .context("this lock has no attached workload to stop")?;
+                if group_alive(pid) {
+                    anyhow::ensure!(
+                        r.workload_started.is_some()
+                            && crate::process_identity::start_time(pid as i32)
+                                == r.workload_started,
+                        "the attached workload identity could not be verified"
+                    );
+                }
+                // The supervising runner observes this cancellation and stops
+                // its own group while the child PID is still fenced by wait().
+                r.cancelled = true;
+                r.released = true;
+            }
+        }
         let request_id;
         let mut borrowed = false;
         let mut denied_blockers = Vec::new();
@@ -391,7 +441,7 @@ impl Broker {
                 {
                     bail!("reservation is not owned by this task");
                 }
-                request_id = id;
+                request_id = id.or(clear_lock);
             }
         }
         schedule(&mut ledger, &policy, &observation, now);
@@ -1906,6 +1956,56 @@ mod tests {
             &h.op(b, ResourceOperation::Status { id: None }),
             id(&second)
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clear_lock_fences_workload_identity_and_preserves_queue_handoff() {
+        let h = Harness::new();
+        let owner = Uuid::new_v4();
+        let waiter = Uuid::new_v4();
+        let first = id(&h.acquire(owner, build()));
+        let mut workload = Workload::start();
+        let attached = h.op(
+            owner,
+            ResourceOperation::Attach {
+                id: first,
+                workload_pid: workload.0.id(),
+            },
+        );
+        let stamp = attached
+            .reservations
+            .iter()
+            .find(|row| row.id == first)
+            .unwrap()
+            .workload_started
+            .expect("workload identity");
+        let second = id(&h.acquire(waiter, build()));
+        let clear = || {
+            h.broker.reconcile(
+                Uuid::nil(),
+                ResourceOperation::Status { id: None },
+                Some(first),
+                Observation::default,
+            )
+        };
+
+        h.mutate(|ledger| ledger.reservations[0].workload_started = Some(stamp.wrapping_add(1)));
+        assert!(clear().is_err());
+        assert!(workload.0.try_wait().unwrap().is_none());
+
+        h.mutate(|ledger| ledger.reservations[0].workload_started = Some(stamp));
+        let stopping = clear().unwrap();
+        assert!(!granted(&stopping, second));
+        assert!(
+            stopping
+                .reservations
+                .iter()
+                .any(|row| row.id == first && row.cancelled)
+        );
+        assert!(workload.0.try_wait().unwrap().is_none());
+        workload.stop();
+        assert!(granted(&clear().unwrap(), second));
     }
 
     #[test]

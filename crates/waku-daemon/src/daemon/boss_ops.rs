@@ -237,6 +237,12 @@ impl WakuBackend {
             self.settings.get().boss_experiment_enabled,
             "Boss is disabled by the experiment setting"
         );
+        if matches!(
+            operation,
+            BossOperation::ResourceStatus | BossOperation::ClearResourceLock { .. }
+        ) {
+            anyhow::ensure!(caller.is_none(), "only a human can manage host resources");
+        }
         let was_active = self.boss.is_active();
         self.boss.activate()?;
         if caller.is_some_and(|id| self.boss.is_counsel(id)) {
@@ -264,6 +270,15 @@ impl WakuBackend {
             self.drive_chains();
         }
         match operation {
+            BossOperation::ResourceStatus | BossOperation::ClearResourceLock { .. } => {
+                use waku_protocol::resources::ResourceOperation;
+                let broker = self.resource_broker()?;
+                let status = match operation {
+                    BossOperation::ClearResourceLock { reservation_id } => broker.clear_lock(reservation_id)?,
+                    _ => broker.operate(Uuid::nil(), ResourceOperation::Status { id: None })?,
+                };
+                Ok(BossResult::Resources { status })
+            }
             BossOperation::Counsel { action } => self.handle_counsel_operation(caller, action, events),
             BossOperation::InstructionPin { action } => self.handle_instruction_pin(caller, action),
             BossOperation::Chain { action } => {

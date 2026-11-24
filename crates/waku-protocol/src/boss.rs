@@ -3395,6 +3395,10 @@ pub struct BossFile {
     deny_unknown_fields
 )]
 pub enum BossOperation {
+    ResourceStatus,
+    ClearResourceLock {
+        reservation_id: Uuid,
+    },
     Counsel {
         action: crate::counsel::CounselOperation,
     },
@@ -4143,6 +4147,9 @@ pub struct BossTaskHandoff {
     rename_all_fields = "camelCase"
 )]
 pub enum BossResult {
+    Resources {
+        status: crate::resources::ResourceStatus,
+    },
     Counsel {
         state: crate::counsel::CounselState,
     },
