@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="goddard-wireframe-version" content="1">
+  <meta name="goddard-wireframe-id" content="boss-transcript-cards">
+  <title>Boss transcript cards</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    .transcript {
+      display: grid;
+      gap: 12px;
+      align-content: start;
+      padding: 20px 24px;
+      background: var(--wf-canvas);
+      color: var(--wf-text);
+      font-size: 13px;
+      line-height: 1.45;
+    }
+    .prompt {
+      justify-self: end;
+      max-width: 88%;
+      margin: 0;
+      padding: 9px 12px;
+      border-radius: 11px;
+      background: var(--wf-inset);
+    }
+    .card {
+      appearance: none;
+      display: grid;
+      gap: 4px 8px;
+      grid-template-columns: 28px minmax(0, 1fr) auto;
+      align-items: center;
+      width: 100%;
+      min-height: 52px;
+      padding: 8px 10px;
+      border: 1px solid var(--wf-border);
+      border-radius: 11px;
+      background: var(--wf-surface);
+      color: inherit;
+      font: inherit;
+      text-align: start;
+      cursor: pointer;
+    }
+    .card:hover { background: var(--wf-inset); }
+    .card:focus-visible, .reply-to:focus-visible { outline: 2px solid var(--wf-accent); outline-offset: 2px; }
+    .mark {
+      display: grid;
+      place-items: center;
+      width: 28px;
+      height: 28px;
+      border: 1px solid var(--wf-border);
+      border-radius: 8px;
+      background: var(--wf-inset);
+      color: var(--wf-secondary);
+      font-size: 16px;
+      line-height: 1;
+    }
+    .avatar {
+      border-radius: 50%;
+      color: var(--wf-text);
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .heading, .status {
+      min-width: 0;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 2px 6px;
+    }
+    .heading strong { font-weight: 600; }
+    .role, .status, .hint { color: var(--wf-secondary); font-size: 12px; }
+    .status { align-items: center; justify-content: end; }
+    .status i {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      border: 1.5px solid currentColor;
+    }
+    .status .working { border-right-color: transparent; color: var(--wf-info); }
+    .detail {
+      grid-column: 2 / -1;
+      display: grid;
+      gap: 2px;
+      min-width: 0;
+      color: var(--wf-secondary);
+      font-size: 12.5px;
+      line-height: 1.4;
+    }
+    .hint { white-space: nowrap; }
+    .answer { padding: 4px 10px 0; }
+    .answer p { margin: 6px 0 0; }
+    .reply-to {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 6px;
+      max-width: 100%;
+      min-height: 26px;
+      padding: 4px 8px;
+      border: 0;
+      border-inline-start: 2px solid var(--wf-border);
+      border-radius: 0 4px 4px 0;
+      background: var(--wf-inset);
+      color: var(--wf-secondary);
+      font: inherit;
+      font-size: 12px;
+      text-align: start;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <!-- Summons retain the existing employee-card avatar, identity, status, and short preview.
+       Use the complete card as one focusable control. Summons open the employee.
+       Queue and starting states reflect dispatch, while the role identifies the expected result.
+       Assistant replies appear in the normal Boss response style. Selecting the reply reference
+       jumps to its original prompt, even when other work intervened. -->
+
+  <section class="transcript" data-wireframe-screen="summons" aria-label="Assistant and Actor summons"
+           data-wireframe-width="510" data-wireframe-height="280">
+    <p class="prompt" data-wireframe-id="assistant-prompt" aria-label="User’s question">Can I see tasks across all projects?</p>
+    <button type="button" class="card" data-wireframe-id="assistant-summon"
+            aria-label="Open Mira’s Assistant task. Answer pending">
+      <span class="mark avatar" aria-hidden="true">M</span>
+      <span class="heading"><strong>Mira</strong><span class="role">Assistant</span></span>
+      <span class="status"><i class="working" aria-hidden="true"></i>Answer pending</span>
+      <span class="detail">Check how the Tasks project filter works.</span>
+    </button>
+
+    <p class="prompt" data-wireframe-id="actor-prompt" aria-label="User’s request">Restore my project filter when I reopen the app.</p>
+    <button type="button" class="card" data-wireframe-id="actor-summon"
+            aria-label="Open Lucas’s Actor task. In progress">
+      <span class="mark avatar" aria-hidden="true">L</span>
+      <span class="heading"><strong>Lucas</strong><span class="role">Actor</span></span>
+      <span class="status"><i class="working" aria-hidden="true"></i>In progress</span>
+      <span class="detail">Restore the Tasks project filter on launch.</span>
+    </button>
+  </section>
+
+  <section class="transcript" data-wireframe-screen="reply" aria-label="Assistant reply after a newer request"
+           data-wireframe-width="510" data-wireframe-height="370">
+    <p class="prompt" data-wireframe-id="assistant-prompt" aria-label="User’s question">Can I see tasks across all projects?</p>
+    <button type="button" class="card" data-wireframe-id="assistant-summon"
+            aria-label="Open Mira’s Assistant task. Answered">
+      <span class="mark avatar" aria-hidden="true">M</span>
+      <span class="heading"><strong>Mira</strong><span class="role">Assistant</span></span>
+      <span class="status"><span aria-hidden="true">✓</span>Answered</span>
+      <span class="detail">Check how the Tasks project filter works.</span>
+    </button>
+
+    <p class="prompt" data-wireframe-id="actor-prompt" aria-label="User’s request">Restore my project filter when I reopen the app.</p>
+    <button type="button" class="card" data-wireframe-id="actor-summon"
+            aria-label="Open Lucas’s Actor task. In progress">
+      <span class="mark avatar" aria-hidden="true">L</span>
+      <span class="heading"><strong>Lucas</strong><span class="role">Actor</span></span>
+      <span class="status"><i class="working" aria-hidden="true"></i>In progress</span>
+      <span class="detail">Restore the Tasks project filter on launch.</span>
+    </button>
+    <div class="answer" data-wireframe-id="assistant-answer" aria-label="Boss reply to the earlier question">
+      <button type="button" class="reply-to" data-wireframe-id="reply-reference"
+              aria-label="Jump to your message asking whether you can see tasks across all projects">
+        <span aria-hidden="true">↳</span> Can I see tasks across all projects?
+      </button>
+      <p>Yes. Open <strong>Tasks</strong> and choose <strong>All projects</strong> in the project filter.</p>
+    </div>
+  </section>
+
+  <section class="transcript" data-wireframe-screen="queued" aria-label="Summons waiting to start"
+           data-wireframe-width="510" data-wireframe-height="190">
+    <button type="button" class="card" data-wireframe-id="queued-assistant"
+            aria-label="Open Mira’s Assistant task. Queued">
+      <span class="mark avatar" aria-hidden="true">M</span>
+      <span class="heading"><strong>Mira</strong><span class="role">Assistant</span></span>
+      <span class="status"><i aria-hidden="true"></i>Queued</span>
+      <span class="detail">Check how the Tasks project filter works.</span>
+    </button>
+    <button type="button" class="card" data-wireframe-id="queued-actor"
+            aria-label="Open Lucas’s Actor task. Queued">
+      <span class="mark avatar" aria-hidden="true">L</span>
+      <span class="heading"><strong>Lucas</strong><span class="role">Actor</span></span>
+      <span class="status"><i aria-hidden="true"></i>Queued</span>
+      <span class="detail">Restore the Tasks project filter on launch.</span>
+    </button>
+  </section>
+
+  <!-- Use a decision card when Boss has acted on a blocker. Open the Actor’s
+       conversation at the blocker. If user input is needed, Boss asks directly. -->
+  <section class="transcript" data-wireframe-screen="decision" aria-label="Decision on an Actor blocker"
+           data-wireframe-width="510" data-wireframe-height="150">
+    <button type="button" class="card" data-wireframe-id="boss-decision"
+            aria-label="Open Lucas’s blocker and Boss’s decision" aria-describedby="decision-detail">
+      <span class="mark" aria-hidden="true">↳</span>
+      <span class="heading"><strong>Boss decision</strong><span class="role">Lucas</span></span>
+      <span class="hint">View blocker <span aria-hidden="true">›</span></span>
+      <span class="detail" id="decision-detail">The saved project is missing. Boss told Lucas to fall back to All projects.</span>
+    </button>
+  </section>
+
+  <!-- Outcome and handoff cards are notices in the transcript. The handoff card
+       links to the existing Tasks item and reflects its resolution. An outcome
+       notification appears after the outcome itself is accepted as complete. -->
+  <section class="transcript" data-wireframe-screen="handoff" aria-label="Needs handoff"
+           data-wireframe-width="510" data-wireframe-height="150">
+    <button type="button" class="card" data-wireframe-id="needs-handoff"
+            aria-label="Open Restore the Tasks project filter in Tasks, Needs handoff" aria-describedby="handoff-detail">
+      <span class="mark" aria-hidden="true">⇥</span>
+      <span class="heading"><strong>Needs handoff</strong></span>
+      <span class="hint">View in Tasks <span aria-hidden="true">›</span></span>
+      <span class="detail">
+        <span>Restore the Tasks project filter</span>
+        <span id="handoff-detail">Lucas committed the fix. It still needs submission.</span>
+      </span>
+    </button>
+  </section>
+
+  <section class="transcript" data-wireframe-screen="completed" aria-label="Outcome completed"
+           data-wireframe-width="510" data-wireframe-height="150">
+    <button type="button" class="card" data-wireframe-id="outcome-completed"
+            aria-label="View the completed outcome, Restore the Tasks project filter" aria-describedby="outcome-detail">
+      <span class="mark" aria-hidden="true">✓</span>
+      <span class="heading"><strong>Outcome completed</strong></span>
+      <span class="hint">View outcome <span aria-hidden="true">›</span></span>
+      <span class="detail">
+        <span>Restore the Tasks project filter</span>
+        <span id="outcome-detail">The selected project is restored after relaunch. Verified in a fresh app launch.</span>
+      </span>
+    </button>
+  </section>
+</body>
+</html>
