@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="goddard-wireframe-version" content="1">
+  <meta name="goddard-wireframe-id" content="boss-tasks-handoff">
+  <title>Boss Tasks · Needs handoff</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    .panel { background: var(--wf-canvas); color: var(--wf-text); font-size: 13px; }
+    .tabs { display: flex; gap: 4px; padding: 0 12px; border-bottom: 1px solid var(--wf-border); }
+    .tabs button { border: 0; border-radius: 0; background: transparent; padding: 9px 12px; }
+    .tabs [aria-current], .modes [aria-pressed="true"] { box-shadow: inset 0 -2px var(--wf-accent); font-weight: 600; }
+    .controls { display: grid; gap: 8px; padding: 12px 12px 0; }
+    .filters { display: grid; grid-template-columns: minmax(0, 1fr) 130px; gap: 8px; }
+    .filters input, .filters select { min-width: 0; width: 100%; height: 30px; }
+    .modes { display: flex; align-items: center; gap: 12px; border-bottom: 1px solid var(--wf-border); }
+    .modes button { border: 0; border-radius: 0; background: transparent; min-height: 31px; padding: 4px 8px; white-space: nowrap; }
+    .count { margin-left: 4px; color: var(--wf-secondary); font-variant-numeric: tabular-nums; }
+    .results { margin: 0 12px; }
+    .section { margin: 12px 0 0; }
+    .section h2 { margin: 0; padding: 5px 8px; font-size: 12px; color: var(--wf-secondary); background: var(--wf-inset); border-radius: 4px; }
+    .rows { margin: 0; padding: 0; list-style: none; }
+    .rows li + li { border-top: 1px solid var(--wf-border); }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px; }
+    .task { display: grid; gap: 3px; min-width: 0; flex: 1; padding: 0; background: transparent; border: none; text-align: left; }
+    .subject { font-weight: 600; overflow-wrap: anywhere; }
+    .meta { display: flex; gap: 5px; color: var(--wf-secondary); font-size: 11px; line-height: 1.4; flex-wrap: wrap; }
+    .signal { font-size: 12px; }
+    .action { flex: none; min-height: 28px; font-size: 12px; white-space: nowrap; }
+    .empty { padding: 26px 8px; text-align: center; }
+    .empty h2 { margin: 0 0 4px; font-size: 14px; }
+    .empty p { margin: 0; color: var(--wf-secondary); }
+  </style>
+</head>
+<body>
+  <!-- Proposal: keep the existing outcome list as the default Tasks view.
+       Needs handoff lists the affected employee tasks by their last activity, newest first.
+       Flag only settled attempts with verified changes attributable to the task and no successful
+       submission or published deliverable covering those changes. Resolve when the changes are
+       handed off or are verified gone. Keep outstanding entries until resolved.
+       Workspace access failures stay visible separately and do not count as confirmed outstanding work.
+       The badge reflects the selected project; the search narrows the current view.
+       Opening a task or reviewing changes preserves the current filters and scroll position. -->
+  <section class="panel" data-wireframe-screen="tasks" aria-label="Tasks · Default view"
+           data-wireframe-width="460" data-wireframe-height="395">
+    <nav class="tabs" aria-label="Boss panel tabs" data-wireframe-id="tabs">
+      <button type="button" aria-current="page">Tasks</button>
+      <button type="button">Commits</button>
+    </nav>
+    <div class="controls">
+      <div class="filters">
+        <input type="search" aria-label="Search tasks" placeholder="Search tasks" data-wireframe-id="search">
+        <select aria-label="Filter by project" data-wireframe-id="project">
+          <option selected>All projects</option><option>Goddard</option><option>Coreframe</option>
+        </select>
+      </div>
+      <div class="modes" role="group" aria-label="Task view">
+        <button type="button" aria-pressed="true">All tasks</button>
+        <button type="button" aria-pressed="false" data-wireframe-id="needs-handoff">Needs handoff <span class="count">3</span></button>
+      </div>
+    </div>
+    <div class="results" data-wireframe-id="tasks-list">
+      <section class="section" aria-label="Blocked tasks">
+        <h2>Blocked <span class="count">1</span></h2>
+        <ul class="rows">
+          <li class="row"><button type="button" class="task"><span class="subject">› Restore saved project filters</span><span class="meta">Goddard · Waiting for review</span></button></li>
+        </ul>
+      </section>
+      <section class="section" aria-label="Tasks in progress">
+        <h2>In progress <span class="count">1</span></h2>
+        <ul class="rows">
+          <li class="row"><button type="button" class="task"><span class="subject">› Keep queued tasks visible during Boss rotation</span><span class="meta">Goddard · 1 employee working</span></button></li>
+        </ul>
+      </section>
+      <section class="section" aria-label="Finished tasks">
+        <h2>Finished <span class="count">2</span></h2>
+        <ul class="rows">
+          <li class="row"><button type="button" class="task"><span class="subject">› Preserve drafts when switching tasks</span><span class="meta">Goddard · Finished 2h ago</span></button></li>
+          <li class="row"><button type="button" class="task"><span class="subject">› Show validation errors beside each field</span><span class="meta">Coreframe · Finished 1d ago</span></button></li>
+        </ul>
+      </section>
+    </div>
+  </section>
+
+  <section class="panel" data-wireframe-screen="handoff" aria-label="Needs handoff · With results"
+           data-wireframe-width="460" data-wireframe-height="440">
+    <nav class="tabs" aria-label="Boss panel tabs" data-wireframe-id="tabs">
+      <button type="button" aria-current="page">Tasks</button>
+      <button type="button">Commits</button>
+    </nav>
+    <div class="controls">
+      <div class="filters">
+        <input type="search" aria-label="Search tasks" placeholder="Search tasks" data-wireframe-id="search">
+        <select aria-label="Filter by project" data-wireframe-id="project">
+          <option selected>All projects</option><option>Goddard</option><option>Coreframe</option>
+        </select>
+      </div>
+      <div class="modes" role="group" aria-label="Task view">
+        <button type="button" aria-pressed="false">All tasks</button>
+        <button type="button" aria-pressed="true" data-wireframe-id="needs-handoff">Needs handoff <span class="count">3</span></button>
+      </div>
+    </div>
+    <div class="results">
+      <ul class="rows" aria-label="Tasks confirmed to need handoff" data-wireframe-id="handoff-list">
+        <li class="row" data-wireframe-id="submit-failed">
+          <button type="button" class="task">
+            <span class="subject">Restore saved project filters</span>
+            <span class="meta">Goddard · Maya · Stopped 42m ago</span>
+            <span class="signal">Submit failed · 2 local commits</span>
+          </button>
+          <button type="button" class="action" aria-label="Review changes for Restore saved project filters">Review changes</button>
+        </li>
+        <li class="row" data-wireframe-id="uncommitted-changes">
+          <button type="button" class="task">
+            <span class="subject">Preserve drafts when switching tasks</span>
+            <span class="meta">Goddard · Noah · Stopped 2h ago</span>
+            <span class="signal">Uncommitted changes · 4 files</span>
+          </button>
+          <button type="button" class="action" aria-label="Review changes for Preserve drafts when switching tasks">Review changes</button>
+        </li>
+        <li class="row" data-wireframe-id="unsubmitted-commits">
+          <button type="button" class="task">
+            <span class="subject">Show validation errors beside each field</span>
+            <span class="meta">Coreframe · Inez · Stopped 1d ago</span>
+            <span class="signal">Unsubmitted commits · 1 local commit</span>
+          </button>
+          <button type="button" class="action" aria-label="Review changes for Show validation errors beside each field">Review changes</button>
+        </li>
+      </ul>
+      <section class="section" aria-label="Tasks whose workspaces could not be checked" data-wireframe-id="unavailable">
+        <h2>Couldn’t verify <span class="count">1</span></h2>
+        <ul class="rows">
+          <li class="row">
+            <button type="button" class="task">
+              <span class="subject">Retry paused work after reconnecting</span>
+              <span class="meta">Coreframe · Rin · Stopped 2d ago</span>
+              <span class="signal">Remote workspace unavailable</span>
+            </button>
+            <button type="button" class="action" aria-label="Retry check for Retry paused work after reconnecting">Retry check</button>
+          </li>
+        </ul>
+      </section>
+    </div>
+  </section>
+
+  <section class="panel" data-wireframe-screen="clear" aria-label="Needs handoff · No outstanding work"
+           data-wireframe-width="460" data-wireframe-height="255">
+    <nav class="tabs" aria-label="Boss panel tabs" data-wireframe-id="tabs">
+      <button type="button" aria-current="page">Tasks</button>
+      <button type="button">Commits</button>
+    </nav>
+    <div class="controls">
+      <div class="filters">
+        <input type="search" aria-label="Search tasks" placeholder="Search tasks" data-wireframe-id="search">
+        <select aria-label="Filter by project" data-wireframe-id="project">
+          <option selected>All projects</option><option>Goddard</option><option>Coreframe</option>
+        </select>
+      </div>
+      <div class="modes" role="group" aria-label="Task view">
+        <button type="button" aria-pressed="false">All tasks</button>
+        <button type="button" aria-pressed="true" data-wireframe-id="needs-handoff">Needs handoff <span class="count">0</span></button>
+      </div>
+    </div>
+    <div class="empty" data-wireframe-id="empty">
+      <h2>No tasks need handoff</h2>
+      <p>Stopped employee tasks have no outstanding changes to hand off.</p>
+    </div>
+  </section>
+</body>
+</html>
