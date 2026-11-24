@@ -1,4 +1,54 @@
 use super::*;
+use waku_protocol::landing::SubmittedCommit;
+
+const SUBMISSION_WINDOW_SECS: u64 = 30 * 24 * 60 * 60;
+
+fn submission_connection(path: &Path) -> anyhow::Result<rusqlite::Connection> {
+    let connection = rusqlite::Connection::open(path)?;
+    connection.busy_timeout(std::time::Duration::from_secs(5))?;
+    waku_store::persistence::apply_migrations(&connection)?;
+    Ok(connection)
+}
+
+fn record_submission(
+    connection: &rusqlite::Connection,
+    project: &Project,
+    task_id: Uuid,
+    sha: &str,
+) -> anyhow::Result<()> {
+    let submitted_at = waku_protocol::model::unix_time();
+    let entry = waku_git::git_panel::commit(&project.path, sha)?;
+    let web_url = waku_git::git_branch::remote_url(&project.path, "origin")
+        .ok()
+        .flatten()
+        .and_then(|origin| waku_protocol::git::github_remote_base(&origin))
+        .map(|base| format!("{base}/commit/{sha}"));
+    let commit = SubmittedCommit {
+        project_id: project.id,
+        project_name: project.display_name(),
+        workspace: project.path.clone(),
+        task_id: Some(task_id),
+        submitted_at,
+        sha: entry.sha,
+        subject: entry.subject,
+        body: entry.body,
+        additions: entry.additions,
+        deletions: entry.deletions,
+        web_url,
+    };
+    connection.execute(
+        "INSERT INTO submitted_commits (project_id, sha, submitted_at, data)
+         VALUES (?1, ?2, ?3, ?4) ON CONFLICT (project_id, sha) DO UPDATE
+         SET submitted_at = excluded.submitted_at, data = excluded.data",
+        rusqlite::params![
+            project.id.to_string(),
+            sha,
+            submitted_at,
+            serde_json::to_string(&commit)?
+        ],
+    )?;
+    Ok(())
+}
 
 impl WakuBackend {
     /// Replay the hub's task-state broadcast after a daemon-side catalog
@@ -27,7 +77,7 @@ impl WakuBackend {
         owner: Option<Uuid>,
     ) -> anyhow::Result<ResponsePayload> {
         let owner = owner.context("merge submit requires an employee task credential")?;
-        let (worktree, project, base_branch) = {
+        let (worktree, project, base_branch, employee_submission) = {
             let mut state = self.task_state.lock();
             let index = state
                 .sessions
@@ -51,7 +101,13 @@ impl WakuBackend {
                 .find(|project| project.id == session.project_id)
                 .cloned()
                 .ok_or_else(|| anyhow!("employee project is missing"))?;
-            (path.clone(), project, base_branch.clone())
+            let employee_submission = session.boss_managed && !session.is_planning();
+            (
+                path.clone(),
+                project,
+                base_branch.clone(),
+                employee_submission,
+            )
         };
         anyhow::ensure!(
             project.submissions_enabled,
@@ -68,14 +124,62 @@ impl WakuBackend {
             .filter(|branch| !branch.trim().is_empty())
             .unwrap_or(&settings.qa_branch);
         let branch = crate::review::qa_branch_name(configured);
+        let connection = employee_submission
+            .then(|| submission_connection(self.task_store.path()))
+            .transpose()?;
+        let recorded_project = project.clone();
         let sha = crate::agent_merge::submit_for_owner(
             &project.path,
             &worktree,
             base_branch.as_deref(),
             &branch,
             Some(owner),
+            move |sha| {
+                if let Some(connection) = connection {
+                    record_submission(&connection, &recorded_project, owner, sha).with_context(
+                        || {
+                            format!(
+                                "commit {sha} landed, but its submission record could not be saved"
+                            )
+                        },
+                    )?;
+                }
+                Ok(())
+            },
         )?;
         Ok(ResponsePayload::AgentMergeSubmitted { sha })
+    }
+
+    pub(super) fn list_submitted_commits(&self) -> anyhow::Result<ResponsePayload> {
+        let connection = submission_connection(self.task_store.path())?;
+        let mut statement = connection.prepare_cached(
+            "SELECT data FROM submitted_commits WHERE submitted_at >= ?1 AND submitted_at <= ?2
+             ORDER BY submitted_at DESC, rowid DESC",
+        )?;
+        let now = waku_protocol::model::unix_time();
+        let records = statement
+            .query_map([now.saturating_sub(SUBMISSION_WINDOW_SECS), now], |row| {
+                row.get::<_, String>(0)
+            })?;
+        let mut commits = Vec::new();
+        for record in records {
+            commits.push(serde_json::from_str::<SubmittedCommit>(&record?)?);
+        }
+        let state = self.task_state.lock();
+        let projects: HashMap<_, _> = state
+            .projects
+            .iter()
+            .map(|project| (project.id, project))
+            .collect();
+        let tasks: HashSet<_> = state.sessions.iter().map(|session| session.id).collect();
+        for commit in &mut commits {
+            commit.task_id = commit.task_id.filter(|id| tasks.contains(id));
+            if let Some(project) = projects.get(&commit.project_id) {
+                commit.workspace.clone_from(&project.path);
+                commit.project_name = project.display_name();
+            }
+        }
+        Ok(ResponsePayload::SubmittedCommits { commits })
     }
 
     /// Refresh a friend's name on their delivered sessions — called when

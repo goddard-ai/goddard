@@ -631,6 +631,7 @@ pub(super) struct BossUi {
     /// The Goals panel's single virtualized scroll surface. Fold and history
     /// choices are honored per Boss daemon across snapshots.
     pub(super) goals_list: ListState,
+    pub(super) commits: super::boss_commits::BossCommits,
     pub(super) goals_scrollbar: Rc<ScrollbarState>,
     pub(super) goals_list_owner: Option<DaemonKey>,
     pub(super) goals_signature: Option<u64>,
@@ -868,6 +869,7 @@ impl Default for BossUi {
             history_render_session: Cell::new(None),
             outcome_rows: HashMap::new(),
             goals_list: ListState::new(0, ListAlignment::Top, px(640.0)),
+            commits: super::boss_commits::BossCommits::default(),
             goals_scrollbar: ScrollbarState::new(),
             goals_list_owner: None,
             goals_signature: None,

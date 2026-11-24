@@ -941,6 +941,7 @@ enum RightPanelSurface {
     },
     /// The employee roster and goal status for the owning Boss chat.
     Goals,
+    BossCommits,
     /// A pasted block opened from a "Pasted text" chip — the
     /// paste's text read-only in a tab. `key` names the paste so a second
     /// click reactivates rather than duplicating; the strip's
@@ -1567,9 +1568,8 @@ enum RightPanelOwner {
     Bare,
 }
 
-/// The commit a Review tab is pinned to — set when a transcript SHA opens a
-/// commit review on an owner the Git panel cannot host. `CommitDiff` fetches
-/// it where `CollectReviewDiff` only takes ranges.
+/// The exact commit shown in Review for a submission or a transcript link.
+/// `CommitDiff` fetches it by SHA from the checkout that holds it.
 #[derive(Clone, Debug)]
 struct RightPanelDiffCommit {
     /// The full commit SHA when a lookup already resolved it.
@@ -1577,6 +1577,8 @@ struct RightPanelDiffCommit {
     /// The checkout holding the commit — a reference-decoded SHA can point
     /// at a different worktree than the selected session's.
     workspace: PathBuf,
+    /// A submission names its daemon explicitly because hosts can share paths.
+    daemon: Option<waku_client::DaemonKey>,
 }
 
 struct RightPanelSessionState {
@@ -2180,7 +2182,7 @@ fn persisted_panel_surface(surface: &RightPanelSurface) -> Option<PersistedRight
         RightPanelSurface::SideChat(session_id) => {
             Some(PersistedRightPanelSurface::SideChat(*session_id))
         }
-        RightPanelSurface::Goals | RightPanelSurface::Git => None,
+        RightPanelSurface::Goals | RightPanelSurface::BossCommits | RightPanelSurface::Git => None,
         RightPanelSurface::Terminal(terminal_id) => {
             Some(PersistedRightPanelSurface::Terminal(*terminal_id))
         }
@@ -4081,6 +4083,7 @@ pub struct Waku {
     boss_memory_search: Entity<TextInput>,
     /// Filters Tasks by outcome title.
     boss_goals_search: Entity<TextInput>,
+    boss_commits_search: Entity<TextInput>,
     /// Virtualized list over the filtered skill rows.
     skills_list_state: ListState,
     skills_scrollbar: Rc<ScrollbarState>,
@@ -4647,6 +4650,7 @@ mod automations;
 mod background_work;
 mod big_picture;
 mod boss;
+mod boss_commits;
 mod boss_history;
 mod boss_moods;
 mod branches;
@@ -6151,6 +6155,13 @@ impl Waku {
                 .accessibility_label(tr!("boss.goals_search"))
                 .placeholder(tr!("boss.goals_search"))
         });
+        let boss_commits_search = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .tab_index(0)
+                .clear_on_escape()
+                .accessibility_label(tr!("boss.commits_search"))
+                .placeholder(tr!("boss.commits_search"))
+        });
         let boss_memory_search = cx.new(|cx| {
             TextInput::new(window, cx)
                 .tab_index(0)
@@ -7303,6 +7314,16 @@ impl Waku {
             )
             .detach();
             cx.subscribe(
+                &boss_commits_search,
+                |this: &mut Self, input, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Edited) {
+                        let query = input.read(cx).content().trim().to_lowercase();
+                        this.set_boss_commits_query(query, cx);
+                    }
+                },
+            )
+            .detach();
+            cx.subscribe(
                 &boss_memory_search,
                 |this: &mut Self, _, event: &InputEvent, cx| {
                     if matches!(event, InputEvent::Edited) {
@@ -8195,6 +8216,7 @@ impl Waku {
                 boss_history_search,
                 boss_memory_search,
                 boss_goals_search,
+                boss_commits_search,
                 skills_list_state: ListState::new(0, ListAlignment::Top, px(512.0)),
                 skills_scrollbar: ScrollbarState::new(),
                 skills_rows: RefCell::new(Vec::new()),

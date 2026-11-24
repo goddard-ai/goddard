@@ -3781,6 +3781,7 @@ fn is_subprocess_heavy(command: &Command) -> bool {
             | Command::AgentPrompt { .. }
             | Command::AgentAsk { .. }
             | Command::AgentMergeSubmit
+            | Command::ListSubmittedCommits
             | Command::AgentProjectMap { .. }
             | Command::AgentWireframe { .. }
             | Command::WireframeComments { .. }
@@ -4217,6 +4218,7 @@ fn command_kind(command: &Command) -> &'static str {
         Command::AgentScratch { .. } => "agentScratch",
         Command::AgentProposeArchive { .. } => "agentProposeArchive",
         Command::AgentMergeSubmit => "agentMergeSubmit",
+        Command::ListSubmittedCommits => "listSubmittedCommits",
         Command::CancelQueuedPrompt { .. } => "cancelQueuedPrompt",
         Command::SetDesktopQueuedPrompt { .. } => "setDesktopQueuedPrompt",
         Command::GetFriends => "getFriends",

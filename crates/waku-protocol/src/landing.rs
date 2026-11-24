@@ -5,6 +5,24 @@ use uuid::Uuid;
 
 use crate::git::{LandOutcome, PullStrategy};
 
+/// A commit recorded when an employee submission advanced the QA branch.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SubmittedCommit {
+    pub project_id: Uuid,
+    pub project_name: String,
+    pub workspace: std::path::PathBuf,
+    /// Present when the submitting task is still available on this daemon.
+    pub task_id: Option<Uuid>,
+    pub submitted_at: u64,
+    pub sha: String,
+    pub subject: String,
+    pub body: String,
+    pub additions: u64,
+    pub deletions: u64,
+    pub web_url: Option<String>,
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum LandingKind {

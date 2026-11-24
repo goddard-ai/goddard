@@ -12,7 +12,7 @@ pub(crate) fn submit(
     recorded_base: Option<&str>,
     branch: &str,
 ) -> anyhow::Result<String> {
-    submit_for_owner(project, source, recorded_base, branch, None)
+    submit_for_owner(project, source, recorded_base, branch, None, |_| Ok(()))
 }
 
 pub(crate) fn submit_for_owner(
@@ -21,6 +21,7 @@ pub(crate) fn submit_for_owner(
     recorded_base: Option<&str>,
     branch: &str,
     owner: Option<uuid::Uuid>,
+    record_landing: impl FnOnce(&str) -> anyhow::Result<()> + Send + 'static,
 ) -> anyhow::Result<String> {
     let project = project.to_path_buf();
     let source_path = source.to_path_buf();
@@ -35,9 +36,11 @@ pub(crate) fn submit_for_owner(
         waku_protocol::git::PullStrategy::Rebase,
         move |permit| {
             permit.check_repository(&project)?;
-            Ok(waku_protocol::landing::LandingResult::Submitted {
-                sha: submit_inner(&project, &source_path, base.as_deref(), &target)?,
-            })
+            let (sha, landed) = submit_inner(&project, &source_path, base.as_deref(), &target)?;
+            if landed {
+                record_landing(&sha)?;
+            }
+            Ok(waku_protocol::landing::LandingResult::Submitted { sha })
         },
     )?;
     match waku_git::landing_queue::wait(job.id)? {
@@ -52,7 +55,7 @@ fn submit_inner(
     source: &Path,
     recorded_base: Option<&str>,
     branch: &str,
-) -> anyhow::Result<String> {
+) -> anyhow::Result<(String, bool)> {
     let root = git_text(project, &["rev-parse", "--show-toplevel"])?;
     let root = PathBuf::from(root.trim());
     let target = git_text(
@@ -75,7 +78,7 @@ fn submit_inner(
     let target = target.trim().to_owned();
 
     if source_head == target || is_ancestor(source, &source_head, &target)? {
-        return Ok(target);
+        return Ok((target, false));
     }
     if !is_ancestor(source, &target, &source_head)? {
         let fork_base = recorded_base
@@ -97,7 +100,7 @@ fn submit_inner(
     let rebased_head = git_text(source, &["rev-parse", "--verify", "HEAD"])?;
     let rebased_head = rebased_head.trim().to_owned();
     if rebased_head == target {
-        return Ok(target);
+        return Ok((target, false));
     }
     verify(source, &target, &rebased_head)?;
     let final_source_head = git_text(source, &["rev-parse", "--verify", "HEAD"])?;
@@ -151,7 +154,7 @@ fn submit_inner(
             dev_worktree.display()
         );
     }
-    Ok(rebased_head)
+    Ok((rebased_head, true))
 }
 
 /// Goddard's QA branch keeps one commit per submitted employee unit. Rebase

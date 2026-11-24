@@ -3610,6 +3610,16 @@ impl Waku {
         sha: &str,
         cx: &mut Context<Self>,
     ) {
+        self.open_right_panel_commit_review_on(workspace, sha, None, cx);
+    }
+
+    pub(super) fn open_right_panel_commit_review_on(
+        &mut self,
+        workspace: PathBuf,
+        sha: &str,
+        daemon: Option<waku_client::DaemonKey>,
+        cx: &mut Context<Self>,
+    ) {
         if self.qa_window.as_ref().is_some_and(|qa| {
             qa.record.checkout.commit.sha != sha || qa.record.checkout.worktree.path != workspace
         }) {
@@ -3617,13 +3627,13 @@ impl Waku {
         }
         self.transcript_commit_hover = None;
         *self.transcript_selection.hovered_commit.borrow_mut() = None;
-        let retargeted = self
-            .right_panel_diff_commit
-            .as_ref()
-            .is_none_or(|commit| commit.sha != sha || commit.workspace != workspace);
+        let retargeted = self.right_panel_diff_commit.as_ref().is_none_or(|commit| {
+            commit.sha != sha || commit.workspace != workspace || commit.daemon != daemon
+        });
         self.right_panel_diff_commit = Some(RightPanelDiffCommit {
             sha: sha.to_owned(),
             workspace,
+            daemon,
         });
         if retargeted {
             self.right_panel_diff_selection.clear();

@@ -6676,6 +6676,22 @@ boss.goals_needs_attention:
   en: "%{count} needs attention"
 boss.goals_updated_ago:
   en: "%{ago} ago"
+boss.commits:
+  en: Commits
+boss.commits_search:
+  en: Search commit subjects
+boss.commits_loading:
+  en: Loading commits…
+boss.commits_empty:
+  en: No employee commits were submitted in the last 30 days.
+boss.commits_no_matches:
+  en: No commits match your filters in the last 30 days.
+boss.commits_unavailable:
+  en: Submitted commits from some projects are unavailable.
+boss.commits_source_task:
+  en: Go to Source Task
+boss.commits_open_in_browser:
+  en: Open Commit in Browser
 boss.goals_search:
   en: Search outcome titles…
 boss.goals_no_matches:

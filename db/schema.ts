@@ -364,3 +364,14 @@ export const bossPayloads = sqliteTable("boss_payloads", {
   digest: text("digest").primaryKey(),
   data: text("data").notNull(),
 });
+
+/** Landed employee submissions survive task removal and daemon restarts. */
+export const submittedCommits = sqliteTable("submitted_commits", {
+  projectId: text("project_id").notNull(),
+  sha: text("sha").notNull(),
+  submittedAt: integer("submitted_at").notNull(),
+  data: text("data").notNull(),
+}, (table) => [
+  primaryKey({ columns: [table.projectId, table.sha] }),
+  index("submitted_commits_by_time").on(table.submittedAt),
+]);

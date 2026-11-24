@@ -1541,6 +1541,7 @@ impl RightPanelSurface {
             Self::Plan { .. } => "plan",
             Self::Git => "git",
             Self::Goals => "goals",
+            Self::BossCommits => "boss_commits",
             Self::PastedText { .. } => "pasted_text",
         }
     }
@@ -1574,6 +1575,7 @@ impl RightPanelSurface {
             }
             Self::Git => "Git".to_string(),
             Self::Goals => tr!("right_panel.goals"),
+            Self::BossCommits => tr!("boss.commits"),
             Self::PastedText { .. } => tr!("composer.pasted_block"),
         }
     }
@@ -1592,34 +1594,43 @@ impl RightPanelSurface {
             Self::Plan { plan_file, .. } => file_icon_for_path(plan_file),
             Self::Git => "icons/git-branch.svg",
             Self::Goals => "icons/target.svg",
+            Self::BossCommits => "icons/git-commit-horizontal.svg",
             Self::PastedText { .. } => "icons/file.svg",
         }
     }
 }
 
-/// Add the runtime-only Tasks tab to a Boss chat's strip. When it is the
-/// first tab, select it; otherwise preserve the active user tab.
-fn ensure_boss_tasks_tab(
+/// Install the Boss chat's built-in tabs and keep any active user tab selected.
+fn ensure_boss_tabs(
     surfaces: &mut Vec<RightPanelSurface>,
     active_surface: &mut Option<usize>,
 ) -> Option<bool> {
-    if surfaces.contains(&RightPanelSurface::Goals) {
-        return None;
-    }
     let first_visit = surfaces.is_empty();
-    surfaces.insert(0, RightPanelSurface::Goals);
-    *active_surface = if first_visit {
-        Some(0)
-    } else {
-        active_surface.map(|active| active + 1).or(Some(1))
-    };
-    Some(first_visit)
+    let mut inserted = false;
+    for (index, tab) in [RightPanelSurface::Goals, RightPanelSurface::BossCommits]
+        .into_iter()
+        .enumerate()
+    {
+        if !surfaces.contains(&tab) {
+            surfaces.insert(index, tab);
+            *active_surface = active_surface.map(|active| active + usize::from(active >= index));
+            inserted = true;
+        }
+    }
+    if inserted && active_surface.is_none() {
+        *active_surface = Some(if first_visit {
+            0
+        } else {
+            2.min(surfaces.len() - 1)
+        });
+    }
+    inserted.then_some(first_visit)
 }
 
 fn right_panel_surface_is_closable(surface: &RightPanelSurface) -> bool {
     !matches!(
         surface,
-        RightPanelSurface::Plan { .. } | RightPanelSurface::Goals
+        RightPanelSurface::Plan { .. } | RightPanelSurface::Goals | RightPanelSurface::BossCommits
     )
 }
 
@@ -1664,7 +1675,10 @@ fn managed_panel_surface(surface: &RightPanelSurface) -> bool {
 }
 
 fn session_panel_surface(surface: &RightPanelSurface) -> bool {
-    !matches!(surface, RightPanelSurface::Goals)
+    !matches!(
+        surface,
+        RightPanelSurface::Goals | RightPanelSurface::BossCommits
+    )
 }
 
 pub(super) fn reusable_surface_index(
@@ -1682,10 +1696,9 @@ pub(super) fn reusable_surface_index(
         RightPanelSurface::SideChat(session_id) => surfaces.iter().position(|surface| {
             matches!(surface, RightPanelSurface::SideChat(candidate) if candidate == session_id)
         }),
-        RightPanelSurface::Goals => surfaces
-            .iter()
-            .position(|surface| matches!(surface, RightPanelSurface::Goals)),
-        RightPanelSurface::Git
+        RightPanelSurface::Goals
+        | RightPanelSurface::BossCommits
+        | RightPanelSurface::Git
         | RightPanelSurface::Files
         | RightPanelSurface::Diff
         | RightPanelSurface::File(_)
@@ -3450,50 +3463,60 @@ mod tests {
             RightPanelSurface::File("README.md".into()),
             RightPanelSurface::GitHub(Uuid::nil()),
             RightPanelSurface::Goals,
+            RightPanelSurface::BossCommits,
         ];
         assert_eq!(
             session_surfaces
                 .iter()
                 .map(session_panel_surface)
                 .collect::<Vec<_>>(),
-            [true, true, true, true, true, true, true, false],
+            [true, true, true, true, true, true, true, false, false],
         );
     }
 
     #[test]
-    fn boss_tasks_tab_is_added_by_default_and_survives_strip_restore() {
+    fn boss_tabs_are_added_by_default_and_survive_strip_restore() {
         let mut surfaces = Vec::new();
         let mut active_surface = None;
 
         assert_eq!(
-            ensure_boss_tasks_tab(&mut surfaces, &mut active_surface),
+            ensure_boss_tabs(&mut surfaces, &mut active_surface),
             Some(true)
         );
-        assert_eq!(surfaces, vec![RightPanelSurface::Goals]);
+        assert_eq!(
+            surfaces,
+            vec![RightPanelSurface::Goals, RightPanelSurface::BossCommits]
+        );
         assert_eq!(active_surface, Some(0));
 
-        // Syncing a restored strip keeps Tasks, while adding it to a strip
-        // with user tabs preserves the active user tab.
+        // Syncing a restored strip preserves the active tab.
+        assert_eq!(ensure_boss_tabs(&mut surfaces, &mut active_surface), None);
         assert_eq!(
-            ensure_boss_tasks_tab(&mut surfaces, &mut active_surface),
-            None
+            surfaces,
+            vec![RightPanelSurface::Goals, RightPanelSurface::BossCommits]
         );
-        assert_eq!(surfaces, vec![RightPanelSurface::Goals]);
         let mut restored = vec![RightPanelSurface::Files];
         let mut restored_active = Some(0);
         assert_eq!(
-            ensure_boss_tasks_tab(&mut restored, &mut restored_active),
+            ensure_boss_tabs(&mut restored, &mut restored_active),
             Some(false)
         );
         assert_eq!(
             restored,
-            vec![RightPanelSurface::Goals, RightPanelSurface::Files]
+            vec![
+                RightPanelSurface::Goals,
+                RightPanelSurface::BossCommits,
+                RightPanelSurface::Files
+            ]
         );
-        assert_eq!(restored_active, Some(1));
+        assert_eq!(restored_active, Some(2));
     }
 
     #[test]
-    fn boss_tasks_tab_cannot_be_closed_but_other_tabs_can() {
+    fn boss_tabs_cannot_be_closed() {
+        assert!(!right_panel_surface_is_closable(
+            &RightPanelSurface::BossCommits
+        ));
         assert!(!right_panel_surface_is_closable(&RightPanelSurface::Goals));
         assert!(!right_panel_surface_is_closable(&RightPanelSurface::Plan {
             session_id: Uuid::nil(),
@@ -5876,9 +5899,7 @@ impl Waku {
         self.sync_boss_tasks_panel(cx);
     }
 
-    /// Ensure the Boss chat's Tasks tab exists. It is strip furniture that
-    /// is reconstructed on restore and remains present while user tabs come
-    /// and go. Boss pages do not claim the chat's strip.
+    /// Restore the Boss chat's built-in tabs when its strip mounts.
     pub(super) fn sync_boss_tasks_panel(&mut self, cx: &mut Context<Self>) {
         let Some(key) = self.boss_chat_key().filter(|key| {
             self.boss_ui.page.is_none()
@@ -5893,7 +5914,7 @@ impl Waku {
                 .goals_collapsed
                 .insert((key, boss::BossGoalSection::Pending));
         }
-        let Some(first_tab) = ensure_boss_tasks_tab(
+        let Some(first_tab) = ensure_boss_tabs(
             &mut self.right_panel_surfaces,
             &mut self.right_panel_active_surface,
         ) else {
@@ -6007,7 +6028,7 @@ impl Waku {
         }
         if self.managed_panel_owner() && !self.git_panel_owner_allowed() {
             return match surface {
-                RightPanelSurface::Goals => {
+                RightPanelSurface::Goals | RightPanelSurface::BossCommits => {
                     self.boss_ui.page.is_none() && self.boss_chat_key().is_some()
                 }
                 RightPanelSurface::Diff => commit_review,
@@ -6033,7 +6054,10 @@ impl Waku {
             RightPanelOwner::Boss(key) => {
                 self.boss_ui.page.is_none()
                     && self.boss_chat_key() == Some(key)
-                    && matches!(surface, RightPanelSurface::Goals)
+                    && matches!(
+                        surface,
+                        RightPanelSurface::Goals | RightPanelSurface::BossCommits
+                    )
             }
             RightPanelOwner::Drafts | RightPanelOwner::Automations => false,
         }
@@ -6184,8 +6208,12 @@ impl Waku {
         ) {
             self.state.right_panel_visible = self.right_panel_visible;
         }
-        if self.active_right_panel_surface() == Some(&RightPanelSurface::Diff) {
-            self.refresh_right_panel_diff(cx);
+        match self.active_right_panel_surface() {
+            Some(RightPanelSurface::Diff) => self.refresh_right_panel_diff(cx),
+            Some(RightPanelSurface::BossCommits) if self.right_panel_visible => {
+                self.refresh_boss_commits(cx);
+            }
+            _ => {}
         }
         if matches!(
             self.active_right_panel_surface(),
@@ -6682,6 +6710,11 @@ impl Waku {
         }
         self.right_panel_active_surface = Some(index);
         self.reveal_right_panel_tab(index);
+        if self.right_panel_visible
+            && self.active_right_panel_surface() == Some(&RightPanelSurface::BossCommits)
+        {
+            self.refresh_boss_commits(cx);
+        }
         if reveal {
             self.request_active_terminal_focus();
             self.request_active_browser_focus();
@@ -7426,6 +7459,9 @@ impl Waku {
                 .render_plan_preview(session_id, &plan_file, window, cx)
                 .into_any_element(),
             Some(RightPanelSurface::Goals) => self.render_boss_goals_panel(cx).into_any_element(),
+            Some(RightPanelSurface::BossCommits) => {
+                self.render_boss_commits_panel(cx).into_any_element()
+            }
             Some(RightPanelSurface::PastedText { key }) => self
                 .render_pasted_text_panel(&key, window, cx)
                 .into_any_element(),
@@ -7458,6 +7494,27 @@ impl Waku {
                 this.toggle_panel_fullscreen(cx);
             }))
             .track_focus(&self.right_panel_focus)
+            .when(self.boss_chat_key().is_some(), |panel| {
+                panel.tab_group().on_key_down(cx.listener(
+                    |this, event: &KeyDownEvent, window, cx| {
+                        let modifiers = event.keystroke.modifiers;
+                        if event.keystroke.key == "tab"
+                            && !modifiers.control
+                            && !modifiers.alt
+                            && !modifiers.platform
+                        {
+                            if !this.focus_boss_commits_neighbor(modifiers.shift, window, cx) {
+                                if modifiers.shift {
+                                    window.focus_prev(cx);
+                                } else {
+                                    window.focus_next(cx);
+                                }
+                            }
+                            cx.stop_propagation();
+                        }
+                    },
+                ))
+            })
             .border_l(hairline())
             .border_color(theme.separator)
             .bg(theme.surface)
@@ -9074,6 +9131,10 @@ impl Waku {
             // for the session's life, so the strip draws no close control.
             let closable = right_panel_surface_is_closable(&surface)
                 && !(self.qa_window.is_some() && surface == RightPanelSurface::Diff);
+            let boss_tab = matches!(
+                surface,
+                RightPanelSurface::Goals | RightPanelSurface::BossCommits
+            );
             let tab_focus = self.transcript_control_focus(format!("right-panel-tab-{index}"), cx);
             let close_focus =
                 self.transcript_control_focus(format!("close-right-panel-tab-{index}"), cx);
@@ -9082,11 +9143,17 @@ impl Waku {
             tabs = tabs.child(
                 div()
                     .id(SharedString::from(format!("right-panel-tab-{index}")))
+                    .when(surface == RightPanelSurface::BossCommits, |tab| {
+                        tab.debug_selector(|| "boss-commits-tab".into())
+                            .role(gpui::Role::Tab)
+                            .aria_label(tr!("boss.commits"))
+                            .aria_selected(active)
+                    })
                     .track_focus(&tab_focus)
                     .tab_index(0)
                     .focus_visible(|style| style.bg(theme.focus_highlight()))
                     .h(px(28.0))
-                    .min_w(px(100.0))
+                    .min_w(px(if boss_tab { 80.0 } else { 100.0 }))
                     .max_w(px(176.0))
                     .px(px(8.0))
                     .rounded(px(8.0))
@@ -9165,14 +9232,17 @@ impl Waku {
                         let _ = activate_weak.update(cx, |this, cx| {
                             this.right_panel_active_surface = Some(index);
                             this.reveal_right_panel_tab(index);
-                            // A parked strip sheds its diff snapshot — the
-                            // first activation after restore refetches it.
                             if this.right_panel_surfaces.get(index)
                                 == Some(&RightPanelSurface::Diff)
                                 && this.right_panel_diff_snapshot.is_none()
                                 && !this.right_panel_diff_loading
                             {
                                 this.refresh_right_panel_diff(cx);
+                            }
+                            if this.active_right_panel_surface()
+                                == Some(&RightPanelSurface::BossCommits)
+                            {
+                                this.refresh_boss_commits(cx);
                             }
                             this.request_active_terminal_focus();
                             cx.notify();
@@ -14690,6 +14760,7 @@ impl Waku {
     pub(super) fn refresh_workspace_surfaces(&mut self, cx: &mut Context<Self>) {
         match self.active_right_panel_surface() {
             Some(RightPanelSurface::Diff) => self.refresh_right_panel_diff(cx),
+            Some(RightPanelSurface::BossCommits) => self.refresh_boss_commits(cx),
             Some(RightPanelSurface::Files | RightPanelSurface::File(_)) => {
                 self.refresh_right_panel_working_tree(cx)
             }
@@ -15108,7 +15179,14 @@ impl Waku {
         self.right_panel_diff_error = None;
         cx.notify();
 
-        let Some(workspace) = self.workspace_client_for_path(&project_path) else {
+        let workspace = match commit.as_ref().and_then(|commit| commit.daemon) {
+            Some(key) => self
+                .daemons
+                .supervisor(key)
+                .map(|daemon| waku_client::WorkspaceClient::new(daemon.client())),
+            None => self.workspace_client_for_path(&project_path),
+        };
+        let Some(workspace) = workspace else {
             self.right_panel_diff_loading = false;
             self.right_panel_diff_error = Some(tr!("errors.daemon_disconnected"));
             cx.notify();
@@ -15166,6 +15244,7 @@ impl Waku {
                                 .is_some_and(|current| {
                                     current.sha == commit.sha
                                         && current.workspace == commit.workspace
+                                        && current.daemon == commit.daemon
                                 })
                         }
                         None => waku

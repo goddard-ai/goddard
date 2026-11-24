@@ -7,37 +7,7 @@ enum BranchOperation {
     Reset(String),
 }
 
-/// `https://github.com/<owner>/<repo>` for a GitHub remote URL, `None` for any
-/// other host or a value that does not parse. Handles the `scheme://` forms
-/// (https, ssh, git) and the scp-style `git@github.com:owner/repo` shorthand.
-pub(super) fn github_remote_base(remote_url: &str) -> Option<String> {
-    let remote_url = remote_url.trim();
-    let (host, path) = if let Some((_, rest)) = remote_url.split_once("://") {
-        let (authority, path) = rest.split_once('/')?;
-        let host = authority
-            .rsplit('@')
-            .next()
-            .unwrap_or(authority)
-            .split(':')
-            .next()
-            .unwrap_or_default();
-        (host, path)
-    } else {
-        let (authority, path) = remote_url.split_once(':')?;
-        (authority.rsplit('@').next().unwrap_or(authority), path)
-    };
-    if !host.eq_ignore_ascii_case("github.com") {
-        return None;
-    }
-    let mut segments = path.split('/').filter(|segment| !segment.is_empty());
-    let owner = segments.next()?;
-    let repo = segments.next()?;
-    let repo = repo.strip_suffix(".git").unwrap_or(repo);
-    if owner.is_empty() || repo.is_empty() {
-        return None;
-    }
-    Some(format!("https://github.com/{owner}/{repo}"))
-}
+pub(super) use waku_protocol::git::github_remote_base;
 
 /// Escapes the characters that would change a GitHub URL's meaning. Git
 /// refnames already forbid space, `?`, `*`, `:` and friends; file paths keep

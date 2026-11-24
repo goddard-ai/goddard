@@ -11239,6 +11239,175 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
+    fn boss_commits_tab_searches_subjects_and_opens_landed_review(cx: &mut gpui::TestAppContext) {
+        use super::super::{RightPanelSurface, SessionActivationTransition};
+        use gpui::Focusable;
+        use waku_client::workspace::{
+            ReviewDiffData, ReviewDiffSource, WorkspaceOperation, WorkspaceResult,
+        };
+        use waku_protocol::landing::SubmittedCommit;
+
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.join("project"));
+        std::fs::create_dir_all(&project.path).unwrap();
+        let project_id = project.id;
+        let mut boss = AgentSession::new(project_id, ProviderKind::Codex);
+        boss.boss_managed = true;
+        let boss_id = boss.id;
+        let review_path = dir.join("landed");
+        let review_sha = "2".repeat(40);
+        let remote_id = Uuid::new_v4();
+        let remote_key = waku_client::DaemonKey::Remote(remote_id);
+        let daemon = FakeDaemon::start(
+            dir.clone(),
+            project.clone(),
+            vec![boss],
+            boss_state(Some(boss_id), Vec::new()),
+        );
+        let local_path = review_path.clone();
+        *daemon.response_hook.lock() = Some(Arc::new(move |_, command| {
+            matches!(command, Command::ListSubmittedCommits).then(|| ResponseOutcome::Ok {
+                payload: ResponsePayload::SubmittedCommits {
+                    commits: vec![SubmittedCommit {
+                        project_id,
+                        project_name: "Local project".into(),
+                        workspace: local_path.clone(),
+                        task_id: None,
+                        submitted_at: unix_time(),
+                        sha: "1".repeat(40),
+                        subject: "Local update".into(),
+                        body: String::new(),
+                        additions: 1,
+                        deletions: 0,
+                        web_url: None,
+                    }],
+                },
+            })
+        }));
+        let remote = FakeDaemon::start(dir, project, Vec::new(), boss_state(None, Vec::new()));
+        let recorded_path = review_path.clone();
+        let recorded_sha = review_sha.clone();
+        *remote.response_hook.lock() = Some(Arc::new(move |_, command| {
+            let payload = match command {
+                Command::ListSubmittedCommits => ResponsePayload::SubmittedCommits {
+                    commits: vec![SubmittedCommit {
+                        project_id,
+                        project_name: "Landed project".into(),
+                        workspace: recorded_path.clone(),
+                        task_id: None,
+                        submitted_at: unix_time() - 28 * 24 * 60 * 60,
+                        sha: recorded_sha.clone(),
+                        subject: "Preserve release filters".into(),
+                        body: "Body-only search term".into(),
+                        additions: 42,
+                        deletions: 5,
+                        web_url: None,
+                    }],
+                },
+                Command::Workspace {
+                    operation: WorkspaceOperation::CommitDiff { cwd, sha },
+                } => {
+                    assert_eq!(cwd, &recorded_path);
+                    assert_eq!(sha, &recorded_sha);
+                    ResponsePayload::Workspace {
+                        result: WorkspaceResult::ReviewDiff {
+                            data: ReviewDiffData {
+                                source: ReviewDiffSource::Commit,
+                                numstat: String::new(),
+                                patch: String::new(),
+                                complete_context: true,
+                            },
+                        },
+                    }
+                }
+                _ => return None,
+            };
+            Some(ResponseOutcome::Ok { payload })
+        }));
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let remote_supervisor =
+            DaemonSupervisor::connect(&remote.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        wait_for(vcx, &view, |waku| {
+            !waku.boss_ui.states.is_empty() && waku.state.sessions.iter().any(|s| s.id == boss_id)
+        });
+        update_app(vcx, &view, |waku, _, cx| {
+            crate::input::init(cx);
+            crate::ui::menu::init(cx);
+            crate::ui::project_picker::init(cx);
+            waku.daemons.add_remote(remote_id, remote_supervisor);
+            waku.state.boss_intro_dismissed = true;
+            waku.request_session_activation(boss_id, SessionActivationTransition::Visit, cx);
+            assert_eq!(
+                waku.right_panel_surfaces[..2],
+                [RightPanelSurface::Goals, RightPanelSurface::BossCommits]
+            );
+            waku.set_right_panel_visible(true, cx);
+            waku.right_panel_slide = None;
+        });
+
+        click(vcx, "boss-commits-tab");
+        assert_eq!(
+            read_app(vcx, &view, |waku| waku
+                .active_right_panel_surface()
+                .cloned()),
+            Some(RightPanelSurface::BossCommits),
+        );
+        wait_for(vcx, &view, |waku| {
+            waku.boss_commit_result_count() == Some(2)
+        });
+        update_app(vcx, &view, |waku, window, cx| {
+            window.focus(&waku.boss_commits_search.read(cx).focus_handle(cx), cx);
+        });
+        vcx.simulate_keystrokes("b o d y");
+        assert_eq!(
+            read_app(vcx, &view, Waku::boss_commit_result_count),
+            Some(0)
+        );
+        vcx.simulate_keystrokes("secondary-a f i l t e r s");
+        assert_eq!(
+            read_app(vcx, &view, Waku::boss_commit_result_count),
+            Some(1)
+        );
+
+        let row = selector(format!(
+            "boss-commit-{remote_key:?}-{project_id}-{review_sha}"
+        ));
+        click(vcx, row);
+        wait_for(vcx, &view, |waku| waku.right_panel_diff_snapshot.is_some());
+        read_app(vcx, &view, |waku| {
+            assert_eq!(
+                waku.active_right_panel_surface(),
+                Some(&RightPanelSurface::Diff)
+            );
+            let commit = waku.right_panel_diff_commit.as_ref().unwrap();
+            assert_eq!(commit.sha, review_sha);
+            assert_eq!(commit.workspace, review_path);
+            assert_eq!(commit.daemon, Some(remote_key));
+        });
+
+        click(vcx, "boss-commits-tab");
+        assert_eq!(
+            read_app(vcx, &view, Waku::boss_commit_result_count),
+            Some(1)
+        );
+        update_app(vcx, &view, |waku, window, cx| {
+            window.focus(&waku.boss_commits_search.read(cx).focus_handle(cx), cx);
+            assert_eq!(waku.boss_commits_search.read(cx).content(), "filters");
+        });
+        vcx.simulate_keystrokes("tab");
+        update_app(vcx, &view, |waku, window, cx| {
+            let project = waku.project_picker_handle("boss-commits-project", cx);
+            assert!(project.menu().trigger_focus_handle().is_focused(window));
+        });
+        vcx.simulate_keystrokes("tab");
+        vcx.simulate_keystrokes("enter");
+        wait_for(vcx, &view, |waku| {
+            waku.active_right_panel_surface() == Some(&RightPanelSurface::Diff)
+        });
+    }
+
+    #[gpui::test]
     fn stale_blocked_outcome_employee_click_focuses_retained_task(cx: &mut gpui::TestAppContext) {
         use super::super::{RightPanelSurface, SessionActivationTransition};
         use waku_client::boss::{

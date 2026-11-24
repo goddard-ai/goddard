@@ -2812,6 +2812,13 @@ impl Backend for WakuBackend {
             Command::AgentProposeArchive { task_ids, reason } => {
                 self.agent_propose_archive(agent, task_ids, reason, &events)
             }
+            Command::ListSubmittedCommits => {
+                anyhow::ensure!(
+                    agent.is_none(),
+                    "submission history requires a human client"
+                );
+                self.list_submitted_commits()
+            }
             Command::AgentMergeSubmit => {
                 // Merge submission is employee integration work — the
                 // coordinator's own unit is the Boss document.

@@ -199,6 +199,7 @@ pub(super) fn handle_driver_command(
         | Command::AgentRenameSelf { .. }
         | Command::AgentScratch { .. }
         | Command::AgentProposeArchive { .. }
+        | Command::ListSubmittedCommits
         | Command::AgentMergeSubmit
         | Command::AgentReadSession { .. }
         | Command::AgentSearchSessions { .. }

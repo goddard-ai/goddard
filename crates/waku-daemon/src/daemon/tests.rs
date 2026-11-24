@@ -16262,6 +16262,17 @@ fn merge_submit_requires_per_project_opt_in() {
     };
     git(&project, &["init", "--quiet", "-b", "main"]);
     git(&project, &["config", "core.autocrlf", "false"]);
+    git(&project, &["config", "user.name", "Goddard Tests"]);
+    git(&project, &["config", "user.email", "waku@example.com"]);
+    git(
+        &project,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "git@github.com:example/project.git",
+        ],
+    );
     std::fs::write(project.join("README.md"), "main\n").unwrap();
     git(&project, &["add", "."]);
     git(
@@ -16307,6 +16318,10 @@ fn merge_submit_requires_per_project_opt_in() {
         ],
     );
 
+    let original_sha = git(&employee_worktree, &["rev-parse", "HEAD"]);
+    std::fs::write(dev.join("README.md"), "advance QA directly\n").unwrap();
+    git(&dev, &["commit", "-qam", "advance QA without merge submit"]);
+
     let (backend, supervisor) = surface_test_backend(&root);
     backend.boss.set_session_id(supervisor).unwrap();
     let git_project = Project::from_path(dunce::canonicalize(&project).unwrap());
@@ -16336,6 +16351,11 @@ fn merge_submit_requires_per_project_opt_in() {
         format!("{error:#}").contains("submissions not enabled for this project"),
         "{error:#}"
     );
+
+    assert!(matches!(
+        backend.list_submitted_commits().unwrap(),
+        ResponsePayload::SubmittedCommits { commits } if commits.is_empty()
+    ));
 
     // An employee credential cannot opt its own project in, and an
     // unknown reference fails instead of materializing state.
@@ -16386,6 +16406,49 @@ fn merge_submit_requires_per_project_opt_in() {
         "the QA worktree fast-forwarded to the landed unit"
     );
     assert!(dev.join("unit.txt").exists());
+    assert_ne!(original_sha.trim(), sha);
+    backend.agent_merge_submit(Some(employee_id)).unwrap();
+    let submitted_commits = || match backend.list_submitted_commits().unwrap() {
+        ResponsePayload::SubmittedCommits { commits } => commits,
+        other => panic!("expected submitted commits, got {other:?}"),
+    };
+    let commits = submitted_commits();
+    let [commit] = commits.as_slice() else {
+        panic!("only the employee landing belongs in the feed, got {commits:?}");
+    };
+    assert_eq!(commit.sha, sha);
+    assert_eq!(commit.task_id, Some(employee_id));
+    assert_eq!(commit.workspace, dunce::canonicalize(&project).unwrap());
+    assert_eq!(commit.subject, "feat: unit");
+    assert_eq!((commit.additions, commit.deletions), (1, 0));
+    assert_eq!(
+        commit.web_url,
+        Some(format!("https://github.com/example/project/commit/{sha}"))
+    );
+    assert!(
+        commit
+            .submitted_at
+            .abs_diff(waku_protocol::model::unix_time())
+            < 60
+    );
+
+    // An unavailable task removes the link while leaving the receipt visible.
+    backend
+        .task_state
+        .lock()
+        .sessions
+        .retain(|session| session.id != employee_id);
+    assert_eq!(submitted_commits()[0].task_id, None);
+
+    let connection = rusqlite::Connection::open(backend.task_store.path()).unwrap();
+    let old = waku_protocol::model::unix_time() - (30 * 24 * 60 * 60 + 5);
+    connection
+        .execute(
+            "UPDATE submitted_commits SET submitted_at = ?1 WHERE sha = ?2",
+            rusqlite::params![old, sha],
+        )
+        .unwrap();
+    assert!(submitted_commits().is_empty());
 
     // The flag lives on the project row, not in memory.
     let restored = backend.task_store.load().unwrap();

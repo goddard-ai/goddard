@@ -4504,6 +4504,9 @@ impl Waku {
         self.right_panel_visible = visible;
         self.right_panel_slide = self.begin_panel_slide(self.right_panel_rendered_width, cx);
         if opening {
+            if self.active_right_panel_surface() == Some(&RightPanelSurface::BossCommits) {
+                self.refresh_boss_commits(cx);
+            }
             let surface = self
                 .active_right_panel_surface()
                 .map(RightPanelSurface::kind)

@@ -811,6 +811,7 @@ pub enum Command {
     /// Submit the calling employee's daemon-managed worktree onto the
     /// configured QA branch after serialized rebase and verification.
     AgentMergeSubmit,
+    ListSubmittedCommits,
     /// Cancel a daemon-owned queued agent prompt before it delivers. The
     /// session id rides the request envelope; `queued_message_id` names the
     /// mirrored [`crate::model::QueuedMessage`] entry. User-queued follow-ups
@@ -1719,6 +1720,9 @@ pub enum ResponsePayload {
     },
     AgentMergeSubmitted {
         sha: String,
+    },
+    SubmittedCommits {
+        commits: Vec<crate::landing::SubmittedCommit>,
     },
     AgentResources {
         status: crate::resources::ResourceStatus,

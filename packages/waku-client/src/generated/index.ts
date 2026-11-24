@@ -371,6 +371,7 @@ export type { StatusEntry } from "./StatusEntry";
 export type { StepStatus } from "./StepStatus";
 export type { StoredAttachment } from "./StoredAttachment";
 export type { StoredTranscriptBlockContent } from "./StoredTranscriptBlockContent";
+export type { SubmittedCommit } from "./SubmittedCommit";
 export type { SubprocessLabelSample } from "./SubprocessLabelSample";
 export type { SummonAdmission } from "./SummonAdmission";
 export type { SummonTicket } from "./SummonTicket";
