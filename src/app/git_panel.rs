@@ -1896,15 +1896,24 @@ impl Waku {
             );
             return;
         };
+        let task = self
+            .git_panel_operation
+            .as_ref()
+            .and_then(|operation| operation.transcript_session)
+            .or_else(|| self.journal_session_for_workspace(&workspace))
+            .unwrap_or_default();
         cx.spawn(async move |waku, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    client.request(WorkspaceOperation::Land {
-                        cwd: workspace,
-                        base,
-                        strategy,
-                    })
+                    client.request_for_session(
+                        task,
+                        WorkspaceOperation::Land {
+                            cwd: workspace,
+                            base,
+                            strategy,
+                        },
+                    )
                 })
                 .await;
             let _ = waku.update(cx, move |waku, cx| {
@@ -2044,6 +2053,12 @@ impl Waku {
             );
             return;
         };
+        let task = self
+            .git_panel_operation
+            .as_ref()
+            .and_then(|operation| operation.transcript_session)
+            .or_else(|| self.journal_session_for_workspace(&workspace))
+            .unwrap_or_default();
         cx.spawn(async move |waku, cx| {
             let result = cx
                 .background_executor()
@@ -2060,13 +2075,14 @@ impl Waku {
                                     fast_forward_only: None,
                                 })
                             }
-                            SyncConflict::Land { base, .. } => {
-                                client.request(WorkspaceOperation::Land {
+                            SyncConflict::Land { base, .. } => client.request_for_session(
+                                task,
+                                WorkspaceOperation::Land {
                                     cwd: workspace,
                                     base: Some(base),
                                     strategy: PullStrategy::Merge,
-                                })
-                            }
+                                },
+                            ),
                             SyncConflict::Rebase { base, .. } => {
                                 client.request(WorkspaceOperation::RebaseOnto {
                                     cwd: workspace,

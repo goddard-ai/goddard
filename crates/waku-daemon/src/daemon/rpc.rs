@@ -1630,6 +1630,7 @@ impl Backend for WakuBackend {
                         {
                             session = existing.clone();
                         }
+                        session.work_activity = session.work_activity.max(existing.work_activity);
                         let employee = self.boss.employee_including_retired(session_id);
                         // Boss chat archival belongs to rotation, never a client
                         // projection. Preserve both the active and retired flags.
@@ -2477,6 +2478,9 @@ impl Backend for WakuBackend {
                 let workspace = cwd.clone();
                 let target = base.clone();
                 let share = self.share.clone();
+                let task_state = self.task_state.clone();
+                let task_store = self.task_store.clone();
+                let notifier = self.task_notifier.lock().clone();
                 // Admission returns before execution; queued/running Git work
                 // must still keep the daemon's idle-shutdown gate occupied.
                 let admission = self.idle_shutdown.enter()?;
@@ -2495,6 +2499,17 @@ impl Backend for WakuBackend {
                             strategy,
                             permit,
                         )?;
+                        if matches!(outcome, waku_protocol::git::LandOutcome::Landed { .. })
+                            && catalog_ops::record_task_landing(
+                                &task_state,
+                                &task_store,
+                                task,
+                                &workspace,
+                            )
+                            && let Some(notifier) = notifier
+                        {
+                            notifier();
+                        }
                         share.note_repo_activity();
                         Ok(waku_protocol::landing::LandingResult::Land { outcome })
                     },
@@ -2512,6 +2527,10 @@ impl Backend for WakuBackend {
                 })
             }
             Command::Workspace { operation } => {
+                let landing_workspace = match &operation {
+                    WorkspaceOperation::Land { cwd, .. } => Some(cwd.clone()),
+                    _ => None,
+                };
                 // Commit/push/land move local refs — prompt the share
                 // poll so synced branches push and notify promptly
                 // rather than waiting out the interval.
@@ -2546,6 +2565,22 @@ impl Backend for WakuBackend {
                     _ => self.settings.get().qa_branch,
                 };
                 let mut result = crate::workspace::execute(operation, &qa_branch)?;
+                if let Some(workspace) = landing_workspace
+                    && matches!(
+                        result,
+                        WorkspaceResult::Land {
+                            outcome: waku_protocol::git::LandOutcome::Landed { .. }
+                        }
+                    )
+                    && catalog_ops::record_task_landing(
+                        &self.task_state,
+                        &self.task_store,
+                        (!session_id.is_nil()).then_some(session_id),
+                        &workspace,
+                    )
+                {
+                    self.notify_task_state();
+                }
                 let queue = match &result {
                     WorkspaceResult::LandingJob { job: Some(job) } => Some(job.queue_id),
                     WorkspaceResult::LandingQueue { snapshot } => Some(snapshot.queue_id),

@@ -1822,6 +1822,15 @@ impl SessionPlanning {
     }
 }
 
+/// The latest turn start, accepted steer, or successful landing for a task.
+/// A turn finishing does not supersede a landing that happened inside it.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize, TS)]
+pub struct TaskWorkActivity {
+    #[ts(type = "number")]
+    at: u64,
+    landed: bool,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
 pub struct AgentSession {
     pub id: Uuid,
@@ -1972,6 +1981,8 @@ pub struct AgentSession {
     /// `None` while the session's work has not been landed through the app.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub landed_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_activity: Option<TaskWorkActivity>,
     /// Incognito sessions are held in memory only: the daemon never writes
     /// them to its store, never injects project memory, and never feeds them
     /// to distillation. The flag is fixed at creation — a session that has
@@ -2168,6 +2179,7 @@ impl AgentSession {
             dormant_exempt_until: None,
             quarantined: false,
             landed_at: None,
+            work_activity: None,
             incognito: false,
             agent_rename_allowed: false,
             boss_managed: false,
@@ -2243,6 +2255,7 @@ impl AgentSession {
             dormant_exempt_until: self.dormant_exempt_until,
             quarantined: self.quarantined,
             landed_at: self.landed_at,
+            work_activity: self.work_activity,
             // A list column: the sidebar and drafts list badge incognito rows.
             incognito: self.incognito,
             agent_rename_allowed: self.agent_rename_allowed,
@@ -2545,6 +2558,26 @@ impl AgentSession {
             .last()
             .map(|turn| turn.completed_at.unwrap_or(turn.started_at))
             .filter(|_| self.has_started());
+    }
+
+    pub fn last_work_landed(&self) -> bool {
+        self.work_activity.is_some_and(|activity| activity.landed)
+    }
+
+    pub fn record_landing(&mut self) {
+        self.record_work_activity(true);
+    }
+
+    pub fn record_work_started(&mut self) {
+        self.record_work_activity(false);
+    }
+
+    fn record_work_activity(&mut self, landed: bool) {
+        let at = unix_time_millis();
+        let at = self
+            .work_activity
+            .map_or(at, |previous| at.max(previous.at.saturating_add(1)));
+        self.work_activity = Some(TaskWorkActivity { at, landed });
     }
 
     pub fn uses_antigravity_terminal(&self) -> bool {
@@ -2988,6 +3021,7 @@ impl AgentSession {
         hidden: bool,
     ) -> Uuid {
         // A draft can switch to Antigravity before its first turn.
+        self.record_work_started();
         self.antigravity_acp |= self.provider == ProviderKind::Antigravity;
         let id = Uuid::new_v4();
         let now = unix_time();
@@ -3034,6 +3068,7 @@ impl AgentSession {
     /// start report marks it via [`Self::mark_active_turn_provider_started`],
     /// and an unconfirmed one can be unwound if the pursuit never begins.
     pub fn begin_provider_turn(&mut self) -> Uuid {
+        self.record_work_started();
         let id = Uuid::new_v4();
         let now = unix_time();
         self.turns.push(AgentTurn {
@@ -3162,6 +3197,7 @@ impl AgentSession {
         self.status = SessionStatus::Connecting;
         self.last_reply_at = Some(now);
         self.updated_at = now;
+        self.record_work_started();
         true
     }
 
@@ -3446,6 +3482,7 @@ impl AgentSession {
 
         let mut fork = self.clone();
         fork.truncate_after_turn(turn_count);
+        fork.work_activity = None;
         let fork_id = Uuid::new_v4();
         let turn_ids = fork
             .turns

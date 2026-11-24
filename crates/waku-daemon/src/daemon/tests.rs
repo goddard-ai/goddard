@@ -16338,6 +16338,7 @@ fn merge_submit_requires_per_project_opt_in() {
         adopted_by: None,
         borrowed: false,
     };
+    child.begin_turn("Submit the unit to QA");
     {
         let mut state = backend.task_state.lock();
         state.projects.push(git_project);
@@ -16407,7 +16408,34 @@ fn merge_submit_requires_per_project_opt_in() {
     );
     assert!(dev.join("unit.txt").exists());
     assert_ne!(original_sha.trim(), sha);
+    let stored = backend.task_store.load().unwrap();
+    let child = stored
+        .sessions
+        .iter()
+        .find(|child| child.id == employee_id)
+        .unwrap();
+    assert!(
+        child.last_work_landed(),
+        "the catalog retains the landing on reload"
+    );
+    {
+        let mut state = backend.task_state.lock();
+        let child = state.session_mut(employee_id).unwrap();
+        child.finish_active_turn(TurnStatus::Completed);
+        assert!(child.list_projection().last_work_landed());
+        child.begin_turn("Continue with new work");
+        assert!(!child.last_work_landed());
+    }
     backend.agent_merge_submit(Some(employee_id)).unwrap();
+    assert!(
+        !backend
+            .task_state
+            .lock()
+            .session_mut(employee_id)
+            .unwrap()
+            .last_work_landed(),
+        "a no-op submit does not supersede new work"
+    );
     let submitted_commits = || match backend.list_submitted_commits().unwrap() {
         ResponsePayload::SubmittedCommits { commits } => commits,
         other => panic!("expected submitted commits, got {other:?}"),

@@ -384,6 +384,7 @@ export type { TaskClass } from "./TaskClass";
 export type { TaskMetadataEdit } from "./TaskMetadataEdit";
 export type { TaskMetadataUpdate } from "./TaskMetadataUpdate";
 export type { TaskViewPayloadInterest } from "./TaskViewPayloadInterest";
+export type { TaskWorkActivity } from "./TaskWorkActivity";
 export type { ThreadGoal } from "./ThreadGoal";
 export type { ThreadGoalStatus } from "./ThreadGoalStatus";
 export type { TokenTotals } from "./TokenTotals";

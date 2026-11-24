@@ -267,6 +267,13 @@
       "when": 1795540954075,
       "tag": "0037_boss_submitted_commits",
       "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "6",
+      "when": 1795544755263,
+      "tag": "0038_task_work_activity",
+      "breakpoints": true
     }
   ]
 }

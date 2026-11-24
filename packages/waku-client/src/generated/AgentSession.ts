@@ -17,6 +17,7 @@ import type { SessionPlanning } from "./SessionPlanning";
 import type { SessionStatus } from "./SessionStatus";
 import type { SessionWorkspace } from "./SessionWorkspace";
 import type { SuspendedProviderSession } from "./SuspendedProviderSession";
+import type { TaskWorkActivity } from "./TaskWorkActivity";
 import type { ThreadGoal } from "./ThreadGoal";
 import type { TranscriptBlock } from "./TranscriptBlock";
 import type { WorkspaceMove } from "./WorkspaceMove";
@@ -185,7 +186,7 @@ quarantined?: boolean,
  * When the session's workspace landed on its base branch, unix seconds.
  * `None` while the session's work has not been landed through the app.
  */
-landed_at?: number | null,
+landed_at?: number | null, work_activity?: TaskWorkActivity | null,
 /**
  * Incognito sessions are held in memory only: the daemon never writes
  * them to its store, never injects project memory, and never feeds them

@@ -1897,7 +1897,7 @@ impl StateStore {
                         created_at, updated_at, last_reply_at, archived_at, pinned_at,
                         dormant_at, dormant_exempt_until, landed_at, workspace, side_chat_of,
                         agent_rename_allowed, boss_managed, planning, runtime_event_cursor,
-                        friend_peer_id, friend_peer_name, reasoning_effort, config_activation, metadata_revision, history_generation, task_configuration
+                        friend_peer_id, friend_peer_name, reasoning_effort, config_activation, metadata_revision, history_generation, task_configuration, work_activity
                  FROM sessions ORDER BY updated_at",
             )
             .map_err(to_io_error)?;
@@ -1933,6 +1933,7 @@ impl StateStore {
                     row.get::<_, i64>(25)?,
                     row.get::<_, i64>(26)?,
                     row.get::<_, Option<String>>(27)?,
+                    row.get::<_, Option<String>>(28)?,
                 ))
             })
             .map_err(to_io_error)?
@@ -2875,6 +2876,7 @@ type SessionColumns = (
     i64,
     i64,
     Option<String>,
+    Option<String>,
 );
 
 /// Builds a list-only session from its columns. `messages`,
@@ -2912,6 +2914,7 @@ fn session_skeleton(row: SessionColumns) -> Option<AgentSession> {
         metadata_revision,
         history_generation,
         task_configuration,
+        work_activity,
     ) = row;
     // The column duplicates the detail blob's workspace so list rows can show
     // it. Rows migrated before the column existed or whose JSON fails to parse
@@ -2976,6 +2979,7 @@ fn session_skeleton(row: SessionColumns) -> Option<AgentSession> {
         // requires detail_loaded.
         quarantined: false,
         landed_at: landed_at.map(|at| at as u64),
+        work_activity: work_activity.and_then(|activity| serde_json::from_str(&activity).ok()),
         provider_cursor: None,
         suspended_provider_sessions: Vec::new(),
         pending_provider_context: None,
@@ -3759,8 +3763,8 @@ const UPSERT_SESSION: &str = "INSERT INTO sessions(
          created_at, updated_at, last_reply_at, archived_at, pinned_at,
          dormant_at, dormant_exempt_until, landed_at, workspace, side_chat_of,
          agent_rename_allowed, boss_managed, planning, runtime_event_cursor,
-         friend_peer_id, friend_peer_name, reasoning_effort, config_activation, metadata_revision, history_generation, task_configuration
-     ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)
+         friend_peer_id, friend_peer_name, reasoning_effort, config_activation, metadata_revision, history_generation, task_configuration, work_activity
+     ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)
      ON CONFLICT(id) DO UPDATE SET
          project_id    = excluded.project_id,
          title         = CASE WHEN excluded.metadata_revision >= sessions.metadata_revision THEN excluded.title ELSE sessions.title END,
@@ -3776,6 +3780,14 @@ const UPSERT_SESSION: &str = "INSERT INTO sessions(
          dormant_at    = CASE WHEN excluded.metadata_revision >= sessions.metadata_revision THEN excluded.dormant_at ELSE sessions.dormant_at END,
          dormant_exempt_until = CASE WHEN excluded.metadata_revision >= sessions.metadata_revision THEN excluded.dormant_exempt_until ELSE sessions.dormant_exempt_until END,
          landed_at     = excluded.landed_at,
+         work_activity = CASE WHEN
+             COALESCE(json_extract(excluded.work_activity, '$.at'), 0) >
+             COALESCE(json_extract(sessions.work_activity, '$.at'), 0)
+             OR (
+                 json_extract(excluded.work_activity, '$.at') = json_extract(sessions.work_activity, '$.at')
+                 AND json_extract(excluded.work_activity, '$.landed') > json_extract(sessions.work_activity, '$.landed')
+             )
+             THEN excluded.work_activity ELSE sessions.work_activity END,
          workspace     = excluded.workspace,
          side_chat_of  = excluded.side_chat_of,
          agent_rename_allowed = CASE WHEN excluded.metadata_revision >= sessions.metadata_revision THEN excluded.agent_rename_allowed ELSE sessions.agent_rename_allowed END,
@@ -3907,6 +3919,10 @@ fn session_params(session: &AgentSession) -> Vec<rusqlite::types::Value> {
             session,
         ))
         .map_or(Value::Null, Value::Text),
+        session
+            .work_activity
+            .and_then(|activity| serde_json::to_string(&activity).ok())
+            .map_or(Value::Null, Value::Text),
     ]
 }
 

@@ -79,6 +79,7 @@ export const sessions = sqliteTable(
     dormantExemptUntil: integer("dormant_exempt_until"),
     /** When the session's workspace landed on its base, unix seconds. */
     landedAt: integer("landed_at"),
+    workActivity: text("work_activity"),
     /**
      * JSON-serialized SessionWorkspace, duplicated from `session_details.data`
      * so list rows can show worktree state without hydrating the session.

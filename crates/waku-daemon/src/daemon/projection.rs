@@ -321,6 +321,7 @@ pub(super) fn merge_session_list_columns(
     existing.dormant_at = incoming.dormant_at;
     existing.dormant_exempt_until = incoming.dormant_exempt_until;
     existing.landed_at = incoming.landed_at;
+    existing.work_activity = existing.work_activity.max(incoming.work_activity);
     // Set once at creation and never mutated, but a skeleton merge should
     // still carry it: the daemon's cascade reads it without hydrating.
     existing.side_chat_of = incoming.side_chat_of;
@@ -335,6 +336,7 @@ pub(super) fn merge_session_list_columns(
 }
 
 pub(super) fn merge_stale_session_metadata(existing: &mut AgentSession, incoming: AgentSession) {
+    existing.work_activity = existing.work_activity.max(incoming.work_activity);
     let revision = existing.metadata_revision.max(incoming.metadata_revision);
     let configuration = waku_protocol::task_metadata::TaskMetadataEdit::capture(
         waku_protocol::task_metadata::TaskMetadataField::Configuration,

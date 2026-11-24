@@ -503,6 +503,7 @@ fn record_accepted_user_steer(
     }
     session.updated_at = crate::model::unix_time();
     session.last_reply_at = Some(session.updated_at);
+    session.record_work_started();
     state.mark_session_dirty(session_id);
     task_store.save(&mut state)?;
     Ok(())

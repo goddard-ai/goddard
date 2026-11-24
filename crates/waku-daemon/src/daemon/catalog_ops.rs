@@ -3,6 +3,42 @@ use waku_protocol::landing::SubmittedCommit;
 
 const SUBMISSION_WINDOW_SECS: u64 = 30 * 24 * 60 * 60;
 
+pub(super) fn record_task_landing(
+    task_state: &Mutex<PersistedState>,
+    task_store: &StateStore,
+    task: Option<Uuid>,
+    workspace: &Path,
+) -> bool {
+    let mut state = task_state.lock();
+    let session_ids: Vec<_> = state
+        .sessions
+        .iter()
+        .filter(|session| {
+            (task == Some(session.id) || task.is_none() && session.workspace.path().is_some())
+                && session.workspace.path().or_else(|| {
+                    state
+                        .projects
+                        .iter()
+                        .find(|project| project.id == session.project_id)
+                        .map(|project| project.path.as_path())
+                }) == Some(workspace)
+        })
+        .map(|session| session.id)
+        .collect();
+    if session_ids.is_empty() {
+        return false;
+    }
+    for id in session_ids {
+        if let Some(session) = state.session_mut(id) {
+            session.record_landing();
+        }
+    }
+    if let Err(error) = task_store.save(&mut state) {
+        eprintln!("could not save task landing status: {error}");
+    }
+    true
+}
+
 fn submission_connection(path: &Path) -> anyhow::Result<rusqlite::Connection> {
     let connection = rusqlite::Connection::open(path)?;
     connection.busy_timeout(std::time::Duration::from_secs(5))?;
@@ -128,6 +164,10 @@ impl WakuBackend {
             .then(|| submission_connection(self.task_store.path()))
             .transpose()?;
         let recorded_project = project.clone();
+        let recorded_workspace = worktree.clone();
+        let task_state = self.task_state.clone();
+        let task_store = self.task_store.clone();
+        let notifier = self.task_notifier.lock().clone();
         let sha = crate::agent_merge::submit_for_owner(
             &project.path,
             &worktree,
@@ -135,6 +175,11 @@ impl WakuBackend {
             &branch,
             Some(owner),
             move |sha| {
+                if record_task_landing(&task_state, &task_store, Some(owner), &recorded_workspace)
+                    && let Some(notifier) = notifier
+                {
+                    notifier();
+                }
                 if let Some(connection) = connection {
                     record_submission(&connection, &recorded_project, owner, sha).with_context(
                         || {

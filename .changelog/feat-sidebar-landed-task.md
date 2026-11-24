@@ -1,0 +1,1 @@
+- Task rows show a checkmark after a successful landing, including `merge submit`, when the status slot is otherwise empty.

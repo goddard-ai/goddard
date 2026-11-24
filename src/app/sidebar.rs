@@ -7445,6 +7445,19 @@ impl Waku {
         }
     }
 
+    pub(super) fn sidebar_landed_indicator(
+        session: &AgentSession,
+        theme: &Theme,
+    ) -> Option<AnyElement> {
+        (session.status == SessionStatus::Idle && session.last_work_landed()).then(|| {
+            div()
+                .id(SharedString::from(format!("session-landed-{}", session.id)))
+                .tooltip(Tooltip::text(tr!("settings.archived_landed")))
+                .child(icon("icons/check.svg", 12.0, theme.success))
+                .into_any_element()
+        })
+    }
+
     /// The trailing sidebar control slot is 20 px wide, matching the
     /// hover-revealed archive button. Status glyphs stay centered in that
     /// same slot so changing status does not move their horizontal position.
@@ -7563,7 +7576,9 @@ impl Waku {
         } else {
             "icons/folder.svg"
         };
-        let status_indicator = self.session_status_indicator(session, &theme);
+        let status_indicator = self
+            .session_status_indicator(session, &theme)
+            .or_else(|| Self::sidebar_landed_indicator(session, &theme));
         let has_indicator = status_indicator.is_some() || session.incognito;
         // The pinned right-edge cluster holds the 20 px status slot and the
         // 12 px incognito glyph. Reserve room for each so neither overlaps

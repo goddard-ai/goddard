@@ -786,6 +786,7 @@ pub(super) fn merge_session_catalog_row(
     local.config_activation = local.config_activation.max(remote.config_activation);
     local.created_at = remote.created_at;
     local.last_reply_at = remote.last_reply_at;
+    local.work_activity = local.work_activity.max(remote.work_activity);
     local.archived_at = remote.archived_at;
     local.pinned_at = remote.pinned_at;
     local.dormant_at = remote.dormant_at;
