@@ -4785,6 +4785,7 @@ impl Waku {
         rows.push(SidebarRow::GroupSpacer);
 
         if self.state.boss_experiment_enabled && !self.boss_ui.hosts.is_empty() {
+            let boss_rows_start = rows.len();
             for key in &self.boss_ui.hosts {
                 rows.push(SidebarRow::Boss(*key));
                 // Planning sessions group directly under the boss and above
@@ -4903,11 +4904,22 @@ impl Waku {
                     );
                 }
             }
-            for key in &self.boss_ui.hosts {
-                if self.counsel_enabled_on(*key) {
-                    rows.push(SidebarRow::Counsel(*key));
-                }
+            let mut counsel_rows = self
+                .boss_ui
+                .hosts
+                .iter()
+                .copied()
+                .filter(|key| self.counsel_enabled_on(*key))
+                .map(SidebarRow::Counsel)
+                .peekable();
+            if counsel_rows.peek().is_some()
+                && rows[boss_rows_start..]
+                    .iter()
+                    .any(|row| matches!(row, SidebarRow::Employee(_)))
+            {
+                rows.push(SidebarRow::GroupSpacer);
             }
+            rows.extend(counsel_rows);
             rows.push(SidebarRow::GroupSpacer);
         }
 
