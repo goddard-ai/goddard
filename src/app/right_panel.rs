@@ -7458,7 +7458,9 @@ impl Waku {
             }) => self
                 .render_plan_preview(session_id, &plan_file, window, cx)
                 .into_any_element(),
-            Some(RightPanelSurface::Goals) => self.render_boss_goals_panel(cx).into_any_element(),
+            Some(RightPanelSurface::Goals) => {
+                self.render_boss_goals_panel(window, cx).into_any_element()
+            }
             Some(RightPanelSurface::BossCommits) => {
                 self.render_boss_commits_panel(cx).into_any_element()
             }
@@ -13950,7 +13952,11 @@ fn boss_goals_section_fold(
 }
 
 impl Waku {
-    fn render_boss_goals_panel(&mut self, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn render_boss_goals_panel(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let theme = Theme::current(cx);
         let Some(key) = self.boss_chat_key() else {
             let (title, description) = if self.boss_ui.states.is_empty() {
@@ -14031,6 +14037,38 @@ impl Waku {
                 items
             },
         );
+        let mut panel = div()
+            .id("boss-goals-panel")
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .px(px(12.0))
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .pb(px(8.0))
+                    .child(
+                        TextField::new("boss-goals-search", self.boss_goals_search.clone())
+                            .icon("icons/search.svg", 13.0)
+                            .flex_1()
+                            .min_w_0(),
+                    )
+                    .child(project_menu),
+            );
+        self.schedule_task_handoff_refresh(key, window, cx);
+        panel = panel.child(self.render_task_handoff_toggle(key, project_filter, cx));
+        if self
+            .boss_ui
+            .task_handoffs
+            .get(&key)
+            .is_some_and(|view| view.selected)
+        {
+            return panel.child(self.render_task_handoff_list(key, project_filter, cx));
+        }
         let sessions: HashMap<Uuid, &AgentSession> = self
             .state
             .sessions
@@ -14320,28 +14358,6 @@ impl Waku {
         self.boss_ui.goals_list_owner = Some(key);
         let offline = matches!(key, waku_client::DaemonKey::Remote(host) if !self.remote_host_connected(host));
         let waku = cx.entity().downgrade();
-        let mut panel = div()
-            .id("boss-goals-panel")
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .px(px(12.0))
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .pb(px(8.0))
-                    .child(
-                        TextField::new("boss-goals-search", self.boss_goals_search.clone())
-                            .icon("icons/search.svg", 13.0)
-                            .flex_1()
-                            .min_w_0(),
-                    )
-                    .child(project_menu),
-            );
         if items.is_empty() {
             return panel.child(self.render_right_panel_empty_message(
                 if searching {

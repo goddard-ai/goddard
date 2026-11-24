@@ -4631,6 +4631,7 @@ impl BossService {
             | BossOperation::Context
             | BossOperation::Projects { .. }
             | BossOperation::Roster
+            | BossOperation::TaskHandoffs
             | BossOperation::Open { .. }
             | BossOperation::Browse { .. }
             | BossOperation::CreatePlan { .. }

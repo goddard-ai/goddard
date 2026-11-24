@@ -3406,6 +3406,8 @@ pub enum BossOperation {
         action: crate::chains::ChainOperation,
     },
     View,
+    /// Inspect settled employees for changes still awaiting handoff.
+    TaskHandoffs,
     /// A compact text summary of employee state, without session transcripts.
     Roster,
     /// A bounded digest of the user's projects, tasks, and automations —
@@ -4121,6 +4123,19 @@ fn default_true() -> bool {
     true
 }
 
+/// An employee conversation with outstanding changes or an inaccessible checkout.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BossTaskHandoff {
+    pub session_id: Uuid,
+    pub project_id: Uuid,
+    pub project_name: String,
+    pub job_title: String,
+    pub outcome: Option<String>,
+    pub stopped_at: u64,
+    pub workspace_unavailable: bool,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
 #[serde(
     tag = "type",
@@ -4144,6 +4159,9 @@ pub enum BossResult {
     },
     State {
         state: BossState,
+    },
+    TaskHandoffs {
+        rows: Vec<BossTaskHandoff>,
     },
     Roster {
         roster: String,

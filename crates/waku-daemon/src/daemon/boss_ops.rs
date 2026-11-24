@@ -1230,6 +1230,12 @@ impl WakuBackend {
                 }
                 Ok(result)
             }
+            BossOperation::TaskHandoffs => {
+                anyhow::ensure!(caller.is_none(), "only a human can inspect task handoffs");
+                Ok(BossResult::TaskHandoffs {
+                    rows: self.boss_task_handoffs(),
+                })
+            }
             BossOperation::Roster => {
                 if caller.is_some_and(|id| !self.boss.has_boss_authority(id)) {
                     bail!("only the boss or a human can read the employee roster");

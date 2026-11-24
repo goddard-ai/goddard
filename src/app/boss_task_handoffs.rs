@@ -1,0 +1,433 @@
+use std::time::{Duration, Instant};
+
+use super::*;
+use crate::ui::ActivationExt;
+use waku_client::{Command, DaemonKey, ResponsePayload};
+use waku_protocol::boss::{BossOperation, BossResult, BossTaskHandoff};
+
+const REFRESH_AFTER: Duration = Duration::from_secs(45);
+
+pub(super) struct TaskHandoffView {
+    pub(super) selected: bool,
+    pub(super) mode_focus: Option<[FocusHandle; 2]>,
+    pub(super) row_focus: HashMap<Uuid, FocusHandle>,
+    loading: bool,
+    failed: bool,
+    checked_at: Option<Instant>,
+    rows: Arc<Vec<BossTaskHandoff>>,
+    counts: HashMap<Uuid, usize>,
+    total: usize,
+    list: ListState,
+    scrollbar: Rc<ScrollbarState>,
+    projection: Option<HandoffProjection>,
+}
+
+impl Default for TaskHandoffView {
+    fn default() -> Self {
+        Self {
+            selected: false,
+            mode_focus: None,
+            row_focus: HashMap::new(),
+            loading: false,
+            failed: false,
+            checked_at: None,
+            rows: Arc::default(),
+            counts: HashMap::new(),
+            total: 0,
+            list: ListState::new(0, ListAlignment::Top, px(480.0)),
+            scrollbar: ScrollbarState::new(),
+            projection: None,
+        }
+    }
+}
+
+struct HandoffProjection {
+    rows: Arc<Vec<BossTaskHandoff>>,
+    project: Option<Uuid>,
+    query: String,
+    unverified_at: Option<usize>,
+    indices: Arc<Vec<usize>>,
+    focus: Arc<Vec<FocusHandle>>,
+}
+
+impl Waku {
+    pub(super) fn schedule_task_handoff_refresh(
+        &self,
+        key: DaemonKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.boss_ui.states.contains_key(&key)
+            || self.boss_ui.task_handoffs.get(&key).is_some_and(|view| {
+                view.loading
+                    || view
+                        .checked_at
+                        .is_some_and(|at| at.elapsed() < REFRESH_AFTER)
+            })
+        {
+            return;
+        }
+        cx.on_next_frame(window, move |this, _, cx| {
+            this.refresh_task_handoffs(key, cx)
+        });
+    }
+
+    fn refresh_task_handoffs(&mut self, key: DaemonKey, cx: &mut Context<Self>) {
+        let view = self.boss_ui.task_handoffs.entry(key).or_default();
+        if view.loading
+            || view
+                .checked_at
+                .is_some_and(|at| at.elapsed() < REFRESH_AFTER)
+        {
+            return;
+        }
+        let client = self
+            .daemons
+            .supervisor(key)
+            .map(|supervisor| supervisor.client());
+        view.loading = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = if let Some(client) = client {
+                cx.background_executor()
+                    .spawn(async move {
+                        client.request(
+                            Uuid::nil(),
+                            Uuid::nil(),
+                            Command::Boss {
+                                operation: BossOperation::TaskHandoffs,
+                            },
+                        )
+                    })
+                    .await
+                    .ok()
+            } else {
+                None
+            };
+            let _ = this.update(cx, |this, cx| {
+                let view = this.boss_ui.task_handoffs.entry(key).or_default();
+                view.loading = false;
+                view.checked_at = Some(Instant::now());
+                if let Some(ResponsePayload::Boss {
+                    result: BossResult::TaskHandoffs { rows },
+                }) = result
+                {
+                    if view.rows.as_ref() != &rows {
+                        view.counts.clear();
+                        view.total = 0;
+                        for row in rows.iter().filter(|row| !row.workspace_unavailable) {
+                            *view.counts.entry(row.project_id).or_default() += 1;
+                            view.total += 1;
+                        }
+                        view.rows = Arc::new(rows);
+                    }
+                    view.failed = false;
+                } else {
+                    view.failed = true;
+                }
+                cx.notify();
+            });
+            cx.background_executor().timer(REFRESH_AFTER).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+    }
+
+    pub(super) fn render_task_handoff_toggle(
+        &mut self,
+        key: DaemonKey,
+        project: Option<Uuid>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let view = self.boss_ui.task_handoffs.entry(key).or_default();
+        let selected = view.selected;
+        let count = (view.checked_at.is_some() && !view.failed)
+            .then(|| project.map_or(view.total, |id| view.counts.get(&id).copied().unwrap_or(0)));
+        let focus = view.mode_focus.get_or_insert_with(|| {
+            [
+                cx.focus_handle().tab_stop(true),
+                cx.focus_handle().tab_stop(true),
+            ]
+        });
+        let theme = Theme::current(cx);
+        let weak = cx.entity().downgrade();
+        let toggle = |handoffs: bool, label: SharedString| {
+            let active = selected == handoffs;
+            let weak = weak.clone();
+            div()
+                .id(if handoffs {
+                    "boss-tasks-needs-handoff"
+                } else {
+                    "boss-tasks-all"
+                })
+                .debug_selector(move || {
+                    if handoffs {
+                        "boss-tasks-needs-handoff".to_owned()
+                    } else {
+                        "boss-tasks-all".to_owned()
+                    }
+                })
+                .aria_label(label.clone())
+                .track_focus(&focus[usize::from(handoffs)])
+                .cursor_pointer()
+                .px(px(8.0))
+                .py(px(5.0))
+                .border_b(px(2.0))
+                .border_color(if active {
+                    theme.accent
+                } else {
+                    theme.separator
+                })
+                .text_size(sp(12.0))
+                .when(active, |el| el.font_weight(FontWeight::SEMIBOLD))
+                .text_color(if active {
+                    theme.text
+                } else {
+                    theme.text_secondary
+                })
+                .hover(|style| style.bg(theme.overlay))
+                .focus_visible(|style| style.bg(theme.focus_highlight()))
+                .on_activation_app(move |_, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.boss_ui.task_handoffs.entry(key).or_default().selected = handoffs;
+                        if handoffs {
+                            this.refresh_task_handoffs(key, cx);
+                        }
+                        cx.notify();
+                    });
+                })
+                .child(label)
+        };
+        div()
+            .flex_none()
+            .flex()
+            .gap(px(8.0))
+            .mb(px(6.0))
+            .child(toggle(false, tr!("boss.handoff_all_tasks").into()))
+            .child(toggle(
+                true,
+                match count {
+                    Some(count) => tr!("boss.handoff_filter_count", count = count).into(),
+                    None => tr!("boss.handoff_filter").into(),
+                },
+            ))
+    }
+
+    pub(super) fn render_task_handoff_list(
+        &mut self,
+        key: DaemonKey,
+        project: Option<Uuid>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let weak = cx.entity().downgrade();
+        let theme = Theme::current(cx);
+        let query = &self.boss_ui.goals_query;
+        let view = self.boss_ui.task_handoffs.entry(key).or_default();
+        let projection_stale = view.projection.as_ref().is_none_or(|projection| {
+            !Arc::ptr_eq(&projection.rows, &view.rows)
+                || projection.project != project
+                || projection.query != *query
+        });
+        if projection_stale {
+            let indices: Vec<_> = view
+                .rows
+                .iter()
+                .enumerate()
+                .filter_map(|(index, row)| {
+                    (project.is_none_or(|project| project == row.project_id)
+                        && (query.is_empty()
+                            || row.job_title.to_lowercase().contains(query)
+                            || row
+                                .outcome
+                                .as_ref()
+                                .is_some_and(|title| title.to_lowercase().contains(query))))
+                    .then_some(index)
+                })
+                .collect();
+            let unverified_at = indices
+                .iter()
+                .position(|index| view.rows[*index].workspace_unavailable);
+            let keep_scroll = view
+                .projection
+                .as_ref()
+                .is_some_and(|previous| previous.project == project && previous.query == *query);
+            let scroll = view.list.logical_scroll_top();
+            let mut previous_focus = std::mem::take(&mut view.row_focus);
+            let focus: Vec<_> = indices
+                .iter()
+                .map(|index| {
+                    let id = view.rows[*index].session_id;
+                    let handle = previous_focus
+                        .remove(&id)
+                        .unwrap_or_else(|| cx.focus_handle().tab_stop(true));
+                    view.row_focus.insert(id, handle.clone());
+                    handle
+                })
+                .collect();
+            let mut list_focus: Vec<_> = focus.iter().cloned().map(Some).collect();
+            if let Some(index) = unverified_at {
+                list_focus.insert(index, None);
+            }
+            let item_count = list_focus.len();
+            view.list.reset(item_count);
+            view.list.splice_focusable(0..item_count, list_focus);
+            if keep_scroll {
+                view.list.scroll_to(scroll);
+            }
+            view.projection = Some(HandoffProjection {
+                rows: view.rows.clone(),
+                project,
+                query: query.clone(),
+                unverified_at,
+                indices: Arc::new(indices),
+                focus: Arc::new(focus),
+            });
+        }
+        let projection = view.projection.as_ref().unwrap();
+        let message = if view.failed {
+            Some(tr!("boss.handoff_unavailable"))
+        } else if view.checked_at.is_none() {
+            Some(tr!("boss.handoff_loading"))
+        } else if projection.indices.is_empty() {
+            Some(if project.is_some() || !query.is_empty() {
+                tr!("boss.handoff_no_matches")
+            } else {
+                tr!("boss.handoff_empty")
+            })
+        } else {
+            None
+        };
+        let mut panel = div().flex_1().min_h_0().flex().flex_col();
+        if let Some(message) = message {
+            panel = panel.child(
+                div()
+                    .px(px(8.0))
+                    .py(px(6.0))
+                    .text_size(sp(12.0))
+                    .text_color(theme.text_secondary)
+                    .child(message),
+            );
+        }
+        let rows = projection.rows.clone();
+        let indices = projection.indices.clone();
+        let focuses = projection.focus.clone();
+        let unverified_at = projection.unverified_at;
+        let state = view.list.clone();
+        let scrollbar = view.scrollbar.clone();
+        let now = unix_time();
+        panel.child(
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .child(
+                    list(state.clone(), move |index, _, cx| {
+                        let theme = Theme::current(cx);
+                        if unverified_at == Some(index) {
+                            return div()
+                                .px(px(8.0))
+                                .py(px(5.0))
+                                .bg(theme.inset)
+                                .text_size(sp(12.0))
+                                .text_color(theme.text_secondary)
+                                .child(tr!("boss.handoff_unverified"))
+                                .into_any_element();
+                        }
+                        let offset =
+                            usize::from(unverified_at.is_some_and(|position| index > position));
+                        let row = &rows[indices[index - offset]];
+                        render_handoff_row(
+                            row,
+                            key,
+                            now,
+                            &weak,
+                            &theme,
+                            &focuses[index - offset],
+                            index != 0 && unverified_at != Some(index - 1),
+                        )
+                        .into_any_element()
+                    })
+                    .size_full(),
+                )
+                .child(scrollbar::vertical(&state, &scrollbar)),
+        )
+    }
+}
+
+fn render_handoff_row(
+    row: &BossTaskHandoff,
+    key: DaemonKey,
+    now: u64,
+    waku: &WeakEntity<Waku>,
+    theme: &Theme,
+    focus_handle: &FocusHandle,
+    divider: bool,
+) -> Stateful<Div> {
+    let waku = waku.clone();
+    let session = row.session_id;
+    let hover = theme.overlay;
+    let focus = theme.focus_highlight();
+    let project_icon = if key.is_remote() {
+        "icons/globe.svg"
+    } else {
+        "icons/folder.svg"
+    };
+    let outcome = row
+        .outcome
+        .as_ref()
+        .filter(|title| title.as_str() != row.job_title.as_str());
+    let time = (row.stopped_at != 0).then(|| match now.saturating_sub(row.stopped_at) {
+        age @ 0..=3599 => format!("{}m", age / 60),
+        age @ 3600..=86399 => format!("{}h", age / 3600),
+        age => format!("{}d", age / 86400),
+    });
+    div()
+        .id(SharedString::from(format!("boss-handoff-{session}")))
+        .debug_selector(move || format!("boss-handoff-{session}"))
+        .track_focus(focus_handle)
+        .cursor_pointer()
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .px(px(8.0))
+        .py(px(6.0))
+        .when(divider, |el| {
+            el.border_t(hairline()).border_color(theme.separator)
+        })
+        .hover(|style| style.bg(hover))
+        .focus_visible(|style| style.bg(focus))
+        .on_activation_app(move |_, cx| {
+            let _ = waku.update(cx, |this, cx| {
+                this.request_session_activation(session, SessionActivationTransition::Visit, cx);
+            });
+        })
+        .child(
+            div()
+                .text_size(sp(13.0))
+                .text_color(theme.text)
+                .truncate()
+                .child(row.job_title.clone()),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .text_size(sp(11.0))
+                .text_color(theme.text_secondary)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
+                        .min_w_0()
+                        .flex_1()
+                        .child(icon(project_icon, 12.0, theme.text_tertiary))
+                        .child(div().truncate().child(row.project_name.clone()))
+                        .when_some(outcome.cloned(), |el, outcome| {
+                            el.child("·").child(div().truncate().child(outcome))
+                        }),
+                )
+                .when_some(time, |el, time| el.child(div().flex_none().child(time))),
+        )
+}

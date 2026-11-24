@@ -4653,6 +4653,7 @@ mod boss;
 mod boss_commits;
 mod boss_history;
 mod boss_moods;
+mod boss_task_handoffs;
 mod branches;
 mod checkout_status;
 mod close_dialog;

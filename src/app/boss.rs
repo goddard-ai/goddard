@@ -639,6 +639,7 @@ pub(super) struct BossUi {
     pub(super) goals_project: HashMap<DaemonKey, Uuid>,
     /// Normalized title query, mirrored from the search input on edits.
     pub(super) goals_query: String,
+    pub(super) task_handoffs: HashMap<DaemonKey, super::boss_task_handoffs::TaskHandoffView>,
     pub(super) goals_collapsed: HashSet<(DaemonKey, BossGoalSection)>,
     /// Daemons whose Pending section was seeded collapsed — the fold is a
     /// first-visit default; toggles after that win freely.
@@ -875,6 +876,7 @@ impl Default for BossUi {
             goals_signature: None,
             goals_project: HashMap::new(),
             goals_query: String::new(),
+            task_handoffs: HashMap::new(),
             goals_collapsed: HashSet::new(),
             goals_collapsed_seeded: HashSet::new(),
             goals_history_expanded: HashSet::new(),

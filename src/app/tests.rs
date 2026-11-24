@@ -11408,6 +11408,104 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
+    fn boss_task_handoff_row_opens_standalone_employee(cx: &mut gpui::TestAppContext) {
+        use super::super::{RightPanelSurface, SessionActivationTransition};
+        use waku_client::boss::{BossOperation, BossResult};
+        use waku_protocol::boss::BossTaskHandoff;
+
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.clone());
+        let mut boss = AgentSession::new(project.id, ProviderKind::Codex);
+        boss.boss_managed = true;
+        let mut employee = AgentSession::new(project.id, ProviderKind::Codex);
+        employee.boss_managed = true;
+        let employee_id = employee.id;
+        let boss_id = boss.id;
+        let row = BossTaskHandoff {
+            session_id: employee_id,
+            project_id: project.id,
+            project_name: "goddard".into(),
+            job_title: "Fix project filters".into(),
+            outcome: None,
+            stopped_at: unix_time().saturating_sub(42 * 60),
+            workspace_unavailable: false,
+        };
+        let daemon = FakeDaemon::start(
+            dir,
+            project,
+            vec![boss, employee],
+            boss_state(Some(boss_id), Vec::new()),
+        );
+        *daemon.response_hook.lock() = Some(Arc::new(move |_, command| {
+            matches!(
+                command,
+                Command::Boss {
+                    operation: BossOperation::TaskHandoffs
+                }
+            )
+            .then(|| ResponseOutcome::Ok {
+                payload: ResponsePayload::Boss {
+                    result: BossResult::TaskHandoffs {
+                        rows: vec![row.clone()],
+                    },
+                },
+            })
+        }));
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        wait_for(vcx, &view, |waku| {
+            !waku.boss_ui.states.is_empty()
+                && waku
+                    .state
+                    .sessions
+                    .iter()
+                    .any(|session| session.id == employee_id)
+        });
+        update_app(vcx, &view, |waku, _, cx| {
+            cx.set_reduce_motion(true);
+            waku.request_session_activation(boss_id, SessionActivationTransition::Visit, cx);
+            waku.open_right_panel_surface(RightPanelSurface::Goals, cx);
+            waku.right_panel_slide = None;
+        });
+        vcx.update(|window, cx| window.simulate_next_frame(cx));
+        update_app(vcx, &view, |waku, window, cx| {
+            let key = waku.boss_chat_key().unwrap();
+            let focus = &waku.boss_ui.task_handoffs[&key].mode_focus.as_ref().unwrap()[1];
+            window.focus(focus, cx);
+        });
+        vcx.simulate_keystrokes("enter");
+        assert!(read_app(vcx, &view, |waku| {
+            let key = waku.boss_chat_key().unwrap();
+            waku.boss_ui.task_handoffs[&key].selected
+        }));
+
+        let employee_row = selector(format!("boss-handoff-{employee_id}"));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !card_painted(vcx, employee_row) {
+            vcx.update(|window, cx| window.simulate_next_frame(cx));
+            assert!(
+                Instant::now() < deadline,
+                "handoff row did not appear (request sent: {})",
+                daemon.commands.lock().iter().any(|record| matches!(
+                    record.command,
+                    Command::Boss { operation: BossOperation::TaskHandoffs }
+                )),
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        update_app(vcx, &view, |waku, window, cx| {
+            let key = waku.boss_chat_key().unwrap();
+            let focus = &waku.boss_ui.task_handoffs[&key].row_focus[&employee_id];
+            window.focus(focus, cx);
+        });
+        vcx.simulate_keystrokes("enter");
+        assert_eq!(
+            read_app(vcx, &view, |waku| waku.state.selected_session),
+            Some(employee_id)
+        );
+    }
+
+    #[gpui::test]
     fn stale_blocked_outcome_employee_click_focuses_retained_task(cx: &mut gpui::TestAppContext) {
         use super::super::{RightPanelSurface, SessionActivationTransition};
         use waku_client::boss::{

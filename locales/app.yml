@@ -6692,8 +6692,24 @@ boss.commits_source_task:
   en: Go to Source Task
 boss.commits_open_in_browser:
   en: Open Commit in Browser
+boss.handoff_all_tasks:
+  en: All tasks
+boss.handoff_filter:
+  en: Needs handoff
+boss.handoff_filter_count:
+  en: Needs handoff (%{count})
+boss.handoff_unverified:
+  en: Couldn’t verify
+boss.handoff_loading:
+  en: Checking employee work…
+boss.handoff_unavailable:
+  en: Couldn’t check employee work. Check the host connection.
+boss.handoff_empty:
+  en: No tasks need handoff
+boss.handoff_no_matches:
+  en: No matching tasks need handoff
 boss.goals_search:
-  en: Search outcome titles…
+  en: Search tasks…
 boss.goals_no_matches:
   en: No matching tasks
 boss.goals_no_matches_body:

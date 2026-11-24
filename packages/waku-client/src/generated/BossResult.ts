@@ -7,6 +7,7 @@ import type { BossDeliverable } from "./BossDeliverable";
 import type { BossFile } from "./BossFile";
 import type { BossResourcePolicy } from "./BossResourcePolicy";
 import type { BossState } from "./BossState";
+import type { BossTaskHandoff } from "./BossTaskHandoff";
 import type { CanonicalProject } from "./CanonicalProject";
 import type { CounselState } from "./CounselState";
 import type { EmployeeLifecycle } from "./EmployeeLifecycle";
@@ -20,7 +21,7 @@ import type { ProjectSelectionError } from "./ProjectSelectionError";
 import type { SummonAdmission } from "./SummonAdmission";
 import type { JsonValue } from "./serde_json/JsonValue";
 
-export type BossResult = { "type": "counsel", state: CounselState, } | { "type": "instructionPins", pins: Array<InstructionPin>, } | { "type": "planRejected", error: PlanContractError, } | { "type": "planPreview", reviewed: PlanReview, content: string, } | { "type": "state", state: BossState, } | { "type": "roster", roster: string, } | { "type": "context", context: string, } | { "type": "projects", projects: Array<CanonicalProject>, } | { "type": "project", project: CanonicalProject, } | { "type": "projectRejected", error: ProjectSelectionError, } | { "type": "automations", state: AutomationsState, } | { "type": "files", files: Array<BossFile>, } | { "type": "file", path: string, content: string, } | { "type": "saved" } | { "type": "deliverablePublished", deliverable: BossDeliverable,
+export type BossResult = { "type": "counsel", state: CounselState, } | { "type": "instructionPins", pins: Array<InstructionPin>, } | { "type": "planRejected", error: PlanContractError, } | { "type": "planPreview", reviewed: PlanReview, content: string, } | { "type": "state", state: BossState, } | { "type": "taskHandoffs", rows: Array<BossTaskHandoff>, } | { "type": "roster", roster: string, } | { "type": "context", context: string, } | { "type": "projects", projects: Array<CanonicalProject>, } | { "type": "project", project: CanonicalProject, } | { "type": "projectRejected", error: ProjectSelectionError, } | { "type": "automations", state: AutomationsState, } | { "type": "files", files: Array<BossFile>, } | { "type": "file", path: string, content: string, } | { "type": "saved" } | { "type": "deliverablePublished", deliverable: BossDeliverable,
 /**
  * The `deliverable:<id>` reference form chain artifacts accept.
  */

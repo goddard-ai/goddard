@@ -58,6 +58,7 @@ export type { BossResult } from "./BossResult";
 export type { BossRotationPhase } from "./BossRotationPhase";
 export type { BossRotationStatus } from "./BossRotationStatus";
 export type { BossState } from "./BossState";
+export type { BossTaskHandoff } from "./BossTaskHandoff";
 export type { BossWave } from "./BossWave";
 export type { BranchDeleteFailure } from "./BranchDeleteFailure";
 export type { BranchEntry } from "./BranchEntry";
