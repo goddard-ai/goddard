@@ -2603,7 +2603,9 @@ impl RequestDispatcher {
         } else if let Command::AgentResources { operation } = &request.command {
             if matches!(
                 operation,
-                ResourceOperation::Release { .. } | ResourceOperation::Cancel { .. }
+                ResourceOperation::Release { .. }
+                    | ResourceOperation::Cancel { .. }
+                    | ResourceOperation::Finish { .. }
             ) {
                 (
                     RequestPoolKind::ResourceCleanup,
@@ -4282,6 +4284,7 @@ fn pool_job_label(command: &Command) -> String {
                 ResourceOperation::Acquire { .. } => "acquire",
                 ResourceOperation::Admission { .. } => "admission",
                 ResourceOperation::Attach { .. } => "attach",
+                ResourceOperation::Finish { .. } => "finish",
                 ResourceOperation::Reanchor { .. } => "reanchor",
                 ResourceOperation::Release { .. } => "release",
                 ResourceOperation::Cancel { .. } => "cancel",

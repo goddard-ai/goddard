@@ -1145,7 +1145,11 @@ fn reanchor_task_claims(backend: &WakuBackend, task: Uuid, owner_pid: u32) -> Ve
     };
     let mut anchored = Vec::new();
     for reservation in status.reservations {
-        if reservation.task != task || reservation.cancelled || reservation.released {
+        if reservation.task != task
+            || reservation.cancelled
+            || reservation.released
+            || reservation.turn_id.is_some()
+        {
             continue;
         }
         if reservation.owner_pid == Some(owner_pid) {

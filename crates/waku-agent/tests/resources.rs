@@ -24,6 +24,7 @@ struct State {
     cancel: bool,
     deny_attach: bool,
     park_acquire: bool,
+    turn_id: Option<Uuid>,
     status_errors: VecDeque<RpcError>,
 }
 struct Daemon {
@@ -103,10 +104,18 @@ impl Daemon {
                         if let Some(parent) = parent {
                             id = Some(parent);
                             borrowed = true;
+                        } else if let Some(reservation) = state
+                            .reservations
+                            .iter_mut()
+                            .find(|r| r.turn_id.is_some() && r.holder_pid == r.daemon_pid)
+                        {
+                            id = Some(reservation.id);
+                            reservation.holder_pid = holder_pid;
                         } else {
                             let next = Uuid::new_v4();
                             id = Some(next);
                             let granted_at = (!state.park_acquire).then_some(1);
+                            let turn_id = state.turn_id;
                             state.reservations.push(Reservation {
                                 id: next,
                                 task: request.session_id,
@@ -114,6 +123,7 @@ impl Daemon {
                                 purpose,
                                 holder_pid,
                                 daemon_pid: std::process::id(),
+                                turn_id,
                                 owner_pid: None,
                                 workload_pid: None,
                                 workload_started: None,
@@ -128,6 +138,24 @@ impl Daemon {
                                 waiting_on: None,
                             });
                         }
+                    }
+                    ResourceOperation::Finish {
+                        id: finish_id,
+                        holder_pid,
+                    } => {
+                        state.actions.push("finish".into());
+                        id = Some(finish_id);
+                        let reservation = state
+                            .reservations
+                            .iter_mut()
+                            .find(|r| r.id == finish_id)
+                            .unwrap();
+                        assert_eq!(reservation.holder_pid, holder_pid);
+                        if let Some(group) = reservation.workload_pid {
+                            assert!(running_group_members(group).is_empty());
+                        }
+                        reservation.holder_pid = reservation.daemon_pid;
+                        reservation.workload_pid = None;
                     }
                     ResourceOperation::Attach {
                         id: attach_id,
@@ -510,6 +538,38 @@ fn run_preserves_standard_streams_exit_status_and_releases() {
     let state = daemon.state.lock().unwrap();
     assert_eq!(&state.actions[..2], &["acquire", "attach"]);
     assert!(state.reservations[0].released);
+}
+
+#[test]
+fn consecutive_runs_return_capacity_to_the_same_turn() {
+    let daemon = Daemon::start();
+    daemon.state.lock().unwrap().turn_id = Some(Uuid::new_v4());
+    for (script, code) in [("sleep 5 & exit 7", 7), ("exit 0", 0)] {
+        let output = daemon
+            .cli()
+            .args(["resource", "run", "--json", PAYLOAD, "--", "/bin/sh", "-c"])
+            .arg(script)
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(code),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let state = daemon.state.lock().unwrap();
+    assert_eq!(state.reservations.len(), 1);
+    assert!(!state.reservations[0].released);
+    assert_eq!(
+        state
+            .actions
+            .iter()
+            .filter(|action| action.as_str() != "status")
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["acquire", "attach", "finish", "acquire", "attach", "finish"]
+    );
 }
 
 #[test]

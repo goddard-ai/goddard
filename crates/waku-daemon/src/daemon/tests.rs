@@ -8035,6 +8035,123 @@ fn the_boss_delegates_resource_acquires_to_employees() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+#[cfg(unix)]
+#[test]
+fn turn_resources_reuse_capacity_and_release_it_on_settlement() {
+    use waku_protocol::resources::{ResourceOperation, ResourceSet};
+
+    let root = std::env::temp_dir().join(format!("turn-resources-{}", Uuid::new_v4()));
+    let (backend, task) = surface_test_backend(&root);
+    *backend.broker_root.lock() = Some(root.join("broker"));
+    let broker = backend.resource_broker().unwrap();
+    let _token = backend.agent.mint(task);
+    // SAFETY: getppid reads the test process's live parent PID.
+    let holder_pid = unsafe { libc::getppid() } as u32;
+    let acquire = || ResourceOperation::Acquire {
+        resources: ResourceSet {
+            native_builds: 1,
+            ..Default::default()
+        },
+        purpose: "test turn resources".into(),
+        holder_pid,
+        wait_seconds: 30,
+        parent: None,
+    };
+    let request = |operation| {
+        let response = backend
+            .handle(
+                Request {
+                    request_id: Uuid::new_v4(),
+                    session_id: task,
+                    runtime_id: Uuid::nil(),
+                    command: Command::AgentResources { operation },
+                },
+                EventSink::detached(),
+                Some(task),
+            )
+            .unwrap();
+        let ResponsePayload::AgentResources { status } = response else {
+            panic!("unexpected response: {response:?}");
+        };
+        status
+    };
+    for settlement in [
+        DriverEvent::TurnFinished {
+            success: true,
+            summary: None,
+            summary_i18n: None,
+        },
+        DriverEvent::TurnCancelled,
+        DriverEvent::ProcessExited,
+    ] {
+        backend
+            .agent
+            .note_driver_event(task, &DriverEvent::TurnStarted);
+        let acquired = request(acquire());
+        let id = acquired.request_id.unwrap();
+        assert!(
+            acquired
+                .reservations
+                .iter()
+                .any(|r| r.id == id && r.turn_id.is_some() && r.granted_at.is_some())
+        );
+        request(ResourceOperation::Finish { id, holder_pid });
+
+        backend
+            .agent
+            .note_driver_event(task, &DriverEvent::TurnParked);
+        let reused = request(acquire());
+        assert_eq!(reused.request_id, Some(id));
+        assert!(!reused.borrowed);
+        request(ResourceOperation::Finish { id, holder_pid });
+
+        let rival = Uuid::new_v4();
+        let waiting = broker.operate(rival, acquire()).unwrap();
+        let rival_id = waiting.request_id.unwrap();
+        assert!(
+            waiting
+                .reservations
+                .iter()
+                .any(|r| r.id == rival_id && r.granted_at.is_none())
+        );
+        backend.agent.note_driver_event(task, &settlement);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let status = broker
+                .operate(rival, ResourceOperation::Status { id: Some(rival_id) })
+                .unwrap();
+            if status
+                .reservations
+                .iter()
+                .any(|r| r.id == rival_id && r.granted_at.is_some())
+            {
+                assert!(!status.reservations.iter().any(|r| r.id == id));
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "turn reservation did not release"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        broker
+            .operate(rival, ResourceOperation::Release { id: rival_id })
+            .unwrap();
+        if matches!(settlement, DriverEvent::TurnCancelled) {
+            // Stop precedes the provider's final settlement.
+            backend.agent.note_driver_event(
+                task,
+                &DriverEvent::TurnFinished {
+                    success: false,
+                    summary: None,
+                    summary_i18n: None,
+                },
+            );
+        }
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn a_supervisor_prompt_resurrects_an_expired_employee() {
     use waku_protocol::boss::{BossOperation, EmployeeControl};

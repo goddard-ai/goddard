@@ -94,6 +94,7 @@ struct AgentTurn {
     /// The provider is actively working inside the open turn. A parked turn
     /// stays open but idle: it accepts a message immediately.
     working: bool,
+    resource_scope: Option<Uuid>,
 }
 
 /// One runtime's agent-surface announcement: the scopes its launch env
@@ -120,7 +121,7 @@ pub struct AgentState {
     /// Scoped bearer token → the session owning the runtime it was minted
     /// for. Several tokens can name the same session when a task restarts.
     tokens: Mutex<HashMap<String, Uuid>>,
-    resource_ids: Mutex<HashMap<Uuid, Vec<Uuid>>>,
+    resource_ids: Mutex<HashMap<Uuid, (crate::resource_broker::Broker, Vec<Uuid>)>>,
     /// The `goddard-agent` scopes each live runtime launched with, for
     /// sessions the provider did not tell about the CLI itself.
     surfaces: Mutex<HashMap<Uuid, AgentSurface>>,
@@ -190,24 +191,50 @@ impl AgentState {
         })
     }
 
-    pub fn note_resource(&self, session_id: Uuid, id: Uuid) {
-        let tokens = self.tokens.lock();
-        if tokens.values().any(|owner| *owner == session_id) {
-            let mut resources = self.resource_ids.lock();
-            let ids = resources.entry(session_id).or_default();
-            if !ids.contains(&id) {
-                ids.push(id);
-            }
-        } else {
-            // Acquisition raced with runtime exit. Cancel this exact old request,
-            // never a reservation belonging to a newly minted runtime.
-            crate::resource_broker::Broker::cancel_owned_async(session_id, vec![id]);
+    pub fn resource_turn(&self, session_id: Uuid) -> anyhow::Result<Option<Uuid>> {
+        let turn = self.turns.lock().get(&session_id).copied();
+        if turn.is_some_and(|turn| turn.open && turn.resource_scope.is_none()) {
+            anyhow::bail!("the agent turn is stopping");
         }
+        Ok(turn.and_then(|turn| turn.resource_scope))
     }
 
-    pub fn cancel_resources(&self, session_id: Uuid) {
-        if let Some(ids) = self.resource_ids.lock().remove(&session_id) {
-            crate::resource_broker::Broker::cancel_owned_async(session_id, ids);
+    pub fn note_resource(
+        &self,
+        session_id: Uuid,
+        turn: Option<Uuid>,
+        id: Uuid,
+        broker: crate::resource_broker::Broker,
+    ) -> bool {
+        let tokens = self.tokens.lock();
+        let turns = self.turns.lock();
+        if !tokens.values().any(|owner| *owner == session_id)
+            || turns.get(&session_id).and_then(|turn| turn.resource_scope) != turn
+        {
+            broker.cancel_owned_async(session_id, vec![id]);
+            return false;
+        }
+        let mut resources = self.resource_ids.lock();
+        let (_, ids) = resources
+            .entry(session_id)
+            .or_insert_with(|| (broker, Vec::new()));
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+        true
+    }
+
+    fn cancel_resources(&self, session_id: Uuid, close_turn: bool) {
+        // Pair draining the IDs with retiring their scope. An acquire that
+        // finishes its broker transaction later must cancel its own ID.
+        let mut turns = self.turns.lock();
+        if close_turn {
+            turns.remove(&session_id);
+        } else if let Some(turn) = turns.get_mut(&session_id) {
+            turn.resource_scope = None;
+        }
+        if let Some((broker, ids)) = self.resource_ids.lock().remove(&session_id) {
+            broker.cancel_owned_async(session_id, ids);
         }
     }
 
@@ -218,7 +245,7 @@ impl AgentState {
     /// fresh provider process.
     pub fn revoke_session(&self, session_id: Uuid) {
         self.tokens.lock().retain(|_, owner| *owner != session_id);
-        self.cancel_resources(session_id);
+        self.cancel_resources(session_id, false);
         self.surfaces.lock().remove(&session_id);
         // A revoked runtime loses everything its steers carried — the
         // restarted process gets the parent index again.
@@ -347,8 +374,8 @@ impl AgentState {
     /// Forget every credential and queue. Called on daemon shutdown.
     pub fn clear(&self) {
         self.tokens.lock().clear();
-        for (task, ids) in std::mem::take(&mut *self.resource_ids.lock()) {
-            crate::resource_broker::Broker::cancel_owned_async(task, ids);
+        for (task, (broker, ids)) in std::mem::take(&mut *self.resource_ids.lock()) {
+            broker.cancel_owned_async(task, ids);
         }
         self.surfaces.lock().clear();
         self.queues.lock().clear();
@@ -378,10 +405,13 @@ impl AgentState {
     pub fn note_driver_event(&self, session_id: Uuid, event: &DriverEvent) -> Option<AgentPrompt> {
         match event {
             DriverEvent::TurnStarted => {
-                *self.turns.lock().entry(session_id).or_default() = AgentTurn {
-                    open: true,
-                    working: true,
-                };
+                let mut turns = self.turns.lock();
+                let turn = turns.entry(session_id).or_default();
+                if !turn.open {
+                    turn.resource_scope = Some(Uuid::new_v4());
+                }
+                turn.open = true;
+                turn.working = true;
             }
             DriverEvent::TurnParked => {
                 if let Some(turn) = self.turns.lock().get_mut(&session_id) {
@@ -389,17 +419,17 @@ impl AgentState {
                 }
             }
             DriverEvent::TurnFinished { .. } => {
-                if let Some(turn) = self.turns.lock().get_mut(&session_id) {
-                    turn.open = false;
-                    turn.working = false;
-                }
+                self.cancel_resources(session_id, true);
                 // A finished turn leaves any parked ask unanswerable — the
                 // client has already dropped the card and the tool call that
                 // was waiting on it is gone too.
                 self.drain_asks(session_id);
             }
+            DriverEvent::TurnCancelled => {
+                self.cancel_resources(session_id, false);
+            }
             DriverEvent::ProcessExited => {
-                self.turns.lock().remove(&session_id);
+                self.cancel_resources(session_id, true);
                 // Steers can no longer be acknowledged; drop them so a
                 // restarted runtime does not attribute an unrelated echo.
                 self.pending_steers.lock().remove(&session_id);
@@ -463,6 +493,7 @@ impl AgentState {
     /// stop's settle cannot drain them into an immediate resume.
     pub fn note_user_stop(&self, session_id: Uuid) {
         self.user_stops.lock().insert(session_id);
+        self.cancel_resources(session_id, false);
     }
 
     /// Release the user-stop hold — a user prompt or steer is the
@@ -1068,8 +1099,8 @@ pub fn surface_instruction(command: &str, scope: &AgentSurfaceScope) -> String {
     instruction.push_str(&format!(
         "\n- `resource` — reserve host resources before simulator/emulator, expensive native build, or shared desktop input work. \
          Use `{command} resource run --json '{{\"resources\":{{\"native_builds\":1}},\"purpose\":\"native build\"}}' -- COMMAND ARGS`. \
-         Acquire the full resource set for each phase; nested commands reuse subsets automatically. \
-         Use separate top-level build and device-test reservations when those phases do not overlap. End the build reservation when compilation finishes instead of keeping it open for review or app inspection. \
+         Reservations stay held until the turn ends. Later commands in the same turn can reuse a subset of the reserved resources automatically. \
+         Acquire the full set of resources you need together. To switch to a different set, get your reservation ID from `resource status` and run `resource release ID` first. \
          iOS uses `exclusive:[\"ios:<UDID>\"]` plus `resident_devices:1`; Android uses `android:<AVD>`; a physical device uses `device:<id>` with no `resident_devices`; a brokered Linux VM uses `linux:<name>`. \
          Add `desktop_input:1` for shared focus/input, not for isolated app processes. \
          Shut down owned virtual devices before ending a reservation; idle devices still consume capacity. \

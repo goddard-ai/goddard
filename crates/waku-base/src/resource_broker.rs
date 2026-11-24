@@ -89,6 +89,15 @@ impl Broker {
     }
 
     pub fn operate(&self, task: Uuid, operation: ResourceOperation) -> Result<ResourceStatus> {
+        self.operate_for_turn(task, operation, None)
+    }
+
+    pub fn operate_for_turn(
+        &self,
+        task: Uuid,
+        operation: ResourceOperation,
+        turn_id: Option<Uuid>,
+    ) -> Result<ResourceStatus> {
         #[cfg(not(unix))]
         bail!("resource workload supervision currently requires a Unix host");
         // A live observation spawns xcrun+ps probes, so it is reserved for
@@ -107,7 +116,7 @@ impl Broker {
             _ => false,
         };
         if claims_devices {
-            self.with_observation(task, operation, observe)
+            self.reconcile(task, operation, None, turn_id, observe)
         } else if matches!(operation, ResourceOperation::Status { .. }) {
             self.transaction(
                 task,
@@ -115,7 +124,7 @@ impl Broker {
                 phase("broker.cachedObservation", cached_observation),
             )
         } else {
-            self.transaction(task, operation, Observation::unprobed())
+            self.reconcile(task, operation, None, turn_id, Observation::unprobed)
         }
     }
 
@@ -127,6 +136,7 @@ impl Broker {
             Uuid::nil(),
             ResourceOperation::Status { id: None },
             Some(id),
+            None,
             cached_observation,
         )
     }
@@ -151,7 +161,7 @@ impl Broker {
         operation: ResourceOperation,
         observe: impl FnOnce() -> Observation,
     ) -> Result<ResourceStatus> {
-        self.reconcile(task, operation, None, observe)
+        self.reconcile(task, operation, None, None, observe)
     }
 
     fn reconcile(
@@ -159,6 +169,7 @@ impl Broker {
         task: Uuid,
         operation: ResourceOperation,
         clear_lock: Option<Uuid>,
+        turn_id: Option<Uuid>,
         observe: impl FnOnce() -> Observation,
     ) -> Result<ResourceStatus> {
         crate::fs_ext::create_private_dir_all(&self.root)?;
@@ -283,7 +294,11 @@ impl Broker {
                         let r = ledger
                             .reservations
                             .iter()
-                            .find(|r| r.id == id && r.task == task)
+                            .find(|r| {
+                                r.id == id
+                                    && r.task == task
+                                    && (r.turn_id.is_none() || r.turn_id == turn_id)
+                            })
                             .context("parent reservation is not owned by this task")?;
                         if r.cancelled
                             || r.released
@@ -298,14 +313,33 @@ impl Broker {
                     }
                     None => None,
                 };
-                if let Some(id) = borrows {
+                // A completed command leaves an idle turn claim. Check it out
+                // for this caller so it gets its own supervised process group.
+                let idle = ledger.reservations.iter_mut().find(|r| {
+                    turn_id.is_some()
+                        && r.turn_id == turn_id
+                        && r.task == task
+                        && r.granted_at.is_some()
+                        && !r.cancelled
+                        && !r.released
+                        && r.holder_pid == r.daemon_pid
+                        && borrows.is_none_or(|id| id == r.id)
+                        && subset(&resources, &r.resources)
+                });
+                if let Some(r) = idle {
+                    r.holder_pid = holder_pid;
+                    r.purpose = purpose;
+                    request_id = Some(r.id);
+                } else if let Some(id) = borrows {
                     request_id = Some(id);
                     borrowed = true;
                 } else {
-                    // Explicit acquisitions by a task that already holds resources cannot wait for expansion.
+                    // A turn cannot queue behind its own request. A new turn
+                    // can wait for an earlier turn's cleanup to finish.
                     if ledger.reservations.iter().any(|r| {
                         r.task == task
-                            && r.granted_at.is_some()
+                            && (r.turn_id.is_none() || r.turn_id == turn_id)
+                            && (r.granted_at.is_some() || r.turn_id.is_some())
                             && !r.released
                             && !r.cancelled
                             && !r.resources.is_empty()
@@ -323,6 +357,7 @@ impl Broker {
                         resources,
                         holder_pid,
                         daemon_pid: std::process::id(),
+                        turn_id,
                         owner_pid: None,
                         workload_pid: None,
                         workload_started: None,
@@ -378,6 +413,7 @@ impl Broker {
                             resources,
                             holder_pid: std::process::id(),
                             daemon_pid: std::process::id(),
+                            turn_id: None,
                             owner_pid: None,
                             workload_pid: None,
                             workload_started: None,
@@ -403,7 +439,13 @@ impl Broker {
             }
             ResourceOperation::Attach { id, workload_pid } => {
                 let r = owned(&mut ledger, task, id)?;
-                if r.cancelled || r.released || r.granted_at.is_none() || r.workload_pid.is_some() {
+                if r.cancelled
+                    || r.released
+                    || r.granted_at.is_none()
+                    || r.workload_pid.is_some()
+                    || (r.turn_id.is_some()
+                        && (r.turn_id != turn_id || r.holder_pid == r.daemon_pid))
+                {
                     bail!("reservation is not available to attach a workload");
                 }
                 if workload_pid <= 1 || workload_pid > i32::MAX as u32 || !group_alive(workload_pid)
@@ -414,9 +456,29 @@ impl Broker {
                 r.workload_started = crate::process_identity::start_time(workload_pid as i32);
                 request_id = Some(id);
             }
+            ResourceOperation::Finish { id, holder_pid } => {
+                let r = owned(&mut ledger, task, id)?;
+                anyhow::ensure!(
+                    turn_id.is_some()
+                        && r.turn_id == turn_id
+                        && r.holder_pid == holder_pid
+                        && r.granted_at.is_some()
+                        && !r.cancelled
+                        && !r.released,
+                    "reservation is no longer held by this turn and caller"
+                );
+                anyhow::ensure!(
+                    !r.workload_pid.is_some_and(group_alive),
+                    "reservation still has a live workload"
+                );
+                r.workload_pid = None;
+                r.workload_started = None;
+                r.holder_pid = r.daemon_pid;
+                request_id = Some(id);
+            }
             ResourceOperation::Reanchor { id, owner_pid } => {
                 let r = owned(&mut ledger, task, id)?;
-                if r.cancelled || r.released {
+                if r.cancelled || r.released || r.turn_id.is_some() {
                     bail!("reservation is not live");
                 }
                 if owner_pid <= 1
@@ -611,20 +673,18 @@ impl Broker {
         );
     }
 
-    /// Cancel exact request IDs captured at runtime exit. A new runtime of the
-    /// same task cannot be affected by this delayed worker.
-    pub fn cancel_owned_async(task: Uuid, ids: Vec<Uuid>) {
+    /// Cancel exact requests captured when a turn or runtime ended, so a
+    /// later turn of the same task is unaffected by this delayed worker.
+    pub fn cancel_owned_async(self, task: Uuid, ids: Vec<Uuid>) {
         let _ = std::thread::Builder::new()
             .name("resource-owner-exit".into())
             .spawn(move || {
-                if let Ok(broker) = Self::host() {
-                    for id in ids {
-                        let _ = broker.transaction(
-                            task,
-                            ResourceOperation::Cancel { id },
-                            Observation::unprobed(),
-                        );
-                    }
+                for id in ids {
+                    let _ = self.transaction(
+                        task,
+                        ResourceOperation::Cancel { id },
+                        Observation::unprobed(),
+                    );
                 }
             });
     }
@@ -1986,6 +2046,7 @@ mod tests {
                 Uuid::nil(),
                 ResourceOperation::Status { id: None },
                 Some(first),
+                None,
                 Observation::default,
             )
         };

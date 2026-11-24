@@ -35,6 +35,12 @@ later requests can use spare or unrelated capacity. The wait is bounded,
 defaults to 600 seconds, and accepts 0–86400 seconds. Zero allows an immediate
 grant only.
 
+During an agent turn, Goddard keeps the reservation after the command exits.
+Later commands in the same turn can automatically reuse the same resources or
+a subset. Goddard releases the reservation when the turn finishes, is cancelled,
+or the provider runtime exits. Restarting the daemon also ends the reservation.
+Outside a turn, `resource run` releases its reservation when the command ends.
+
 For an iOS workflow, replace the example UUID with a simulator UUID from
 `xcrun simctl list devices`. When a phase needs the simulator and build capacity
 at the same time, reserve them together:
@@ -53,38 +59,20 @@ For shared desktop interaction, request `"desktop_input":1`. Other exclusive
 names are supported for shared tools.
 
 Boot and shut down an **owned** virtual device within the reserved workflow.
-A simulator left idle still consumes capacity. After the workload exits,
-Goddard retains its device reservation until the device stops; completed build
-and desktop-input capacity is freed separately. Goddard never shuts down,
+A simulator left idle still consumes capacity. When the reservation ends,
+Goddard retains its device capacity until the device stops and frees build
+and desktop-input capacity separately. Goddard never shuts down,
 reboots, or adopts an already-running user-owned device. A `linux:` VM has no
 host inventory probe, so its residency cannot outlive its reservation — shut
-the VM down before the workload exits.
+the VM down before releasing the reservation or ending the turn.
 
 ## Release build capacity between phases
 
-Use separate top-level reservations when compilation finishes before device
-testing begins. Build capacity stays held while the reserved command runs, so a
-shell waiting for review or inspecting a running app still holds its build slot.
-
-For a project with separate build and test scripts, replace the script paths and
-simulator UUID below. The build script only compiles; the test script boots the
-reserved simulator, tests the existing build, and shuts the simulator down before
-exiting:
-
-```sh
-goddard-agent resource run \
-  --json '{"resources":{"native_builds":1},"purpose":"build iOS test artifacts"}' \
-  -- ./scripts/build-ios.sh &&
-goddard-agent resource run \
-  --json '{"resources":{"exclusive":["ios:00000000-0000-0000-0000-000000000001"],"resident_devices":1},"purpose":"test existing iOS build"}' \
-  -- ./scripts/test-ios-without-building.sh
-```
-
-The first command releases its build slot before the second queues for a device.
-The device phase may wait again. Nested commands borrow their outer reservation;
-ending a nested build does not release the outer command's build slot. If a later
-phase needs another build, end the current reservation, including shutting down
-its owned device, and acquire the next phase's complete set.
+When compilation finishes before device testing begins, you can release the
+build slot early. Find your task's reservation ID with
+`goddard-agent resource status`, then run `goddard-agent resource release ID`.
+The device phase can then request its own resources. If a phase needs both
+the build slot and the device, request both together.
 
 ## Inspect, cancel, or reserve manually
 
@@ -112,22 +100,25 @@ goddard-agent resource acquire \
   --json '{"resources":{"desktop_input":1},"purpose":"interactive desktop check"}'
 ```
 
-Copy the returned ID into `GODDARD_RESOURCE_RESERVATION` when invoking nested
-`resource run` commands, then release it from the owning shell. Manual
-acquisition follows that shell's lifetime; prefer `run` for crash-safe workload
-registration and supervision. Arbitrary processes started under a manual claim
-are not automatically registered.
+During a turn, later `resource run` commands automatically reuse a manual
+reservation if their resource requests fit. Outside a turn, the owning shell
+holds the reservation. Pass the returned ID in `GODDARD_RESOURCE_RESERVATION`
+to reuse it, then release it from that shell. Prefer `run` when Goddard needs
+to supervise the workload. Commands started directly under a manual claim
+are outside that supervision.
 
 Nested `resource run` calls inherit the outer reservation through
 `GODDARD_RESOURCE_RESERVATION`. They may use a subset of its resources and do
 not release the parent. Expansion fails immediately: declare the complete set
 at the outermost command to avoid deadlocks. Nested tooling cannot release or
 cancel its inherited claim through the CLI. A task already holding resources
-must reuse its parent or release before requesting a different set.
+must release its reservation before requesting a different set.
 
 Ctrl-C cancels a wait or supervised workload. Cancelling the task or closing its
 provider runtime also cancels its recorded reservations. The live runner stops
-its owned Unix process group; if the runner itself has died, the broker stops
+its owned Unix process group. During a turn, the runner also stops any
+remaining processes in that group when its main command exits, so another
+command can reuse the reservation. If the runner itself has died, the broker stops
 the orphaned group once it verifies the group leader's recorded start time.
 Neither ever targets an external device process.
 

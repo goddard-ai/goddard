@@ -59,7 +59,7 @@ fn reservation(status: &ResourceStatus, id: Uuid) -> Result<&Reservation> {
         .find(|r| r.id == id)
         .context("reservation ended or wait timed out")
 }
-fn acquire(mut payload: Acquire, holder_pid: u32) -> Result<(Uuid, bool)> {
+fn acquire(mut payload: Acquire, holder_pid: u32) -> Result<(Uuid, bool, bool)> {
     if payload.parent.is_none() {
         payload.parent = std::env::var(PARENT_ENV)
             .ok()
@@ -103,7 +103,7 @@ fn acquire(mut payload: Acquire, holder_pid: u32) -> Result<(Uuid, bool)> {
             bail!("reservation cancelled");
         }
         if r.granted_at.is_some() {
-            return Ok((id, borrowed));
+            return Ok((id, borrowed, r.turn_id.is_some()));
         }
         let title = r.waiting_title();
         if title != last_title {
@@ -123,6 +123,12 @@ fn acquire(mut payload: Acquire, holder_pid: u32) -> Result<(Uuid, bool)> {
             Err(error) => return Err(error),
         }
     }
+}
+
+fn finish(id: Uuid, holder_pid: u32) -> Result<()> {
+    request(ResourceOperation::Finish { id, holder_pid })
+        .context("could not keep the reservation for this turn")?;
+    Ok(())
 }
 
 pub fn command(mut arguments: impl Iterator<Item = String>) -> Result<()> {
@@ -183,7 +189,10 @@ pub fn command(mut arguments: impl Iterator<Item = String>) -> Result<()> {
                 let holder = unsafe { libc::getppid() as u32 };
                 #[cfg(not(unix))]
                 let holder = std::process::id();
-                let (id, borrowed) = acquire(payload, holder)?;
+                let (id, borrowed, turn_scoped) = acquire(payload, holder)?;
+                if turn_scoped && !borrowed {
+                    finish(id, holder)?;
+                }
                 super::print_output(
                     &serde_json::json!({"id": id, "borrowed": borrowed}).to_string(),
                 );
@@ -195,9 +204,9 @@ pub fn command(mut arguments: impl Iterator<Item = String>) -> Result<()> {
                 if argv.is_empty() {
                     bail!("resource run requires a command");
                 }
-                let (id, borrowed) = acquire(payload, std::process::id())?;
+                let (id, borrowed, turn_scoped) = acquire(payload, std::process::id())?;
                 #[cfg(unix)]
-                run(id, borrowed, argv)?;
+                run(id, borrowed, turn_scoped, argv)?;
             }
         }
         _ => bail!("unknown resource action {action}"),
@@ -228,7 +237,7 @@ fn child_exited_without_reaping(pid: u32) -> std::io::Result<bool> {
 }
 
 #[cfg(unix)]
-fn run(id: Uuid, borrowed: bool, argv: Vec<String>) -> Result<()> {
+fn run(id: Uuid, borrowed: bool, turn_scoped: bool, argv: Vec<String>) -> Result<()> {
     use std::{
         os::unix::{fs::DirBuilderExt, process::CommandExt},
         process::Command,
@@ -262,7 +271,33 @@ fn run(id: Uuid, borrowed: bool, argv: Vec<String>) -> Result<()> {
         let mut admission_busy: Option<(Instant, anyhow::Error)> = None;
         let mut admission_backoff = Duration::from_millis(50);
         loop {
-            if let Some(status) = child.try_wait()? {
+            if turn_scoped {
+                match child_exited_without_reaping(pid) {
+                    Ok(true) => {
+                        // Finish must leave the reservation clear for another
+                        // command. Stop leftover descendants before reaping
+                        // the leader, while its PID still identifies our group.
+                        // SAFETY: the child is still unreaped.
+                        unsafe { libc::kill(-(pid as i32), libc::SIGKILL) };
+                        let code = child.wait()?.code().unwrap_or(1);
+                        // Reaping the leader can finish before its descendants
+                        // exit. Give them time to drain before handing back the
+                        // claim. The broker verifies the group again on Finish.
+                        let deadline = Instant::now() + Duration::from_secs(2);
+                        while Instant::now() < deadline {
+                            // SAFETY: signal 0 only checks for the group.
+                            if unsafe { libc::kill(-(pid as i32), 0) } != 0 {
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        return Ok(code);
+                    }
+                    Ok(false) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(error) => return Err(error.into()),
+                }
+            } else if let Some(status) = child.try_wait()? {
                 return Ok(status.code().unwrap_or(1));
             }
             let started = Instant::now();
@@ -335,7 +370,11 @@ fn run(id: Uuid, borrowed: bool, argv: Vec<String>) -> Result<()> {
         }
     })();
     let _ = std::fs::remove_dir_all(gate);
-    let _ = request(ResourceOperation::Release { id });
+    if turn_scoped && result.is_ok() && !interrupted() {
+        finish(id, std::process::id())?;
+    } else {
+        let _ = request(ResourceOperation::Release { id });
+    }
     match result {
         Ok(code) => std::process::exit(code),
         Err(error) => Err(error),

@@ -295,10 +295,10 @@ fn purpose(path: &str) -> &str {
             "Replace capacity policy against its expected revision; hard caps remain controlling."
         }
         "resource acquire" => {
-            "Reserve host capacity under the owning shell; waits up to the requested bound."
+            "Reserve host capacity until the turn ends. Outside a turn, the owning shell holds it."
         }
         "resource run" => {
-            "Reserve capacity, supervise a command, and release on completion; nested calls reuse subsets."
+            "Supervise a command under a reservation. Later commands in the same turn can reuse it."
         }
         "resource release" => {
             "Release your reservation; live workloads/devices retain capacity until stopped."

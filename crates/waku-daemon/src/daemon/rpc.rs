@@ -2971,7 +2971,16 @@ impl Backend for WakuBackend {
                         "the boss stays available to the human — summon an employee to run workloads that reserve host resources"
                     );
                 }
-                let status = self.resource_broker()?.operate(owner, operation)?;
+                use waku_protocol::resources::ResourceOperation;
+                let acquiring = matches!(operation, ResourceOperation::Acquire { .. });
+                let turn = match operation {
+                    ResourceOperation::Acquire { .. }
+                    | ResourceOperation::Attach { .. }
+                    | ResourceOperation::Finish { .. } => self.agent.resource_turn(owner)?,
+                    _ => None,
+                };
+                let broker = self.resource_broker()?;
+                let status = broker.operate_for_turn(owner, operation, turn)?;
                 // A granted lease for a runtime-owned session anchors on the
                 // surviving host, so a later daemon detachment cannot
                 // silently release provider-held work.
@@ -2981,10 +2990,11 @@ impl Backend for WakuBackend {
                             && reservation.granted_at.is_some()
                             && !reservation.cancelled
                             && !reservation.released
+                            && reservation.turn_id.is_none()
                             && reservation.owner_pid != Some(anchor)
                     })
                 {
-                    let _ = self.resource_broker()?.operate(
+                    let _ = broker.operate(
                         owner,
                         waku_protocol::resources::ResourceOperation::Reanchor {
                             id,
@@ -2993,7 +3003,12 @@ impl Backend for WakuBackend {
                     );
                 }
                 if let Some(id) = status.request_id {
-                    self.agent.note_resource(owner, id);
+                    if acquiring
+                        && !status.borrowed
+                        && !self.agent.note_resource(owner, turn, id, broker)
+                    {
+                        bail!("the agent turn ended during resource acquisition");
+                    }
                     if let Some(reservation) = status.reservations.iter().find(|r| r.id == id) {
                         let waiting = reservation.granted_at.is_none() && !reservation.cancelled;
                         let title = if waiting {
@@ -3261,7 +3276,6 @@ impl Backend for WakuBackend {
                     // This gate excludes the forwarder until the normal Stop
                     // record below is visible, including any late settlement.
                     driver.clear_user_cancel();
-                    self.agent.cancel_resources(session_id);
                     // Hold parked deliveries until the user's next
                     // prompt, and publish Stop before the provider can settle.
                     self.agent.note_user_stop(session_id);
