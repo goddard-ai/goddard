@@ -7304,6 +7304,7 @@ impl Waku {
                         .is_some_and(|cursor| same_provider_session(cursor, &summary.cursor)),
                     _ => false,
                 };
+                let is_script = matches!(item.section, PaletteSection::Scripts);
                 let detail = if importing {
                     Some(tr!("command_palette.loading_selected_session"))
                 } else {
@@ -7393,7 +7394,8 @@ impl Waku {
                                         .child(
                                             div()
                                                 .min_w_0()
-                                                .flex_1()
+                                                .when(is_script, |label| label.flex_initial())
+                                                .when(!is_script, |label| label.flex_1())
                                                 .truncate()
                                                 .text_size(sp(14.0))
                                                 .font_weight(if highlighted {
@@ -7437,6 +7439,9 @@ impl Waku {
                                             row.child(
                                                 div()
                                                     .min_w_0()
+                                                    .when(is_script, |detail| {
+                                                        detail.flex_1().text_right()
+                                                    })
                                                     .truncate()
                                                     .text_size(sp(if session_project.is_some() {
                                                         14.0
