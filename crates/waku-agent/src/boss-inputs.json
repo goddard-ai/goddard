@@ -66,6 +66,18 @@
           "type": "object",
           "properties": {
             "type": {
+              "const": "taskHandoffs"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
               "const": "roster"
             }
           },
@@ -379,15 +391,7 @@
               ]
             },
             "serviceTier": {
-              "description": "Provider tier ID. Omit to inherit when compatible, or use default to override it.",
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "type": "string"
             },
             "workspace": {
               "anyOf": [
@@ -3067,15 +3071,7 @@
           ]
         },
         "serviceTier": {
-          "description": "Provider tier ID. Omit to inherit when compatible, or use default to override it.",
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "string"
         },
         "permissions": {
           "$ref": "#/definitions/PersonaPermissions"
@@ -3274,6 +3270,23 @@
             "provider",
             "model",
             "mode"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "clear"
+            },
+            "sessionId": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "required": [
+            "type",
+            "sessionId"
           ],
           "additionalProperties": false
         },
@@ -3590,6 +3603,12 @@
         },
         {
           "const": "goal"
+        },
+        {
+          "const": "assistant"
+        },
+        {
+          "const": "actor"
         }
       ]
     },
@@ -4467,6 +4486,25 @@
           "required": [
             "type",
             "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "taskHandoffs"
+            },
+            "rows": {
+              "type": "array",
+              "items": {
+                "protocolType": "BossTaskHandoff"
+              }
+            }
+          },
+          "required": [
+            "type",
+            "rows"
           ],
           "additionalProperties": false
         },

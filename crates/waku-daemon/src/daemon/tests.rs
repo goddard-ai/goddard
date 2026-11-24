@@ -21249,6 +21249,38 @@ fn reopen_backend(root: &Path) -> WakuBackend {
 }
 
 #[test]
+fn boss_submission_rejects_legacy_employee_kinds() {
+    use waku_protocol::boss::BossOperation;
+
+    let root = std::env::temp_dir().join(format!("waku-legacy-summon-{}", Uuid::new_v4()));
+    let (backend, boss) = summon_test_backend(&root);
+    for goal in [None, Some("errand"), Some("goal")] {
+        let mut request = serde_json::json!({
+            "type": "summon", "jobTitle": "Legacy job", "prompt": "Do work", "project": root,
+        });
+        if let Some(goal) = goal {
+            request["workGoal"] = goal.into();
+        }
+        let operation: BossOperation = serde_json::from_value(request).unwrap();
+        let error = backend
+            .submit_boss_operation(Some(boss), operation, &EventSink::detached())
+            .unwrap_err();
+        assert!(error.to_string().contains("Use boss assist or boss act."));
+    }
+    let script = r#"op(#{type:"summon", jobTitle:"Legacy job", prompt:"Do work", project:"/repo"})"#;
+    let error = backend
+        .submit_boss_operation(
+            Some(boss),
+            BossOperation::Eval { script: script.into() },
+            &EventSink::detached(),
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("Use boss assist or boss act."));
+    assert!(backend.boss.document().employees.is_empty());
+    remove_tree(root);
+}
+
+#[test]
 fn assistant_answers_the_originating_prompt_without_opening_a_boss_turn() {
     use crate::model::{MessageRole, TranscriptNotice};
     use waku_protocol::boss::{BossOperation, BossResult, EmployeeGoal, EmployeeSettle};
@@ -21284,7 +21316,7 @@ fn assistant_answers_the_originating_prompt_without_opening_a_boss_turn() {
         session_id: assistant,
         ..
     } = backend
-        .handle_boss_operation(Some(boss), operation, &EventSink::detached())
+        .submit_boss_operation(Some(boss), operation, &EventSink::detached())
         .unwrap()
     else {
         panic!("expected an Assistant")

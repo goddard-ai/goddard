@@ -12,7 +12,7 @@ expiry, and re-admission.
 
 ## Assignment controls
 
-Supply `--purpose building|helping` to `goddard-agent boss summon`. Alternatively,
+Supply `--purpose building|helping` to `goddard-agent boss act`. Alternatively,
 supply `--assignment-kind implementation|research` explicitly: implementation
 defaults purpose to Building, research to Helping. Explicit purpose wins. A chore
 can therefore use `--assignment-kind implementation --purpose helping`; purpose

@@ -6,7 +6,7 @@ pub(super) const WIREFRAME_GUIDE: &str = include_str!("../../../.agents/docs/wir
 const ORIENTATION: &str = r#"Use command paths, positionals, and flags. JSON is only for documented structured input data
 and output. This guide is local and read-only; listing a capability never grants authorization.
 Full contracts: goddard-agent boss --schema. Focus a family with boss employee --help, or a
-command with boss summon --help. Help stays complete when piped; --output json explicitly
+command with boss act --help. Help stays complete when piped; --output json explicitly
 selects the structured readable guide. UUID, PATH, NAME and other uppercase examples are
 templates: substitute your values. Examples are never executed. Text inputs use exactly one of
 --text TEXT or --file PATH; --file - reads stdin where documented. Operation output defaults to
@@ -20,10 +20,9 @@ resume through admission; queued assignments still respect capacity. Human and n
 queue delivery waits behind current work; explicit steer requires a live turn. Boss policy requires an explicit
 employee icon even though the CLI permits omission. Respect assigned model routing, resource
 caps and human preferences. The Boss chat can use goddard-agent create to start a normal task
-when the human asks for one. Use boss summon for employee assignments. Employees own the
-execution, watching, commits and merge submit for those assignments; Boss
-delegates those jobs. errand finishes report upward; goal completion is visible in Goals
-without a routine success report; actionable blockers still report upward. Employees cannot prompt or steer supervisors; results are delivered at turn end. Persona names resolve exactly;
+when the human asks for one. Use boss assist for read-only answers and boss act for outcome work. Employees own the
+execution, watching, commits and merge submit for those assignments. Assistant answers appear in
+Boss chat. Actor completion appears as a transcript event, and actionable blockers report upward. Employees cannot prompt or steer supervisors; results are delivered at turn end. Persona names resolve exactly;
 use UUIDs if ambiguous. Project selection does not grant private memory access. Plan
 finalization freezes the human-approved document, never replaces human review. Required-plan
 delivery uses adapter-confirmed acceptance of the complete approved text and assignment.
@@ -70,7 +69,9 @@ fn group(path: &str) -> &str {
         "context" | "view" | "roster" | "transcript" | "projects" | "report-blocker" => {
             "Understand current work"
         }
-        "summon" | "prompt" | "stop" | "resume" | "employee" => "Delegate and manage employees",
+        "assist" | "act" | "prompt" | "stop" | "resume" | "employee" => {
+            "Delegate and manage employees"
+        }
         "persona" => "Maintain roles",
         "file" | "memory" => "Maintain persistent knowledge",
         "plan" => "Plan and track outcomes",
@@ -181,7 +182,8 @@ fn purpose(path: &str) -> &str {
         "wireframe comment list" => "List a bounded page of this task's wireframe comment threads.",
         "wireframe comment read" => "Read one thread, including user replies and removed anchors.",
         "wireframe comment reply" => "Append an agent reply with a stable retry identity.",
-        "boss summon" => "Assign a new employee job; acceptance can queue before execution.",
+        "boss assist" => "Delegate an answer to a read-only Assistant.",
+        "boss act" => "Assign work to an Actor under an outcome.",
         "boss prompt" | "prompt" => "Send work or a correction with explicit delivery semantics.",
         "boss transcript" | "read" => "Read retained transcript turns without starting work.",
         "boss roster" => "Inspect employee status; --all includes finished employees.",
@@ -558,7 +560,7 @@ pub(super) fn guide(schema: &Value, family: &str) -> Value {
     let cards: Vec<_> = commands.iter().filter(|(path, _)| family == "boss" || *path == family || path.starts_with(&format!("{family} "))).map(|(path, leaf)| {
         let inputs: Vec<_> = leaf["inputs"].as_object().into_iter().flatten().map(|(name, contract)| json!({"name":name,"description":input_description(contract, &aggregate["definitions"])})).collect();
         let availability = if path.starts_with("boss ") || path.starts_with("computer ") || matches!(path.as_str(), "prompt" | "steer-supervisor") { describe(&leaf["availability"]) } else { authority(path).to_owned() };
-        json!({"command":path,"group":group(path),"purpose":purpose(path),"syntax":syntax(path, &leaf["inputs"]),"availability":availability,"inputs":inputs,"constraints":leaf["constraints"],"outcome":describe(&leaf["outputs"]),"example":if path == "boss summon" { json!("goddard-agent boss summon --title 'Audit CLI help' --icon search --text 'Research only; report findings.'") } else { leaf["example"].clone() },"schema":format!("goddard-agent {path} --schema")})
+        json!({"command":path,"group":group(path),"purpose":purpose(path),"syntax":syntax(path, &leaf["inputs"]),"availability":availability,"inputs":inputs,"constraints":leaf["constraints"],"outcome":describe(&leaf["outputs"]),"example":leaf["example"].clone(),"schema":format!("goddard-agent {path} --schema")})
     }).collect();
     json!({"title":format!("goddard-agent {family} — capability and usage guide"),"orientation":ORIENTATION,"cards":cards,"operationCards":operation_cards(&aggregate, family),"humanReviewActions":aggregate["operations"]["personaDefault"]["actionAvailability"],"scripting":if family == "boss" || family == "boss script" { SCRIPTING } else { "" },"workflow":WORKFLOW,"formatGuide":if family == "wireframe" { WIREFRAME_GUIDE } else { "" }})
 }

@@ -680,7 +680,7 @@ impl Backend for WakuBackend {
         }
         match request.command {
             Command::Boss { operation } => Ok(ResponsePayload::Boss {
-                result: self.handle_boss_operation(agent, operation, &events)?,
+                result: self.submit_boss_operation(agent, operation, &events)?,
             }),
             Command::EmployeeComposerPrompt {
                 viewed_employee_id,

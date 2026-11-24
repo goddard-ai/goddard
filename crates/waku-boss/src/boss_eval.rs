@@ -55,18 +55,10 @@ memory is optional, selective recall across tasks.
   context()                                 work digest string
   automation(#{type:list|create|update|delete|pause|resume,...})
                                             bounded list document; mutations return accepted + automationId
-  summon(#{personaId?,jobTitle,prompt,project,provider?,model?,reasoningEffort?,workspace?,baseBranch?,adoptWorktree?,workGoal?,icon?,resources?,allowBurst?,groupId?,priority?,outcomeId?,newOutcome?,afterSuccess?,finishesOutcome?,prerequisites?,plan?,assignmentKind?,purpose?,item?,requestId?})
-                                            employee session id — icon overrides the
-                                            persona icon for this employee; resources
-                                            declares host-resource needs for the job's
-                                            lifetime (#{native_builds:1} for a device
-                                            build) and a contested set queues instead
-                                            of erroring; workspace \"adopt\" +
-                                            adoptWorktree hands a finished employee's
-                                            worktree to the new employee, uncommitted
-                                            state intact; summons sharing a groupId
-                                            form a wave: one notice lands when every
-                                            member finishes, fails, or is cancelled;
+  assist(#{jobTitle,prompt,project,personaId?,model?,reasoningEffort?,icon?,requestId?})
+                                            read-only Codex Assistant admission with sessionId
+  act(#{jobTitle,prompt,project,outcomeId?|newOutcome?,personaId?,provider?,model?,reasoningEffort?,workspace?,baseBranch?,adoptWorktree?,icon?,resources?,allowBurst?,priority?,afterSuccess?,finishesOutcome?,prerequisites?,plan?,assignmentKind?,purpose?,item?,requestId?})
+                                            Actor admission with sessionId; exactly one outcome required
                                             outcomeId (or a newOutcome spec) assigns the
                                             job to a daemon-owned outcome — its success
                                             leaves a durable handoff with afterSuccess
@@ -612,16 +604,27 @@ fn bind(engine: &mut Engine, tx: &Sender<EvalMessage>) {
             terminal_call(&tx, title, cwd, Some(command.to_string()))
         }
     });
-    engine.register_fn("summon", {
-        let tx = tx.clone();
-        move |args: Map| -> Result<Dynamic, Box<EvalAltResult>> {
-            call(
-                &tx,
-                tagged("summon", dynamic_to_json(&Dynamic::from_map(args))),
-            )
-            .and_then(unwrap_result)
-        }
+    engine.register_fn("summon", |_: Map| -> Result<Dynamic, Box<EvalAltResult>> {
+        Err("summon is retired. Use assist(...) for an answer or act(...) for outcome work.".into())
     });
+    for (name, role) in [("assist", "assistant"), ("act", "actor")] {
+        let tx = tx.clone();
+        engine.register_fn(
+            name,
+            move |mut args: Map| -> Result<Dynamic, Box<EvalAltResult>> {
+                args.remove("type");
+                args.insert("workGoal".into(), Dynamic::from(role));
+                if name == "assist" {
+                    args.insert("provider".into(), Dynamic::from("codex"));
+                }
+                call(
+                    &tx,
+                    tagged("summon", dynamic_to_json(&Dynamic::from_map(args))),
+                )
+                .and_then(unwrap_result)
+            },
+        );
+    }
     engine.register_fn("setResourcePolicy", {
         let tx = tx.clone();
         move |args: Map| -> Result<Dynamic, Box<EvalAltResult>> {
@@ -1098,6 +1101,32 @@ mod tests {
         dispatch: &dyn Fn(BossOperation) -> anyhow::Result<BossResult>,
     ) -> EvalOutcome {
         run(scope, script, dispatch)
+    }
+
+    #[test]
+    fn delegate_bindings_set_the_role_and_retire_summon() {
+        use waku_protocol::boss::EmployeeGoal;
+
+        for (script, expected) in [
+            (
+                r#"assist(#{jobTitle:"Question", prompt:"Answer it", project:"/repo"})"#,
+                EmployeeGoal::Assistant,
+            ),
+            (
+                r#"act(#{jobTitle:"Work", prompt:"Do it", project:"/repo"})"#,
+                EmployeeGoal::Actor,
+            ),
+        ] {
+            let outcome = eval_with(script, Scope::new(), &|operation| {
+                assert!(
+                    matches!(operation, BossOperation::Summon { work_goal, .. } if work_goal == expected)
+                );
+                Ok(BossResult::Saved)
+            });
+            assert!(outcome.value.is_ok(), "{:?}", outcome.value);
+        }
+        let retired = eval("summon(#{})");
+        assert!(retired.value.unwrap_err().contains("Use assist(...)"));
     }
 
     #[test]

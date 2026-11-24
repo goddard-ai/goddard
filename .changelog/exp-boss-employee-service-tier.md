@@ -1,1 +1,1 @@
-- Set an employee’s service tier with `boss summon --service-tier` or the `serviceTier` field on a Boss chain step.
+- Set an employee’s service tier with `--service-tier` on `boss act` or `boss assist`, or with `serviceTier` on a Boss chain step.

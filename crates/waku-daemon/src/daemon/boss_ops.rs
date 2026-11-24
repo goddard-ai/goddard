@@ -213,6 +213,27 @@ impl WakuBackend {
             });
     }
 
+    /// CLI, RPC, and script submission share admission policy. Recovery and
+    /// reads continue to use the stored role on already accepted employees.
+    pub(super) fn submit_boss_operation(
+        &self,
+        caller: Option<Uuid>,
+        operation: waku_protocol::boss::BossOperation,
+        events: &EventSink,
+    ) -> anyhow::Result<waku_protocol::boss::BossResult> {
+        use waku_protocol::boss::{BossOperation, EmployeeGoal};
+        if matches!(
+            &operation,
+            BossOperation::Summon {
+                work_goal: EmployeeGoal::Errand | EmployeeGoal::Goal,
+                ..
+            }
+        ) {
+            bail!("new errands and goals are retired. Use boss assist or boss act.");
+        }
+        self.handle_boss_operation(caller, operation, events)
+    }
+
     pub(super) fn handle_boss_operation(
         &self,
         caller: Option<Uuid>,
@@ -1434,7 +1455,7 @@ impl WakuBackend {
                     .or_else(|| self.boss.document().session_id)
                     .unwrap_or_else(Uuid::nil);
                 self.boss.eval(session, &script, &|operation| {
-                    self.handle_boss_operation(caller, operation, events)
+                    self.submit_boss_operation(caller, operation, events)
                 })
             }
             BossOperation::Memory { operation } => {

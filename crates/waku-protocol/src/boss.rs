@@ -3567,9 +3567,8 @@ pub enum BossOperation {
         /// and does not survive re-admission.
         #[serde(default)]
         boss_authority: bool,
-        /// The work kind fixed at summon — `errand` (the default) reports
-        /// its finish to the supervisor; `goal` expires silently and lists
-        /// on the client's Goals page.
+        /// New submissions must specify `assistant` or `actor`. The legacy
+        /// default remains decodable so the daemon can return migration guidance.
         #[serde(default)]
         work_goal: EmployeeGoal,
         /// Icon for this employee — overrides the persona's icon for this
