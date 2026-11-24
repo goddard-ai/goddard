@@ -60,6 +60,15 @@
     .spread { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
     .quiet { color: var(--secondary); font-size: 12px; }
     .numbers { font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .capacity { display: inline-flex; align-items: baseline; gap: 5px; }
+    .blocked {
+      color-scheme: var(--wf-color-scheme, light dark);
+      color: #b4232c;
+      color: light-dark(#b4232c, #ff838a);
+      font-size: 16px;
+      font-weight: 700;
+      line-height: 1;
+    }
     .stack { display: grid; gap: 7px; }
     .rows, .lock, .notice {
       border: 1px solid var(--edge);
@@ -71,7 +80,7 @@
     .rows p { margin-top: 2px; }
     .rows .expandable { padding: 0; }
     summary { padding: 8px 9px; cursor: pointer; }
-    summary span { float: right; }
+    summary > .capacity { float: right; }
     summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
     .lock { overflow: hidden; }
     .lock > header { padding: 8px 9px; }
@@ -82,7 +91,6 @@
       background: var(--inset);
       border-top: 1px solid var(--edge);
     }
-    .label { font-weight: 620; white-space: nowrap; }
     .queue-title { font-weight: 600; }
     .notice { display: grid; gap: 5px; }
     .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
@@ -103,12 +111,12 @@
         <div class="lock" data-wireframe-id="desktop-lock">
           <header class="spread">
             <h3>Desktop input</h3>
-            <span class="label">Blocked</span>
+            <span class="capacity numbers" title="1 of 1 slots in use"><span class="blocked" role="img" aria-label="Blocked">×</span>1 / 1</span>
           </header>
           <div class="lock-body">
             <div>
               <p><strong>Desktop walkthrough</strong></p>
-              <p class="quiet">1 of 1 held · 24m</p>
+              <p class="quiet">Held for 24m</p>
               <p class="quiet">Showing provider settings</p>
             </div>
             <div class="actions">
@@ -119,14 +127,14 @@
         <ul class="rows" data-wireframe-id="pools" aria-label="Pools with spare capacity">
           <li class="expandable">
             <details data-wireframe-id="native-build-holders" aria-label="Native build reservations">
-              <summary><strong>Native builds</strong><span class="numbers">2 of 3 open</span></summary>
+              <summary><strong>Native builds</strong><span class="capacity numbers" title="1 of 3 slots in use">1 / 3</span></summary>
               <div class="lock-body">
                 <div><p><strong>QA app build</strong></p><p class="quiet">1 slot held · 6m</p></div>
                 <div class="actions"><button type="button">Clear lock…</button></div>
               </div>
             </details>
           </li>
-          <li class="spread"><h3>Resident devices</h3><span class="numbers">2 of 2 open</span></li>
+          <li class="spread"><h3>Resident devices</h3><span class="capacity numbers" title="0 of 2 slots in use">0 / 2</span></li>
         </ul>
       </section>
 
@@ -134,16 +142,12 @@
         <h2 id="pending-heading">Pending reservations (2)</h2>
         <ul class="rows">
           <li>
-            <div class="spread">
-              <span class="queue-title">Settings keyboard QA</span><span class="quiet numbers">12m</span>
-            </div>
-            <p class="quiet">Waiting for Desktop walkthrough</p>
+            <span class="queue-title">Settings keyboard QA</span>
+            <p class="spread quiet"><span>Desktop input</span><span class="numbers">12m</span></p>
           </li>
           <li>
-            <div class="spread">
-              <span class="queue-title">Onboarding smoke test</span><span class="quiet numbers">7m</span>
-            </div>
-            <p class="quiet">Behind Settings keyboard QA</p>
+            <span class="queue-title">Onboarding smoke test</span>
+            <p class="spread quiet"><span>Desktop input</span><span class="numbers">7m</span></p>
           </li>
         </ul>
       </section>
@@ -152,7 +156,10 @@
         <h2 id="external-heading">Running outside Goddard</h2>
         <ul class="rows">
           <li>
-            <div class="spread"><h3>iPhone 18 Pro</h3><span class="label">Blocked</span></div>
+            <div class="spread">
+              <h3>iPhone 18 Pro</h3>
+              <span class="capacity numbers" title="Device in use"><span class="blocked" role="img" aria-label="Blocked">×</span>1 / 1</span>
+            </div>
             <p class="quiet">Booted outside the broker. Shut it down in Simulator to free this device.</p>
           </li>
         </ul>
@@ -195,7 +202,10 @@
     </nav>
     <div class="content">
       <section class="lock" data-wireframe-id="desktop-lock" aria-label="Desktop input remains held while clearing">
-        <header class="spread"><h3>Desktop input</h3><span class="label">Clearing…</span></header>
+        <header class="spread">
+          <h3>Desktop input</h3>
+          <span class="capacity numbers" title="1 of 1 slots in use"><span class="blocked" role="img" aria-label="Blocked">×</span>1 / 1</span>
+        </header>
         <div class="lock-body">
           <p>Stopping <strong>Desktop walkthrough</strong>.</p>
           <p class="quiet">The lock stays held until the workload exits.</p>
@@ -204,8 +214,14 @@
       <section class="stack" aria-label="Pending reservations" data-wireframe-id="pending">
         <h2>Pending reservations (2)</h2>
         <ul class="rows">
-          <li><span class="queue-title">Settings keyboard QA</span><p class="quiet">Waiting for desktop input</p></li>
-          <li><span class="queue-title">Onboarding smoke test</span><p class="quiet">Behind Settings keyboard QA</p></li>
+          <li>
+            <span class="queue-title">Settings keyboard QA</span>
+            <p class="spread quiet"><span>Desktop input</span><span class="numbers">12m</span></p>
+          </li>
+          <li>
+            <span class="queue-title">Onboarding smoke test</span>
+            <p class="spread quiet"><span>Desktop input</span><span class="numbers">7m</span></p>
+          </li>
         </ul>
       </section>
     </div>
@@ -221,36 +237,45 @@
       <p class="notice" data-wireframe-id="handoff">Lock cleared. Settings keyboard QA now holds desktop input.</p>
       <section class="stack" aria-label="Managed host capacity">
         <div class="lock" data-wireframe-id="desktop-lock">
-          <header class="spread"><h3>Desktop input</h3><span class="label">Blocked</span></header>
+          <header class="spread">
+            <h3>Desktop input</h3>
+            <span class="capacity numbers" title="1 of 1 slots in use"><span class="blocked" role="img" aria-label="Blocked">×</span>1 / 1</span>
+          </header>
           <div class="lock-body">
-            <div><p><strong>Settings keyboard QA</strong></p><p class="quiet">1 of 1 held · just granted</p></div>
+            <div><p><strong>Settings keyboard QA</strong></p><p class="quiet">Just granted</p></div>
             <div class="actions"><button type="button">Clear lock…</button></div>
           </div>
         </div>
         <ul class="rows" data-wireframe-id="pools" aria-label="Pools with spare capacity">
           <li class="expandable">
             <details data-wireframe-id="native-build-holders" aria-label="Native build reservations">
-              <summary><strong>Native builds</strong><span class="numbers">2 of 3 open</span></summary>
+              <summary><strong>Native builds</strong><span class="capacity numbers" title="1 of 3 slots in use">1 / 3</span></summary>
               <div class="lock-body">
                 <div><p><strong>QA app build</strong></p><p class="quiet">1 slot held · 6m</p></div>
                 <div class="actions"><button type="button">Clear lock…</button></div>
               </div>
             </details>
           </li>
-          <li class="spread"><h3>Resident devices</h3><span class="numbers">2 of 2 open</span></li>
+          <li class="spread"><h3>Resident devices</h3><span class="capacity numbers" title="0 of 2 slots in use">0 / 2</span></li>
         </ul>
       </section>
       <section class="stack" aria-label="Pending reservations" data-wireframe-id="pending">
         <h2>Pending reservations (1)</h2>
         <ul class="rows">
-          <li><span class="queue-title">Onboarding smoke test</span><p class="quiet">Waiting for Settings keyboard QA</p></li>
+          <li>
+            <span class="queue-title">Onboarding smoke test</span>
+            <p class="spread quiet"><span>Desktop input</span><span class="numbers">7m</span></p>
+          </li>
         </ul>
       </section>
       <section class="stack" aria-label="Running outside Goddard" data-wireframe-id="external">
         <h2>Running outside Goddard</h2>
         <ul class="rows">
           <li>
-            <div class="spread"><h3>iPhone 18 Pro</h3><span class="label">Blocked</span></div>
+            <div class="spread">
+              <h3>iPhone 18 Pro</h3>
+              <span class="capacity numbers" title="Device in use"><span class="blocked" role="img" aria-label="Blocked">×</span>1 / 1</span>
+            </div>
             <p class="quiet">Booted outside the broker. Shut it down in Simulator to free this device.</p>
           </li>
         </ul>
@@ -266,7 +291,10 @@
     </nav>
     <div class="content">
       <section class="lock" data-wireframe-id="desktop-lock" aria-label="Desktop input remains blocked">
-        <header class="spread"><h3>Desktop input</h3><span class="label">Still blocked</span></header>
+        <header class="spread">
+          <h3>Desktop input</h3>
+          <span class="capacity numbers" title="1 of 1 slots in use"><span class="blocked" role="img" aria-label="Blocked">×</span>1 / 1</span>
+        </header>
         <div class="lock-body">
           <p><strong>Desktop walkthrough</strong> is still running.</p>
           <div class="actions"><button type="button" data-wireframe-id="retry-stop">Retry stop</button></div>
@@ -275,8 +303,14 @@
       <section class="stack" aria-label="Pending reservations" data-wireframe-id="pending">
         <h2>Pending reservations (2)</h2>
         <ul class="rows">
-          <li><span class="queue-title">Settings keyboard QA</span><p class="quiet">Waiting for Desktop walkthrough</p></li>
-          <li><span class="queue-title">Onboarding smoke test</span><p class="quiet">Behind Settings keyboard QA</p></li>
+          <li>
+            <span class="queue-title">Settings keyboard QA</span>
+            <p class="spread quiet"><span>Desktop input</span><span class="numbers">12m</span></p>
+          </li>
+          <li>
+            <span class="queue-title">Onboarding smoke test</span>
+            <p class="spread quiet"><span>Desktop input</span><span class="numbers">7m</span></p>
+          </li>
         </ul>
       </section>
     </div>
