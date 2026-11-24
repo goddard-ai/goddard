@@ -142,7 +142,7 @@ pub(super) fn enrich_leaf(path: &str, mut leaf: Value) -> Value {
             "Resources must fit total host capacity; contention queues",
             "Effort must be supported by the resolved provider/model"
         ]);
-        leaf["outputs"] = json!({"json":{"name":"persona name or null; not the assigned employee identity","id":"accepted employee UUID","provider":"resolved provider or null","model":"resolved model or null","effort":"resolved effort or null","workGoal":"errand|goal","project":"resolved project path","workspace":"local|worktree|adopt","state":"queued|dispatching|working","admission":"{provider,model,reasoningEffort,queuePosition,blockedBy} or null"},"notes":"Acceptance, including queued, is success; completion arrives separately."});
+        leaf["outputs"] = json!({"json":{"name":"persona name or null; not the assigned employee identity","id":"accepted employee UUID","provider":"resolved provider or null","model":"resolved model or null","effort":"resolved effort or null","workGoal":"assistant|actor|errand|goal","project":"resolved project path","workspace":"local|worktree|adopt","state":"queued|dispatching|working","admission":"{provider,model,reasoningEffort,queuePosition,blockedBy} or null"},"notes":"Acceptance, including queued, is success; completion arrives separately."});
         leaf["definitions"] = inputs()["definitions"].clone();
     }
     if path == "boss plan finalize" {

@@ -16,6 +16,10 @@ use super::WakuBackend;
 
 impl WakuBackend {
     pub(super) fn boss_task_handoffs(&self) -> Vec<BossTaskHandoff> {
+        self.boss_task_handoff_rows(None)
+    }
+
+    pub(super) fn boss_task_handoff_rows(&self, only: Option<uuid::Uuid>) -> Vec<BossTaskHandoff> {
         let boss = self.boss.document();
         let settings = self.settings.get();
         let candidates: Vec<_> = {
@@ -34,7 +38,7 @@ impl WakuBackend {
                 .iter()
                 .chain(boss.retired_employees.iter())
                 .filter_map(|employee| {
-                    if !employee.expired() {
+                    if !employee.expired() || only.is_some_and(|id| id != employee.session_id) {
                         return None;
                     }
                     let session = sessions.get(&employee.session_id)?;

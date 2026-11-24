@@ -497,6 +497,31 @@ impl Backend for WakuBackend {
                 "Counsel can read work, propose recommendations, and relay human instructions"
             );
         }
+        if agent.is_some_and(|caller| {
+            self.boss.employee(caller).is_some_and(|employee| {
+                employee.work_goal == waku_protocol::boss::EmployeeGoal::Assistant
+            })
+        }) {
+            use waku_protocol::boss::BossOperation;
+            anyhow::ensure!(
+                matches!(
+                    &request.command,
+                    Command::AgentReadSession { .. }
+                        | Command::AgentSearchSessions { .. }
+                        | Command::AgentHistorySearch { .. }
+                        | Command::AgentProjectMap { .. }
+                        | Command::Boss {
+                            operation: BossOperation::ReadFile { .. }
+                                | BossOperation::Transcript { .. }
+                                | BossOperation::ReportBlocker { .. }
+                                | BossOperation::Context
+                                | BossOperation::View
+                                | BossOperation::Roster
+                        }
+                ),
+                "an Assistant can read context and report blockers"
+            );
+        }
         // Conditional sidebar edits and older user metadata paths share an
         // ordering boundary. Reentrant because the receipt path delegates to
         // the existing metadata/Boss handlers on this same thread.
@@ -584,6 +609,21 @@ impl Backend for WakuBackend {
             drop(state);
             self.notify_task_state();
             return Ok(ResponsePayload::Ack);
+        }
+        if self.boss.employee(session_id).is_some_and(|employee| {
+            employee.work_goal == waku_protocol::boss::EmployeeGoal::Assistant
+        }) {
+            anyhow::ensure!(
+                prompt_configuration.is_none()
+                    && !matches!(
+                        &request.command,
+                        Command::Respond { .. }
+                            | Command::RunComputerTool { .. }
+                            | Command::ApplyOptions { .. }
+                            | Command::Goal { .. }
+                    ),
+                "an Assistant cannot change runtime permissions, approve elevated access, or use computer controls"
+            );
         }
         if let Command::Respond { request_id, .. } = &request.command
             && request_id.starts_with(waku_protocol::PLAN_FINALIZE_REQUEST_PREFIX)

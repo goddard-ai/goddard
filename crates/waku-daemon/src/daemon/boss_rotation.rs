@@ -1340,7 +1340,7 @@ impl WakuBackend {
                     .report_target(&report.employee)
                     .is_some_and(|target| self.boss.is_boss(target))
             })
-            .map(|report| report.id)
+            .flat_map(|report| [report.id, Uuid::from_u128(report.id.as_u128() ^ 1)])
             .collect::<Vec<_>>();
         let notification_ids: std::collections::BTreeSet<_> = {
             let mut state = self.task_state.lock();
@@ -1353,11 +1353,20 @@ impl WakuBackend {
             }) {
                 self.task_store.hydrate(session)?;
                 ids.extend(session.messages.iter().filter_map(|message| {
-                    (message.role == MessageRole::User
+                    let report = message.role == MessageRole::User
                         && (message.hidden
                             || message.sent_by_task.is_some()
-                            || message.report_trigger.is_some()))
-                    .then_some(message.id)
+                            || message.report_trigger.is_some());
+                    let quiet_event = matches!(
+                        message.notice,
+                        Some(
+                            crate::model::TranscriptNotice::BossAnswer { .. }
+                                | crate::model::TranscriptNotice::BossDecision { .. }
+                                | crate::model::TranscriptNotice::BossNeedsHandoff { .. }
+                                | crate::model::TranscriptNotice::BossOutcomeCompleted { .. }
+                        )
+                    );
+                    (report || quiet_event).then_some(message.id)
                 }));
                 ids.extend(session.queued_messages.iter().filter_map(|message| {
                     matches!(

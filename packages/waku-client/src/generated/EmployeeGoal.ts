@@ -5,4 +5,4 @@
  * summon payload and it never changes afterward — it decides what a
  * finish does, not the employee's persona or live state.
  */
-export type EmployeeGoal = "errand" | "goal";
+export type EmployeeGoal = "errand" | "goal" | "assistant" | "actor";

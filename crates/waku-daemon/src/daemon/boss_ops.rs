@@ -60,6 +60,46 @@ impl WakuBackend {
             ),
             _ => prompt,
         };
+        let answers = if self.boss.is_boss_principal(session_id) {
+            let mut state = self.task_state.lock();
+            state.session_mut(session_id).and_then(|session| {
+                self.task_store.hydrate(session).ok()?;
+                let mut answers = session
+                    .messages
+                    .iter()
+                    .rev()
+                    .filter_map(|message| {
+                        let Some(crate::model::TranscriptNotice::BossAnswer { excerpt, .. }) =
+                            &message.notice
+                        else {
+                            return None;
+                        };
+                        Some(format!(
+                            "Question: {excerpt}\nAnswer: {}",
+                            message
+                                .visible_content()
+                                .chars()
+                                .take(1800)
+                                .collect::<String>()
+                        ))
+                    })
+                    .take(3)
+                    .collect::<Vec<_>>();
+                answers.reverse();
+                (!answers.is_empty()).then(|| answers.join("\n\n"))
+            })
+        } else {
+            None
+        };
+        let prompt = match answers {
+            Some(answers) => format!(
+                "{}\n\n{prompt}",
+                super::prompt_delivery::provider_context_block(&format!(
+                    "Recent Assistant replies posted in Boss chat:\n{answers}"
+                ))
+            ),
+            None => prompt,
+        };
         wrap_boss_outbound_prompt(
             &self.task_state,
             &self.automations.document(),
@@ -820,6 +860,18 @@ impl WakuBackend {
                     }
                     // Retags validate plan authority. A live assignment
                     // keeps its accepted revision rather than switching plans.
+                    if self.boss.employee_including_retired(session_id).is_some_and(|employee| {
+                        employee.work_goal == waku_protocol::boss::EmployeeGoal::Assistant
+                    }) {
+                        anyhow::ensure!(
+                            !matches!(action,
+                                EmployeeControl::SetPlan { .. }
+                                | EmployeeControl::SetWorkspace { .. }
+                                | EmployeeControl::SetPermissions { .. }
+                                | EmployeeControl::SetModel { .. }),
+                            "an Assistant's workspace, permissions, provider, and plan are fixed"
+                        );
+                    }
                     if let EmployeeControl::SetPlan { plan, item } = &action {
                         let previous = self.boss.employee(session_id);
                         self.boss
@@ -969,6 +1021,12 @@ impl WakuBackend {
                     // it once capacity frees; a steer has no open turn to
                     // fold into, so it becomes the next queued prompt. Stop
                     // remains live-only.
+                    let decision = match &action {
+                        EmployeeControl::Prompt { prompt, .. } | EmployeeControl::Steer { prompt, .. } => {
+                            self.actor_blocker_decision(caller, session_id, prompt)?
+                        }
+                        _ => None,
+                    };
                     let was_expired = self.boss.employee(session_id).is_some_and(|e| e.expired())
                         || self
                             .boss
@@ -1009,6 +1067,7 @@ impl WakuBackend {
                                         ticket.pending_prompts.clear();
                                     }
                                 })?;
+                                self.post_actor_blocker_decision(decision)?;
                                 Ok(BossResult::Saved)
                             }
                             _ => bail!("employee has expired; prompt or steer can resume it"),
@@ -1024,6 +1083,7 @@ impl WakuBackend {
                                 && !matches!(delivery, Some(AgentPromptDelivery::Steer))
                             {
                                 self.deliver_boss_employee_prompt(session_id, prompt, caller, events)?;
+                                self.post_actor_blocker_decision(decision)?;
                                 return Ok(BossResult::Saved);
                             }
                             let driver = self.steerable_driver(session_id);
@@ -1091,6 +1151,7 @@ impl WakuBackend {
                             unreachable!("handled above")
                         }
                     }
+                    self.post_actor_blocker_decision(decision)?;
                     Ok(BossResult::Saved)
                 })
             }
@@ -1908,7 +1969,7 @@ impl WakuBackend {
                             && !message.hidden
                             && !message.content.trim().is_empty()
                     })
-                    .map(|message| message.content.clone())
+                    .map(|message| message.visible_content().to_owned())
                     .unwrap_or_default();
                 state.mark_session_dirty(session_id);
                 self.task_store.save(&mut state)?;
@@ -2009,6 +2070,127 @@ impl WakuBackend {
         Ok(())
     }
 
+    fn actor_blocker_decision(
+        &self,
+        caller: Option<Uuid>,
+        employee: Uuid,
+        instruction: &str,
+    ) -> anyhow::Result<Option<(Uuid, crate::model::Message)>> {
+        use crate::model::{Message, MessageRole, ReportTriggerKind, TranscriptNotice};
+        let Some(boss) = caller.filter(|id| self.boss.is_boss_principal(*id)) else {
+            return Ok(None);
+        };
+        let Some(actor) = self
+            .boss
+            .employee_including_retired(employee)
+            .filter(|entry| entry.work_goal == waku_protocol::boss::EmployeeGoal::Actor)
+        else {
+            return Ok(None);
+        };
+        let Some(blocker) = actor.blocker else {
+            return Ok(None);
+        };
+        let mut state = self.task_state.lock();
+        let Some(session) = state.session_mut(boss) else {
+            return Ok(None);
+        };
+        self.task_store.hydrate(session)?;
+        let Some(turn) = session.active_turn_id() else {
+            return Ok(None);
+        };
+        let trigger = session
+            .messages
+            .iter()
+            .rev()
+            .take_while(|message| message.turn_id.is_none() || message.turn_id == Some(turn))
+            .filter_map(|message| message.report_trigger.as_ref())
+            .find(|trigger| {
+                trigger.employee == employee
+                    && matches!(
+                        trigger.kind,
+                        ReportTriggerKind::Blocker | ReportTriggerKind::FinishedWithBlocker
+                    )
+            });
+        Ok(trigger.map(|trigger| {
+            let mut message = Message::new(MessageRole::System, instruction);
+            message.id = Uuid::from_u128(trigger.event_id.as_u128() ^ 2);
+            message.notice = Some(TranscriptNotice::BossDecision { employee, blocker });
+            (boss, message)
+        }))
+    }
+
+    fn post_actor_blocker_decision(
+        &self,
+        decision: Option<(Uuid, crate::model::Message)>,
+    ) -> anyhow::Result<()> {
+        if let Some((boss, message)) = decision
+            && let Some(notice) = message.notice
+        {
+            self.post_boss_transcript_message(
+                boss,
+                message.id,
+                message.role,
+                message.content,
+                notice,
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn post_boss_transcript_message(
+        &self,
+        target: Uuid,
+        id: Uuid,
+        role: crate::model::MessageRole,
+        content: String,
+        notice: crate::model::TranscriptNotice,
+    ) -> anyhow::Result<()> {
+        let target = self.boss_active_alias(target);
+        if self.try_boss_lineage_message_landed(target, id)? {
+            return Ok(());
+        }
+        let mut message = crate::model::Message::new(role, content);
+        message.id = id;
+        message.notice = Some(notice);
+        {
+            let mut state = self.task_state.lock();
+            let session = state
+                .session_mut(target)
+                .context("Boss transcript is unavailable")?;
+            self.task_store.hydrate(session)?;
+            if session.messages.iter().any(|known| known.id == id) {
+                return Ok(());
+            }
+            if matches!(
+                message.notice,
+                Some(crate::model::TranscriptNotice::BossDecision { .. })
+            ) {
+                message.turn_id = session.active_turn_id();
+            }
+            session.messages.push(message.clone());
+            state.mark_session_dirty(target);
+            if let Err(error) = self.task_store.save(&mut state) {
+                if let Some(session) = state.session_mut(target) {
+                    session.messages.retain(|known| known.id != id);
+                }
+                return Err(error.into());
+            }
+        }
+        let events = self.event_source.lock().clone();
+        if let Some(runtime_id) = self
+            .sessions
+            .lock()
+            .get(&target)
+            .map(|entry| entry.runtime_id)
+        {
+            let _ = events.for_session(target, runtime_id).send(event_to_wire(
+                DriverEvent::TranscriptMessage(Box::new(message)),
+            )?);
+        }
+        self.notify_task_state();
+        Ok(())
+    }
+
     pub(super) fn deliver_completion_report(
         &self,
         report: waku_protocol::boss::EmployeeCompletionReport,
@@ -2042,19 +2224,109 @@ impl WakuBackend {
         // owns the silence, the successor's admission, and any exception
         // the seal owes. An adapter error still suppresses the ordinary
         // report: duplicated evidence is better than a wrong wake.
-        match self.finish_chain_attempt(&employee, settle, failed, &final_message) {
-            Ok(true) => {
-                self.boss.completion_report_delivered(id)?;
-                self.deliver_wave_notifications();
-                return Ok(());
-            }
-            Ok(false) => {}
-            Err(error) => {
-                return Err(error);
+        let actor_events_target = self
+            .boss
+            .identity_and_session()
+            .1
+            .unwrap_or(employee.supervisor_id);
+        let chained = self.finish_chain_attempt(&employee, settle, failed, &final_message)?;
+        if employee.work_goal == waku_protocol::boss::EmployeeGoal::Actor {
+            use crate::model::{MessageRole, TranscriptNotice};
+            if let Some(row) = self
+                .boss_task_handoff_rows(Some(session_id))
+                .into_iter()
+                .find(|row| !row.workspace_unavailable)
+            {
+                self.post_boss_transcript_message(
+                    actor_events_target,
+                    Uuid::from_u128(id.as_u128() ^ 1),
+                    MessageRole::System,
+                    row.job_title,
+                    TranscriptNotice::BossNeedsHandoff {
+                        employee: session_id,
+                        project: row.project_name,
+                        outcome: row.outcome,
+                    },
+                )?;
             }
         }
+        if chained {
+            self.boss.completion_report_delivered(id)?;
+            self.deliver_wave_notifications();
+            return Ok(());
+        }
+        use crate::model::{MessageRole, TranscriptNotice};
+        use waku_protocol::boss::EmployeeGoal;
+
         let expiry = employee.expiry.as_ref();
         let interrupted = expiry.is_some_and(|expiry| expiry.reports());
+        let blocked = employee.blocker.is_some() || failed || interrupted;
+        if !employee.cancelled && employee.work_goal == EmployeeGoal::Assistant && !blocked {
+            if let Some(prompt) = employee
+                .ticket
+                .as_ref()
+                .and_then(|ticket| ticket.assistant_prompt)
+                && !final_message.trim().is_empty()
+            {
+                let excerpt = {
+                    let mut state = self.task_state.lock();
+                    let mut excerpt = String::new();
+                    if let Some(session) = state.session_mut(employee.supervisor_id) {
+                        self.task_store.hydrate(session)?;
+                        if let Some(message) =
+                            session.messages.iter().find(|message| message.id == prompt)
+                        {
+                            excerpt = message
+                                .visible_content()
+                                .lines()
+                                .next()
+                                .unwrap_or_default()
+                                .chars()
+                                .take(120)
+                                .collect();
+                        }
+                    }
+                    excerpt
+                };
+                self.post_boss_transcript_message(
+                    employee.supervisor_id,
+                    id,
+                    MessageRole::Assistant,
+                    final_message,
+                    TranscriptNotice::BossAnswer { prompt, excerpt },
+                )?;
+            }
+            return self.boss.completion_report_delivered(id);
+        }
+        if employee.work_goal == EmployeeGoal::Actor {
+            if matches!(assignment_finish, crate::boss::AssignmentFinish::Completed)
+                && let Some(assignment) = &employee.assignment
+                && let Some(outcome) = self
+                    .boss
+                    .document()
+                    .outcomes
+                    .into_iter()
+                    .find(|outcome| outcome.id == assignment.outcome_id)
+            {
+                self.post_boss_transcript_message(
+                    actor_events_target,
+                    id,
+                    MessageRole::System,
+                    outcome.outcome,
+                    TranscriptNotice::BossOutcomeCompleted {
+                        outcome: outcome.id,
+                    },
+                )?;
+            }
+            if !blocked
+                && !matches!(
+                    assignment_finish,
+                    crate::boss::AssignmentFinish::Conflict { .. }
+                )
+            {
+                return self.boss.completion_report_delivered(id);
+            }
+        }
         // The work kind the summon fixed decides whether a clean finish
         // reports: an errand's lands with the supervisor (escalating to
         // the boss when the supervisor cannot take prompts), while a

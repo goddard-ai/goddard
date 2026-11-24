@@ -9,6 +9,7 @@ const REFRESH_AFTER: Duration = Duration::from_secs(45);
 
 pub(super) struct TaskHandoffView {
     pub(super) selected: bool,
+    pub(super) reveal: Option<Uuid>,
     pub(super) mode_focus: Option<[FocusHandle; 2]>,
     pub(super) row_focus: HashMap<Uuid, FocusHandle>,
     loading: bool,
@@ -26,6 +27,7 @@ impl Default for TaskHandoffView {
     fn default() -> Self {
         Self {
             selected: false,
+            reveal: None,
             mode_focus: None,
             row_focus: HashMap::new(),
             loading: false,
@@ -284,6 +286,17 @@ impl Waku {
             });
         }
         let projection = view.projection.as_ref().unwrap();
+        if let Some(employee) = view.reveal
+            && let Some(index) = projection
+                .indices
+                .iter()
+                .position(|&index| view.rows[index].session_id == employee)
+        {
+            view.list.scroll_to_reveal_item(
+                index + usize::from(projection.unverified_at.is_some_and(|at| at <= index)),
+            );
+            view.reveal = None;
+        }
         let message = if view.failed {
             Some(tr!("boss.handoff_unavailable"))
         } else if view.checked_at.is_none() {

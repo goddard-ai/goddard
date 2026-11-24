@@ -3340,6 +3340,27 @@ impl AgentSession {
         Some(finished)
     }
 
+    pub fn active_turn_has_boss_action(&self) -> bool {
+        let Some(turn) = self.active_turn_id() else {
+            return false;
+        };
+        self.transcript_blocks
+            .iter()
+            .rev()
+            .take_while(|block| block.turn_id == Some(turn))
+            .flat_map(|block| &block.activities)
+            .any(|item| item.tool_name.as_deref() == Some(BOSS_SUMMON_TOOL_NAME))
+            || self
+                .messages
+                .iter()
+                .rev()
+                .take_while(|message| message.turn_id.is_none() || message.turn_id == Some(turn))
+                .any(|message| {
+                    message.turn_id == Some(turn)
+                        && matches!(message.notice, Some(TranscriptNotice::BossDecision { .. }))
+                })
+    }
+
     pub fn push_message(&mut self, role: MessageRole, content: impl Into<String>) -> Uuid {
         let message = match self.active_turn_id() {
             Some(turn_id) => Message::new_for_turn(role, content, turn_id),
@@ -3604,6 +3625,18 @@ pub struct MessageAttachment {
     tag = "type"
 )]
 pub enum TranscriptNotice {
+    /// A settled answer delivered directly to Boss chat without prompting its provider.
+    BossAnswer { prompt: Uuid, excerpt: String },
+    /// An outcome transition delivered to the transcript only.
+    BossOutcomeCompleted { outcome: Uuid },
+    /// A stopped Actor's worktree has outstanding changes.
+    BossNeedsHandoff {
+        employee: Uuid,
+        project: String,
+        outcome: Option<String>,
+    },
+    /// An instruction that Boss sent in response to an Actor's blocker.
+    BossDecision { employee: Uuid, blocker: String },
     /// The workspace's commits were landed on `base` — rebase-or-merge
     /// integration plus a base fast-forward. `commits` is newest-first and
     /// may be capped shorter than `ahead`, the true total.
@@ -3871,6 +3904,8 @@ pub const BOSS_SUMMON_TOOL_NAME: &str = "boss_summon";
 #[serde(rename_all = "camelCase")]
 pub struct BossSummonCard {
     pub session_id: Uuid,
+    #[serde(default)]
+    pub work_goal: crate::boss::EmployeeGoal,
     pub name: String,
     pub avatar_seed: String,
     #[serde(default = "crate::boss::legacy_avatar_style")]
@@ -3890,6 +3925,7 @@ impl BossSummonCard {
         if let Ok(session_id) = Uuid::parse_str(arguments) {
             return Some(Self {
                 session_id,
+                work_goal: Default::default(),
                 name: String::new(),
                 avatar_seed: session_id.to_string(),
                 avatar_style: crate::boss::legacy_avatar_style(),
@@ -4840,6 +4876,8 @@ pub enum SandboxSetupStatus {
 
 #[derive(Clone, Debug)]
 pub enum DriverEvent {
+    /// A daemon-authored transcript message independent of any running turn.
+    TranscriptMessage(Box<Message>),
     /// Daemon-assigned identity for an autonomous provider turn.
     TaskTurnStarted(AgentTurn),
     /// Connection-local canonical projection at a task-view handoff. Providers
@@ -7073,6 +7111,7 @@ mod tests {
     fn summon_card_arguments_parse_both_payload_shapes() {
         let session_id = Uuid::new_v4();
         let card = BossSummonCard {
+            work_goal: Default::default(),
             session_id,
             name: "Alden".into(),
             avatar_seed: "seed-1".into(),

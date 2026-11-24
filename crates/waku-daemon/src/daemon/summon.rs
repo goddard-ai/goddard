@@ -1450,11 +1450,39 @@ impl WakuBackend {
         needs_attention: bool,
         events: &EventSink,
     ) -> anyhow::Result<(Uuid, bool)> {
+        use waku_protocol::boss::{EmployeeGoal, EmployeePurpose, PlanAssignmentKind};
+
         let supervisor = caller
             .or(self.boss.document().session_id)
             .ok_or_else(|| anyhow!("open the boss before summoning employees"))?;
         if prompt.trim().is_empty() {
             bail!("agent sessions require a prompt");
+        }
+        let assistant = work_goal == EmployeeGoal::Assistant;
+        if assistant {
+            anyhow::ensure!(
+                self.boss.is_boss(supervisor),
+                "only Boss can summon an Assistant"
+            );
+            anyhow::ensure!(
+                outcome_id.is_none()
+                    && new_outcome.is_none()
+                    && plan.is_none()
+                    && item.is_none()
+                    && group_id.is_none(),
+                "an Assistant cannot join an outcome, plan, or wave"
+            );
+            anyhow::ensure!(
+                !boss_authority && matches!(workspace, None | Some(AgentWorkspace::Local)),
+                "an Assistant requires a local, read-only assignment"
+            );
+        }
+        if work_goal == EmployeeGoal::Actor {
+            anyhow::ensure!(
+                outcome_id.is_some() || new_outcome.is_some(),
+                "an Actor requires an outcome"
+            );
+            anyhow::ensure!(group_id.is_none(), "use an outcome chain to group Actors");
         }
         // Adoption validates at admission — the summoner hears a bad path
         // or a live owner immediately — and again at dispatch, since a
@@ -1466,6 +1494,16 @@ impl WakuBackend {
             }
             (_, Some(_)) => bail!("adoptWorktree only applies to workspace \"adopt\""),
             _ => None,
+        };
+        let purpose = if assistant {
+            Some(EmployeePurpose::Helping)
+        } else {
+            purpose
+        };
+        let assignment_kind = if assistant {
+            Some(PlanAssignmentKind::Research)
+        } else {
+            assignment_kind
         };
         let explicit_purpose = purpose;
         let resolved_purpose =
@@ -1530,6 +1568,16 @@ impl WakuBackend {
         if let Some(adopt) = &adopt_worktree {
             self.resolve_worktree_adoption(Path::new(&project), adopt, None)?;
         }
+        let permissions = if assistant {
+            Some(waku_protocol::boss::PermissionOverrides {
+                bucket_ids: Some(Vec::new()),
+                integration_ids: Some(Vec::new()),
+                summon_employees: Some(false),
+                computer_use: Some(false),
+            })
+        } else {
+            permissions
+        };
         let mut employee = self.boss.prepare_employee(
             supervisor,
             persona_id,
@@ -1554,6 +1602,12 @@ impl WakuBackend {
             &prompt,
             true,
         )?;
+        if assistant {
+            anyhow::ensure!(
+                resolved.provider == ProviderKind::Codex && !resolved.sender_environment.is_cloud(),
+                "Assistants require a local Codex runtime with a read-only sandbox"
+            );
+        }
         // A ticket counts a concrete provider+model pair — never an
         // ambiguous `default` bucket. When neither the request nor the
         // catalog names one, the summoner must say so explicitly.
@@ -1568,6 +1622,32 @@ impl WakuBackend {
         if !resource_set_empty(&resources) {
             self.resource_broker()?.validate_set(&resources)?;
         }
+        let assistant_prompt = if assistant {
+            let mut state = self.task_state.lock();
+            let supervisor = state
+                .session_mut(supervisor)
+                .context("Boss session is missing")?;
+            self.task_store.hydrate(supervisor)?;
+            let turn = supervisor
+                .active_turn_id()
+                .context("an Assistant needs an active user turn")?;
+            Some(
+                supervisor
+                    .messages
+                    .iter()
+                    .rev()
+                    .find(|message| {
+                        message.turn_id == Some(turn)
+                            && message.role == crate::model::MessageRole::User
+                            && !message.hidden
+                            && message.sent_by_task.is_none()
+                    })
+                    .context("an Assistant needs an originating user prompt")?
+                    .id,
+            )
+        } else {
+            None
+        };
         let ticket = waku_protocol::boss::SummonTicket {
             sequence: 0,
             generation: 1,
@@ -1585,6 +1665,7 @@ impl WakuBackend {
             human_interaction: false,
             force_start: false,
             composer_receipts: Vec::new(),
+            assistant_prompt,
             pending_prompts: Vec::new(),
             transferred_prompt_ids: Vec::new(),
             group_id,
@@ -1679,6 +1760,7 @@ impl WakuBackend {
             let document = self.boss.document();
             waku_protocol::model::BossSummonCard {
                 session_id: employee.session_id,
+                work_goal: employee.work_goal,
                 name: employee.identity.name.clone(),
                 avatar_seed: employee.identity.avatar_seed.clone(),
                 avatar_style: employee.identity.avatar_style,
@@ -1882,7 +1964,12 @@ impl WakuBackend {
         session.set_title(&employee.identity.name);
         session.agent_rename_allowed = false;
         session.boss_managed = true;
-        session.runtime_mode = resolved.sender_mode;
+        session.runtime_mode = if employee.work_goal == waku_protocol::boss::EmployeeGoal::Assistant
+        {
+            crate::model::RuntimeMode::Ask
+        } else {
+            resolved.sender_mode
+        };
         session.environment = resolved.sender_environment;
         session.model = Some(ticket.model.clone());
         if let Some(run) = &resolved.routed {
@@ -2713,6 +2800,7 @@ impl WakuBackend {
                 human_interaction: false,
                 force_start: false,
                 composer_receipts: Vec::new(),
+                assistant_prompt: None,
                 pending_prompts: Vec::new(),
                 transferred_prompt_ids: Vec::new(),
                 group_id: None,

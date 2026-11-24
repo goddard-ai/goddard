@@ -174,6 +174,12 @@ impl WakuBackend {
             .find(|session| session.id == session_id)
             .map(|session| session.environment())
             .unwrap_or_default();
+        if employee_snapshot.as_ref().is_some_and(|employee| {
+            employee.work_goal == waku_protocol::boss::EmployeeGoal::Assistant
+        }) {
+            anyhow::ensure!(provider == ProviderKind::Codex, "Assistants require Codex");
+            options.mode = crate::model::RuntimeMode::Ask;
+        }
         if managed {
             self.boss
                 .set_project_context(session_id, options.cwd.clone());

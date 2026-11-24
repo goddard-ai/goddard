@@ -72,7 +72,7 @@ forceStart: boolean,
  * Kept across generations so a lost-response retry cannot start a
  * second turn, including after expiry or daemon replacement.
  */
-composerReceipts?: Array<EmployeeComposerReceipt>,
+composerReceipts?: Array<EmployeeComposerReceipt>, assistantPrompt?: string | null,
 /**
  * Prompts parked while the ticket waits — they join the dispatch
  * envelope in submission order and survive restart.

@@ -26,6 +26,9 @@ pub fn encode_enum<T: Serialize>(value: T) -> anyhow::Result<String> {
 
 pub fn event_to_wire(event: DriverEvent) -> anyhow::Result<WireDriverEvent> {
     let (kind, payload) = match event {
+        DriverEvent::TranscriptMessage(message) => {
+            ("transcriptMessage", serde_json::to_value(message)?)
+        }
         DriverEvent::TaskViewSnapshot {
             session,
             detail,
@@ -266,6 +269,9 @@ pub fn event_from_wire(event: WireDriverEvent) -> anyhow::Result<DriverEvent> {
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
         },
+        "transcriptMessage" => {
+            DriverEvent::TranscriptMessage(Box::new(serde_json::from_value(payload)?))
+        }
         "textDelta" => DriverEvent::TextDelta(serde_json::from_value(payload)?),
         "reasoningDelta" => DriverEvent::ReasoningDelta(serde_json::from_value(payload)?),
         "activity" => {

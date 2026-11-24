@@ -14444,6 +14444,15 @@ impl Waku {
             reset_boss_goals_list(&goals_list, &items, row_height);
         }
         self.boss_ui.goals_list_owner = Some(key);
+        if let Some((owner, outcome)) = self.boss_ui.goals_reveal
+            && owner == key
+            && let Some(index) = items.iter().position(
+                |item| matches!(item, BossOutcomeItem::Row(row) if row.outcome == outcome),
+            )
+        {
+            goals_list.scroll_to_reveal_item(index);
+            self.boss_ui.goals_reveal = None;
+        }
         let offline = matches!(key, waku_client::DaemonKey::Remote(host) if !self.remote_host_connected(host));
         let waku = cx.entity().downgrade();
         if items.is_empty() {

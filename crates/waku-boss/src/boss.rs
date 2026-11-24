@@ -2903,6 +2903,12 @@ impl BossService {
                 EmployeeGoal::Errand => {
                     "Finishing delivers your transcript index to your supervisor — keep your final turns self-contained since that is what it reads — and do not expect a reply."
                 }
+                EmployeeGoal::Assistant => {
+                    "Answer the human's request in your final response. Work read-only. Your answer appears in Boss chat."
+                }
+                EmployeeGoal::Actor => {
+                    "Advance your assigned outcome. Record your result in your final response. Report actionable blockers that require supervisor or human intervention."
+                }
                 EmployeeGoal::Goal => {
                     "Finishing is silent — your outcome lands on the human's Goals page without prompting anyone, so do not expect a reply."
                 }
@@ -4289,7 +4295,9 @@ impl BossService {
                     .expired_at
                     .and_then(|expired_at| now.checked_sub(expired_at))
                     .is_some_and(|age| match employee.work_goal {
-                        EmployeeGoal::Errand => age >= EMPLOYEE_RETIREMENT_SECONDS,
+                        EmployeeGoal::Errand | EmployeeGoal::Assistant | EmployeeGoal::Actor => {
+                            age >= EMPLOYEE_RETIREMENT_SECONDS
+                        }
                         EmployeeGoal::Goal => age > GOAL_RETIREMENT_SECONDS,
                     })
         };
@@ -12534,6 +12542,7 @@ mod memory_op_tests {
             human_interaction: false,
             force_start: false,
             composer_receipts: Vec::new(),
+            assistant_prompt: None,
             pending_prompts: Vec::new(),
             transferred_prompt_ids: Vec::new(),
             group_id: Some("wave".into()),
@@ -12652,6 +12661,7 @@ mod memory_op_tests {
             human_interaction: false,
             force_start: false,
             composer_receipts: Vec::new(),
+            assistant_prompt: None,
             pending_prompts: Vec::new(),
             transferred_prompt_ids: Vec::new(),
             group_id: None,
@@ -12920,6 +12930,7 @@ mod memory_op_tests {
             human_interaction: false,
             force_start: false,
             composer_receipts: Vec::new(),
+            assistant_prompt: None,
             pending_prompts: Vec::new(),
             transferred_prompt_ids: Vec::new(),
             group_id: None,
@@ -14442,6 +14453,7 @@ mod memory_op_tests {
             human_interaction: false,
             force_start: false,
             composer_receipts: Vec::new(),
+            assistant_prompt: None,
             pending_prompts: Vec::new(),
             transferred_prompt_ids: Vec::new(),
             group_id: None,
@@ -15586,6 +15598,7 @@ mod memory_op_tests {
             human_interaction: false,
             force_start: false,
             composer_receipts: Vec::new(),
+            assistant_prompt: None,
             pending_prompts: Vec::new(),
             transferred_prompt_ids: Vec::new(),
             group_id: None,

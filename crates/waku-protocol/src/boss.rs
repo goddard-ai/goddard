@@ -877,6 +877,10 @@ pub enum EmployeeGoal {
     /// on the daemon's roster past the one-hour retirement window so the
     /// client's Goals page can list it.
     Goal,
+    /// Read-only work that answers a human prompt in the Boss transcript.
+    Assistant,
+    /// Outcome-bound work whose progress and completion are shown as events.
+    Actor,
 }
 
 /// Where an employee sits in the summon queue's admission lifecycle.
@@ -1193,6 +1197,8 @@ pub struct SummonTicket {
     /// second turn, including after expiry or daemon replacement.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub composer_receipts: Vec<EmployeeComposerReceipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assistant_prompt: Option<Uuid>,
     /// Prompts parked while the ticket waits — they join the dispatch
     /// envelope in submission order and survive restart.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

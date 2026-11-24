@@ -603,6 +603,14 @@ impl Waku {
                     self.state.mark_session_dirty(session_id);
                 }
             }
+            DriverEvent::TranscriptMessage(message) => {
+                if let Some(session) = self.state.session_mut(session_id)
+                    && !session.messages.iter().any(|known| known.id == message.id)
+                {
+                    session.messages.push(*message);
+                    self.state.mark_session_dirty(session_id);
+                }
+            }
             DriverEvent::TaskTurnStarted(turn) => {
                 if let Some(session) = self.state.session_mut(session_id)
                     && !session.turns.iter().any(|known| known.id == turn.id)
@@ -1329,7 +1337,7 @@ impl Waku {
                     } else {
                         SessionStatus::Failed
                     };
-                    if needs_fallback {
+                    if needs_fallback && !(success && session.active_turn_has_boss_action()) {
                         let kind = if success {
                             TranscriptNoticeStatus::Completed
                         } else {

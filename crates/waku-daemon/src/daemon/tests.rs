@@ -21249,6 +21249,78 @@ fn reopen_backend(root: &Path) -> WakuBackend {
 }
 
 #[test]
+fn assistant_answers_the_originating_prompt_without_opening_a_boss_turn() {
+    use crate::model::{MessageRole, TranscriptNotice};
+    use waku_protocol::boss::{BossOperation, BossResult, EmployeeGoal, EmployeeSettle};
+
+    let root = std::env::temp_dir().join(format!("waku-assistant-answer-{}", Uuid::new_v4()));
+    let (backend, boss, _) = chain_backend(&root);
+    assert_eq!(rotation_boss(&backend), boss);
+    let prompt_id = {
+        let mut state = backend.task_state.lock();
+        let session = state.session_mut(boss).unwrap();
+        backend.task_store.hydrate(session).unwrap();
+        session.begin_turn("Can I see tasks across all projects?");
+        let id = session.messages.last().unwrap().id;
+        state.mark_session_dirty(boss);
+        backend.task_store.save(&mut state).unwrap();
+        id
+    };
+    backend
+        .summon_scheduler_started
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let mut operation = summon_op(
+        &backend,
+        &root,
+        "Answer the question",
+        ProviderKind::Codex,
+        Some("gpt-5.5"),
+    );
+    let BossOperation::Summon { work_goal, .. } = &mut operation else {
+        unreachable!()
+    };
+    *work_goal = EmployeeGoal::Assistant;
+    let BossResult::Summoned {
+        session_id: assistant,
+        ..
+    } = backend
+        .handle_boss_operation(Some(boss), operation, &EventSink::detached())
+        .unwrap()
+    else {
+        panic!("expected an Assistant")
+    };
+
+    let newer_turn = {
+        let mut state = backend.task_state.lock();
+        let session = state.session_mut(boss).unwrap();
+        session.finish_active_turn(crate::model::TurnStatus::Completed);
+        let turn = session.begin_turn("Restore my project filter.");
+        state.mark_session_dirty(boss);
+        backend.task_store.save(&mut state).unwrap();
+        turn
+    };
+    write_employee_final(&backend, assistant, "Yes. Select **All projects**.");
+    backend
+        .finish_boss_employee(assistant, false, EmployeeSettle::TurnFinished)
+        .unwrap();
+    {
+        let mut state = backend.task_state.lock();
+        let session = state.session_mut(boss).unwrap();
+        backend.task_store.hydrate(session).unwrap();
+        let reply = session.messages.last().unwrap();
+        assert_eq!(reply.role, MessageRole::Assistant);
+        assert_eq!(reply.content, "Yes. Select **All projects**.");
+        assert!(
+            matches!(&reply.notice, Some(TranscriptNotice::BossAnswer { prompt, .. }) if *prompt == prompt_id)
+        );
+        assert_eq!(reply.turn_id, None);
+        assert_eq!(session.active_turn_id(), Some(newer_turn));
+        assert!(session.queued_messages.is_empty());
+    }
+    remove_tree(root);
+}
+
+#[test]
 fn chains_execute_in_order_sealing_handoffs_quietly() {
     let root = std::env::temp_dir().join(format!("waku-chain-order-{}", Uuid::new_v4()));
     let (backend, boss, head) = chain_backend(&root);
@@ -21371,7 +21443,7 @@ fn chains_execute_in_order_sealing_handoffs_quietly() {
     assert!(prompt.contains(&attempt1.id.to_string()));
     backend.run_summon_scheduler();
 
-    // The final step finishes the chain — exactly one consolidated report.
+    // The final step closes the outcome and publishes one quiet transcript event.
     backend
         .handle_boss_operation(
             Some(second.session_id),
@@ -21399,51 +21471,26 @@ fn chains_execute_in_order_sealing_handoffs_quietly() {
         outcome.map(|outcome| outcome.state),
         Some(waku_protocol::boss::OutcomeState::Completed)
     );
-    let reports = chain_reports(&backend, boss);
-    assert_eq!(reports.len(), 1, "one final report per chain");
-    assert!(reports[0].contains("finished"));
-    assert!(reports[0].contains("all verified"));
-    assert!(reports[0].contains("Outcome"));
-    backend.drive_chains();
-    assert_eq!(chain_reports(&backend, boss).len(), 1, "redelivery dedupes");
-    // Finished employees may already have left the live roster when chain
-    // routing runs. Their notification must still name the turn's trigger.
-    backend
-        .boss
-        .retire_expired(crate::model::unix_time() + 86_401)
-        .unwrap();
-    assert!(backend.boss.employee(second.session_id).is_none());
-    {
+    let completion_count = |backend: &WakuBackend, session_id| {
         let mut state = backend.task_state.lock();
-        let session = state.sessions.iter_mut().find(|s| s.id == boss).unwrap();
-        session.messages.retain(|message| message.id != chain_id);
+        let session = state.session_mut(session_id).unwrap();
+        backend.task_store.hydrate(session).unwrap();
         session
-            .queued_messages
-            .retain(|message| message.id != chain_id);
-        session.finish_active_turn(crate::model::TurnStatus::Completed);
-        state.mark_session_dirty(boss);
-        backend.task_store.save(&mut state).unwrap();
-    }
-    backend.agent.note_driver_event(
-        boss,
-        &DriverEvent::TurnFinished {
-            success: true,
-            summary: None,
-            summary_i18n: None,
-        },
-    );
-    backend.drive_chains();
-    {
-        let state = backend.task_state.lock();
-        let session = state.sessions.iter().find(|s| s.id == boss).unwrap();
-        let trigger = session
             .messages
             .iter()
-            .find(|m| m.id == chain_id)
-            .and_then(|m| m.report_trigger.as_ref())
-            .unwrap();
-        assert_eq!(trigger.kind, crate::model::ReportTriggerKind::Finished);
-    }
+            .filter(|message| {
+                message.id == chain_id
+                    && matches!(
+                        message.notice,
+                        Some(crate::model::TranscriptNotice::BossOutcomeCompleted { .. })
+                    )
+            })
+            .count()
+    };
+    assert_eq!(completion_count(&backend, boss), 1);
+    assert!(chain_reports(&backend, boss).is_empty());
+    backend.drive_chains();
+    assert_eq!(completion_count(&backend, boss), 1, "redelivery dedupes");
     let BossResult::Session { session: fresh, .. } = backend
         .handle_boss_operation(None, BossOperation::Clear, &EventSink::detached())
         .unwrap()
@@ -21451,15 +21498,17 @@ fn chains_execute_in_order_sealing_handoffs_quietly() {
         panic!("fresh Boss chat expected")
     };
     backend.drive_chains();
-    assert!(
-        chain_reports(&backend, fresh.id).is_empty(),
-        "clear consumes old reports"
+    assert_eq!(
+        completion_count(&backend, fresh.id),
+        0,
+        "clear consumes old events"
     );
     drop(backend);
     let backend = reopen_backend(&root);
     backend.drive_chains();
-    assert!(
-        chain_reports(&backend, fresh.id).is_empty(),
+    assert_eq!(
+        completion_count(&backend, fresh.id),
+        0,
         "receipts survive restart"
     );
     remove_tree(root);

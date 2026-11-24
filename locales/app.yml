@@ -7963,3 +7963,22 @@ resources.handoff:
   en: Lock cleared. %{purpose} now has a reservation.
 resources.still_held:
   en: The reservation still holds capacity. Check whether its workload or device is still running.
+
+boss.assistant_role:
+  en: Assistant
+boss.actor_role:
+  en: Actor
+boss.answer_pending:
+  en: Answer pending
+boss.actor_in_progress:
+  en: In progress
+boss.answer_original_prompt:
+  en: View original question
+boss.outcome_completed_card:
+  en: Outcome completed
+boss.decision_card:
+  en: Boss decision
+boss.decision_blocker:
+  en: "Blocker · %{blocker}"
+boss.decision_instruction:
+  en: "Instruction sent · %{instruction}"

@@ -635,6 +635,7 @@ pub(super) struct BossUi {
     pub(super) goals_scrollbar: Rc<ScrollbarState>,
     pub(super) goals_list_owner: Option<DaemonKey>,
     pub(super) goals_signature: Option<u64>,
+    pub(super) goals_reveal: Option<(DaemonKey, Uuid)>,
     /// Selected project per Tasks host; no entry means all projects.
     pub(super) goals_project: HashMap<DaemonKey, Uuid>,
     /// Normalized title query, mirrored from the search input on edits.
@@ -874,6 +875,7 @@ impl Default for BossUi {
             goals_scrollbar: ScrollbarState::new(),
             goals_list_owner: None,
             goals_signature: None,
+            goals_reveal: None,
             goals_project: HashMap::new(),
             goals_query: String::new(),
             task_handoffs: HashMap::new(),
@@ -13724,6 +13726,7 @@ mod tests {
             human_interaction: false,
             force_start: false,
             composer_receipts: Vec::new(),
+            assistant_prompt: None,
             pending_prompts: Vec::new(),
             transferred_prompt_ids: Vec::new(),
             group_id: None,

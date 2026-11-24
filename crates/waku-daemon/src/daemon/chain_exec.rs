@@ -295,7 +295,7 @@ impl WakuBackend {
                     {
                         eprintln!("could not settle chain finisher {}: {error:#}", chain.id);
                     }
-                    self.deliver_chain_final(&chain, &events);
+                    self.deliver_chain_final(&chain);
                 }
                 _ => {}
             }
@@ -415,7 +415,7 @@ impl WakuBackend {
                 definition.title.clone(),
                 None,
                 false,
-                waku_protocol::boss::EmployeeGoal::Errand,
+                waku_protocol::boss::EmployeeGoal::Actor,
                 None,
             )?;
             // The step's declared permissions are the frozen grant — they
@@ -471,6 +471,7 @@ impl WakuBackend {
                 human_interaction: false,
                 force_start: false,
                 composer_receipts: Vec::new(),
+                assistant_prompt: None,
                 pending_prompts: Vec::new(),
                 transferred_prompt_ids: Vec::new(),
                 group_id: None,
@@ -975,133 +976,28 @@ impl WakuBackend {
         }
     }
 
-    /// The chain's single consolidated report: every accepted step's
-    /// disposition and checks, the final terminal message verbatim, and
-    /// the outcome's actual state — including a finisher reservation that
-    /// could not close it yet.
-    fn deliver_chain_final(&self, chain: &EmployeeChain, events: &EventSink) {
-        let Some(target) = self.chain_report_target(chain) else {
+    /// A completed chain advances its outcome record. Publish the outcome
+    /// itself only when it closed, without enqueueing a supervisor prompt.
+    fn deliver_chain_final(&self, chain: &EmployeeChain) {
+        let Some(target) = self.boss.identity_and_session().1 else {
             return;
         };
-        if self.boss_lineage_message_landed(target, chain.id) {
-            return;
-        }
-        let document = self.boss.document();
-        let mut lines = vec![format!(
-            "Employee chain {} finished — all {} step{} accepted.",
-            chain.id,
-            chain.steps.len(),
-            if chain.steps.len() == 1 { "" } else { "s" },
-        )];
-        for (index, step) in chain.steps.iter().enumerate() {
-            let Some(handoff) = step
-                .attempts
-                .last()
-                .and_then(|attempt| attempt.sealed.as_ref())
-            else {
-                continue;
-            };
-            let passed = handoff
-                .result
-                .checks
-                .iter()
-                .filter(|check| check.status == CheckStatus::Pass)
-                .count();
-            lines.push(format!(
-                "Step {} \"{}\": {} — {} check{} passed, {} artifact{}, {} limitation{}.",
-                index + 1,
-                step.definition.title,
-                match handoff.result.disposition {
-                    ResultDisposition::Success => "succeeded",
-                    ResultDisposition::Blocked => "blocked",
-                    ResultDisposition::NeedsGuidance => "needs guidance",
-                    ResultDisposition::Failed => "failed",
+        let outcome = self.boss.document().outcomes.into_iter().find(|outcome| {
+            outcome.id == chain.request.outcome_id
+                && outcome.state == waku_protocol::boss::OutcomeState::Completed
+        });
+        if let Some(outcome) = outcome
+            && let Err(error) = self.post_boss_transcript_message(
+                target,
+                chain.id,
+                crate::model::MessageRole::System,
+                outcome.outcome,
+                crate::model::TranscriptNotice::BossOutcomeCompleted {
+                    outcome: outcome.id,
                 },
-                passed,
-                if passed == 1 { "" } else { "s" },
-                handoff.result.artifacts.len(),
-                if handoff.result.artifacts.len() == 1 {
-                    ""
-                } else {
-                    "s"
-                },
-                handoff.result.limitations.len(),
-                if handoff.result.limitations.len() == 1 {
-                    ""
-                } else {
-                    "s"
-                },
-            ));
-        }
-        let final_handoff = chain
-            .steps
-            .last()
-            .and_then(|step| step.attempts.last())
-            .and_then(|attempt| attempt.sealed.as_ref());
-        if let Some(handoff) = final_handoff {
-            lines.push(format!(
-                "\nFinal message:\n---\n{}\n---",
-                handoff.terminal_message
-            ));
-            if !handoff.result.limitations.is_empty() {
-                lines.push(format!(
-                    "Limitations: {}",
-                    handoff.result.limitations.join("; ")
-                ));
-            }
-        }
-        match document
-            .outcomes
-            .iter()
-            .find(|outcome| outcome.id == chain.request.outcome_id)
+            )
         {
-            Some(outcome) if outcome.terminal() => {
-                lines.push(format!(
-                    "Outcome \"{}\" is {}.",
-                    outcome.outcome,
-                    outcome.state.label()
-                ));
-            }
-            Some(outcome) if chain.finisher_reserved => {
-                let outstanding = outcome.completion_outstanding(
-                    &document.employees,
-                    &document.retired_employees,
-                    Uuid::nil(),
-                );
-                lines.push(format!(
-                    "Outcome \"{}\" stays open — awaiting {}.",
-                    outcome.outcome,
-                    outstanding.join("; ")
-                ));
-            }
-            _ => {}
-        }
-        let sender = chain
-            .steps
-            .last()
-            .and_then(|step| step.attempts.last())
-            .and_then(|attempt| attempt.employee_id);
-        let trigger = sender
-            .and_then(|id| self.boss.employee_including_retired(id))
-            .map(|employee| {
-                crate::model::ReportTrigger::new(
-                    &employee,
-                    crate::model::ReportTriggerKind::Finished,
-                )
-            });
-        if let Err(error) = self.queue_agent_prompt_with_id(
-            target,
-            lines.join("\n"),
-            sender,
-            true,
-            Some(chain.id),
-            trigger,
-            events,
-        ) {
-            eprintln!(
-                "could not deliver chain final report {}: {error:#}",
-                chain.id
-            );
+            eprintln!("could not post chain completion {}: {error:#}", chain.id);
         }
     }
 

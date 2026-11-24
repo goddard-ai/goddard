@@ -2437,6 +2437,9 @@ impl Waku {
                     {
                         return self.render_landing_status(message.id, &message.content, cx);
                     }
+                    if let Some(card) = self.render_boss_event_card(&message, &theme, cx) {
+                        return card;
+                    }
                     let display_content = super::transcript::display_message_content(&message);
                     let copied = self.copied_message_feedback.contains_key(&message.id);
                     let (assistant_footer_copy_content, assistant_footer_time) = message_index
@@ -2707,6 +2710,41 @@ impl Waku {
                         // settles. Leasing `current_view` (the transcript
                         // pane) keeps the tick from busting sibling islands.
                         motion::pulse_lease(window, cx);
+                    }
+                    if let Some(TranscriptNotice::BossAnswer { prompt, excerpt }) = &message.notice
+                    {
+                        let prompt = *prompt;
+                        let focus = self
+                            .transcript_control_focus(format!("boss-answer-{}", message.id), cx);
+                        return div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("boss-answer-{}", message.id)))
+                                    .track_focus(&focus)
+                                    .tab_index(0)
+                                    .cursor_pointer()
+                                    .px(px(8.0))
+                                    .py(px(4.0))
+                                    .rounded(px(4.0))
+                                    .bg(theme.overlay)
+                                    .focus_visible(|style| style.bg(theme.focus_highlight()))
+                                    .on_activation(cx, move |this, _, cx| {
+                                        this.scroll_to_navigation_turn(prompt, cx);
+                                    })
+                                    .text_size(sp(12.0))
+                                    .text_color(theme.text_secondary)
+                                    .truncate()
+                                    .child(if excerpt.is_empty() {
+                                        SharedString::from(tr!("boss.answer_original_prompt"))
+                                    } else {
+                                        SharedString::from(excerpt.clone())
+                                    }),
+                            )
+                            .child(rendered)
+                            .into_any_element();
                     }
                     rendered
                 })
@@ -5314,6 +5352,140 @@ impl Waku {
     /// while the employee is on it — tracking renames and avatar re-rolls —
     /// and falls back to the marker's frozen summon-time payload once the
     /// record retires or the task archives.
+    fn render_boss_event_card(
+        &self,
+        message: &Message,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (icon_path, title, detail, metadata) = match message.notice.as_ref()? {
+            TranscriptNotice::BossOutcomeCompleted { .. } => (
+                "icons/circle-check.svg",
+                tr!("boss.outcome_completed_card"),
+                message.content.clone(),
+                None,
+            ),
+            TranscriptNotice::BossNeedsHandoff {
+                project, outcome, ..
+            } => (
+                "icons/arrow-right.svg",
+                tr!("boss.handoff_filter"),
+                message.content.clone(),
+                Some(
+                    outcome
+                        .as_ref()
+                        .filter(|title| *title != &message.content)
+                        .map_or_else(|| project.clone(), |title| format!("{project} · {title}")),
+                ),
+            ),
+            TranscriptNotice::BossDecision { blocker, .. } => (
+                "icons/corner-down-right.svg",
+                tr!("boss.decision_card"),
+                tr!("boss.decision_instruction", instruction = &message.content),
+                Some(tr!("boss.decision_blocker", blocker = blocker)),
+            ),
+            _ => return None,
+        };
+        let notice = message.notice.clone()?;
+        let focus = self.transcript_control_focus(format!("boss-event-{}", message.id), cx);
+        Some(
+            div()
+                .id(SharedString::from(format!("boss-event-{}", message.id)))
+                .track_focus(&focus)
+                .tab_index(0)
+                .cursor_pointer()
+                .w_full()
+                .min_w_0()
+                .rounded(px(11.0))
+                .border(hairline())
+                .border_color(theme.border_subtle)
+                .bg(theme.surface.blend(theme.overlay.opacity(0.7)))
+                .px(px(10.0))
+                .py(px(8.0))
+                .flex()
+                .items_start()
+                .gap(px(8.0))
+                .focus_visible(|style| style.bg(theme.focus_highlight()))
+                .hover(|style| style.bg(theme.surface.blend(theme.overlay)))
+                .on_activation(cx, move |this, _, cx| match &notice {
+                    TranscriptNotice::BossDecision { employee, .. } => {
+                        this.open_sent_by_task(*employee, cx)
+                    }
+                    TranscriptNotice::BossOutcomeCompleted { outcome } => {
+                        if let Some(key) = this.boss_chat_key() {
+                            this.clear_boss_event_task_filters(key, cx);
+                            this.boss_ui.goals_reveal = Some((key, *outcome));
+                            this.boss_ui.task_handoffs.entry(key).or_default().selected = false;
+                            this.boss_ui.goals_row_expanded.insert((key, *outcome));
+                            this.boss_ui
+                                .goals_history_expanded
+                                .insert((key, boss::BossGoalSection::Finished));
+                            this.boss_ui
+                                .goals_collapsed
+                                .remove(&(key, boss::BossGoalSection::Finished));
+                            this.open_right_panel_surface(RightPanelSurface::Goals, cx);
+                        }
+                    }
+                    TranscriptNotice::BossNeedsHandoff { employee, .. } => {
+                        if let Some(key) = this.boss_chat_key() {
+                            this.clear_boss_event_task_filters(key, cx);
+                            let view = this.boss_ui.task_handoffs.entry(key).or_default();
+                            view.selected = true;
+                            view.reveal = Some(*employee);
+                            this.open_right_panel_surface(RightPanelSurface::Goals, cx);
+                        }
+                    }
+                    _ => {}
+                })
+                .child(icon(icon_path, 16.0, theme.text_secondary))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.0))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(sp(13.0))
+                                .child(title),
+                        )
+                        .when_some(metadata, |row, metadata| {
+                            row.child(
+                                div()
+                                    .text_size(sp(12.0))
+                                    .text_color(theme.text_secondary)
+                                    .line_clamp(2)
+                                    .child(metadata),
+                            )
+                        })
+                        .child(
+                            div()
+                                .text_size(sp(12.5))
+                                .text_color(theme.text)
+                                .line_clamp(2)
+                                .child(detail),
+                        ),
+                )
+                .child(icon("icons/chevron-right.svg", 12.0, theme.text_secondary))
+                .into_any_element(),
+        )
+    }
+
+    fn clear_boss_event_task_filters(
+        &mut self,
+        key: waku_client::DaemonKey,
+        cx: &mut Context<Self>,
+    ) {
+        self.boss_ui.goals_project.remove(&key);
+        if !self.boss_ui.goals_query.is_empty() {
+            self.boss_ui.goals_query.clear();
+            self.boss_goals_search
+                .update(cx, |input, cx| input.clear(cx));
+        }
+    }
+
     pub(super) fn render_summon_card(
         &self,
         owner_session: Uuid,
@@ -5321,6 +5493,16 @@ impl Waku {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        use waku_protocol::boss::EmployeeGoal;
+
+        let role = match card.work_goal {
+            EmployeeGoal::Assistant => {
+                Some(("icons/message-square.svg", tr!("boss.assistant_role")))
+            }
+            EmployeeGoal::Actor => Some(("icons/hammer.svg", tr!("boss.actor_role"))),
+            _ => None,
+        };
+        let typed_role = role.is_some();
         let employee_id = card.session_id;
         let employee = self
             .state
@@ -5349,6 +5531,7 @@ impl Waku {
             .get(&employee_id)
             .cloned()
             .unwrap_or_else(|| card.job_title.clone());
+        let job_title: SharedString = job_title.into();
         // Freshest assistant message, tail-first: while the employee streams
         // its newest message lands here chunk by chunk.
         let commentary = employee
@@ -5375,9 +5558,11 @@ impl Waku {
             tr!("boss.goals_status_queued")
         } else {
             match employee.map(|session| session.status) {
-                Some(SessionStatus::Working | SessionStatus::Connecting) => {
-                    tr!("sidebar.status_working")
-                }
+                Some(SessionStatus::Working | SessionStatus::Connecting) => match card.work_goal {
+                    EmployeeGoal::Assistant => tr!("boss.answer_pending"),
+                    EmployeeGoal::Actor => tr!("boss.actor_in_progress"),
+                    _ => tr!("sidebar.status_working"),
+                },
                 Some(SessionStatus::Waiting) => tr!("sidebar.status_waiting"),
                 Some(SessionStatus::Background) => tr!("sidebar.status_background"),
                 Some(SessionStatus::Failed) => tr!("sidebar.status_failed"),
@@ -5457,7 +5642,16 @@ impl Waku {
                                     .line_height(sp(16.0))
                                     .child(SharedString::from(name)),
                             )
-                            .when(!job_title.is_empty(), |row| {
+                            .when_some(role, |row, (path, label)| {
+                                row.child(icon(path, 11.0, theme.text_tertiary)).child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(sp(12.0))
+                                        .text_color(theme.text_secondary)
+                                        .child(label),
+                                )
+                            })
+                            .when(!typed_role && !job_title.is_empty(), |row| {
                                 row.child(
                                     icon(
                                         self.boss_ui
@@ -5485,7 +5679,7 @@ impl Waku {
                                         .text_size(sp(12.0))
                                         .line_height(sp(15.0))
                                         .text_color(theme.text_tertiary)
-                                        .child(SharedString::from(job_title)),
+                                        .child(job_title.clone()),
                                 )
                             }),
                     )
@@ -5499,30 +5693,41 @@ impl Waku {
                             .child(SharedString::from(status_label)),
                     ),
             )
-            .child(
-                // A fixed two-line slot keeps the row height stable — the
-                // commentary text repaints in place as the employee streams.
-                // The hard clamp caps shaped lines at two and truncates what
-                // doesn't fit; soft overflow let a third line's glyph tops
-                // bleed into the slot's spare pixels.
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .pl(px(36.0))
-                    .h(sp(30.0))
-                    .text_size(sp(12.5))
-                    .line_height(sp(15.0))
-                    .text_color(theme.text_tertiary)
-                    .whitespace_normal()
-                    .line_clamp(2)
-                    .text_overflow(gpui::TextOverflow::Truncate("...".into()))
-                    .overflow_hidden()
-                    .child(if commentary.is_empty() {
-                        SharedString::from("…").into_any_element()
-                    } else {
-                        summon_card_preview(commentary, theme, cx)
-                    }),
-            )
+            .when(typed_role && !job_title.is_empty(), |row| {
+                row.child(
+                    div()
+                        .pl(px(36.0))
+                        .text_size(sp(12.0))
+                        .truncate()
+                        .child(job_title),
+                )
+            })
+            .when(!commentary.is_empty() || !typed_role, |row| {
+                row.child(
+                    // A fixed two-line slot keeps the row height stable — the
+                    // commentary text repaints in place as the employee streams.
+                    // The hard clamp caps shaped lines at two and truncates what
+                    // doesn't fit; soft overflow let a third line's glyph tops
+                    // bleed into the slot's spare pixels.
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .pl(px(36.0))
+                        .h(sp(30.0))
+                        .text_size(sp(12.5))
+                        .line_height(sp(15.0))
+                        .text_color(theme.text_tertiary)
+                        .whitespace_normal()
+                        .line_clamp(2)
+                        .text_overflow(gpui::TextOverflow::Truncate("...".into()))
+                        .overflow_hidden()
+                        .child(if commentary.is_empty() {
+                            SharedString::from("…").into_any_element()
+                        } else {
+                            summon_card_preview(commentary, theme, cx)
+                        }),
+                )
+            })
             .into_any_element()
     }
 
