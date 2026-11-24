@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="goddard-wireframe-version" content="1">
+  <meta name="goddard-wireframe-id" content="boss-resources">
+  <title>Boss chat resources</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font: 13px/1.38 var(--wf-font-family, system-ui);
+      color: var(--wf-text, CanvasText);
+    }
+    .panel {
+      --canvas: var(--wf-canvas, Canvas);
+      --surface: var(--wf-surface, Canvas);
+      --inset: var(--wf-inset, #eee);
+      --edge: var(--wf-border, #aaa);
+      --secondary: var(--wf-secondary, GrayText);
+      --accent: var(--wf-info, #3269be);
+      min-height: 100%;
+      background: var(--canvas);
+    }
+    h1, h2, h3, p, ul { margin: 0; }
+    h1 { font-size: 16px; line-height: 1.25; }
+    h2 { font-size: 12px; font-weight: 650; }
+    h3 { font-size: 13px; font-weight: 620; }
+    ul { padding: 0; list-style: none; }
+    nav {
+      height: 48px;
+      display: flex;
+      align-items: stretch;
+      gap: 4px;
+      padding-inline: 10px;
+      border-bottom: 1px solid var(--edge);
+    }
+    button {
+      min-height: 28px;
+      padding: 4px 8px;
+      border: 1px solid var(--edge);
+      border-radius: 5px;
+      background: var(--surface);
+      color: inherit;
+      font: inherit;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    nav button {
+      border: 0;
+      border-radius: 0;
+      border-bottom: 2px solid transparent;
+      background: transparent;
+      color: var(--secondary);
+      padding-inline: 10px;
+    }
+    nav [aria-current="page"] { border-bottom-color: var(--accent); color: inherit; }
+    .content { display: grid; gap: 16px; padding: 13px 12px; }
+    .spread { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+    .quiet { color: var(--secondary); font-size: 12px; }
+    .numbers { font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .summary { padding-bottom: 9px; border-bottom: 1px solid var(--edge); }
+    .stack { display: grid; gap: 7px; }
+    .rows, .lock, .notice {
+      border: 1px solid var(--edge);
+      border-radius: 7px;
+      background: var(--surface);
+    }
+    .rows > li, .notice { padding: 8px 9px; }
+    .rows > li + li { border-top: 1px solid var(--edge); }
+    .rows p { margin-top: 2px; }
+    .rows .expandable { padding: 0; }
+    summary { padding: 8px 9px; cursor: pointer; }
+    summary span { float: right; }
+    summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+    .lock { overflow: hidden; }
+    .lock > header { padding: 8px 9px; }
+    .lock-body {
+      display: grid;
+      gap: 7px;
+      padding: 8px 9px;
+      background: var(--inset);
+      border-top: 1px solid var(--edge);
+    }
+    .label { font-weight: 620; white-space: nowrap; }
+    .queue-title { font-weight: 600; }
+    .notice { display: grid; gap: 5px; }
+    .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+    .destructive { background: var(--wf-text, CanvasText); color: var(--canvas); border-color: transparent; }
+    .confirmation { display: grid; gap: 10px; padding: 11px; }
+    .confirmation hr { margin: 0; height: 1px; border: 0; background: var(--edge); }
+  </style>
+</head>
+<body>
+  <section class="panel" data-wireframe-screen="overview" aria-label="Resources with a blocked queue"
+           data-wireframe-width="280" data-wireframe-height="640">
+    <nav aria-label="Boss chat right panel" data-wireframe-id="tabs">
+      <button type="button">Tasks</button>
+      <button type="button" aria-current="page">Resources</button>
+    </nav>
+    <div class="content">
+      <header class="spread summary" data-wireframe-id="summary">
+        <h1>Host resources</h1>
+        <span class="numbers label">2 pending</span>
+      </header>
+
+      <section class="stack" aria-label="Managed host capacity">
+        <div class="lock" data-wireframe-id="desktop-lock">
+          <header class="spread">
+            <h3>Desktop input</h3>
+            <span class="label">Blocked</span>
+          </header>
+          <div class="lock-body">
+            <div>
+              <p><strong>Desktop walkthrough</strong></p>
+              <p class="quiet">1 of 1 held · 24m</p>
+              <p class="quiet">Showing provider settings</p>
+            </div>
+            <div class="spread">
+              <span class="quiet">2 pending</span>
+              <button type="button" data-wireframe-id="clear-lock">Clear lock…</button>
+            </div>
+          </div>
+        </div>
+        <ul class="rows" data-wireframe-id="pools" aria-label="Pools with spare capacity">
+          <li class="expandable">
+            <details data-wireframe-id="native-build-holders" aria-label="Native build reservations">
+              <summary><strong>Native builds</strong><span class="numbers">2 of 3 open</span></summary>
+              <div class="lock-body">
+                <div><p><strong>QA app build</strong></p><p class="quiet">1 slot held · 6m</p></div>
+                <div class="actions"><button type="button">Clear lock…</button></div>
+              </div>
+            </details>
+          </li>
+          <li class="spread"><h3>Resident devices</h3><span class="numbers">2 of 2 open</span></li>
+        </ul>
+      </section>
+
+      <section class="stack" aria-labelledby="pending-heading" data-wireframe-id="pending">
+        <h2 id="pending-heading">Pending reservations</h2>
+        <ul class="rows">
+          <li>
+            <div class="spread">
+              <span class="queue-title">Settings keyboard QA</span><span class="quiet numbers">12m</span>
+            </div>
+            <p class="quiet">Waiting for Desktop walkthrough</p>
+          </li>
+          <li>
+            <div class="spread">
+              <span class="queue-title">Onboarding smoke test</span><span class="quiet numbers">7m</span>
+            </div>
+            <p class="quiet">Behind Settings keyboard QA</p>
+          </li>
+        </ul>
+      </section>
+
+      <section class="stack" aria-labelledby="external-heading" data-wireframe-id="external">
+        <h2 id="external-heading">Running outside Goddard</h2>
+        <ul class="rows">
+          <li>
+            <div class="spread"><h3>iPhone 18 Pro</h3><span class="label">Blocked</span></div>
+            <p class="quiet">Booted outside the broker. Shut it down in Simulator to free this device.</p>
+          </li>
+        </ul>
+      </section>
+    </div>
+  </section>
+
+  <section class="panel" data-wireframe-screen="confirm" aria-label="Confirm clearing the lock"
+           data-wireframe-width="280" data-wireframe-height="470">
+    <nav aria-label="Boss chat right panel" data-wireframe-id="tabs">
+      <button type="button">Tasks</button>
+      <button type="button" aria-current="page">Resources</button>
+    </nav>
+    <div class="content">
+      <section class="notice confirmation" data-wireframe-id="confirmation" aria-labelledby="confirm-heading">
+        <h1 id="confirm-heading">Clear desktop input lock?</h1>
+        <p>This stops <strong>Desktop walkthrough</strong> and releases its reservation.</p>
+        <hr>
+        <div>
+          <h2>Resources to release</h2>
+          <p class="quiet">Desktop input · 1 slot</p>
+        </div>
+        <div>
+          <h2>Waiting for this lock</h2>
+          <p class="quiet">Settings keyboard QA is first in line. 1 more reservation is waiting.</p>
+        </div>
+        <div class="actions">
+          <button type="button">Keep lock</button>
+          <button class="destructive" type="button" data-wireframe-id="confirm-clear">Stop work and clear</button>
+        </div>
+      </section>
+    </div>
+  </section>
+
+  <section class="panel" data-wireframe-screen="clearing" aria-label="Waiting for the workload to stop"
+           data-wireframe-width="280" data-wireframe-height="470">
+    <nav aria-label="Boss chat right panel" data-wireframe-id="tabs">
+      <button type="button">Tasks</button>
+      <button type="button" aria-current="page">Resources</button>
+    </nav>
+    <div class="content">
+      <header class="spread summary">
+        <h1>Host resources</h1><span class="numbers label">2 pending</span>
+      </header>
+      <section class="lock" data-wireframe-id="desktop-lock" aria-label="Desktop input remains held while clearing">
+        <header class="spread"><h3>Desktop input</h3><span class="label">Clearing…</span></header>
+        <div class="lock-body">
+          <p>Stopping <strong>Desktop walkthrough</strong>.</p>
+          <p class="quiet">The lock stays held until the workload exits.</p>
+        </div>
+      </section>
+      <section class="stack" aria-label="Pending reservations" data-wireframe-id="pending">
+        <h2>Pending reservations</h2>
+        <ul class="rows">
+          <li><span class="queue-title">Settings keyboard QA</span><p class="quiet">Waiting for desktop input</p></li>
+          <li><span class="queue-title">Onboarding smoke test</span><p class="quiet">Behind Settings keyboard QA</p></li>
+        </ul>
+      </section>
+    </div>
+  </section>
+
+  <section class="panel" data-wireframe-screen="handoff" aria-label="The next reservation was granted"
+           data-wireframe-width="280" data-wireframe-height="640">
+    <nav aria-label="Boss chat right panel" data-wireframe-id="tabs">
+      <button type="button">Tasks</button>
+      <button type="button" aria-current="page">Resources</button>
+    </nav>
+    <div class="content">
+      <header class="spread summary">
+        <h1>Host resources</h1><span class="numbers label">1 pending</span>
+      </header>
+      <p class="notice" data-wireframe-id="handoff">Lock cleared. Settings keyboard QA now holds desktop input.</p>
+      <section class="stack" aria-label="Managed host capacity">
+        <div class="lock" data-wireframe-id="desktop-lock">
+          <header class="spread"><h3>Desktop input</h3><span class="label">Blocked</span></header>
+          <div class="lock-body">
+            <div><p><strong>Settings keyboard QA</strong></p><p class="quiet">1 of 1 held · just granted</p></div>
+            <div class="spread"><span class="quiet">1 pending</span><button type="button">Clear lock…</button></div>
+          </div>
+        </div>
+        <ul class="rows" data-wireframe-id="pools" aria-label="Pools with spare capacity">
+          <li class="expandable">
+            <details data-wireframe-id="native-build-holders" aria-label="Native build reservations">
+              <summary><strong>Native builds</strong><span class="numbers">2 of 3 open</span></summary>
+              <div class="lock-body">
+                <div><p><strong>QA app build</strong></p><p class="quiet">1 slot held · 6m</p></div>
+                <div class="actions"><button type="button">Clear lock…</button></div>
+              </div>
+            </details>
+          </li>
+          <li class="spread"><h3>Resident devices</h3><span class="numbers">2 of 2 open</span></li>
+        </ul>
+      </section>
+      <section class="stack" aria-label="Pending reservations" data-wireframe-id="pending">
+        <h2>Pending reservations</h2>
+        <ul class="rows">
+          <li><span class="queue-title">Onboarding smoke test</span><p class="quiet">Waiting for Settings keyboard QA</p></li>
+        </ul>
+      </section>
+      <section class="stack" aria-label="Running outside Goddard" data-wireframe-id="external">
+        <h2>Running outside Goddard</h2>
+        <ul class="rows">
+          <li>
+            <div class="spread"><h3>iPhone 18 Pro</h3><span class="label">Blocked</span></div>
+            <p class="quiet">Booted outside the broker. Shut it down in Simulator to free this device.</p>
+          </li>
+        </ul>
+      </section>
+    </div>
+  </section>
+
+  <section class="panel" data-wireframe-screen="still-held" aria-label="The workload did not stop"
+           data-wireframe-width="280" data-wireframe-height="470">
+    <nav aria-label="Boss chat right panel" data-wireframe-id="tabs">
+      <button type="button">Tasks</button>
+      <button type="button" aria-current="page">Resources</button>
+    </nav>
+    <div class="content">
+      <header class="spread summary">
+        <h1>Host resources</h1><span class="numbers label">2 pending</span>
+      </header>
+      <section class="lock" data-wireframe-id="desktop-lock" aria-label="Desktop input remains blocked">
+        <header class="spread"><h3>Desktop input</h3><span class="label">Still blocked</span></header>
+        <div class="lock-body">
+          <p><strong>Desktop walkthrough</strong> is still running. Both reservations are still waiting.</p>
+          <div class="actions"><button type="button" data-wireframe-id="retry-stop">Retry stop</button></div>
+        </div>
+      </section>
+      <section class="stack" aria-label="Pending reservations" data-wireframe-id="pending">
+        <h2>Pending reservations</h2>
+        <ul class="rows">
+          <li><span class="queue-title">Settings keyboard QA</span><p class="quiet">Waiting for Desktop walkthrough</p></li>
+          <li><span class="queue-title">Onboarding smoke test</span><p class="quiet">Behind Settings keyboard QA</p></li>
+        </ul>
+      </section>
+    </div>
+  </section>
+</body>
+</html>
