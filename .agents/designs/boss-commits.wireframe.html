@@ -14,13 +14,19 @@
     .tabs [aria-current] { box-shadow: inset 0 -2px var(--wf-accent); font-weight: 600; }
     .filters { display: grid; grid-template-columns: minmax(0, 1fr) 130px; gap: 8px; padding: 12px; }
     .filters input, .filters select { width: 100%; min-width: 0; height: 32px; }
-    .groups { display: grid; gap: 12px; padding: 0 12px 12px; }
-    .group { border: 1px solid var(--wf-border); border-radius: 8px; overflow: hidden; background: var(--wf-surface); }
-    .group h2 { margin: 0; padding: 7px 10px; font-size: 13px; background: var(--wf-inset); }
-    .group ul { list-style: none; margin: 0; padding: 0; }
-    .group li { padding: 4px 10px; border-top: 1px solid var(--wf-border); }
+    .results { display: grid; gap: 8px; padding: 0 12px 12px; }
+    .feed { border: 1px solid var(--wf-border); border-radius: 8px; overflow: hidden; background: var(--wf-surface); }
+    .feed ul { list-style: none; margin: 0; padding: 0; }
+    .feed li { padding: 6px 10px; }
+    .feed li + li { border-top: 1px solid var(--wf-border); }
     .subject { display: block; line-height: 17px; overflow-wrap: anywhere; }
     .meta { display: flex; justify-content: space-between; gap: 8px; color: var(--wf-secondary); font-size: 11px; line-height: 14px; }
+    .project-details, .project, .changes { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
+    .project-details { gap: 9px; }
+    .project svg { width: 12px; height: 12px; flex: none; }
+    .changes, time { font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .added { color: light-dark(#206b39, #81d89b); }
+    .removed { color: light-dark(#a32c38, #ff9ca3); }
     .more { width: 100%; min-height: 29px; border: 0; border-radius: 0; border-top: 1px solid var(--wf-border); background: transparent; color: var(--wf-info); }
     .status { margin: 0; color: var(--wf-secondary); }
     mark { color: inherit; background: transparent; text-decoration: underline; font-weight: 600; }
@@ -29,11 +35,11 @@
 <body>
   <!-- Proposed behavior: include completed employee merge submits from the last 30 days.
        Search matches commit subjects across that window, including rows below the display limit.
-       Sort rows newest first and groups by their newest matching row.
-       Start with up to 10 rows per project. Show more appends up to 20 in place.
-       After 10 continuous minutes out of view, reset each project to 10 rows and keep the filters. -->
+       Sort the list newest first by submission time.
+       Start with up to 10 rows. Show more appends up to 20 in place.
+       After 10 continuous minutes out of view, reset the list to 10 rows and keep the filters. -->
   <section class="panel" data-wireframe-screen="recent" aria-label="Recent commits · All projects"
-           data-wireframe-width="460" data-wireframe-height="680">
+           data-wireframe-width="460" data-wireframe-height="580">
     <nav class="tabs" aria-label="Boss panel tabs" data-wireframe-id="tabs">
       <button type="button">Tasks</button>
       <button type="button" aria-current="page">Commits</button>
@@ -46,35 +52,147 @@
         <option>Coreframe</option>
       </select>
     </div>
-    <div class="groups">
-      <section class="group" aria-label="Goddard commits" data-wireframe-id="goddard">
-        <h2>Goddard</h2>
+    <div class="results">
+      <div class="feed" data-wireframe-id="commit-feed" aria-label="Recent commits">
         <ul>
-          <li><span class="subject">Keep queued tasks visible during Boss rotation</span><span class="meta"><span>Maya</span><time datetime="2026-11-24T10:42">Today, 10:42 AM</time></span></li>
-          <li><span class="subject">Restore the panel width after relaunch</span><span class="meta"><span>Noah</span><time datetime="2026-11-24T09:18">Today, 9:18 AM</time></span></li>
-          <li><span class="subject">Keep search focus when results refresh</span><span class="meta"><span>Rin</span><time datetime="2026-11-23T16:05">Yesterday, 4:05 PM</time></span></li>
-          <li><span class="subject">Preserve drafts when switching tasks</span><span class="meta"><span>Maya</span><time datetime="2026-11-23T14:26">Yesterday, 2:26 PM</time></span></li>
-          <li><span class="subject">Show the project name on archived tasks</span><span class="meta"><span>Noah</span><time datetime="2026-11-23T11:03">Yesterday, 11:03 AM</time></span></li>
-          <li><span class="subject">Retry paused work after reconnecting</span><span class="meta"><span>Rin</span><time datetime="2026-11-23T09:38">Yesterday, 9:38 AM</time></span></li>
-          <li><span class="subject">Keep unread markers on restored tasks</span><span class="meta"><span>Rin</span><time datetime="2026-11-22T15:21">Nov 22, 3:21 PM</time></span></li>
-          <li><span class="subject">Allow keyboard navigation in the project picker</span><span class="meta"><span>Maya</span><time datetime="2026-11-22T11:14">Nov 22, 11:14 AM</time></span></li>
-          <li><span class="subject">Remember the last project filter</span><span class="meta"><span>Noah</span><time datetime="2026-11-21T15:47">Nov 21, 3:47 PM</time></span></li>
-          <li><span class="subject">Refresh the task list after a rename</span><span class="meta"><span>Maya</span><time datetime="2026-11-21T10:20">Nov 21, 10:20 AM</time></span></li>
+          <li>
+            <span class="subject">Keep queued tasks visible during Boss rotation</span>
+            <span class="meta">
+              <span class="project-details">
+                <span class="project"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 3.2A1.7 1.7 0 0 1 2.7 1.5H5l1.2 1.5h3A1.8 1.8 0 0 1 11 4.8v3.5A1.7 1.7 0 0 1 9.3 10H2.6A1.6 1.6 0 0 1 1 8.4Z"/><path d="M3.5 5.5h5.7A1.8 1.8 0 0 1 11 7.3"/></svg>Goddard</span>
+                <span class="changes">
+                  <span class="added" title="84 lines added">+84</span>
+                  <span class="removed" title="19 lines removed">−19</span>
+                </span>
+              </span>
+              <time datetime="2026-11-24T10:42" aria-label="30 minutes ago" title="30 minutes ago">30m</time>
+            </span>
+          </li>
+          <li>
+            <span class="subject">Preserve search filters in shared links</span>
+            <span class="meta">
+              <span class="project-details">
+                <span class="project"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.5 3.8 5.5 3.8 9S14.5 18.5 12 21c-2.5-2.5-3.8-5.5-3.8-9S9.5 5.5 12 3Z"/></svg>Coreframe</span>
+                <span class="changes">
+                  <span class="added" title="32 lines added">+32</span>
+                  <span class="removed" title="7 lines removed">−7</span>
+                </span>
+              </span>
+              <time datetime="2026-11-24T09:55" aria-label="1 hour ago" title="1 hour ago">1h</time>
+            </span>
+          </li>
+          <li>
+            <span class="subject">Restore the panel width after relaunch</span>
+            <span class="meta">
+              <span class="project-details">
+                <span class="project"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 3.2A1.7 1.7 0 0 1 2.7 1.5H5l1.2 1.5h3A1.8 1.8 0 0 1 11 4.8v3.5A1.7 1.7 0 0 1 9.3 10H2.6A1.6 1.6 0 0 1 1 8.4Z"/><path d="M3.5 5.5h5.7A1.8 1.8 0 0 1 11 7.3"/></svg>Goddard</span>
+                <span class="changes">
+                  <span class="added" title="15 lines added">+15</span>
+                  <span class="removed" title="4 lines removed">−4</span>
+                </span>
+              </span>
+              <time datetime="2026-11-24T09:18" aria-label="1 hour ago" title="1 hour ago">1h</time>
+            </span>
+          </li>
+          <li>
+            <span class="subject">Keep search focus when results refresh</span>
+            <span class="meta">
+              <span class="project-details">
+                <span class="project"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 3.2A1.7 1.7 0 0 1 2.7 1.5H5l1.2 1.5h3A1.8 1.8 0 0 1 11 4.8v3.5A1.7 1.7 0 0 1 9.3 10H2.6A1.6 1.6 0 0 1 1 8.4Z"/><path d="M3.5 5.5h5.7A1.8 1.8 0 0 1 11 7.3"/></svg>Goddard</span>
+                <span class="changes">
+                  <span class="added" title="27 lines added">+27</span>
+                  <span class="removed" title="11 lines removed">−11</span>
+                </span>
+              </span>
+              <time datetime="2026-11-23T16:05" aria-label="19 hours ago" title="19 hours ago">19h</time>
+            </span>
+          </li>
+          <li>
+            <span class="subject">Show validation errors beside each field</span>
+            <span class="meta">
+              <span class="project-details">
+                <span class="project"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.5 3.8 5.5 3.8 9S14.5 18.5 12 21c-2.5-2.5-3.8-5.5-3.8-9S9.5 5.5 12 3Z"/></svg>Coreframe</span>
+                <span class="changes">
+                  <span class="added" title="61 lines added">+61</span>
+                  <span class="removed" title="16 lines removed">−16</span>
+                </span>
+              </span>
+              <time datetime="2026-11-23T15:21" aria-label="19 hours ago" title="19 hours ago">19h</time>
+            </span>
+          </li>
+          <li>
+            <span class="subject">Preserve drafts when switching tasks</span>
+            <span class="meta">
+              <span class="project-details">
+                <span class="project"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 3.2A1.7 1.7 0 0 1 2.7 1.5H5l1.2 1.5h3A1.8 1.8 0 0 1 11 4.8v3.5A1.7 1.7 0 0 1 9.3 10H2.6A1.6 1.6 0 0 1 1 8.4Z"/><path d="M3.5 5.5h5.7A1.8 1.8 0 0 1 11 7.3"/></svg>Goddard</span>
+                <span class="changes">
+                  <span class="added" title="43 lines added">+43</span>
+                  <span class="removed" title="8 lines removed">−8</span>
+                </span>
+              </span>
+              <time datetime="2026-11-23T14:26" aria-label="20 hours ago" title="20 hours ago">20h</time>
+            </span>
+          </li>
+          <li>
+            <span class="subject">Show the project name on archived tasks</span>
+            <span class="meta">
+              <span class="project-details">
+                <span class="project"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 3.2A1.7 1.7 0 0 1 2.7 1.5H5l1.2 1.5h3A1.8 1.8 0 0 1 11 4.8v3.5A1.7 1.7 0 0 1 9.3 10H2.6A1.6 1.6 0 0 1 1 8.4Z"/><path d="M3.5 5.5h5.7A1.8 1.8 0 0 1 11 7.3"/></svg>Goddard</span>
+                <span class="changes">
+                  <span class="added" title="12 lines added">+12</span>
+                  <span class="removed" title="3 lines removed">−3</span>
+                </span>
+              </span>
+              <time datetime="2026-11-23T11:03" aria-label="1 day ago" title="1 day ago">1d</time>
+            </span>
+          </li>
+          <li>
+            <span class="subject">Retry paused work after reconnecting</span>
+            <span class="meta">
+              <span class="project-details">
+                <span class="project"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 3.2A1.7 1.7 0 0 1 2.7 1.5H5l1.2 1.5h3A1.8 1.8 0 0 1 11 4.8v3.5A1.7 1.7 0 0 1 9.3 10H2.6A1.6 1.6 0 0 1 1 8.4Z"/><path d="M3.5 5.5h5.7A1.8 1.8 0 0 1 11 7.3"/></svg>Goddard</span>
+                <span class="changes">
+                  <span class="added" title="58 lines added">+58</span>
+                  <span class="removed" title="12 lines removed">−12</span>
+                </span>
+              </span>
+              <time datetime="2026-11-23T09:38" aria-label="1 day ago" title="1 day ago">1d</time>
+            </span>
+          </li>
+          <li>
+            <span class="subject">Keep unread markers on restored tasks</span>
+            <span class="meta">
+              <span class="project-details">
+                <span class="project"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 3.2A1.7 1.7 0 0 1 2.7 1.5H5l1.2 1.5h3A1.8 1.8 0 0 1 11 4.8v3.5A1.7 1.7 0 0 1 9.3 10H2.6A1.6 1.6 0 0 1 1 8.4Z"/><path d="M3.5 5.5h5.7A1.8 1.8 0 0 1 11 7.3"/></svg>Goddard</span>
+                <span class="changes">
+                  <span class="added" title="23 lines added">+23</span>
+                  <span class="removed" title="5 lines removed">−5</span>
+                </span>
+              </span>
+              <time datetime="2026-11-22T15:21" aria-label="1 day ago" title="1 day ago">1d</time>
+            </span>
+          </li>
+          <li>
+            <span class="subject">Allow keyboard navigation in the project picker</span>
+            <span class="meta">
+              <span class="project-details">
+                <span class="project"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 3.2A1.7 1.7 0 0 1 2.7 1.5H5l1.2 1.5h3A1.8 1.8 0 0 1 11 4.8v3.5A1.7 1.7 0 0 1 9.3 10H2.6A1.6 1.6 0 0 1 1 8.4Z"/><path d="M3.5 5.5h5.7A1.8 1.8 0 0 1 11 7.3"/></svg>Goddard</span>
+                <span class="changes">
+                  <span class="added" title="39 lines added">+39</span>
+                  <span class="removed" title="6 lines removed">−6</span>
+                </span>
+              </span>
+              <time datetime="2026-11-22T11:14" aria-label="1 day ago" title="1 day ago">1d</time>
+            </span>
+          </li>
         </ul>
-        <button type="button" class="more" aria-label="Show more Goddard commits (200 in last 30d)" data-wireframe-id="show-more">Show more (200 in last 30d)</button>
-      </section>
-      <section class="group" aria-label="Coreframe commits" data-wireframe-id="coreframe">
-        <h2>Coreframe</h2>
-        <ul>
-          <li><span class="subject">Preserve search filters in shared links</span><span class="meta"><span>Inez</span><time datetime="2026-11-24T09:55">Today, 9:55 AM</time></span></li>
-          <li><span class="subject">Show validation errors beside each field</span><span class="meta"><span>Inez</span><time datetime="2026-11-23T15:21">Yesterday, 3:21 PM</time></span></li>
-        </ul>
-      </section>
+        <button type="button" class="more" data-wireframe-id="show-more">Show more (200 in last 30d)</button>
+      </div>
     </div>
   </section>
 
   <section class="panel" data-wireframe-screen="search" aria-label="Subject search · All projects"
-           data-wireframe-width="460" data-wireframe-height="330">
+           data-wireframe-width="460" data-wireframe-height="230">
     <nav class="tabs" aria-label="Boss panel tabs" data-wireframe-id="tabs">
       <button type="button">Tasks</button>
       <button type="button" aria-current="page">Commits</button>
@@ -87,20 +205,38 @@
         <option>Coreframe</option>
       </select>
     </div>
-    <div class="groups">
+    <div class="results">
       <p class="status">2 matching commits in the last 30 days</p>
-      <section class="group" aria-label="Coreframe search results" data-wireframe-id="coreframe">
-        <h2>Coreframe</h2>
+      <div class="feed" data-wireframe-id="commit-feed" aria-label="Matching commits">
         <ul>
-          <li><span class="subject">Preserve <mark>search</mark> filters in shared links</span><span class="meta"><span>Inez</span><time datetime="2026-11-24T09:55">Today, 9:55 AM</time></span></li>
+          <li>
+            <span class="subject">Preserve <mark>search</mark> filters in shared links</span>
+            <span class="meta">
+              <span class="project-details">
+                <span class="project"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.5 3.8 5.5 3.8 9S14.5 18.5 12 21c-2.5-2.5-3.8-5.5-3.8-9S9.5 5.5 12 3Z"/></svg>Coreframe</span>
+                <span class="changes">
+                  <span class="added" title="32 lines added">+32</span>
+                  <span class="removed" title="7 lines removed">−7</span>
+                </span>
+              </span>
+              <time datetime="2026-11-24T09:55" aria-label="1 hour ago" title="1 hour ago">1h</time>
+            </span>
+          </li>
+          <li>
+            <span class="subject">Keep <mark>search</mark> focus when results refresh</span>
+            <span class="meta">
+              <span class="project-details">
+                <span class="project"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 3.2A1.7 1.7 0 0 1 2.7 1.5H5l1.2 1.5h3A1.8 1.8 0 0 1 11 4.8v3.5A1.7 1.7 0 0 1 9.3 10H2.6A1.6 1.6 0 0 1 1 8.4Z"/><path d="M3.5 5.5h5.7A1.8 1.8 0 0 1 11 7.3"/></svg>Goddard</span>
+                <span class="changes">
+                  <span class="added" title="27 lines added">+27</span>
+                  <span class="removed" title="11 lines removed">−11</span>
+                </span>
+              </span>
+              <time datetime="2026-11-23T16:05" aria-label="19 hours ago" title="19 hours ago">19h</time>
+            </span>
+          </li>
         </ul>
-      </section>
-      <section class="group" aria-label="Goddard search results" data-wireframe-id="goddard">
-        <h2>Goddard</h2>
-        <ul>
-          <li><span class="subject">Keep <mark>search</mark> focus when results refresh</span><span class="meta"><span>Rin</span><time datetime="2026-11-23T16:05">Yesterday, 4:05 PM</time></span></li>
-        </ul>
-      </section>
+      </div>
     </div>
   </section>
 
@@ -118,7 +254,7 @@
         <option selected>Coreframe</option>
       </select>
     </div>
-    <div class="groups">
+    <div class="results">
       <p class="status" data-wireframe-id="no-results">No Coreframe commit subjects match “rotation” in the last 30 days.</p>
     </div>
   </section>
