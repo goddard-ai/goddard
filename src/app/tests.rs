@@ -11339,8 +11339,12 @@ mod live_employee_approvals {
             waku.state.boss_intro_dismissed = true;
             waku.request_session_activation(boss_id, SessionActivationTransition::Visit, cx);
             assert_eq!(
-                waku.right_panel_surfaces[..2],
-                [RightPanelSurface::Goals, RightPanelSurface::BossCommits]
+                waku.right_panel_surfaces[..3],
+                [
+                    RightPanelSurface::Goals,
+                    RightPanelSurface::Resources,
+                    RightPanelSurface::BossCommits,
+                ]
             );
             waku.set_right_panel_visible(true, cx);
             waku.right_panel_slide = None;
