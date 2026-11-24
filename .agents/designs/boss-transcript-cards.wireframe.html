@@ -90,6 +90,13 @@
       font-size: 12.5px;
       line-height: 1.4;
     }
+    .subject { color: var(--wf-text); }
+    .excerpt {
+      display: -webkit-box;
+      overflow: hidden;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+    }
     .hint { white-space: nowrap; }
     .answer { padding: 4px 10px 0; }
     .answer p { margin: 6px 0 0; }
@@ -113,51 +120,65 @@
   </style>
 </head>
 <body>
-  <!-- Summons retain the existing employee-card avatar, identity, status, and short preview.
-       Use the complete card as one focusable control. Summons open the employee.
+  <!-- Summons retain the existing employee-card avatar, identity, status, and job title.
+       Show up to two lines of the latest visible employee commentary, verbatim.
+       Update the preview live while the card is visible in the Boss transcript.
+       Omit the excerpt when no visible commentary exists. Summons open the employee.
        Queue and starting states reflect dispatch, while the role identifies the expected result.
        Assistant replies appear in the normal Boss response style. Selecting the reply reference
        jumps to its original prompt, even when other work intervened. -->
 
   <section class="transcript" data-wireframe-screen="summons" aria-label="Assistant and Actor summons"
-           data-wireframe-width="510" data-wireframe-height="280">
+           data-wireframe-width="510" data-wireframe-height="332">
     <p class="prompt" data-wireframe-id="assistant-prompt" aria-label="User’s question">Can I see tasks across all projects?</p>
     <button type="button" class="card" data-wireframe-id="assistant-summon"
-            aria-label="Open Mira’s Assistant task. Answer pending">
+            aria-label="Open Mira’s Assistant task. Answer pending" aria-describedby="assistant-live">
       <span class="mark avatar" aria-hidden="true">M</span>
       <span class="heading"><strong>Mira</strong><span class="role">Assistant</span></span>
       <span class="status"><i class="working" aria-hidden="true"></i>Answer pending</span>
-      <span class="detail">Check how the Tasks project filter works.</span>
+      <span class="detail" id="assistant-live">
+        <span class="subject">Check the Tasks project filter</span>
+        <span class="excerpt">I’ll check which projects the Tasks filter can include.</span>
+      </span>
     </button>
 
     <p class="prompt" data-wireframe-id="actor-prompt" aria-label="User’s request">Restore my project filter when I reopen the app.</p>
     <button type="button" class="card" data-wireframe-id="actor-summon"
-            aria-label="Open Lucas’s Actor task. In progress">
+            aria-label="Open Lucas’s Actor task. In progress" aria-describedby="actor-live">
       <span class="mark avatar" aria-hidden="true">L</span>
       <span class="heading"><strong>Lucas</strong><span class="role">Actor</span></span>
       <span class="status"><i class="working" aria-hidden="true"></i>In progress</span>
-      <span class="detail">Restore the Tasks project filter on launch.</span>
+      <span class="detail" id="actor-live">
+        <span class="subject">Restore the Tasks project filter on launch</span>
+        <span class="excerpt">I found where the filter is saved. I’m checking why it resets during launch.</span>
+      </span>
     </button>
   </section>
 
   <section class="transcript" data-wireframe-screen="reply" aria-label="Assistant reply after a newer request"
-           data-wireframe-width="510" data-wireframe-height="370">
+           data-wireframe-width="510" data-wireframe-height="410">
     <p class="prompt" data-wireframe-id="assistant-prompt" aria-label="User’s question">Can I see tasks across all projects?</p>
     <button type="button" class="card" data-wireframe-id="assistant-summon"
-            aria-label="Open Mira’s Assistant task. Answered">
+            aria-label="Open Mira’s Assistant task. Answered" aria-describedby="assistant-answered">
       <span class="mark avatar" aria-hidden="true">M</span>
       <span class="heading"><strong>Mira</strong><span class="role">Assistant</span></span>
       <span class="status"><span aria-hidden="true">✓</span>Answered</span>
-      <span class="detail">Check how the Tasks project filter works.</span>
+      <span class="detail" id="assistant-answered">
+        <span class="subject">Check the Tasks project filter</span>
+        <span class="excerpt">I’ve confirmed the filter options in the Tasks tab.</span>
+      </span>
     </button>
 
     <p class="prompt" data-wireframe-id="actor-prompt" aria-label="User’s request">Restore my project filter when I reopen the app.</p>
     <button type="button" class="card" data-wireframe-id="actor-summon"
-            aria-label="Open Lucas’s Actor task. In progress">
+            aria-label="Open Lucas’s Actor task. In progress" aria-describedby="actor-running">
       <span class="mark avatar" aria-hidden="true">L</span>
       <span class="heading"><strong>Lucas</strong><span class="role">Actor</span></span>
       <span class="status"><i class="working" aria-hidden="true"></i>In progress</span>
-      <span class="detail">Restore the Tasks project filter on launch.</span>
+      <span class="detail" id="actor-running">
+        <span class="subject">Restore the Tasks project filter on launch</span>
+        <span class="excerpt">I’m testing relaunch with a project selected.</span>
+      </span>
     </button>
     <div class="answer" data-wireframe-id="assistant-answer" aria-label="Boss reply to the earlier question">
       <button type="button" class="reply-to" data-wireframe-id="reply-reference"
@@ -171,22 +192,23 @@
   <section class="transcript" data-wireframe-screen="queued" aria-label="Summons waiting to start"
            data-wireframe-width="510" data-wireframe-height="190">
     <button type="button" class="card" data-wireframe-id="queued-assistant"
-            aria-label="Open Mira’s Assistant task. Queued">
+            aria-label="Open Mira’s Assistant task. Queued" aria-describedby="assistant-queued">
       <span class="mark avatar" aria-hidden="true">M</span>
       <span class="heading"><strong>Mira</strong><span class="role">Assistant</span></span>
       <span class="status"><i aria-hidden="true"></i>Queued</span>
-      <span class="detail">Check how the Tasks project filter works.</span>
+      <span class="detail subject" id="assistant-queued">Check the Tasks project filter</span>
     </button>
     <button type="button" class="card" data-wireframe-id="queued-actor"
-            aria-label="Open Lucas’s Actor task. Queued">
+            aria-label="Open Lucas’s Actor task. Queued" aria-describedby="actor-queued">
       <span class="mark avatar" aria-hidden="true">L</span>
       <span class="heading"><strong>Lucas</strong><span class="role">Actor</span></span>
       <span class="status"><i aria-hidden="true"></i>Queued</span>
-      <span class="detail">Restore the Tasks project filter on launch.</span>
+      <span class="detail subject" id="actor-queued">Restore the Tasks project filter on launch</span>
     </button>
   </section>
 
-  <!-- Use a decision card when Boss has acted on a blocker. Open the Actor’s
+  <!-- Show the original blocker text and the action Boss took. For a direction
+       sent to the Actor, use the original instruction. Open the Actor’s
        conversation at the blocker. If user input is needed, Boss asks directly. -->
   <section class="transcript" data-wireframe-screen="decision" aria-label="Decision on an Actor blocker"
            data-wireframe-width="510" data-wireframe-height="150">
@@ -195,13 +217,17 @@
       <span class="mark" aria-hidden="true">↳</span>
       <span class="heading"><strong>Boss decision</strong><span class="role">Lucas</span></span>
       <span class="hint">View blocker <span aria-hidden="true">›</span></span>
-      <span class="detail" id="decision-detail">The saved project is missing. Boss told Lucas to fall back to All projects.</span>
+      <span class="detail" id="decision-detail">
+        <span class="excerpt"><strong class="subject">Blocker</strong> · The saved project no longer exists.</span>
+        <span class="excerpt"><strong class="subject">Instruction sent</strong> · Fall back to All projects.</span>
+      </span>
     </button>
   </section>
 
-  <!-- Outcome and handoff cards are notices in the transcript. The handoff card
-       links to the existing Tasks item and reflects its resolution. An outcome
-       notification appears after the outcome itself is accepted as complete. -->
+  <!-- Use the Tasks row’s job title and project. Add its outcome title when it
+       helps distinguish the work. Link to the existing entry in Needs handoff.
+       A completion card uses the title of the outcome that closed. Keep
+       completion evidence in the outcome detail. -->
   <section class="transcript" data-wireframe-screen="handoff" aria-label="Needs handoff"
            data-wireframe-width="510" data-wireframe-height="150">
     <button type="button" class="card" data-wireframe-id="needs-handoff"
@@ -210,8 +236,8 @@
       <span class="heading"><strong>Needs handoff</strong></span>
       <span class="hint">View in Tasks <span aria-hidden="true">›</span></span>
       <span class="detail">
-        <span>Restore the Tasks project filter</span>
-        <span id="handoff-detail">Lucas committed the fix. It still needs submission.</span>
+        <span class="subject">Fix project filter restoration on launch</span>
+        <span id="handoff-detail">goddard · Restore the Tasks project filter</span>
       </span>
     </button>
   </section>
@@ -219,14 +245,11 @@
   <section class="transcript" data-wireframe-screen="completed" aria-label="Outcome completed"
            data-wireframe-width="510" data-wireframe-height="150">
     <button type="button" class="card" data-wireframe-id="outcome-completed"
-            aria-label="View the completed outcome, Restore the Tasks project filter" aria-describedby="outcome-detail">
+            aria-label="View the completed outcome, Restore the Tasks project filter">
       <span class="mark" aria-hidden="true">✓</span>
       <span class="heading"><strong>Outcome completed</strong></span>
       <span class="hint">View outcome <span aria-hidden="true">›</span></span>
-      <span class="detail">
-        <span>Restore the Tasks project filter</span>
-        <span id="outcome-detail">The selected project is restored after relaunch. Verified in a fresh app launch.</span>
-      </span>
+      <span class="detail subject">Restore the Tasks project filter</span>
     </button>
   </section>
 </body>
