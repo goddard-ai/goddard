@@ -1333,7 +1333,7 @@ jev.auto_routing_picker: 在模型选择器中显示
 jev.auto_routing_default: 强制设为默认模型
 jev.auto_routing_disabled: 已禁用
 jev.status_markers_title: 轮次状态标记
-jev.status_markers_description: 当助手轮次结束时，评估模型会按固定标记集为其打分 — 已完成、等待输入、未验证、部分完成、受阻、失败、已偏离 — 达到阈值的标记会以标签形式显示在回复下方。
+jev.status_markers_description: 助手结束一轮后，Jev 会评估结果。回复下方的状态标签可显示工作是否完成、是否需要你的帮助或是否有未解决的错误。
 jev.suggested_actions_title: 建议操作
 jev.suggested_actions_description: 助手轮次结束后，评估模型会预测你的下一步（后续提示词、Git 操作、会话管理）并以标签形式给出建议。自动执行仍需逐项开启。
 jev.group_prompts: 提示词
@@ -1356,6 +1356,8 @@ suggestions.add_details: 补充信息
 suggestions.choose_manually: 输入选择
 suggestions.keep_going: 继续
 suggestions.done: 已完成 — 请继续。
+suggestions.run_named_check: "运行 %{check}"
+suggestions.named_check_to_run: "请执行此项检查：`%{check}`"
 suggestions.run_tests: 运行测试
 suggestions.fix_errors: 修复剩余错误
 suggestions.commit_changes: 提交这些更改
@@ -2656,7 +2658,7 @@ routing.feature_route_effort_description: 在路由接管会话期间为每个�
 routing.feature_route_phase: 阶段判定
 routing.feature_route_phase_description: 判断分阶段会话是仍在规划还是已停滞
 routing.feature_turn_status: 回合状态标记
-routing.feature_turn_status_description: 判定每个已结束轮次的收尾状态，并标记未验证或偏离等问题
+routing.feature_turn_status_description: 评估每轮的结束状态，并标记未解决的错误或偏离任务等问题
 routing.checkpoint: 正在保存检查点…
 routing.in_progress: 正在路由任务…
 routing.workspace: 正在准备工作区…
@@ -2928,7 +2930,6 @@ status_markers.needs_review: 待复核
 status_markers.partial: 部分完成
 status_markers.needs_continuation: 需要继续
 status_markers.thrash: 反复试错
-status_markers.unverified: 未验证
 phase.planning: 规划中
 sync_branch.busy: 另一个 Git 操作仍在运行
 sync_branch.current: 当前分支
@@ -3717,8 +3718,8 @@ suggestions.actions_enabled_count: "已启用 %{enabled} 项操作，共 %{total
 suggestions.action_on: "开启"
 suggestions.action_off: "关闭"
 suggestions.action_disabled: "已关闭 — 不会建议。启用后：%{description}"
-suggestions.action_run_tests: "文件更改后，Jev 会判断是否建议运行测试。当状态标记表明缺少测试时也会提供此建议。"
-suggestions.action_fix_errors: "命令或工具失败后，Jev 会判断是否建议修复。当状态标记表明仍有未解决的错误时也会提供此建议。"
+suggestions.action_run_tests: "文件更改后，Jev 会判断是否建议运行测试。当本轮明确指出助手可以运行的相关检查时，也会提供此建议。"
+suggestions.action_fix_errors: "命令或工具失败后，Jev 会判断是否建议修复。当助手可以处理未解决的错误时，也会提供此建议。"
 suggestions.action_commit_changes: "文件更改后，Jev 会判断是否请代理提交工作。"
 suggestions.action_add_tests: "文件更改后，Jev 会判断下一步是否应请代理添加测试。"
 suggestions.action_review_changes: "文件更改后，Jev 会判断是否请代理审查工作。"

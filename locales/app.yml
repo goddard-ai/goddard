@@ -1230,8 +1230,6 @@ status_markers.action_needed:
   en: Help requested
 status_markers.aligned:
   en: Aligned
-status_markers.unverified:
-  en: Unverified
 status_markers.partial:
   en: Partial
 status_markers.needs_continuation:
@@ -1383,7 +1381,7 @@ routing.feature_paste_classification:
 routing.feature_evaluate_description:
   en: Calls logged without a feature tag
 routing.feature_turn_status_description:
-  en: Scores each settled turn's ending and flags issues like unverified work or drift
+  en: Scores how each turn ended and flags issues such as unresolved errors or drift
 routing.feature_route_description:
   en: Classifies a new task's first prompt into a routing class
 routing.feature_route_effort_description:
@@ -1457,7 +1455,7 @@ jev.title_rewrites_description:
 jev.status_markers_title:
   en: Turn status markers
 jev.status_markers_description:
-  en: When an assistant turn ends, the evaluation model scores it against a fixed marker set — complete, awaiting input, unverified, partial, blocked, failed, drifted — and markers that clear their threshold appear as chips under the response.
+  en: When an assistant turn ends, Jev evaluates the outcome. Status badges below the response can show whether work is complete, needs your help, or has unresolved errors.
 jev.suggested_actions_title:
   en: Suggested actions
 jev.suggested_actions_description:
@@ -3863,9 +3861,9 @@ suggestions.action_off:
 suggestions.action_disabled:
   en: "Off — not suggested. When enabled: %{description}"
 suggestions.action_run_tests:
-  en: "After files change, Jev considers whether to suggest tests. Also offered when status markers indicate testing is missing."
+  en: "After files change, Jev considers whether to suggest tests. Also offered when a turn names a relevant check the assistant can run."
 suggestions.action_fix_errors:
-  en: "After a command or tool fails, Jev considers whether to suggest a fix. Also offered when status markers indicate unresolved errors."
+  en: "After a command or tool fails, Jev considers whether to suggest a fix. Also offered when the assistant can work on an unresolved error."
 suggestions.action_commit_changes:
   en: "After files change, Jev considers whether to ask the agent to commit the work."
 suggestions.action_add_tests:
@@ -3934,6 +3932,10 @@ suggestions.keep_going:
   en: Continue
 suggestions.done:
   en: Done — continue.
+suggestions.run_named_check:
+  en: "Run %{check}"
+suggestions.named_check_to_run:
+  en: "Run this specific check: `%{check}`"
 suggestions.run_tests:
   en: Run the tests
 suggestions.fix_errors:

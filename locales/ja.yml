@@ -1361,7 +1361,7 @@ jev.auto_routing_picker: モデルピッカーに表示
 jev.auto_routing_default: デフォルトモデルとして強制
 jev.auto_routing_disabled: 無効
 jev.status_markers_title: ターンステータスマーカー
-jev.status_markers_description: アシスタントのターンが終わると、評価モデルが固定のマーカーセット（完了、入力待ち、未検証、一部完了、ブロック中、失敗、脱線）で採点し、しきい値を超えたマーカーが応答の下にチップとして表示されます。
+jev.status_markers_description: アシスタントのターンが終わると、Jev が結果を評価します。応答の下に、完了、ユーザーの対応が必要、未解決のエラーなどの状態が表示されます。
 jev.suggested_actions_title: 提案アクション
 jev.suggested_actions_description: アシスタントのターンが終わると、評価モデルが次の行動（フォローアッププロンプト、Git 操作、セッション管理）を予測し、チップとして提案します。自動実行はアクションごとのオプトインのままです。
 jev.group_prompts: プロンプト
@@ -1384,6 +1384,8 @@ suggestions.add_details: 詳細を入力
 suggestions.choose_manually: 選択を入力
 suggestions.keep_going: 続ける
 suggestions.done: 完了しました — 続けてください。
+suggestions.run_named_check: "%{check} を実行"
+suggestions.named_check_to_run: "次の確認を実行してください：`%{check}`"
 suggestions.run_tests: テストを実行
 suggestions.fix_errors: 残りのエラーを修正
 suggestions.commit_changes: 変更をコミット
@@ -2704,7 +2706,7 @@ routing.feature_route_effort_description: ルーティングがセッション�
 routing.feature_route_phase: フェーズ判定
 routing.feature_route_phase_description: フェーズ分けされたセッションがまだ計画中か停滞しているかを判定します
 routing.feature_turn_status: ターン状態マーカー
-routing.feature_turn_status_description: 確定した各ターンの終了状態を採点し、未検証や逸脱などの問題にフラグを立てます
+routing.feature_turn_status_description: 各ターンの終了状態を評価し、未解決のエラーや脱線などを検出します
 routing.checkpoint: チェックポイントを保存中…
 routing.in_progress: タスクを振り分け中…
 routing.workspace: ワークスペースを準備中…
@@ -2976,7 +2978,6 @@ status_markers.needs_review: 要レビュー
 status_markers.partial: 一部完了
 status_markers.needs_continuation: 続行が必要
 status_markers.thrash: 空回り
-status_markers.unverified: 未検証
 phase.planning: 計画中
 sync_branch.busy: 別の Git 操作がまだ実行中です
 sync_branch.current: 現在のブランチ
@@ -3766,8 +3767,8 @@ suggestions.actions_enabled_count: "%{total}件中%{enabled}件のアクショ�
 suggestions.action_on: "オン"
 suggestions.action_off: "オフ"
 suggestions.action_disabled: "オフ — 提案されません。有効にした場合：%{description}"
-suggestions.action_run_tests: "ファイルの変更後、Jev がテストを提案するか判断します。ステータスマーカーがテストの不足を示す場合にも提案されます。"
-suggestions.action_fix_errors: "コマンドやツールの失敗後、Jev が修正を提案するか判断します。ステータスマーカーが未解決のエラーを示す場合にも提案されます。"
+suggestions.action_run_tests: "ファイルの変更後、Jev がテストを提案するか判断します。実行できる確認項目がターンで具体的に示された場合にも提案されます。"
+suggestions.action_fix_errors: "コマンドやツールの失敗後、Jev が修正を提案するか判断します。アシスタントが未解決のエラーに対応できる場合にも提案されます。"
 suggestions.action_commit_changes: "ファイルの変更後、Jev が作業のコミットをエージェントに依頼するか判断します。"
 suggestions.action_add_tests: "ファイルの変更後、Jev が次のステップとしてテストの追加をエージェントに依頼するか判断します。"
 suggestions.action_review_changes: "ファイルの変更後、Jev が作業のレビューをエージェントに依頼するか判断します。"

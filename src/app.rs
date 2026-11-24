@@ -3371,7 +3371,7 @@ pub struct Waku {
     friends_probe_generation: Cell<u64>,
     /// Turn-status-marker evaluations answered by the daemon, keyed by turn.
     /// Runtime-only: the decision log is the durable record of these calls.
-    turn_status_markers: HashMap<Uuid, waku_protocol::eval::Evaluation>,
+    turn_status_markers: HashMap<Uuid, status_markers::StatusMarkerVerdict>,
     turn_status_suggestions: HashMap<Uuid, Vec<status_markers::StatusSuggestedAction>>,
     /// Turns that settled while their session was off screen, queued as
     /// (turn, finish-summary) pairs per session until it is next opened.
@@ -3383,8 +3383,8 @@ pub struct Waku {
     /// Turns with an evaluation in flight, so a queued drain cannot double-
     /// request a turn whose answer is still outstanding.
     status_marker_in_flight: HashSet<Uuid>,
-    status_marker_tx: Sender<(Uuid, Result<waku_protocol::eval::Evaluation, String>)>,
-    status_marker_events: Receiver<(Uuid, Result<waku_protocol::eval::Evaluation, String>)>,
+    status_marker_tx: Sender<(Uuid, Result<status_markers::StatusMarkerVerdict, String>)>,
+    status_marker_events: Receiver<(Uuid, Result<status_markers::StatusMarkerVerdict, String>)>,
     title_quality_in_flight: HashSet<Uuid>,
     title_quality_tx: Sender<(Uuid, String, Option<String>)>,
     title_quality_events: Receiver<(Uuid, String, Option<String>)>,
