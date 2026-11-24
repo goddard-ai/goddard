@@ -20338,7 +20338,7 @@ fn employee_history_search_reaches_itself_and_supervised_only() {
 }
 
 #[test]
-fn boss_resource_management_rejects_task_credentials_before_activation() {
+fn boss_resource_management_rejects_task_credentials() {
     let root = std::env::temp_dir().join(format!("boss-resource-auth-{}", Uuid::new_v4()));
     let settings = DaemonSettingsStore::open(root.join("settings.json")).unwrap();
     let mut document = settings.get();
@@ -20346,6 +20346,7 @@ fn boss_resource_management_rejects_task_credentials_before_activation() {
     settings.replace(document).unwrap();
     let (backend, boss_id) = surface_test_backend(&root);
     backend.boss.set_session_id(boss_id).unwrap();
+    let was_active = backend.boss.is_active();
     for operation in [
         BossOperation::ResourceStatus,
         BossOperation::ClearResourceLock {
@@ -20357,7 +20358,7 @@ fn boss_resource_management_rejects_task_credentials_before_activation() {
             .unwrap_err();
         assert!(error.to_string().contains("only a human"));
     }
-    assert!(!backend.boss.is_active());
+    assert_eq!(backend.boss.is_active(), was_active);
     drop(backend);
     std::fs::remove_dir_all(root).unwrap();
 }
