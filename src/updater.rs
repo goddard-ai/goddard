@@ -843,16 +843,24 @@ mod macos {
         use objc2::ClassType;
 
         #[test]
-        #[ignore = "requires a packaged debug app with Sparkle"]
+        #[ignore = "requires a packaged app with Sparkle"]
         fn routing_user_driver_satisfies_sparkle_protocols() {
-            // The dev watcher keeps the launchable bundle under the dev data
-            // dir, not target/ (see stableDir in scripts/dev.ts).
-            let data_dir = std::env::var_os("GODDARD_DATA_DIR")
+            let app_bundle = std::env::var_os("GODDARD_TEST_APP_BUNDLE")
                 .map(std::path::PathBuf::from)
-                .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("temp"));
-            let library = data_dir
-                .join("debug/Goddard Debug.app/Contents/Frameworks/Sparkle.framework/Sparkle");
-            assert!(library.exists(), "packaged debug app must contain Sparkle");
+                .unwrap_or_else(|| {
+                    let data_dir = std::env::var_os("GODDARD_DATA_DIR")
+                        .map(std::path::PathBuf::from)
+                        .unwrap_or_else(|| {
+                            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("temp")
+                        });
+                    data_dir.join("debug/Goddard Debug.app")
+                });
+            let library = app_bundle.join("Contents/Frameworks/Sparkle.framework/Sparkle");
+            assert!(
+                library.exists(),
+                "packaged app must contain Sparkle at {}",
+                library.display()
+            );
 
             let library_c =
                 std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(library.as_os_str()))

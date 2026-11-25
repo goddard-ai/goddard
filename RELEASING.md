@@ -13,7 +13,7 @@ what is published. `dev` is a rough checkpoint branch and may be broken or
 unfinished. Published release tags identify exactly what shipped.
 
 Fast CI on `dev` prepares one draft release PR. Mark it ready to freeze the
-candidate and run the full test matrix. Merging that PR builds a draft GitHub
+candidate and run the release checks. Merging that PR builds a draft GitHub
 release for human inspection. Publication remains a human action.
 `bun run release` only builds local artifacts.
 
@@ -115,8 +115,7 @@ secrets; no local rclone configuration is required.
 
 1. **Wait for Fast CI on `dev`.** A successful push run creates or updates
    the draft `release/next` PR into `main`. Failed checkpoints are not promoted.
-   Fast CI runs a Linux workspace check, protocol generation checks, TypeScript
-   checks and tests, and release-automation tests.
+   Fast CI checks the Rust workspace and generated protocol bindings on Linux.
 2. **Review the entire candidate.** Passing CI does not mean all included
    features are finished. The PR preserves the source commits, merges current
    `main`, proposes the next minor version before 1.0 or patch version after
@@ -124,8 +123,11 @@ secrets; no local rclone configuration is required.
    version from `dev`), updates `Cargo.lock`, and folds desktop and mobile
    changelog fragments. Inspect the version, notes, and complete diff. Until
    1.0, patch releases are reserved for deliberate hotfix version bumps.
-3. **Mark ready for review.** Automatic updates stop. The macOS, Linux, and
-   Windows workspace test matrix runs. New `dev` checkpoints do not change
+3. **Mark ready for review.** Automatic updates stop. Linux runs the full Rust
+   workspace suite. macOS and Windows link the shipped Rust binaries and run
+   focused native tests. For cross-platform diagnosis, manually run the
+   **Tests** workflow with **Run the full Rust workspace suite on macOS and
+   Windows** enabled. New `dev` checkpoints do not change
    this candidate. Deliberate fixes pushed to `release/next` rerun checks;
    check both the code and release notes again before merging. Making the PR
    a draft again permits automatic updates only while its head is still an

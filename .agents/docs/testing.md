@@ -31,6 +31,18 @@
 
 - Report verification gaps and provide concrete manual steps when automated verification is unavailable.
 
+## Release CI
+
+- Run shared Rust behavior and Linux-native tests once in the Linux workspace suite.
+- Use [the native test list](../../scripts/test-native.sh) for OS-specific
+  behavior on macOS and Windows. Add an entry when a test covers a distinct
+  host contract or exercises code that the Linux suite cannot reach. A
+  platform-specific fixture alone does not require a second run.
+- Use a named Cargo test target or a scoped test filter. The native runner
+  fails when a filter stops matching passing tests. Run the **Tests**
+  workflow manually with `full_native_suite` to investigate broader
+  cross-platform coverage.
+
 ## Focused verification gaps
 
 Source-text assertions cannot prove keyboard operation, layout, or the absence
@@ -71,7 +83,7 @@ or file finder rendering:
   development environment.
 - Sparkle protocol registration requires macOS and a packaged debug app. After
   the existing dev watcher has built the bundle, run
-  `cargo test --bin goddard routing_user_driver_satisfies_sparkle_protocols -- --ignored`.
+  `cargo test -p waku --lib routing_user_driver_satisfies_sparkle_protocols -- --ignored`.
   Set `CARGO_TARGET_DIR` to the watcher's target directory if it is customized.
-  This explicitly ignored check fails when the framework is absent; ordinary
-  test runs do not verify the packaged framework's protocol compatibility.
+  Release CI runs the same check against the freshly packaged release app
+  using `GODDARD_TEST_APP_BUNDLE`.

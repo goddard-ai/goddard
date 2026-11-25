@@ -415,6 +415,11 @@ jobs:
           SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
         run: bun run release --local
 
+      - name: Check the packaged Sparkle protocol
+        run: >-
+          GODDARD_TEST_APP_BUNDLE="${CARGO_TARGET_DIR:-target}/release/Goddard.app"
+          bash scripts/test-native.sh macOS-bundle
+
       - name: Package goddard-daemon
         run: ./scripts/bundle-daemon.sh
 

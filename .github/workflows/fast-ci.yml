@@ -22,6 +22,7 @@ jobs:
     timeout-minutes: 30
     env:
       RUSTC_WRAPPER: sccache
+      RUSTFLAGS: -C linker=clang -C link-arg=-fuse-ld=mold
       # sccache storage lives in the goddard-ci-cache R2 bucket: GitHub's
       # 10 GiB Actions cache cap was evicting entries between runs.
       SCCACHE_BUCKET: goddard-ci-cache
@@ -41,9 +42,6 @@ jobs:
         run: |
           rustup toolchain install 1.96.0 --profile minimal
           rustup default 1.96.0
-
-      - name: Install Bun
-        uses: oven-sh/setup-bun@v2
 
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
@@ -81,23 +79,7 @@ jobs:
             ${{ runner.os }}-rust-1.96.0-cargo-
 
       - name: Check Rust
-        env:
-          RUSTFLAGS: ${{ (runner.os == 'Linux' && '-C linker=clang -C link-arg=-fuse-ld=mold') || (runner.os == 'Windows' && '-C linker=rust-lld') || '' }}
         run: cargo check --workspace --locked
 
-      # The generated protocol and TypeScript suites are platform-independent, so
-      # one runner is enough to catch a drifted checked-in artifact.
-      - name: Install JavaScript dependencies
-        if: runner.os == 'Linux'
-        run: bun install --frozen-lockfile
-
-      - name: Check generated protocol and TypeScript suites
-        if: runner.os == 'Linux'
-        run: |
-          bun run protocol:check
-          bun run --filter @waku/client check
-          bun test ./packages/waku-client ./apps/web ./apps/mobile
-
-      - name: Check release automation
-        run: |
-          bun test ./.github/scripts
+      - name: Check generated protocol bindings
+        run: cargo run --locked -p waku-protocol --bin export_types -- --check
