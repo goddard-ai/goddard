@@ -533,7 +533,7 @@ impl Executor {
 }
 
 #[cfg(test)]
-mod tests {
+mod host_tests {
     use super::*;
     use crate::git_commit::{git_stdout, git_success};
     use std::sync::mpsc;

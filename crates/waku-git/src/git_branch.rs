@@ -588,7 +588,7 @@ fn command_error(output: &Output) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+mod host_tests {
     use super::*;
     use uuid::Uuid;
 
@@ -741,7 +741,7 @@ mod tests {
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
-                    "git_branch::tests::focused_inspection_skips_worktree_scans",
+                    "git_branch::host_tests::focused_inspection_skips_worktree_scans",
                     "--nocapture",
                 ])
                 .env(CHILD_REPOSITORY, &repository)

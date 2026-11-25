@@ -33,15 +33,28 @@
 
 ## Release CI
 
-- Run shared Rust behavior and Linux-native tests once in the Linux workspace suite.
-- Use [the native test list](../../scripts/test-native.sh) for OS-specific
-  behavior on macOS and Windows. Add an entry when a test covers a distinct
-  host contract or exercises code that the Linux suite cannot reach. A
-  platform-specific fixture alone does not require a second run.
+- Use `logic_tests` for cases that exercise in-memory behavior with explicit
+  inputs. Examples include parsing a saved crash report, formatting command
+  arguments, and verifying a fixed signature. Compile portable helpers into
+  the shared test suite even when their production caller is platform-specific.
+- Use `host_tests` when a test or any helper needs the filesystem, environment,
+  clock, system randomness, sockets, subprocesses, or external tools. A
+  temporary repository created through a fixture still runs real Git. Run
+  shared logic, host-backed integration tests, and Linux-native tests in the
+  Linux workspace suite.
+- Use [the native test list](../../scripts/test-native.sh) for contracts that
+  need a specific host. Prefer explicit selectors or a `native_tests` module
+  with a host-specific purpose. Keep representative Git tests here when
+  they exercise actual platform differences such as symlink resolution,
+  worktree paths, or Windows checkout behavior.
 - Use a named Cargo test target or a scoped test filter. The native runner
   fails when a filter stops matching passing tests. Run the **Tests**
   workflow manually with `full_native_suite` to investigate broader
   cross-platform coverage.
+
+Run `cargo test --locked -p waku-git --lib logic_tests::` for Git-related
+logic and `cargo test --locked -p waku-git --lib host_tests::` for tests
+that create real repositories or run Git.
 
 ## Focused verification gaps
 

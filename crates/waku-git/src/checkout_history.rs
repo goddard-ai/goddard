@@ -153,7 +153,7 @@ fn graph_metadata(path: &Path) -> anyhow::Result<Option<Vec<u8>>> {
 }
 
 #[cfg(test)]
-mod tests {
+mod host_tests {
     use super::*;
     use uuid::Uuid;
 

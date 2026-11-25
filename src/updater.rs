@@ -46,6 +46,54 @@ pub enum UpdaterEvent {
     QuitAndInstall,
 }
 
+#[cfg(any(test, target_os = "macos"))]
+mod preview {
+    use std::cell::Cell;
+
+    use super::{UpdateStatus, UpdaterEvent};
+
+    pub(super) fn set_status(
+        status: &Cell<UpdateStatus>,
+        events: Option<&smol::channel::Sender<UpdaterEvent>>,
+        next: UpdateStatus,
+    ) {
+        if status.replace(next) != next
+            && let Some(events) = events
+        {
+            let _ = events.try_send(UpdaterEvent::StatusChanged(next));
+        }
+    }
+
+    pub(super) fn install_available_update(
+        status: &Cell<UpdateStatus>,
+        events: Option<&smol::channel::Sender<UpdaterEvent>>,
+    ) -> bool {
+        if events.is_some() && status.get() == UpdateStatus::Available {
+            set_status(status, events, UpdateStatus::Updating);
+            true
+        } else {
+            false
+        }
+    }
+
+    #[cfg(test)]
+    mod logic_tests {
+        use super::*;
+
+        #[test]
+        fn preview_update_switches_from_available_to_spinner() {
+            let status = Cell::new(UpdateStatus::Available);
+            let (sender, events) = smol::channel::unbounded();
+            assert!(install_available_update(&status, Some(&sender)));
+            assert_eq!(status.get(), UpdateStatus::Updating);
+            assert!(matches!(
+                events.try_recv(),
+                Ok(UpdaterEvent::StatusChanged(UpdateStatus::Updating))
+            ));
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod macos {
     use std::cell::{Cell, RefCell};
@@ -60,7 +108,7 @@ mod macos {
     };
     use objc2_foundation::NSString;
 
-    use super::{UpdateStatus, UpdaterEvent};
+    use super::{UpdateStatus, UpdaterEvent, preview};
     use waku_client::persistence::{UpdateChannel, load_update_channel};
 
     const USER_UPDATE_CHOICE_INSTALL: isize = 1;
@@ -724,13 +772,21 @@ mod macos {
                 // Preview mode fakes only the automatic result. Hide that
                 // placeholder before handing the explicit action to Sparkle.
                 if self.preview_events.is_some() {
-                    self.set_preview_status(UpdateStatus::Idle);
+                    preview::set_status(
+                        &self.status,
+                        self.preview_events.as_ref(),
+                        UpdateStatus::Idle,
+                    );
                 }
                 if let Some(user_driver) = &self.user_driver {
                     user_driver.request_standard_check(updater);
                 }
             } else {
-                self.set_preview_status(UpdateStatus::Available);
+                preview::set_status(
+                    &self.status,
+                    self.preview_events.as_ref(),
+                    UpdateStatus::Available,
+                );
             }
         }
 
@@ -742,12 +798,7 @@ mod macos {
             {
                 return true;
             }
-            if self.preview_events.is_some() && self.status.get() == UpdateStatus::Available {
-                self.set_preview_status(UpdateStatus::Updating);
-                true
-            } else {
-                false
-            }
+            preview::install_available_update(&self.status, self.preview_events.as_ref())
         }
 
         pub fn status(&self) -> UpdateStatus {
@@ -789,27 +840,6 @@ mod macos {
                     unsafe { msg_send![&**updater, setAutomaticallyChecksForUpdates: enabled] };
             }
         }
-
-        #[cfg(test)]
-        fn preview() -> Self {
-            let status = Rc::new(Cell::new(UpdateStatus::Available));
-            let (preview_events, events) = smol::channel::unbounded();
-            Self {
-                updater: None,
-                user_driver: None,
-                status,
-                events,
-                preview_events: Some(preview_events),
-            }
-        }
-
-        fn set_preview_status(&self, status: UpdateStatus) {
-            if self.status.replace(status) != status
-                && let Some(events) = &self.preview_events
-            {
-                let _ = events.try_send(UpdaterEvent::StatusChanged(status));
-            }
-        }
     }
 
     /// `Some` when the channel serves its own feed, `None` when the bundle's
@@ -838,7 +868,7 @@ mod macos {
     }
 
     #[cfg(test)]
-    mod tests {
+    mod native_tests {
         use super::*;
         use objc2::ClassType;
 
@@ -871,18 +901,6 @@ mod macos {
             // Registration validates every required SPUUserDriver selector
             // against the live protocol and panics if one is misplaced.
             let _ = UserDriver::class();
-        }
-
-        #[test]
-        fn preview_update_switches_from_available_to_spinner() {
-            let updater = Updater::preview();
-            assert_eq!(updater.status(), UpdateStatus::Available);
-            assert!(updater.install_available_update());
-            assert_eq!(updater.status(), UpdateStatus::Updating);
-            assert!(matches!(
-                updater.events().try_recv(),
-                Ok(UpdaterEvent::StatusChanged(UpdateStatus::Updating))
-            ));
         }
     }
 }
@@ -1036,6 +1054,72 @@ mod feed {
     }
 }
 
+#[cfg(any(test, target_os = "linux", target_os = "windows"))]
+mod signature {
+    use base64::Engine as _;
+    use ed25519_dalek::{Signature, VerifyingKey};
+
+    /// Read out of `resources/Info.plist` by the build script, so every updater
+    /// trusts the same key.
+    const PUBLIC_ED_KEY: &str = env!("GODDARD_SPARKLE_PUBLIC_ED_KEY");
+
+    pub(super) fn verifying_key() -> Option<VerifyingKey> {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(PUBLIC_ED_KEY.trim())
+            .ok()?;
+        VerifyingKey::from_bytes(&<[u8; 32]>::try_from(bytes).ok()?).ok()
+    }
+
+    pub(super) fn decode_signature(encoded: &str) -> anyhow::Result<Signature> {
+        base64::engine::general_purpose::STANDARD
+            .decode(encoded.trim())
+            .ok()
+            .and_then(|bytes| <[u8; 64]>::try_from(bytes).ok())
+            .map(|bytes| Signature::from_bytes(&bytes))
+            .ok_or_else(|| anyhow::anyhow!("update signature is malformed"))
+    }
+
+    #[cfg(test)]
+    mod logic_tests {
+        use super::*;
+
+        #[test]
+        fn the_embedded_public_key_is_a_usable_ed25519_key() {
+            assert!(verifying_key().is_some());
+        }
+
+        /// The interop the whole update path rests on: macOS signs with
+        /// Sparkle's `sign_update`, Windows releases sign with Node's Ed25519
+        /// in `scripts/appcast-windows.ts`, and this verifies both. The vector
+        /// below came from that script with a throwaway key.
+        #[test]
+        fn a_signature_from_the_release_script_verifies_here() {
+            const PUBLIC: &str = "JMzgAP64e3nwnTXiFhOPL02EctNN7lLMV+wwkaBZulU=";
+            const SIGNATURE: &str = "9/YmWayjUG5td2E4C3MG7G+l7hoIeYDNSGn5Fp0NxEZ7W1t/vjVTCLxjHEQPRi3q6lfUTR8sTMoEuvQN0v95Ag==";
+            const PAYLOAD: &[u8] = b"Goddard-0.0.0-x86_64-Setup.exe contents";
+
+            let decode = |value: &str| {
+                base64::engine::general_purpose::STANDARD
+                    .decode(value)
+                    .expect("test vector is valid base64")
+            };
+            let key = VerifyingKey::from_bytes(
+                &<[u8; 32]>::try_from(decode(PUBLIC)).expect("32-byte public key"),
+            )
+            .expect("test vector is a valid key");
+            let signature = decode_signature(SIGNATURE).unwrap();
+
+            key.verify_strict(PAYLOAD, &signature)
+                .expect("a release-script signature must verify");
+            assert!(
+                key.verify_strict(b"tampered installer", &signature)
+                    .is_err(),
+                "a modified download must not verify"
+            );
+        }
+    }
+}
+
 /// In-app updates on Windows.
 ///
 /// There is no Sparkle to hand the work to, so this module runs the same
@@ -1055,10 +1139,8 @@ mod windows {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
-    use base64::Engine as _;
-    use ed25519_dalek::{Signature, VerifyingKey};
-
     use super::feed::{self, AppcastItem};
+    use super::signature::{decode_signature, verifying_key};
     use super::{UpdateStatus, UpdaterEvent};
     use waku_client::persistence::UpdateChannel;
 
@@ -1070,10 +1152,6 @@ mod windows {
     #[cfg(not(target_arch = "aarch64"))]
     const FEED_URL: &str =
         "https://github.com/goddard-ai/goddard/releases/latest/download/appcast-windows-x86_64.xml";
-
-    /// Read out of `resources/Info.plist` by the build script, so macOS and
-    /// Windows cannot end up trusting different keys.
-    const PUBLIC_ED_KEY: &str = env!("GODDARD_SPARKLE_PUBLIC_ED_KEY");
 
     /// Windows 10 1803 and later ship curl in System32. The absolute path
     /// keeps a shadowed `curl` on `PATH` out of the update path; the download
@@ -1333,12 +1411,7 @@ mod windows {
 
     fn download_and_verify(item: &AppcastItem) -> anyhow::Result<PathBuf> {
         let key = verifying_key().ok_or_else(|| anyhow::anyhow!("SUPublicEDKey is unusable"))?;
-        let signature = base64::engine::general_purpose::STANDARD
-            .decode(item.signature.trim())
-            .ok()
-            .and_then(|bytes| <[u8; 64]>::try_from(bytes).ok())
-            .map(|bytes| Signature::from_bytes(&bytes))
-            .ok_or_else(|| anyhow::anyhow!("update signature is malformed"))?;
+        let signature = decode_signature(&item.signature)?;
 
         let directory = std::env::temp_dir().join(format!(
             "goddard-update-{}-{}",
@@ -1362,13 +1435,6 @@ mod windows {
         key.verify_strict(&bytes, &signature)
             .map_err(|_| anyhow::anyhow!("update installer failed signature verification"))?;
         Ok(installer)
-    }
-
-    fn verifying_key() -> Option<VerifyingKey> {
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(PUBLIC_ED_KEY.trim())
-            .ok()?;
-        VerifyingKey::from_bytes(&<[u8; 32]>::try_from(bytes).ok()?).ok()
     }
 
     fn http_get(url: &str) -> anyhow::Result<String> {
@@ -1463,44 +1529,8 @@ mod windows {
     }
 
     #[cfg(test)]
-    mod tests {
+    mod native_tests {
         use super::*;
-
-        #[test]
-        fn the_embedded_public_key_is_a_usable_ed25519_key() {
-            assert!(verifying_key().is_some());
-        }
-
-        /// The interop the whole update path rests on: macOS signs with
-        /// Sparkle's `sign_update`, Windows releases sign with Node's Ed25519
-        /// in `scripts/appcast-windows.ts`, and this verifies both. The vector
-        /// below came from that script with a throwaway key.
-        #[test]
-        fn a_signature_from_the_release_script_verifies_here() {
-            const PUBLIC: &str = "JMzgAP64e3nwnTXiFhOPL02EctNN7lLMV+wwkaBZulU=";
-            const SIGNATURE: &str = "9/YmWayjUG5td2E4C3MG7G+l7hoIeYDNSGn5Fp0NxEZ7W1t/vjVTCLxjHEQPRi3q6lfUTR8sTMoEuvQN0v95Ag==";
-            const PAYLOAD: &[u8] = b"Goddard-0.0.0-x86_64-Setup.exe contents";
-
-            let decode = |value: &str| {
-                base64::engine::general_purpose::STANDARD
-                    .decode(value)
-                    .expect("test vector is valid base64")
-            };
-            let key = VerifyingKey::from_bytes(
-                &<[u8; 32]>::try_from(decode(PUBLIC)).expect("32-byte public key"),
-            )
-            .expect("test vector is a valid key");
-            let signature =
-                Signature::from_bytes(&<[u8; 64]>::try_from(decode(SIGNATURE)).expect("64 bytes"));
-
-            key.verify_strict(PAYLOAD, &signature)
-                .expect("a release-script signature must verify");
-            assert!(
-                key.verify_strict(b"tampered installer", &signature)
-                    .is_err(),
-                "a modified download must not verify"
-            );
-        }
 
         #[test]
         fn an_absent_preference_file_leaves_automatic_checks_on() {

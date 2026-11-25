@@ -521,7 +521,7 @@ fn write_input(
 }
 
 #[cfg(all(test, unix))]
-mod tests {
+mod native_tests {
     use super::*;
     use std::time::Duration;
 

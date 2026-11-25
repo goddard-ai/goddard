@@ -1060,7 +1060,7 @@ pub fn command_error(output: &CapturedOutput) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+mod host_tests {
     use super::*;
 
     fn run_git(cwd: &Path, args: &[&str]) {
@@ -1330,6 +1330,11 @@ mod tests {
         let all_prompt = commit_prompt(&root, true).unwrap();
         assert!(all_prompt.contains("unstaged line"));
     }
+}
+
+#[cfg(test)]
+mod logic_tests {
+    use super::*;
 
     #[test]
     fn normalizes_plain_or_wrapped_agent_output() {

@@ -1705,7 +1705,7 @@ fn command_error(output: &Output) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+mod host_tests {
     use super::*;
 
     fn git_ok(cwd: &Path, args: &[&str]) {

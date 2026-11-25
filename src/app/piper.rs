@@ -7,15 +7,17 @@
 
 #[cfg(not(target_os = "linux"))]
 use std::io::Write;
-#[cfg(not(target_os = "linux"))]
+#[cfg(any(test, not(target_os = "linux")))]
 use std::path::PathBuf;
 use std::sync::Arc;
 #[cfg(not(target_os = "linux"))]
 use std::sync::{Mutex, OnceLock};
 
-use anyhow::bail;
 #[cfg(not(target_os = "linux"))]
-use anyhow::{Context as _, anyhow};
+use anyhow::Context as _;
+#[cfg(any(test, not(target_os = "linux")))]
+use anyhow::anyhow;
+use anyhow::bail;
 #[cfg(not(target_os = "linux"))]
 use futures::FutureExt;
 #[cfg(not(target_os = "linux"))]
@@ -134,7 +136,7 @@ static PIPER_ENGINE: OnceLock<Mutex<Option<(String, piper_rs::Piper)>>> = OnceLo
 /// The dataset's relative path for a voice id: `en_US-lessac-medium` lives
 /// at `en/en_US/lessac/medium/en_US-lessac-medium`. Voice ids are always
 /// `<locale>-<name>-<quality>` where the name itself may carry underscores.
-#[cfg(not(target_os = "linux"))]
+#[cfg(any(test, not(target_os = "linux")))]
 fn voice_dataset_path(voice: &str) -> anyhow::Result<String> {
     let (locale, rest) = voice
         .split_once('-')
@@ -241,7 +243,7 @@ fn ensure_espeak_data() {
 /// The directory containing `espeak-ng-data` nearest the executable: a
 /// sibling for `cargo run`/`cargo test` layouts, `Contents/Resources` for a
 /// packaged macOS app.
-#[cfg(not(target_os = "linux"))]
+#[cfg(any(test, not(target_os = "linux")))]
 fn espeak_data_directory(executable: &std::path::Path) -> Option<PathBuf> {
     let mut dir = executable.parent();
     std::iter::from_fn(|| {
@@ -328,7 +330,7 @@ pub(super) async fn synthesize_piper(
 
 /// Keep punctuation with its sentence; don't cut decimals, dotted abbreviations,
 /// or common titles. Briefing summaries are plain sentences, not arbitrary prose.
-#[cfg(not(target_os = "linux"))]
+#[cfg(any(test, not(target_os = "linux")))]
 fn briefing_sentences(text: &str) -> Vec<&str> {
     let mut sentences = Vec::new();
     let mut start = 0;
@@ -406,7 +408,7 @@ fn briefing_sentences(text: &str) -> Vec<&str> {
 
 /// 16-bit mono PCM WAV — the container AVAudioPlayer decodes on every
 /// platform the voice feature runs on.
-#[cfg(not(target_os = "linux"))]
+#[cfg(any(test, not(target_os = "linux")))]
 fn wav_bytes(samples: &[f32], sample_rate: u32) -> Vec<u8> {
     let data_len = (samples.len() * 2) as u32;
     let mut out = Vec::with_capacity(44 + data_len as usize);
@@ -432,10 +434,9 @@ fn wav_bytes(samples: &[f32], sample_rate: u32) -> Vec<u8> {
 }
 
 #[cfg(test)]
-mod tests {
+mod logic_tests {
     use super::*;
 
-    #[cfg(not(target_os = "linux"))]
     #[test]
     fn briefing_sentences_preserve_words_and_punctuation() {
         for (text, expected) in [
@@ -466,7 +467,6 @@ mod tests {
         }
     }
 
-    #[cfg(not(target_os = "linux"))]
     #[test]
     fn voice_dataset_path_derives_the_dataset_layout() {
         assert_eq!(
@@ -518,7 +518,6 @@ mod tests {
         }
     }
 
-    #[cfg(not(target_os = "linux"))]
     #[test]
     fn wav_bytes_writes_a_decodable_header() {
         let wav = wav_bytes(&[0.0, 0.5, -0.5, 1.0, -1.0], 22050);
@@ -527,8 +526,12 @@ mod tests {
         assert_eq!(wav.len(), 44 + 5 * 2);
         assert_eq!(u32::from_le_bytes(wav[24..28].try_into().unwrap()), 22050);
     }
+}
 
-    #[cfg(not(target_os = "linux"))]
+#[cfg(test)]
+mod host_tests {
+    use super::espeak_data_directory;
+
     #[test]
     fn espeak_data_directory_follows_each_launch_layout() {
         let root = std::env::temp_dir().join(format!("goddard-espeak-{}", uuid::Uuid::new_v4()));

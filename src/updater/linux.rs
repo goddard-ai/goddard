@@ -16,15 +16,13 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use base64::Engine as _;
-use ed25519_dalek::{Signature, VerifyingKey};
 use flate2::read::GzDecoder;
 
 use super::feed::{self, AppcastItem};
+use super::signature::{decode_signature, verifying_key};
 use super::{UpdateStatus, UpdaterEvent};
 use waku_client::persistence::UpdateChannel;
 
-const PUBLIC_ED_KEY: &str = env!("GODDARD_SPARKLE_PUBLIC_ED_KEY");
 const MANAGED_MARKER: &str = "share/goddard/self-update-v1";
 const MANAGED_MARKER_CONTENTS: &str = "goddard-self-update-v1\n";
 const HELPER_EXECUTABLE: &str = "goddard-updater";
@@ -432,22 +430,10 @@ fn fetch_and_stage(layout: &InstallLayout) -> anyhow::Result<Option<StagedUpdate
 
 fn verify_archive(path: &Path, item: &AppcastItem) -> anyhow::Result<()> {
     let key = verifying_key().ok_or_else(|| anyhow::anyhow!("SUPublicEDKey is unusable"))?;
-    let signature = base64::engine::general_purpose::STANDARD
-        .decode(item.signature.trim())
-        .ok()
-        .and_then(|bytes| <[u8; 64]>::try_from(bytes).ok())
-        .map(|bytes| Signature::from_bytes(&bytes))
-        .ok_or_else(|| anyhow::anyhow!("update signature is malformed"))?;
+    let signature = decode_signature(&item.signature)?;
     let bytes = fs::read(path)?;
     key.verify_strict(&bytes, &signature)
         .map_err(|_| anyhow::anyhow!("update archive failed signature verification"))
-}
-
-fn verifying_key() -> Option<VerifyingKey> {
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(PUBLIC_ED_KEY.trim())
-        .ok()?;
-    VerifyingKey::from_bytes(&<[u8; 32]>::try_from(bytes).ok()?).ok()
 }
 
 fn extract_release_archive(path: &Path, destination: &Path, version: &str) -> anyhow::Result<()> {
@@ -820,11 +806,6 @@ mod tests {
         ));
         fs::create_dir(&path).unwrap();
         path
-    }
-
-    #[test]
-    fn the_embedded_public_key_is_usable() {
-        assert!(verifying_key().is_some());
     }
 
     #[test]

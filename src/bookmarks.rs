@@ -57,7 +57,7 @@ pub fn resolve(_data: &[u8]) -> Option<(PathBuf, bool)> {
 }
 
 #[cfg(all(test, target_os = "macos"))]
-mod tests {
+mod native_tests {
     use uuid::Uuid;
 
     #[test]

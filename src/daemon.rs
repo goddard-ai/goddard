@@ -203,7 +203,7 @@ fn scan_new_crash_reports(_analytics: &crate::analytics::Analytics) {}
 /// is a JSON metadata header, the rest is the report body. Returns the
 /// termination namespace bucket, the crashing signal name, and the
 /// process uptime in seconds.
-#[cfg(target_os = "macos")]
+#[cfg(any(test, target_os = "macos"))]
 fn report_fields(contents: &str) -> Option<(&'static str, Option<String>, Option<u64>)> {
     let (_, body) = contents.split_once('\n')?;
     let body: serde_json::Value = serde_json::from_str(body).ok()?;
@@ -223,7 +223,7 @@ fn report_fields(contents: &str) -> Option<(&'static str, Option<String>, Option
 /// The `termination.namespace` values macOS writes — `EXC_RESOURCE` is how
 /// jetsam and CPU/wakeup limits present, `SIGNAL` covers crashes and
 /// kills.
-#[cfg(target_os = "macos")]
+#[cfg(any(test, target_os = "macos"))]
 fn termination_bucket(namespace: &str) -> &'static str {
     match namespace {
         "SIGNAL" => "signal",
@@ -291,11 +291,8 @@ fn daemon_executable_beside(current: &std::path::Path) -> anyhow::Result<PathBuf
     )
 }
 
-#[cfg(all(test, target_os = "macos"))]
-mod tests {
-    use super::*;
-
-    #[cfg(all(target_os = "macos", debug_assertions))]
+#[cfg(all(test, target_os = "macos", debug_assertions))]
+mod native_tests {
     #[test]
     fn bundled_daemon_wins_over_a_debug_ancestor() {
         let root = std::env::temp_dir().join(format!("daemon-lookup-{}", uuid::Uuid::new_v4()));
@@ -318,6 +315,11 @@ mod tests {
         );
         std::fs::remove_dir_all(root).unwrap();
     }
+}
+
+#[cfg(test)]
+mod logic_tests {
+    use super::report_fields;
 
     #[test]
     fn crash_report_fields_pull_termination_signal_and_uptime() {

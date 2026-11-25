@@ -100,6 +100,7 @@ tokio = { version = "1", features = ["rt"] }
 # happens instead of coalescing into the display link's next one — a panel
 # resize drew once per mouse-move event rather than once per displayed frame.
 [dev-dependencies]
+ed25519-dalek = "2"
 gpui = { git = "https://github.com/goddard-ai/zed", branch = "main", features = [
   "test-support",
 ] }

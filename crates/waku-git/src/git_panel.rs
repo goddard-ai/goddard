@@ -1289,7 +1289,7 @@ fn numstat_map(cwd: &Path, args: &[&str]) -> anyhow::Result<HashMap<String, (u64
 }
 
 #[cfg(test)]
-mod tests {
+mod host_tests {
     use std::path::PathBuf;
     use std::process::Command;
 
