@@ -89,6 +89,8 @@ const PROPOSED_MARKER: StatusMarker = StatusMarker {
         user could pursue, including a set of concrete candidate approaches. \
         The proposed work has not been carried out. Choose this over `answered` \
         when the user asked what to do and the response proposes what to do. \
+        Use `aligned` when the reply mainly endorses a concrete direction the \
+        user already suggested and the assistant can carry it out if asked. \
         A suggestion appended to an answer or completed work keeps that ending. \
         Use `awaiting-input` when the assistant needs approval or a decision \
         to finish requested work, and `pushed-back` when the turn mainly \
@@ -169,8 +171,9 @@ const INPUT_MARKERS: &[StatusMarker] = &[
         instructions: "The assistant asks whether it should proceed with proposed \
             work or requests the user's approval before taking a concrete next \
             action. Examples include 'Want me to proceed?' and 'May I deploy it?' \
-            A reply that mainly replays the request back to confirm understanding \
-            ends `aligned` instead of `awaiting-input`.",
+            A reply that mainly confirms shared understanding or endorses a \
+            concrete proposal from the user ends `aligned` when the only input \
+            needed is a green light to start.",
     },
     StatusMarker {
         id: "decision",

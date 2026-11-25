@@ -1,0 +1,1 @@
+- With turn status markers enabled, choose **Make it happen** after an **Aligned** reply when the assistant agrees with a concrete suggestion it can carry out.

@@ -143,7 +143,7 @@ pub(super) fn default_prompt_condition(action: &str) -> &'static str {
         }
         "proceed" => "The agent is waiting for permission to continue with an agreed approach.",
         "make-it-happen" => {
-            "The user needs to perform an action that the agent could handle instead."
+            "The agent agrees with or recommends one concrete approach it can carry out. The work is ready to start with the user's go-ahead."
         }
         "keep-going" => {
             "Requested work remains unfinished and the agent can make progress without more user input."
