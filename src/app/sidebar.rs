@@ -4001,26 +4001,30 @@ impl Waku {
 
     /// A dormant task keeps its group on selection — but the selected row
     /// has to exist to highlight. Under Date grouping dormant sessions sit
-    /// in the Dormant section, collapsed by default, so it expands; under
-    /// Project grouping the session's dormant tail raises its reveal count
+    /// in the Dormant section, so it opens and reveals older tasks if needed.
+    /// Under Project grouping the session's dormant tail raises its reveal count
     /// far enough to include the row. Neither wakes the task.
     pub(super) fn reveal_dormant_sidebar_session(
         &mut self,
         session_id: Uuid,
         cx: &mut Context<Self>,
     ) {
-        let dormant = self
+        let Some(session) = self
             .state
             .sessions
             .iter()
-            .find(|session| session.id == session_id)
-            .is_some_and(|session| self.session_dormant_now(session));
-        if !dormant {
+            .find(|session| session.id == session_id && self.session_dormant_now(session))
+        else {
             return;
-        }
+        };
         match self.state.sidebar_grouping {
             SidebarGrouping::Date => {
+                let older = sidebar_older_task_boundary(session, self.state.sidebar_ordering)
+                    <= unix_time();
                 self.set_sidebar_group_collapsed(SidebarGroup::Dormant, false, cx);
+                if older {
+                    self.expand_sidebar_older_tasks(SidebarGroup::Dormant, cx);
+                }
             }
             SidebarGrouping::Project => {
                 // Rebuild the session ordering so the dormant-tail position
@@ -4409,10 +4413,9 @@ impl Waku {
         // not the clock it is measured against, so the snapshot only rebuilds
         // on real transitions.
         let dormant_threshold = dormant_threshold_secs(self.state.dormant_after_days);
-        let pinned_folded = !self
-            .sidebar_older_tasks
-            .expanded
-            .contains(&SidebarGroup::Pinned);
+        let pinned_folded = self.sidebar_older_tasks_folded(SidebarGroup::Pinned);
+        let dormant_folded = self.state.sidebar_grouping == SidebarGrouping::Date
+            && self.sidebar_older_tasks_folded(SidebarGroup::Dormant);
         fingerprint = mix(
             fingerprint,
             self.state.dormant_after_days.unwrap_or(0) as u64,
@@ -4439,8 +4442,10 @@ impl Waku {
                     (now.saturating_sub(sidebar_session_timestamp(session)) / 86_400).min(30),
                 );
             }
-            fingerprint = mix(fingerprint, u64::from(session.pinned_at.is_some()));
-            if pinned_folded && session.pinned_at.is_some() {
+            let pinned = session.pinned_at.is_some();
+            let dormant = session_dormant(session, now, dormant_threshold);
+            fingerprint = mix(fingerprint, u64::from(pinned));
+            if (pinned && pinned_folded) || (!pinned && dormant && dormant_folded) {
                 fingerprint = mix(
                     fingerprint,
                     u64::from(
@@ -4449,10 +4454,7 @@ impl Waku {
                 );
             }
             fingerprint = mix(fingerprint, u64::from(session.incognito));
-            fingerprint = mix(
-                fingerprint,
-                u64::from(session_dormant(session, now, dormant_threshold)),
-            );
+            fingerprint = mix(fingerprint, u64::from(dormant));
         }
         // A remote host's tasks hide until its first connect this session —
         // the rows a connect reveals move no session field, so each host's
@@ -5019,12 +5021,15 @@ impl Waku {
                 // Dormant sessions leave the ordinary groups entirely — the
                 // Dormant section at the end is their only row. Ordering
                 // within it keeps the preference's sort.
-                let dormant_ids = sorted_sessions
-                    .iter()
-                    .filter(|session| dormant_set.contains(&session.id))
-                    .map(|session| session.id)
-                    .collect::<Vec<_>>();
-                sorted_sessions.retain(|session| !dormant_set.contains(&session.id));
+                let mut dormant_sessions = Vec::new();
+                sorted_sessions.retain(|&session| {
+                    if dormant_set.contains(&session.id) {
+                        dormant_sessions.push(session);
+                        false
+                    } else {
+                        true
+                    }
+                });
                 let grouped_sessions = date_sidebar_groups(&sorted_sessions, dates);
                 for date_group in SessionDateGroup::ALL {
                     let group = SidebarGroup::Date(date_group);
@@ -5041,19 +5046,13 @@ impl Waku {
                             .insert(group, grouped_sessions[date_group.index()].clone());
                     }
                 }
-                let dormant_collapsed = self
-                    .sidebar_collapsed_groups
-                    .contains(&SidebarGroup::Dormant);
-                append_sidebar_group_rows(
+                self.append_sidebar_older_tasks_group(
                     &mut rows,
+                    &mut collapsed_members,
                     SidebarGroup::Dormant,
-                    &dormant_ids,
-                    dormant_collapsed,
-                    None,
+                    &dormant_sessions,
+                    now,
                 );
-                if dormant_collapsed && !dormant_ids.is_empty() {
-                    collapsed_members.insert(SidebarGroup::Dormant, dormant_ids);
-                }
             }
             SidebarGrouping::Project => {
                 let projectless_root = crate::projectless::workspace_root();
@@ -6521,23 +6520,35 @@ impl Waku {
         }
     }
 
+    fn sidebar_older_tasks_folded(&self, group: SidebarGroup) -> bool {
+        !self.sidebar_collapsed_groups.contains(&group)
+            && !self.sidebar_older_tasks.expanded.contains(&group)
+    }
+
     pub(super) fn next_sidebar_older_tasks_boundary(&self, now: u64) -> Option<u64> {
-        if self
-            .sidebar_collapsed_groups
-            .contains(&SidebarGroup::Pinned)
-            || self
-                .sidebar_older_tasks
-                .expanded
-                .contains(&SidebarGroup::Pinned)
-        {
+        let pinned_folded = self.sidebar_older_tasks_folded(SidebarGroup::Pinned);
+        let dormant_folded = self.state.sidebar_grouping == SidebarGrouping::Date
+            && self.sidebar_older_tasks_folded(SidebarGroup::Dormant);
+        if !pinned_folded && !dormant_folded {
             return None;
         }
+        let threshold = dormant_threshold_secs(self.state.dormant_after_days);
         self.state
             .sessions
             .iter()
-            .filter(|session| session.pinned_at.is_some() && session.archived_at.is_none())
-            .map(|session| sidebar_older_task_boundary(session, self.state.sidebar_ordering))
-            .filter(|&boundary| boundary > now)
+            .filter(|session| session.has_started() && session.archived_at.is_none())
+            .filter_map(|session| {
+                let boundary = sidebar_older_task_boundary(session, self.state.sidebar_ordering);
+                if boundary <= now {
+                    return None;
+                }
+                let folded = if session.pinned_at.is_some() {
+                    pinned_folded
+                } else {
+                    dormant_folded && session_dormant(session, now, threshold)
+                };
+                folded.then_some(boundary)
+            })
             .min()
     }
 
