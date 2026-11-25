@@ -3276,7 +3276,7 @@ fn handle_connection(
             protocol_version: PROTOCOL_VERSION,
             daemon_version: env!("CARGO_PKG_VERSION").into(),
             daemon_commit: options.build_commit.clone(),
-            agent_cli_available: waku_exec::agent_cli_path().is_ok(),
+            agent_cli_available: waku_exec::agent_cli_path(options.build_commit.as_deref()).is_ok(),
             task_views_available: true,
             transcript_windows_available: true,
             landing_queue_available: true,

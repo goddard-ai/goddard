@@ -76,7 +76,12 @@ fn main() -> anyhow::Result<()> {
     )
     .context("could not load daemon settings")?;
     let task_store = waku_daemon::persistence::StateStore::daemon(task_path);
-    let backend = waku_daemon::daemon::WakuBackend::new(settings, task_store)?;
+    let build_commit = option_env!("GODDARD_COMMIT_SHA");
+    let backend = waku_daemon::daemon::WakuBackend::new_with_build_commit(
+        settings,
+        task_store,
+        build_commit,
+    )?;
     // Agent-scoped credentials dial back through this address; it is the
     // bound socket, not the `--bind` request.
     backend.set_daemon_address(address.to_string());
@@ -102,7 +107,7 @@ fn main() -> anyhow::Result<()> {
         waku_daemon::ServerOptions {
             allowed_origins: arguments.allowed_origins.into_iter().collect(),
             allow_shutdown: arguments.parent_pid.is_some(),
-            build_commit: option_env!("GODDARD_COMMIT_SHA").map(str::to_owned),
+            build_commit: build_commit.map(str::to_owned),
         },
     )?;
     // Reached only on an orderly exit — a shutdown command or parent

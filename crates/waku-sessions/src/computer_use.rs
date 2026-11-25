@@ -311,8 +311,8 @@ pub use waku_exec::runtime_resources::{runtime_install_root, staged_resource};
 /// exist. Runs once at daemon startup so a later loss of the executable's
 /// directory leaves working fallbacks; resolvers also stage lazily on each
 /// call, so this only narrows the unprotected window after boot.
-pub fn stage_runtime_resources() {
-    let _ = crate::agent::agent_cli_path();
+pub fn stage_runtime_resources(build_commit: Option<&str>) {
+    let _ = crate::agent::agent_cli_path(build_commit);
     let _ = js_repl_server_path();
     let _ = mcp_server_command();
     let _ = skill_root_path();

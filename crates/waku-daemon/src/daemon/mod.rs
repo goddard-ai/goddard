@@ -580,6 +580,8 @@ pub struct WakuBackend {
     /// installed more than once in tests that bind two servers to one
     /// backend.
     idle_reaper_started: std::sync::atomic::AtomicBool,
+    /// Build identity supplied by the executable for resolving its companion CLI.
+    build_commit: Option<&'static str>,
     /// The address the daemon bound, published to provider sessions as
     /// `GODDARD_DAEMON_ADDRESS` when agent tools are enabled. Set once by the
     /// daemon executable after it binds its listener. `Arc` so the link

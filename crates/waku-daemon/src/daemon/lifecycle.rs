@@ -140,6 +140,14 @@ impl WakuBackend {
     }
 
     pub fn new(settings: DaemonSettingsStore, task_store: StateStore) -> anyhow::Result<Self> {
+        Self::new_with_build_commit(settings, task_store, None)
+    }
+
+    pub fn new_with_build_commit(
+        settings: DaemonSettingsStore,
+        task_store: StateStore,
+        build_commit: Option<&'static str>,
+    ) -> anyhow::Result<Self> {
         let mut task_state = task_store
             .load()
             .context("could not load Goddard task database")?;
@@ -261,6 +269,7 @@ impl WakuBackend {
             runtime_test_forward: None,
             archive_detail_prune_running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             idle_reaper_started: std::sync::atomic::AtomicBool::new(false),
+            build_commit,
             daemon_address: Arc::new(Mutex::new(None)),
             exposed_port: Arc::new(Mutex::new(None)),
             stats: crate::stats::DaemonStats::open(&data_dir),
@@ -467,7 +476,7 @@ impl WakuBackend {
                 let admission = backend.idle_shutdown.enter()?;
                 move || {
                     let _admission = admission;
-                    crate::computer_use::stage_runtime_resources();
+                    crate::computer_use::stage_runtime_resources(build_commit);
                 }
             })
         {

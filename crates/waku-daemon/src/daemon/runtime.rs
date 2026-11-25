@@ -707,10 +707,10 @@ impl WakuBackend {
         #[cfg(test)]
         let cli_path = match &self.runtime_test_cli {
             Some(path) => path.clone(),
-            None => crate::agent::agent_cli_path()?,
+            None => crate::agent::agent_cli_path(self.build_commit)?,
         };
         #[cfg(not(test))]
-        let cli_path = crate::agent::agent_cli_path()?;
+        let cli_path = crate::agent::agent_cli_path(self.build_commit)?;
         let shim_directory = self
             .task_store
             .path()
