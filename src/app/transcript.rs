@@ -636,15 +636,16 @@ impl Waku {
             .position(|kind| *kind == row)
     }
 
-    pub(super) fn scroll_transcript_to_anchor(&self) {
+    pub(super) fn scroll_transcript_to_anchor(&self) -> bool {
         let Some(item_ix) = self.selected_transcript_anchor_row() else {
-            return;
+            return false;
         };
         self.active_transcript_rows().scroll_to(ListOffset {
             item_ix,
             offset_in_item: Pixels::ZERO,
         });
         self.transcript_is_scrolled.set(true);
+        true
     }
 
     /// Whether the transcript's tail is on screen right now — the same test
@@ -769,6 +770,34 @@ impl Waku {
         if let Some(landing) = landing {
             self.scroll_to_transcript_landing(landing, cx);
         }
+    }
+
+    /// Rebuild the selected transcript after replacing its contents.
+    pub(super) fn reset_transcript_after_refresh(
+        &mut self,
+        session_id: Uuid,
+        cx: &mut Context<Self>,
+    ) {
+        let following_anchor = self.transcript_anchor.get().filter(|anchor| {
+            anchor.session_id == session_id && self.transcript_anchor_following.get()
+        });
+        let end_space = self.transcript_anchor_end_space.get();
+        self.reset_visible_state();
+        self.reset_transcript_rows(self.transcript_row_count());
+
+        // A transcript replacement can arrive during startup or settlement.
+        // Keep the sent prompt's padding and resolve its row in the new list.
+        if let Some(anchor) = following_anchor {
+            self.transcript_anchor.set(Some(anchor));
+            if self.scroll_transcript_to_anchor() {
+                self.transcript_anchor_end_space.set(end_space);
+                self.transcript_anchor_following.set(true);
+                self.transcript_landing = None;
+                return;
+            }
+            self.transcript_anchor.set(None);
+        }
+        self.reapply_transcript_landing(session_id, cx);
     }
 
     /// Re-apply the landing activation chose after a late runtime attach or

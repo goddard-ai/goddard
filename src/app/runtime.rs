@@ -4385,9 +4385,7 @@ impl Waku {
                             // not a second landing after an in-place refresh.
                             self.splice_transcript_rows_after_visibility_change(&previous);
                         } else if detail_arrived {
-                            self.reset_visible_state();
-                            self.reset_transcript_rows(self.transcript_row_count());
-                            self.reapply_transcript_landing(session_id, cx);
+                            self.reset_transcript_after_refresh(session_id, cx);
                         }
                     }
                     cx.notify();
@@ -4507,9 +4505,7 @@ impl Waku {
             self.start_pending_checkpoint_captures(cx);
         }
         if self.transcript_session_id() == Some(session_id) {
-            self.reset_visible_state();
-            self.reset_transcript_rows(self.transcript_row_count());
-            self.reapply_transcript_landing(session_id, cx);
+            self.reset_transcript_after_refresh(session_id, cx);
         }
         self.save();
         cx.notify();
@@ -4624,9 +4620,7 @@ impl Waku {
         self.state.mark_session_dirty(session_id);
         signal_event_pump(&self.event_wake_tx);
         if self.transcript_session_id() == Some(session_id) {
-            self.reset_visible_state();
-            self.reset_transcript_rows(self.transcript_row_count());
-            self.reapply_transcript_landing(session_id, cx);
+            self.reset_transcript_after_refresh(session_id, cx);
         }
         self.save();
         cx.notify();

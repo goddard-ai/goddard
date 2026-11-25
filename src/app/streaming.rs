@@ -424,9 +424,7 @@ impl Waku {
                         *existing = snapshot;
                     }
                     if self.transcript_session_id() == Some(session_id) {
-                        self.reset_visible_state();
-                        self.reset_transcript_rows(self.transcript_row_count());
-                        self.reapply_transcript_landing(session_id, cx);
+                        self.reset_transcript_after_refresh(session_id, cx);
                     }
                 } else if detail {
                     // A compact view's detail snapshot carries control state —

@@ -10040,7 +10040,7 @@ mod live_employee_approvals {
         assert!(vcx.debug_bounds("git-panel-commit-0").is_some());
     }
 
-    // Deliver the late snapshot explicitly so the ordering is deterministic.
+    // Deliver late snapshots explicitly so the ordering is deterministic.
     #[gpui::test]
     fn send_from_latest_turn_supersedes_saved_landing(cx: &mut gpui::TestAppContext) {
         use super::super::TranscriptRowKind;
@@ -10054,6 +10054,8 @@ mod live_employee_approvals {
             session.finish_active_turn(TurnStatus::Completed);
         }
         session.detail_loaded = true;
+        // Skip the async runtime preflight so this test controls snapshot order.
+        session.incognito = true;
         let id = session.id;
         let daemon = FakeDaemon::start(
             dir,
@@ -10105,23 +10107,41 @@ mod live_employee_approvals {
                     .position(|row| *row == TranscriptRowKind::Message(3))
                     .unwrap();
                 assert!(waku.active_transcript_rows().logical_scroll_top().item_ix >= sent_row);
-                let snapshot = waku.state.sessions[0].clone();
+                let sent_anchor = waku.transcript_anchor.get();
+                assert_eq!(sent_anchor.is_some(), !compact);
+                assert_eq!(waku.transcript_anchor_following.get(), !compact);
+                // Supply the space a frame reserved before the snapshot arrived.
+                let reserved = if compact { Pixels::ZERO } else { px(400.0) };
+                waku.transcript_anchor_end_space.set(reserved);
+                let mut reply = waku.state.sessions[0].clone();
+                reply.push_message(MessageRole::Assistant, "Short reply");
                 let mut runtime = waku.runtimes.remove(&id).unwrap();
-                waku.handle_driver_event(
-                    id,
-                    &mut runtime,
-                    DriverEvent::TaskViewSnapshot {
-                        session: Box::new(snapshot),
-                        detail: true,
-                        settle: false,
-                    },
-                    false,
-                    cx,
-                );
-                assert!(
-                    waku.active_transcript_rows().logical_scroll_top().item_ix >= sent_row,
-                    "a late snapshot must not restore the pre-send landing (compact={compact})"
-                );
+                for snapshot in [session.clone(), reply] {
+                    waku.handle_driver_event(
+                        id,
+                        &mut runtime,
+                        DriverEvent::TaskViewSnapshot {
+                            session: Box::new(snapshot),
+                            detail: true,
+                            settle: false,
+                        },
+                        false,
+                        cx,
+                    );
+                    assert_eq!(waku.transcript_anchor.get(), sent_anchor);
+                    assert_eq!(waku.transcript_anchor_following.get(), !compact);
+                    assert_eq!(waku.transcript_anchor_end_space.get(), reserved);
+                    if compact {
+                        assert_eq!(
+                            waku.active_transcript_rows().logical_scroll_top().item_ix,
+                            waku.active_transcript_rows().item_count(),
+                        );
+                    } else {
+                        let top = waku.active_transcript_rows().logical_scroll_top();
+                        assert_eq!(top.item_ix, sent_row);
+                        assert_eq!(top.offset_in_item, Pixels::ZERO);
+                    }
+                }
             }
         });
     }
