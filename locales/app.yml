@@ -2435,6 +2435,10 @@ sidebar.ordering_last_created:
   en: Last created
 sidebar.show_more:
   en: Show more
+sidebar.show_one_older_task:
+  en: Show 1 older task
+sidebar.show_older_tasks:
+  en: Show %{count} older tasks
 sidebar.show_dormant:
   en: Show dormant
 sidebar.pinned:

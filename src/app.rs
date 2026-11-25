@@ -3616,6 +3616,7 @@ pub struct Waku {
     /// Number of dormant sessions revealed inside each project section via
     /// the "Show dormant" fold — runtime-only like the live reveal counts.
     sidebar_project_dormant_reveals: HashMap<SidebarGroup, usize>,
+    sidebar_older_tasks: sidebar::SidebarOlderTasks,
     /// Stable keyboard focus for each virtualized sidebar group header and
     /// its hover-revealed New Task and open-library controls. The key pairs
     /// the group with the header's occurrence among same-group headers,
@@ -5525,6 +5526,10 @@ impl Waku {
             .map_or(target, |seconds| {
                 Some(target.map_or(now + seconds, |t| t.min(now + seconds)))
             });
+        let target = target
+            .into_iter()
+            .chain(self.next_sidebar_older_tasks_boundary(now))
+            .min();
         if self.time_label_wake.get() == target {
             return;
         }
@@ -8003,6 +8008,7 @@ impl Waku {
                 sidebar_shortcut_hint_chord_used: false,
                 sidebar_project_reveal_counts: HashMap::new(),
                 sidebar_project_dormant_reveals: HashMap::new(),
+                sidebar_older_tasks: sidebar::SidebarOlderTasks::default(),
                 sidebar_group_header_focuses: RefCell::new(HashMap::new()),
                 sidebar_group_compose_focuses: RefCell::new(HashMap::new()),
                 sidebar_group_open_focuses: RefCell::new(HashMap::new()),

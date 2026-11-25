@@ -1007,3 +1007,72 @@ fn selection_rebuild_and_deactivation_each_end_the_engagement(cx: &mut gpui::Tes
         "deactivation kept the Option hold latched"
     );
 }
+
+#[gpui::test]
+fn pinned_older_tasks_refold_after_inactivity_or_closing_the_group(cx: &mut gpui::TestAppContext) {
+    let (fixture, cx) = open_waku_fixture(cx);
+    let view = &fixture.view;
+    let group = SidebarGroup::Pinned;
+    let recent = fixture.sessions.today.id;
+    let older = fixture.sessions.yesterday.id;
+    let now = unix_time();
+    view.update(cx, |this, cx| {
+        this.state.sidebar_ordering = SidebarOrdering::LastUpdated;
+        for (id, updated_at, created_at) in [
+            (recent, now - 60, now - 2 * 86_400),
+            (older, now - 3 * 86_400, now - 3 * 86_400),
+        ] {
+            let session = this.state.sessions.iter_mut().find(|s| s.id == id).unwrap();
+            session.pinned_at = Some(now);
+            session.created_at = created_at;
+            session.last_reply_at = Some(updated_at);
+        }
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let rows = painted_rows(view, cx);
+    assert!(rows.contains(&SidebarRow::Session(recent)));
+    assert!(!rows.contains(&SidebarRow::Session(older)));
+    assert!(rows.contains(&SidebarRow::ShowOlderTasks(group, 1)));
+
+    view.update(cx, |this, cx| {
+        this.state.sidebar_ordering = SidebarOrdering::LastCreated;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let rows = painted_rows(view, cx);
+    assert!(!rows.contains(&SidebarRow::Session(recent)));
+    assert!(rows.contains(&SidebarRow::ShowOlderTasks(group, 2)));
+
+    let show_older_focus =
+        cx.read(|app| view.read(app).sidebar_show_more_focuses.borrow()[&group].clone());
+    cx.update(|window, cx| window.focus(&show_older_focus, cx));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(painted_rows(view, cx).contains(&SidebarRow::Session(older)));
+
+    cx.executor().advance_clock(Duration::from_secs(14 * 60));
+    cx.simulate_keystrokes("tab");
+    cx.executor().advance_clock(Duration::from_secs(60));
+    cx.run_until_parked();
+    assert!(painted_rows(view, cx).contains(&SidebarRow::Session(older)));
+    cx.executor().advance_clock(Duration::from_secs(14 * 60));
+    cx.run_until_parked();
+    let rows = painted_rows(view, cx);
+    assert!(!rows.contains(&SidebarRow::Session(older)));
+    assert!(rows.contains(&SidebarRow::ShowOlderTasks(group, 2)));
+
+    cx.update(|window, cx| window.focus(&show_older_focus, cx));
+    cx.simulate_keystrokes("space");
+    cx.run_until_parked();
+    assert!(painted_rows(view, cx).contains(&SidebarRow::Session(older)));
+    let header = header_center(cx, group, 0);
+    cx.simulate_click(header, Modifiers::none());
+    cx.run_until_parked();
+    let header = header_center(cx, group, 0);
+    cx.simulate_click(header, Modifiers::none());
+    cx.run_until_parked();
+    let rows = painted_rows(view, cx);
+    assert!(!rows.contains(&SidebarRow::Session(older)));
+    assert!(rows.contains(&SidebarRow::ShowOlderTasks(group, 2)));
+}

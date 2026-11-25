@@ -696,6 +696,7 @@ impl Render for Waku {
             let content = div()
                 .relative()
                 .size_full()
+                .children(self.sidebar_older_tasks_mouse_activity())
                 .on_action(cx.listener(Self::quit_action))
                 .on_action(cx.listener(Self::new_session_action))
                 .on_action(cx.listener(Self::new_task_in_action))
@@ -997,6 +998,7 @@ impl Render for Waku {
             .flex()
             .text_color(theme.text)
             .font_family(crate::fonts::current(cx).ui)
+            .children(self.sidebar_older_tasks_mouse_activity())
             // Both panels slide through a container that narrows while their
             // content keeps its full width and is clipped: the sidebar list
             // and the right panel's surfaces never reflow on the way in or
