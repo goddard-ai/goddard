@@ -10827,9 +10827,7 @@ impl Waku {
         .detach();
     }
 
-    /// The pasted-text surface: the ref editor's shape — a labeled bar over
-    /// a read-only field on a scroll handle — around whatever the tab
-    /// holds: the paste's text, a loading note, or the read's failure.
+    /// Shows the paste in a scrollable read-only field, with loading and error states.
     fn render_pasted_text_panel(
         &mut self,
         key: &PastedTextKey,
@@ -10892,41 +10890,13 @@ impl Waku {
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .h(px(42.0))
-                    .flex_none()
-                    .px(px(16.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .border_b(hairline())
-                    .border_color(theme.separator)
-                    .child(file_icon("icons/file.svg", 13.0))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .truncate()
-                            .text_size(sp(12.5))
-                            .text_color(theme.text_secondary)
-                            .child(tr!("composer.pasted_block")),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .relative()
-                    .bg(theme.surface)
-                    .font_family(crate::fonts::current(cx).code)
-                    .text_size(px(text_size))
-                    .line_height(px(line_height))
-                    .child(body)
-                    .child(scrollbar::vertical(&scroll, &scrollbar)),
-            )
+            .relative()
+            .bg(theme.surface)
+            .font_family(crate::fonts::current(cx).code)
+            .text_size(px(text_size))
+            .line_height(px(line_height))
+            .child(body)
+            .child(scrollbar::vertical(&scroll, &scrollbar))
     }
 
     fn ensure_right_panel_file_editor(
