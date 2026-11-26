@@ -5600,7 +5600,7 @@ impl Waku {
             .py(px(8.0))
             .flex()
             .flex_col()
-            .gap(px(6.0))
+            .gap(px(4.0))
             .cursor_pointer()
             .focus_visible(|style| style.bg(theme.focus_highlight()))
             .hover(|style| style.bg(theme.surface.blend(theme.overlay)))
@@ -5631,7 +5631,7 @@ impl Waku {
                             .flex_1()
                             .min_w_0()
                             .flex()
-                            .items_baseline()
+                            .items_center()
                             .gap(px(6.0))
                             .child(
                                 div()
@@ -5643,41 +5643,38 @@ impl Waku {
                                     .child(SharedString::from(name)),
                             )
                             .when_some(role, |row, (path, label)| {
-                                row.child(icon(path, 11.0, theme.text_tertiary)).child(
+                                row.child(
                                     div()
+                                        .flex()
                                         .flex_none()
+                                        .items_center()
+                                        .gap(px(4.0))
                                         .text_size(sp(12.0))
+                                        .line_height(sp(16.0))
                                         .text_color(theme.text_secondary)
+                                        .child(icon(path, 14.0, theme.text_secondary))
                                         .child(label),
                                 )
                             })
                             .when(!typed_role && !job_title.is_empty(), |row| {
-                                row.child(
-                                    icon(
-                                        self.boss_ui
-                                            .employee_icons
-                                            .get(&employee_id)
-                                            .copied()
-                                            .unwrap_or(card.icon)
-                                            .map(crate::custom_commands::icon_path)
-                                            .unwrap_or_else(|| boss::job_title_icon(&job_title)),
-                                        11.0,
-                                        theme.text_tertiary,
-                                    )
-                                    // gpui reports no text baselines to
-                                    // taffy, so `items_baseline` sits the
-                                    // icon's bottom edge on the shared
-                                    // line — center it on the text line
-                                    // instead.
-                                    .self_center(),
-                                )
+                                row.child(icon(
+                                    self.boss_ui
+                                        .employee_icons
+                                        .get(&employee_id)
+                                        .copied()
+                                        .unwrap_or(card.icon)
+                                        .map(crate::custom_commands::icon_path)
+                                        .unwrap_or_else(|| boss::job_title_icon(&job_title)),
+                                    11.0,
+                                    theme.text_tertiary,
+                                ))
                                 .child(
                                     div()
                                         .flex_1()
                                         .min_w_0()
                                         .truncate()
                                         .text_size(sp(12.0))
-                                        .line_height(sp(15.0))
+                                        .line_height(sp(16.0))
                                         .text_color(theme.text_tertiary)
                                         .child(job_title.clone()),
                                 )
@@ -5688,7 +5685,7 @@ impl Waku {
                         div()
                             .flex_none()
                             .text_size(sp(12.0))
-                            .line_height(sp(15.0))
+                            .line_height(sp(16.0))
                             .text_color(theme.text_secondary)
                             .child(SharedString::from(status_label)),
                     ),
@@ -5698,6 +5695,7 @@ impl Waku {
                     div()
                         .pl(px(36.0))
                         .text_size(sp(12.0))
+                        .line_height(sp(16.0))
                         .truncate()
                         .child(job_title),
                 )
