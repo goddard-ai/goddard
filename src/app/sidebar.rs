@@ -7754,13 +7754,13 @@ impl Waku {
                     .into_any_element(),
             );
         }
-        if session.last_work_hit_land_conflict()
-            && matches!(
-                session.status,
-                SessionStatus::Idle | SessionStatus::Connecting | SessionStatus::Working
-            )
-        {
-            return Some(
+        match session.status {
+            SessionStatus::Connecting | SessionStatus::Working => Some(motion::spin_slow(icon(
+                "icons/loader-circle.svg",
+                12.0,
+                status_color(theme, session.status),
+            ))),
+            SessionStatus::Idle if session.last_work_hit_land_conflict() => Some(
                 div()
                     .id(SharedString::from(format!(
                         "session-land-conflict-{session_id}"
@@ -7768,19 +7768,7 @@ impl Waku {
                     .tooltip(Tooltip::text(tr!("sidebar.land_rebase_conflict")))
                     .child(icon("icons/check.svg", 12.0, theme.success))
                     .into_any_element(),
-            );
-        }
-        if matches!(
-            session.status,
-            SessionStatus::Connecting | SessionStatus::Working
-        ) {
-            return Some(motion::spin_slow(icon(
-                "icons/loader-circle.svg",
-                12.0,
-                status_color(theme, session.status),
-            )));
-        }
-        match session.status {
+            ),
             SessionStatus::Background => Some(
                 icon(
                     "icons/hourglass.svg",
@@ -7838,7 +7826,6 @@ impl Waku {
                     .child(icon(marker.icon, 12.0, marker.tone.color(theme)))
                     .into_any_element()
             }),
-            _ => None,
         }
     }
 

@@ -1,1 +1,1 @@
-- Sidebar task rows show a checkmark in place of the last turn’s status marker after a successful landing, including `merge submit`. A checkmark also appears when `/land` stops on rebase conflicts for the agent to resolve.
+- Idle sidebar tasks show a checkmark after a successful landing, including `merge submit`, or when `/land` stops on rebase conflicts. The working spinner takes precedence during an active turn.
