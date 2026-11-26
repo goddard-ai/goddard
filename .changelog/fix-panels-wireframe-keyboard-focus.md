@@ -1,0 +1,1 @@
+- Fixed an issue on macOS where reloading an HTML wireframe could stop the task composer and other text fields from accepting keystrokes.

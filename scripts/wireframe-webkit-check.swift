@@ -1,4 +1,4 @@
-// Text-only WebKit check: no window is shown and no images are captured.
+// Text-only WebKit check in an offscreen AppKit window.
 import AppKit
 import WebKit
 
@@ -20,6 +20,10 @@ final class Probe: NSObject, WKScriptMessageHandler, WKURLSchemeHandler, WKNavig
     }
 }
 
+final class AppSurface: NSView {
+    override var acceptsFirstResponder: Bool { true }
+}
+
 func pump(_ seconds: TimeInterval = 0.1) {
     let until = Date().addingTimeInterval(seconds)
     while Date() < until { _ = RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01)) }
@@ -35,7 +39,12 @@ configuration.userContentController.add(probe, name: "wireframe")
 // An unshown WKWebView suspends animation frames. Drive the controller's
 // scheduled layout callbacks with timers while retaining real DOM geometry.
 configuration.userContentController.addUserScript(WKUserScript(source: "window.ipc={postMessage:body=>window.webkit.messageHandlers.wireframe.postMessage(body)}; window.requestAnimationFrame=callback=>setTimeout(()=>callback(performance.now()),0)", injectionTime: .atDocumentStart, forMainFrameOnly: true))
-let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 700), configuration: configuration)
+let bounds = NSRect(x: 0, y: 0, width: 800, height: 700)
+let window = NSWindow(contentRect: bounds, styleMask: [.titled], backing: .buffered, defer: false)
+let appSurface = AppSurface(frame: bounds)
+window.contentView = appSurface
+let web = WKWebView(frame: bounds, configuration: configuration)
+appSurface.addSubview(web)
 web.navigationDelegate = probe
 let html = try String(contentsOfFile: CommandLine.arguments[1], encoding: .utf8)
 web.loadHTMLString(html, baseURL: nil)
@@ -124,6 +133,7 @@ let stateData = try JSONSerialization.data(withJSONObject: state)
 let stateJSON = String(decoding: stateData, as: UTF8.self).replacingOccurrences(of: "<", with: "\\u003c")
 let reloaded = html.replacingOccurrences(of: "const config = {", with: "const config = {\"viewState\":\(stateJSON),")
 probe.messages.removeAll()
+guard window.makeFirstResponder(appSurface) else { fail("could not focus the app surface before reload") }
 web.loadHTMLString(reloaded, baseURL: nil)
 let reloadDeadline = Date().addingTimeInterval(20)
 while !probe.messages.contains(where: { $0["type"] as? String == "ready" }) && Date() < reloadDeadline { pump() }
@@ -131,5 +141,7 @@ guard probe.messages.contains(where: { $0["type"] as? String == "ready" }) else 
 threads([emptyThread])
 check("document.querySelector('#screens').value === 'empty' && !document.querySelector('#threads').hidden && !document.querySelector('#anchors').hidden", "reload lost the selected screen or comment controls")
 check("document.querySelector('dialog').open && document.querySelector('textarea').value === 'Draft before reload'", "reload lost the open thread or reply draft")
-print("PASS: WebKit isolation, resource blocking, live theme, persistent markers, reply retry/draft, feedback staging, removed/restored anchors, preview reload state")
+guard window.firstResponder === appSurface else { fail("restored dialog took native keyboard focus") }
+check("document.activeElement === document.body && !document.querySelector('dialog').inert", "restored thread took focus or left the dialog inert")
+print("PASS: WebKit isolation, resource blocking, live theme, persistent markers, reply retry/draft, feedback staging, removed/restored anchors, preview reload state and focus")
 configuration.userContentController.removeScriptMessageHandler(forName: "wireframe")

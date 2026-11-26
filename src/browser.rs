@@ -326,6 +326,20 @@ mod host {
                     .is_some_and(|responder| responder.isDescendantOf(view))
             })
         }
+
+        pub fn release_native_focus(&self) {
+            if self.native_focus_within() {
+                let _ = self.webview.focus_parent();
+            }
+        }
+    }
+
+    impl Drop for WebviewHost {
+        fn drop(&mut self) {
+            // Wry removes the view after this runs. AppKit would otherwise
+            // fall back to the window itself, bypassing GPUI's key handler.
+            self.release_native_focus();
+        }
     }
 
     /// GPUI's scene-overlay view — the transparent plane its menus and
@@ -1933,7 +1947,7 @@ impl BrowserView {
             _cx.foreground_executor()
                 .spawn(async move {
                     #[cfg(target_os = "macos")]
-                    let _ = host.webview.focus_parent();
+                    host.release_native_focus();
                     #[cfg(target_os = "windows")]
                     host.focus_parent();
                 })
@@ -2644,7 +2658,9 @@ impl Render for BrowserView {
                             && matches!(event.keystroke.key.as_str(), "enter" | "space")
                         {
                             this.focus_page(cx);
-                            this.wireframe_script("document.querySelector('#screens')?.focus();");
+                            this.wireframe_script(
+                                "(document.querySelector('dialog[open] textarea') || document.querySelector('#screens'))?.focus();",
+                            );
                             cx.stop_propagation();
                         }
                     }))

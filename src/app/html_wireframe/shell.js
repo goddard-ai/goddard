@@ -75,7 +75,18 @@ function positionDialog(source) {
   dialog.style.left = `${Math.max(12, Math.min(innerWidth - dialog.offsetWidth - 12, rect.left))}px`;
   dialog.style.top = `${Math.max(12, Math.min(innerHeight - dialog.offsetHeight - 12, rect.bottom + 6))}px`;
 }
-function openThread(thread, source) {
+function showCommentDialog(source, restoring) {
+  if (!dialog.open) {
+    // showModal focuses a descendant even without an explicit focus() call.
+    // Keep the restored dialog out of WebKit's focus search while it opens.
+    dialog.inert = restoring;
+    dialog.showModal();
+    dialog.inert = false;
+  }
+  positionDialog(source);
+  if (!restoring) reply.focus();
+}
+function openThread(thread, source, restoring = false) {
   if (pending && !pending.failed) { status.textContent = 'Saving comment…'; return; }
   saveDraft(); selected = thread.id; newAnchor = null; opener = source;
   document.querySelector('#thread-title').textContent = thread.label || 'Screen comment';
@@ -91,13 +102,11 @@ function openThread(thread, source) {
   const resolve = document.querySelector('#resolve');
   resolve.hidden = false; resolve.textContent = thread.resolved ? 'Reopen' : 'Resolve';
   document.querySelector('#stage').hidden = false;
-  if (!dialog.open) dialog.showModal();
-  positionDialog(source);
-  reply.focus();
+  showCommentDialog(source, restoring);
   publishViewState();
   send({ type: 'read', thread: thread.id, message: thread.messages.at(-1)?.id });
 }
-function openNew(anchor, source) {
+function openNew(anchor, source, restoring = false) {
   if (pending && !pending.failed) { status.textContent = 'Saving comment…'; return; }
   saveDraft(); selected = null; newAnchor = anchor; opener = source;
   const label = screen.anchors.find(a => a.id === anchor)?.label || screen.name;
@@ -105,9 +114,7 @@ function openNew(anchor, source) {
   messages.replaceChildren(); reply.value = drafts.get(`new:${screen.id}:${anchor || ''}`) || '';
   document.querySelector('#resolve').hidden = true;
   document.querySelector('#stage').hidden = true;
-  if (!dialog.open) dialog.showModal();
-  positionDialog(source);
-  reply.focus();
+  showCommentDialog(source, restoring);
   publishViewState();
 }
 function close() {
@@ -187,7 +194,7 @@ function renderList() {
     if (thread) {
       drafts.set(thread.id, saved.dialog.draft);
       if (saved.dialog.retryKey) retries.set(thread.id, { key: saved.dialog.retryKey, body: saved.dialog.draft, draft: thread.id });
-      openThread(thread, list.hidden ? comments : list.children[threads.indexOf(thread)]);
+      openThread(thread, list.hidden ? comments : list.children[threads.indexOf(thread)], true);
     }
     publishViewState();
   }
@@ -270,7 +277,7 @@ frame.addEventListener('load', () => {
       const key = `new:${screen.id}:${composer.anchor || ''}`;
       drafts.set(key, composer.draft);
       if (composer.retryKey) retries.set(key, { key: composer.retryKey, body: composer.draft, draft: key });
-      openNew(composer.anchor, newComment);
+      openNew(composer.anchor, newComment, true);
     }
   }
   publishViewState();
