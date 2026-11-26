@@ -7725,7 +7725,7 @@ impl Waku {
 
     /// The session row's right-edge status glyph — the classic task
     /// indicators: a spinner while a turn runs, the attention glyphs for
-    /// parked states, the unseen-completion dot, and the idle Jev marker.
+    /// parked states, the unseen-completion dot, and the landed or idle Jev marker.
     /// Session rows, boss rows, and employee rows all draw from this one
     /// mapping so the sidebar reads one status language — employees alone
     /// skip the unseen-completion dot, since a finished turn is their
@@ -7816,9 +7816,16 @@ impl Waku {
                         .into_any_element(),
                 )
             }
+            SessionStatus::Idle if session.last_work_landed() => Some(
+                div()
+                    .id(SharedString::from(format!("session-landed-{session_id}")))
+                    .tooltip(Tooltip::text(tr!("settings.archived_landed")))
+                    .child(icon("icons/check.svg", 12.0, theme.success))
+                    .into_any_element(),
+            ),
             // An idle, all-seen task can still carry its last turn's
             // Jev verdict: the marker rides the slot as ambient state
-            // until the next turn is scored.
+            // until the task lands or the next turn is scored.
             SessionStatus::Idle => self.session_sidebar_marker(session).map(|marker| {
                 div()
                     .id(SharedString::from(format!("session-marker-{session_id}")))
@@ -7833,19 +7840,6 @@ impl Waku {
             }),
             _ => None,
         }
-    }
-
-    pub(super) fn sidebar_landed_indicator(
-        session: &AgentSession,
-        theme: &Theme,
-    ) -> Option<AnyElement> {
-        (session.status == SessionStatus::Idle && session.last_work_landed()).then(|| {
-            div()
-                .id(SharedString::from(format!("session-landed-{}", session.id)))
-                .tooltip(Tooltip::text(tr!("settings.archived_landed")))
-                .child(icon("icons/check.svg", 12.0, theme.success))
-                .into_any_element()
-        })
     }
 
     /// The trailing sidebar control slot is 20 px wide, matching the
@@ -7966,9 +7960,7 @@ impl Waku {
         } else {
             "icons/folder.svg"
         };
-        let status_indicator = self
-            .session_status_indicator(session, &theme)
-            .or_else(|| Self::sidebar_landed_indicator(session, &theme));
+        let status_indicator = self.session_status_indicator(session, &theme);
         let has_indicator = status_indicator.is_some() || session.incognito;
         // The pinned right-edge cluster holds the 20 px status slot and the
         // 12 px incognito glyph. Reserve room for each so neither overlaps

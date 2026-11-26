@@ -1,1 +1,1 @@
-- Task rows show a checkmark after a successful landing, including `merge submit`, and when `/land` stops on rebase conflicts for the agent to resolve.
+- Sidebar task rows show a checkmark in place of the last turn’s status marker after a successful landing, including `merge submit`. A checkmark also appears when `/land` stops on rebase conflicts for the agent to resolve.

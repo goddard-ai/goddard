@@ -5613,9 +5613,6 @@ impl Waku {
                 self.boss_ui.dispatching.contains(&id).then(|| {
                     motion::spin_slow(icon("icons/loader-circle.svg", 12.0, theme.text_secondary))
                 })
-            })
-            .or_else(|| {
-                session.and_then(|session| Self::sidebar_landed_indicator(session, &theme))
             });
         let selected = sidebar::sidebar_session_selected(
             self.state.selected_session,
@@ -6033,9 +6030,7 @@ impl Waku {
                     "icons/folder.svg",
                 )
             };
-        let status_indicator = self
-            .session_status_indicator(session, &theme)
-            .or_else(|| Self::sidebar_landed_indicator(session, &theme));
+        let status_indicator = self.session_status_indicator(session, &theme);
         let selected = sidebar::sidebar_session_selected(
             self.state.selected_session,
             self.pending_session_activation
