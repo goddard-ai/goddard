@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context as _, bail};
 
@@ -17,8 +18,8 @@ use waku_protocol::workspace::CommitSearchScope;
 
 use crate::git_branch::remote_url;
 use crate::git_commit::{
-    command_error, ensure_repository, git_capture, git_optional_stdout, git_stdout, git_success,
-    push_target, remote_for_branch, upstream,
+    CapturedOutput, command_error, ensure_repository, git_capture, git_optional_stdout, git_stdout,
+    git_success, push_target, remote_for_branch, upstream,
 };
 
 /// The panel's one-shot state read. `Ok(None)` outside a work tree. `base`
@@ -673,8 +674,8 @@ pub fn land_with_permit(
             bail!("commit or stash your changes before landing");
         }
         let output = match strategy {
-            PullStrategy::Rebase => git_capture(cwd, &["rebase", &base_head])?,
-            PullStrategy::Merge => git_capture(cwd, &["merge", "--no-edit", &base_head])?,
+            PullStrategy::Rebase => capture_landing_git(cwd, &["rebase", &base_head])?,
+            PullStrategy::Merge => capture_landing_git(cwd, &["merge", "--no-edit", &base_head])?,
         };
         if !output.status.success() {
             if let Some(in_progress) = sync_in_progress(cwd)? {
@@ -835,7 +836,10 @@ fn fast_forward_base(cwd: &Path, base: &str, expected: &str) -> anyhow::Result<(
         .collect();
     match checkouts.as_slice() {
         [checkout] => {
-            git_success(&checkout.path, &["merge", "--ff-only", &head])?;
+            let output = capture_landing_git(&checkout.path, &["merge", "--ff-only", &head])?;
+            if !output.status.success() {
+                bail!("Git command failed: {}", command_error(&output));
+            }
         }
         [] => {
             git_success(
@@ -846,6 +850,34 @@ fn fast_forward_base(cwd: &Path, base: &str, expected: &str) -> anyhow::Result<(
         _ => bail!("the base branch {base:?} is checked out in multiple worktrees"),
     }
     Ok(())
+}
+
+fn capture_landing_git(cwd: &Path, args: &[&str]) -> anyhow::Result<CapturedOutput> {
+    const INDEX_LOCK_RETRIES: usize = 5;
+    const INDEX_LOCK_RETRY_DELAY: Duration = Duration::from_secs(1);
+
+    let mut output = git_capture(cwd, args)?;
+    for _ in 0..INDEX_LOCK_RETRIES {
+        if output.status.success() || !index_lock_contended(&output.stderr) {
+            break;
+        }
+        std::thread::sleep(INDEX_LOCK_RETRY_DELAY);
+        // A rebase or merge that left operation state needs explicit recovery.
+        if sync_in_progress(cwd)?.is_some() {
+            break;
+        }
+        output = git_capture(cwd, args)?;
+    }
+    Ok(output)
+}
+
+fn index_lock_contended(stderr: &[u8]) -> bool {
+    String::from_utf8_lossy(stderr).lines().any(|line| {
+        line.strip_prefix("error: Unable to create '")
+            .or_else(|| line.strip_prefix("fatal: Unable to create '"))
+            .and_then(|line| line.strip_suffix("': File exists."))
+            .is_some_and(|path| path.rsplit(['/', '\\']).next() == Some("index.lock"))
+    })
 }
 
 /// `git merge-base --is-ancestor`: true when `ancestor` is reachable from
@@ -1581,6 +1613,46 @@ mod tests {
             git_stdout(&repository, &["rev-parse", "main"]).unwrap(),
             git_stdout(&worktree, &["rev-parse", "HEAD"]).unwrap()
         );
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn land_retries_a_locked_base_index() {
+        let (root, repository, worktree) = land_repository();
+        commit_in(&worktree, "work.txt", "session\n");
+        let lock = repository.join(".git/index.lock");
+        std::fs::write(&lock, "").unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(2));
+            std::fs::remove_file(lock).unwrap();
+        });
+
+        let outcome = land(&worktree, Some("main"), PullStrategy::Rebase);
+        release.join().unwrap();
+        assert!(matches!(
+            outcome.unwrap(),
+            LandOutcome::Landed { ahead: 1, .. }
+        ));
+        assert!(repository.join("work.txt").exists());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn land_fails_when_the_base_index_stays_locked() {
+        let (root, repository, worktree) = land_repository();
+        commit_in(&worktree, "work.txt", "session\n");
+        let lock = repository.join(".git/index.lock");
+        std::fs::write(&lock, "").unwrap();
+
+        let started = std::time::Instant::now();
+        let error = land(&worktree, Some("main"), PullStrategy::Rebase).unwrap_err();
+        assert!(started.elapsed() >= Duration::from_secs(5));
+        assert!(
+            error.to_string().contains("index.lock': File exists."),
+            "{error}"
+        );
+        assert!(lock.exists());
+        assert!(!repository.join("work.txt").exists());
         std::fs::remove_dir_all(root).ok();
     }
 

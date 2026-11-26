@@ -1,0 +1,1 @@
+- `/land` now retries when another Git process briefly holds the index lock.
