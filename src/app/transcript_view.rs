@@ -5358,11 +5358,12 @@ impl Waku {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let (icon_path, title, detail, metadata) = match message.notice.as_ref()? {
+        let (icon_path, title, detail, metadata, project) = match message.notice.as_ref()? {
             TranscriptNotice::BossOutcomeCompleted { .. } => (
                 "icons/circle-check.svg",
                 tr!("boss.outcome_completed_card"),
                 message.content.clone(),
+                None,
                 None,
             ),
             TranscriptNotice::BossNeedsHandoff {
@@ -5371,20 +5372,22 @@ impl Waku {
                 "icons/arrow-right.svg",
                 tr!("boss.handoff_filter"),
                 message.content.clone(),
-                Some(
-                    outcome
-                        .as_ref()
-                        .filter(|title| *title != &message.content)
-                        .map_or_else(|| project.clone(), |title| format!("{project} · {title}")),
-                ),
+                outcome.clone().filter(|title| title != &message.content),
+                Some(project.clone()),
             ),
             TranscriptNotice::BossDecision { blocker, .. } => (
                 "icons/corner-down-right.svg",
                 tr!("boss.decision_card"),
                 tr!("boss.decision_instruction", instruction = &message.content),
                 Some(tr!("boss.decision_blocker", blocker = blocker)),
+                None,
             ),
             _ => return None,
+        };
+        let project_icon = if self.boss_chat_key().is_some_and(|key| key.is_remote()) {
+            "icons/globe.svg"
+        } else {
+            "icons/folder.svg"
         };
         let notice = message.notice.clone()?;
         let focus = self.transcript_control_focus(format!("boss-event-{}", message.id), cx);
@@ -5403,8 +5406,8 @@ impl Waku {
                 .px(px(10.0))
                 .py(px(8.0))
                 .flex()
-                .items_start()
-                .gap(px(8.0))
+                .flex_col()
+                .gap(px(3.0))
                 .focus_visible(|style| style.bg(theme.focus_highlight()))
                 .hover(|style| style.bg(theme.surface.blend(theme.overlay)))
                 .on_activation(cx, move |this, _, cx| match &notice {
@@ -5437,38 +5440,66 @@ impl Waku {
                     }
                     _ => {}
                 })
-                .child(icon(icon_path, 16.0, theme.text_secondary))
                 .child(
                     div()
-                        .flex_1()
-                        .min_w_0()
                         .flex()
-                        .flex_col()
-                        .gap(px(3.0))
+                        .items_center()
+                        .min_w_0()
+                        .gap(px(8.0))
+                        .child(icon(icon_path, 16.0, theme.text_secondary).flex_none())
                         .child(
                             div()
+                                .flex_none()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_size(sp(13.0))
+                                .line_height(sp(18.0))
                                 .child(title),
                         )
-                        .when_some(metadata, |row, metadata| {
+                        .when_some(project, |row, project| {
                             row.child(
                                 div()
-                                    .text_size(sp(12.0))
+                                    .flex()
+                                    .items_center()
+                                    .min_w_0()
+                                    .gap(px(4.0))
                                     .text_color(theme.text_secondary)
-                                    .line_clamp(2)
-                                    .child(metadata),
+                                    .child(
+                                        icon(project_icon, 12.0, theme.text_secondary).flex_none(),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(sp(12.0))
+                                            .line_height(sp(18.0))
+                                            .child(project),
+                                    ),
                             )
                         })
-                        .child(
-                            div()
-                                .text_size(sp(12.5))
-                                .text_color(theme.text)
-                                .line_clamp(2)
-                                .child(detail),
-                        ),
+                        .child(div().ml_auto().flex_none().child(icon(
+                            "icons/chevron-right.svg",
+                            12.0,
+                            theme.text_secondary,
+                        ))),
                 )
-                .child(icon("icons/chevron-right.svg", 12.0, theme.text_secondary))
+                .when_some(metadata, |row, metadata| {
+                    row.child(
+                        div()
+                            .pl(px(24.0))
+                            .text_size(sp(12.0))
+                            .text_color(theme.text_secondary)
+                            .line_clamp(2)
+                            .child(metadata),
+                    )
+                })
+                .child(
+                    div()
+                        .pl(px(24.0))
+                        .text_size(sp(12.5))
+                        .text_color(theme.text)
+                        .line_clamp(2)
+                        .child(detail),
+                )
                 .into_any_element(),
         )
     }
