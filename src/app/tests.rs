@@ -12103,6 +12103,104 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
+    fn hidden_task_sends_queued_follow_up_after_natural_completion(cx: &mut gpui::TestAppContext) {
+        cx.skip_drawing();
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.join("project"));
+        std::fs::create_dir_all(&project.path).unwrap();
+        let mut session = AgentSession::new(project.id, ProviderKind::Codex);
+        session.auto_route = false;
+        session.begin_turn("First prompt");
+        session.mark_active_turn_provider_started();
+        session.status = SessionStatus::Working;
+        let session_id = session.id;
+        let follow_up = "Follow-up while away";
+        let mut queued = QueuedMessage::new(follow_up);
+        queued.durable = true;
+        session.queued_messages.push(queued);
+        // The test owns runtime attachment. An idle catalog row keeps the
+        // startup refresh from independently subscribing to the same runtime.
+        let mut catalog_session = session.list_projection();
+        catalog_session.status = SessionStatus::Idle;
+        let daemon = FakeDaemon::start_with_task_views(
+            dir,
+            project.clone(),
+            vec![catalog_session],
+            boss_state(None, Vec::new()),
+            true,
+        );
+        let runtime_id = Uuid::new_v4();
+        *daemon.response_hook.lock() = Some(Arc::new(move |_, command| {
+            matches!(command, Command::AttachSession).then(|| ResponseOutcome::Ok {
+                payload: ResponsePayload::SessionRuntime {
+                    runtime_id: Some(runtime_id),
+                    supports_steer: false,
+                    supports_user_input_actions: false,
+                },
+            })
+        }));
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor.clone());
+        update_app(vcx, &view, |waku, _, _| {
+            waku.state.projects = vec![project];
+            waku.state.sessions = vec![session.clone()];
+            waku.state.selected_session = None;
+            waku.state.recent_transcript_limit = 0;
+            let mut runtime = attach_runtime(waku, &supervisor, session_id, runtime_id);
+            runtime.detail_visible = Some(true);
+            waku.runtimes.insert(session_id, runtime);
+            assert!(!waku.task_detail_interested(session_id));
+        });
+        wait_for(vcx, &view, |_| {
+            daemon.commands.lock().iter().any(|record| {
+                record.session_id == session_id
+                    && matches!(record.command, Command::SetTaskView { detail: false, .. })
+            })
+        });
+        let mut hidden_session = session.list_projection();
+        hidden_session.turns = session.turns.clone();
+        hidden_session.queued_messages = session.queued_messages.clone();
+        let hidden = waku_protocol::event_to_wire(DriverEvent::TaskViewSnapshot {
+            session: Box::new(hidden_session),
+            detail: false,
+            settle: false,
+        })
+        .unwrap();
+        daemon.send_event(session_id, runtime_id, 1, hidden);
+        wait_for(vcx, &view, |waku| {
+            waku.runtimes[&session_id].detail_visible == Some(false)
+        });
+        assert!(
+            !daemon
+                .commands
+                .lock()
+                .iter()
+                .any(|record| record.executed_prompt),
+            "the follow-up must wait for the current turn to finish"
+        );
+
+        session.finish_active_turn(TurnStatus::Completed);
+        session.status = SessionStatus::Idle;
+        let mut finish = waku_protocol::event_to_wire(DriverEvent::TurnFinished {
+            success: true,
+            summary: None,
+            summary_i18n: None,
+        })
+        .unwrap();
+        finish.payload["taskSnapshot"] = serde_json::to_value(session).unwrap();
+        daemon.send_event(session_id, runtime_id, 2, finish);
+        wait_for(vcx, &view, |_| {
+            daemon.commands.lock().iter().any(|record| {
+                record.session_id == session_id
+                    && record.runtime_id == runtime_id
+                    && record.executed_prompt
+                    && matches!(&record.command, Command::Prompt { prompt, .. }
+                        | Command::PromptWithConfiguration { prompt, .. } if prompt == follow_up)
+            })
+        });
+    }
+
+    #[gpui::test]
     fn stopped_turn_keeps_follow_ups_until_explicit_steer_finishes(cx: &mut gpui::TestAppContext) {
         let (_env, daemon, _supervisor, view, vcx, session_id, runtime_id) =
             model_selection_app(cx, true);

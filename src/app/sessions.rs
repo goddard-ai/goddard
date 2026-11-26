@@ -6151,11 +6151,20 @@ impl Waku {
             .collect();
         pinned.extend(self.viewed_transcripts.iter().copied());
         // Incognito transcripts have no persisted copy to reload after eviction.
+        // A busy task with local follow-ups needs its active turn and queue
+        // through settlement. The hidden-task snapshot defers to the local queue.
         pinned.extend(
             self.state
                 .sessions
                 .iter()
-                .filter(|session| session.incognito)
+                .filter(|session| {
+                    session.incognito
+                        || (session.is_busy()
+                            && session
+                                .queued_messages
+                                .iter()
+                                .any(|queued| !queued.is_agent_owned()))
+                })
                 .map(|session| session.id),
         );
         if let Some(id) = self.state.selected_session {
@@ -6172,6 +6181,7 @@ impl Waku {
         pinned.extend(self.session_hydrations.iter().copied());
         pinned.extend(self.submission_preparations.iter().copied());
         pinned.extend(self.runtime_submission_checks.keys().copied());
+        pinned.extend(self.pending_desktop_queue_writes.keys().copied());
         pinned.extend(self.pending_queue_drains.iter().copied());
         pinned.extend(self.cancel_drains.keys().copied());
         pinned.extend(self.response_fork_preparations.keys().copied());
