@@ -9543,6 +9543,44 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
+    fn single_task_archive_toast_undo_restores_and_reopens(cx: &mut gpui::TestAppContext) {
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.clone());
+        let mut task = AgentSession::new(project.id, ProviderKind::Codex);
+        task.begin_turn("Archive this task");
+        task.finish_active_turn(TurnStatus::Completed);
+        let id = task.id;
+        let daemon = FakeDaemon::start(dir, project, vec![task], boss_state(None, Vec::new()));
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        wait_for(vcx, &view, |waku| {
+            waku.state.sessions.iter().any(|task| task.id == id)
+        });
+        let toast = update_app(vcx, &view, |waku, window, cx| {
+            assert_eq!(waku.toggle_session_pin(id, cx), Some(true));
+            assert_eq!(waku.sidebar_archive_batch(id), None);
+            waku.archive_session(id, window, cx);
+            assert!(
+                waku.state
+                    .sessions
+                    .iter()
+                    .any(|task| task.id == id && task.archived_at.is_some())
+            );
+            waku.toast.as_ref().unwrap().id
+        });
+        click(vcx, selector(format!("toast-action-{toast}")));
+        cx.executor().advance_clock(Duration::from_millis(200));
+        vcx.run_until_parked();
+        wait_for(vcx, &view, |waku| {
+            waku.toast.as_ref().is_none_or(|current| current.id != toast)
+                && waku.state.selected_session == Some(id)
+                && waku.state.sessions.iter().any(|task| {
+                    task.id == id && task.archived_at.is_none() && task.pinned_at.is_some()
+                })
+        });
+    }
+
+    #[gpui::test]
     fn floating_terminal_splits_fill_the_card(cx: &mut gpui::TestAppContext) {
         let (_env, dir) = isolated_env();
         let project = Project::from_path(dir.clone());

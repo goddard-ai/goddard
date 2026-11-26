@@ -1657,6 +1657,7 @@ impl Waku {
             }
             div()
                 .id(SharedString::from(format!("toast-action-{generation}")))
+                .debug_selector(|| format!("toast-action-{generation}"))
                 .tab_index(0)
                 .h(px(22.0))
                 .px(px(8.0))

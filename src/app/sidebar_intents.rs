@@ -1697,10 +1697,15 @@ mod tests {
 
 impl Waku {
     pub(super) fn sidebar_archive_batch(&self, id: Uuid) -> Option<Uuid> {
-        self.sidebar_intents.entries.values().find_map(|e| {
-            matches!(&e.intent.edit, SidebarEdit::Task { id: target, .. } if *target == id)
-                .then_some(e.batch)
-        })
+        let edit = SidebarEdit::Task {
+            id,
+            edit: waku_protocol::task_metadata::TaskMetadataEdit::Archive { archived_at: None },
+        };
+        self.sidebar_intents
+            .entries
+            .get(&(self.daemons.session_owner(id), edit.key()))
+            .filter(|entry| entry.archiving())
+            .map(|entry| entry.batch)
     }
     pub(super) fn show_sidebar_archive_toast(&mut self, batch: Uuid) {
         let mut tasks = 0;
