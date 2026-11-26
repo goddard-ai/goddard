@@ -15,6 +15,33 @@ pub(super) struct NativeLanding {
 }
 
 impl Waku {
+    pub(super) fn session_is_landing(&self, session: &AgentSession) -> bool {
+        let workspace = self.workspace_path_for_session(session);
+        let matches_operation = |operation: &git_panel::GitPanelOperation, task| {
+            operation.transcript_session.or(task).map_or_else(
+                || workspace == Some(operation.workspace.as_path()),
+                |owner| owner == session.id,
+            )
+        };
+        self.landing_operations.values().any(|entry| {
+            matches_operation(
+                &entry.operation,
+                entry.job.as_ref().and_then(|job| job.task_id),
+            )
+        }) || self.git_panel_operation.as_ref().is_some_and(|operation| {
+            operation.pending == git_panel::GitPanelPending::Landing
+                && matches_operation(operation, None)
+        }) || self
+            .landing_panel_queue
+            .as_ref()
+            .is_some_and(|(_, snapshot)| {
+                snapshot.jobs.iter().any(|job| {
+                    job.task_id == Some(session.id)
+                        && matches!(job.state, LandingState::Queued | LandingState::Running)
+                })
+            })
+    }
+
     pub(super) fn start_landing_transcript(&mut self, session_id: Uuid, id: Uuid, content: String) {
         let Some(session) = self.state.session_mut(session_id) else {
             return;

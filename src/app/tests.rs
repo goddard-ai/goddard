@@ -9904,6 +9904,105 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
+    fn switching_from_landing_task_shows_unloaded_destination_immediately(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use waku_client::workspace::WorkspaceResult;
+
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.join("project"));
+        std::fs::create_dir_all(&project.path).unwrap();
+        let worktree = dir.join("landing-worktree");
+        std::fs::create_dir(&worktree).unwrap();
+        let mut source = AgentSession::new(project.id, ProviderKind::Codex);
+        source.workspace = SessionWorkspace::Worktree {
+            path: worktree.clone(),
+            name: "landing-worktree".into(),
+            branch: Some("task".into()),
+            base_branch: Some("main".into()),
+            adopted_by: None,
+            borrowed: false,
+        };
+        let destination = AgentSession::new(project.id, ProviderKind::Codex);
+        let source_id = source.id;
+        let destination_id = destination.id;
+        let daemon = FakeDaemon::start(
+            dir,
+            project.clone(),
+            vec![source.clone(), destination.clone()],
+            boss_state(None, Vec::new()),
+        );
+        *daemon.response_hook.lock() = Some(Arc::new(|_, command| {
+            if matches!(
+                command,
+                Command::Workspace {
+                    operation: waku_client::WorkspaceOperation::LandingJob { .. }
+                }
+            ) {
+                return Some(ResponseOutcome::Ok {
+                    payload: ResponsePayload::Workspace {
+                        result: WorkspaceResult::LandingJob { job: None },
+                    },
+                });
+            }
+            None
+        }));
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.state.selected_session = Some(source_id);
+            waku.state.projects = vec![project.clone()];
+            waku.state.sessions = vec![source, destination.list_projection()];
+            waku.start_queued_landing(
+                worktree,
+                Some("main".into()),
+                waku_client::git::PullStrategy::Rebase,
+                true,
+                cx,
+            );
+            let id = *waku.landing_operations.keys().next().unwrap();
+
+            // Switch before either the destination hydration or the landing
+            // can update the app.
+            waku.select_session(destination_id, cx);
+            assert_eq!(waku.transcript_session_id(), Some(destination_id));
+            assert!(waku.pending_session_activation.is_some_and(|pending| {
+                pending.session_id == destination_id && pending.show_loading
+            }));
+            assert!(waku.landing_operations.contains_key(&id));
+
+            waku.finish_git_panel_op(
+                id,
+                Ok(WorkspaceResult::Land {
+                    outcome: waku_client::git::LandOutcome::Landed {
+                        base: "main".into(),
+                        commits: Vec::new(),
+                        ahead: 1,
+                    },
+                }),
+                cx,
+            );
+            assert_eq!(waku.transcript_session_id(), Some(destination_id));
+            let source = waku
+                .state
+                .sessions
+                .iter()
+                .find(|s| s.id == source_id)
+                .unwrap();
+            let receipt = source
+                .messages
+                .iter()
+                .find(|message| message.id == id)
+                .unwrap();
+            assert!(matches!(
+                &receipt.notice,
+                Some(TranscriptNotice::Landed { .. })
+            ));
+            assert!(waku.selected_session().unwrap().messages.is_empty());
+        });
+    }
+
+    #[gpui::test]
     fn git_panel_shortcuts_navigate_history_search_and_commit_overview(
         cx: &mut gpui::TestAppContext,
     ) {

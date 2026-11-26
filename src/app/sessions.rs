@@ -969,6 +969,15 @@ impl Waku {
             self.request_session_activation(session_id, transition, cx);
             return;
         }
+        // Replace the landing progress with feedback for the requested task
+        // immediately. The landing monitor continues to update its own task.
+        if self
+            .selected_session()
+            .is_some_and(|session| self.session_is_landing(session))
+        {
+            self.activate_navigation_destination(session_id, transition, true, cx);
+            return;
+        }
         let requested_at = Instant::now();
         self.pending_session_activation = Some(PendingSessionActivation {
             session_id,
@@ -1004,17 +1013,25 @@ impl Waku {
         }) else {
             return false;
         };
+        self.activate_navigation_destination(session_id, transition, expired_request.is_some(), cx);
+        true
+    }
+
+    fn activate_navigation_destination(
+        &mut self,
+        session_id: Uuid,
+        transition: SessionActivationTransition,
+        show_loading: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.pending_session_activation = None;
         self.request_session_activation(session_id, transition, cx);
-        if expired_request.is_some()
-            && let Some(pending) = self.pending_session_activation.as_mut()
+        if let Some(pending) = self.pending_session_activation.as_mut()
             && pending.session_id == session_id
         {
-            // The grace period already hid loading; show feedback at its limit.
-            pending.show_loading = true;
+            pending.show_loading = show_loading;
         }
         cx.notify();
-        true
     }
 
     pub(super) fn request_session_activation(
