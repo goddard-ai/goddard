@@ -1,5 +1,5 @@
 use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone, Timelike, Utc};
-use gpui::{DispatchPhase, KeyBinding, ScrollWheelEvent, Task, actions};
+use gpui::{AvailableSpace, DispatchPhase, KeyBinding, ScrollWheelEvent, Task, actions};
 
 use super::*;
 use crate::ui::ActivationExt;
@@ -1810,6 +1810,36 @@ fn sidebar_row_height(row: SidebarRow) -> Pixels {
     })
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct SidebarStickyTask {
+    pinned_start: usize,
+    pinned_end: usize,
+    header: usize,
+    task: usize,
+}
+
+impl SidebarStickyTask {
+    fn height(self, rows: &[SidebarRow]) -> Pixels {
+        sidebar_row_height(rows[self.header]) + sidebar_row_height(rows[self.task])
+    }
+
+    fn needs_sticky(self, rows: &[SidebarRow], top: ListOffset, height: Pixels) -> bool {
+        let mut space = height - self.height(rows);
+        if space <= Pixels::ZERO || top.item_ix >= self.pinned_end {
+            return false;
+        }
+        space += top.offset_in_item;
+        // Stop at the viewport edge even if there are thousands of pinned tasks.
+        for (offset, row) in rows[top.item_ix..self.pinned_end].iter().enumerate() {
+            space -= sidebar_row_height(*row);
+            if space < Pixels::ZERO {
+                return top.item_ix + offset >= self.pinned_start;
+            }
+        }
+        false
+    }
+}
+
 fn sidebar_bottom_aligned_offset(
     rows: &[SidebarRow],
     target: usize,
@@ -1863,15 +1893,25 @@ fn sidebar_reveal_offset(
     }
 }
 
-fn reveal_sidebar_list_row(list: &ListState, rows: &[SidebarRow], index: usize) {
+fn reveal_sidebar_list_row(
+    list: &ListState,
+    rows: &[SidebarRow],
+    index: usize,
+    sticky_task: Option<SidebarStickyTask>,
+) {
     // Changed rows may not have measured bounds yet. Fixed sidebar heights
     // let us check visibility without mistaking an unmeasured row for a hidden one.
-    if let Some(offset) = sidebar_reveal_offset(
-        rows,
-        index,
-        list.logical_scroll_top(),
-        list.viewport_bounds().size.height,
-    ) {
+    let top = list.logical_scroll_top();
+    let mut height = list.viewport_bounds().size.height;
+    if let Some(sticky) = sticky_task.filter(|sticky| sticky.needs_sticky(rows, top, height)) {
+        if index == sticky.task {
+            return;
+        }
+        if index < sticky.pinned_end {
+            height -= sticky.height(rows);
+        }
+    }
+    if let Some(offset) = sidebar_reveal_offset(rows, index, top, height) {
         list.scroll_to(offset);
     }
 }
@@ -3852,6 +3892,10 @@ impl Waku {
         let history_scrolled =
             self.sidebar_list_state.scroll_px_offset_for_scrollbar().y < px(-0.5);
         let entity = cx.entity().downgrade();
+        let sticky_task = self
+            .sidebar_sticky_task
+            .get()
+            .map(|task| self.render_sidebar_sticky_task(task, rows.clone(), cx));
 
         div()
             .w(px(width))
@@ -3898,19 +3942,24 @@ impl Waku {
                     .min_h_0()
                     .relative()
                     .child(
-                        div().px(px(10.0)).size_full().child(
-                            list(self.sidebar_list_state.clone(), move |index, window, cx| {
-                                entity
-                                    .upgrade()
-                                    .map(|entity| {
-                                        entity.update(cx, |this, cx| {
-                                            this.sidebar_row(index, &rows, window, cx)
+                        div()
+                            .px(px(10.0))
+                            .size_full()
+                            .relative()
+                            .child(
+                                list(self.sidebar_list_state.clone(), move |index, window, cx| {
+                                    entity
+                                        .upgrade()
+                                        .map(|entity| {
+                                            entity.update(cx, |this, cx| {
+                                                this.sidebar_row(index, &rows, window, cx)
+                                            })
                                         })
-                                    })
-                                    .unwrap_or_else(|| div().into_any_element())
-                            })
-                            .size_full(),
-                        ),
+                                        .unwrap_or_else(|| div().into_any_element())
+                                })
+                                .size_full(),
+                            )
+                            .children(sticky_task),
                     )
                     .child(scrollbar::vertical(
                         &self.sidebar_list_state,
@@ -3965,13 +4014,70 @@ impl Waku {
             )
     }
 
+    fn render_sidebar_sticky_task(
+        &self,
+        task: SidebarStickyTask,
+        rows: Rc<Vec<SidebarRow>>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Canvas<Option<AnyElement>> {
+        let list = self.sidebar_list_state.clone();
+        let waku = cx.entity().downgrade();
+        // Cover rows even on a translucent sidebar.
+        let background = Theme::current(cx).sidebar_drag_background;
+        canvas(
+            move |_, window, cx| {
+                // The preceding list has already resolved this frame's layout and scroll.
+                let viewport = list.viewport_bounds();
+                if !task.needs_sticky(&rows, list.logical_scroll_top(), viewport.size.height) {
+                    return None;
+                }
+                let mut element = waku.upgrade()?.update(cx, |this, cx| {
+                    div()
+                        .id("sidebar-sticky-task")
+                        .debug_selector(|| "sidebar-sticky-task".into())
+                        .w(viewport.size.width)
+                        .bg(background)
+                        .block_mouse_except_scroll()
+                        .child(this.sidebar_row(task.header, &rows, window, cx))
+                        .child(this.sidebar_row(task.task, &rows, window, cx))
+                        .into_any_element()
+                });
+                let measured = element.layout_as_root(
+                    size(
+                        AvailableSpace::Definite(viewport.size.width),
+                        AvailableSpace::MinContent,
+                    ),
+                    window,
+                    cx,
+                );
+                element.prepaint_at(
+                    point(viewport.left(), viewport.bottom() - measured.height),
+                    window,
+                    cx,
+                );
+                Some(element)
+            },
+            |_, element, window, cx| {
+                if let Some(mut element) = element {
+                    element.paint(window, cx);
+                }
+            },
+        )
+        .absolute()
+    }
+
     /// Keep a newly selected task visible without disturbing the sidebar when
     /// its row is already fully inside the viewport.
     pub(super) fn reveal_sidebar_session(&self, session_id: Uuid) {
         let rows = self.sidebar_rows_cached();
         self.sync_sidebar_rows(&rows);
         if let Some(index) = sidebar_session_row_index(&rows, session_id) {
-            reveal_sidebar_list_row(&self.sidebar_list_state, &rows, index);
+            reveal_sidebar_list_row(
+                &self.sidebar_list_state,
+                &rows,
+                index,
+                self.sidebar_sticky_task.get(),
+            );
         }
     }
 
@@ -3995,7 +4101,12 @@ impl Waku {
             .iter()
             .position(|row| *row == SidebarRow::Terminal(terminal_id))
         {
-            reveal_sidebar_list_row(&self.sidebar_list_state, &rows, index);
+            reveal_sidebar_list_row(
+                &self.sidebar_list_state,
+                &rows,
+                index,
+                self.sidebar_sticky_task.get(),
+            );
         }
     }
 
@@ -4664,11 +4775,13 @@ impl Waku {
                         )
                     }),
             );
-            let (rows, collapsed_members, deliverables_unread) = self.sidebar_rows(dates);
+            let (rows, collapsed_members, deliverables_unread, sticky_task) =
+                self.sidebar_rows(dates);
             // A rebuilt snapshot can move the armed group-local Option
             // header — validate it before rows re-render against the drift.
             self.sidebar_group_alt_engagement(&rows);
             *self.sidebar_rows_snapshot.borrow_mut() = Rc::new(rows);
+            self.sidebar_sticky_task.set(sticky_task);
             *self.sidebar_collapsed_group_members.borrow_mut() = Rc::new(collapsed_members);
             self.sidebar_deliverables_unread.set(deliverables_unread);
             self.sidebar_rows_fingerprint.set(Some(fingerprint));
@@ -4683,7 +4796,12 @@ impl Waku {
     fn sidebar_rows(
         &self,
         dates: SidebarDateContext,
-    ) -> (Vec<SidebarRow>, HashMap<SidebarGroup, Vec<Uuid>>, bool) {
+    ) -> (
+        Vec<SidebarRow>,
+        HashMap<SidebarGroup, Vec<Uuid>>,
+        bool,
+        Option<SidebarStickyTask>,
+    ) {
         let mut sorted_sessions = self
             .state
             .sessions
@@ -5008,6 +5126,7 @@ impl Waku {
         if rushed_collapsed && !rushed_ids.is_empty() {
             collapsed_members.insert(SidebarGroup::Rushed, rushed_ids);
         }
+        let pinned_start = rows.len();
         self.append_sidebar_older_tasks_group(
             &mut rows,
             &mut collapsed_members,
@@ -5015,6 +5134,8 @@ impl Waku {
             &pinned,
             now,
         );
+        let pinned_end = rows.len();
+        let latest_unpinned = sorted_sessions.first().map(|session| session.id);
 
         match self.state.sidebar_grouping {
             SidebarGrouping::Date => {
@@ -5131,7 +5252,29 @@ impl Waku {
             };
             rows.push(SidebarRow::Header(group));
         }
-        (rows, collapsed_members, deliverables_unread)
+        let sticky_task = if matches!(
+            rows.get(pinned_start + 1..pinned_end)
+                .and_then(|rows| rows.first()),
+            Some(SidebarRow::Session(_))
+        )
+        {
+            latest_unpinned.and_then(|id| {
+                let task = pinned_end
+                    + rows[pinned_end..]
+                        .iter()
+                        .position(|row| *row == SidebarRow::Session(id))?;
+                let header = sidebar_row_group_header(&rows, task)?;
+                Some(SidebarStickyTask {
+                    pinned_start,
+                    pinned_end,
+                    header,
+                    task,
+                })
+            })
+        } else {
+            None
+        };
+        (rows, collapsed_members, deliverables_unread, sticky_task)
     }
 
     /// Keep the virtualized list in sync with the current row snapshot.

@@ -1009,6 +1009,69 @@ fn selection_rebuild_and_deactivation_each_end_the_engagement(cx: &mut gpui::Tes
 }
 
 #[gpui::test]
+fn sidebar_keeps_latest_unpinned_task_at_bottom_while_pinned_overflows(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (fixture, cx) = open_waku_fixture(cx);
+    let view = &fixture.view;
+    let project = fixture.sessions.project.id;
+    let updated = fixture.sessions.today.id;
+    let created = fixture.sessions.yesterday.id;
+    let now = unix_time();
+    assert!(cx.debug_bounds("sidebar-sticky-task").is_none());
+    view.update(cx, |this, cx| {
+        this.state.sidebar_grouping = SidebarGrouping::Project;
+        this.state.sidebar_ordering = SidebarOrdering::LastUpdated;
+        for (id, created_at) in [(updated, now - 180), (created, now - 30)] {
+            let session = this.state.sessions.iter_mut().find(|s| s.id == id).unwrap();
+            session.created_at = created_at;
+        }
+        this.state.sessions.extend((0..48).map(|_| {
+            let mut session = fixture_session(project, "pinned task", now - 120);
+            session.pinned_at = Some(now);
+            session
+        }));
+        this.set_sidebar_group_collapsed(SidebarGroup::Pinned, false, cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    for (ordering, expected) in [
+        (SidebarOrdering::LastUpdated, updated),
+        (SidebarOrdering::LastCreated, created),
+    ] {
+        view.update(cx, |this, cx| {
+            this.state.sidebar_ordering = ordering;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let sticky = bounds_of(cx, "sidebar-sticky-task".into());
+        let row = bounds_of(cx, format!("session-row-{expected}"));
+        let header = bounds_of(
+            cx,
+            format!(
+                "sidebar-group-toggle-{}-0",
+                SidebarGroup::Project(project).element_key()
+            ),
+        );
+        let viewport = cx.read(|app| view.read(app).sidebar_list_state.viewport_bounds());
+        assert_eq!(sticky.bottom(), viewport.bottom());
+        assert!(header.top() >= sticky.top() && header.bottom() <= row.top());
+        assert!(row.bottom() <= sticky.bottom());
+    }
+
+    let position = session_row_center(cx, created);
+    cx.simulate_event(gpui::ScrollWheelEvent {
+        position,
+        delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(-4000.0))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("sidebar-sticky-task").is_none());
+    assert!(cx.debug_bounds(leaked(format!("session-row-{created}"))).is_some());
+}
+
+#[gpui::test]
 fn pinned_older_tasks_refold_after_inactivity_or_closing_the_group(cx: &mut gpui::TestAppContext) {
     let (fixture, cx) = open_waku_fixture(cx);
     let view = &fixture.view;
