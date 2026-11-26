@@ -1898,11 +1898,12 @@ fn reveal_sidebar_list_row(
     rows: &[SidebarRow],
     index: usize,
     sticky_task: Option<SidebarStickyTask>,
+    history_height: Pixels,
 ) {
     // Changed rows may not have measured bounds yet. Fixed sidebar heights
     // let us check visibility without mistaking an unmeasured row for a hidden one.
     let top = list.logical_scroll_top();
-    let mut height = list.viewport_bounds().size.height;
+    let mut height = history_height;
     if let Some(sticky) = sticky_task.filter(|sticky| sticky.needs_sticky(rows, top, height)) {
         if index == sticky.task {
             return;
@@ -3891,11 +3892,7 @@ impl Waku {
         }
         let history_scrolled =
             self.sidebar_list_state.scroll_px_offset_for_scrollbar().y < px(-0.5);
-        let entity = cx.entity().downgrade();
-        let sticky_task = self
-            .sidebar_sticky_task
-            .get()
-            .map(|task| self.render_sidebar_sticky_task(task, rows.clone(), cx));
+        let history = self.render_sidebar_history(rows, cx);
 
         div()
             .w(px(width))
@@ -3941,30 +3938,7 @@ impl Waku {
                     .flex_1()
                     .min_h_0()
                     .relative()
-                    .child(
-                        div()
-                            .px(px(10.0))
-                            .size_full()
-                            .relative()
-                            .child(
-                                list(self.sidebar_list_state.clone(), move |index, window, cx| {
-                                    entity
-                                        .upgrade()
-                                        .map(|entity| {
-                                            entity.update(cx, |this, cx| {
-                                                this.sidebar_row(index, &rows, window, cx)
-                                            })
-                                        })
-                                        .unwrap_or_else(|| div().into_any_element())
-                                })
-                                .size_full(),
-                            )
-                            .children(sticky_task),
-                    )
-                    .child(scrollbar::vertical(
-                        &self.sidebar_list_state,
-                        &self.sidebar_scrollbar,
-                    ))
+                    .child(history)
                     .when(history_scrolled, |scroll| {
                         scroll.child(
                             div()
@@ -4014,56 +3988,85 @@ impl Waku {
             )
     }
 
-    fn render_sidebar_sticky_task(
+    fn render_sidebar_history(
         &self,
-        task: SidebarStickyTask,
         rows: Rc<Vec<SidebarRow>>,
         cx: &mut Context<Self>,
-    ) -> gpui::Canvas<Option<AnyElement>> {
-        let list = self.sidebar_list_state.clone();
+    ) -> gpui::Canvas<AnyElement> {
         let waku = cx.entity().downgrade();
-        // Cover rows even on a translucent sidebar.
-        let background = Theme::current(cx).sidebar_drag_background;
+        let list_state = self.sidebar_list_state.clone();
+        let scrollbar_state = self.sidebar_scrollbar.clone();
+        let sticky_task = self.sidebar_sticky_task.get();
+
         canvas(
-            move |_, window, cx| {
-                // The preceding list has already resolved this frame's layout and scroll.
-                let viewport = list.viewport_bounds();
-                if !task.needs_sticky(&rows, list.logical_scroll_top(), viewport.size.height) {
-                    return None;
-                }
-                let mut element = waku.upgrade()?.update(cx, |this, cx| {
-                    div()
-                        .id("sidebar-sticky-task")
-                        .debug_selector(|| "sidebar-sticky-task".into())
-                        .w(viewport.size.width)
-                        .bg(background)
-                        .block_mouse_except_scroll()
-                        .child(this.sidebar_row(task.header, &rows, window, cx))
-                        .child(this.sidebar_row(task.task, &rows, window, cx))
-                        .into_any_element()
+            move |bounds, window, cx| {
+                // Decide against the whole history area before the sticky
+                // rows take up space, so the layout has a single threshold.
+                let history_view = window.current_view();
+                let sticky = waku.upgrade().and_then(|entity| {
+                    entity.update(cx, |this, cx| {
+                        this.sidebar_history_height.set(bounds.size.height);
+                        sticky_task
+                            .filter(|task| {
+                                task.needs_sticky(
+                                    &rows,
+                                    list_state.logical_scroll_top(),
+                                    bounds.size.height,
+                                )
+                            })
+                            .map(|task| {
+                                let list = list_state.clone();
+                                let scrollbar = scrollbar_state.clone();
+                                div()
+                                    .id("sidebar-sticky-task")
+                                    .debug_selector(|| "sidebar-sticky-task".into())
+                                    .flex_none()
+                                    .px(px(10.0))
+                                    .on_scroll_wheel(move |event, _, cx| {
+                                        list.scroll_by(-event.delta.pixel_delta(px(20.0)).y);
+                                        scrollbar.record_manual_scroll();
+                                        cx.notify(history_view);
+                                    })
+                                    .child(this.sidebar_row(task.header, &rows, window, cx))
+                                    .child(this.sidebar_row(task.task, &rows, window, cx))
+                            })
+                    })
                 });
-                let measured = element.layout_as_root(
-                    size(
-                        AvailableSpace::Definite(viewport.size.width),
-                        AvailableSpace::MinContent,
-                    ),
+                let scrollbar = scrollbar::vertical(&list_state, &scrollbar_state);
+                let list = list(list_state, move |index, window, cx| {
+                    waku.upgrade()
+                        .map(|entity| {
+                            entity.update(cx, |this, cx| this.sidebar_row(index, &rows, window, cx))
+                        })
+                        .unwrap_or_else(|| div().into_any_element())
+                })
+                .size_full();
+                let mut history = div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .relative()
+                            .px(px(10.0))
+                            .child(list)
+                            .child(scrollbar),
+                    )
+                    .children(sticky)
+                    .into_any_element();
+                history.prepaint_as_root(
+                    bounds.origin,
+                    bounds.size.map(AvailableSpace::Definite),
                     window,
                     cx,
                 );
-                element.prepaint_at(
-                    point(viewport.left(), viewport.bottom() - measured.height),
-                    window,
-                    cx,
-                );
-                Some(element)
+                history
             },
-            |_, element, window, cx| {
-                if let Some(mut element) = element {
-                    element.paint(window, cx);
-                }
-            },
+            |_, mut history, window, cx| history.paint(window, cx),
         )
-        .absolute()
+        .size_full()
     }
 
     /// Keep a newly selected task visible without disturbing the sidebar when
@@ -4077,6 +4080,7 @@ impl Waku {
                 &rows,
                 index,
                 self.sidebar_sticky_task.get(),
+                self.sidebar_history_height.get(),
             );
         }
     }
@@ -4106,6 +4110,7 @@ impl Waku {
                 &rows,
                 index,
                 self.sidebar_sticky_task.get(),
+                self.sidebar_history_height.get(),
             );
         }
     }

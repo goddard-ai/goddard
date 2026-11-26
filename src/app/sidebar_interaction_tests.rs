@@ -1019,6 +1019,7 @@ fn sidebar_keeps_latest_unpinned_task_at_bottom_while_pinned_overflows(
     let created = fixture.sessions.yesterday.id;
     let now = unix_time();
     assert!(cx.debug_bounds("sidebar-sticky-task").is_none());
+    let full_viewport = cx.read(|app| view.read(app).sidebar_list_state.viewport_bounds());
     view.update(cx, |this, cx| {
         this.state.sidebar_grouping = SidebarGrouping::Project;
         this.state.sidebar_ordering = SidebarOrdering::LastUpdated;
@@ -1055,7 +1056,8 @@ fn sidebar_keeps_latest_unpinned_task_at_bottom_while_pinned_overflows(
             ),
         );
         let viewport = cx.read(|app| view.read(app).sidebar_list_state.viewport_bounds());
-        assert_eq!(sticky.bottom(), viewport.bottom());
+        assert_eq!(viewport.bottom(), sticky.top());
+        assert_eq!(sticky.bottom(), full_viewport.bottom());
         assert!(header.top() >= sticky.top() && header.bottom() <= row.top());
         assert!(row.bottom() <= sticky.bottom());
     }
@@ -1068,6 +1070,8 @@ fn sidebar_keeps_latest_unpinned_task_at_bottom_while_pinned_overflows(
     });
     cx.run_until_parked();
     assert!(cx.debug_bounds("sidebar-sticky-task").is_none());
+    let viewport = cx.read(|app| view.read(app).sidebar_list_state.viewport_bounds());
+    assert_eq!(viewport, full_viewport);
     assert!(cx.debug_bounds(leaked(format!("session-row-{created}"))).is_some());
 }
 

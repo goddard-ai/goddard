@@ -4211,6 +4211,8 @@ pub struct Waku {
     /// Virtualized list backing the sidebar session history, so only visible
     /// rows are built and laid out regardless of how many sessions exist.
     sidebar_list_state: ListState,
+    /// Height available to the list and its sticky task together.
+    sidebar_history_height: Cell<Pixels>,
     sidebar_scrollbar: Rc<ScrollbarState>,
     /// Snapshot of the sidebar rows the list state currently corresponds to.
     sidebar_row_cache: RefCell<Vec<SidebarRow>>,
@@ -8300,6 +8302,7 @@ impl Waku {
                 transcript_rows,
                 anchored_transcript_rows,
                 sidebar_list_state,
+                sidebar_history_height: Cell::new(Pixels::ZERO),
                 sidebar_scrollbar,
                 sidebar_row_cache: RefCell::new(Vec::new()),
                 sidebar_rows_fingerprint: Cell::new(None),
