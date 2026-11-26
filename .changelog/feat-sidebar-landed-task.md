@@ -1,1 +1,1 @@
-- Task rows show a checkmark after a successful landing, including `merge submit`, when the status slot is otherwise empty.
+- Task rows show a checkmark after a successful landing, including `merge submit`, and when `/land` stops on rebase conflicts for the agent to resolve.

@@ -193,6 +193,7 @@ export type { IssueStateReason } from "./IssueStateReason";
 export type { IssueSummary } from "./IssueSummary";
 export type { IssueTemplate } from "./IssueTemplate";
 export type { IssueTemplateKind } from "./IssueTemplateKind";
+export type { LandConflictActivity } from "./LandConflictActivity";
 export type { LandOutcome } from "./LandOutcome";
 export type { LandTarget } from "./LandTarget";
 export type { LandingJob } from "./LandingJob";

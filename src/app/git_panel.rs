@@ -2464,6 +2464,18 @@ impl Waku {
                         files,
                         transcript: op.transcript_session.map(|session| (session, op.id)),
                     };
+                    // The job result can arrive before the daemon's task
+                    // projection. Apply the marker before starting a turn
+                    // locally so that turn preserves it too.
+                    if in_progress == SyncInProgress::Rebase
+                        && let Some(task) = op
+                            .transcript_session
+                            .or_else(|| self.journal_session_for_workspace(&op.workspace))
+                        && let Some(session) = self.state.session_mut(task)
+                    {
+                        session.record_land_conflict();
+                        self.save();
+                    }
                     // The land-specific setting wins first — it hands the
                     // conflict to the session that owns the worktree. The
                     // broader sync setting — or no session owning the path —

@@ -1674,6 +1674,8 @@ daemon.remote_unreachable:
   en: That host is not connected
 sidebar.offline:
   en: Offline
+sidebar.land_rebase_conflict:
+  en: Landing stopped on rebase conflicts
 sidebar.needs_auth:
   en: Password required
 daemon.restart_failed:

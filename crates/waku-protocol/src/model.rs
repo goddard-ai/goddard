@@ -1822,13 +1822,24 @@ impl SessionPlanning {
     }
 }
 
-/// The latest turn start, accepted steer, or successful landing for a task.
+/// The latest turn start, accepted steer, or landing activity for a task.
 /// A turn finishing does not supersede a landing that happened inside it.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize, TS)]
 pub struct TaskWorkActivity {
     #[ts(type = "number")]
     at: u64,
     landed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    land_conflict: Option<LandConflictActivity>,
+}
+
+/// A stopped landing stays marked through the next turn so handing the
+/// conflict to the agent preserves its sidebar indicator.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum LandConflictActivity {
+    Pending,
+    Resolving,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
@@ -2564,20 +2575,43 @@ impl AgentSession {
         self.work_activity.is_some_and(|activity| activity.landed)
     }
 
+    pub fn last_work_hit_land_conflict(&self) -> bool {
+        self.work_activity
+            .is_some_and(|activity| activity.land_conflict.is_some())
+    }
+
     pub fn record_landing(&mut self) {
-        self.record_work_activity(true);
+        self.record_work_activity(true, None);
     }
 
-    pub fn record_work_started(&mut self) {
-        self.record_work_activity(false);
+    pub fn record_land_conflict(&mut self) {
+        self.record_work_activity(false, Some(LandConflictActivity::Pending));
     }
 
-    fn record_work_activity(&mut self, landed: bool) {
+    fn record_turn_started(&mut self) {
+        let land_conflict = match self.work_activity.and_then(|activity| activity.land_conflict) {
+            Some(LandConflictActivity::Pending) => Some(LandConflictActivity::Resolving),
+            _ => None,
+        };
+        self.record_work_activity(false, land_conflict);
+    }
+
+    pub fn record_steer_accepted(&mut self) {
+        if !self.last_work_hit_land_conflict() {
+            self.record_work_activity(false, None);
+        }
+    }
+
+    fn record_work_activity(&mut self, landed: bool, land_conflict: Option<LandConflictActivity>) {
         let at = unix_time_millis();
         let at = self
             .work_activity
             .map_or(at, |previous| at.max(previous.at.saturating_add(1)));
-        self.work_activity = Some(TaskWorkActivity { at, landed });
+        self.work_activity = Some(TaskWorkActivity {
+            at,
+            landed,
+            land_conflict,
+        });
     }
 
     pub fn uses_antigravity_terminal(&self) -> bool {
@@ -3021,7 +3055,7 @@ impl AgentSession {
         hidden: bool,
     ) -> Uuid {
         // A draft can switch to Antigravity before its first turn.
-        self.record_work_started();
+        self.record_turn_started();
         self.antigravity_acp |= self.provider == ProviderKind::Antigravity;
         let id = Uuid::new_v4();
         let now = unix_time();
@@ -3068,7 +3102,7 @@ impl AgentSession {
     /// start report marks it via [`Self::mark_active_turn_provider_started`],
     /// and an unconfirmed one can be unwound if the pursuit never begins.
     pub fn begin_provider_turn(&mut self) -> Uuid {
-        self.record_work_started();
+        self.record_turn_started();
         let id = Uuid::new_v4();
         let now = unix_time();
         self.turns.push(AgentTurn {
@@ -3197,7 +3231,7 @@ impl AgentSession {
         self.status = SessionStatus::Connecting;
         self.last_reply_at = Some(now);
         self.updated_at = now;
-        self.record_work_started();
+        self.record_turn_started();
         true
     }
 
@@ -7041,6 +7075,29 @@ pub fn compact_path(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn land_conflict_marker_survives_the_resolution_turn() {
+        let mut session = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
+        session.begin_turn("Prepare the change");
+        session.finish_active_turn(TurnStatus::Completed);
+        session.record_land_conflict();
+
+        assert!(session.list_projection().last_work_hit_land_conflict());
+        assert!(!session.last_work_landed());
+        session.begin_turn("Resolve the conflicts and finish landing");
+        session.record_steer_accepted();
+        assert!(session.list_projection().last_work_hit_land_conflict());
+        session.finish_active_turn(TurnStatus::Completed);
+        assert!(session.last_work_hit_land_conflict());
+
+        let stored = serde_json::to_string(&session).unwrap();
+        let mut session: AgentSession = serde_json::from_str(&stored).unwrap();
+        assert!(session.list_projection().last_work_hit_land_conflict());
+
+        session.begin_turn("Start new work");
+        assert!(!session.last_work_hit_land_conflict());
+    }
 
     #[test]
     fn reply_reference_context_belongs_to_the_opening_prompt() {

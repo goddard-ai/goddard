@@ -2539,14 +2539,13 @@ impl Backend for WakuBackend {
                             strategy,
                             permit,
                         )?;
-                        if matches!(outcome, waku_protocol::git::LandOutcome::Landed { .. })
-                            && catalog_ops::record_task_landing(
-                                &task_state,
-                                &task_store,
-                                task,
-                                &workspace,
-                            )
-                            && let Some(notifier) = notifier
+                        if catalog_ops::record_land_outcome(
+                            &task_state,
+                            &task_store,
+                            task,
+                            &workspace,
+                            &outcome,
+                        ) && let Some(notifier) = notifier
                         {
                             notifier();
                         }
@@ -2606,17 +2605,13 @@ impl Backend for WakuBackend {
                 };
                 let mut result = crate::workspace::execute(operation, &qa_branch)?;
                 if let Some(workspace) = landing_workspace
-                    && matches!(
-                        result,
-                        WorkspaceResult::Land {
-                            outcome: waku_protocol::git::LandOutcome::Landed { .. }
-                        }
-                    )
-                    && catalog_ops::record_task_landing(
+                    && let WorkspaceResult::Land { outcome } = &result
+                    && catalog_ops::record_land_outcome(
                         &self.task_state,
                         &self.task_store,
                         (!session_id.is_nil()).then_some(session_id),
                         &workspace,
+                        outcome,
                     )
                 {
                     self.notify_task_state();

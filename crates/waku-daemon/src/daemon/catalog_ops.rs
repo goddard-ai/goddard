@@ -1,13 +1,33 @@
 use super::*;
+use waku_protocol::git::{LandOutcome, SyncInProgress};
 use waku_protocol::landing::SubmittedCommit;
 
 const SUBMISSION_WINDOW_SECS: u64 = 30 * 24 * 60 * 60;
 
-pub(super) fn record_task_landing(
+pub(super) fn record_land_outcome(
     task_state: &Mutex<PersistedState>,
     task_store: &StateStore,
     task: Option<Uuid>,
     workspace: &Path,
+    outcome: &LandOutcome,
+) -> bool {
+    let record = match outcome {
+        LandOutcome::Landed { .. } => AgentSession::record_landing,
+        LandOutcome::Conflict {
+            in_progress: SyncInProgress::Rebase,
+            ..
+        } => AgentSession::record_land_conflict,
+        LandOutcome::Conflict { .. } | LandOutcome::AlreadyLanded { .. } => return false,
+    };
+    record_task_landing_activity(task_state, task_store, task, workspace, record)
+}
+
+fn record_task_landing_activity(
+    task_state: &Mutex<PersistedState>,
+    task_store: &StateStore,
+    task: Option<Uuid>,
+    workspace: &Path,
+    record: fn(&mut AgentSession),
 ) -> bool {
     let mut state = task_state.lock();
     let session_ids: Vec<_> = state
@@ -30,7 +50,7 @@ pub(super) fn record_task_landing(
     }
     for id in session_ids {
         if let Some(session) = state.session_mut(id) {
-            session.record_landing();
+            record(session);
         }
     }
     if let Err(error) = task_store.save(&mut state) {
@@ -175,8 +195,13 @@ impl WakuBackend {
             &branch,
             Some(owner),
             move |sha| {
-                if record_task_landing(&task_state, &task_store, Some(owner), &recorded_workspace)
-                    && let Some(notifier) = notifier
+                if record_task_landing_activity(
+                    &task_state,
+                    &task_store,
+                    Some(owner),
+                    &recorded_workspace,
+                    AgentSession::record_landing,
+                ) && let Some(notifier) = notifier
                 {
                     notifier();
                 }

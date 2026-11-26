@@ -7606,6 +7606,22 @@ impl Waku {
                     .into_any_element(),
             );
         }
+        if session.last_work_hit_land_conflict()
+            && matches!(
+                session.status,
+                SessionStatus::Idle | SessionStatus::Connecting | SessionStatus::Working
+            )
+        {
+            return Some(
+                div()
+                    .id(SharedString::from(format!(
+                        "session-land-conflict-{session_id}"
+                    )))
+                    .tooltip(Tooltip::text(tr!("sidebar.land_rebase_conflict")))
+                    .child(icon("icons/check.svg", 12.0, theme.success))
+                    .into_any_element(),
+            );
+        }
         if matches!(
             session.status,
             SessionStatus::Connecting | SessionStatus::Working

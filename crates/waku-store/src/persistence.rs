@@ -3785,7 +3785,13 @@ const UPSERT_SESSION: &str = "INSERT INTO sessions(
              COALESCE(json_extract(sessions.work_activity, '$.at'), 0)
              OR (
                  json_extract(excluded.work_activity, '$.at') = json_extract(sessions.work_activity, '$.at')
-                 AND json_extract(excluded.work_activity, '$.landed') > json_extract(sessions.work_activity, '$.landed')
+                 AND (
+                     json_extract(excluded.work_activity, '$.landed'),
+                     COALESCE(json_extract(excluded.work_activity, '$.land_conflict'), '')
+                 ) > (
+                     json_extract(sessions.work_activity, '$.landed'),
+                     COALESCE(json_extract(sessions.work_activity, '$.land_conflict'), '')
+                 )
              )
              THEN excluded.work_activity ELSE sessions.work_activity END,
          workspace     = excluded.workspace,
