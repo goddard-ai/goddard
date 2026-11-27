@@ -1082,6 +1082,7 @@ fn pinned_older_tasks_refold_after_inactivity_or_closing_the_group(cx: &mut gpui
     let group = SidebarGroup::Pinned;
     let recent = fixture.sessions.today.id;
     let older = fixture.sessions.yesterday.id;
+    let project_id = fixture.sessions.project.id;
     let now = unix_time();
     view.update(cx, |this, cx| {
         this.state.sidebar_ordering = SidebarOrdering::LastUpdated;
@@ -1094,6 +1095,12 @@ fn pinned_older_tasks_refold_after_inactivity_or_closing_the_group(cx: &mut gpui
             session.created_at = created_at;
             session.last_reply_at = Some(updated_at);
         }
+        this.state.sessions.extend((1..=5).map(|offset| {
+            let mut session = fixture_session(project_id, "Pinned task", now - offset);
+            session.pinned_at = Some(now);
+            session.created_at = now - 2 * 86_400;
+            session
+        }));
         cx.notify();
     });
     cx.run_until_parked();
@@ -1152,6 +1159,16 @@ fn dormant_older_tasks_refold_after_revealing_a_selected_task(cx: &mut gpui::Tes
     let recent = fixture.sessions.today.id;
     let older = fixture.sessions.yesterday.id;
     let now = unix_time();
+    let project_id = fixture.sessions.today.project_id;
+    let dormant_sessions: Vec<_> = (1..=19)
+        .map(|offset| {
+            let mut session = fixture_session(project_id, "Dormant task", now - 86_400 - offset);
+            session.dormant_at = Some(now);
+            session.updated_at = now;
+            session
+        })
+        .collect();
+    let visible_older = dormant_sessions[0].id;
     view.update(cx, |this, cx| {
         this.state.sidebar_grouping = SidebarGrouping::Date;
         this.state.sidebar_ordering = SidebarOrdering::LastUpdated;
@@ -1161,13 +1178,21 @@ fn dormant_older_tasks_refold_after_revealing_a_selected_task(cx: &mut gpui::Tes
             session.updated_at = now;
             session.last_reply_at = Some(last_reply_at);
         }
+        this.state.sessions.extend(dormant_sessions);
         this.set_sidebar_group_collapsed(group, false, cx);
     });
     cx.run_until_parked();
     let rows = painted_rows(view, cx);
     assert!(rows.contains(&SidebarRow::Session(recent)));
+    assert!(rows.contains(&SidebarRow::Session(visible_older)));
     assert!(!rows.contains(&SidebarRow::Session(older)));
     assert!(rows.contains(&SidebarRow::ShowOlderTasks(group, 1)));
+
+    view.update(cx, |this, cx| {
+        this.reveal_dormant_sidebar_session(visible_older, cx)
+    });
+    cx.run_until_parked();
+    assert!(painted_rows(view, cx).contains(&SidebarRow::ShowOlderTasks(group, 1)));
 
     view.update(cx, |this, cx| {
         this.reveal_dormant_sidebar_session(older, cx)

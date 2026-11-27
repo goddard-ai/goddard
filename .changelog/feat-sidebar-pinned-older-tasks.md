@@ -1,1 +1,1 @@
-- The Pinned group shows tasks from the last 24 hours based on sidebar Ordering. Reveal older tasks with one click. They hide again after 15 minutes of inactivity or when you close the group.
+- Pinned shows tasks from the last 24 hours based on sidebar Ordering and includes older tasks to reach five when available. Reveal the rest with one click. They hide again after 15 minutes of inactivity or when you close the group.

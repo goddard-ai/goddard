@@ -1000,6 +1000,8 @@ pub(super) fn session_dormant(
 
 const SIDEBAR_OLDER_TASKS_AGE: u64 = 24 * 60 * 60;
 const SIDEBAR_OLDER_TASKS_IDLE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+const SIDEBAR_DORMANT_MIN_VISIBLE: usize = 20;
+const SIDEBAR_PINNED_MIN_VISIBLE: usize = 5;
 
 #[derive(Default)]
 pub(super) struct SidebarOlderTasks {
@@ -1037,10 +1039,29 @@ fn sidebar_older_task_rows(
     ordering: SidebarOrdering,
     now: u64,
     expanded: bool,
+    min_visible: usize,
 ) -> (Vec<Uuid>, Option<SidebarFold>) {
+    // Pinned tasks are displayed in activity order even when the age cutoff
+    // uses creation time, so recent tasks may be interspersed with older ones.
+    let mut older_slots = if expanded {
+        0
+    } else {
+        let recent = sessions
+            .iter()
+            .filter(|session| sidebar_older_task_boundary(session, ordering) > now)
+            .count();
+        min_visible.saturating_sub(recent)
+    };
     let visible = sessions
         .iter()
-        .filter(|session| expanded || sidebar_older_task_boundary(session, ordering) > now)
+        .filter(|session| {
+            if expanded || sidebar_older_task_boundary(session, ordering) > now {
+                return true;
+            }
+            let include = older_slots > 0;
+            older_slots = older_slots.saturating_sub(1);
+            include
+        })
         .map(|session| session.id)
         .collect::<Vec<_>>();
     let hidden = sessions.len() - visible.len();
@@ -4138,7 +4159,11 @@ impl Waku {
                 let older = sidebar_older_task_boundary(session, self.state.sidebar_ordering)
                     <= unix_time();
                 self.set_sidebar_group_collapsed(SidebarGroup::Dormant, false, cx);
-                if older {
+                if older
+                    && !self
+                        .sidebar_rows_cached()
+                        .contains(&SidebarRow::Session(session_id))
+                {
                     self.expand_sidebar_older_tasks(SidebarGroup::Dormant, cx);
                 }
             }
@@ -6656,11 +6681,17 @@ impl Waku {
     ) {
         let collapsed = self.sidebar_collapsed_groups.contains(&group);
         let expanded = self.sidebar_older_tasks.expanded.contains(&group);
+        let min_visible = match group {
+            SidebarGroup::Dormant => SIDEBAR_DORMANT_MIN_VISIBLE,
+            SidebarGroup::Pinned => SIDEBAR_PINNED_MIN_VISIBLE,
+            _ => 0,
+        };
         let (visible, fold) = sidebar_older_task_rows(
             sessions,
             self.state.sidebar_ordering,
             now,
             collapsed || expanded,
+            min_visible,
         );
         append_sidebar_group_rows(rows, group, &visible, collapsed, fold);
         if collapsed && !visible.is_empty() {
