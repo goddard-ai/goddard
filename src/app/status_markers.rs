@@ -303,6 +303,7 @@ pub(super) enum StatusSuggestedAction {
     Proceed,
     MakeItHappen,
     KeepGoing,
+    FixBug,
     FixErrors,
     RunTests(String),
     YouDecide,
@@ -318,6 +319,7 @@ impl StatusSuggestedAction {
             Self::Proceed => "proceed",
             Self::MakeItHappen => "make-it-happen",
             Self::KeepGoing => "keep-going",
+            Self::FixBug => "fix-bug",
             Self::FixErrors => "fix-errors",
             Self::RunTests(_) => "run-tests",
             Self::YouDecide => "you-decide",
@@ -373,7 +375,25 @@ fn proposal_is_actionable(evaluation: &Evaluation) -> bool {
 }
 
 fn suggested_actions(evaluation: &Evaluation) -> Vec<StatusSuggestedAction> {
-    let marker = cleared_markers(evaluation).into_iter().find(|(marker, _)| {
+    let cleared = cleared_markers(evaluation);
+    if cleared
+        .iter()
+        .any(|(marker, _)| marker.id == "bug-identified")
+        && !cleared.iter().any(|(marker, _)| {
+            matches!(
+                marker.id,
+                "awaiting-input"
+                    | "decision"
+                    | "details"
+                    | "action-needed"
+                    | "blocked"
+                    | "errors-need-help"
+            )
+        })
+    {
+        return vec![StatusSuggestedAction::FixBug];
+    }
+    let marker = cleared.into_iter().find(|(marker, _)| {
         if marker.id == "proposed" {
             return proposal_is_actionable(evaluation);
         }
@@ -497,6 +517,7 @@ fn marker_action_signal(markers: &[String], action: &str) -> &'static str {
             // says nothing either way.
             "partial" | "needs-continuation" if action == "keep-going" => confirmed = true,
             "proposed" if action == "make-it-happen" => confirmed = true,
+            "bug-identified" if action == "fix-bug" => confirmed = true,
             "unverified" | "not-tested" if action == "run-tests" => confirmed = true,
             _ => {}
         }
@@ -538,6 +559,19 @@ const FLAG_MARKERS: &[StatusMarker] = &[
             only barriers that remain unresolved; an issue the assistant fixed \
             or worked around does not count, even if it appears in `toolErrors`. \
             If the requested work is complete, do not mark it blocked.",
+    },
+    StatusMarker {
+        id: "bug-identified",
+        label_key: "status_markers.bug_identified",
+        icon: "icons/bug.svg",
+        tone: MarkerTone::Warning,
+        threshold: 0.75,
+        instructions: "Does the closing response identify a specific software defect that \
+            remains unfixed and that the assistant can work on if asked? Require evidence \
+            in the turn that establishes the defect, such as a reproduction or a concrete \
+            code finding. Exclude speculative risks, a bug merely reported by the user, \
+            defects already fixed in this turn, and work that still needs the user to \
+            supply missing details, choose an approach, or resolve an external blocker.",
     },
     StatusMarker {
         id: "drifted",
@@ -1403,6 +1437,7 @@ impl Waku {
             }
             StatusSuggestedAction::MakeItHappen
             | StatusSuggestedAction::KeepGoing
+            | StatusSuggestedAction::FixBug
             | StatusSuggestedAction::FixErrors
             | StatusSuggestedAction::RunTests(_)
             | StatusSuggestedAction::YouDecide
@@ -1514,6 +1549,7 @@ impl Waku {
                 "proceed"
                     | "make-it-happen"
                     | "keep-going"
+                    | "fix-bug"
                     | "fix-errors"
                     | "run-tests"
                     | "you-decide"
@@ -2410,6 +2446,42 @@ mod tests {
             [StatusSuggestedAction::YouDecide]
         );
         assert!(waiting_for_user_input(&verdict("other")));
+    }
+
+    #[test]
+    fn a_bug_finding_offers_a_fix_unless_more_input_is_needed() {
+        let mut verdict = evaluation(BTreeMap::from([
+            (
+                ENDING_QUESTION.to_owned(),
+                ending_choice("answered", &[("answered", 0.90)]),
+            ),
+            ("bug-identified".to_owned(), EvalAnswer::Noul { noul: 0.70 }),
+        ]));
+        assert!(suggested_actions(&verdict).is_empty());
+
+        verdict
+            .answers
+            .insert("bug-identified".to_owned(), EvalAnswer::Noul { noul: 0.90 });
+        let markers = cleared_markers(&verdict);
+        assert_eq!(markers.len(), 1);
+        assert_eq!(markers[0].0.label_key, "status_markers.bug_identified");
+        assert_eq!(suggested_actions(&verdict), [StatusSuggestedAction::FixBug]);
+        assert_eq!(
+            StatusSuggestedAction::FixBug
+                .prompt(&BTreeMap::new())
+                .as_deref(),
+            Some("Fix the bug")
+        );
+
+        verdict.answers.insert(
+            ENDING_QUESTION.to_owned(),
+            ending_choice("awaiting-input", &[("awaiting-input", 0.90)]),
+        );
+        verdict.answers.insert(
+            INPUT_QUESTION.to_owned(),
+            ending_choice("details", &[("details", 0.90)]),
+        );
+        assert!(suggested_actions(&verdict).is_empty());
     }
 
     #[test]

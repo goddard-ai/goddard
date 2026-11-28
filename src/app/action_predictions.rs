@@ -104,6 +104,7 @@ pub(super) const CANNED_PROMPTS: &[(&str, &str)] = &[
     ("keep-going", "suggestions.keep_going"),
     ("done", "suggestions.done"),
     ("run-tests", "suggestions.run_tests"),
+    ("fix-bug", "suggestions.fix_bug"),
     ("fix-errors", "suggestions.fix_errors"),
     ("commit-changes", "suggestions.commit_changes"),
     ("add-tests", "suggestions.add_tests"),
@@ -150,6 +151,7 @@ pub(super) fn default_prompt_condition(action: &str) -> &'static str {
         }
         "done" => "The requested work is complete and the task can be closed.",
         "run-tests" => "Executable code changed and relevant tests have not been run.",
+        "fix-bug" => "The turn identified a specific, unfixed bug the assistant can work on.",
         "fix-errors" => "An unresolved error prevents completion of the requested work.",
         "commit-changes" => "Changes are ready to be committed.",
         "add-tests" => "The changes need additional test coverage.",
@@ -215,6 +217,7 @@ pub(super) fn canned_prompt_id(
 pub(super) const ACTIONABLE_SUGGESTIONS: &[&str] = &[
     "do-that",
     "run-tests",
+    "fix-bug",
     "fix-errors",
     "commit-changes",
     "add-tests",

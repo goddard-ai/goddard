@@ -7571,6 +7571,7 @@ impl Waku {
                 let enabled = !self.state.disabled_suggested_actions.contains(id);
                 let description_key = match id {
                     "run-tests" => "suggestions.action_run_tests",
+                    "fix-bug" => "suggestions.action_fix_bug",
                     "fix-errors" => "suggestions.action_fix_errors",
                     "commit-changes" => "suggestions.action_commit_changes",
                     "add-tests" => "suggestions.action_add_tests",

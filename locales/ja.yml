@@ -1390,6 +1390,7 @@ suggestions.run_named_check: "%{check} を実行"
 suggestions.named_check_to_run: "次の確認を実行してください：`%{check}`"
 suggestions.run_tests: テストを実行
 suggestions.fix_errors: 残りのエラーを修正
+suggestions.fix_bug: バグを修正
 suggestions.commit_changes: 変更をコミット
 suggestions.add_tests: テストを追加
 suggestions.review_changes: 変更をレビュー
@@ -2975,6 +2976,7 @@ status_markers.pushed_back: 異議あり
 status_markers.drifted: 脱線
 status_markers.failed: 失敗
 status_markers.errors_remain: エラーが残っています
+status_markers.bug_identified: バグを特定
 status_markers.not_tested: 未テスト
 status_markers.needs_review: 要レビュー
 status_markers.partial: 一部完了
@@ -3771,6 +3773,7 @@ suggestions.action_off: "オフ"
 suggestions.action_disabled: "オフ — 提案されません。有効にした場合：%{description}"
 suggestions.action_run_tests: "ファイルの変更後、Jev がテストを提案するか判断します。実行できる確認項目がターンで具体的に示された場合にも提案されます。"
 suggestions.action_fix_errors: "コマンドやツールの失敗後、Jev が修正を提案するか判断します。アシスタントが未解決のエラーに対応できる場合にも提案されます。"
+suggestions.action_fix_bug: "ターンのステータスマーカーが有効で、未修正のバグが特定されたときに、アシスタントに修正を依頼します。"
 suggestions.action_commit_changes: "ファイルの変更後、Jev が作業のコミットをエージェントに依頼するか判断します。"
 suggestions.action_add_tests: "ファイルの変更後、Jev が次のステップとしてテストの追加をエージェントに依頼するか判断します。"
 suggestions.action_review_changes: "ファイルの変更後、Jev が作業のレビューをエージェントに依頼するか判断します。"

@@ -1362,6 +1362,7 @@ suggestions.run_named_check: "运行 %{check}"
 suggestions.named_check_to_run: "请执行此项检查：`%{check}`"
 suggestions.run_tests: 运行测试
 suggestions.fix_errors: 修复剩余错误
+suggestions.fix_bug: 修复此缺陷
 suggestions.commit_changes: 提交这些更改
 suggestions.add_tests: 为此添加测试
 suggestions.review_changes: 审查这些更改的问题
@@ -2927,6 +2928,7 @@ status_markers.pushed_back: 提出异议
 status_markers.drifted: 已偏离
 status_markers.failed: 失败
 status_markers.errors_remain: 仍有错误
+status_markers.bug_identified: 已确认缺陷
 status_markers.not_tested: 未测试
 status_markers.needs_review: 待复核
 status_markers.partial: 部分完成
@@ -3722,6 +3724,7 @@ suggestions.action_off: "关闭"
 suggestions.action_disabled: "已关闭 — 不会建议。启用后：%{description}"
 suggestions.action_run_tests: "文件更改后，Jev 会判断是否建议运行测试。当本轮明确指出助手可以运行的相关检查时，也会提供此建议。"
 suggestions.action_fix_errors: "命令或工具失败后，Jev 会判断是否建议修复。当助手可以处理未解决的错误时，也会提供此建议。"
+suggestions.action_fix_bug: "启用回合状态标记后，如果发现尚未修复的缺陷，可以让助手修复它。"
 suggestions.action_commit_changes: "文件更改后，Jev 会判断是否请代理提交工作。"
 suggestions.action_add_tests: "文件更改后，Jev 会判断下一步是否应请代理添加测试。"
 suggestions.action_review_changes: "文件更改后，Jev 会判断是否请代理审查工作。"

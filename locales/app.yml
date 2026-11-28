@@ -1240,6 +1240,8 @@ status_markers.failed:
   en: Failed
 status_markers.errors_remain:
   en: Errors remain
+status_markers.bug_identified:
+  en: Bug identified
 status_markers.not_tested:
   en: Not tested
 status_markers.drifted:
@@ -3870,6 +3872,8 @@ suggestions.action_run_tests:
   en: "After files change, Jev considers whether to suggest tests. Also offered when a turn names a relevant check the assistant can run."
 suggestions.action_fix_errors:
   en: "After a command or tool fails, Jev considers whether to suggest a fix. Also offered when the assistant can work on an unresolved error."
+suggestions.action_fix_bug:
+  en: "When an enabled turn status marker identifies an unfixed bug, ask the assistant to fix it."
 suggestions.action_commit_changes:
   en: "After files change, Jev considers whether to ask the agent to commit the work."
 suggestions.action_add_tests:
@@ -3946,6 +3950,8 @@ suggestions.run_tests:
   en: Run the tests
 suggestions.fix_errors:
   en: Fix the remaining errors
+suggestions.fix_bug:
+  en: Fix the bug
 suggestions.commit_changes:
   en: Commit these changes
 suggestions.add_tests:
