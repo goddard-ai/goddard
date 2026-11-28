@@ -26,6 +26,7 @@ use waku_protocol::model::{AgentSession, SessionWorkspace};
 use waku_protocol::routing::SessionPhase;
 use waku_protocol::workspace::{
     NotificationReason, NotificationSubjectType, NotificationThread, PullRequestSummary,
+    WorkspaceOperation, WorkspaceResult,
 };
 
 use crate::ui::shortcut::ShortcutHint;
@@ -630,7 +631,11 @@ fn next_action_candidates(
         candidates.push(("fix-errors", "Ask the agent to fix the errors"));
     }
     if matches!(session.workspace, SessionWorkspace::Worktree { .. }) {
-        candidates.push(("land", "Land the worktree's commits onto its base"));
+        candidates.push((
+            "land",
+            "Land the worktree's current commits onto its base. A positive unlandedCommits count \
+             means there is new work to land, even if the user landed the worktree before.",
+        ));
     }
     candidates
 }
@@ -686,6 +691,19 @@ fn action_prediction_questions(
             },
         ),
     ])
+}
+
+fn apply_unlanded_commits(
+    state: &mut serde_json::Value,
+    questions: &mut BTreeMap<String, EvalQuestion>,
+    ahead: u64,
+) {
+    state["unlandedCommits"] = json!(ahead);
+    if ahead == 0
+        && let Some(EvalQuestion::Choice { criteria, .. }) = questions.get_mut("nextAction")
+    {
+        criteria.remove("land");
+    }
 }
 
 /// Whether a session's composer surface takes predicted actions at all.
@@ -795,6 +813,12 @@ impl Waku {
         else {
             return;
         };
+        let land_checkout = match &session.workspace {
+            SessionWorkspace::Worktree { base_branch, .. } => {
+                workspace_path.map(|cwd| (cwd, base_branch.clone()))
+            }
+            _ => None,
+        };
         let mut state = status_markers::turn_eval_state(session, turn_id, summary.as_deref());
         if let Some(object) = state.as_object_mut() {
             object.insert("contextUsage".to_owned(), json!(session.context_usage));
@@ -834,8 +858,18 @@ impl Waku {
         self.action_prediction_in_flight.insert(turn_id);
         cx.background_executor()
             .spawn(async move {
-                let result = daemon
-                    .client()
+                let client = daemon.client();
+                // Keep Land eligible when the daemon cannot inspect the checkout.
+                if let Some((cwd, base)) = land_checkout
+                    && let Ok(WorkspaceResult::GitPanel {
+                        snapshot: Some(snapshot),
+                    }) = waku_client::WorkspaceClient::new(client.clone())
+                        .request(WorkspaceOperation::InspectGitPanel { cwd, base })
+                {
+                    let ahead = snapshot.land_target.map_or(0, |target| target.ahead);
+                    apply_unlanded_commits(&mut state, &mut questions, ahead);
+                }
+                let result = client
                     .request(
                         Uuid::nil(),
                         session_id,
@@ -2271,7 +2305,7 @@ mod tests {
     }
 
     #[test]
-    fn a_worktree_session_offers_land() {
+    fn land_candidate_tracks_new_commits_after_a_previous_landing() {
         let (mut session, turn_id) = session_with_turn(None);
         session.workspace = SessionWorkspace::Worktree {
             path: PathBuf::from("/tmp/worktree"),
@@ -2281,7 +2315,18 @@ mod tests {
             adopted_by: None,
             borrowed: false,
         };
-        assert!(candidate_ids(&session, turn_id).contains(&"land"));
+        session.landed_at = Some(1);
+        let land_offered = |ahead| {
+            let mut questions =
+                action_prediction_questions(next_action_candidates(&session, turn_id, true), false);
+            let mut state = json!({});
+            apply_unlanded_commits(&mut state, &mut questions, ahead);
+            assert_eq!(state["unlandedCommits"], json!(ahead));
+            matches!(&questions["nextAction"], EvalQuestion::Choice { criteria, .. }
+                if criteria.contains_key("land"))
+        };
+        assert!(!land_offered(0));
+        assert!(land_offered(1));
     }
 
     #[test]

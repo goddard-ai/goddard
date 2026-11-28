@@ -1,0 +1,1 @@
+- The composer can suggest Land again when a task’s worktree has new commits to land.
