@@ -358,6 +358,12 @@ pub(super) struct ActionSuggestion {
     pub preempts_status: bool,
 }
 
+impl ActionSuggestion {
+    fn is_preemptive(&self) -> bool {
+        self.prediction_id.is_none() || self.preempts_status
+    }
+}
+
 /// What a chip does when clicked.
 enum SuggestionDispatch {
     /// Submit the fixed follow-up through the normal send path — it
@@ -1529,10 +1535,21 @@ impl Waku {
         }
     }
 
+    fn stored_action_suggestion(&self, session: &AgentSession) -> Option<&ActionSuggestion> {
+        self.action_suggestion.as_ref().filter(|suggestion| {
+            suggestion.session_id == session.id
+                && (suggestion.action != "land" || !self.session_is_landing(session))
+        })
+    }
+
+    fn preemptive_suggestion(&self, session: &AgentSession) -> Option<&ActionSuggestion> {
+        self.stored_action_suggestion(session)
+            .filter(|suggestion| suggestion.is_preemptive())
+    }
+
     fn has_preemptive_suggestion(&self, session_id: Uuid) -> bool {
         self.action_suggestion.as_ref().is_some_and(|suggestion| {
-            suggestion.session_id == session_id
-                && (suggestion.prediction_id.is_none() || suggestion.preempts_status)
+            suggestion.session_id == session_id && suggestion.is_preemptive()
         })
     }
 
@@ -1541,13 +1558,8 @@ impl Waku {
     /// path performs Git I/O or launches another query.
     fn current_action_suggestion(&self) -> Option<ActionSuggestion> {
         let session = self.composer_session()?;
-        let stored = self
-            .action_suggestion
-            .as_ref()
-            .filter(|suggestion| suggestion.session_id == session.id);
-        if stored.is_some_and(|suggestion| {
-            suggestion.prediction_id.is_none() || suggestion.preempts_status
-        }) {
+        let stored = self.stored_action_suggestion(session);
+        if stored.is_some_and(ActionSuggestion::is_preemptive) {
             return stored.cloned();
         }
         if !self.state.action_predictions_enabled
@@ -1592,18 +1604,15 @@ impl Waku {
         let Some(session) = self.composer_session() else {
             return false;
         };
-        let preemptive = self.has_preemptive_suggestion(session.id);
+        let preemptive = self.preemptive_suggestion(session);
         // A next-step prediction belongs to the turn that just finished.
         // Keep only preemptive suggestions that can still be acted on while
         // this turn is open; Save draft has its own composer row.
-        if session.active_turn_id().is_some() && !preemptive {
+        if session.active_turn_id().is_some() && preemptive.is_none() {
             return false;
         }
-        if preemptive {
-            return self
-                .action_suggestion
-                .as_ref()
-                .is_some_and(|suggestion| self.suggestion_parts(suggestion.action).is_some());
+        if let Some(suggestion) = preemptive {
+            return self.suggestion_parts(suggestion.action).is_some();
         }
         if let Some(turn) = session.turns.last()
             && let Some(actions) = self.turn_status_suggestions.get(&turn.id)
@@ -1639,7 +1648,7 @@ impl Waku {
             return None;
         }
         let session = self.composer_session()?;
-        let preemptive = self.has_preemptive_suggestion(session.id);
+        let preemptive = self.preemptive_suggestion(session).is_some();
         // Don't carry a prediction from a completed turn into a new running
         // turn. Inbox and deterministic preemptive actions remain available.
         if session.active_turn_id().is_some() && !preemptive {
@@ -1875,7 +1884,8 @@ impl Waku {
             .map(|session| session.id);
         let has_follow_up = self
             .composer_session()
-            .is_some_and(|session| self.has_preemptive_suggestion(session.id));
+            .and_then(|session| self.preemptive_suggestion(session))
+            .is_some();
         let active_turn = self
             .composer_session()
             .is_some_and(|session| session.active_turn_id().is_some());

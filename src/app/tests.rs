@@ -9937,10 +9937,19 @@ mod live_employee_approvals {
         let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
         let (view, vcx) = test_app(cx, supervisor);
         update_app(vcx, &view, |waku, window, cx| {
-            waku.state.selected_session = Some(session.id);
+            let session_id = session.id;
+            waku.state.selected_session = Some(session_id);
             waku.state.projects = vec![project.clone()];
             waku.state.sessions = vec![session];
             waku.open_git_panel(window, cx);
+            waku.action_suggestion = Some(super::super::action_predictions::ActionSuggestion {
+                prediction_id: Some(Uuid::new_v4()),
+                session_id,
+                action: "land",
+                base: None,
+                preempts_status: false,
+            });
+            assert!(waku.render_action_suggestion(window, cx).is_some());
             let workspace = waku.selected_workspace_path().unwrap().to_path_buf();
             waku.start_queued_landing(
                 workspace,
@@ -9953,6 +9962,9 @@ mod live_employee_approvals {
             assert!(waku.git_panel.is_some());
             assert_eq!(waku.landing_operations.len(), 1);
             waku.git_panel_pane_content(window, cx);
+            assert!(waku.render_action_suggestion(window, cx).is_none());
+            assert!(!waku.action_suggestion_row_visible(cx));
+            assert!(!waku.accept_displayed_suggestion(cx));
         });
     }
 
