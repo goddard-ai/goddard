@@ -3329,6 +3329,8 @@ impl Waku {
             return;
         }
         let busy = session.is_busy();
+        let project_id = session.project_id;
+        let boss_managed = self.session_is_boss_managed(session);
         let workspace = match &session.workspace {
             SessionWorkspace::Worktree {
                 path, base_branch, ..
@@ -3394,6 +3396,14 @@ impl Waku {
         let preview_toast =
             self.show_progress_toast(tr!("session.archive_preparing"), PROGRESS_TOAST_DURATION);
         self.archive_preview_toasts.insert(preview_toast);
+        // The pending archive already hides the row. Move selection now
+        // while inspection and any confirmation still gate the archive.
+        if self.state.selected_session == Some(session_id) {
+            // The user can return to this task if the archive is canceled.
+            self.capture_and_save_current_composer_draft(cx);
+            self.store_transcript_scroll_position();
+            self.handoff_archived_session(project_id, boss_managed, landing_row, window, cx);
+        }
         enum PreflightOutcome {
             Stopped,
             Confirmation(FocusHandle, bool),
@@ -3486,12 +3496,6 @@ impl Waku {
 
     /// Hides the task outright — the point every archive path reaches once
     /// the checkout proved clean or the user confirmed.
-    ///
-    /// Where selection moves depends on the visit: a task opened on fresh
-    /// attention — an unseen completion or a turn blocked on the reader —
-    /// hands off to the next attention target; a revisited one to the next
-    /// non-busy session at-or-below its old row. `landing_row` is that row's
-    /// sidebar position.
     pub(super) fn finish_archive_session(
         &mut self,
         session_id: Uuid,
@@ -3533,19 +3537,6 @@ impl Waku {
         for child_id in self.side_chat_descendants(session_id) {
             self.remove_session_inner(child_id, None, false, cx);
         }
-        // A boss-owned session's project is the boss's own workspace — it
-        // takes no user drafts, so the departure lands on a scratch task.
-        let projectless = self
-            .state
-            .projects
-            .iter()
-            .find(|project| project.id == project_id)
-            .is_some_and(Project::is_projectless)
-            || boss_managed;
-        let was_selected = self.state.selected_session == Some(session_id);
-        // The visit's attention stamp picks the landing — stamped before
-        // the departure's own navigation re-stamps the next selection.
-        let attention_at_visit = was_selected && self.attention_when_selected == Some(session_id);
         if self
             .pending_session_activation
             .is_some_and(|pending| pending.session_id == session_id)
@@ -3590,42 +3581,51 @@ impl Waku {
         // A cached transcript query predates this arrival in the archive.
         self.archived_message_searches.clear();
         self.queue_archived_workspace_cleanup(session_id, cx);
-        if was_selected {
-            self.state.selected_session = None;
-            self.sync_voice_scratchpad_capture(cx);
-            self.settings_page = None;
-            // The departed session's strip is already stored; whatever the
-            // navigation below lands on gets its own.
-            self.sync_right_panel_owner(cx);
-            if attention_at_visit {
-                self.select_session_fallback(project_id, projectless, window, cx);
-            } else {
-                // The row that followed the departed one now sits at its
-                // index; without a position the scan enters at the top.
-                let next = self.next_sidebar_session_from_row(landing_row.unwrap_or(0));
-                if let Some(next_id) = next {
-                    self.request_session_activation(
-                        next_id,
-                        SessionActivationTransition::Handoff,
-                        cx,
-                    );
-                } else {
-                    self.compose_new_task(project_id, projectless, window, cx);
-                }
-            }
+        if self.state.selected_session == Some(session_id) {
+            self.handoff_archived_session(project_id, boss_managed, landing_row, window, cx);
         } else {
             self.save();
         }
-        if was_selected {
-            if let Some(session_id) = self.state.selected_session {
-                // Activation can change grouping (for example by clearing
-                // attention), so reveal against the final destination rows.
-                self.reveal_sidebar_handoff(session_id);
-            }
-            self.flash_sidebar_session(self.state.selected_session, cx);
-        }
         self.show_archived_toast(session_id);
         cx.notify();
+    }
+
+    /// Hands off from the selected task after its row leaves the sidebar.
+    /// An attention visit follows the attention queue. A revisited task
+    /// hands off to the next idle neighbor from its former row.
+    fn handoff_archived_session(
+        &mut self,
+        project_id: Uuid,
+        boss_managed: bool,
+        landing_row: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let attention_at_visit = self.state.selected_session == self.attention_when_selected;
+        // Boss workspaces take no user drafts, so the fallback is a scratch task.
+        let projectless = boss_managed
+            || self
+                .state
+                .projects
+                .iter()
+                .find(|project| project.id == project_id)
+                .is_some_and(Project::is_projectless);
+        self.state.selected_session = None;
+        self.sync_voice_scratchpad_capture(cx);
+        self.settings_page = None;
+        self.sync_right_panel_owner(cx);
+        if attention_at_visit {
+            self.select_session_fallback(project_id, projectless, window, cx);
+        } else if let Some(next_id) = self.next_sidebar_session_from_row(landing_row.unwrap_or(0)) {
+            self.request_session_activation(next_id, SessionActivationTransition::Handoff, cx);
+        } else {
+            self.compose_new_task(project_id, projectless, window, cx);
+        }
+        if let Some(session_id) = self.state.selected_session {
+            // Activation can change grouping, so reveal against the final rows.
+            self.reveal_sidebar_handoff(session_id);
+        }
+        self.flash_sidebar_session(self.state.selected_session, cx);
     }
 
     /// Returns an archived task to the sidebar and search.

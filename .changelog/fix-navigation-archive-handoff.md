@@ -1,0 +1,1 @@
+- Open the next task immediately while Goddard prepares to archive a worktree task.

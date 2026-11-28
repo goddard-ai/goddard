@@ -9543,6 +9543,80 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
+    fn worktree_archive_opens_next_task_before_preview_finishes(cx: &mut gpui::TestAppContext) {
+        use super::super::SessionActivationTransition;
+        use waku_client::{WorkspaceOperation, WorkspaceResult};
+
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.clone());
+        let mut source = AgentSession::new(project.id, ProviderKind::Codex);
+        source.begin_turn("Archive this task");
+        source.finish_active_turn(TurnStatus::Completed);
+        source.workspace = SessionWorkspace::Worktree {
+            path: dir.join("worktree"),
+            name: "worktree".into(),
+            branch: None,
+            base_branch: None,
+            adopted_by: None,
+            borrowed: false,
+        };
+        let mut next = AgentSession::new(project.id, ProviderKind::Codex);
+        next.begin_turn("Continue here");
+        next.finish_active_turn(TurnStatus::Completed);
+        let source_id = source.id;
+        let next_id = next.id;
+        let daemon = FakeDaemon::start(
+            dir,
+            project,
+            vec![source, next],
+            boss_state(None, Vec::new()),
+        );
+        *daemon.response_hook.lock() = Some(Arc::new(|_, command| match command {
+            Command::Workspace {
+                operation: WorkspaceOperation::InspectArchivePreview { .. },
+            } => Some(ResponseOutcome::Ok {
+                payload: ResponsePayload::Workspace {
+                    result: WorkspaceResult::ArchivePreview {
+                        preview: Some(Default::default()),
+                    },
+                },
+            }),
+            _ => None,
+        }));
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        wait_for(vcx, &view, |waku| {
+            [source_id, next_id]
+                .into_iter()
+                .all(|id| waku.state.sessions.iter().any(|task| task.id == id))
+        });
+        update_app(vcx, &view, |waku, window, cx| {
+            waku.request_session_activation(source_id, SessionActivationTransition::Visit, cx);
+            waku.archive_session(source_id, window, cx);
+            // The preview callback cannot run until this app update returns.
+            assert!(waku.archive_preview_pending.contains(&source_id));
+            assert_eq!(waku.state.selected_session, Some(next_id));
+            assert!(
+                waku.state
+                    .session_mut(source_id)
+                    .unwrap()
+                    .archived_at
+                    .is_none()
+            );
+        });
+        wait_for(vcx, &view, |waku| {
+            waku.state
+                .sessions
+                .iter()
+                .any(|task| task.id == source_id && task.archived_at.is_some())
+        });
+        assert_eq!(
+            read_app(vcx, &view, |waku| waku.state.selected_session),
+            Some(next_id)
+        );
+    }
+
+    #[gpui::test]
     fn single_task_archive_toast_undo_restores_and_reopens(cx: &mut gpui::TestAppContext) {
         let (_env, dir) = isolated_env();
         let project = Project::from_path(dir.clone());
