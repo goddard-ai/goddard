@@ -1892,6 +1892,24 @@ impl Waku {
         terminal_group_ids(&self.terminal_records, anchor_id)
     }
 
+    pub(super) fn focused_docked_terminal_pane(
+        &self,
+        anchor_id: Uuid,
+        window: &Window,
+        cx: &App,
+    ) -> Option<Uuid> {
+        self.terminal_group_panes(anchor_id).into_iter().find(|id| {
+            self.right_panel_terminals
+                .get(id)
+                .is_some_and(|view| view.read(cx).focus_handle(cx).contains_focused(window, cx))
+                || self
+                    .transcript_control_focuses
+                    .borrow()
+                    .get(&format!("terminal-pane-close-{id}"))
+                    .is_some_and(|focus| focus.is_focused(window))
+        })
+    }
+
     /// Whether the terminal is the surface on screen — the full-width
     /// selection, or the visible right panel's active tab. An inactive tab
     /// or a background session's surface counts as unseen even when its
@@ -2284,6 +2302,34 @@ impl Waku {
                     }
                 });
             });
+        }
+    }
+
+    pub(super) fn request_close_terminal_pane(
+        &mut self,
+        terminal_id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(record) = self.terminal_records.get(&terminal_id) else {
+            return;
+        };
+        if record.pane_of.is_none() && record.panes.is_empty() {
+            self.close_main_terminal(terminal_id, window, cx);
+            return;
+        }
+        if self
+            .right_panel_terminals
+            .get(&terminal_id)
+            .is_some_and(|view| view.read(cx).command_running())
+        {
+            let focus = self.open_terminal_pane_close_dialog(terminal_id, cx);
+            // The deferred dialog must draw before it can receive key actions.
+            window.on_next_frame(move |window, _| {
+                window.on_next_frame(move |window, cx| window.focus(&focus, cx));
+            });
+        } else {
+            self.close_terminal_pane(terminal_id, cx);
         }
     }
 
@@ -3813,7 +3859,10 @@ impl Waku {
                     .key_context("DockedTerminal")
                     .on_action(
                         cx.listener(move |this, _: &CloseDockedTerminal, window, cx| {
-                            this.close_main_terminal(terminal_id, window, cx);
+                            let pane_id = this
+                                .focused_docked_terminal_pane(terminal_id, window, cx)
+                                .unwrap_or(terminal_id);
+                            this.request_close_terminal_pane(pane_id, window, cx);
                         }),
                     )
                     .on_action(
@@ -3988,7 +4037,6 @@ impl Waku {
             return div().into_any_element();
         };
         let focused = view.read(cx).focus_handle(cx).is_focused(window);
-        let busy = view.read(cx).command_running();
         let close_focus =
             self.transcript_control_focus(format!("terminal-pane-close-{terminal_id}"), cx);
         let controls = div()
@@ -4008,18 +4056,7 @@ impl Waku {
                 .focus_visible(|style| style.bg(theme.focus_highlight()))
                 .tooltip(Tooltip::text(tr!("common.close")))
                 .on_activation(cx, move |this, window, cx| {
-                    // The same running-command guard a surface close
-                    // gets: a busy pane's shell dies with the cell,
-                    // so it asks first.
-                    if busy {
-                        let focus = this.open_terminal_pane_close_dialog(terminal_id, cx);
-                        // The deferred dialog must draw before it can receive key actions.
-                        window.on_next_frame(move |window, _| {
-                            window.on_next_frame(move |window, cx| window.focus(&focus, cx));
-                        });
-                    } else {
-                        this.close_terminal_pane(terminal_id, cx);
-                    }
+                    this.request_close_terminal_pane(terminal_id, window, cx);
                 }),
             )
             .when(

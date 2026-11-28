@@ -9646,6 +9646,59 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
+    fn floating_terminal_close_shortcut_keeps_the_other_pane(cx: &mut gpui::TestAppContext) {
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.clone());
+        let daemon = FakeDaemon::start(
+            dir.clone(),
+            project,
+            Vec::new(),
+            boss_state(None, Vec::new()),
+        );
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        vcx.update(|_, cx| crate::bind_keys(cx));
+
+        for (close_anchor, use_menu) in [(false, false), (true, false), (false, true)] {
+            let (closing, survivor) = update_app(vcx, &view, |waku, window, cx| {
+                let anchor = waku.create_terminal(dir.clone(), None, None, cx).unwrap();
+                waku.open_docked_terminal(anchor, window, cx);
+                let pane = waku.split_terminal(anchor, 2, window, cx).unwrap();
+                if close_anchor {
+                    (anchor, pane)
+                } else {
+                    (pane, anchor)
+                }
+            });
+            vcx.run_until_parked();
+            update_app(vcx, &view, |waku, window, cx| {
+                let focus = waku.right_panel_terminals[&closing]
+                    .read(cx)
+                    .focus_handle(cx);
+                window.focus(&focus, cx);
+            });
+            if use_menu {
+                vcx.update(|window, cx| window.dispatch_action(Box::new(crate::CloseWindow), cx));
+            } else {
+                vcx.simulate_keystrokes("secondary-w");
+            }
+            vcx.run_until_parked();
+            update_app(vcx, &view, |waku, window, cx| {
+                assert!(!waku.terminal_records.contains_key(&closing));
+                assert_eq!(waku.docked_terminal, Some(survivor));
+                assert_eq!(waku.terminal_group_panes(survivor), vec![survivor]);
+                assert!(
+                    waku.right_panel_terminals[&survivor]
+                        .read(cx)
+                        .focus_handle(cx)
+                        .is_focused(window)
+                );
+                waku.close_terminal(survivor, cx);
+            });
+        }
+    }
+
+    #[gpui::test]
     fn file_drop_stages_and_restores_an_attachment_in_the_side_chat(cx: &mut gpui::TestAppContext) {
         let (_env, dir) = isolated_env();
         let project = Project::from_path(dir.clone());

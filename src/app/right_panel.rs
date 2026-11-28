@@ -7184,24 +7184,15 @@ impl Waku {
             return;
         }
         // The floating terminal card is the lightest layer over the
-        // column. ⌘W with the card's terminal focused kills the shell —
+        // column. ⌘W with a pane focused closes that pane's shell —
         // asking first while a command runs, like the standalone page;
         // focused anywhere else it only dismisses the card and the shell
         // keeps running under its sidebar row.
         if let Some(terminal_id) = self.docked_terminal
             && self.docked_terminal_visible(terminal_id)
         {
-            let terminal_focused =
-                self.right_panel_terminals
-                    .get(&terminal_id)
-                    .is_some_and(|terminal| {
-                        terminal
-                            .read(cx)
-                            .focus_handle(cx)
-                            .contains_focused(window, cx)
-                    });
-            if terminal_focused {
-                self.close_main_terminal(terminal_id, window, cx);
+            if let Some(pane_id) = self.focused_docked_terminal_pane(terminal_id, window, cx) {
+                self.request_close_terminal_pane(pane_id, window, cx);
             } else {
                 self.dismiss_docked_terminal(window, cx);
             }
