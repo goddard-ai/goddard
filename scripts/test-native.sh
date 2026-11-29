@@ -49,8 +49,8 @@ case "${1:-}" in
       input::tests::the_emacs_line_chords_reach_the_paragraph_ends_across_a_soft_wrap
     ;;
   Windows)
-    run_tests --lib -p waku -p waku-exec -p waku-git -p waku-protocol -- \
-      updater::windows::native_tests::an_absent_preference_file_leaves_automatic_checks_on \
+    run_tests --lib -p waku-base -p waku-exec -p waku-git -p waku-protocol -- \
+      update_preferences::host_tests::an_absent_preference_file_leaves_automatic_checks_on \
       capture::windows::native_tests::deadline_ \
       capture::windows::native_tests::output_overflow_cancels_other_pipe_workers \
       command_env::tests::a_bare_name_ \

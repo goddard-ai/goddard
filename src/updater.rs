@@ -1134,7 +1134,6 @@ mod signature {
 /// identically on both platforms.
 #[cfg(target_os = "windows")]
 mod windows {
-    use std::io::Write as _;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
@@ -1142,6 +1141,7 @@ mod windows {
     use super::feed::{self, AppcastItem};
     use super::signature::{decode_signature, verifying_key};
     use super::{UpdateStatus, UpdaterEvent};
+    use waku_base::update_preferences::{read_automatic_preference, write_automatic_preference};
     use waku_client::persistence::UpdateChannel;
 
     /// One feed per architecture. A Sparkle appcast has no way to say which
@@ -1493,61 +1493,6 @@ mod windows {
                 .join(waku_protocol::identity::DATA_DIRECTORY_NAME)
                 .join("updater.json"),
         )
-    }
-
-    /// Sparkle's macOS default is to check automatically; match it, and treat
-    /// an unreadable or absent file as "not answered yet".
-    fn read_automatic_preference(path: &Path) -> bool {
-        let Ok(contents) = std::fs::read_to_string(path) else {
-            return true;
-        };
-        serde_json::from_str::<serde_json::Value>(&contents)
-            .ok()
-            .and_then(|value| value.get("automatic")?.as_bool())
-            .unwrap_or(true)
-    }
-
-    fn write_automatic_preference(path: &Path, enabled: bool) {
-        let Some(directory) = path.parent() else {
-            return;
-        };
-        if std::fs::create_dir_all(directory).is_err() {
-            return;
-        }
-        // Replace through a temporary file so a crash mid-write cannot leave
-        // the preference unreadable.
-        let temporary = path.with_extension("json.tmp");
-        let written = std::fs::File::create(&temporary).and_then(|mut file| {
-            file.write_all(format!("{{\n  \"automatic\": {enabled}\n}}\n").as_bytes())?;
-            file.sync_all()
-        });
-        if written.is_ok() {
-            let _ = std::fs::rename(&temporary, path);
-        } else {
-            let _ = std::fs::remove_file(&temporary);
-        }
-    }
-
-    #[cfg(test)]
-    mod native_tests {
-        use super::*;
-
-        #[test]
-        fn an_absent_preference_file_leaves_automatic_checks_on() {
-            let directory = std::env::temp_dir()
-                .join(format!("goddard-updater-preference-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&directory);
-            let path = directory.join("updater.json");
-
-            assert!(read_automatic_preference(&path));
-
-            write_automatic_preference(&path, false);
-            assert!(!read_automatic_preference(&path));
-            write_automatic_preference(&path, true);
-            assert!(read_automatic_preference(&path));
-
-            let _ = std::fs::remove_dir_all(&directory);
-        }
     }
 }
 

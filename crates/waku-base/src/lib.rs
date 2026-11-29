@@ -76,3 +76,5 @@ pub mod resource_broker;
 pub mod settings;
 pub mod subprocess;
 pub mod theme;
+#[cfg(any(windows, test))]
+pub mod update_preferences;
