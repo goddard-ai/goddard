@@ -257,7 +257,7 @@ impl Waku {
             return;
         }
         // Cancel the archive preflight so the agent's new turn remains live.
-        self.close_archive_dialog(window, cx);
+        self.close_archive_dialog(false, window, cx);
         let prompt = format!(
             "Prepare this task's worktree for archiving. Inspect uncommitted changes and unpushed commits, finish any necessary cleanup and verification, and commit useful work. Preserve unrelated work; do not discard changes or push without authorization. If cleanup is blocked, report the blocker and leave the task open. Once the worktree is ready, request archiving with `goddard-agent archive {session_id} --reason 'Worktree cleanup complete'`."
         );
@@ -278,7 +278,16 @@ impl Waku {
         self.drain_queued_message(session_id, cx);
     }
 
-    fn close_archive_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn cancel_archive_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_archive_dialog(true, window, cx);
+    }
+
+    fn close_archive_dialog(
+        &mut self,
+        reopen_task: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(mut dialog) = self.archive_dialog.take() else {
             return;
         };
@@ -290,6 +299,10 @@ impl Waku {
             })
         {
             self.sidebar_intents.cancel_preflight(dialog.session_id);
+            if reopen_task {
+                self.settings_page = None;
+                self.select_session(dialog.session_id, cx);
+            }
         }
         if self.focus_next_archive_dialog(window, cx) {
             return;
@@ -505,7 +518,7 @@ impl Waku {
             tr!("common.cancel"),
             weak,
             &theme,
-            |waku, window, cx| waku.close_archive_dialog(window, cx),
+            |waku, window, cx| waku.cancel_archive_dialog(window, cx),
         );
 
         let card = div()
@@ -520,13 +533,13 @@ impl Waku {
                 } else if dialog.agent_cleanup_focus.is_focused(window) {
                     waku.ask_agent_to_clean_and_archive(window, cx);
                 } else if dialog.cancel_focus.is_focused(window) {
-                    waku.close_archive_dialog(window, cx);
+                    waku.cancel_archive_dialog(window, cx);
                 } else {
                     waku.confirm_archive_dialog(window, cx);
                 }
             }))
             .on_action(cx.listener(|waku, _: &DismissArchiveDialog, window, cx| {
-                waku.close_archive_dialog(window, cx)
+                waku.cancel_archive_dialog(window, cx)
             }))
             .tab_group()
             .tab_stop(false)
@@ -613,7 +626,7 @@ impl Waku {
             .justify_center()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|waku, _, window, cx| waku.close_archive_dialog(window, cx)),
+                cx.listener(|waku, _, window, cx| waku.cancel_archive_dialog(window, cx)),
             )
             .child(motion::modal_enter("archive-dialog-card-enter", card));
         Some(gpui::deferred(layer).with_priority(4).into_any_element())

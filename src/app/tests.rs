@@ -9543,7 +9543,9 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
-    fn worktree_archive_opens_next_task_before_preview_finishes(cx: &mut gpui::TestAppContext) {
+    fn worktree_archive_hands_off_then_returns_to_the_task_on_cancel(
+        cx: &mut gpui::TestAppContext,
+    ) {
         use super::super::SessionActivationTransition;
         use waku_client::{WorkspaceOperation, WorkspaceResult};
 
@@ -9577,12 +9579,16 @@ mod live_employee_approvals {
             } => Some(ResponseOutcome::Ok {
                 payload: ResponsePayload::Workspace {
                     result: WorkspaceResult::ArchivePreview {
-                        preview: Some(Default::default()),
+                        preview: Some(crate::git_commit::ArchivePreview {
+                            unpushed_commits: vec!["Local commit".into()],
+                            ..Default::default()
+                        }),
                     },
                 },
             }),
             _ => None,
         }));
+        cx.update(crate::app::init_archive_dialog_keys);
         let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
         let (view, vcx) = test_app(cx, supervisor);
         wait_for(vcx, &view, |waku| {
@@ -9604,16 +9610,27 @@ mod live_employee_approvals {
                     .is_none()
             );
         });
+        wait_for(vcx, &view, |waku| waku.archive_dialog.is_some());
+        // Deliver the deferred dialog focus without a platform frame loop.
+        for _ in 0..2 {
+            vcx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.simulate_next_frame(cx);
+            });
+        }
+        vcx.simulate_keystrokes("escape");
         wait_for(vcx, &view, |waku| {
-            waku.state
-                .sessions
-                .iter()
-                .any(|task| task.id == source_id && task.archived_at.is_some())
+            waku.archive_dialog.is_none() && waku.state.selected_session == Some(source_id)
         });
-        assert_eq!(
-            read_app(vcx, &view, |waku| waku.state.selected_session),
-            Some(next_id)
-        );
+        read_app(vcx, &view, |waku| {
+            assert!(!waku.sidebar_task_archiving(&source_id));
+            assert!(
+                waku.state
+                    .sessions
+                    .iter()
+                    .any(|task| task.id == source_id && task.archived_at.is_none())
+            );
+        });
     }
 
     #[gpui::test]

@@ -1,1 +1,1 @@
-- Open the next task immediately while Goddard prepares to archive a worktree task.
+- Goddard opens the next task while preparing to archive a worktree task. Canceling the archive confirmation returns you to the task you were archiving.
