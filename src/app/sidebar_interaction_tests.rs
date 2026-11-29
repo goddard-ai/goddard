@@ -1085,6 +1085,7 @@ fn pinned_older_tasks_refold_after_inactivity_or_closing_the_group(cx: &mut gpui
     let project_id = fixture.sessions.project.id;
     let now = unix_time();
     view.update(cx, |this, cx| {
+        this.state.sidebar_grouping = SidebarGrouping::Project;
         this.state.sidebar_ordering = SidebarOrdering::LastUpdated;
         for (id, updated_at, created_at) in [
             (recent, now - 60, now - 2 * 86_400),
@@ -1108,6 +1109,26 @@ fn pinned_older_tasks_refold_after_inactivity_or_closing_the_group(cx: &mut gpui
     assert!(rows.contains(&SidebarRow::Session(recent)));
     assert!(!rows.contains(&SidebarRow::Session(older)));
     assert!(rows.contains(&SidebarRow::ShowOlderTasks(group, 1)));
+
+    for (status, visible) in [(SessionStatus::Working, true), (SessionStatus::Idle, false)] {
+        view.update(cx, |this, cx| {
+            let session = this
+                .state
+                .sessions
+                .iter_mut()
+                .find(|s| s.id == older)
+                .unwrap();
+            session.status = status;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let rows = painted_rows(view, cx);
+        assert_eq!(rows.contains(&SidebarRow::Session(older)), visible);
+        assert_eq!(
+            rows.contains(&SidebarRow::ShowOlderTasks(group, 1)),
+            !visible
+        );
+    }
 
     view.update(cx, |this, cx| {
         this.state.sidebar_ordering = SidebarOrdering::LastCreated;

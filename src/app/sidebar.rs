@@ -1043,20 +1043,23 @@ fn sidebar_older_task_rows(
     min_visible: usize,
 ) -> (Vec<Uuid>, Option<SidebarFold>) {
     // Pinned tasks are displayed in activity order even when the age cutoff
-    // uses creation time, so recent tasks may be interspersed with older ones.
+    // uses creation time, so tasks that always show may be interspersed.
+    let always_visible = |session: &AgentSession| {
+        session.is_busy() || sidebar_older_task_boundary(session, ordering) > now
+    };
     let mut older_slots = if expanded {
         0
     } else {
-        let recent = sessions
+        let always_visible_count = sessions
             .iter()
-            .filter(|session| sidebar_older_task_boundary(session, ordering) > now)
+            .filter(|session| always_visible(session))
             .count();
-        min_visible.saturating_sub(recent)
+        min_visible.saturating_sub(always_visible_count)
     };
     let visible = sessions
         .iter()
         .filter(|session| {
-            if expanded || sidebar_older_task_boundary(session, ordering) > now {
+            if expanded || always_visible(session) {
                 return true;
             }
             let include = older_slots > 0;
@@ -4496,8 +4499,8 @@ impl Waku {
     /// fingerprint is an allocation-free scan of exactly what
     /// [`Self::sidebar_rows`] reads: started sessions with their project and
     /// recency, the presentation preferences, the collapsed-group set,
-    /// the local grouping day, each session's elapsed days and busy state for
-    /// Date grouping, and derived dormancy.
+    /// the local grouping day, elapsed days for Date grouping, busy state for
+    /// Date grouping and older-task folding, and derived dormancy.
     pub(super) fn sidebar_rows_cached(&self) -> Rc<Vec<SidebarRow>> {
         let dates = SidebarDateContext::new(Local::now(), self.state.sidebar_day_start_hour);
         let now = dates.now;
@@ -4575,8 +4578,12 @@ impl Waku {
             fingerprint = mix_uuid(fingerprint, session.id);
             fingerprint = mix_uuid(fingerprint, session.project_id);
             fingerprint = mix(fingerprint, sidebar_session_timestamp(session));
+            let pinned = session.pinned_at.is_some();
+            let busy = session.is_busy();
+            if self.state.sidebar_grouping == SidebarGrouping::Date || (pinned && pinned_folded) {
+                fingerprint = mix(fingerprint, u64::from(busy));
+            }
             if self.state.sidebar_grouping == SidebarGrouping::Date {
-                fingerprint = mix(fingerprint, u64::from(session.is_busy()));
                 // Crossing an elapsed-day boundary must invalidate the rows
                 // even when neither the session nor the local date changes.
                 fingerprint = mix(
@@ -4584,10 +4591,9 @@ impl Waku {
                     (now.saturating_sub(sidebar_session_timestamp(session)) / 86_400).min(30),
                 );
             }
-            let pinned = session.pinned_at.is_some();
             let dormant = session_dormant(session, now, dormant_threshold);
             fingerprint = mix(fingerprint, u64::from(pinned));
-            if (pinned && pinned_folded) || (!pinned && dormant && dormant_folded) {
+            if !busy && ((pinned && pinned_folded) || (!pinned && dormant && dormant_folded)) {
                 fingerprint = mix(
                     fingerprint,
                     u64::from(
@@ -6716,7 +6722,9 @@ impl Waku {
         self.state
             .sessions
             .iter()
-            .filter(|session| session.has_started() && session.archived_at.is_none())
+            .filter(|session| {
+                session.has_started() && session.archived_at.is_none() && !session.is_busy()
+            })
             .filter_map(|session| {
                 let boundary = sidebar_older_task_boundary(session, self.state.sidebar_ordering);
                 if boundary <= now {
