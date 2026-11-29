@@ -8032,6 +8032,8 @@ boss.actor_in_progress:
   en: In progress
 boss.answer_original_prompt:
   en: View original question
+boss.answer_in_reply_to:
+  en: In reply to
 boss.outcome_completed_card:
   en: Outcome completed
 boss.decision_card:

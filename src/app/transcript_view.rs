@@ -2718,29 +2718,55 @@ impl Waku {
                             .transcript_control_focus(format!("boss-answer-{}", message.id), cx);
                         return div()
                             .w_full()
+                            .min_w_0()
+                            .border_l(hairline())
+                            .border_color(theme.border_subtle)
+                            .pl(px(12.0))
                             .flex()
                             .flex_col()
+                            .items_start()
+                            .gap(px(4.0))
                             .child(
                                 div()
                                     .id(SharedString::from(format!("boss-answer-{}", message.id)))
                                     .track_focus(&focus)
                                     .tab_index(0)
                                     .cursor_pointer()
-                                    .px(px(8.0))
+                                    .flex()
+                                    .items_center()
+                                    .min_w_0()
+                                    .max_w_full()
+                                    .gap(px(6.0))
+                                    .px(px(6.0))
                                     .py(px(4.0))
-                                    .rounded(px(4.0))
-                                    .bg(theme.overlay)
+                                    .rounded(px(6.0))
+                                    .hover(|style| style.bg(theme.overlay))
                                     .focus_visible(|style| style.bg(theme.focus_highlight()))
                                     .on_activation(cx, move |this, _, cx| {
                                         this.scroll_to_navigation_turn(prompt, cx);
                                     })
                                     .text_size(sp(12.0))
                                     .text_color(theme.text_secondary)
-                                    .truncate()
-                                    .child(if excerpt.is_empty() {
-                                        SharedString::from(tr!("boss.answer_original_prompt"))
+                                    .child(
+                                        icon(
+                                            "icons/arrow-up-right.svg",
+                                            11.0,
+                                            theme.text_secondary,
+                                        )
+                                        .flex_none(),
+                                    )
+                                    .child(div().flex_none().child(if excerpt.is_empty() {
+                                        tr!("boss.answer_original_prompt")
                                     } else {
-                                        SharedString::from(excerpt.clone())
+                                        tr!("boss.answer_in_reply_to")
+                                    }))
+                                    .when(!excerpt.is_empty(), |link| {
+                                        link.child(
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .child(SharedString::from(excerpt.clone())),
+                                        )
                                     }),
                             )
                             .child(rendered)
