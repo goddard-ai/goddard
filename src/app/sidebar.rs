@@ -775,6 +775,7 @@ const SIDEBAR_DELIVERABLE_RECENT_SECS: u64 = 24 * 60 * 60;
 /// a list to browse. Pinned rows lead and count toward the cap.
 const SIDEBAR_DELIVERABLE_DEFAULT_VISIBLE: usize = 5;
 const SIDEBAR_GROUP_HEADER_INSET: f32 = 8.0;
+const SIDEBAR_FLAT_TASK_INSET: f32 = 8.0;
 pub(super) const BOSS_SIDEBAR_ROW_INSET: f32 = 8.0;
 pub(super) const BOSS_SIDEBAR_ROW_GAP: f32 = 8.0;
 const SIDEBAR_GROUP_ICON_WIDTH: f32 = 14.0;
@@ -6807,12 +6808,24 @@ impl Waku {
         } else {
             tr!("sidebar.show_older_tasks", count = count)
         };
-        self.render_sidebar_fold_button(group, label, cx, move |this, window, cx| {
-            this.expand_sidebar_older_tasks(group, cx);
-            if let Some(focus) = this.sidebar_group_header_focuses.borrow().get(&(group, 0)) {
-                window.focus(focus, cx);
-            }
-        })
+        let content = div()
+            .flex()
+            .items_center()
+            .gap(px(5.0))
+            .child(label)
+            .child(icon("icons/eye.svg", 12.0, Theme::current(cx).text_tertiary).flex_none());
+        self.render_sidebar_fold_button(
+            group,
+            content,
+            SIDEBAR_FLAT_TASK_INSET,
+            cx,
+            move |this, window, cx| {
+                this.expand_sidebar_older_tasks(group, cx);
+                if let Some(focus) = this.sidebar_group_header_focuses.borrow().get(&(group, 0)) {
+                    window.focus(focus, cx);
+                }
+            },
+        )
     }
 
     #[track_caller]
@@ -6827,16 +6840,21 @@ impl Waku {
         } else {
             tr!("sidebar.show_more")
         };
-        self.render_sidebar_fold_button(group, label, cx, move |this, _, cx| {
-            this.show_more_project_sessions(group, dormant, cx);
-        })
+        self.render_sidebar_fold_button(
+            group,
+            label,
+            SIDEBAR_GROUP_CHILD_PADDING,
+            cx,
+            move |this, _, cx| this.show_more_project_sessions(group, dormant, cx),
+        )
     }
 
     #[track_caller]
     fn render_sidebar_fold_button(
         &self,
         group: SidebarGroup,
-        label: String,
+        content: impl IntoElement,
+        left_padding: f32,
         cx: &mut Context<Self>,
         activate: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Div {
@@ -6859,13 +6877,13 @@ impl Waku {
             .text_color(theme.text_tertiary)
             .focus_visible(|style| style.bg(theme.focus_highlight()))
             .hover(|style| style.text_color(theme.text))
-            .child(label)
+            .child(content)
             .on_activation(cx, activate);
 
         div()
             .w_full()
             .h(px(SIDEBAR_SHOW_MORE_ROW_HEIGHT))
-            .pl(px(SIDEBAR_GROUP_CHILD_PADDING))
+            .pl(px(left_padding))
             .flex()
             .items_center()
             .child(button)
@@ -7231,7 +7249,7 @@ impl Waku {
         let left_padding = if grouped_by_project {
             SIDEBAR_GROUP_CHILD_PADDING
         } else {
-            8.0
+            SIDEBAR_FLAT_TASK_INSET
         };
         let renaming = self.session_rename == Some(session_id);
         let waku = cx.entity().downgrade();
