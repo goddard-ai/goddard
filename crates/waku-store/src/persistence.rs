@@ -22,6 +22,7 @@ use std::time::{Duration, Instant, SystemTime};
 use waku_base::persistence_metrics::WriteMeasurement;
 
 use parking_lot::Mutex;
+use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -43,6 +44,7 @@ pub use waku_protocol::persistence::{
     ComposerDraftTarget, ComposerDrafts, HistoryMessageMatch, SessionMessageMatch,
     SessionMessageSearchScope,
 };
+use waku_protocol::persistence::{SessionMessageSearchQuery, parse_session_message_search};
 use waku_protocol::transcript::{
     TranscriptFindRequest, TranscriptFindResult, TranscriptPayload, TranscriptPayloadField,
     TranscriptWindow, TranscriptWindowTarget,
@@ -996,21 +998,54 @@ pub(crate) fn to_io_error(error: impl std::fmt::Display) -> io::Error {
 
 const SESSION_SEARCH_SNIPPET_CHARS: usize = 240;
 const SESSION_SEARCH_CONTEXT_BEFORE_CHARS: usize = 72;
+// Larger than the maximum combined phrase and proximity score (2,100,000).
+const SESSION_SEARCH_WHOLE_WORD_BONUS: u32 = 3_000_000;
 
-fn build_session_search_snippet(text: &str, query: &str) -> String {
+fn whole_term_start(text: &str, term: &str) -> Option<usize> {
+    debug_assert!(!term.is_empty());
+    let is_word_char = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let mut offset = 0;
+    while let Some(found) = text[offset..].find(term) {
+        let start = offset + found;
+        let end = start + term.len();
+        if !text[..start].chars().next_back().is_some_and(is_word_char)
+            && !text[end..].chars().next().is_some_and(is_word_char)
+        {
+            return Some(start);
+        }
+        // A rejected occurrence can overlap a later, bounded occurrence.
+        offset = start + text[start..].chars().next()?.len_utf8();
+    }
+    None
+}
+
+fn build_session_search_snippet(
+    text: &str,
+    query: &SessionMessageSearchQuery,
+    whole_words: bool,
+) -> String {
     let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let parsed = waku_protocol::persistence::parse_session_message_search(query);
-    let match_byte = (!parsed.text.is_empty())
+    let lowered = normalized.to_ascii_lowercase();
+    let phrase = query.text.to_ascii_lowercase();
+    let whole_word_start = whole_words
         .then(|| {
-            normalized
-                .to_ascii_lowercase()
-                .find(&parsed.text.to_ascii_lowercase())
+            whole_term_start(&lowered, &phrase).or_else(|| {
+                query
+                    .terms
+                    .iter()
+                    .filter_map(|term| whole_term_start(&lowered, term))
+                    .min()
+            })
         })
-        .flatten()
+        .flatten();
+    let match_byte = whole_word_start
+        .or_else(|| lowered.find(&phrase))
         .or_else(|| {
-            waku_protocol::persistence::session_message_match_ranges(&normalized, &parsed.terms)
-                .first()
-                .map(|range| range.start)
+            query
+                .terms
+                .iter()
+                .filter_map(|term| lowered.find(term))
+                .min()
         })
         .unwrap_or(0);
     session_search_snippet(normalized, match_byte)
@@ -1059,11 +1094,8 @@ fn search_session_messages(
     session_ids: Option<Vec<Uuid>>,
     last_turns: Option<usize>,
 ) -> io::Result<Vec<SessionMessageMatch>> {
-    let query = query.trim();
-    let parsed = waku_protocol::persistence::parse_session_message_search(query);
-    let terms = parsed.terms;
-    let phrase = parsed.text;
-    let terms_json = serde_json::to_string(&terms).map_err(to_io_error)?;
+    let parsed = parse_session_message_search(query.trim());
+    let terms_json = serde_json::to_string(&parsed.terms).map_err(to_io_error)?;
     // An empty needle still scans when a session-id allowlist narrows the
     // corpus — the daemon sends that for filter-only queries like
     // `status:idle` — and each session's newest user message becomes the
@@ -1079,6 +1111,27 @@ fn search_session_messages(
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(to_io_error)?;
+    // SQLite filters loose matches before scoring, so only those candidates
+    // need boundary checks. The bonus travels with the existing relevance.
+    let terms = parsed.terms.clone();
+    connection
+        .create_scalar_function(
+            "session_search_whole_word_bonus",
+            1,
+            FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+            move |context| {
+                let lowered = context.get_raw(0).as_str()?;
+                let all_whole = terms
+                    .iter()
+                    .all(|term| whole_term_start(lowered, term).is_some());
+                Ok(if all_whole {
+                    SESSION_SEARCH_WHOLE_WORD_BONUS
+                } else {
+                    0
+                })
+            },
+        )
+        .map_err(to_io_error)?;
     // The two surfaces are complementary: the palette scans active tasks, the
     // Archived settings page scans the archive. `archived:any` lifts that
     // partition for filtered queries.
@@ -1144,7 +1197,8 @@ fn search_session_messages(
                         sessions.updated_at AS session_updated_at,
                         CASE messages.role WHEN 'user' THEN 0 ELSE 1 END AS source_rank,
                         CASE WHEN ?4 = '' THEN 0 ELSE
-                            CASE WHEN lower(trim(messages.content)) = lower(?4) THEN 2000000
+                            session_search_whole_word_bonus(lower(messages.content))
+                            + CASE WHEN lower(trim(messages.content)) = lower(?4) THEN 2000000
                                  WHEN instr(lower(messages.content), lower(?4)) > 0 THEN 1000000
                                  ELSE 0 END
                             + COALESCE((
@@ -1196,7 +1250,7 @@ fn search_session_messages(
         .map(|turns| i64::try_from(turns).unwrap_or(i64::MAX))
         .unwrap_or(0);
     let rows = statement
-        .query_map(params![terms_json, limit, turns, phrase], read_row)
+        .query_map(params![terms_json, limit, turns, parsed.text], read_row)
         .map_err(to_io_error)?;
 
     let mut matches = Vec::new();
@@ -1217,7 +1271,11 @@ fn search_session_messages(
             session_id,
             message_id,
             source,
-            snippet: build_session_search_snippet(&content, query),
+            snippet: build_session_search_snippet(
+                &content,
+                &parsed,
+                relevance >= SESSION_SEARCH_WHOLE_WORD_BONUS,
+            ),
             relevance: Some(relevance),
             session_updated_at: Some(session_updated_at),
         });
@@ -6947,11 +7005,72 @@ mod tests {
     #[test]
     fn message_search_snippets_center_the_literal_query_and_stay_bounded() {
         let text = format!("{}100%_needle{}", "before ".repeat(80), " after".repeat(80));
-        let snippet = build_session_search_snippet(&text, "100%_needle");
+        let snippet = build_session_search_snippet(
+            &text,
+            &parse_session_message_search("100%_needle"),
+            false,
+        );
         assert!(snippet.starts_with('…'));
         assert!(snippet.ends_with('…'));
         assert!(snippet.contains("100%_needle"));
         assert!(snippet.chars().count() <= SESSION_SEARCH_SNIPPET_CHARS);
+    }
+
+    #[test]
+    fn message_search_prefers_all_whole_terms_before_selecting_passages_and_limiting_tasks() {
+        let directory = temporary_directory();
+        let store = store_in(&directory);
+        let mut state = PersistedState::fresh(PathBuf::from("/tmp/project"));
+        let whole = state.sessions[0].id;
+        state.sessions[0].begin_turn("preflight checking");
+        state.sessions[0].push_message(
+            MessageRole::Assistant,
+            format!(
+                "preflight checking. {}(Flight), final check.",
+                "text ".repeat(70)
+            ),
+        );
+        let whole_message = state.sessions[0].messages.last().unwrap().id;
+        state.sessions[0].finish_active_turn(crate::model::TurnStatus::Completed);
+        state.sessions[0].updated_at = 1;
+
+        let mut loose = AgentSession::new(state.projects[0].id, ProviderKind::Codex);
+        let loose_id = loose.id;
+        loose.begin_turn("flight checking");
+        loose.finish_active_turn(crate::model::TurnStatus::Completed);
+        loose.updated_at = 100;
+        state.push_session(loose);
+        store.save(&mut state).unwrap();
+
+        let search = |query: &str, limit| {
+            store.session_message_search(
+                query.into(),
+                limit,
+                SessionMessageSearchScope::Active,
+                None,
+                None,
+            )()
+            .unwrap()
+        };
+        let first = search("flight check", 1);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].session_id, whole);
+        assert_eq!(first[0].message_id, whole_message);
+        assert!(first[0].snippet.contains("(Flight), final check."));
+
+        let both = search("flight check", 10);
+        assert_eq!(
+            both.iter().map(|hit| hit.session_id).collect::<Vec<_>>(),
+            [whole, loose_id],
+        );
+        let quoted = search("\"flight check\"", 10);
+        assert_eq!(quoted.len(), 2);
+        assert!(
+            quoted
+                .iter()
+                .all(|hit| hit.relevance.unwrap() < SESSION_SEARCH_WHOLE_WORD_BONUS)
+        );
+        fs::remove_dir_all(directory).ok();
     }
 
     /// History search is per-source: each retained record contributes one

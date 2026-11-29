@@ -1,0 +1,1 @@
+- When searching sessions in the command palette, transcript results that match every term as a whole word appear ahead of partial-word matches.
