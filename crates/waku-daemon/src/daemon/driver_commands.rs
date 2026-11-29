@@ -201,6 +201,9 @@ pub(super) fn handle_driver_command(
         | Command::AgentProposeArchive { .. }
         | Command::ListSubmittedCommits
         | Command::AgentMergeSubmit
+        | Command::InspectMergeSubmitBackup { .. }
+        | Command::ConfigureMergeSubmitBackup { .. }
+        | Command::RetryMergeSubmitBackup { .. }
         | Command::AgentReadSession { .. }
         | Command::AgentSearchSessions { .. }
         | Command::AgentHistorySearch { .. }

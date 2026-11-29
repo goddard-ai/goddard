@@ -2897,6 +2897,40 @@ impl Backend for WakuBackend {
                 }
                 self.agent_merge_submit(agent)
             }
+            Command::InspectMergeSubmitBackup { project_id } => {
+                anyhow::ensure!(agent.is_none(), "backup settings require user authority");
+                let (project, qa_branch) = self.merge_submit_backup_project(project_id)?;
+                Ok(ResponsePayload::MergeSubmitBackupProject {
+                    project: self.merge_submit_backups.inspect(
+                        project_id,
+                        &project.path,
+                        qa_branch,
+                    )?,
+                })
+            }
+            Command::ConfigureMergeSubmitBackup { project_id, target } => {
+                anyhow::ensure!(agent.is_none(), "backup settings require user authority");
+                let (project, qa_branch) = self.merge_submit_backup_project(project_id)?;
+                self.merge_submit_backups.configure(
+                    project_id,
+                    &project.path,
+                    &qa_branch,
+                    target,
+                )?;
+                Ok(ResponsePayload::Ack)
+            }
+            Command::RetryMergeSubmitBackup { project_id } => {
+                anyhow::ensure!(agent.is_none(), "backup retry requires user authority");
+                let (project, qa_branch) = self.merge_submit_backup_project(project_id)?;
+                anyhow::ensure!(
+                    project.submissions_enabled,
+                    "Merge Submit is disabled for this project"
+                );
+                let (sha, backup) =
+                    self.merge_submit_backups
+                        .retry(project_id, &project.path, &qa_branch)?;
+                Ok(ResponsePayload::MergeSubmitBackupRetried { sha, backup })
+            }
             Command::AgentReadSession {
                 task_id,
                 thread_id,

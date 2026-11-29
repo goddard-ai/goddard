@@ -1395,8 +1395,12 @@ fn run() -> anyhow::Result<()> {
                 Command::AgentMergeSubmit,
                 None,
             )? {
-                ResponsePayload::AgentMergeSubmitted { sha } => {
-                    println!("{}", json!({ "landed": true, "sha": sha }));
+                ResponsePayload::AgentMergeSubmitted { sha, backup } => {
+                    let mut result = json!({ "landed": true, "sha": sha });
+                    if let Some(backup) = backup {
+                        result["backup"] = serde_json::to_value(backup)?;
+                    }
+                    println!("{result}");
                     Ok(())
                 }
                 other => bail!("daemon returned an unexpected response: {other:?}"),

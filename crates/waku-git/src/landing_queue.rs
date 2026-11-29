@@ -574,7 +574,10 @@ mod tests {
         .unwrap()
     }
     fn done() -> anyhow::Result<LandingResult> {
-        Ok(LandingResult::Submitted { sha: "test".into() })
+        Ok(LandingResult::Submitted {
+            sha: "test".into(),
+            backup: None,
+        })
     }
 
     #[test]

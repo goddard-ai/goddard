@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use anyhow::{Context as _, bail};
+use waku_protocol::landing::MergeSubmitBackupOutcome;
 
 #[cfg(test)]
 pub(crate) fn submit(
@@ -12,7 +13,10 @@ pub(crate) fn submit(
     recorded_base: Option<&str>,
     branch: &str,
 ) -> anyhow::Result<String> {
-    submit_for_owner(project, source, recorded_base, branch, None, |_| Ok(()))
+    submit_for_owner(project, source, recorded_base, branch, None, |_, _| {
+        Ok(None)
+    })
+    .map(|(sha, _)| sha)
 }
 
 pub(crate) fn submit_for_owner(
@@ -21,8 +25,8 @@ pub(crate) fn submit_for_owner(
     recorded_base: Option<&str>,
     branch: &str,
     owner: Option<uuid::Uuid>,
-    record_landing: impl FnOnce(&str) -> anyhow::Result<()> + Send + 'static,
-) -> anyhow::Result<String> {
+    finish: impl FnOnce(&str, bool) -> anyhow::Result<Option<MergeSubmitBackupOutcome>> + Send + 'static,
+) -> anyhow::Result<(String, Option<MergeSubmitBackupOutcome>)> {
     let project = project.to_path_buf();
     let source_path = source.to_path_buf();
     let base = recorded_base.map(str::to_owned);
@@ -37,14 +41,12 @@ pub(crate) fn submit_for_owner(
         move |permit| {
             permit.check_repository(&project)?;
             let (sha, landed) = submit_inner(&project, &source_path, base.as_deref(), &target)?;
-            if landed {
-                record_landing(&sha)?;
-            }
-            Ok(waku_protocol::landing::LandingResult::Submitted { sha })
+            let backup = finish(&sha, landed)?;
+            Ok(waku_protocol::landing::LandingResult::Submitted { sha, backup })
         },
     )?;
     match waku_git::landing_queue::wait(job.id)? {
-        waku_protocol::landing::LandingResult::Submitted { sha } => Ok(sha),
+        waku_protocol::landing::LandingResult::Submitted { sha, backup } => Ok((sha, backup)),
         waku_protocol::landing::LandingResult::Failed { message } => bail!("{message}"),
         _ => bail!("unexpected submission result"),
     }

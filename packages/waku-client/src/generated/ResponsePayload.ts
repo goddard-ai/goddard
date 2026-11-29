@@ -20,6 +20,8 @@ import type { EvalUsageStats } from "./EvalUsageStats";
 import type { Evaluation } from "./Evaluation";
 import type { FriendsState } from "./FriendsState";
 import type { IntegrationSnapshot } from "./IntegrationSnapshot";
+import type { MergeSubmitBackupOutcome } from "./MergeSubmitBackupOutcome";
+import type { MergeSubmitBackupProject } from "./MergeSubmitBackupProject";
 import type { PairingState } from "./PairingState";
 import type { PlanUsage } from "./PlanUsage";
 import type { Project } from "./Project";
@@ -46,7 +48,7 @@ import type { WireframeCommentsPage } from "./WireframeCommentsPage";
 import type { WorkspaceResult } from "./WorkspaceResult";
 import type { JsonValue } from "./serde_json/JsonValue";
 
-export type ResponsePayload = { "type": "sidebarIntent", result: SidebarIntentResult, } | { "type": "wireframeComments", page: WireframeCommentsPage, } | { "type": "whistleStatus", available: boolean, downloaded: boolean, } | { "type": "transcription", text: string, language: string, words: Array<WhistleWord>, } | { "type": "agentMergeSubmitted", sha: string, } | { "type": "submittedCommits", commits: Array<SubmittedCommit>, } | { "type": "agentResources", status: ResourceStatus, } | { "type": "boss", result: BossResult, } | { "type": "ack" } | { "type": "projectSyncInfo", projectPath: string, originUrl: string, branch: string, } | { "type": "managedGoalTurnClaimed", claimed: boolean, } | { "type": "sessionRuntime", runtimeId: string | null, supportsSteer: boolean,
+export type ResponsePayload = { "type": "sidebarIntent", result: SidebarIntentResult, } | { "type": "wireframeComments", page: WireframeCommentsPage, } | { "type": "whistleStatus", available: boolean, downloaded: boolean, } | { "type": "transcription", text: string, language: string, words: Array<WhistleWord>, } | { "type": "agentMergeSubmitted", sha: string, backup?: MergeSubmitBackupOutcome | null, } | { "type": "mergeSubmitBackupProject", project: MergeSubmitBackupProject, } | { "type": "mergeSubmitBackupRetried", sha: string, backup: MergeSubmitBackupOutcome, } | { "type": "submittedCommits", commits: Array<SubmittedCommit>, } | { "type": "agentResources", status: ResourceStatus, } | { "type": "boss", result: BossResult, } | { "type": "ack" } | { "type": "projectSyncInfo", projectPath: string, originUrl: string, branch: string, } | { "type": "managedGoalTurnClaimed", claimed: boolean, } | { "type": "sessionRuntime", runtimeId: string | null, supportsSteer: boolean,
 /**
  * The transport can settle a user-input request without structured
  * answers — clarify and dismiss are both offered on this bit.

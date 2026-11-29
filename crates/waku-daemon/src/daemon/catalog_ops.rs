@@ -4,6 +4,15 @@ use waku_protocol::landing::SubmittedCommit;
 
 const SUBMISSION_WINDOW_SECS: u64 = 30 * 24 * 60 * 60;
 
+fn submit_qa_branch(project: &Project, default: &str) -> String {
+    let configured = project
+        .qa_branch
+        .as_deref()
+        .filter(|branch| !branch.trim().is_empty())
+        .unwrap_or(default);
+    crate::review::qa_branch_name(configured)
+}
+
 pub(super) fn record_land_outcome(
     task_state: &Mutex<PersistedState>,
     task_store: &StateStore,
@@ -128,6 +137,22 @@ impl WakuBackend {
             .unwrap_or_else(|| self.settings.get().qa_branch)
     }
 
+    pub(super) fn merge_submit_backup_project(
+        &self,
+        id: Uuid,
+    ) -> anyhow::Result<(Project, String)> {
+        let project = self
+            .task_state
+            .lock()
+            .projects
+            .iter()
+            .find(|project| project.id == id && !project.is_projectless() && !project.temporary)
+            .cloned()
+            .context("Merge Submit backup requires a registered project")?;
+        let qa = submit_qa_branch(&project, &self.settings.get().qa_branch);
+        Ok((project, qa))
+    }
+
     pub(super) fn agent_merge_submit(
         &self,
         owner: Option<Uuid>,
@@ -173,13 +198,7 @@ impl WakuBackend {
             bail!("employee worktree is no longer linked to its recorded project");
         }
 
-        let settings = self.settings.get();
-        let configured = project
-            .qa_branch
-            .as_deref()
-            .filter(|branch| !branch.trim().is_empty())
-            .unwrap_or(&settings.qa_branch);
-        let branch = crate::review::qa_branch_name(configured);
+        let branch = submit_qa_branch(&project, &self.settings.get().qa_branch);
         let connection = employee_submission
             .then(|| submission_connection(self.task_store.path()))
             .transpose()?;
@@ -188,24 +207,29 @@ impl WakuBackend {
         let task_state = self.task_state.clone();
         let task_store = self.task_store.clone();
         let notifier = self.task_notifier.lock().clone();
-        let sha = crate::agent_merge::submit_for_owner(
+        let settings = self.settings.clone();
+        let backups = self.merge_submit_backups.clone();
+        let submitted_branch = branch.clone();
+        let (sha, backup) = crate::agent_merge::submit_for_owner(
             &project.path,
             &worktree,
             base_branch.as_deref(),
             &branch,
             Some(owner),
-            move |sha| {
-                if record_task_landing_activity(
-                    &task_state,
-                    &task_store,
-                    Some(owner),
-                    &recorded_workspace,
-                    AgentSession::record_landing,
-                ) && let Some(notifier) = notifier
+            move |sha, landed| {
+                if landed
+                    && record_task_landing_activity(
+                        &task_state,
+                        &task_store,
+                        Some(owner),
+                        &recorded_workspace,
+                        AgentSession::record_landing,
+                    )
+                    && let Some(notifier) = notifier
                 {
                     notifier();
                 }
-                if let Some(connection) = connection {
+                if landed && let Some(connection) = connection {
                     record_submission(&connection, &recorded_project, owner, sha).with_context(
                         || {
                             format!(
@@ -214,10 +238,28 @@ impl WakuBackend {
                         },
                     )?;
                 }
-                Ok(())
+                Ok(backups.after_submit(
+                    recorded_project.id,
+                    &recorded_project.path,
+                    sha,
+                    &submitted_branch,
+                    || {
+                        let project = task_state
+                            .lock()
+                            .projects
+                            .iter()
+                            .find(|project| {
+                                project.id == recorded_project.id
+                                    && project.path == recorded_project.path
+                                    && project.submissions_enabled
+                            })
+                            .cloned()?;
+                        Some(submit_qa_branch(&project, &settings.get().qa_branch))
+                    },
+                ))
             },
         )?;
-        Ok(ResponsePayload::AgentMergeSubmitted { sha })
+        Ok(ResponsePayload::AgentMergeSubmitted { sha, backup })
     }
 
     pub(super) fn list_submitted_commits(&self) -> anyhow::Result<ResponsePayload> {

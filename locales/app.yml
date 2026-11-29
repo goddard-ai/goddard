@@ -304,6 +304,52 @@ command_palette.sync_branch:
   en: Sync branch…
 command_palette.sync_branch_project_placeholder:
   en: Select a project to sync…
+command_palette.configure_backup:
+  en: Configure Merge Submit Backup…
+command_palette.backup_projects:
+  en: Select a project to back up…
+command_palette.backup_remotes:
+  en: Select a backup remote…
+command_palette.backup_branch:
+  en: Type a remote backup branch name…
+command_palette.backup_review:
+  en: Review backup to %{target}
+command_palette.backup_confirm:
+  en: "Back up to %{target}?"
+command_palette.backup_confirm_detail:
+  en: |-
+    %{project} · %{source} → %{target}
+    %{repository}
+
+    After Merge Submit succeeds, Goddard will push the landed commit and any earlier commits the backup branch is missing. Use a dedicated backup branch.
+command_palette.backup_enable:
+  en: Enable backup
+command_palette.backup_enabled:
+  en: Merge Submit backup enabled
+command_palette.backup_disabled:
+  en: Merge Submit backup turned off
+command_palette.backup_complete:
+  en: Backed up %{sha}
+command_palette.backup_edit:
+  en: Edit backup to %{target}
+command_palette.backup_disable:
+  en: Turn off backup
+command_palette.backup_retry:
+  en: Retry backup of %{sha}
+command_palette.backup_last:
+  en: Last backed up %{sha}
+command_palette.backup_no_commit:
+  en: none yet
+command_palette.backup_reconfirm:
+  en: Destination changed · confirm again
+command_palette.backup_unfinished:
+  en: The previous attempt has no confirmed result
+command_palette.backup_unavailable:
+  en: Merge Submit backup is unavailable on this daemon
+command_palette.backup_no_remotes:
+  en: No backup remotes available
+command_palette.backup_no_remotes_hint:
+  en: Configure a Git remote with a single push URL
 command_palette.code_block_project_placeholder:
   en: Select a project to run in…
 command_palette.no_code_block_projects_hint:

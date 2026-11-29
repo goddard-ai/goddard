@@ -1,0 +1,1 @@
+- Use **Configure Merge Submit Backup** in the command palette to send successful employee submissions to a dedicated remote backup branch, with a retry available if the push fails.

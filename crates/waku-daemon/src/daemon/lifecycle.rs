@@ -276,6 +276,9 @@ impl WakuBackend {
                 &data_dir,
                 our_name.clone(),
             )),
+            merge_submit_backups: Arc::new(crate::merge_submit_backup::MergeSubmitBackups::new(
+                &data_dir,
+            )),
             data_dir,
             our_name,
             automations,

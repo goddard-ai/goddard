@@ -16513,7 +16513,7 @@ fn merge_submit_requires_per_project_opt_in() {
             &EventSink::detached(),
         )
         .unwrap();
-    let ResponsePayload::AgentMergeSubmitted { sha } =
+    let ResponsePayload::AgentMergeSubmitted { sha, .. } =
         backend.agent_merge_submit(Some(employee_id)).unwrap()
     else {
         panic!("expected a landed sha")
@@ -16768,10 +16768,12 @@ fn registered_project_reference_covers_descendants_and_skips_temporaries() {
 /// override lands `merge submit` units on it, `project_qa_branch`
 /// resolves it for the project's checkout and its linked worktrees,
 /// and clearing the override re-inherits the daemon-global setting.
+/// Backups use that same landing SHA and the confirmed push destination.
 /// An unusable branch name is rejected at the op, not at submit time.
 #[test]
-fn merge_submit_honors_a_per_project_qa_branch() {
+fn merge_submit_honors_per_project_qa_branch_and_backup() {
     use waku_protocol::boss::BossOperation;
+    use waku_protocol::landing::{MergeSubmitBackupOutcome, MergeSubmitBackupTarget};
     let root = std::env::temp_dir().join(format!("waku-qa-branch-{}", Uuid::new_v4()));
     let project = root.join("project");
     std::fs::create_dir_all(&project).unwrap();
@@ -16790,6 +16792,8 @@ fn merge_submit_honors_a_per_project_qa_branch() {
     };
     git(&project, &["init", "--quiet", "-b", "main"]);
     git(&project, &["config", "core.autocrlf", "false"]);
+    git(&project, &["config", "user.name", "Goddard Tests"]);
+    git(&project, &["config", "user.email", "waku@example.com"]);
     std::fs::write(project.join("README.md"), "main\n").unwrap();
     git(&project, &["add", "."]);
     git(
@@ -16913,11 +16917,88 @@ fn merge_submit_honors_a_per_project_qa_branch() {
         backend.settings.get().qa_branch
     );
 
-    let ResponsePayload::AgentMergeSubmitted { sha } =
-        backend.agent_merge_submit(Some(employee_id)).unwrap()
+    let remote = root.join("backup.git");
+    let decoy = root.join("unconfirmed.git");
+    for path in [&remote, &decoy] {
+        git(
+            &root,
+            &["init", "--quiet", "--bare", path.to_str().unwrap()],
+        );
+    }
+    git(
+        &project,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    // Even a mirror remote may only publish the one confirmed ref.
+    git(&project, &["config", "remote.origin.mirror", "true"]);
+    let request = |agent: Option<Uuid>, command| {
+        backend.handle(
+            Request {
+                request_id: Uuid::new_v4(),
+                session_id: agent.unwrap_or(Uuid::nil()),
+                runtime_id: Uuid::nil(),
+                command,
+            },
+            EventSink::detached(),
+            agent,
+        )
+    };
+    let inspect = || {
+        let ResponsePayload::MergeSubmitBackupProject { project } =
+            request(None, Command::InspectMergeSubmitBackup { project_id }).unwrap()
+        else {
+            panic!("expected backup configuration")
+        };
+        project
+    };
+    let info = inspect();
+    assert_eq!(info.qa_branch, "release");
+    let backup_ref = "refs/heads/backup/release";
+    let configure = Command::ConfigureMergeSubmitBackup {
+        project_id,
+        target: Some(MergeSubmitBackupTarget {
+            qa_branch: info.qa_branch,
+            remote: info.remotes[0].clone(),
+            branch: "backup/release".into(),
+        }),
+    };
+    assert!(request(Some(employee_id), configure.clone()).is_err());
+    request(None, configure).unwrap();
+    assert!(git(&remote, &["for-each-ref"]).is_empty());
+
+    std::fs::write(release.join("local.txt"), "local\n").unwrap();
+    git(&release, &["add", "local.txt"]);
+    git(
+        &release,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=waku@example.com",
+            "commit",
+            "--quiet",
+            "-m",
+            "earlier local work",
+        ],
+    );
+    let ResponsePayload::AgentMergeSubmitted { sha, backup, .. } =
+        request(Some(employee_id), Command::AgentMergeSubmit).unwrap()
     else {
         panic!("expected a landed sha")
     };
+    assert!(matches!(
+        backup,
+        Some(MergeSubmitBackupOutcome::Pushed { .. })
+    ));
+    assert_eq!(
+        git(&remote, &["for-each-ref", "--format=%(refname)"]).trim(),
+        backup_ref
+    );
+    assert_eq!(git(&remote, &["rev-parse", backup_ref]).trim(), sha);
+    assert_eq!(
+        git(&remote, &["show", "backup/release:local.txt"]),
+        "local\n"
+    );
     assert_eq!(
         git(&release, &["rev-parse", "--verify", "HEAD"]).trim(),
         sha,
@@ -16925,6 +17006,46 @@ fn merge_submit_honors_a_per_project_qa_branch() {
     );
     assert!(release.join("unit-a.txt").exists());
     assert!(!dev.join("unit-a.txt").exists(), "dev was not advanced");
+
+    git(
+        &project,
+        &["remote", "set-url", "origin", decoy.to_str().unwrap()],
+    );
+    commit_unit("unit-b.txt");
+    let ResponsePayload::AgentMergeSubmitted {
+        sha: new_sha,
+        backup,
+        ..
+    } = request(Some(employee_id), Command::AgentMergeSubmit).unwrap()
+    else {
+        panic!("the local landing should succeed when the backup fails")
+    };
+    assert!(matches!(
+        backup,
+        Some(MergeSubmitBackupOutcome::Failed { .. })
+    ));
+    assert!(git(&decoy, &["for-each-ref"]).is_empty());
+    assert_eq!(git(&remote, &["rev-parse", backup_ref]).trim(), sha);
+    assert_eq!(git(&release, &["rev-parse", "HEAD"]).trim(), new_sha);
+    let state = inspect().state.unwrap();
+    assert_eq!(state.last_backed_up.as_deref(), Some(sha.as_str()));
+    assert_eq!(state.pending.unwrap().sha, new_sha);
+
+    git(
+        &project,
+        &["remote", "set-url", "origin", remote.to_str().unwrap()],
+    );
+    let retry = Command::RetryMergeSubmitBackup { project_id };
+    assert!(request(Some(employee_id), retry.clone()).is_err());
+    assert!(matches!(
+        request(None, retry).unwrap(),
+        ResponsePayload::MergeSubmitBackupRetried {
+            sha,
+            backup: MergeSubmitBackupOutcome::Pushed { .. },
+        } if sha == new_sha
+    ));
+    assert_eq!(git(&remote, &["rev-parse", backup_ref]).trim(), new_sha);
+    assert!(inspect().state.unwrap().pending.is_none());
 
     // Clearing the override re-inherits the global setting.
     backend
@@ -16953,6 +17074,7 @@ fn merge_submit_honors_a_per_project_qa_branch() {
     drop(backend);
     let _ = std::fs::remove_dir_all(root);
 }
+
 
 /// Scripts chain bound operations in one invocation, and non-boss
 /// sessions are refused. Rhai variables do not survive the call.

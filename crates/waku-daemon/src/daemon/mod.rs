@@ -524,6 +524,7 @@ pub struct WakuBackend {
     #[cfg(all(test, unix))]
     terminal_shell: Option<alacritty_terminal::tty::Shell>,
     settings: Arc<DaemonSettingsStore>,
+    merge_submit_backups: Arc<crate::merge_submit_backup::MergeSubmitBackups>,
     /// The host sleep assertion held while `DaemonSettings::keep_awake` is
     /// on — released on drop or when the setting flips off.
     wake: Mutex<Option<crate::power::SleepAssertion>>,

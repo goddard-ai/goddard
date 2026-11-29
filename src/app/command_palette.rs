@@ -13,6 +13,7 @@ use waku_protocol::workspace::{GitHubAvailability, GitHubRepoRef, RepoWorktree};
 
 use super::*;
 
+mod merge_submit_backup;
 mod worktree_search;
 use crate::git_branch::BranchUpstreamSnapshot;
 use crate::ui::shortcut::ShortcutHint;
@@ -278,6 +279,12 @@ enum PaletteAction {
     GitPush(PathBuf),
     GitPull(PathBuf),
     GitPullRebase(PathBuf),
+    OpenBackup,
+    ChooseBackupProject(Uuid),
+    ChooseBackupRemote(waku_protocol::landing::MergeSubmitBackupRemote),
+    ConfirmBackup(waku_protocol::landing::MergeSubmitBackupTarget),
+    RetryBackup(Uuid),
+    DisableBackup(Uuid),
     SyncBranch,
     /// The "Sync branch…" fallback picker's pick: open the branch picker
     /// rooted at this project's path.
@@ -386,6 +393,9 @@ enum CommandPaletteView {
     /// The "New task in…" directory picker.
     NewTaskIn,
     IssueProjects,
+    BackupProjects,
+    BackupRemotes,
+    BackupBranch,
     /// The "Sync branch…" fallback's project picker — shown when neither a
     /// session workspace nor a selected project supplied a repository.
     SyncBranchProjects,
@@ -793,6 +803,7 @@ pub(super) struct CommandPaletteUi {
     previous_focus: Option<FocusHandle>,
     focused_terminal: Option<Uuid>,
     view: CommandPaletteView,
+    backup: merge_submit_backup::BackupPicker,
     sync_workspace: Option<(Uuid, PathBuf)>,
     results: Vec<CommandPaletteItem>,
     message_searches: QueryCache<String, Vec<crate::persistence::SessionMessageMatch>>,
@@ -884,6 +895,7 @@ impl CommandPaletteUi {
             previous_focus: None,
             focused_terminal: None,
             view: CommandPaletteView::Commands,
+            backup: merge_submit_backup::BackupPicker::default(),
             sync_workspace: None,
             results: Vec::new(),
             message_searches: QueryCache::new(MESSAGE_SEARCH_CACHE_CAPACITY),
@@ -2452,6 +2464,11 @@ impl Waku {
             }
             CommandPaletteView::NewTaskIn => self.leave_command_palette_new_task_view(cx),
             CommandPaletteView::IssueProjects => self.leave_command_palette_drill_in_view(cx),
+            CommandPaletteView::BackupProjects => self.leave_command_palette_drill_in_view(cx),
+            CommandPaletteView::BackupRemotes => self.open_backup_projects(cx),
+            CommandPaletteView::BackupBranch => {
+                self.set_backup_view(CommandPaletteView::BackupRemotes, cx);
+            }
             CommandPaletteView::SyncBranchProjects => self.leave_command_palette_drill_in_view(cx),
             CommandPaletteView::CodeBlockProjects => self.leave_command_palette_drill_in_view(cx),
             // Esc on the templates step backs up to the project step —
@@ -2503,6 +2520,9 @@ impl Waku {
             CommandPaletteView::IssueProjects => {
                 tr!("command_palette.issue_project_placeholder")
             }
+            CommandPaletteView::BackupProjects
+            | CommandPaletteView::BackupRemotes
+            | CommandPaletteView::BackupBranch => self.command_palette.view.backup_placeholder(),
             CommandPaletteView::SyncBranchProjects => {
                 tr!("command_palette.sync_branch_project_placeholder")
             }
@@ -2576,6 +2596,9 @@ impl Waku {
                 | CommandPaletteView::ShareProjectFriends(_)
                 | CommandPaletteView::NewTaskIn
                 | CommandPaletteView::IssueProjects
+                | CommandPaletteView::BackupProjects
+                | CommandPaletteView::BackupRemotes
+                | CommandPaletteView::BackupBranch
                 | CommandPaletteView::SyncBranchProjects
                 | CommandPaletteView::CodeBlockProjects
                 | CommandPaletteView::IssueTemplates
@@ -3294,6 +3317,23 @@ impl Waku {
                 Some(ShortcutHint::action(&SaveFile)),
                 PaletteAction::SyncBranch,
                 "sync branch pull rebase merge upstream tracking checkout update git",
+                next(),
+            ));
+        }
+
+        if self
+            .state
+            .projects
+            .iter()
+            .any(|project| !project.is_projectless() && !project.temporary)
+        {
+            commands.push(CommandPaletteItem::command(
+                display_section(PaletteSection::Commands),
+                tr!("command_palette.configure_backup"),
+                "icons/git-branch.svg",
+                None,
+                PaletteAction::OpenBackup,
+                "git remote push backup merge submit project qa branch",
                 next(),
             ));
         }
@@ -5677,6 +5717,12 @@ impl Waku {
                 self.refresh_command_palette_issue_project_results(query, preserve_selection);
                 return;
             }
+            CommandPaletteView::BackupProjects
+            | CommandPaletteView::BackupRemotes
+            | CommandPaletteView::BackupBranch => {
+                self.refresh_backup_results(query, preserve_selection);
+                return;
+            }
             CommandPaletteView::SyncBranchProjects => {
                 self.refresh_command_palette_sync_branch_project_results(query, preserve_selection);
                 return;
@@ -6303,6 +6349,49 @@ impl Waku {
                 self.load_command_palette_provider_session(key, summary, window, cx);
                 return;
             }
+            PaletteAction::OpenBackup => {
+                self.open_backup_projects(cx);
+                return;
+            }
+            PaletteAction::ChooseBackupProject(project) => {
+                self.inspect_backup(project, cx);
+                return;
+            }
+            PaletteAction::ChooseBackupRemote(remote) => {
+                if !self.command_palette.backup.pending {
+                    self.pick_backup_remote(remote, cx);
+                }
+                return;
+            }
+            PaletteAction::ConfirmBackup(target) => {
+                if !self.command_palette.backup.pending {
+                    self.confirm_backup(target, window, cx);
+                }
+                return;
+            }
+            PaletteAction::RetryBackup(project_id) => {
+                if !self.command_palette.backup.pending {
+                    self.backup_request(
+                        project_id,
+                        waku_protocol::Command::RetryMergeSubmitBackup { project_id },
+                        cx,
+                    );
+                }
+                return;
+            }
+            PaletteAction::DisableBackup(project_id) => {
+                if !self.command_palette.backup.pending {
+                    self.backup_request(
+                        project_id,
+                        waku_protocol::Command::ConfigureMergeSubmitBackup {
+                            project_id,
+                            target: None,
+                        },
+                        cx,
+                    );
+                }
+                return;
+            }
             PaletteAction::OpenRunScript => {
                 self.open_command_palette_run_script_projects_view(cx);
                 return;
@@ -6829,6 +6918,12 @@ impl Waku {
             | PaletteAction::WorktreeToggleArchived
             | PaletteAction::WorktreeChangeProject
             | PaletteAction::WorktreeNewTask
+            | PaletteAction::OpenBackup
+            | PaletteAction::ChooseBackupProject(_)
+            | PaletteAction::ChooseBackupRemote(_)
+            | PaletteAction::ConfirmBackup(_)
+            | PaletteAction::RetryBackup(_)
+            | PaletteAction::DisableBackup(_)
             | PaletteAction::OpenRunScript
             | PaletteAction::ChooseRunScriptProject(_)
             | PaletteAction::ChooseRunScriptLocation { .. }
@@ -6923,6 +7018,9 @@ impl Waku {
                 .rebase_base
                 .as_ref()
                 .is_some_and(|picker| picker.pending),
+            CommandPaletteView::BackupRemotes | CommandPaletteView::BackupBranch => {
+                self.command_palette.backup.pending
+            }
             CommandPaletteView::EmployeeChats => self.command_palette.employee_search_pending,
             CommandPaletteView::ResumeProviders
             | CommandPaletteView::RunScriptProjects
@@ -6935,6 +7033,7 @@ impl Waku {
             | CommandPaletteView::ShareProjects
             | CommandPaletteView::ShareProjectFriends(_)
             | CommandPaletteView::IssueProjects
+            | CommandPaletteView::BackupProjects
             | CommandPaletteView::SyncBranchProjects
             | CommandPaletteView::CodeBlockProjects
             | CommandPaletteView::SavePrompt => false,
@@ -6942,6 +7041,11 @@ impl Waku {
         };
         let search_error = if view == CommandPaletteView::WorktreeSearch {
             self.command_palette.worktree_search.error.as_ref()
+        } else if matches!(
+            view,
+            CommandPaletteView::BackupRemotes | CommandPaletteView::BackupBranch
+        ) {
+            self.command_palette.backup.error.as_ref()
         } else {
             (view == CommandPaletteView::Commands)
                 .then(|| self.command_palette.message_search_error.as_ref())
@@ -7088,6 +7192,13 @@ impl Waku {
                     "icons/folder.svg",
                     tr!("command_palette.no_projects"),
                     Some(tr!("command_palette.no_sync_projects_hint")),
+                    false,
+                )
+            } else if view == CommandPaletteView::BackupRemotes && search_query.is_empty() {
+                (
+                    "icons/git-branch.svg",
+                    tr!("command_palette.backup_no_remotes"),
+                    Some(tr!("command_palette.backup_no_remotes_hint")),
                     false,
                 )
             } else if view == CommandPaletteView::CodeBlockProjects {

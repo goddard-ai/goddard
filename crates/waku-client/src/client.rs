@@ -52,7 +52,9 @@ fn request_timeout(command: &Command) -> Duration {
             | WorkspaceOperation::RestoreProjectlessWorkspace { .. } => WORKTREE_REQUEST_TIMEOUT,
             _ => REQUEST_TIMEOUT,
         },
-        Command::RewindSessionToMessage { .. } => WORKTREE_REQUEST_TIMEOUT,
+        Command::RewindSessionToMessage { .. } | Command::RetryMergeSubmitBackup { .. } => {
+            WORKTREE_REQUEST_TIMEOUT
+        }
         _ => REQUEST_TIMEOUT,
     }
 }

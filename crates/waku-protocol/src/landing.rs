@@ -42,9 +42,71 @@ pub enum LandingState {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum LandingResult {
-    Land { outcome: LandOutcome },
-    Submitted { sha: String },
-    Failed { message: String },
+    Land {
+        outcome: LandOutcome,
+    },
+    Submitted {
+        sha: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        backup: Option<MergeSubmitBackupOutcome>,
+    },
+    Failed {
+        message: String,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeSubmitBackupRemote {
+    pub name: String,
+    pub destination: String,
+    /// Identifies the effective push URL without sending credentials over the wire.
+    pub fingerprint: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeSubmitBackupTarget {
+    pub qa_branch: String,
+    pub remote: MergeSubmitBackupRemote,
+    pub branch: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeSubmitBackupAttempt {
+    pub sha: String,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeSubmitBackupState {
+    pub target: MergeSubmitBackupTarget,
+    pub last_backed_up: Option<String>,
+    pub pending: Option<MergeSubmitBackupAttempt>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeSubmitBackupProject {
+    pub qa_branch: String,
+    pub remotes: Vec<MergeSubmitBackupRemote>,
+    pub state: Option<MergeSubmitBackupState>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub enum MergeSubmitBackupOutcome {
+    Pushed {
+        remote: String,
+        branch: String,
+    },
+    Failed {
+        remote: String,
+        branch: String,
+        error: String,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]

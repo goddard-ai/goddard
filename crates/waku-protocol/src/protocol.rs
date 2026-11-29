@@ -811,6 +811,16 @@ pub enum Command {
     /// Submit the calling employee's daemon-managed worktree onto the
     /// configured QA branch after serialized rebase and verification.
     AgentMergeSubmit,
+    InspectMergeSubmitBackup {
+        project_id: Uuid,
+    },
+    ConfigureMergeSubmitBackup {
+        project_id: Uuid,
+        target: Option<crate::landing::MergeSubmitBackupTarget>,
+    },
+    RetryMergeSubmitBackup {
+        project_id: Uuid,
+    },
     ListSubmittedCommits,
     /// Cancel a daemon-owned queued agent prompt before it delivers. The
     /// session id rides the request envelope; `queued_message_id` names the
@@ -1720,6 +1730,15 @@ pub enum ResponsePayload {
     },
     AgentMergeSubmitted {
         sha: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        backup: Option<crate::landing::MergeSubmitBackupOutcome>,
+    },
+    MergeSubmitBackupProject {
+        project: crate::landing::MergeSubmitBackupProject,
+    },
+    MergeSubmitBackupRetried {
+        sha: String,
+        backup: crate::landing::MergeSubmitBackupOutcome,
     },
     SubmittedCommits {
         commits: Vec<crate::landing::SubmittedCommit>,
@@ -2406,6 +2425,7 @@ mod tests {
 
         let response = ResponsePayload::AgentMergeSubmitted {
             sha: "0123456789abcdef".into(),
+            backup: None,
         };
         let value = serde_json::to_value(response).unwrap();
         assert_eq!(value["type"], "agentMergeSubmitted");

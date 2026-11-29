@@ -17,6 +17,7 @@ import type { FriendSyncAlertAction } from "./FriendSyncAlertAction";
 import type { GoalOperation } from "./GoalOperation";
 import type { HistorySourceKind } from "./HistorySourceKind";
 import type { InferenceProvider } from "./InferenceProvider";
+import type { MergeSubmitBackupTarget } from "./MergeSubmitBackupTarget";
 import type { MessageAttachment } from "./MessageAttachment";
 import type { Project } from "./Project";
 import type { ProjectMapIntent } from "./ProjectMapIntent";
@@ -205,7 +206,7 @@ taskIds: Array<string>,
 /**
  * The agent's stated reason, shown on the approval card.
  */
-reason?: string | null, } | { "type": "agentMergeSubmit" } | { "type": "listSubmittedCommits" } | { "type": "cancelQueuedPrompt", queuedMessageId: string, } | { "type": "setDesktopQueuedPrompt", queuedMessageId: string, message: QueuedMessage | null, } | { "type": "getFriends" } | { "type": "sendFriendRequest", code: string, name: string, } | { "type": "respondFriendRequest", nodeId: string, accept: boolean, } | { "type": "withdrawFriendRequest", nodeId: string, } | { "type": "removeFriend", nodeId: string, } | { "type": "sendFileToFriend", nodeId: string, path: string, title: string | null, note: string | null, } | { "type": "sendMessageToFriend", nodeId: string, text: string, } | { "type": "cancelTransfer", transferId: string, } | { "type": "probeFriend", nodeId: string, } | { "type": "setFriendDisplayName", name: string, } | { "type": "setFriendNickname", nodeId: string, nickname: string | null, } | { "type": "getAutomations" } | { "type": "upsertAutomation", input: AutomationInput, } | { "type": "removeAutomation", automationId: string, } | { "type": "runAutomationNow", automationId: string, } | { "type": "agentReadSession",
+reason?: string | null, } | { "type": "agentMergeSubmit" } | { "type": "inspectMergeSubmitBackup", projectId: string, } | { "type": "configureMergeSubmitBackup", projectId: string, target: MergeSubmitBackupTarget | null, } | { "type": "retryMergeSubmitBackup", projectId: string, } | { "type": "listSubmittedCommits" } | { "type": "cancelQueuedPrompt", queuedMessageId: string, } | { "type": "setDesktopQueuedPrompt", queuedMessageId: string, message: QueuedMessage | null, } | { "type": "getFriends" } | { "type": "sendFriendRequest", code: string, name: string, } | { "type": "respondFriendRequest", nodeId: string, accept: boolean, } | { "type": "withdrawFriendRequest", nodeId: string, } | { "type": "removeFriend", nodeId: string, } | { "type": "sendFileToFriend", nodeId: string, path: string, title: string | null, note: string | null, } | { "type": "sendMessageToFriend", nodeId: string, text: string, } | { "type": "cancelTransfer", transferId: string, } | { "type": "probeFriend", nodeId: string, } | { "type": "setFriendDisplayName", name: string, } | { "type": "setFriendNickname", nodeId: string, nickname: string | null, } | { "type": "getAutomations" } | { "type": "upsertAutomation", input: AutomationInput, } | { "type": "removeAutomation", automationId: string, } | { "type": "runAutomationNow", automationId: string, } | { "type": "agentReadSession",
 /**
  * Waku task id. Exactly one of `task_id` and `thread_id` is
  * required for a foreign read.
