@@ -27,11 +27,9 @@ run_tests() {
 
 case "${1:-}" in
   macOS)
-    run_tests --lib -p waku -p waku-base -p waku-daemon -p waku-drivers -p waku-exec -p waku-git -p waku-ui -- \
+    run_tests --lib -p waku-base -p waku-daemon -p waku-drivers -p waku-exec -p waku-git -p waku-ui -- \
       bookmarks::native_tests:: \
-      daemon::native_tests::bundled_daemon_wins_over_a_debug_ancestor \
-      platform::native_tests:: \
-      ssh::control_dir_tests:: \
+      daemon_path::native_tests::bundled_daemon_wins_over_a_debug_ancestor \
       pressure::tests::memorystatus_level_reports_on_this_host \
       daemon::memory_guard::tests::memory_guard_accepts_only_the_acp_guardians_exact_launch_marker \
       daemon::memory_guard::tests::memory_guard_contains_a_busy_process_tree_without_killing_a_sibling_or_replaying_work \
@@ -47,6 +45,8 @@ case "${1:-}" in
       checkout_history::host_tests::symlinked_checkout_paths_share_the_canonical_identity \
       input::tests::ctrl_a_stops_at_the_paragraph_start_while_alt_up_keeps_stepping \
       input::tests::the_emacs_line_chords_reach_the_paragraph_ends_across_a_soft_wrap
+    run_tests -p waku-client --test ssh_transport --test completion_sound -- \
+      ssh::control_dir_tests:: every_bundled_completion_sound_decodes
     ;;
   Windows)
     run_tests --lib -p waku-base -p waku-exec -p waku-git -p waku-protocol -- \
@@ -60,16 +60,14 @@ case "${1:-}" in
       command_env::tests::windows_terminal_shells_never_ask_for_a_login_session \
       worktree::host_tests::creates_detached_worktrees_beside_the_repository \
       model::tests::resolve_display_names_handles_windows_duplicate_path_spellings
-    run_tests -p waku-daemon --test readiness -- \
-      failed_backend_initialization_does_not_announce_readiness
-    ;;
-  macOS-bundle)
-    : "${GODDARD_TEST_APP_BUNDLE:?Set GODDARD_TEST_APP_BUNDLE to the packaged app path}"
-    run_tests --release --lib -p waku -- \
-      updater::macos::native_tests::routing_user_driver_satisfies_sparkle_protocols --exact --ignored
+    readiness_dir=$(mktemp -d)
+    trap 'rm -f "$test_log"; rm -rf -- "$readiness_dir"' EXIT
+    rustc --edition=2024 -C linker=rust-lld --test crates/waku-daemon/tests/readiness.rs -o "$readiness_dir/readiness.exe"
+    GODDARD_READINESS_DAEMON="${CARGO_TARGET_DIR:-target}/debug/goddard-daemon.exe" \
+      "$readiness_dir/readiness.exe"
     ;;
   *)
-    echo "Usage: bash scripts/test-native.sh macOS|Windows|macOS-bundle" >&2
+    echo "Usage: bash scripts/test-native.sh macOS|Windows" >&2
     exit 2
     ;;
 esac

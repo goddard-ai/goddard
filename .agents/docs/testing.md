@@ -94,9 +94,7 @@ or file finder rendering:
   installed, run `cargo test -p waku-core sandbox_sign_in_returns_the_guest_invocation -- --ignored`.
   This check may initialize/download sandbox assets; use a sandbox-enabled
   development environment.
-- Sparkle protocol registration requires macOS and a packaged debug app. After
-  the existing dev watcher has built the bundle, run
-  `cargo test -p waku --lib routing_user_driver_satisfies_sparkle_protocols -- --ignored`.
-  Set `CARGO_TARGET_DIR` to the watcher's target directory if it is customized.
-  Release CI runs the same check against the freshly packaged release app
-  using `GODDARD_TEST_APP_BUNDLE`.
+- Sparkle protocol registration requires macOS and a packaged app. Run its executable
+  with `--check-sparkle-protocol`, for example
+  `"target/release/Goddard.app/Contents/MacOS/Goddard" --check-sparkle-protocol`.
+  Release CI runs this check with the Sparkle framework embedded in the packaged app.

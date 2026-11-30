@@ -3,11 +3,20 @@ use std::process::Command;
 
 #[test]
 fn failed_backend_initialization_does_not_announce_readiness() {
-    let root = std::env::temp_dir().join(format!("goddard-readiness-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&root).unwrap();
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root =
+        std::env::temp_dir().join(format!("goddard-readiness-{}-{nonce}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
     // This file loads inside WakuBackend::new, after the listener is bound.
     std::fs::create_dir(root.join("auto-prompts.json")).unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_goddard-daemon"));
+    let daemon = option_env!("CARGO_BIN_EXE_goddard-daemon")
+        .map(std::ffi::OsString::from)
+        .or_else(|| std::env::var_os("GODDARD_READINESS_DAEMON"))
+        .expect("set GODDARD_READINESS_DAEMON when compiling this check outside Cargo");
+    let mut command = Command::new(daemon);
     command
         .env_clear()
         .env("HOME", &root)

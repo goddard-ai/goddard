@@ -32,9 +32,11 @@ mod agy;
 mod analytics;
 mod app;
 mod assets;
-mod bookmarks;
+use waku_base::bookmarks;
 mod browser;
 mod computer_use;
+#[cfg(target_os = "macos")]
+mod completion_sound;
 mod custom_commands;
 pub mod daemon;
 mod diagnostics;
@@ -49,6 +51,8 @@ mod shell_integration;
 mod ssh;
 mod terminal;
 mod updater;
+#[cfg(target_os = "macos")]
+pub use updater::check_sparkle_protocol;
 
 // The GPUI foundation cluster — theme, text input, shared UI elements, and
 // markdown rendering — lives in `waku-ui`; these re-exports keep `crate::…`

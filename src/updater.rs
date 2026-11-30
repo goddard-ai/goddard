@@ -674,20 +674,8 @@ mod macos {
 
             let mtm = MainThreadMarker::new()?;
             let library = sparkle_library_path()?;
-            let library_c =
-                std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(library.as_os_str()))
-                    .ok()?;
-            let handle = unsafe { libc::dlopen(library_c.as_ptr(), libc::RTLD_NOW) };
-            if handle.is_null() {
-                let reason = unsafe { libc::dlerror() };
-                let reason = if reason.is_null() {
-                    "unknown dlopen failure".into()
-                } else {
-                    unsafe { std::ffi::CStr::from_ptr(reason) }
-                        .to_string_lossy()
-                        .into_owned()
-                };
-                eprintln!("Goddard updater: failed to load Sparkle: {reason}");
+            if let Err(error) = load_sparkle(&library) {
+                eprintln!("Goddard updater: failed to load Sparkle: {error}");
                 return None;
             }
 
@@ -867,46 +855,72 @@ mod macos {
         library.exists().then_some(library)
     }
 
-    #[cfg(test)]
-    mod native_tests {
-        use super::*;
-        use objc2::ClassType;
+    fn load_sparkle(library: &std::path::Path) -> anyhow::Result<()> {
+        use std::os::unix::ffi::OsStrExt as _;
 
-        #[test]
-        #[ignore = "requires a packaged app with Sparkle"]
-        fn routing_user_driver_satisfies_sparkle_protocols() {
-            let app_bundle = std::env::var_os("GODDARD_TEST_APP_BUNDLE")
-                .map(std::path::PathBuf::from)
-                .unwrap_or_else(|| {
-                    let data_dir = std::env::var_os("GODDARD_DATA_DIR")
-                        .map(std::path::PathBuf::from)
-                        .unwrap_or_else(|| {
-                            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("temp")
-                        });
-                    data_dir.join("debug/Goddard Debug.app")
-                });
-            let library = app_bundle.join("Contents/Frameworks/Sparkle.framework/Sparkle");
-            assert!(
-                library.exists(),
-                "packaged app must contain Sparkle at {}",
-                library.display()
-            );
-
-            let library_c =
-                std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(library.as_os_str()))
-                    .expect("Sparkle path must not contain a null byte");
-            let handle = unsafe { libc::dlopen(library_c.as_ptr(), libc::RTLD_NOW) };
-            assert!(!handle.is_null(), "embedded Sparkle framework must load");
-
-            // Registration validates every required SPUUserDriver selector
-            // against the live protocol and panics if one is misplaced.
-            let _ = UserDriver::class();
+        let path = std::ffi::CString::new(library.as_os_str().as_bytes())?;
+        // SAFETY: the path is NUL-terminated and comes from our executable's bundle.
+        let handle = unsafe { libc::dlopen(path.as_ptr(), libc::RTLD_NOW) };
+        if handle.is_null() {
+            // SAFETY: dlerror returns a thread-local C string valid until the next loader call.
+            let error = unsafe { libc::dlerror().as_ref() }
+                .map(|error| unsafe { std::ffi::CStr::from_ptr(error) }.to_string_lossy())
+                .unwrap_or_else(|| "unknown dlopen failure".into());
+            anyhow::bail!("{error}");
         }
+        // Keep the framework loaded for the lifetime of its registered classes.
+        Ok(())
+    }
+
+    /// Check the live Sparkle protocols in the packaged executable.
+    pub fn check_sparkle_protocol() -> anyhow::Result<()> {
+        use objc2::ClassType as _;
+        use objc2::runtime::{AnyProtocol, Bool};
+
+        let library = sparkle_library_path()
+            .ok_or_else(|| anyhow::anyhow!("packaged app must contain Sparkle"))?;
+        load_sparkle(&library)?;
+        let class = UserDriver::class();
+        for name in [c"SPUUserDriver", c"SPUUpdaterDelegate"] {
+            let protocol = AnyProtocol::get(name)
+                .ok_or_else(|| anyhow::anyhow!("Sparkle protocol {name:?} is missing"))?;
+            anyhow::ensure!(
+                class.conforms_to(protocol),
+                "driver does not adopt {name:?}"
+            );
+            for (is_instance, receiver) in [(true, class), (false, class.metaclass())] {
+                let mut count = 0;
+                // SAFETY: the protocol and count pointer are valid. The runtime returns a
+                // malloc-owned array of count entries, or null when the list is empty.
+                let methods = unsafe {
+                    objc2::ffi::protocol_copyMethodDescriptionList(
+                        protocol,
+                        Bool::YES,
+                        Bool::new(is_instance),
+                        &mut count,
+                    )
+                };
+                if methods.is_null() {
+                    continue;
+                }
+                // SAFETY: the array remains valid until freed below. Selectors are interned.
+                let missing = unsafe { std::slice::from_raw_parts(methods, count as usize) }
+                    .iter()
+                    .filter_map(|method| method.name)
+                    .find(|selector| !receiver.responds_to(*selector));
+                // SAFETY: the runtime allocated this array and transfers ownership to us.
+                unsafe { libc::free(methods.cast()) };
+                if let Some(selector) = missing {
+                    anyhow::bail!("driver is missing {name:?} selector {selector:?}");
+                }
+            }
+        }
+        Ok(())
     }
 }
 
 #[cfg(target_os = "macos")]
-pub use macos::Updater;
+pub use macos::{Updater, check_sparkle_protocol};
 
 /// Reading a Sparkle appcast.
 ///

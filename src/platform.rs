@@ -1468,21 +1468,6 @@ thread_local! {
     static BRIEFING_PLAYBACK_GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// The bundled sounds' embedded MP3 payloads.
-#[cfg(target_os = "macos")]
-fn completion_sound_data(sound: waku_client::persistence::CompletionSound) -> &'static [u8] {
-    use waku_client::persistence::CompletionSound;
-
-    match sound {
-        CompletionSound::Bleep => include_bytes!("../assets/sounds/bleep.mp3").as_slice(),
-        CompletionSound::Gentle => include_bytes!("../assets/sounds/gentle.mp3").as_slice(),
-        CompletionSound::Bubble => include_bytes!("../assets/sounds/bubble.mp3").as_slice(),
-        CompletionSound::Chime => include_bytes!("../assets/sounds/chime.mp3").as_slice(),
-        CompletionSound::Retro => include_bytes!("../assets/sounds/retro.mp3").as_slice(),
-        CompletionSound::Crystal => include_bytes!("../assets/sounds/crystal.mp3").as_slice(),
-    }
-}
-
 /// Per-sound loudness compensation, multiplied with the user's volume so the
 /// bundled set lands at a comparable level. Retro and Crystal run hot.
 #[cfg(target_os = "macos")]
@@ -1502,15 +1487,9 @@ fn completion_sound_gain(sound: waku_client::persistence::CompletionSound) -> f3
 /// silent for now.
 #[cfg(target_os = "macos")]
 pub fn play_completion_sound(sound: waku_client::persistence::CompletionSound, volume: f32) {
-    use objc2::AnyThread;
-    use objc2_avf_audio::AVAudioPlayer;
-    use objc2_foundation::NSData;
-
     let volume = (volume * completion_sound_gain(sound))
         .clamp(0.0, waku_client::persistence::MAX_COMPLETION_SOUND_VOLUME);
-    let data = NSData::with_bytes(completion_sound_data(sound));
-    let Ok(player) = (unsafe { AVAudioPlayer::initWithData_error(AVAudioPlayer::alloc(), &data) })
-    else {
+    let Ok(player) = crate::completion_sound::decode(sound) else {
         return;
     };
     unsafe {
@@ -2476,25 +2455,5 @@ mod logic_tests {
         // Unpinned follows the default no matter what the attached
         // set's channel counts say.
         assert_eq!(target_device(None, &inputs, Some(11)), Some(11));
-    }
-}
-
-#[cfg(all(test, target_os = "macos"))]
-mod native_tests {
-    use super::completion_sound_data;
-
-    #[test]
-    fn every_bundled_completion_sound_decodes() {
-        use objc2::AnyThread;
-        use objc2_app_kit::NSSound;
-        use objc2_foundation::NSData;
-        use waku_client::persistence::CompletionSound;
-
-        for variant in CompletionSound::ALL {
-            let data = NSData::with_bytes(completion_sound_data(variant));
-            let sound = NSSound::initWithData(NSSound::alloc(), &data)
-                .unwrap_or_else(|| panic!("{} should decode", variant.label()));
-            assert!(sound.duration() > 0.0, "{}", variant.label());
-        }
     }
 }
