@@ -623,15 +623,16 @@ impl Waku {
         cx: &mut Context<Self>,
     ) {
         let git_tab_visible = self.git_tab_visible();
-        if (git_tab_visible || self.git_panel_visible)
-            && self.right_panel_focus.contains_focused(window, cx)
-        {
+        let panel_had_focus = self.right_panel_focus.contains_focused(window, cx);
+        if git_tab_visible || (self.git_panel_visible && panel_had_focus) {
             if git_tab_visible {
                 self.set_right_panel_visible(false, cx);
             } else {
                 self.set_git_panel_visible(false, window, cx);
             }
-            self.focus_after_git_panel(window, cx);
+            if panel_had_focus {
+                self.focus_after_git_panel(window, cx);
+            }
             return;
         }
         self.set_git_panel_visible(true, window, cx);

@@ -10248,14 +10248,33 @@ mod live_employee_approvals {
             waku.state.projects = vec![project];
             waku.state.sessions = vec![session];
             waku.sync_right_panel_owner(cx);
+            waku.open_right_panel_surface(RightPanelSurface::Files, cx);
             waku.refocus_composer(window, cx);
         });
         vcx.run_until_parked();
+        read_app(vcx, &view, |waku| {
+            assert!(waku.right_panel_visible);
+            assert_eq!(
+                waku.active_right_panel_surface(),
+                Some(&RightPanelSurface::Files)
+            );
+        });
         vcx.simulate_keystrokes("secondary-alt-g");
         vcx.update(|window, cx| window.simulate_next_frame(cx));
         update_app(vcx, &view, |waku, window, cx| {
+            assert!(waku.right_panel_visible);
+            assert_eq!(
+                waku.active_right_panel_surface(),
+                Some(&RightPanelSurface::Git)
+            );
             assert!(waku.right_panel_focus.contains_focused(window, cx));
             waku.refocus_composer(window, cx);
+        });
+        vcx.simulate_keystrokes("secondary-alt-g");
+        vcx.update(|window, cx| window.simulate_next_frame(cx));
+        update_app(vcx, &view, |waku, window, cx| {
+            assert!(!waku.right_panel_visible);
+            assert!(waku.composer_focus(cx).is_focused(window));
         });
         vcx.simulate_keystrokes("secondary-alt-g");
         vcx.update(|window, cx| window.simulate_next_frame(cx));

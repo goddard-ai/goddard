@@ -1,1 +1,1 @@
-- Open Git as a right-panel tab from the top bar or with ⌘⌥G. Press the shortcut again with Git focused to hide the panel. Select a commit to open its overview in the main area.
+- Open Git as a right-panel tab from the top bar or with ⌘⌥G. When Git is the selected tab, ⌘⌥G hides the panel even if you’re typing in the composer. Select a commit to open its overview in the main area.
