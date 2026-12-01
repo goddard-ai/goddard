@@ -162,6 +162,7 @@ pub(super) fn handle_driver_command(
         | Command::TrashSkills { .. }
         | Command::LoadTaskState
         | Command::SaveTaskState { .. }
+        | Command::SaveLandingReceipt { .. }
         | Command::UpdateTaskMetadata { .. }
         | Command::SwitchSessionProvider { .. }
         | Command::ApplySidebarIntent { .. }

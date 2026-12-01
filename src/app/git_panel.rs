@@ -2044,6 +2044,7 @@ impl Waku {
                 *message,
                 tr!("git_panel.landing_onto", base = base),
                 None,
+                false,
             );
         }
         let Some(client) = self.workspace_client_for_path(&workspace) else {
@@ -2352,7 +2353,7 @@ impl Waku {
         };
         if let Some(session) = op.transcript_session {
             let (content, notice) = landing::landing_transcript_outcome(&result);
-            self.update_landing_transcript(session, op.id, content, notice);
+            self.update_landing_transcript(session, op.id, content, notice, true);
         }
         if let Some(follow_up) = op.archive_follow_up
             && !matches!(
@@ -2365,6 +2366,10 @@ impl Waku {
         {
             self.set_action_follow_up(follow_up.session_id, "push-base", op.base.clone());
         }
+        let daemon_records_landing = matches!(op.pending, GitPanelPending::Landing)
+            && self
+                .workspace_client_for_path(&op.workspace)
+                .is_some_and(|client| client.landing_receipts_available());
         let same_panel = self
             .git_panel
             .as_ref()
@@ -2472,10 +2477,13 @@ impl Waku {
                         && let Some(task) = op
                             .transcript_session
                             .or_else(|| self.journal_session_for_workspace(&op.workspace))
-                        && let Some(session) = self.state.session_mut(task)
+                        && let Some(session) = self.state.sessions.iter_mut().find(|s| s.id == task)
                     {
                         session.record_land_conflict();
-                        self.save();
+                        if !daemon_records_landing {
+                            self.state.mark_session_dirty(task);
+                            self.save();
+                        }
                     }
                     // The land-specific setting wins first — it hands the
                     // conflict to the session that owns the worktree. The
@@ -2511,14 +2519,21 @@ impl Waku {
                             ToastTone::Success,
                         );
                     }
-                    self.record_landed_transcript_notice(
+                    let save_notices = self.record_landed_transcript_notice(
                         &op.workspace,
                         &base,
                         commits,
                         ahead,
                         op.transcript_session,
                     );
-                    self.mark_workspace_sessions_landed(&op.workspace, cx);
+                    let save_markers = self.mark_workspace_sessions_landed(
+                        &op.workspace,
+                        daemon_records_landing,
+                        cx,
+                    );
+                    if save_notices || save_markers {
+                        self.save();
+                    }
                     if let Some(session_id) = self.journal_session_for_workspace(&op.workspace) {
                         self.set_action_follow_up(session_id, "push-base", Some(base.clone()));
                         cx.notify();
@@ -2538,7 +2553,13 @@ impl Waku {
                             ToastTone::Notice,
                         );
                     }
-                    self.mark_workspace_sessions_landed(&op.workspace, cx);
+                    if self.mark_workspace_sessions_landed(
+                        &op.workspace,
+                        daemon_records_landing,
+                        cx,
+                    ) {
+                        self.save();
+                    }
                     if self.state.auto_commit_reminder_on_land {
                         self.remind_land_session_to_commit(&op.workspace, cx);
                     }
@@ -2735,7 +2756,12 @@ impl Waku {
     /// the base — the flag a session row shows as landed once archived. A
     /// worktree path identifies one session; a local checkout is shared by
     /// the project's sessions, which all saw their tree land together.
-    fn mark_workspace_sessions_landed(&mut self, workspace: &Path, cx: &mut Context<Self>) {
+    fn mark_workspace_sessions_landed(
+        &mut self,
+        workspace: &Path,
+        persisted_by_daemon: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let session_ids: Vec<Uuid> = self
             .state
             .sessions
@@ -2747,16 +2773,19 @@ impl Waku {
             .map(|session| session.id)
             .collect();
         if session_ids.is_empty() {
-            return;
+            return false;
         }
         let now = unix_time();
         for session_id in session_ids {
-            if let Some(session) = self.state.session_mut(session_id) {
+            if let Some(session) = self.state.sessions.iter_mut().find(|s| s.id == session_id) {
                 session.landed_at = Some(now);
             }
+            if !persisted_by_daemon {
+                self.state.mark_session_dirty(session_id);
+            }
         }
-        self.save();
         cx.notify();
+        !persisted_by_daemon
     }
 
     /// A "Landed on `base`" row in the transcript of every session rooted at
@@ -2772,13 +2801,14 @@ impl Waku {
         commits: Vec<CommitEntry>,
         ahead: u64,
         exclude_session: Option<Uuid>,
-    ) {
+    ) -> bool {
         let notice = TranscriptNotice::Landed {
             base: base.to_owned(),
             commits,
             ahead,
         };
         let content = tr!("transcript.landed", base = base);
+        let mut save = false;
         for session in self
             .state
             .sessions
@@ -2790,13 +2820,11 @@ impl Waku {
             .map(|session| session.id)
             .collect::<Vec<_>>()
         {
-            let Some(session) = self.state.session_mut(session) else {
-                continue;
-            };
             let mut message = Message::new(MessageRole::System, content.clone());
             message.notice = Some(notice.clone());
-            session.messages.push(message);
+            save |= self.append_landing_receipt(session, message);
         }
+        save
     }
 
     /// Settle an operation's spinner toast to its result: resolve it in

@@ -1,0 +1,1 @@
+- Switching tasks stays responsive while a worktree lands, even when the landing task has a long transcript.

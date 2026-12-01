@@ -2597,7 +2597,9 @@ impl RequestDispatcher {
             (RequestPoolKind::FileTree, &self.file_tree_requests)
         } else if matches!(
             &request.command,
-            Command::SaveTaskState { .. } | Command::SetDesktopQueuedPrompt { .. }
+            Command::SaveTaskState { .. }
+                | Command::SetDesktopQueuedPrompt { .. }
+                | Command::SaveLandingReceipt { .. }
         ) {
             (RequestPoolKind::TaskSave, &self.task_save_requests)
         } else if let Command::AgentResources { operation } = &request.command {
@@ -3280,6 +3282,7 @@ fn handle_connection(
             task_views_available: true,
             transcript_windows_available: true,
             landing_queue_available: true,
+            landing_receipts_available: true,
         },
     )?;
     socket.set_config(|config| {
@@ -4171,6 +4174,7 @@ fn command_kind(command: &Command) -> &'static str {
         Command::TrashSkills { .. } => "trashSkills",
         Command::LoadTaskState => "loadTaskState",
         Command::SaveTaskState { .. } => "saveTaskState",
+        Command::SaveLandingReceipt { .. } => "saveLandingReceipt",
         Command::ApplySidebarIntent { .. } => "applySidebarIntent",
         Command::UpdateTaskMetadata { .. } => "updateTaskMetadata",
         Command::SwitchSessionProvider { .. } => "switchSessionProvider",

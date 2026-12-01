@@ -18,6 +18,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 use waku_base::persistence_metrics::WriteMeasurement;
 
@@ -33,7 +34,8 @@ use crate::identity::DATA_DIRECTORY_NAME;
 use crate::model::{
     AgentSession, Checkpoint, CheckpointStatus, ConfigActivation, FavoriteModel, Message,
     MessageAtom, MessageAttachment, MessageRole, Project, ProviderKind, ReportTrigger,
-    RuntimeEventCursor, RuntimeMode, SessionPlanning, SessionWorkspace, TranscriptNotice,
+    RuntimeEventCursor, RuntimeMode, SessionPlanning, SessionWorkspace, TaskWorkActivity,
+    TranscriptNotice,
 };
 use crate::theme::ThemeSettings;
 use waku_protocol::TurnCheckpointIdentity;
@@ -1556,13 +1558,13 @@ pub fn apply_migrations(connection: &Connection) -> io::Result<usize> {
 
 struct Storage {
     connection: Connection,
-    /// Sessions known to have a row. Used to spot deletions and to catch a
-    /// session that became persistable without being marked dirty.
-    persisted_sessions: HashSet<Uuid>,
     /// Per session, the fingerprint of each message row as this connection last
     /// wrote it, so a save only touches the messages that actually changed.
     /// See [`write_messages`].
     written_messages: HashMap<Uuid, HashMap<Uuid, u64>>,
+    /// A scoped receipt write and a catalog save can reach the writer in
+    /// either order. Keep the newer detail snapshot for each task.
+    detail_write_versions: HashMap<Uuid, u64>,
     /// Canonical terminal checkpoints are merged into full-session writes so
     /// an older queued batch cannot erase a checkpoint saved independently.
     terminal_checkpoints: HashMap<Uuid, HashMap<usize, Checkpoint>>,
@@ -1582,6 +1584,10 @@ pub struct StateStore {
     /// Read-only migration sources for the former combined settings document.
     legacy_settings_paths: Vec<PathBuf>,
     storage: Mutex<Option<Storage>>,
+    /// The committed row IDs can be snapshotted while a write is in flight.
+    /// Writers update this under the storage lock after the transaction commits.
+    persisted_sessions: Mutex<HashSet<Uuid>>,
+    next_save_version: AtomicU64,
     /// Last prepared metadata, including writes still in flight. Direct daemon
     /// mutations must advance the same version as explicit client edits.
     metadata_versions: Mutex<HashMap<Uuid, (u64, waku_protocol::task_metadata::TaskMetadata)>>,
@@ -1711,6 +1717,8 @@ impl StateStore {
             legacy_settings_paths,
             path,
             storage: Mutex::new(None),
+            persisted_sessions: Mutex::new(HashSet::new()),
+            next_save_version: AtomicU64::new(1),
             metadata_versions: Mutex::new(HashMap::new()),
             blobs,
             desktop_files: true,
@@ -2020,12 +2028,13 @@ impl StateStore {
             true
         };
 
-        *self.storage.lock() = Some(Storage {
+        let mut storage = self.storage.lock();
+        *storage = Some(Storage {
             connection,
-            persisted_sessions,
             // A fresh connection has written nothing yet. Sessions loaded here
             // are skeletons anyway, so the first save of one is a full write.
             written_messages: HashMap::new(),
+            detail_write_versions: HashMap::new(),
             terminal_checkpoints: HashMap::new(),
             saved_projects: 0,
             saved_app_settings: if app_settings_are_saved {
@@ -2039,6 +2048,8 @@ impl StateStore {
                 0
             },
         });
+        *self.persisted_sessions.lock() = persisted_sessions;
+        drop(storage);
         {
             let mut versions = self.metadata_versions.lock();
             for session in &state.sessions {
@@ -2275,8 +2286,8 @@ impl StateStore {
         if guard.is_none() {
             *guard = Some(Storage {
                 connection: self.open()?,
-                persisted_sessions: HashSet::new(),
                 written_messages: HashMap::new(),
+                detail_write_versions: HashMap::new(),
                 terminal_checkpoints: HashMap::new(),
                 saved_projects: 0,
                 saved_app_settings: 0,
@@ -2356,7 +2367,7 @@ impl StateStore {
         crate::checkpoint::remaining_capture_time()
             .map_err(|error| io::Error::new(io::ErrorKind::TimedOut, error.to_string()))?;
         transaction.commit().map_err(to_io_error)?;
-        storage.persisted_sessions.insert(session_id);
+        self.persisted_sessions.lock().insert(session_id);
         storage
             .terminal_checkpoints
             .entry(session_id)
@@ -2403,8 +2414,8 @@ impl StateStore {
         if guard.is_none() {
             *guard = Some(Storage {
                 connection: self.open()?,
-                persisted_sessions: HashSet::new(),
                 written_messages: HashMap::new(),
+                detail_write_versions: HashMap::new(),
                 terminal_checkpoints: HashMap::new(),
                 saved_projects: 0,
                 saved_app_settings: 0,
@@ -2478,6 +2489,49 @@ impl StateStore {
         Ok(pruned)
     }
 
+    /// Persist the landing columns without snapshotting task detail. The
+    /// resident catalog is unlocked before this runs, so a newer turn or
+    /// landing may already have written a later work activity.
+    pub fn write_landing_activity(
+        &self,
+        updates: &[(Uuid, Option<TaskWorkActivity>, Option<u64>)],
+    ) -> io::Result<()> {
+        if updates.is_empty() {
+            return Ok(());
+        }
+        let mut connection = self.open()?;
+        let transaction = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(to_io_error)?;
+        for (id, activity, landed_at) in updates {
+            let id = id.to_string();
+            let current: Option<Option<String>> = transaction
+                .query_row(
+                    "SELECT work_activity FROM sessions WHERE id = ?1",
+                    [&id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(to_io_error)?;
+            let Some(current) = current else { continue };
+            let current = current.and_then(|value| serde_json::from_str(&value).ok());
+            let activity = current.max(*activity);
+            let activity = activity
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()
+                .map_err(to_io_error)?;
+            transaction
+                .execute(
+                    "UPDATE sessions SET work_activity = ?2, landed_at = COALESCE(landed_at, ?3)
+                     WHERE id = ?1",
+                    params![id, activity, landed_at],
+                )
+                .map_err(to_io_error)?;
+        }
+        transaction.commit().map_err(to_io_error)
+    }
+
     /// Persists whatever the app marked as changed, so a streaming turn writes
     /// one session row and a selection change writes no rows at all.
     pub fn save(&self, state: &mut PersistedState) -> io::Result<()> {
@@ -2548,7 +2602,7 @@ impl StateStore {
             .filter(|session| (session.has_started() || session.boss_managed) && !session.incognito)
             .map(|session| session.id)
             .collect();
-        let persisted = self.persisted_session_ids();
+        let persisted = self.persisted_sessions.lock().clone();
         {
             let known_ids = state
                 .sessions
@@ -2594,24 +2648,32 @@ impl StateStore {
             .cloned()
             .collect();
         SaveBatch {
-            app_settings: state.app_settings(),
-            app_state: state.app_state(),
-            projects: state.projects.clone(),
-            live_ids,
+            catalog: Some(SaveCatalog {
+                app_settings: state.app_settings(),
+                app_state: state.app_state(),
+                projects: state.projects.clone(),
+                live_ids,
+            }),
             sessions,
             dirty_ids: dirty,
+            version: self.next_save_version.fetch_add(1, Ordering::Relaxed),
         }
     }
 
-    /// The ids this connection has already written, snapshot under the
-    /// storage lock — a save's write set is dirty sessions plus any session
-    /// the store has never seen.
-    fn persisted_session_ids(&self) -> HashSet<Uuid> {
-        self.storage
-            .lock()
-            .as_ref()
-            .map(|storage| storage.persisted_sessions.clone())
-            .unwrap_or_default()
+    /// Snapshot a receipt's session detail under the caller's state lock.
+    /// Only the detail of an existing session is eligible for this write.
+    pub fn landing_receipt_batch(&self, session: &AgentSession) -> SaveBatch {
+        SaveBatch {
+            catalog: None,
+            sessions: vec![session.clone()],
+            dirty_ids: HashSet::new(),
+            version: self.next_save_version.fetch_add(1, Ordering::Relaxed),
+        }
+    }
+
+    pub fn write_landing_receipt_batch(&self, mut batch: SaveBatch) -> io::Result<()> {
+        externalize_blobs(batch.sessions.iter_mut(), &self.blobs);
+        self.write_batch(&batch)
     }
 
     /// Writes one snapshotted batch. Holds only the storage lock, so it can
@@ -2652,8 +2714,8 @@ impl StateStore {
         if guard.is_none() {
             *guard = Some(Storage {
                 connection: self.open()?,
-                persisted_sessions: HashSet::new(),
                 written_messages: HashMap::new(),
+                detail_write_versions: HashMap::new(),
                 terminal_checkpoints: HashMap::new(),
                 saved_projects: 0,
                 saved_app_settings: 0,
@@ -2662,18 +2724,20 @@ impl StateStore {
         }
         let storage = guard.as_mut().expect("storage opened above");
 
-        if self.desktop_files {
+        if self.desktop_files
+            && let Some(catalog) = &batch.catalog
+        {
             let app_settings_fingerprint =
-                fingerprint(&serde_json::to_string(&batch.app_settings).map_err(to_io_error)?);
+                fingerprint(&serde_json::to_string(&catalog.app_settings).map_err(to_io_error)?);
             if app_settings_fingerprint != storage.saved_app_settings {
-                self.write_app_settings(&batch.app_settings)?;
+                self.write_app_settings(&catalog.app_settings)?;
                 storage.saved_app_settings = app_settings_fingerprint;
             }
 
             let app_state_fingerprint =
-                fingerprint(&serde_json::to_string(&batch.app_state).map_err(to_io_error)?);
+                fingerprint(&serde_json::to_string(&catalog.app_state).map_err(to_io_error)?);
             if app_state_fingerprint != storage.saved_app_state {
-                self.write_app_state(&batch.app_state)?;
+                self.write_app_state(&catalog.app_state)?;
                 storage.saved_app_state = app_state_fingerprint;
             }
         }
@@ -2683,8 +2747,12 @@ impl StateStore {
         } else {
             None
         };
-        let projects = serde_json::to_string(&batch.projects).map_err(to_io_error)?;
-        let projects_fingerprint = fingerprint(&projects);
+        let projects_fingerprint = batch
+            .catalog
+            .as_ref()
+            .map(|catalog| serde_json::to_string(&catalog.projects).map(|json| fingerprint(&json)))
+            .transpose()
+            .map_err(to_io_error)?;
         measurement.prepared();
         let started = Instant::now();
         let result = rusqlite::Transaction::new_unchecked(
@@ -2695,11 +2763,13 @@ impl StateStore {
         let transaction = result.map_err(to_io_error)?;
         let started = Instant::now();
         let changes_before = transaction.total_changes();
-        if projects_fingerprint != storage.saved_projects {
+        if let (Some(catalog), Some(projects_fingerprint)) = (&batch.catalog, projects_fingerprint)
+            && projects_fingerprint != storage.saved_projects
+        {
             transaction
                 .execute("DELETE FROM projects", [])
                 .map_err(to_io_error)?;
-            for (position, project) in batch.projects.iter().enumerate() {
+            for (position, project) in catalog.projects.iter().enumerate() {
                 transaction
                     .execute(
                         INSERT_PROJECT,
@@ -2729,6 +2799,7 @@ impl StateStore {
         // disk — which would make the next save skip them for good.
         let mut written_messages = Vec::new();
         let mut persisted_checkpoints = Vec::new();
+        let mut persisted_sessions = Vec::new();
         for session in &batch.sessions {
             // A batch can be prepared before rewind and acquire this writer
             // after its commit. Fence the detail/message/index write in this
@@ -2747,30 +2818,55 @@ impl StateStore {
             }) {
                 continue;
             }
-            // A skeleton's empty transcript means "not fetched", not "empty".
-            // Its promoted list columns may still have changed (for example,
-            // an inactive sidebar row was renamed), so update only those and
-            // leave the detail and message rows untouched.
-            if !session.detail_loaded {
+            if batch.catalog.is_some() {
+                // A skeleton updates the list row and leaves detail untouched.
                 transaction
                     .execute(
                         UPSERT_SESSION,
                         rusqlite::params_from_iter(session_params(session)),
                     )
                     .map_err(to_io_error)?;
+                persisted_sessions.push(session.id);
+            } else if stored_generation != Some(session.history_generation) {
                 continue;
             }
+            if !session.detail_loaded
+                || storage
+                    .detail_write_versions
+                    .get(&session.id)
+                    .is_some_and(|&version| version > batch.version)
+            {
+                continue;
+            }
+            // A receipt on an old archived task can race the background prune.
+            // The receipt must not restore payloads that were already dropped.
+            let pruned;
+            let session = if batch.catalog.is_none()
+                && session.archived_at.is_some()
+                && !session.details_pruned
+                && transaction
+                    .query_row(
+                        "SELECT COALESCE(json_extract(data, '$.details_pruned'), 0)
+                         FROM session_details WHERE session_id = ?1",
+                        [session.id.to_string()],
+                        |row| row.get::<_, bool>(0),
+                    )
+                    .optional()
+                    .map_err(to_io_error)?
+                    .unwrap_or(false)
+            {
+                let mut archived = session.clone();
+                archived.prune_transcript_payloads();
+                pruned = archived;
+                &pruned
+            } else {
+                session
+            };
             let checkpoint_cache = terminal_checkpoints_for_session(
                 session,
                 storage.terminal_checkpoints.get(&session.id),
             );
             let data = session_data_with_checkpoints(session, &checkpoint_cache)?;
-            transaction
-                .execute(
-                    UPSERT_SESSION,
-                    rusqlite::params_from_iter(session_params(session)),
-                )
-                .map_err(to_io_error)?;
             transaction
                 .execute(UPSERT_SESSION_DETAIL, params![session.id.to_string(), data])
                 .map_err(to_io_error)?;
@@ -2799,12 +2895,13 @@ impl StateStore {
             )?;
         }
 
-        let removed = storage
-            .persisted_sessions
-            .iter()
-            .copied()
-            .filter(|id| !batch.live_ids.contains(id))
-            .collect::<Vec<_>>();
+        let removed = batch.catalog.as_ref().map_or_else(Vec::new, |catalog| {
+            self.persisted_sessions
+                .lock()
+                .difference(&catalog.live_ids)
+                .copied()
+                .collect()
+        });
         for id in &removed {
             let key = id.to_string();
             transaction
@@ -2837,17 +2934,26 @@ impl StateStore {
         result.map_err(to_io_error)?;
         measurement.sample.success = true;
         // Now that the rows are durable, and not before.
-        storage.saved_projects = projects_fingerprint;
-        for session in &batch.sessions {
-            storage.persisted_sessions.insert(session.id);
+        if let Some(projects_fingerprint) = projects_fingerprint {
+            storage.saved_projects = projects_fingerprint;
+        }
+        if batch.catalog.is_some() {
+            let mut known_sessions = self.persisted_sessions.lock();
+            known_sessions.extend(persisted_sessions);
+            for id in &removed {
+                known_sessions.remove(id);
+            }
         }
         for id in removed {
-            storage.persisted_sessions.remove(&id);
             storage.written_messages.remove(&id);
+            storage.detail_write_versions.remove(&id);
             storage.terminal_checkpoints.remove(&id);
         }
         for (session_id, fingerprints) in written_messages {
             storage.written_messages.insert(session_id, fingerprints);
+            storage
+                .detail_write_versions
+                .insert(session_id, batch.version);
         }
         for (session_id, checkpoints) in persisted_checkpoints {
             if checkpoints.is_empty() {
@@ -3150,15 +3256,20 @@ pub fn apply_session_detail(session: &mut AgentSession, stored: AgentSession) {
     configuration.apply(session);
 }
 
-/// Everything one save writes, snapshotted by [`StateStore::save_batch`] while
-/// the caller's state lock is held so [`StateStore::write_batch`] can run its
-/// serialization and SQLite transaction without it.
-pub struct SaveBatch {
+struct SaveCatalog {
     app_settings: AppSettings,
     app_state: AppState,
     projects: Vec<Project>,
     /// Every started, non-incognito session id — the delete sweep's live set.
     live_ids: HashSet<Uuid>,
+}
+
+/// Everything one save writes, snapshotted by [`StateStore::save_batch`] while
+/// the caller's state lock is held so [`StateStore::write_batch`] can run its
+/// serialization and SQLite transaction without it.
+pub struct SaveBatch {
+    catalog: Option<SaveCatalog>,
+    version: u64,
     /// The dirty sessions to write. Skeletons carry no detail and write their
     /// list columns only.
     sessions: Vec<AgentSession>,
@@ -3837,7 +3948,7 @@ const UPSERT_SESSION: &str = "INSERT INTO sessions(
          pinned_at     = CASE WHEN excluded.metadata_revision >= sessions.metadata_revision THEN excluded.pinned_at ELSE sessions.pinned_at END,
          dormant_at    = CASE WHEN excluded.metadata_revision >= sessions.metadata_revision THEN excluded.dormant_at ELSE sessions.dormant_at END,
          dormant_exempt_until = CASE WHEN excluded.metadata_revision >= sessions.metadata_revision THEN excluded.dormant_exempt_until ELSE sessions.dormant_exempt_until END,
-         landed_at     = excluded.landed_at,
+         landed_at     = COALESCE(sessions.landed_at, excluded.landed_at),
          work_activity = CASE WHEN
              COALESCE(json_extract(excluded.work_activity, '$.at'), 0) >
              COALESCE(json_extract(sessions.work_activity, '$.at'), 0)
@@ -4384,6 +4495,87 @@ mod tests {
             directory.join("app.json"),
             vec![directory.join("settings.json")],
         )
+    }
+
+    #[test]
+    fn landing_receipt_batch_preserves_newer_detail_and_other_tasks() {
+        let directory = temporary_directory();
+        let store = StateStore::daemon(directory.join("app.db"));
+        let mut state = PersistedState::fresh(directory.clone());
+        let id = state.sessions[0].id;
+        let mut other = AgentSession::new(state.projects[0].id, ProviderKind::Codex);
+        let other_id = other.id;
+        other.push_message(MessageRole::User, "Another task");
+        state.push_session(other);
+        state
+            .session_mut(id)
+            .unwrap()
+            .push_message(MessageRole::User, "Land this");
+        store.save(&mut state).unwrap();
+
+        let session = state.session_mut(id).unwrap();
+        session.push_message(MessageRole::System, "Requested landing");
+        let old_catalog = store.save_batch(&mut state);
+        state
+            .session_mut(other_id)
+            .unwrap()
+            .push_message(MessageRole::Assistant, "Unsaved unrelated output");
+        let session = state.session_mut(id).unwrap();
+        session.messages[1].content = "Landed on dev".into();
+        let landing = store.landing_receipt_batch(session);
+
+        store.write_landing_receipt_batch(landing).unwrap();
+        store.write_batch(&old_catalog).unwrap();
+        let stored = store.load_session_detail(id).unwrap().unwrap();
+        assert_eq!(stored.messages[1].content, "Landed on dev");
+        assert_eq!(
+            store
+                .load_session_detail(other_id)
+                .unwrap()
+                .unwrap()
+                .messages
+                .len(),
+            1
+        );
+        let old_receipt = store.landing_receipt_batch(state.session_mut(id).unwrap());
+        state
+            .session_mut(id)
+            .unwrap()
+            .push_message(MessageRole::Assistant, "Later output");
+        store.save(&mut state).unwrap();
+        store.write_landing_receipt_batch(old_receipt).unwrap();
+        let stored = store.load_session_detail(id).unwrap().unwrap();
+        assert_eq!(stored.messages[2].content, "Later output");
+
+        drop(store);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn landing_activity_write_keeps_a_newer_turn_and_skips_transcript_detail() {
+        let directory = temporary_directory();
+        let store = StateStore::daemon(directory.join("app.db"));
+        let mut state = PersistedState::fresh(directory.clone());
+        let id = state.sessions[0].id;
+        let session = state.session_mut(id).unwrap();
+        session.begin_turn("First turn");
+        session.finish_active_turn(crate::model::TurnStatus::Completed);
+        session.record_landing();
+        let landed_activity = session.work_activity;
+        let landed_at = 1;
+        session.begin_turn("Second turn");
+        store.save(&mut state).unwrap();
+
+        store
+            .write_landing_activity(&[(id, landed_activity, Some(landed_at))])
+            .unwrap();
+        let reloaded = store.load().unwrap();
+        assert_eq!(reloaded.sessions[0].landed_at, Some(landed_at));
+        assert!(!reloaded.sessions[0].last_work_landed());
+        let stored = store.load_session_detail(id).unwrap().unwrap();
+        assert_eq!(stored.turns.len(), 2);
+        drop(store);
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     fn test_checkpoint(turn_count: usize, git_ref: &str) -> Checkpoint {

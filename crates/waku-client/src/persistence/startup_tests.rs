@@ -44,6 +44,7 @@ fn startup_catalog_load_does_not_request_selected_transcript() {
                     task_views_available: false,
                     transcript_windows_available: false,
                     landing_queue_available: false,
+                    landing_receipts_available: false,
                 },
                 ClientMessage::Request(request) => {
                     let payload = match request.command {

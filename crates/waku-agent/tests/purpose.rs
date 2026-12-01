@@ -138,6 +138,7 @@ fn purpose_cli_preserves_explicit_intent_and_classifies_existing_work() {
                             task_views_available: false,
                             transcript_windows_available: false,
                             landing_queue_available: false,
+                            landing_receipts_available: false,
                         })
                         .unwrap()
                         .into(),

@@ -1471,6 +1471,15 @@ impl Backend for WakuBackend {
                 anyhow::ensure!(agent.is_none(), "sidebar edits require user authority");
                 self.apply_sidebar_intent(intent, events)
             }
+            Command::SaveLandingReceipt {
+                history_generation,
+                receipt,
+                settled,
+            } => {
+                anyhow::ensure!(agent.is_none(), "landing receipts require user authority");
+                self.save_landing_receipt(session_id, history_generation, *receipt, settled)?;
+                Ok(ResponsePayload::Ack)
+            }
             command @ (Command::SaveTaskState { .. } | Command::UpdateTaskMetadata { .. }) => {
                 let metadata_only = matches!(&command, Command::UpdateTaskMetadata { .. });
                 let (projects, sessions, session_tails, metadata_updates) = match command {
@@ -1671,6 +1680,7 @@ impl Backend for WakuBackend {
                             session = existing.clone();
                         }
                         session.work_activity = session.work_activity.max(existing.work_activity);
+                        session.landed_at = existing.landed_at.or(session.landed_at);
                         let employee = self.boss.employee_including_retired(session_id);
                         // Boss chat archival belongs to rotation, never a client
                         // projection. Preserve both the active and retired flags.

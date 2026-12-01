@@ -117,6 +117,7 @@ fn fixture_daemon_connection(
                     task_views_available: false,
                     transcript_windows_available: false,
                     landing_queue_available: false,
+                    landing_receipts_available: false,
                 };
                 if socket
                     .send(tungstenite::Message::Text(

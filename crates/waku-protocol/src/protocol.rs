@@ -442,6 +442,13 @@ pub enum Command {
     SwitchSessionProvider {
         request: ProviderSwitchRequest,
     },
+    /// Persist one desktop landing receipt in its existing transcript position.
+    SaveLandingReceipt {
+        #[ts(type = "number")]
+        history_generation: u64,
+        receipt: Box<crate::model::Message>,
+        settled: bool,
+    },
     SaveTaskState {
         projects: Vec<Project>,
         live_session_ids: Vec<Uuid>,
@@ -1361,6 +1368,8 @@ pub enum ServerMessage {
         transcript_windows_available: bool,
         #[serde(default)]
         landing_queue_available: bool,
+        #[serde(default)]
+        landing_receipts_available: bool,
     },
     Rejected {
         message: String,

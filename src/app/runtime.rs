@@ -10802,6 +10802,7 @@ mod computer_use_launch_tests {
                         task_views_available: true,
                         transcript_windows_available: true,
                         landing_queue_available: false,
+                        landing_receipts_available: false,
                     },
                     ClientMessage::Request(request) => {
                         let payload = match request.command {
@@ -10888,6 +10889,7 @@ mod computer_use_launch_tests {
                                 task_views_available: false,
                                 transcript_windows_available: false,
                                 landing_queue_available: false,
+                                landing_receipts_available: false,
                             },
                             None,
                         ),
@@ -11025,6 +11027,7 @@ mod task_registration_tests {
                             task_views_available: true,
                             transcript_windows_available: false,
                             landing_queue_available: false,
+                            landing_receipts_available: false,
                         },
                         ClientMessage::Request(request) => {
                             let payload = match request.command {
@@ -11153,6 +11156,7 @@ mod workspace_recovery_tests {
                         task_views_available: true,
                         transcript_windows_available: false,
                         landing_queue_available: false,
+                        landing_receipts_available: false,
                     },
                     ClientMessage::Request(request) => {
                         assert!(

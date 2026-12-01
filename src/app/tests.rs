@@ -9309,6 +9309,7 @@ mod live_employee_approvals {
                                                 task_views_available,
                                                 transcript_windows_available: false,
                                                 landing_queue_available: false,
+                                                landing_receipts_available: task_views_available,
                                             })
                                         }
                                         ClientMessage::Request(request) => {
@@ -10082,11 +10083,12 @@ mod live_employee_approvals {
         let destination = AgentSession::new(project.id, ProviderKind::Codex);
         let source_id = source.id;
         let destination_id = destination.id;
-        let daemon = FakeDaemon::start(
+        let daemon = FakeDaemon::start_with_task_views(
             dir,
             project.clone(),
             vec![source.clone(), destination.clone()],
             boss_state(None, Vec::new()),
+            true,
         );
         *daemon.response_hook.lock() = Some(Arc::new(|_, command| {
             if matches!(
@@ -10155,6 +10157,28 @@ mod live_employee_approvals {
                 Some(TranscriptNotice::Landed { .. })
             ));
             assert!(waku.selected_session().unwrap().messages.is_empty());
+        });
+        wait_for(vcx, &view, |_| {
+            let commands = daemon.commands.lock();
+            let settled: Vec<_> = commands
+                .iter()
+                .filter_map(|record| match &record.command {
+                    Command::SaveLandingReceipt { settled, .. } if record.session_id == source_id => {
+                        Some(*settled)
+                    }
+                    _ => None,
+                })
+                .collect();
+            if settled.len() < 2 {
+                return false;
+            }
+            assert_eq!(settled, [false, true]);
+            assert!(!commands.iter().any(|record| matches!(
+                &record.command,
+                Command::SaveTaskState { sessions, .. }
+                    if sessions.iter().any(|session| session.id == source_id && !session.messages.is_empty())
+            )));
+            true
         });
     }
 

@@ -4900,6 +4900,12 @@ impl StateStore {
         Ok(())
     }
 
+    /// A targeted receipt can change the daemon's transcript prefix without
+    /// going through the desktop's incremental save.
+    pub fn invalidate_session_save_cursor(&self, session_id: Uuid) {
+        self.save_cursors.lock().remove(&session_id);
+    }
+
     /// Fetch authoritative detail and seed its incremental-save baseline.
     /// A missing row stays missing, so asynchronous navigation cannot turn a
     /// removed task into a new empty, detail-loaded session.

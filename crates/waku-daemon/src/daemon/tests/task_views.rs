@@ -39,6 +39,120 @@ fn landing_receipt_settles_in_place_and_stale_progress_cannot_restore_it() {
     );
 }
 
+#[test]
+fn landing_receipt_rpc_settles_in_place_and_fences_retired_history() {
+    use crate::model::{Message, TranscriptNotice};
+
+    let root = std::env::temp_dir().join(format!("waku-landing-receipt-{}", Uuid::new_v4()));
+    let (backend, session_id) = surface_test_backend(&root);
+    let request = |receipt: Message, settled, history_generation| {
+        backend
+            .handle(
+                Request {
+                    request_id: Uuid::new_v4(),
+                    session_id,
+                    runtime_id: Uuid::nil(),
+                    command: Command::SaveLandingReceipt {
+                        history_generation,
+                        receipt: Box::new(receipt),
+                        settled,
+                    },
+                },
+                EventSink::detached(),
+                None,
+            )
+            .unwrap()
+    };
+    let stored = || {
+        backend
+            .task_store
+            .load_session_detail(session_id)
+            .unwrap()
+            .unwrap()
+    };
+    let generation = stored().history_generation;
+    let initial_messages = stored().messages.len();
+    let progress = Message::new(MessageRole::System, "Requesting landing…");
+    assert!(matches!(
+        request(progress.clone(), false, generation),
+        ResponsePayload::Ack
+    ));
+
+    let mut final_receipt = progress.clone();
+    final_receipt.content = "Landed on dev".into();
+    final_receipt.notice = Some(TranscriptNotice::Landed {
+        base: "dev".into(),
+        commits: Vec::new(),
+        ahead: 1,
+    });
+    request(final_receipt, true, generation);
+    request(progress.clone(), false, generation);
+    request(progress.clone(), true, generation + 1);
+
+    let detail = stored();
+    assert_eq!(detail.messages.len(), initial_messages + 1);
+    assert_eq!(detail.messages[initial_messages].id, progress.id);
+    assert_eq!(detail.messages[initial_messages].content, "Landed on dev");
+    assert!(matches!(
+        &detail.messages[initial_messages].notice,
+        Some(TranscriptNotice::Landed { .. })
+    ));
+    drop(backend);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn landing_activity_releases_task_state_while_waiting_for_sqlite() {
+    let root = std::env::temp_dir().join(format!("waku-landing-writer-{}", Uuid::new_v4()));
+    let (backend, session_id) = surface_test_backend(&root);
+    let mut sqlite = rusqlite::Connection::open(backend.task_store.path()).unwrap();
+    let blocker = sqlite
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    let outcome = waku_protocol::git::LandOutcome::Landed {
+        base: "dev".into(),
+        commits: Vec::new(),
+        ahead: 1,
+    };
+
+    let (released, recorded) = std::thread::scope(|scope| {
+        let worker = scope.spawn(|| {
+            catalog_ops::record_land_outcome(
+                &backend.task_state,
+                &backend.task_store,
+                Some(session_id),
+                &root.join("repo"),
+                &outcome,
+            )
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut released = false;
+        while std::time::Instant::now() < deadline {
+            if backend.task_state.try_lock().is_some_and(|state| {
+                state
+                    .sessions
+                    .iter()
+                    .any(|session| session.id == session_id && session.last_work_landed())
+            }) {
+                released = !worker.is_finished();
+                break;
+            }
+            std::thread::yield_now();
+        }
+        blocker.rollback().unwrap();
+        (released, worker.join().unwrap())
+    });
+    assert!(
+        released,
+        "the catalog is readable while the marker waits for its writer"
+    );
+    assert!(recorded);
+    assert!(backend.task_store.load().unwrap().sessions[0].last_work_landed());
+    drop(sqlite);
+    drop(backend);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 fn next(events: &crossbeam_channel::Receiver<waku_protocol::ServerMessage>) -> DriverEvent {
     loop {
         if let waku_protocol::ServerMessage::Event(event) = events

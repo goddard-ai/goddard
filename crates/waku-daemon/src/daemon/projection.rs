@@ -320,7 +320,7 @@ pub(super) fn merge_session_list_columns(
     existing.pinned_at = incoming.pinned_at;
     existing.dormant_at = incoming.dormant_at;
     existing.dormant_exempt_until = incoming.dormant_exempt_until;
-    existing.landed_at = incoming.landed_at;
+    existing.landed_at = existing.landed_at.or(incoming.landed_at);
     existing.work_activity = existing.work_activity.max(incoming.work_activity);
     // Set once at creation and never mutated, but a skeleton merge should
     // still carry it: the daemon's cascade reads it without hydrating.
@@ -377,7 +377,7 @@ pub(super) fn merge_stale_session_metadata(existing: &mut AgentSession, incoming
         existing.pinned_at = incoming.pinned_at;
         existing.dormant_at = incoming.dormant_at;
         existing.dormant_exempt_until = incoming.dormant_exempt_until;
-        existing.landed_at = incoming.landed_at;
+        existing.landed_at = existing.landed_at.or(incoming.landed_at);
     }
     // The stamp is monotonic; a client's older copy must not clear it.
     existing.boss_managed |= incoming.boss_managed;

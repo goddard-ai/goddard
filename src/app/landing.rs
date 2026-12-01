@@ -42,15 +42,33 @@ impl Waku {
             })
     }
 
-    pub(super) fn start_landing_transcript(&mut self, session_id: Uuid, id: Uuid, content: String) {
-        let Some(session) = self.state.session_mut(session_id) else {
-            return;
+    /// Return whether the legacy save path still needs to persist the receipt.
+    pub(super) fn append_landing_receipt(&mut self, session_id: Uuid, message: Message) -> bool {
+        let Some(session) = self
+            .state
+            .sessions
+            .iter_mut()
+            .find(|session| session.id == session_id)
+        else {
+            return false;
         };
+        let history_generation = session.history_generation;
+        if session.detail_loaded {
+            session.messages.push(message.clone());
+        }
+        if self.send_landing_receipt(session_id, history_generation, message, false) {
+            return false;
+        }
+        self.state.mark_session_dirty(session_id);
+        true
+    }
+
+    pub(super) fn start_landing_transcript(&mut self, session_id: Uuid, id: Uuid, content: String) {
         let mut message = Message::new(MessageRole::System, content);
         message.id = id;
-        session.messages.push(message);
-        self.state.mark_session_dirty(session_id);
-        self.save();
+        if self.append_landing_receipt(session_id, message) {
+            self.save();
+        }
     }
 
     pub(super) fn update_landing_transcript(
@@ -59,21 +77,77 @@ impl Waku {
         id: Uuid,
         content: String,
         notice: Option<TranscriptNotice>,
+        settled: bool,
     ) {
-        let Some(message) = self
+        let Some(session) = self
             .state
-            .session_mut(session_id)
-            .and_then(|session| session.messages.iter_mut().find(|message| message.id == id))
+            .sessions
+            .iter_mut()
+            .find(|session| session.id == session_id)
         else {
             return;
         };
-        if message.content == content && message.notice.is_none() && notice.is_none() {
-            return;
+        let history_generation = session.history_generation;
+        let mut receipt = Message::new(MessageRole::System, content);
+        receipt.id = id;
+        receipt.notice = notice;
+        let locally_updated =
+            if let Some(message) = session.messages.iter_mut().find(|message| message.id == id) {
+                if !settled && message.content == receipt.content && message.notice.is_none() {
+                    return;
+                }
+                message.content.clone_from(&receipt.content);
+                message.notice.clone_from(&receipt.notice);
+                true
+            } else {
+                false
+            };
+        if settled {
+            if !self.send_landing_receipt(session_id, history_generation, receipt, true)
+                && locally_updated
+            {
+                self.state.mark_session_dirty(session_id);
+                self.save();
+            }
+        } else if locally_updated && !self.supports_landing_receipts(session_id) {
+            self.state.mark_session_dirty(session_id);
+            self.save();
         }
-        message.content = content;
-        message.notice = notice;
-        self.state.mark_session_dirty(session_id);
-        self.save();
+    }
+
+    fn send_landing_receipt(
+        &self,
+        session_id: Uuid,
+        history_generation: u64,
+        receipt: Message,
+        settled: bool,
+    ) -> bool {
+        let sent = self
+            .daemon_for_session(session_id)
+            .map(|daemon| daemon.client())
+            .filter(|client| client.landing_receipts_available())
+            .is_some_and(|client| {
+                client
+                    .notify(
+                        session_id,
+                        Uuid::nil(),
+                        waku_client::Command::SaveLandingReceipt {
+                            history_generation,
+                            receipt: Box::new(receipt),
+                            settled,
+                        },
+                    )
+                    .is_ok()
+            });
+        if sent {
+            self.store.invalidate_session_save_cursor(session_id);
+        }
+        sent
+    }
+
+    fn supports_landing_receipts(&self, session_id: Uuid) -> bool {
+        self.daemon_for_session(session_id)
+            .is_some_and(|daemon| daemon.client().landing_receipts_available())
     }
 
     pub(super) fn start_queued_landing(
@@ -263,7 +337,15 @@ impl Waku {
             LandingState::Canceled => {
                 if let Some(entry) = self.landing_operations.remove(&id) {
                     self.clear_landing_toast_action(entry.operation.toast_id);
-                    if entry.operation.transcript_session.is_none() {
+                    if let Some(session) = entry.operation.transcript_session {
+                        self.update_landing_transcript(
+                            session,
+                            id,
+                            tr!("git_panel.land_canceled"),
+                            None,
+                            true,
+                        );
+                    } else {
                         self.settle_operation_toast(
                             entry.operation.toast_id,
                             tr!("git_panel.land_canceled"),
@@ -295,7 +377,7 @@ impl Waku {
                         .and_then(|entry| entry.operation.transcript_session)
                     {
                         let (content, notice) = landing_transcript_outcome(&result);
-                        self.update_landing_transcript(session, id, content, notice);
+                        self.update_landing_transcript(session, id, content, notice, true);
                     }
                     if let Some(entry) = self.landing_operations.remove(&id) {
                         self.clear_landing_toast_action(entry.operation.toast_id);
@@ -350,7 +432,7 @@ impl Waku {
             .get(&id)
             .and_then(|entry| entry.operation.transcript_session)
         {
-            self.update_landing_transcript(session, id, label.clone(), None);
+            self.update_landing_transcript(session, id, label.clone(), None, false);
         }
         let Some(entry) = self.landing_operations.get(&id) else {
             return;

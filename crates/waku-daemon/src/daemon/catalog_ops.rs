@@ -20,15 +20,20 @@ pub(super) fn record_land_outcome(
     workspace: &Path,
     outcome: &LandOutcome,
 ) -> bool {
-    let record = match outcome {
-        LandOutcome::Landed { .. } => AgentSession::record_landing,
+    let record: Option<fn(&mut AgentSession)> = match outcome {
+        LandOutcome::Landed { .. } => Some(AgentSession::record_landing),
         LandOutcome::Conflict {
             in_progress: SyncInProgress::Rebase,
             ..
-        } => AgentSession::record_land_conflict,
-        LandOutcome::Conflict { .. } | LandOutcome::AlreadyLanded { .. } => return false,
+        } => Some(AgentSession::record_land_conflict),
+        LandOutcome::AlreadyLanded { .. } => None,
+        LandOutcome::Conflict { .. } => return false,
     };
-    record_task_landing_activity(task_state, task_store, task, workspace, record)
+    let landed = matches!(
+        outcome,
+        LandOutcome::Landed { .. } | LandOutcome::AlreadyLanded { .. }
+    );
+    record_task_landing_activity(task_state, task_store, task, workspace, record, landed)
 }
 
 fn record_task_landing_activity(
@@ -36,36 +41,61 @@ fn record_task_landing_activity(
     task_store: &StateStore,
     task: Option<Uuid>,
     workspace: &Path,
-    record: fn(&mut AgentSession),
+    record: Option<fn(&mut AgentSession)>,
+    mark_workspace_landed: bool,
 ) -> bool {
-    let mut state = task_state.lock();
-    let session_ids: Vec<_> = state
-        .sessions
-        .iter()
-        .filter(|session| {
-            (task == Some(session.id) || task.is_none() && session.workspace.path().is_some())
-                && session.workspace.path().or_else(|| {
-                    state
-                        .projects
-                        .iter()
-                        .find(|project| project.id == session.project_id)
-                        .map(|project| project.path.as_path())
-                }) == Some(workspace)
-        })
-        .map(|session| session.id)
-        .collect();
-    if session_ids.is_empty() {
-        return false;
-    }
-    for id in session_ids {
-        if let Some(session) = state.session_mut(id) {
-            record(session);
+    let mut changed = false;
+    let updates = {
+        let mut state = task_state.lock();
+        let now = waku_protocol::model::unix_time();
+        let PersistedState {
+            projects, sessions, ..
+        } = &mut *state;
+        let local_projects: HashSet<_> = projects
+            .iter()
+            .filter(|project| project.path == workspace)
+            .map(|project| project.id)
+            .collect();
+        let mut updates = Vec::new();
+        for session in sessions {
+            let matches_checkout = match session.workspace.path() {
+                Some(checkout) => checkout == workspace,
+                None => local_projects.contains(&session.project_id),
+            };
+            if !matches_checkout {
+                continue;
+            }
+            let mut updated = false;
+            if let Some(record) = record
+                && (task == Some(session.id)
+                    || task.is_none() && session.workspace.path().is_some())
+            {
+                record(session);
+                updated = true;
+            }
+            if mark_workspace_landed && session.landed_at.is_none() {
+                session.landed_at = Some(now);
+                updated = true;
+            }
+            if updated {
+                changed = true;
+                if !session.incognito && (session.has_started() || session.boss_managed) {
+                    updates.push((session.id, session.work_activity, session.landed_at));
+                }
+            }
+        }
+        updates
+    };
+    if let Err(error) = task_store.write_landing_activity(&updates) {
+        eprintln!("could not save task landing status: {error}");
+        let mut state = task_state.lock();
+        for (id, _, _) in updates {
+            if state.sessions.iter().any(|session| session.id == id) {
+                state.mark_session_dirty(id);
+            }
         }
     }
-    if let Err(error) = task_store.save(&mut state) {
-        eprintln!("could not save task landing status: {error}");
-    }
-    true
+    changed
 }
 
 fn submission_connection(path: &Path) -> anyhow::Result<rusqlite::Connection> {
@@ -116,6 +146,95 @@ fn record_submission(
 }
 
 impl WakuBackend {
+    pub(super) fn save_landing_receipt(
+        &self,
+        session_id: Uuid,
+        history_generation: u64,
+        receipt: crate::model::Message,
+        settled: bool,
+    ) -> anyhow::Result<()> {
+        use crate::model::{Message, MessageRole, TranscriptNotice};
+        anyhow::ensure!(
+            !receipt.id.is_nil()
+                && receipt.role == MessageRole::System
+                && receipt.turn_id.is_none()
+                && (receipt.notice.is_none()
+                    || matches!(receipt.notice, Some(TranscriptNotice::Landed { .. }))),
+            "invalid landing receipt"
+        );
+        let mut state = self.task_state.lock();
+        let mut stored = None;
+        let batch = loop {
+            let Some(session) = state
+                .sessions
+                .iter_mut()
+                .find(|session| session.id == session_id)
+            else {
+                return Ok(());
+            };
+            if session.history_generation != history_generation {
+                return Ok(());
+            }
+            if !session.detail_loaded {
+                if let Some(detail) = stored.take() {
+                    crate::persistence::apply_session_detail(session, detail);
+                } else {
+                    drop(state);
+                    stored = self
+                        .task_store
+                        .load_session_detail(session_id)?
+                        .filter(|detail| detail.history_generation == history_generation);
+                    if stored.is_none() {
+                        return Ok(());
+                    }
+                    state = self.task_state.lock();
+                    continue;
+                }
+            }
+            if let Some(message) = session
+                .messages
+                .iter_mut()
+                .find(|message| message.id == receipt.id)
+            {
+                if !settled
+                    || message.role != MessageRole::System
+                    || message.turn_id.is_some()
+                    || message.notice.is_some()
+                {
+                    return Ok(());
+                }
+                message.content = receipt.content;
+                message.notice = receipt.notice;
+            } else if settled {
+                // A stale completion cannot bring back a removed receipt.
+                return Ok(());
+            } else {
+                let mut message = Message::new(MessageRole::System, receipt.content);
+                message.id = receipt.id;
+                message.created_at = receipt.created_at;
+                message.notice = receipt.notice;
+                session.messages.push(message);
+            }
+            if session.incognito || !session.has_started() {
+                return Ok(());
+            }
+            break self.task_store.landing_receipt_batch(session);
+        };
+        drop(state);
+        if let Err(error) = self.task_store.write_landing_receipt_batch(batch) {
+            let mut state = self.task_state.lock();
+            if state
+                .sessions
+                .iter()
+                .any(|session| session.id == session_id)
+            {
+                state.mark_session_dirty(session_id);
+            }
+            return Err(error.into());
+        }
+        Ok(())
+    }
+
     /// Replay the hub's task-state broadcast after a daemon-side catalog
     /// mutation so attached clients re-read the rows. No-op until `serve`
     /// installs the notifier.
@@ -159,14 +278,12 @@ impl WakuBackend {
     ) -> anyhow::Result<ResponsePayload> {
         let owner = owner.context("merge submit requires an employee task credential")?;
         let (worktree, project, base_branch, employee_submission) = {
-            let mut state = self.task_state.lock();
-            let index = state
+            let state = self.task_state.lock();
+            let session = state
                 .sessions
                 .iter()
-                .position(|session| session.id == owner)
+                .find(|session| session.id == owner)
                 .ok_or_else(|| anyhow!("employee task is missing"))?;
-            self.task_store.hydrate(&mut state.sessions[index])?;
-            let session = &state.sessions[index];
             let SessionWorkspace::Worktree {
                 path,
                 base_branch,
@@ -223,7 +340,8 @@ impl WakuBackend {
                         &task_store,
                         Some(owner),
                         &recorded_workspace,
-                        AgentSession::record_landing,
+                        Some(AgentSession::record_landing),
+                        false,
                     )
                     && let Some(notifier) = notifier
                 {

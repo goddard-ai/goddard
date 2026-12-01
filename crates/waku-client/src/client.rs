@@ -91,6 +91,7 @@ struct ClientInner {
     /// and compact task-view payloads, reported in the handshake.
     transcript_windows_available: bool,
     landing_queue_available: bool,
+    landing_receipts_available: bool,
     task_view_generation: std::sync::atomic::AtomicU64,
     pending: Mutex<HashMap<Uuid, Sender<Result<ResponsePayload, RpcError>>>>,
     sessions: Mutex<HashMap<(Uuid, Uuid), Sender<SequencedEvent>>>,
@@ -378,6 +379,10 @@ impl DaemonClient {
         self.inner.landing_queue_available
     }
 
+    pub fn landing_receipts_available(&self) -> bool {
+        self.inner.landing_receipts_available
+    }
+
     pub fn subscribe_landing_queue(&self) -> Receiver<(Uuid, u64)> {
         let (sender, receiver) = unbounded();
         self.inner.landing_subscribers.lock().push(sender);
@@ -499,6 +504,7 @@ impl DaemonClient {
             task_views_available,
             transcript_windows_available,
             landing_queue_available,
+            landing_receipts_available,
         ) = match hello {
             ServerMessage::Hello {
                 protocol_version,
@@ -508,6 +514,7 @@ impl DaemonClient {
                 task_views_available,
                 transcript_windows_available,
                 landing_queue_available,
+                landing_receipts_available,
             } if protocol_version == PROTOCOL_VERSION => (
                 daemon_version,
                 daemon_commit,
@@ -515,6 +522,7 @@ impl DaemonClient {
                 task_views_available,
                 transcript_windows_available,
                 landing_queue_available,
+                landing_receipts_available,
             ),
             ServerMessage::Hello {
                 protocol_version, ..
@@ -539,6 +547,7 @@ impl DaemonClient {
             task_views_available,
             transcript_windows_available,
             landing_queue_available,
+            landing_receipts_available,
             task_view_generation: std::sync::atomic::AtomicU64::new(0),
             pending: Mutex::new(HashMap::new()),
             sessions: Mutex::new(HashMap::new()),
@@ -1348,6 +1357,7 @@ mod tests {
                 task_views_available: false,
                 transcript_windows_available: false,
                 landing_queue_available: false,
+                landing_receipts_available: false,
                 task_view_generation: std::sync::atomic::AtomicU64::new(0),
                 pending: Mutex::new(HashMap::new()),
                 sessions: Mutex::new(HashMap::new()),
@@ -1526,6 +1536,7 @@ mod tests {
                                     task_views_available: false,
                                     transcript_windows_available: false,
                                     landing_queue_available: false,
+                                    landing_receipts_available: false,
                                 },
                             )
                             .unwrap();
@@ -1634,6 +1645,7 @@ mod tests {
                         task_views_available: false,
                         transcript_windows_available: false,
                         landing_queue_available: false,
+                        landing_receipts_available: false,
                     })
                     .unwrap()
                     .into(),

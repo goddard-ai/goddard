@@ -72,6 +72,7 @@ impl Daemon {
                     task_views_available: false,
                     transcript_windows_available: false,
                     landing_queue_available: false,
+                    landing_receipts_available: false,
                 };
                 socket
                     .send(tungstenite::Message::Text(

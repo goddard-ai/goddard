@@ -23,6 +23,10 @@ impl WorkspaceClient {
         self.client.landing_queue_available()
     }
 
+    pub fn landing_receipts_available(&self) -> bool {
+        self.client.landing_receipts_available()
+    }
+
     pub fn subscribe_landing_queue(&self) -> crossbeam_channel::Receiver<(Uuid, u64)> {
         self.client.subscribe_landing_queue()
     }
