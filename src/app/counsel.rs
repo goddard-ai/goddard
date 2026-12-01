@@ -158,20 +158,9 @@ impl Waku {
             .aria_label(name.clone())
             .on_activation(cx, move |this, _, cx| this.chat_with_counsel(key, cx))
             .child(face)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(div().text_size(sp(13.0)).text_color(theme.text).child(name))
-                    .child(
-                        div()
-                            .text_size(sp(13.0))
-                            .text_color(theme.text_tertiary)
-                            .child(subtitle),
-                    ),
-            )
+            .child(super::boss::boss_sidebar_label(
+                name, subtitle, None, None, false, &theme, None, None, None,
+            ))
             .when_some(indicator, |row, indicator| {
                 row.child(Waku::sidebar_status_slot(indicator))
             })
