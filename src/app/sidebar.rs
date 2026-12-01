@@ -6945,8 +6945,8 @@ impl Waku {
             .flex()
             .items_center()
             .gap(px(5.0))
-            .child(label)
-            .child(icon("icons/eye.svg", 12.0, Theme::current(cx).text_tertiary).flex_none());
+            .child(icon("icons/eye.svg", 12.0, Theme::current(cx).text_tertiary).flex_none())
+            .child(label);
         self.render_sidebar_fold_button(
             group,
             content,
