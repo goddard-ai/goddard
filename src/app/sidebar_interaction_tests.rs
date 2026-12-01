@@ -1077,6 +1077,87 @@ fn sidebar_keeps_latest_unpinned_task_at_bottom_while_pinned_overflows(
 }
 
 #[gpui::test]
+fn sidebar_sticks_the_active_task_at_the_edge_until_revealed(cx: &mut gpui::TestAppContext) {
+    let (fixture, cx) = open_waku_fixture(cx);
+    let view = &fixture.view;
+    let project = fixture.sessions.project.id;
+    let today = fixture.sessions.today.id;
+    let yesterday = fixture.sessions.yesterday.id;
+    let now = unix_time();
+    let mut first = fixture_session(project, "first pinned task", now);
+    first.pinned_at = Some(now);
+    let first_id = first.id;
+    fixture
+        .daemon
+        .sessions
+        .lock()
+        .unwrap()
+        .insert(first_id, first.clone());
+    view.update(cx, |this, cx| {
+        this.state.sidebar_grouping = SidebarGrouping::Project;
+        this.state.sidebar_ordering = SidebarOrdering::LastUpdated;
+        this.state.sessions.push(first);
+        this.state.sessions.extend((0..48).map(|_| {
+            let mut session = fixture_session(project, "pinned task", now - 120);
+            session.pinned_at = Some(now - 120);
+            session
+        }));
+        this.set_sidebar_group_collapsed(SidebarGroup::Pinned, false, cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    let scroll_top = |cx: &mut gpui::VisualTestContext| {
+        cx.read(|app| {
+            let top = view.read(app).sidebar_list_state.logical_scroll_top();
+            (top.item_ix, top.offset_in_item)
+        })
+    };
+    let viewport = |cx: &mut gpui::VisualTestContext| {
+        cx.read(|app| view.read(app).sidebar_list_state.viewport_bounds())
+    };
+    let activate = |id, cx: &mut gpui::VisualTestContext| {
+        view.update(cx, |this, cx| {
+            this.request_session_activation(id, SessionActivationTransition::Visit, cx);
+        });
+        cx.run_until_parked();
+    };
+
+    let top = scroll_top(cx);
+    activate(today, cx);
+    assert_eq!(scroll_top(cx), top);
+    let today_area = bounds_of(cx, "sidebar-sticky-task".into());
+    let button = bounds_of(cx, "sidebar-sticky-active-task".into());
+    assert!(today_area.top() <= button.top() && button.bottom() <= today_area.bottom());
+    assert!(cx.debug_bounds("sidebar-active-below").is_none());
+
+    activate(yesterday, cx);
+    assert_eq!(scroll_top(cx), top);
+    let below = bounds_of(cx, "sidebar-active-below".into());
+    assert_eq!(viewport(cx).bottom(), below.top());
+    let button = bounds_of(cx, "sidebar-sticky-active-task".into());
+    cx.simulate_click(button.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("sidebar-sticky-active-task").is_none());
+    let row = bounds_of(cx, format!("session-row-{yesterday}"));
+    assert!(row.top() >= viewport(cx).top() && row.bottom() <= viewport(cx).bottom());
+
+    let top = scroll_top(cx);
+    activate(first_id, cx);
+    assert_eq!(scroll_top(cx), top);
+    let above = bounds_of(cx, "sidebar-active-above".into());
+    assert_eq!(above.bottom(), viewport(cx).top());
+    let focus = cx.read(|app| view.read(app).sidebar_sticky_active_focus.clone());
+    cx.update(|window, cx| window.focus(&focus, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("sidebar-sticky-active-task").is_none());
+    let row = bounds_of(cx, format!("session-row-{first_id}"));
+    assert!(row.top() >= viewport(cx).top() && row.bottom() <= viewport(cx).bottom());
+}
+
+#[gpui::test]
 fn pinned_older_tasks_refold_after_inactivity_or_closing_the_group(cx: &mut gpui::TestAppContext) {
     let (fixture, cx) = open_waku_fixture(cx);
     let view = &fixture.view;

@@ -1865,6 +1865,44 @@ impl SidebarStickyTask {
     }
 }
 
+#[derive(Clone, Copy)]
+enum SidebarEdge {
+    Above,
+    Below,
+}
+
+fn sidebar_offscreen_edge(
+    list: &ListState,
+    rows: &[SidebarRow],
+    index: usize,
+    top: ListOffset,
+    height: Pixels,
+) -> Option<SidebarEdge> {
+    if index < top.item_ix {
+        return Some(SidebarEdge::Above);
+    }
+
+    // Measured rows can differ from their estimates, e.g. when a task has
+    // a draft preview. Compare positions relative to the list's origin.
+    if let Some(bounds) = list.bounds_for_item(index) {
+        let origin = list.viewport_bounds().top();
+        if bounds.bottom() <= origin {
+            return Some(SidebarEdge::Above);
+        }
+        return (bounds.top() - origin >= height).then_some(SidebarEdge::Below);
+    }
+
+    let mut row_top = -top.offset_in_item;
+    // Stop at the viewport edge so a distant target costs only a screen of rows.
+    for row in &rows[top.item_ix..index] {
+        row_top += sidebar_row_height(*row);
+        if row_top >= height {
+            return Some(SidebarEdge::Below);
+        }
+    }
+    None
+}
+
 fn sidebar_bottom_aligned_offset(
     rows: &[SidebarRow],
     target: usize,
@@ -3893,28 +3931,6 @@ impl Waku {
 
         let rows = self.sidebar_rows_cached();
         self.sync_sidebar_rows(&rows);
-        // Restored selection exists before ListState knows the viewport size.
-        // Retry after the first layout so nearest-edge alignment has a height.
-        if self.sidebar_list_state.viewport_bounds().size.height <= Pixels::ZERO
-            && let Some(session_id) = self
-                .pending_session_activation
-                .map(|pending| pending.session_id)
-                .or(self.state.selected_session)
-        {
-            let entity = cx.entity().downgrade();
-            window.on_next_frame(move |_, cx| {
-                let _ = entity.update(cx, |this, cx| {
-                    let selected_session = this
-                        .pending_session_activation
-                        .map(|pending| pending.session_id)
-                        .or(this.state.selected_session);
-                    if selected_session == Some(session_id) {
-                        this.reveal_sidebar_session(session_id);
-                        cx.notify();
-                    }
-                });
-            });
-        }
         let history_scrolled =
             self.sidebar_list_state.scroll_px_offset_for_scrollbar().y < px(-0.5);
         let history = self.render_sidebar_history(rows, cx);
@@ -4025,38 +4041,77 @@ impl Waku {
 
         canvas(
             move |bounds, window, cx| {
-                // Decide against the whole history area before the sticky
-                // rows take up space, so the layout has a single threshold.
+                let height = bounds.size.height;
+                let top = list_state.logical_scroll_top();
+                let sticky_task = sticky_task.filter(|task| task.needs_sticky(&rows, top, height));
+                let list_height =
+                    height - sticky_task.map_or(Pixels::ZERO, |task| task.height(&rows));
                 let history_view = window.current_view();
-                let sticky = waku.upgrade().and_then(|entity| {
-                    entity.update(cx, |this, cx| {
-                        this.sidebar_history_height.set(bounds.size.height);
-                        sticky_task
-                            .filter(|task| {
-                                task.needs_sticky(
+                let sticky_area = |id: &'static str| {
+                    let list = list_state.clone();
+                    div()
+                        .id(id)
+                        .debug_selector(move || id.into())
+                        .flex_none()
+                        .px(px(10.0))
+                        .on_scroll_wheel(move |event, _, cx| {
+                            list.scroll_by(-event.delta.pixel_delta(px(20.0)).y);
+                            cx.notify(history_view);
+                        })
+                };
+
+                let (active_above, active_below, sticky) = waku.upgrade().map_or_else(
+                    || (None, None, None),
+                    |entity| {
+                        entity.update(cx, |this, cx| {
+                            this.sidebar_history_height.set(height);
+                            let active = this.sidebar_active_row_index(&rows);
+                            let mut active_above = None;
+                            let mut active_below = None;
+                            // Use the height before the active button takes space. Otherwise
+                            // the button can keep its own row hidden as you scroll toward it.
+                            if let Some(index) = active
+                                && sticky_task.is_none_or(|task| task.task != index)
+                                && list_height > px(SIDEBAR_SESSION_ROW_HEIGHT)
+                                && let Some(edge) = sidebar_offscreen_edge(
+                                    &list_state,
                                     &rows,
-                                    list_state.logical_scroll_top(),
-                                    bounds.size.height,
+                                    index,
+                                    top,
+                                    list_height,
                                 )
-                            })
-                            .map(|task| {
-                                let list = list_state.clone();
-                                let scrollbar = scrollbar_state.clone();
-                                div()
-                                    .id("sidebar-sticky-task")
-                                    .debug_selector(|| "sidebar-sticky-task".into())
-                                    .flex_none()
-                                    .px(px(10.0))
-                                    .on_scroll_wheel(move |event, _, cx| {
-                                        list.scroll_by(-event.delta.pixel_delta(px(20.0)).y);
-                                        scrollbar.record_manual_scroll();
-                                        cx.notify(history_view);
-                                    })
+                            {
+                                let button =
+                                    this.render_sidebar_sticky_active(rows[index], edge, cx);
+                                match edge {
+                                    SidebarEdge::Above => {
+                                        active_above =
+                                            Some(sticky_area("sidebar-active-above").child(button));
+                                    }
+                                    SidebarEdge::Below => {
+                                        active_below =
+                                            Some(sticky_area("sidebar-active-below").child(button));
+                                    }
+                                }
+                            }
+                            let sticky = sticky_task.map(|task| {
+                                let row = if active == Some(task.task) {
+                                    this.render_sidebar_sticky_active(
+                                        rows[task.task],
+                                        SidebarEdge::Below,
+                                        cx,
+                                    )
+                                } else {
+                                    this.sidebar_row(task.task, &rows, window, cx)
+                                };
+                                sticky_area("sidebar-sticky-task")
                                     .child(this.sidebar_row(task.header, &rows, window, cx))
-                                    .child(this.sidebar_row(task.task, &rows, window, cx))
-                            })
-                    })
-                });
+                                    .child(row)
+                            });
+                            (active_above, active_below, sticky)
+                        })
+                    },
+                );
                 let scrollbar = scrollbar::vertical(&list_state, &scrollbar_state);
                 let list = list(list_state, move |index, window, cx| {
                     waku.upgrade()
@@ -4070,6 +4125,7 @@ impl Waku {
                     .size_full()
                     .flex()
                     .flex_col()
+                    .children(active_above)
                     .child(
                         div()
                             .flex_1()
@@ -4079,6 +4135,7 @@ impl Waku {
                             .child(list)
                             .child(scrollbar),
                     )
+                    .children(active_below)
                     .children(sticky)
                     .into_any_element();
                 history.prepaint_as_root(
@@ -4094,31 +4151,98 @@ impl Waku {
         .size_full()
     }
 
-    /// Keep a newly selected task visible without disturbing the sidebar when
-    /// its row is already fully inside the viewport.
-    pub(super) fn reveal_sidebar_session(&self, session_id: Uuid) {
-        let rows = self.sidebar_rows_cached();
-        self.sync_sidebar_rows(&rows);
-        if let Some(index) = sidebar_session_row_index(&rows, session_id) {
-            reveal_sidebar_list_row(
-                &self.sidebar_list_state,
-                &rows,
-                index,
-                self.sidebar_sticky_task.get(),
-                self.sidebar_history_height.get(),
-            );
+    fn sidebar_active_row_index(&self, rows: &[SidebarRow]) -> Option<usize> {
+        if !self.session_surface_active() || self.live_deliverable_page().is_some() {
+            return None;
         }
+        let id = self
+            .pending_session_activation
+            .map(|pending| pending.session_id)
+            .or(self.state.selected_session)?;
+        if let Some((cached_id, index)) = self.sidebar_active_row.get()
+            && cached_id == id
+        {
+            return index;
+        }
+        let index = sidebar_session_row_index(rows, id);
+        self.sidebar_active_row.set(Some((id, index)));
+        index
     }
 
-    pub(super) fn reveal_sidebar_handoff(&self, session_id: Uuid) {
-        if self
-            .sidebar_scrollbar
-            .last_manual_scroll()
-            .is_some_and(|last| last.elapsed() < Duration::from_secs(8))
-        {
-            return;
-        }
-        self.reveal_sidebar_session(session_id);
+    fn render_sidebar_sticky_active(
+        &self,
+        row: SidebarRow,
+        edge: SidebarEdge,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(id) = sidebar_row_session_id(&row) else {
+            return div().into_any_element();
+        };
+        let Some(session) = self.state.sessions.iter().find(|session| session.id == id) else {
+            return div().into_any_element();
+        };
+        let theme = Theme::current(cx);
+        let arrow = match edge {
+            SidebarEdge::Above => "icons/chevron-up.svg",
+            SidebarEdge::Below => "icons/chevron-down.svg",
+        };
+        let focus = self.sidebar_sticky_active_focus.clone();
+        div()
+            .pb(px(SIDEBAR_SESSION_ROW_GAP))
+            .child(
+                div()
+                    .id("sidebar-sticky-active-task")
+                    .debug_selector(|| "sidebar-sticky-active-task".into())
+                    .track_focus(&focus)
+                    .tab_index(0)
+                    .h(px(SIDEBAR_SESSION_CARD_HEIGHT))
+                    .px(px(8.0))
+                    .rounded(px(9.0))
+                    .bg(theme.sidebar_item_background)
+                    .hover(|style| style.bg(theme.overlay))
+                    .focus_visible(|style| style.bg(theme.focus_highlight()))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .flex_none()
+                            .child(icon(arrow, 14.0, theme.text_secondary)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(sp(13.5))
+                            .text_color(theme.text)
+                            .child(SharedString::from(localized_session_title(session))),
+                    )
+                    .children(
+                        self.session_status_indicator(session, &theme)
+                            .map(Self::sidebar_status_slot),
+                    )
+                    .on_activation(cx, move |this, window, cx| {
+                        let rows = this.sidebar_rows_cached();
+                        this.sync_sidebar_rows(&rows);
+                        let Some(index) = sidebar_session_row_index(&rows, id) else {
+                            return;
+                        };
+                        this.sidebar_list_state.scroll_to(ListOffset {
+                            item_ix: index,
+                            offset_in_item: Pixels::ZERO,
+                        });
+                        let menu = if matches!(rows[index], SidebarRow::Planning(_)) {
+                            this.menu_handle(format!("boss-planning-{id}"), cx)
+                        } else {
+                            this.menu_handle(format!("session-{id}"), cx)
+                        };
+                        window.focus(menu.trigger_focus_handle(), cx);
+                        cx.notify();
+                    }),
+            )
+            .into_any_element()
     }
 
     /// Keep a terminal row visible without disturbing the sidebar when it
@@ -5334,6 +5458,7 @@ impl Waku {
             splice_sidebar_rows(&self.sidebar_list_state, &cached, rows);
         }
         *cached = rows.to_vec();
+        self.sidebar_active_row.set(None);
     }
 
     /// The first not-busy session at or below `position` in the current
@@ -10805,7 +10930,7 @@ mod tests {
     }
 
     #[test]
-    fn archive_landing_scrolls_only_when_the_destination_is_clipped() {
+    fn sidebar_reveal_scrolls_only_when_the_destination_is_clipped() {
         let rows: Vec<_> = (1..=40)
             .map(|id| SidebarRow::Session(Uuid::from_u128(id)))
             .collect();
@@ -10942,7 +11067,7 @@ mod tests {
     }
 
     #[test]
-    fn selected_session_uses_nearest_bottom_edge_for_an_unmeasured_lower_row() {
+    fn sidebar_reveal_uses_nearest_bottom_edge_for_an_unmeasured_lower_row() {
         let target = Uuid::from_u128(31);
         let group = SidebarGroup::Date(SessionDateGroup::Today);
         let mut rows = vec![SidebarRow::Search, SidebarRow::Header(group)];

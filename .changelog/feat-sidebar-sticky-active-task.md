@@ -1,0 +1,1 @@
+- If the active task's row is off-screen, the sidebar shows a button above or below the list that scrolls to that task.

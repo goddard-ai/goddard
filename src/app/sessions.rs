@@ -1113,11 +1113,6 @@ impl Waku {
         // Dormant containers stay put — the reveal only makes the selected
         // row exist inside them.
         self.reveal_dormant_sidebar_session(session_id, cx);
-        if transition == SessionActivationTransition::Handoff {
-            self.reveal_sidebar_handoff(session_id);
-        } else {
-            self.reveal_sidebar_session(session_id);
-        }
         self.pending_session_activation = None;
         self.finish_session_activation(session_id, transition, cx);
     }
@@ -3620,10 +3615,6 @@ impl Waku {
             self.request_session_activation(next_id, SessionActivationTransition::Handoff, cx);
         } else {
             self.compose_new_task(project_id, projectless, window, cx);
-        }
-        if let Some(session_id) = self.state.selected_session {
-            // Activation can change grouping, so reveal against the final rows.
-            self.reveal_sidebar_handoff(session_id);
         }
         self.flash_sidebar_session(self.state.selected_session, cx);
     }

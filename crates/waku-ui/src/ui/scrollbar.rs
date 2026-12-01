@@ -41,8 +41,6 @@ pub struct ScrollbarState {
     hovered: Cell<bool>,
     /// When the content last moved, which starts the hold-then-fade timer.
     last_scroll: Cell<Option<Instant>>,
-    /// User input timestamp, independent of programmatic offset changes.
-    last_manual_scroll: Cell<Option<Instant>>,
     /// Offset at the previous paint, to notice movement.
     last_offset: Cell<Option<Pixels>>,
     /// A hold-expiry wake is in flight; see `arm_fade_wake`.
@@ -52,16 +50,6 @@ pub struct ScrollbarState {
 impl ScrollbarState {
     pub fn new() -> Rc<Self> {
         Rc::new(Self::default())
-    }
-
-    /// Record wheel input from the surface or a scrollbar track click or drag.
-    pub fn record_manual_scroll(&self) {
-        self.last_manual_scroll.set(Some(Instant::now()));
-    }
-
-    /// The last user scroll input for this surface.
-    pub fn last_manual_scroll(&self) -> Option<Instant> {
-        self.last_manual_scroll.get()
     }
 
     /// True while the thumb is held. The bar writes offsets straight into the
@@ -471,7 +459,6 @@ where
                         // begins dragging from its middle.
                         let half = geometry.thumb.size.height / 2.0;
                         state.grab_offset.set(Some(f32::from(half)));
-                        state.record_manual_scroll();
                         scroll_to(
                             &list,
                             offset_for_thumb_top(track.top(), event.position.y - half, &geometry),
@@ -492,7 +479,6 @@ where
                     let Some(grab) = state.grab_offset.get() else {
                         return;
                     };
-                    state.record_manual_scroll();
                     scroll_to(
                         &list,
                         offset_for_thumb_top(track.top(), event.position.y - px(grab), &geometry),
