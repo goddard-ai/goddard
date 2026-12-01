@@ -628,24 +628,32 @@ pub(super) fn session_accepts_immediate_steer(session: &AgentSession) -> bool {
 }
 
 pub(super) struct DeferredSteer {
-    pub turn_id: Uuid,
+    pub turn_id: Option<Uuid>,
     pub queued_id: Uuid,
 }
 
-/// Only unsent steers may retry, and only in the turn they were aimed at.
-/// Removed queue entries and settled turns retire the retry intent.
+/// Bind requests made before turn detail arrives to the first observed turn.
+/// Once bound, they can steer only that turn.
 pub(super) fn take_ready_deferred_steers(
     session: &AgentSession,
     deferred: &mut VecDeque<DeferredSteer>,
+    can_deliver: bool,
 ) -> Vec<Uuid> {
-    deferred.retain(|steer| {
-        session.active_turn_id() == Some(steer.turn_id)
-            && session
-                .queued_messages
-                .iter()
-                .any(|queued| queued.id == steer.queued_id && !queued.is_agent_owned())
+    if !session.is_busy() || session.archived_at.is_some() {
+        deferred.clear();
+        return Vec::new();
+    }
+    let turn_id = session.active_turn_id();
+    deferred.retain_mut(|steer| {
+        steer.turn_id = steer.turn_id.or(turn_id);
+        (turn_id == steer.turn_id || (turn_id.is_none() && !session.detail_loaded))
+            && (!session.detail_loaded
+                || session
+                    .queued_messages
+                    .iter()
+                    .any(|queued| queued.id == steer.queued_id && !queued.is_agent_owned()))
     });
-    if !session_accepts_immediate_steer(session) {
+    if !can_deliver || !session_accepts_immediate_steer(session) {
         return Vec::new();
     }
     deferred.drain(..).map(|steer| steer.queued_id).collect()
@@ -2836,7 +2844,6 @@ impl Waku {
                 events,
                 pending_events: VecDeque::new(),
                 pending_steers: VecDeque::new(),
-                deferred_steers: VecDeque::new(),
                 stream_phase: None,
                 detail_visible: None,
                 pending_reasoning_newlines: 0,
@@ -5612,6 +5619,7 @@ impl Waku {
     /// anything sends, and daemon-owned chips stay for the daemon's drain.
     pub(super) fn migrate_boss_queue_drain(&mut self, from: Uuid, to: Uuid) {
         self.pending_queue_drains.retain(|pending| *pending != from);
+        self.deferred_steers.remove(&from);
         self.cancel_drains.remove(&from);
         self.defer_queue_drain(to);
         signal_event_pump(&self.event_wake_tx);
@@ -7213,7 +7221,6 @@ impl Waku {
                 events: prepared.events,
                 pending_events: VecDeque::new(),
                 pending_steers: VecDeque::new(),
-                deferred_steers: VecDeque::new(),
                 stream_phase: None,
                 detail_visible: None,
                 pending_reasoning_newlines: 0,
@@ -7575,7 +7582,7 @@ impl Waku {
     }
 
     /// Deliver a steer while the provider can consume it in the current turn.
-    /// During assistant text generation, defer until the next safe phase.
+    /// While the turn or its runtime is unavailable, defer to the next safe phase.
     pub(super) fn steer_composer_submission(
         &mut self,
         submission: ComposerSubmission,
@@ -7659,22 +7666,20 @@ impl Waku {
         // A live driver reports the outcome asynchronously via SteerAccepted
         // or SteerRejected once a steer is handed off.
         if !self.session_can_steer(&session) {
-            if let Some(runtime) = self.runtimes.get_mut(&session.id)
-                && runtime.driver.supports_steer()
-                && let Some(turn_id) = session.active_turn_id()
-            {
+            if !submission.hidden && session.archived_at.is_none() {
                 let queued_id = *submission.queued_id.get_or_insert_with(Uuid::new_v4);
-                if !runtime
-                    .deferred_steers
-                    .iter()
-                    .any(|steer| steer.queued_id == queued_id)
-                {
-                    runtime
-                        .deferred_steers
-                        .push_back(DeferredSteer { turn_id, queued_id });
+                let deferred = self.deferred_steers.entry(session.id).or_default();
+                if !deferred.iter().any(|steer| steer.queued_id == queued_id) {
+                    deferred.push_back(DeferredSteer {
+                        turn_id: session.active_turn_id(),
+                        queued_id,
+                    });
                 }
             }
             self.enqueue_steer_follow_up_submission(session.id, submission, cx);
+            if !self.runtimes.contains_key(&session.id) {
+                self.start_runtime_attachment(session.id, cx);
+            }
             return;
         }
         let workspace_path = self
@@ -7694,10 +7699,6 @@ impl Waku {
             }
             submission.prompt = provider_prompt.clone();
         }
-        if !self.runtimes.contains_key(&session.id) {
-            self.enqueue_steer_follow_up_submission(session.id, submission, cx);
-            return;
-        }
         // Keep every steer visible while the provider acknowledges it. The
         // queued identity also lets acceptance replace the preview in place
         // and rejection leave the same prompt available for the next turn.
@@ -7714,11 +7715,22 @@ impl Waku {
     }
 
     pub(super) fn session_can_steer(&self, session: &AgentSession) -> bool {
-        session_accepts_immediate_steer(session)
+        session.archived_at.is_none()
+            && !self.provider_switch_in_flight.contains(&session.id)
+            && session_accepts_immediate_steer(session)
             && self
                 .runtimes
                 .get(&session.id)
                 .is_some_and(|runtime| runtime.driver.supports_steer())
+    }
+
+    pub(super) fn session_can_request_steer(&self, session: &AgentSession) -> bool {
+        session.is_busy()
+            && session.archived_at.is_none()
+            && self
+                .runtimes
+                .get(&session.id)
+                .is_none_or(|runtime| runtime.driver.supports_steer())
     }
 
     pub(super) fn latest_turn_was_user_stopped(session: &AgentSession) -> bool {
@@ -7729,12 +7741,9 @@ impl Waku {
     }
 
     fn retry_deferred_steers(&mut self, session_id: Uuid, cx: &mut Context<Self>) {
-        let Some(runtime) = self.runtimes.get_mut(&session_id) else {
+        let Some(mut deferred) = self.deferred_steers.remove(&session_id) else {
             return;
         };
-        if runtime.deferred_steers.is_empty() {
-            return;
-        }
         let Some(session) = self
             .state
             .sessions
@@ -7743,7 +7752,25 @@ impl Waku {
         else {
             return;
         };
-        let ready = take_ready_deferred_steers(session, &mut runtime.deferred_steers);
+        let can_deliver = self.session_can_steer(session)
+            && self.runtimes.get(&session_id).is_some_and(|runtime| {
+                runtime.pending_events.is_empty() && runtime.events.is_empty()
+            })
+            && self.resolve_boss_chat_session(session_id) == session_id
+            && !deferred.iter().any(|steer| {
+                self.pending_desktop_queue_removals
+                    .contains(&steer.queued_id)
+                    || self
+                        .pending_desktop_queue_writes
+                        .get(&session_id)
+                        .is_some_and(|writes| {
+                            writes.iter().any(|write| write.id == steer.queued_id)
+                        })
+            });
+        let ready = take_ready_deferred_steers(session, &mut deferred, can_deliver);
+        if !deferred.is_empty() {
+            self.deferred_steers.insert(session_id, deferred);
+        }
         for queued_id in ready {
             self.steer_queued_message(session_id, queued_id, cx);
         }
@@ -8194,7 +8221,12 @@ impl Waku {
             return;
         }
         let restore_position = persist_follow_up && message.durable;
-        self.append_queued_follow_up(session_id, message, restore_position);
+        self.append_queued_follow_up(
+            session_id,
+            message,
+            restore_position,
+            !persist_follow_up,
+        );
         self.save();
         cx.notify();
     }
@@ -8204,6 +8236,7 @@ impl Waku {
         session_id: Uuid,
         message: QueuedMessage,
         restore_position: bool,
+        show_steer_preview: bool,
     ) {
         if let Some(session) = self.state.session_mut(session_id) {
             // A user's follow-up outranks an automatic goal reminder: pull
@@ -8221,6 +8254,9 @@ impl Waku {
                     .any(|queued| queued.id == message.id)
                     && !session.messages.iter().any(|sent| sent.id == message.id))
             {
+                if show_steer_preview {
+                    append_queued_steer_preview(session, &message);
+                }
                 if restore_position {
                     // The head was removed to attempt delivery, but another
                     // turn or attachment won the race. It is still first.
@@ -8272,7 +8308,7 @@ impl Waku {
                     waku.pending_desktop_queue_writes.remove(&session_id);
                 }
                 match result {
-                    Ok(()) => waku.append_queued_follow_up(session_id, message, false),
+                    Ok(()) => waku.append_queued_follow_up(session_id, message, false, false),
                     Err(error) => {
                         let project_id = waku
                             .state
@@ -8314,29 +8350,10 @@ impl Waku {
     pub(super) fn enqueue_steer_follow_up_submission(
         &mut self,
         session_id: Uuid,
-        mut submission: ComposerSubmission,
+        submission: ComposerSubmission,
         cx: &mut Context<Self>,
     ) {
-        let queued_id = submission.queued_id.unwrap_or_else(Uuid::new_v4);
-        submission.queued_id = Some(queued_id);
         self.park_follow_up_submission(session_id, submission, false, cx);
-        let Some(session) = self.state.session_mut(session_id) else {
-            return;
-        };
-        let Some(queued) = session
-            .queued_messages
-            .iter()
-            .find(|queued| queued.id == queued_id)
-            .cloned()
-        else {
-            return;
-        };
-        if !append_queued_steer_preview(session, &queued) {
-            return;
-        }
-        session.updated_at = unix_time();
-        self.save();
-        cx.notify();
     }
 
     pub(super) fn remove_queued_message(
@@ -8629,12 +8646,11 @@ impl Waku {
         self.steer_session_submission(session_id, submission, cx);
     }
 
-    /// Activate the same action as the oldest queued row's Steer control.
-    /// When that control is unavailable, leave the queue untouched rather
-    /// than removing and re-queueing its first message at the back.
+    /// Activate the same action as the oldest queued row's Steer control,
+    /// including while the active turn is temporarily unable to receive it.
     pub(super) fn steer_oldest_queued_message(&mut self, cx: &mut Context<Self>) {
         let Some((session_id, message_id)) = self.composer_session().and_then(|session| {
-            if !self.session_can_steer(session) {
+            if !self.session_can_request_steer(session) {
                 return None;
             }
             // A hidden queue entry is provider-facing text, not a follow-up
@@ -8656,6 +8672,7 @@ impl Waku {
 
     /// Start the next eligible follow-up once the session and runtime are ready.
     pub(super) fn drain_queued_message(&mut self, session_id: Uuid, cx: &mut Context<Self>) {
+        self.retry_deferred_steers(session_id, cx);
         if self.response_fork_preparations.contains_key(&session_id)
             || self.provider_switch_in_flight.contains(&session_id)
             || self.pending_desktop_queue_writes.contains_key(&session_id)
@@ -8698,7 +8715,8 @@ impl Waku {
             self.defer_queue_drain(session_id);
             return;
         }
-        if session.is_busy()
+        if session.archived_at.is_some()
+            || session.is_busy()
             || session.queued_messages.is_empty()
             || self.ending_checkpoint_pending(session_id)
             // Messages parked behind a control-initiated provider start stay
@@ -9885,7 +9903,6 @@ impl Waku {
                 .pending_events
                 .retain(|event| matches!(event, DriverEvent::BackgroundWork(_)));
             runtime.pending_steers.clear();
-            runtime.deferred_steers.clear();
             runtime.stream_remeasure_pending = false;
             runtime.stream_phase = None;
             runtime.pending_permission = None;
@@ -10558,15 +10575,15 @@ impl Waku {
                 {
                     self.apply_session_options(session_id, cx);
                 }
-                if runtime_changed {
-                    self.retry_deferred_steers(session_id, cx);
-                }
             } else {
                 // Another client can already have started a successor. Drop
                 // the old subscription and check now: its catalog update may
                 // have arrived while the old handle still owned our status.
                 drop(runtime);
                 self.start_runtime_attachment(session_id, cx);
+            }
+            if self.deferred_steers.contains_key(&session_id) {
+                self.retry_deferred_steers(session_id, cx);
             }
             changed |= runtime_changed || background_changed;
             persisted_state_changed |= runtime_changed;

@@ -5887,13 +5887,8 @@ impl Waku {
             return None;
         }
         let theme = Theme::current(cx);
-        let steerable = self.session_can_steer(session)
-            || (!session.is_busy() && Self::latest_turn_was_user_stopped(session))
-            || (session.is_busy()
-                && self
-                    .runtimes
-                    .get(&session.id)
-                    .is_some_and(|runtime| runtime.driver.supports_steer()));
+        let steerable = self.session_can_request_steer(session)
+            || (!session.is_busy() && Self::latest_turn_was_user_stopped(session));
         let mut list = div().flex().flex_col().py(px(4.0));
         // Painted rows, not message indices: hidden entries leave gaps, and
         // the card's overflow_hidden clips to a rectangle rather than its

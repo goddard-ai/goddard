@@ -393,6 +393,15 @@ fn task_views_handoff_recovers_hidden_output_and_fences_stale_saves() {
 
     let mut queued = crate::model::QueuedMessage::new("also this");
     queued.display_content = Some("steer presentation".into());
+    {
+        let mut state = backend.task_state.lock();
+        let task = state.session_mut(session_id).unwrap();
+        task.queued_messages.push(queued.clone());
+        let mut preview = crate::model::Message::new(MessageRole::User, queued.content.clone());
+        preview.id = queued.id;
+        task.messages.push(preview);
+        backend.task_store.save(&mut state).unwrap();
+    }
     let steer = || {
         backend
             .handle(

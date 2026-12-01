@@ -949,7 +949,7 @@ impl Waku {
                 }
                 let preview =
                     submission_id.and_then(|id| self.take_employee_prompt_preview(session_id, id));
-                if submission_id.is_some_and(|id| {
+                if let Some(id) = submission_id.filter(|id| {
                     self.state
                         .sessions
                         .iter()
@@ -958,10 +958,14 @@ impl Waku {
                             session
                                 .messages
                                 .iter()
-                                .any(|message| message.id == id && message.turn_id.is_some())
+                                .any(|message| message.id == *id && message.turn_id.is_some())
                         })
                 }) {
                     take_steer_submission(runtime, submission_id, &message);
+                    if let Some(session) = self.state.session_mut(session_id) {
+                        session.queued_messages.retain(|queued| queued.id != id);
+                    }
+                    self.queued_annotations.remove(&id);
                     return true;
                 }
                 let queued_submission = self
@@ -1093,16 +1097,14 @@ impl Waku {
             DriverEvent::SteerRejected {
                 submission_id,
                 message,
-                reason,
-                reason_i18n,
                 hidden,
+                ..
             } => {
                 // A hidden context steer is the daemon's own delivery — it
                 // retries on the next prompt, so no toast and no queue entry.
                 if hidden {
                     return true;
                 }
-                let reason = reason_i18n.map(|i18n| i18n.render()).unwrap_or(reason);
                 let preview =
                     submission_id.and_then(|id| self.take_employee_prompt_preview(session_id, id));
                 let mut submission = take_steer_submission(runtime, submission_id, &message)
@@ -1143,12 +1145,6 @@ impl Waku {
                     if !already_queued {
                         self.enqueue_steer_follow_up_submission(session_id, submission, cx);
                     }
-                    if self.state.selected_session == Some(session_id) {
-                        self.show_toast(tr!(
-                            "session.steer_rejected",
-                            error = compact_driver_error(&reason)
-                        ));
-                    }
                 } else if settled_cleanly {
                     // The turn settled before the steer arrived; run the
                     // message as a fresh turn instead of losing it. Submission
@@ -1157,16 +1153,15 @@ impl Waku {
                     // events are handled — an inline submit would spawn a
                     // second driver process only to have it clobbered when the
                     // drain re-inserts the detached runtime.
-                    if already_queued {
-                        if allow_queue_drain {
-                            self.pending_queue_drains.push(session_id);
-                        }
-                    } else if let Some(session) = self.state.session_mut(session_id) {
+                    if !already_queued
+                        && let Some(session) = self.state.session_mut(session_id)
+                    {
                         let annotations = std::mem::take(&mut submission.annotations);
                         let queued = submission.into_queued_message();
                         if !annotations.is_empty() {
                             self.queued_annotations.insert(queued.id, annotations);
                         }
+                        super::runtime::append_queued_steer_preview(session, &queued);
                         session.queued_messages.insert(0, queued);
                     }
                     if allow_queue_drain {
@@ -1177,7 +1172,7 @@ impl Waku {
                     // the steer landed. Keep the message visible and
                     // user-controlled instead of auto-running it.
                     if !already_queued {
-                        self.enqueue_follow_up_submission(session_id, submission, cx);
+                        self.enqueue_steer_follow_up_submission(session_id, submission, cx);
                     }
                 }
             }

@@ -1767,8 +1767,6 @@ struct SessionRuntime {
     /// Presentation metadata for steering messages awaiting the provider's
     /// accepted/rejected acknowledgement, in transport order.
     pending_steers: VecDeque<ComposerSubmission>,
-    /// Unsent steers waiting for a safe phase of their original turn.
-    deferred_steers: VecDeque<runtime::DeferredSteer>,
     stream_phase: Option<StreamPhase>,
     /// Last server-confirmed detail mode. None denotes legacy/friend streams.
     detail_visible: Option<bool>,
@@ -3479,6 +3477,8 @@ pub struct Waku {
     /// being collected; it then reuses the runtime after the event drain has
     /// re-inserted it.
     pending_queue_drains: Vec<Uuid>,
+    /// Unsent steering requests belong to the task while its driver attaches.
+    deferred_steers: HashMap<Uuid, VecDeque<runtime::DeferredSteer>>,
     /// Queue entries explicitly selected to start a turn after Stop.
     stopped_queue_sends: HashMap<Uuid, HashSet<Uuid>>,
     /// Sessions whose retained driver is still settling the cancelled turn on
@@ -7957,6 +7957,7 @@ impl Waku {
                 escape_stop_confirmation: EscapeStopConfirmation::default(),
                 response_fork_preparations: HashMap::new(),
                 pending_queue_drains: Vec::new(),
+                deferred_steers: HashMap::new(),
                 stopped_queue_sends: HashMap::new(),
                 cancel_drains: HashMap::new(),
                 pending_workspace_cleanups: intent_workspace_cleanups,

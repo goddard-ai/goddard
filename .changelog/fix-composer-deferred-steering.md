@@ -1,0 +1,1 @@
+- Desktop steering prompts appear in the transcript immediately, even while the provider connects, and reach the agent at the first available opportunity.

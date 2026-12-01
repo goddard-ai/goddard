@@ -725,11 +725,11 @@ fn deferred_steers_deliver_once_in_order_when_text_yields_to_tools() {
     let turn_id = session.active_turn_id().unwrap();
     let mut deferred = std::collections::VecDeque::from([
         DeferredSteer {
-            turn_id,
+            turn_id: Some(turn_id),
             queued_id: first.id,
         },
         DeferredSteer {
-            turn_id,
+            turn_id: Some(turn_id),
             queued_id: second.id,
         },
     ]);
@@ -740,16 +740,42 @@ fn deferred_steers_deliver_once_in_order_when_text_yields_to_tools() {
 
     // Preview rows must not hide the still-streaming assistant message.
     assert!(!session_accepts_immediate_steer(&session));
-    assert!(take_ready_deferred_steers(&session, &mut deferred).is_empty());
+    assert!(take_ready_deferred_steers(&session, &mut deferred, true).is_empty());
 
     // A new reasoning/tool step closes the text segment without ending the turn.
     session.messages[1].streaming = false;
     assert_eq!(
-        take_ready_deferred_steers(&session, &mut deferred),
+        take_ready_deferred_steers(&session, &mut deferred, true),
         expected
     );
-    assert!(take_ready_deferred_steers(&session, &mut deferred).is_empty());
+    assert!(take_ready_deferred_steers(&session, &mut deferred, true).is_empty());
     assert_eq!(session.active_turn_id(), Some(turn_id));
+}
+
+#[test]
+fn a_steer_requested_before_attachment_waits_for_the_driver_and_first_turn() {
+    let mut session = AgentSession::new(Uuid::new_v4(), ProviderKind::Devin);
+    session.status = SessionStatus::Connecting;
+    let queued = QueuedMessage::new("focus on the failing test");
+    let queued_id = queued.id;
+    session.queued_messages.push(queued);
+    let mut deferred = VecDeque::from([DeferredSteer {
+        turn_id: None,
+        queued_id,
+    }]);
+
+    assert!(take_ready_deferred_steers(&session, &mut deferred, false).is_empty());
+    session.begin_turn("inspect the project");
+    session.mark_active_turn_provider_started();
+    session.status = SessionStatus::Working;
+    assert!(take_ready_deferred_steers(&session, &mut deferred, false).is_empty());
+    assert_eq!(deferred[0].turn_id, session.active_turn_id());
+
+    assert_eq!(
+        take_ready_deferred_steers(&session, &mut deferred, true),
+        [queued_id]
+    );
+    assert!(take_ready_deferred_steers(&session, &mut deferred, true).is_empty());
 }
 
 #[test]
@@ -762,31 +788,31 @@ fn deferred_steers_do_not_survive_queue_removal_or_a_new_turn() {
     let turn_id = session.active_turn_id().unwrap();
     let mut deferred = std::collections::VecDeque::from([
         DeferredSteer {
-            turn_id,
+            turn_id: Some(turn_id),
             queued_id: Uuid::new_v4(),
         },
         DeferredSteer {
-            turn_id,
+            turn_id: Some(turn_id),
             queued_id: queued.id,
         },
     ]);
     session.queued_messages.push(queued);
     session.turns.last_mut().unwrap().status = TurnStatus::Interrupted;
-    assert!(take_ready_deferred_steers(&session, &mut deferred).is_empty());
+    assert!(take_ready_deferred_steers(&session, &mut deferred, true).is_empty());
     assert!(deferred.is_empty());
 
     session.begin_turn("next task");
     session.mark_active_turn_provider_started();
     deferred.push_back(DeferredSteer {
-        turn_id,
+        turn_id: Some(turn_id),
         queued_id: session.queued_messages[0].id,
     });
-    assert!(take_ready_deferred_steers(&session, &mut deferred).is_empty());
+    assert!(take_ready_deferred_steers(&session, &mut deferred, true).is_empty());
     deferred.push_back(DeferredSteer {
-        turn_id: session.active_turn_id().unwrap(),
+        turn_id: session.active_turn_id(),
         queued_id: Uuid::new_v4(),
     });
-    assert!(take_ready_deferred_steers(&session, &mut deferred).is_empty());
+    assert!(take_ready_deferred_steers(&session, &mut deferred, true).is_empty());
     assert!(deferred.is_empty());
 }
 
@@ -11082,7 +11108,6 @@ mod live_employee_approvals {
             events: receiver,
             pending_events: VecDeque::new(),
             pending_steers: VecDeque::new(),
-            deferred_steers: VecDeque::new(),
             stream_phase: None,
             detail_visible: None,
             pending_reasoning_newlines: 0,
@@ -11140,6 +11165,100 @@ mod live_employee_approvals {
             std::thread::sleep(Duration::from_millis(10));
             vcx.run_until_parked();
         }
+    }
+
+    #[gpui::test]
+    fn a_queued_steer_keeps_its_transcript_identity_through_attachment(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.clone());
+        let mut session = AgentSession::new(project.id, ProviderKind::Codex);
+        session.begin_turn("inspect the project");
+        session.detail_loaded = true;
+        session.status = SessionStatus::Connecting;
+        let session_id = session.id;
+        let runtime_id = Uuid::new_v4();
+        let daemon = FakeDaemon::start(
+            dir,
+            project,
+            vec![session.clone()],
+            boss_state(None, Vec::new()),
+        );
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor.clone());
+        let queued_id = update_app(vcx, &view, |waku, _, cx| {
+            waku.state.sessions = vec![session];
+            waku.runtime_attach_pending.insert(session_id);
+            for prompt in ["cancel this", "keep this"] {
+                waku.steer_session_submission(
+                    session_id,
+                    ComposerSubmission::plain(prompt.into()),
+                    cx,
+                );
+            }
+            let queued = &waku.state.sessions[0].queued_messages;
+            let (cancel, keep) = (queued[0].id, queued[1].id);
+            let preview = waku.state.sessions[0].messages.last().unwrap();
+            assert_eq!(preview.id, keep);
+            assert_eq!(preview.content, "keep this");
+            assert_eq!(preview.turn_id, None);
+            waku.remove_queued_message(session_id, cancel, cx);
+            let runtime = attach_runtime(waku, &supervisor, session_id, runtime_id);
+            waku.runtimes.insert(session_id, runtime);
+            waku.runtime_attach_pending.remove(&session_id);
+            waku.drain_driver_events(cx);
+            assert!(waku.runtimes[&session_id].pending_steers.is_empty());
+            keep
+        });
+        daemon.send_event(
+            session_id,
+            runtime_id,
+            1,
+            waku_protocol::event_to_wire(DriverEvent::TurnStarted).unwrap(),
+        );
+        wait_for(vcx, &view, |_| {
+            daemon
+                .commands_for(session_id)
+                .iter()
+                .any(|command| matches!(command, Command::Steer { .. }))
+        });
+        let delivered: Vec<_> = daemon
+            .commands_for(session_id)
+            .into_iter()
+            .filter_map(|command| match command {
+                Command::Steer {
+                    prompt,
+                    queued_message,
+                    ..
+                } => Some((prompt, queued_message.unwrap().id)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(delivered, [(String::from("keep this"), queued_id)]);
+        daemon.send_event(
+            session_id,
+            runtime_id,
+            2,
+            waku_protocol::event_to_wire(DriverEvent::SteerAccepted {
+                submission_id: Some(queued_id),
+                message: "keep this".into(),
+                sent_by_task: None,
+                hidden: false,
+                report_trigger: None,
+            })
+            .unwrap(),
+        );
+        wait_for(vcx, &view, |waku| {
+            waku.state.sessions.iter().any(|session| {
+                session.id == session_id
+                    && session.queued_messages.is_empty()
+                    && session
+                        .messages
+                        .iter()
+                        .any(|message| message.id == queued_id && message.turn_id.is_some())
+            })
+        });
     }
 
     #[gpui::test]

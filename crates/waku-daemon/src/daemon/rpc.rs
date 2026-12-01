@@ -103,23 +103,23 @@ impl WakuBackend {
             "task is archived; reopen it before steering"
         );
 
-        if let Some(existing) = session
-            .messages
+        let queued_entry = session
+            .queued_messages
             .iter()
-            .find(|message| message.id == queued.id)
-        {
+            .find(|entry| entry.id == queued.id);
+        if let Some(existing) = session.messages.iter().find(|message| message.id == queued.id) {
             anyhow::ensure!(
                 existing.role == crate::model::MessageRole::User
                     && (queued.durable || existing.content == queued.content),
                 "steer submission id was reused with different content"
             );
-            return Ok((queued.id, false));
+            // Desktop can save a preview before its deferred steer reaches
+            // the daemon. Only an accepted message settles that queue entry.
+            if existing.turn_id.is_some() || queued_entry.is_none() {
+                return Ok((queued.id, false));
+            }
         }
-        if let Some(existing) = session
-            .queued_messages
-            .iter()
-            .find(|message| message.id == queued.id)
-        {
+        if let Some(existing) = queued_entry {
             anyhow::ensure!(
                 (existing.durable && queued.durable)
                     || (existing.content == queued.content

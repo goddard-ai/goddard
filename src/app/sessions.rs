@@ -3000,6 +3000,7 @@ impl Waku {
             return;
         }
         self.pending_session_cancels.remove(&session_id);
+        self.deferred_steers.remove(&session_id);
         // A task's side chats are not independent sessions — closing or
         // archiving their parent deletes them with it.
         for child_id in self.side_chat_descendants(session_id) {
@@ -7686,6 +7687,7 @@ impl Waku {
         cx: &mut Context<Self>,
     ) -> bool {
         self.pending_runtime_operations.remove(&session_id);
+        self.deferred_steers.remove(&session_id);
         let has_active_turn = self
             .state
             .sessions
@@ -7784,6 +7786,7 @@ impl Waku {
     pub(super) fn cancel_session_turn_inner(&mut self, session_id: Uuid, cx: &mut Context<Self>) {
         self.cancel_rush_resume(session_id);
         self.escape_stop_confirmation.clear();
+        self.deferred_steers.remove(&session_id);
         self.pending_queue_drains.retain(|id| *id != session_id);
         self.stopped_queue_sends.remove(&session_id);
         if !self.runtimes.contains_key(&session_id)
