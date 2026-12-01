@@ -5444,6 +5444,7 @@ impl Waku {
         cx: &mut Context<Self>,
     ) {
         self.settings_page = None;
+        self.release_html_wireframe_keyboard(cx);
         // With a side chat open, ⌘L hands focus between its composer and the
         // main one. Elsewhere it keeps its original main-composer behavior.
         let focus_handle = self

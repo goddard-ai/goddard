@@ -24,11 +24,12 @@
 //!
 //! [`Waku`]: crate::app::Waku
 
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 
 use gpui::{
     App, Context, Div, Entity, FocusHandle, Focusable, HitboxBehavior, IntoElement, ObjectFit,
-    Render, SharedString, Stateful, Subscription, Window, canvas, div, img, prelude::*, px,
+    Render, SharedString, Stateful, Subscription, WeakFocusHandle, Window, canvas, div, img,
+    prelude::*, px,
 };
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use gpui::{AsyncApp, ForegroundExecutor, WeakEntity};
@@ -1228,6 +1229,9 @@ impl gpui::EventEmitter<WireframeEvent> for BrowserView {}
 pub struct BrowserView {
     /// Trusted shell for a static wireframe; isolated from ordinary browsing.
     preview_html: Option<String>,
+    /// Only an explicit edit in the trusted shell may own the preview keyboard.
+    wireframe_keyboard: Rc<Cell<Option<u64>>>,
+    wireframe_return_focus: Option<WeakFocusHandle>,
     focus_handle: FocusHandle,
     address: Entity<TextInput>,
     host: Option<Rc<WebviewHost>>,
@@ -1344,13 +1348,16 @@ impl BrowserView {
                 // focus through that.
                 let focused_elsewhere = window.is_window_active() && window.focused(cx).is_some();
                 let _ = view.update(cx, |this: &mut Self, cx| {
-                    if focused_elsewhere
-                        && this
+                    if focused_elsewhere {
+                        if this.preview_html.is_some() {
+                            this.release_wireframe_keyboard(cx);
+                        } else if this
                             .host
                             .as_ref()
                             .is_some_and(|host| host.native_focus_within())
-                    {
-                        this.reclaim_native_keyboard(cx);
+                        {
+                            this.reclaim_native_keyboard(cx);
+                        }
                     }
                 });
             }
@@ -1359,6 +1366,8 @@ impl BrowserView {
         let mut this = Self {
             navigation_requested: preview_html.is_some(),
             preview_html,
+            wireframe_keyboard: Rc::default(),
+            wireframe_return_focus: None,
             focus_handle,
             address,
             host: None,
@@ -1392,6 +1401,65 @@ impl BrowserView {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         if let Some(host) = &self.host {
             let _ = host.webview.evaluate_script(script);
+        }
+    }
+
+    pub(crate) fn begin_wireframe_edit(
+        &mut self,
+        edit: u64,
+        shortcuts: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.wireframe_keyboard.replace(Some(edit)).is_none() {
+            self.wireframe_return_focus = window.focused(cx).map(|target| target.downgrade());
+        }
+        window.focus(&self.focus_handle, cx);
+        self.focus_page(cx);
+        self.wireframe_script(&format!(
+            "window.goddardWireframe?.grantKeyboard({edit}, {shortcuts});"
+        ));
+    }
+
+    pub(crate) fn end_wireframe_edit(
+        &mut self,
+        edit: u64,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Option<FocusHandle>> {
+        if self.wireframe_keyboard.get() != Some(edit) {
+            return None;
+        }
+        self.cancel_wireframe_edit(window, cx)
+    }
+
+    pub(crate) fn cancel_wireframe_edit(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Option<FocusHandle>> {
+        let restore =
+            self.wireframe_keyboard.get().is_some() && self.focus_handle.is_focused(window);
+        let target = self
+            .wireframe_return_focus
+            .take()
+            .and_then(|target| target.upgrade());
+        self.release_wireframe_keyboard(cx);
+        restore.then_some(target)
+    }
+
+    pub(crate) fn release_wireframe_keyboard(&mut self, cx: &mut Context<Self>) {
+        if let Some(edit) = self.wireframe_keyboard.take() {
+            self.wireframe_return_focus = None;
+            let view = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                if let Some(view) = view.upgrade() {
+                    view.read(cx).wireframe_script(&format!(
+                        "window.goddardWireframe?.revokeKeyboard({edit});"
+                    ));
+                }
+            });
+            self.reclaim_native_keyboard(cx);
         }
     }
 
@@ -1536,7 +1604,11 @@ impl BrowserView {
             .host
             .as_ref()
             .is_some_and(|host| host.native_focus_within());
-        if natively_focused {
+        if natively_focused && self.preview_html.is_some() {
+            if self.wireframe_keyboard.get().is_none() {
+                self.reclaim_native_keyboard(cx);
+            }
+        } else if natively_focused {
             let address_focused = self.address.read(cx).focus().is_focused(window);
             if address_focused && !user_gesture {
                 self.reclaim_native_keyboard(cx);
@@ -1763,11 +1835,22 @@ impl BrowserView {
     /// callbacks synchronously and this is reached from inside an entity
     /// update, so the native call takes the next executor turn.
     fn focus_page(&mut self, _cx: &mut Context<Self>) {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let wireframe_edit = self.preview_html.is_some().then(|| {
+            (
+                self.wireframe_keyboard.clone(),
+                self.wireframe_keyboard.get(),
+            )
+        });
         #[cfg(target_os = "macos")]
         if let Some(host) = self.host.clone() {
             _cx.foreground_executor()
                 .spawn(async move {
-                    let _ = host.webview.focus();
+                    if wireframe_edit
+                        .is_none_or(|(current, edit)| edit.is_some() && current.get() == edit)
+                    {
+                        let _ = host.webview.focus();
+                    }
                 })
                 .detach();
         }
@@ -1777,7 +1860,11 @@ impl BrowserView {
         if let Some(host) = self.host.clone() {
             _cx.foreground_executor()
                 .spawn(async move {
-                    host.focus_page();
+                    if wireframe_edit
+                        .is_none_or(|(current, edit)| edit.is_some() && current.get() == edit)
+                    {
+                        host.focus_page();
+                    }
                 })
                 .detach();
         }
@@ -1852,8 +1939,11 @@ impl BrowserView {
         let show = surface_visible && has_page && !covered_by_snapshot;
         // AppKit leaves a hidden view as first responder, so a page focused at
         // the moment its tab is switched away would keep eating the keyboard.
-        if !show && host.native_focus_within() {
-            self.reclaim_native_keyboard(cx);
+        if !show {
+            self.release_wireframe_keyboard(cx);
+            if host.native_focus_within() {
+                self.reclaim_native_keyboard(cx);
+            }
         }
         host.set_visible(show);
     }
@@ -1923,7 +2013,14 @@ impl BrowserView {
             .as_ref()
             .is_some_and(|focus| *focus != self.focus_handle);
 
-        if natively_focused && window_focus_changed && focus_on_gpui_control {
+        if self.preview_html.is_some() {
+            if window_focus_changed && focus_on_gpui_control {
+                self.release_wireframe_keyboard(cx);
+            }
+            if natively_focused && self.wireframe_keyboard.get().is_none() {
+                self.reclaim_native_keyboard(cx);
+            }
+        } else if natively_focused && window_focus_changed && focus_on_gpui_control {
             self.reclaim_native_keyboard(cx);
         } else if native_became_focused && !window_focus_changed {
             if self.address.read(cx).focus().is_focused(window) {
@@ -1944,8 +2041,15 @@ impl BrowserView {
     fn reclaim_native_keyboard(&mut self, _cx: &mut Context<Self>) {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         if let Some(host) = self.host.clone() {
+            let wireframe_keyboard = self
+                .preview_html
+                .is_some()
+                .then(|| self.wireframe_keyboard.clone());
             _cx.foreground_executor()
                 .spawn(async move {
+                    if wireframe_keyboard.is_some_and(|keyboard| keyboard.get().is_some()) {
+                        return;
+                    }
                     #[cfg(target_os = "macos")]
                     host.release_native_focus();
                     #[cfg(target_os = "windows")]
@@ -2340,7 +2444,7 @@ impl BrowserView {
     #[cfg(target_os = "windows")]
     fn forward_page_input(
         host: Rc<WebviewHost>,
-        focus: FocusHandle,
+        browser_focus: Option<FocusHandle>,
         hitbox: gpui::Hitbox,
         window: &mut Window,
     ) {
@@ -2364,9 +2468,11 @@ impl BrowserView {
                 // time, so `reconcile_focus` never reads the click as the
                 // page stealing the keyboard from a control the user is
                 // still using.
-                window.focus(&focus, cx);
-                if !host.native_focus_within() {
-                    host.focus_page();
+                if let Some(focus) = &browser_focus {
+                    window.focus(focus, cx);
+                    if !host.native_focus_within() {
+                        host.focus_page();
+                    }
                 }
                 // Released automatically on the matching mouse up.
                 window.capture_pointer(hitbox.id);
@@ -2425,7 +2531,10 @@ impl BrowserView {
         #[cfg(target_os = "windows")]
         let input = self.host.clone();
         #[cfg(target_os = "windows")]
-        let focus = self.focus_handle.clone();
+        let focus = self
+            .preview_html
+            .is_none()
+            .then(|| self.focus_handle.clone());
         div()
             .flex_1()
             .min_h_0()
@@ -2650,20 +2759,9 @@ impl Render for BrowserView {
             .id("browser-surface")
             .track_focus(&self.focus_handle)
             .when(self.preview_html.is_some(), |element| {
-                element
-                    .tab_index(0)
-                    .focus_visible(|style| style.border_1().border_color(theme.info))
-                    .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                        if !event.keystroke.modifiers.modified()
-                            && matches!(event.keystroke.key.as_str(), "enter" | "space")
-                        {
-                            this.focus_page(cx);
-                            this.wireframe_script(
-                                "(document.querySelector('dialog[open] textarea') || document.querySelector('#screens'))?.focus();",
-                            );
-                            cx.stop_propagation();
-                        }
-                    }))
+                // GPUI's automatic mouse focus would otherwise run even when
+                // pointer forwarding left the WebView2 keyboard untouched.
+                element.capture_any_mouse_down(|_, window, _| window.prevent_default())
             })
             .key_context(if self.preview_html.is_some() {
                 "WireframePreview"
@@ -2689,6 +2787,14 @@ impl Render for BrowserView {
             .flex_col()
             .children(toolbar)
             .child(body)
+    }
+}
+
+impl Drop for BrowserView {
+    fn drop(&mut self) {
+        // Pending native work holds a clone of this token after the view is
+        // replaced during reload.
+        self.wireframe_keyboard.set(None);
     }
 }
 

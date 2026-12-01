@@ -8745,7 +8745,7 @@ impl Waku {
     /// single authority — tab switches, panel toggles, session switches, the
     /// settings page and overlay menus all funnel through here, so a webview
     /// can never linger over unrelated UI.
-    pub(super) fn sync_browser_webviews(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn sync_browser_webviews(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // With the scene overlay compositing GPUI's deferred draws above
         // native views, open menus never occlude the webview — the snapshot
         // swap is purely the fallback for a window where enabling it failed.
@@ -8775,10 +8775,19 @@ impl Waku {
                     && self.settings_page.is_none()
                     && self.right_panel_content_visible()
                     && self.right_panel_slide.is_none();
-                view.update(cx, |view, cx| {
-                    view.sync_native_state(visible, overlay_open, cx)
+                let restore = view.update(cx, |view, cx| {
+                    let restore = if visible {
+                        None
+                    } else {
+                        view.cancel_wireframe_edit(window, cx)
+                    };
+                    view.sync_native_state(visible, overlay_open, cx);
+                    restore
                 });
                 let refresh = visible && !preview.was_visible;
+                if let Some(target) = restore {
+                    self.restore_html_wireframe_focus(target, window, cx);
+                }
                 if let Some(preview) = self.html_wireframe_preview.as_mut() {
                     preview.was_visible = visible;
                 }

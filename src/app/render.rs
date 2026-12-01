@@ -662,7 +662,7 @@ impl Render for Waku {
         // whether each native browser webview belongs on screen this frame —
         // it floats above everything GPUI paints.
         self.show_pending_rush(window, cx);
-        self.sync_browser_webviews(cx);
+        self.sync_browser_webviews(window, cx);
         if self.fps_counter_visible {
             self.tick_fps(window);
         }

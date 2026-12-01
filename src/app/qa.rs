@@ -932,7 +932,7 @@ impl Waku {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        self.sync_browser_webviews(cx);
+        self.sync_browser_webviews(window, cx);
         self.schedule_time_label_wake(cx);
         let theme = Theme::current(cx);
         let qa = self.qa_window.as_ref().expect("QA window renderer");

@@ -21,7 +21,7 @@ const config = {
   // Bypass parser rejection deliberately: sandbox and CSP must protect the
   // preview independently of metadata validation.
   html: source.replace("</head>", `<style>aside { background-image: url('probe://blocked/css'); }</style><script>parent.authoredScriptRan=true</script></head>`)
-    .replace("</body>", `<img src="probe://blocked/image"></body>`),
+    .replace("</body>", `<img src="probe://blocked/image"><input id="mock-input"></body>`),
   screens: [{ id: "tasks", name: "Tasks populated", width: 960, height: 640,
     anchors: [{ id: "task-sidebar", label: "Task navigation" }] },
     { id: "empty", name: "No tasks yet", width: 960, height: 640, anchors: [] }],

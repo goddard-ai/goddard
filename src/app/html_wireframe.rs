@@ -2,6 +2,7 @@
 //! executor. The frame only reads a prepared browser entity or status.
 
 use super::*;
+use gpui::AsKeystroke as _;
 use waku_protocol::wireframe_comments::{WireframeCommentOperation as Op, WireframeCommentThread};
 use waku_protocol::wireframe_html::HtmlWireframe;
 
@@ -10,16 +11,17 @@ pub(super) struct Preview {
     pub stale: bool,
     view_state: Option<(String, serde_json::Value)>,
     pub path: String,
-    pub document: Option<HtmlWireframe>,
+    pub document: Option<Rc<HtmlWireframe>>,
     pub view: Option<Entity<BrowserView>>,
     pub error: Option<String>,
     pub theme: serde_json::Value,
     pub task: Uuid,
-    pub threads: Vec<WireframeCommentThread>,
+    pub threads: Rc<Vec<WireframeCommentThread>>,
     pub requests: u64,
     in_flight: bool,
     refresh_pending: bool,
     pub was_visible: bool,
+    ready: bool,
     queued: VecDeque<(Op, Option<String>)>,
 }
 
@@ -37,6 +39,15 @@ enum Action {
     Ready,
     ViewState {
         state: serde_json::Value,
+    },
+    StartEditing {
+        edit: u64,
+    },
+    StopEditing {
+        edit: u64,
+    },
+    FocusComposer {
+        edit: u64,
     },
     Add {
         screen: String,
@@ -118,6 +129,50 @@ fn shell(
         .replace("{{config}}", &config)
 }
 
+fn focus_composer_shortcuts(window: &Window) -> String {
+    let context = gpui::KeyContext::parse("WireframePreview").expect("wireframe key context");
+    let bindings = window
+        .bindings_for_action_in_context(&FocusComposer, context)
+        .into_iter()
+        .map(|binding| {
+            binding
+                .keystrokes()
+                .iter()
+                .map(|stroke| {
+                    let stroke = stroke.as_keystroke();
+                    serde_json::json!({
+                        "key": stroke.key,
+                        "control": stroke.modifiers.control,
+                        "alt": stroke.modifiers.alt,
+                        "shift": stroke.modifiers.shift,
+                        "platform": stroke.modifiers.platform,
+                        "function": stroke.modifiers.function,
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    script_json(&serde_json::json!(bindings))
+}
+
+fn wireframe_menu_item(
+    view: &WeakEntity<BrowserView>,
+    label: impl Into<SharedString>,
+    method: &'static str,
+    argument: serde_json::Value,
+) -> MenuItem {
+    let view = view.clone();
+    let script = format!(
+        "window.goddardWireframe?.{method}({});",
+        script_json(&argument)
+    );
+    MenuItem::new(label, move |_, cx| {
+        if let Some(view) = view.upgrade() {
+            view.read(cx).wireframe_script(&script);
+        }
+    })
+}
+
 impl Waku {
     pub(super) fn refresh_html_wireframe_comments(&mut self, cx: &mut Context<Self>) {
         if let Some(preview) = &self.html_wireframe_preview {
@@ -158,7 +213,7 @@ impl Waku {
         let Some(preview) = self
             .html_wireframe_preview
             .as_ref()
-            .filter(|p| p.path == path)
+            .filter(|p| !p.stale && p.path == path)
         else {
             return false;
         };
@@ -232,11 +287,12 @@ impl Waku {
                 view: None,
                 error: None,
                 theme: variables.clone(),
-                threads: Vec::new(),
+                threads: Rc::default(),
                 requests: 0,
                 in_flight: false,
                 refresh_pending: false,
                 was_visible: false,
+                ready: false,
                 queued: VecDeque::new(),
             });
             let weak = cx.entity().downgrade();
@@ -262,7 +318,18 @@ impl Waku {
                 }
             }
             if let Some(view) = &preview.view {
-                return div().flex_1().min_h_0().child(view.clone());
+                let view = view.clone();
+                let toolbar = preview
+                    .ready
+                    .then(|| self.render_html_wireframe_toolbar(cx))
+                    .flatten();
+                return div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .children(toolbar)
+                    .child(view);
             }
             if let Some(error) = &preview.error {
                 return div()
@@ -275,6 +342,154 @@ impl Waku {
             .p(px(24.0))
             .text_color(theme.text_secondary)
             .child(tr!("files.loading"))
+    }
+
+    fn render_html_wireframe_toolbar(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let preview = self.html_wireframe_preview.as_ref()?;
+        let document = preview.document.as_ref()?.clone();
+        let view = preview.view.as_ref()?.downgrade();
+        let state = preview.view_state.as_ref().map(|(_, state)| state);
+        let screen = state.and_then(|state| state["screen"].as_str());
+        let comment_mode = state
+            .and_then(|state| state["commentMode"].as_bool())
+            .unwrap_or(false);
+        let index = document
+            .screens()
+            .iter()
+            .position(|item| Some(item.id.as_str()) == screen)
+            .unwrap_or(0);
+        let current = document.screens().get(index)?;
+        let theme = Theme::current(cx);
+        let toolbar = div()
+            .flex()
+            .flex_none()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.0))
+            .px(px(8.0))
+            .py(px(4.0))
+            .border_b_1()
+            .border_color(theme.border_subtle);
+        let screen_return_focus = RefCell::new(None);
+        let screens =
+            self.menu_handle_with("html-wireframe-screen", cx, move |open, window, cx| {
+                if open {
+                    screen_return_focus.replace(window.focused(cx).map(|focus| focus.downgrade()));
+                } else if let Some(focus) =
+                    screen_return_focus.take().and_then(|focus| focus.upgrade())
+                {
+                    window.focus(&focus, cx);
+                }
+            });
+        let screen_document = document.clone();
+        let screen_view = view.clone();
+        let annotations = self.menu_handle("html-wireframe-annotate", cx);
+        let comments = self.menu_handle("html-wireframe-comments", cx);
+        let annotate_view = view.clone();
+        let screen_name = current.name.clone();
+        let threads = preview.threads.clone();
+        Some(
+            toolbar
+                .child(
+                    div()
+                        .id("html-wireframe-screen-picker")
+                        .flex_1()
+                        .min_w_0()
+                        .capture_any_mouse_down(|_, window, _| window.prevent_default())
+                        .child(dropdown_menu(
+                            crate::ui::MenuChip::new("html-wireframe-screen")
+                                .label(screen_name)
+                                .selected(screens.is_open()),
+                            "html-wireframe-screen-menu",
+                            &screens,
+                            MenuAlign::BelowLeft,
+                            move |_| {
+                                screen_document
+                                    .screens()
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(item_index, item)| {
+                                        wireframe_menu_item(
+                                            &screen_view,
+                                            item.name.clone(),
+                                            "selectScreen",
+                                            serde_json::json!(item.id),
+                                        )
+                                        .selected(item_index == index)
+                                    })
+                                    .collect()
+                            },
+                        )),
+                )
+                .child(dropdown_menu(
+                    crate::ui::MenuChip::new("html-wireframe-annotate")
+                        .label("Add comment")
+                        .selected(comment_mode || annotations.is_open()),
+                    "html-wireframe-annotate-menu",
+                    &annotations,
+                    MenuAlign::BelowRight,
+                    move |_| {
+                        let mut items = vec![
+                            wireframe_menu_item(
+                                &annotate_view,
+                                if comment_mode {
+                                    "Stop selecting an element"
+                                } else {
+                                    "Select an element in the preview"
+                                },
+                                "setCommentMode",
+                                serde_json::json!(!comment_mode),
+                            ),
+                            wireframe_menu_item(
+                                &annotate_view,
+                                "Screen comment",
+                                "startComment",
+                                serde_json::Value::Null,
+                            ),
+                        ];
+                        items.extend(document.screens()[index].anchors.iter().map(|anchor| {
+                            wireframe_menu_item(
+                                &annotate_view,
+                                anchor.label.clone(),
+                                "startComment",
+                                serde_json::json!(anchor.id),
+                            )
+                        }));
+                        items
+                    },
+                ))
+                .child(dropdown_menu(
+                    crate::ui::MenuChip::new("html-wireframe-comments")
+                        .label("Comments")
+                        .selected(comments.is_open()),
+                    "html-wireframe-comments-menu",
+                    &comments,
+                    MenuAlign::BelowRight,
+                    move |_| {
+                        if threads.is_empty() {
+                            return vec![
+                                MenuItem::new("No comments yet", |_, _| {}).disabled(true),
+                            ];
+                        }
+                        threads
+                            .iter()
+                            .map(|thread| {
+                                let title = if thread.unread {
+                                    format!("Unread · {}", thread.label)
+                                } else {
+                                    thread.label.clone()
+                                };
+                                wireframe_menu_item(
+                                    &view,
+                                    title,
+                                    "selectThread",
+                                    serde_json::json!(thread.id),
+                                )
+                            })
+                            .collect()
+                    },
+                )),
+        )
     }
 
     fn prepare_html_wireframe(&mut self, source: String, generation: Uuid, cx: &mut Context<Self>) {
@@ -313,14 +528,24 @@ impl Waku {
                         Ok((document, html)) => {
                             let view = cx.new(|cx| BrowserView::new_wireframe(html, window, cx));
                             let subscribed_path = preview.path.clone();
-                            cx.subscribe(
+                            cx.subscribe_in(
                                 &view,
-                                move |this, _, event: &crate::browser::WireframeEvent, cx| {
-                                    this.html_wireframe_event(&subscribed_path, &event.0, cx);
+                                window,
+                                move |this,
+                                      _,
+                                      event: &crate::browser::WireframeEvent,
+                                      window,
+                                      cx| {
+                                    this.html_wireframe_event(
+                                        &subscribed_path,
+                                        &event.0,
+                                        window,
+                                        cx,
+                                    );
                                 },
                             )
                             .detach();
-                            preview.document = Some(document);
+                            preview.document = Some(Rc::new(document));
                             preview.view = Some(view);
                         }
                         Err(error) => preview.error = Some(error),
@@ -332,7 +557,13 @@ impl Waku {
         .detach();
     }
 
-    fn html_wireframe_event(&mut self, path: &str, message: &str, cx: &mut Context<Self>) {
+    fn html_wireframe_event(
+        &mut self,
+        path: &str,
+        message: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Ok(envelope) = serde_json::from_str::<Envelope>(message) else {
             return;
         };
@@ -353,9 +584,46 @@ impl Waku {
         }
         if let Action::ViewState { state } = envelope.action {
             if let Some(preview) = &mut self.html_wireframe_preview {
+                let previous = preview.view_state.as_ref().map(|(_, state)| state);
+                let toolbar_changed = previous.is_none_or(|previous| {
+                    previous["screen"] != state["screen"]
+                        || previous["commentMode"] != state["commentMode"]
+                });
                 preview.view_state = Some((envelope.document, state));
+                if toolbar_changed {
+                    cx.notify();
+                }
             }
             return;
+        }
+        match envelope.action {
+            Action::StartEditing { edit } => {
+                if preview.was_visible
+                    && self.html_wireframe_visible(path)
+                    && window.is_window_active()
+                {
+                    if let Some(view) = &preview.view {
+                        let shortcuts = focus_composer_shortcuts(window);
+                        view.update(cx, |view, cx| {
+                            view.begin_wireframe_edit(edit, shortcuts, window, cx)
+                        });
+                    }
+                }
+                return;
+            }
+            Action::StopEditing { edit } | Action::FocusComposer { edit } => {
+                if let Some(target) = preview.view.as_ref().and_then(|view| {
+                    view.update(cx, |view, cx| view.end_wireframe_edit(edit, window, cx))
+                }) {
+                    if matches!(envelope.action, Action::FocusComposer { .. }) {
+                        self.focus_composer_action(&FocusComposer, window, cx);
+                    } else {
+                        self.restore_html_wireframe_focus(target, window, cx);
+                    }
+                }
+                return;
+            }
+            _ => {}
         }
         if matches!(envelope.action, Action::Stage { .. }) {
             if self.composer_session_id() != Some(preview.task) {
@@ -372,6 +640,8 @@ impl Waku {
                         self.composer
                             .update(cx, |composer, cx| composer.insert_text(&text, cx));
                     }
+                    self.release_html_wireframe_keyboard(cx);
+                    window.focus(&self.composer.read(cx).focus(), cx);
                     cx.notify();
                 }
             }
@@ -385,6 +655,10 @@ impl Waku {
                     script_json(&preview.theme)
                 ));
             }
+            if let Some(preview) = &mut self.html_wireframe_preview {
+                preview.ready = true;
+            }
+            cx.notify();
         }
         let (operation, request) = match envelope.action {
             Action::Add {
@@ -412,9 +686,35 @@ impl Waku {
             Action::Read { thread, message } => (Op::Read { thread, message }, None),
             Action::Resolve { thread, resolved } => (Op::Resolve { thread, resolved }, None),
             Action::Ready => (Op::List { offset: 0 }, None),
-            Action::Stage { .. } | Action::ViewState { .. } => return,
+            Action::Stage { .. }
+            | Action::ViewState { .. }
+            | Action::StartEditing { .. }
+            | Action::StopEditing { .. }
+            | Action::FocusComposer { .. } => return,
         };
         self.request_wireframe_comments(path.to_owned(), generation, operation, request, cx);
+    }
+
+    pub(super) fn release_html_wireframe_keyboard(&self, cx: &mut Context<Self>) {
+        if let Some(view) = self
+            .html_wireframe_preview
+            .as_ref()
+            .and_then(|preview| preview.view.as_ref())
+        {
+            view.update(cx, |view, cx| view.release_wireframe_keyboard(cx));
+        }
+    }
+
+    pub(super) fn restore_html_wireframe_focus(
+        &self,
+        target: Option<FocusHandle>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = target
+            .filter(|target| window.is_action_available_in(&FocusComposer, target))
+            .unwrap_or_else(|| self.composer.read(cx).focus());
+        window.focus(&target, cx);
     }
 
     fn request_wireframe_comments(
@@ -535,8 +835,9 @@ impl Waku {
                             script_json(&serde_json::json!(threads)),
                             script_json(&serde_json::json!(request))
                         );
-                        preview.threads = threads;
+                        preview.threads = Rc::new(threads);
                         view.read(cx).wireframe_script(&script);
+                        cx.notify();
                     }
                     Err(error) => view.read(cx).wireframe_script(&format!(
                         "window.goddardWireframe?.setError({});",
