@@ -1,5 +1,7 @@
 use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone, Timelike, Utc};
-use gpui::{AvailableSpace, DispatchPhase, KeyBinding, ScrollWheelEvent, Task, actions};
+use gpui::{
+    AvailableSpace, ContentMask, DispatchPhase, KeyBinding, ScrollWheelEvent, Task, actions,
+};
 
 use super::*;
 use crate::ui::ActivationExt;
@@ -1871,36 +1873,18 @@ enum SidebarEdge {
     Below,
 }
 
-fn sidebar_offscreen_edge(
-    list: &ListState,
-    rows: &[SidebarRow],
-    index: usize,
-    top: ListOffset,
-    height: Pixels,
-) -> Option<SidebarEdge> {
-    if index < top.item_ix {
+fn sidebar_offscreen_edge(list: &ListState, index: usize) -> Option<SidebarEdge> {
+    if index < list.logical_scroll_top().item_ix {
         return Some(SidebarEdge::Above);
     }
 
-    // Measured rows can differ from their estimates, e.g. when a task has
-    // a draft preview. Compare positions relative to the list's origin.
-    if let Some(bounds) = list.bounds_for_item(index) {
-        let origin = list.viewport_bounds().top();
-        if bounds.bottom() <= origin {
-            return Some(SidebarEdge::Above);
-        }
-        return (bounds.top() - origin >= height).then_some(SidebarEdge::Below);
+    // Check after prepaint, when every row intersecting the viewport has been measured.
+    let viewport = list.viewport_bounds();
+    match list.bounds_for_item(index) {
+        Some(bounds) if bounds.bottom() <= viewport.top() => Some(SidebarEdge::Above),
+        Some(bounds) if bounds.top() < viewport.bottom() => None,
+        _ => Some(SidebarEdge::Below),
     }
-
-    let mut row_top = -top.offset_in_item;
-    // Stop at the viewport edge so a distant target costs only a screen of rows.
-    for row in &rows[top.item_ix..index] {
-        row_top += sidebar_row_height(*row);
-        if row_top >= height {
-            return Some(SidebarEdge::Below);
-        }
-    }
-    None
 }
 
 fn sidebar_bottom_aligned_offset(
@@ -4033,120 +4017,171 @@ impl Waku {
         &self,
         rows: Rc<Vec<SidebarRow>>,
         cx: &mut Context<Self>,
-    ) -> gpui::Canvas<AnyElement> {
+    ) -> impl IntoElement + use<> {
         let waku = cx.entity().downgrade();
         let list_state = self.sidebar_list_state.clone();
         let scrollbar_state = self.sidebar_scrollbar.clone();
-        let sticky_task = self.sidebar_sticky_task.get();
+        let fallback = self.sidebar_sticky_task.get();
 
         canvas(
             move |bounds, window, cx| {
-                let height = bounds.size.height;
-                let top = list_state.logical_scroll_top();
-                let sticky_task = sticky_task.filter(|task| task.needs_sticky(&rows, top, height));
-                let list_height =
-                    height - sticky_task.map_or(Pixels::ZERO, |task| task.height(&rows));
-                let history_view = window.current_view();
-                let sticky_area = |id: &'static str| {
-                    let list = list_state.clone();
-                    div()
-                        .id(id)
-                        .debug_selector(move || id.into())
-                        .flex_none()
-                        .px(px(10.0))
-                        .on_scroll_wheel(move |event, _, cx| {
-                            list.scroll_by(-event.delta.pixel_delta(px(20.0)).y);
-                            cx.notify(history_view);
-                        })
-                };
-
-                let (active_above, active_below, sticky) = waku.upgrade().map_or_else(
-                    || (None, None, None),
-                    |entity| {
-                        entity.update(cx, |this, cx| {
-                            this.sidebar_history_height.set(height);
-                            let active = this.sidebar_active_row_index(&rows);
-                            let mut active_above = None;
-                            let mut active_below = None;
-                            // Use the height before the active button takes space. Otherwise
-                            // the button can keep its own row hidden as you scroll toward it.
-                            if let Some(index) = active
-                                && sticky_task.is_none_or(|task| task.task != index)
-                                && list_height > px(SIDEBAR_SESSION_ROW_HEIGHT)
-                                && let Some(edge) = sidebar_offscreen_edge(
-                                    &list_state,
-                                    &rows,
-                                    index,
-                                    top,
-                                    list_height,
-                                )
-                            {
-                                let button =
-                                    this.render_sidebar_sticky_active(rows[index], edge, cx);
-                                match edge {
-                                    SidebarEdge::Above => {
-                                        active_above =
-                                            Some(sticky_area("sidebar-active-above").child(button));
-                                    }
-                                    SidebarEdge::Below => {
-                                        active_below =
-                                            Some(sticky_area("sidebar-active-below").child(button));
-                                    }
-                                }
-                            }
-                            let sticky = sticky_task.map(|task| {
-                                let row = if active == Some(task.task) {
-                                    this.render_sidebar_sticky_active(
-                                        rows[task.task],
-                                        SidebarEdge::Below,
-                                        cx,
-                                    )
-                                } else {
-                                    this.sidebar_row(task.task, &rows, window, cx)
-                                };
-                                sticky_area("sidebar-sticky-task")
-                                    .child(this.sidebar_row(task.header, &rows, window, cx))
-                                    .child(row)
-                            });
-                            (active_above, active_below, sticky)
-                        })
-                    },
+                let viewport = Bounds::from_corners(
+                    bounds.origin + point(px(10.0), Pixels::ZERO),
+                    bounds.bottom_right() - point(px(10.0), Pixels::ZERO),
                 );
-                let scrollbar = scrollbar::vertical(&list_state, &scrollbar_state);
-                let list = list(list_state, move |index, window, cx| {
-                    waku.upgrade()
-                        .map(|entity| {
-                            entity.update(cx, |this, cx| this.sidebar_row(index, &rows, window, cx))
-                        })
-                        .unwrap_or_else(|| div().into_any_element())
+                let mut list = list(list_state.clone(), {
+                    let rows = rows.clone();
+                    let waku = waku.clone();
+                    move |index, window, cx| {
+                        waku.upgrade()
+                            .map(|entity| {
+                                entity.update(cx, |this, cx| {
+                                    this.sidebar_row(index, &rows, false, window, cx)
+                                })
+                            })
+                            .unwrap_or_else(|| div().into_any_element())
+                    }
                 })
-                .size_full();
-                let mut history = div()
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .children(active_above)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .relative()
-                            .px(px(10.0))
-                            .child(list)
-                            .child(scrollbar),
-                    )
-                    .children(active_below)
-                    .children(sticky)
-                    .into_any_element();
-                history.prepaint_as_root(
-                    bounds.origin,
-                    bounds.size.map(AvailableSpace::Definite),
+                .size_full()
+                .into_any_element();
+                list.prepaint_as_root(
+                    viewport.origin,
+                    viewport.size.map(AvailableSpace::Definite),
                     window,
                     cx,
                 );
-                history
+
+                let active = waku.upgrade().and_then(|entity| {
+                    entity.update(cx, |this, _| {
+                        this.sidebar_history_height.set(viewport.size.height);
+                        this.sidebar_active_row_index(&rows)
+                    })
+                });
+                let active_bounds = active.and_then(|index| list_state.bounds_for_item(index));
+                let mut visible = viewport;
+                let mut place_edge = |edge,
+                                      id: &'static str,
+                                      content: &[usize],
+                                      reveal,
+                                      window: &mut Window,
+                                      cx: &mut App| {
+                    let entity = waku.upgrade()?;
+                    let mut overlay =
+                        entity.update(cx, |this, cx| {
+                            div()
+                                .id(id)
+                                .debug_selector(move || id.into())
+                                .block_mouse_except_scroll()
+                                .w_full()
+                                .children(content.iter().map(|&index| {
+                                    this.sidebar_row(index, &rows, reveal, window, cx)
+                                }))
+                                .into_any_element()
+                        });
+                    let height = overlay
+                        .layout_as_root(
+                            size(
+                                AvailableSpace::Definite(viewport.size.width),
+                                AvailableSpace::MinContent,
+                            ),
+                            window,
+                            cx,
+                        )
+                        .height;
+                    if height >= visible.size.height {
+                        return None;
+                    }
+                    // The fallback also yields to an active row already in the list.
+                    if !reveal
+                        && active_bounds.is_some_and(|row| row.bottom() > visible.bottom() - height)
+                    {
+                        return None;
+                    }
+
+                    // Mask the list's paint without resizing its scroll viewport.
+                    // The edge row draws against the same sidebar backdrop.
+                    let y = match edge {
+                        SidebarEdge::Above => {
+                            let y = visible.top();
+                            visible.origin.y += height;
+                            y
+                        }
+                        SidebarEdge::Below => visible.bottom() - height,
+                    };
+                    visible.size.height -= height;
+                    overlay.prepaint_at(point(viewport.left(), y), window, cx);
+                    Some(overlay)
+                };
+
+                let (above, mut below) = match active.and_then(|index| {
+                    sidebar_offscreen_edge(&list_state, index).map(|edge| (index, edge))
+                }) {
+                    Some((index, SidebarEdge::Above)) => (
+                        place_edge(
+                            SidebarEdge::Above,
+                            "sidebar-active-above",
+                            &[index],
+                            true,
+                            window,
+                            cx,
+                        ),
+                        None,
+                    ),
+                    Some((index, SidebarEdge::Below)) => (
+                        None,
+                        place_edge(
+                            SidebarEdge::Below,
+                            "sidebar-active-below",
+                            &[index],
+                            true,
+                            window,
+                            cx,
+                        ),
+                    ),
+                    None => (None, None),
+                };
+                if below.is_none()
+                    && let Some(task) = fallback.filter(|task| {
+                        task.needs_sticky(
+                            &rows,
+                            list_state.logical_scroll_top(),
+                            viewport.size.height,
+                        )
+                    })
+                {
+                    below = place_edge(
+                        SidebarEdge::Below,
+                        "sidebar-sticky-task",
+                        &[task.header, task.task],
+                        false,
+                        window,
+                        cx,
+                    );
+                }
+
+                let mut scrollbar = div()
+                    .relative()
+                    .size_full()
+                    .child(scrollbar::vertical(&list_state, &scrollbar_state))
+                    .into_any_element();
+                scrollbar.prepaint_as_root(
+                    bounds.origin,
+                    size(bounds.size.width, visible.bottom() - bounds.top())
+                        .map(AvailableSpace::Definite),
+                    window,
+                    cx,
+                );
+                (list, above, below, scrollbar, visible)
             },
-            |_, mut history, window, cx| history.paint(window, cx),
+            |_, (mut list, above, below, mut scrollbar, visible), window, cx| {
+                window.with_content_mask(Some(ContentMask { bounds: visible }), |window| {
+                    list.paint(window, cx);
+                });
+                for mut overlay in [above, below].into_iter().flatten() {
+                    overlay.paint(window, cx);
+                }
+                scrollbar.paint(window, cx);
+            },
         )
         .size_full()
     }
@@ -4169,80 +4204,28 @@ impl Waku {
         index
     }
 
-    fn render_sidebar_sticky_active(
+    pub(super) fn reveal_sticky_sidebar_task(
         &self,
-        row: SidebarRow,
-        edge: SidebarEdge,
+        id: Uuid,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let Some(id) = sidebar_row_session_id(&row) else {
-            return div().into_any_element();
+    ) {
+        let rows = self.sidebar_rows_cached();
+        self.sync_sidebar_rows(&rows);
+        let Some(index) = sidebar_session_row_index(&rows, id) else {
+            return;
         };
-        let Some(session) = self.state.sessions.iter().find(|session| session.id == id) else {
-            return div().into_any_element();
+        self.sidebar_list_state.scroll_to(ListOffset {
+            item_ix: index,
+            offset_in_item: Pixels::ZERO,
+        });
+        let menu = if matches!(rows[index], SidebarRow::Planning(_)) {
+            self.menu_handle(format!("boss-planning-{id}"), cx)
+        } else {
+            self.menu_handle(format!("session-{id}"), cx)
         };
-        let theme = Theme::current(cx);
-        let arrow = match edge {
-            SidebarEdge::Above => "icons/chevron-up.svg",
-            SidebarEdge::Below => "icons/chevron-down.svg",
-        };
-        let focus = self.sidebar_sticky_active_focus.clone();
-        div()
-            .pb(px(SIDEBAR_SESSION_ROW_GAP))
-            .child(
-                div()
-                    .id("sidebar-sticky-active-task")
-                    .debug_selector(|| "sidebar-sticky-active-task".into())
-                    .track_focus(&focus)
-                    .tab_index(0)
-                    .h(px(SIDEBAR_SESSION_CARD_HEIGHT))
-                    .px(px(8.0))
-                    .rounded(px(9.0))
-                    .bg(theme.sidebar_item_background)
-                    .hover(|style| style.bg(theme.overlay))
-                    .focus_visible(|style| style.bg(theme.focus_highlight()))
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .flex_none()
-                            .child(icon(arrow, 14.0, theme.text_secondary)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(sp(13.5))
-                            .text_color(theme.text)
-                            .child(SharedString::from(localized_session_title(session))),
-                    )
-                    .children(
-                        self.session_status_indicator(session, &theme)
-                            .map(Self::sidebar_status_slot),
-                    )
-                    .on_activation(cx, move |this, window, cx| {
-                        let rows = this.sidebar_rows_cached();
-                        this.sync_sidebar_rows(&rows);
-                        let Some(index) = sidebar_session_row_index(&rows, id) else {
-                            return;
-                        };
-                        this.sidebar_list_state.scroll_to(ListOffset {
-                            item_ix: index,
-                            offset_in_item: Pixels::ZERO,
-                        });
-                        let menu = if matches!(rows[index], SidebarRow::Planning(_)) {
-                            this.menu_handle(format!("boss-planning-{id}"), cx)
-                        } else {
-                            this.menu_handle(format!("session-{id}"), cx)
-                        };
-                        window.focus(menu.trigger_focus_handle(), cx);
-                        cx.notify();
-                    }),
-            )
-            .into_any_element()
+        window.focus(menu.trigger_focus_handle(), cx);
+        cx.notify();
     }
 
     /// Keep a terminal row visible without disturbing the sidebar when it
@@ -5633,6 +5616,7 @@ impl Waku {
         &self,
         index: usize,
         rows: &[SidebarRow],
+        reveal_on_activation: bool,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -5669,7 +5653,7 @@ impl Waku {
                         .position(|candidate| candidate == session_id)
                 })
                 .flatten();
-                self.render_boss_planning_row(session_id, shortcut_index, cx)
+                self.render_boss_planning_row(session_id, shortcut_index, reveal_on_activation, cx)
             }
             SidebarRow::Employee(id) => self.render_boss_employee_row(id, row_alt, cx),
             SidebarRow::Deliverable(key, id) => self.render_sidebar_deliverable_row(key, id, cx),
@@ -5700,8 +5684,13 @@ impl Waku {
                         .position(|candidate| candidate == session_id)
                 })
                 .flatten();
-                self.render_sidebar_session_item(session_id, shortcut_index, row_alt, cx)
-                    .into_any_element()
+                self.render_sidebar_session_item(
+                    session_id,
+                    shortcut_index,
+                    row_alt,
+                    reveal_on_activation,
+                    cx,
+                )
             }
             SidebarRow::Terminal(terminal_id) => self
                 .render_sidebar_terminal_item(terminal_id, cx)
@@ -7351,6 +7340,7 @@ impl Waku {
         session_id: Uuid,
         shortcut_index: Option<usize>,
         group_alt: bool,
+        reveal_on_activation: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = Theme::current(cx);
@@ -7465,14 +7455,21 @@ impl Waku {
                     .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                         let key = event.keystroke.key.as_str();
                         if matches!(key, "enter" | "space") {
-                            this.select_session(session_id, cx);
+                            if reveal_on_activation {
+                                if event.keystroke.modifiers.modified() {
+                                    return;
+                                }
+                                this.reveal_sticky_sidebar_task(session_id, window, cx);
+                            } else {
+                                this.select_session(session_id, cx);
+                            }
                             cx.stop_propagation();
                         } else if key == "f10" && event.keystroke.modifiers.shift {
                             keyboard_menu.open_context_menu(window, cx);
                             cx.stop_propagation();
                         }
                     }))
-                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                         let modifiers = event.modifiers();
                         if modifiers.secondary() && modifiers.shift {
                             this.extend_sidebar_multi_selection(
@@ -7486,6 +7483,9 @@ impl Waku {
                             );
                         } else if modifiers.shift {
                             let _ = this.toggle_session_pin(session_id, cx);
+                        } else if reveal_on_activation {
+                            this.reveal_sticky_sidebar_task(session_id, window, cx);
+                            cx.stop_propagation();
                         } else {
                             this.select_session(session_id, cx);
                         }

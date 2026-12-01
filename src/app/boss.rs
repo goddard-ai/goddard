@@ -6001,6 +6001,7 @@ impl Waku {
         &self,
         id: Uuid,
         shortcut_index: Option<usize>,
+        reveal_on_activation: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = Theme::current(cx);
@@ -6108,8 +6109,12 @@ impl Waku {
             .when(selected, |row| row.bg(theme.sidebar_item_background))
             .hover(|style| style.bg(theme.overlay))
             .focus_visible(|style| style.bg(theme.focus_highlight()))
-            .on_activation(cx, move |this, _, cx| {
-                this.request_session_activation(id, SessionActivationTransition::Visit, cx)
+            .on_activation(cx, move |this, window, cx| {
+                if reveal_on_activation {
+                    this.reveal_sticky_sidebar_task(id, window, cx);
+                } else {
+                    this.request_session_activation(id, SessionActivationTransition::Visit, cx);
+                }
             })
             .on_drag(
                 composer::SidebarSessionDrag {

@@ -4222,7 +4222,6 @@ pub struct Waku {
     sidebar_sticky_task: Cell<Option<sidebar::SidebarStickyTask>>,
     /// Active task lookup for the current list snapshot, including a cached miss.
     sidebar_active_row: Cell<Option<(Uuid, Option<usize>)>>,
-    sidebar_sticky_active_focus: FocusHandle,
     /// Member session ids per collapsed group, rebuilt with the row
     /// snapshot so a folded header can aggregate its hidden rows' unread
     /// state without re-running the grouping.
@@ -8309,7 +8308,6 @@ impl Waku {
                 sidebar_rows_snapshot: RefCell::new(Rc::new(Vec::new())),
                 sidebar_sticky_task: Cell::new(None),
                 sidebar_active_row: Cell::new(None),
-                sidebar_sticky_active_focus: cx.focus_handle(),
                 sidebar_collapsed_group_members: RefCell::new(Rc::new(HashMap::new())),
                 sidebar_deliverables_unread: Cell::new(false),
                 sidebar_employee_avatar_waits: RefCell::new(HashMap::new()),

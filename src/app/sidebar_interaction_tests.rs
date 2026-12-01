@@ -1057,8 +1057,8 @@ fn sidebar_keeps_latest_unpinned_task_at_bottom_while_pinned_overflows(
             ),
         );
         let viewport = cx.read(|app| view.read(app).sidebar_list_state.viewport_bounds());
-        assert_eq!(viewport.bottom(), sticky.top());
-        assert_eq!(sticky.bottom(), full_viewport.bottom());
+        assert_eq!(viewport, full_viewport);
+        assert_eq!(sticky.bottom(), viewport.bottom());
         assert!(header.top() >= sticky.top() && header.bottom() <= row.top());
         assert!(row.bottom() <= sticky.bottom());
     }
@@ -1073,7 +1073,10 @@ fn sidebar_keeps_latest_unpinned_task_at_bottom_while_pinned_overflows(
     assert!(cx.debug_bounds("sidebar-sticky-task").is_none());
     let viewport = cx.read(|app| view.read(app).sidebar_list_state.viewport_bounds());
     assert_eq!(viewport, full_viewport);
-    assert!(cx.debug_bounds(leaked(format!("session-row-{created}"))).is_some());
+    assert!(
+        cx.debug_bounds(leaked(format!("session-row-{created}")))
+            .is_some()
+    );
 }
 
 #[gpui::test]
@@ -1123,36 +1126,68 @@ fn sidebar_sticks_the_active_task_at_the_edge_until_revealed(cx: &mut gpui::Test
         cx.run_until_parked();
     };
 
+    let full_viewport = viewport(cx);
+    let first_row = bounds_of(cx, format!("session-row-{first_id}"));
+    assert!(cx.debug_bounds("sidebar-sticky-task").is_some());
+
     let top = scroll_top(cx);
     activate(today, cx);
     assert_eq!(scroll_top(cx), top);
-    let today_area = bounds_of(cx, "sidebar-sticky-task".into());
-    let button = bounds_of(cx, "sidebar-sticky-active-task".into());
-    assert!(today_area.top() <= button.top() && button.bottom() <= today_area.bottom());
-    assert!(cx.debug_bounds("sidebar-active-below").is_none());
+    assert_eq!(viewport(cx), full_viewport);
+    assert!(cx.debug_bounds("sidebar-sticky-task").is_none());
+    let below = bounds_of(cx, "sidebar-active-below".into());
+    let row = bounds_of(cx, format!("session-row-{today}"));
+    assert_eq!(below.bottom(), full_viewport.bottom());
+    assert!(row.top() >= below.top() && row.bottom() <= below.bottom());
 
     activate(yesterday, cx);
     assert_eq!(scroll_top(cx), top);
-    let below = bounds_of(cx, "sidebar-active-below".into());
-    assert_eq!(viewport(cx).bottom(), below.top());
-    let button = bounds_of(cx, "sidebar-sticky-active-task".into());
-    cx.simulate_click(button.center(), Modifiers::none());
+    assert_eq!(viewport(cx), full_viewport);
+    assert!(cx.debug_bounds("sidebar-sticky-task").is_none());
+    let offscreen_row = bounds_of(cx, format!("session-row-{yesterday}"));
+    cx.simulate_click(offscreen_row.center(), Modifiers::none());
     cx.run_until_parked();
-    assert!(cx.debug_bounds("sidebar-sticky-active-task").is_none());
+    assert!(cx.debug_bounds("sidebar-active-below").is_none());
     let row = bounds_of(cx, format!("session-row-{yesterday}"));
     assert!(row.top() >= viewport(cx).top() && row.bottom() <= viewport(cx).bottom());
+    assert_eq!(row.size, offscreen_row.size);
+    assert_eq!(row.left(), offscreen_row.left());
 
+    // Scroll into the pinned group so the first pinned task is above the
+    // viewport and the latest unpinned task can occupy the bottom edge again.
+    view.update(cx, |this, cx| {
+        let first_index = sidebar::sidebar_session_row_index(&this.sidebar_rows_cached(), first_id)
+            .expect("first pinned task should be in the list");
+        this.sidebar_list_state.scroll_to(ListOffset {
+            item_ix: first_index + 4,
+            offset_in_item: px(5.0),
+        });
+        cx.notify();
+    });
+    cx.run_until_parked();
     let top = scroll_top(cx);
     activate(first_id, cx);
     assert_eq!(scroll_top(cx), top);
+    assert_eq!(viewport(cx), full_viewport);
+    assert!(cx.debug_bounds("sidebar-active-below").is_none());
+    assert!(cx.debug_bounds("sidebar-sticky-task").is_some());
     let above = bounds_of(cx, "sidebar-active-above".into());
-    assert_eq!(above.bottom(), viewport(cx).top());
-    let focus = cx.read(|app| view.read(app).sidebar_sticky_active_focus.clone());
+    assert_eq!(above.top(), full_viewport.top());
+    let row = bounds_of(cx, format!("session-row-{first_id}"));
+    assert_eq!(row.size, first_row.size);
+    assert_eq!(row.left(), first_row.left());
+    assert!(row.top() >= above.top() && row.bottom() <= above.bottom());
+
+    let focus = view.update(cx, |this, cx| {
+        this.menu_handle(format!("session-{first_id}"), cx)
+            .trigger_focus_handle()
+            .clone()
+    });
     cx.update(|window, cx| window.focus(&focus, cx));
     cx.run_until_parked();
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
-    assert!(cx.debug_bounds("sidebar-sticky-active-task").is_none());
+    assert!(cx.debug_bounds("sidebar-active-above").is_none());
     let row = bounds_of(cx, format!("session-row-{first_id}"));
     assert!(row.top() >= viewport(cx).top() && row.bottom() <= viewport(cx).bottom());
 }

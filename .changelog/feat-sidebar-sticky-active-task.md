@@ -1,1 +1,1 @@
-- If the active task's row is off-screen, the sidebar shows a button above or below the list that scrolls to that task.
+- When the active task scrolls out of view, its regular row stays visible at the edge of the sidebar without shifting the list. Select it to scroll back to the task. At the bottom edge, the active task takes priority over the latest unpinned task.
