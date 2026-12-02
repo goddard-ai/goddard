@@ -39,8 +39,8 @@ use crate::model::{
 };
 use crate::theme::ThemeSettings;
 use crate::transcript_index::{
-    ActivityFingerprints, FlatEntry, StoredTranscriptIndex, ToolTextComparison, flatten_transcript,
-    write_transcript_index,
+    ACTIVITY_FINGERPRINT_CACHE_BYTES, ActivityFingerprints, FlatEntry, StoredTranscriptIndex,
+    ToolTextComparison, flatten_transcript, write_transcript_index,
 };
 use waku_protocol::TurnCheckpointIdentity;
 use waku_protocol::computer_use::ComputerAppGrant;
@@ -1629,11 +1629,21 @@ impl TranscriptWriteCache {
     }
 
     fn remember(&mut self, id: Uuid, index: StoredTranscriptIndex) {
+        const TOTAL_CACHE_BYTES: usize = 8 * 1024 * 1024;
         self.remove(id);
-        if index.cache_size() > 2 * 1024 * 1024 {
+        let bytes = index.cache_size();
+        if bytes > TOTAL_CACHE_BYTES {
             return;
         }
-        if self.recent.len() == 4 {
+        while self.recent.len() >= 4
+            || self
+                .recent
+                .iter()
+                .map(|(_, entry)| entry.cache_size())
+                .sum::<usize>()
+                + bytes
+                > TOTAL_CACHE_BYTES
+        {
             self.recent.pop_front();
         }
         self.recent.push_back((id, index));
@@ -3201,7 +3211,14 @@ impl StateStore {
             storage.transcript_indexes.remember(id, index);
             activity_fingerprints.retain(|(session_id, _)| *session_id != id);
             if !fingerprints.is_empty() {
-                if activity_fingerprints.len() == 2 {
+                while activity_fingerprints.len() >= 2
+                    || activity_fingerprints
+                        .iter()
+                        .map(|(_, entry)| entry.cached_bytes())
+                        .sum::<usize>()
+                        + fingerprints.cached_bytes()
+                        > ACTIVITY_FINGERPRINT_CACHE_BYTES
+                {
                     activity_fingerprints.pop_front();
                 }
                 activity_fingerprints.push_back((id, Arc::new(fingerprints)));

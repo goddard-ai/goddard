@@ -141,9 +141,15 @@ pub(crate) struct ActivityFingerprints {
     bytes: usize,
 }
 
+pub(crate) const ACTIVITY_FINGERPRINT_CACHE_BYTES: usize = 32 * 1024 * 1024;
+
 impl ActivityFingerprints {
     pub(crate) fn is_empty(&self) -> bool {
         self.values.is_empty()
+    }
+
+    pub(crate) fn cached_bytes(&self) -> usize {
+        self.bytes
     }
 
     fn fingerprint(
@@ -153,10 +159,9 @@ impl ActivityFingerprints {
         field: TranscriptPayloadField,
         content: &[u8],
     ) -> (u64, bool) {
-        const MAX_CACHED_BYTES: usize = 4 * 1024 * 1024;
         if content.len() < 256
-            || content.len() > 64 * 1024
-            || self.bytes + content.len() > MAX_CACHED_BYTES
+            || content.len() > 1024 * 1024
+            || self.bytes + content.len() > ACTIVITY_FINGERPRINT_CACHE_BYTES
         {
             return (fingerprint_bytes(content), false);
         }
