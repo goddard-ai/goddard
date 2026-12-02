@@ -65,6 +65,8 @@ const HEAVY_REQUEST_WORKERS: usize = 3;
 const HEAVY_REQUEST_QUEUE: usize = 24;
 const FILE_TREE_REQUEST_WORKERS: usize = 1;
 const FILE_TREE_REQUEST_QUEUE: usize = 8;
+const ARCHIVE_SNAPSHOT_WORKERS: usize = 2;
+const ARCHIVE_SNAPSHOT_QUEUE: usize = 24;
 const RESOURCE_REQUEST_WORKERS: usize = 2;
 const RESOURCE_REQUEST_QUEUE: usize = 24;
 const RESOURCE_CLEANUP_REQUEST_QUEUE: usize = 24;
@@ -564,10 +566,11 @@ enum RequestPoolKind {
     TaskSave,
     Resource,
     ResourceCleanup,
+    ArchiveSnapshot,
 }
 
 impl RequestPoolKind {
-    const COUNT: usize = Self::ResourceCleanup as usize + 1;
+    const COUNT: usize = Self::ArchiveSnapshot as usize + 1;
 
     fn pool(self, dispatcher: &RequestDispatcher) -> &IndependentRequestPool {
         match self {
@@ -580,6 +583,7 @@ impl RequestPoolKind {
             Self::TaskSave => &dispatcher.task_save_requests,
             Self::Resource => &dispatcher.resource_requests,
             Self::ResourceCleanup => &dispatcher.resource_cleanup_requests,
+            Self::ArchiveSnapshot => &dispatcher.archive_snapshot_requests,
         }
     }
 
@@ -1609,6 +1613,7 @@ struct RequestDispatcher {
     task_save_requests: IndependentRequestPool,
     resource_requests: IndependentRequestPool,
     resource_cleanup_requests: IndependentRequestPool,
+    archive_snapshot_requests: IndependentRequestPool,
     /// The runtime-controlled non-loopback listener, installed by `serve`
     /// once this dispatcher is shared so an exposure request arriving on
     /// any listener can rebind it.
@@ -2318,6 +2323,13 @@ impl RequestDispatcher {
                 1,
                 RESOURCE_CLEANUP_REQUEST_QUEUE,
             ),
+            // Bulk archive captures can walk and hash entire worktrees. Keep
+            // their backlog out of the queue used for interactive Git work.
+            archive_snapshot_requests: IndependentRequestPool::new(
+                "archive-snapshot",
+                ARCHIVE_SNAPSHOT_WORKERS,
+                ARCHIVE_SNAPSHOT_QUEUE,
+            ),
             exposure: OnceLock::new(),
         }
     }
@@ -2580,12 +2592,16 @@ impl RequestDispatcher {
             }
             return true;
         }
-        let navigation = is_navigation_request(&request.command);
-        let heavy = !navigation && is_subprocess_heavy(&request.command);
-        let health = is_health_check(&request.command);
-        let long_control = is_long_control_wait(&request.command);
-        let (pool_kind, pool) = if navigation {
-            (RequestPoolKind::Navigation, &self.navigation_requests)
+        let pool_kind = if is_navigation_request(&request.command) {
+            RequestPoolKind::Navigation
+        } else if matches!(
+            &request.command,
+            Command::Workspace {
+                operation: WorkspaceOperation::CaptureRef { git_ref, .. }
+                    | WorkspaceOperation::CaptureCommittedRef { git_ref, .. }
+            } if waku_protocol::checkpoint::is_archive_ref(git_ref)
+        ) {
+            RequestPoolKind::ArchiveSnapshot
         } else if agent.is_none()
             && matches!(
                 &request.command,
@@ -2594,14 +2610,14 @@ impl RequestDispatcher {
                 }
             )
         {
-            (RequestPoolKind::FileTree, &self.file_tree_requests)
+            RequestPoolKind::FileTree
         } else if matches!(
             &request.command,
             Command::SaveTaskState { .. }
                 | Command::SetDesktopQueuedPrompt { .. }
                 | Command::SaveLandingReceipt { .. }
         ) {
-            (RequestPoolKind::TaskSave, &self.task_save_requests)
+            RequestPoolKind::TaskSave
         } else if let Command::AgentResources { operation } = &request.command {
             if matches!(
                 operation,
@@ -2609,22 +2625,20 @@ impl RequestDispatcher {
                     | ResourceOperation::Cancel { .. }
                     | ResourceOperation::Finish { .. }
             ) {
-                (
-                    RequestPoolKind::ResourceCleanup,
-                    &self.resource_cleanup_requests,
-                )
+                RequestPoolKind::ResourceCleanup
             } else {
-                (RequestPoolKind::Resource, &self.resource_requests)
+                RequestPoolKind::Resource
             }
-        } else if long_control {
-            (RequestPoolKind::LongControl, &self.long_control_requests)
-        } else if heavy {
-            (RequestPoolKind::Heavy, &self.heavy_requests)
-        } else if health {
-            (RequestPoolKind::Health, &self.health_requests)
+        } else if is_long_control_wait(&request.command) {
+            RequestPoolKind::LongControl
+        } else if is_subprocess_heavy(&request.command) {
+            RequestPoolKind::Heavy
+        } else if is_health_check(&request.command) {
+            RequestPoolKind::Health
         } else {
-            (RequestPoolKind::Control, &self.control_requests)
+            RequestPoolKind::Control
         };
+        let pool = pool_kind.pool(self);
         let label = pool_job_label(&request.command);
         let job = PoolJob {
             label,

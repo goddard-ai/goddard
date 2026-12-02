@@ -14,17 +14,25 @@ impl Backend for SlowBackend {
         _: EventSink,
         _: Option<Uuid>,
     ) -> anyhow::Result<ResponsePayload> {
-        if matches!(
-            request.command,
-            Command::ProbeFriend { .. }
-                | Command::ProbeProvider { .. }
-                | Command::SendFriendRequest { .. }
-                | Command::SendFileToFriend { .. }
-                | Command::SendMessageToFriend { .. }
-                | Command::GetFriendSessions { .. }
-                | Command::WatchFriendSession { .. }
-                | Command::SandboxSignIn { .. }
-        ) {
+        let held_capture = matches!(
+            &request.command,
+            Command::Workspace {
+                operation: WorkspaceOperation::CaptureRef { cwd, .. }
+            } if cwd == std::path::Path::new("held-worktree")
+        );
+        if held_capture
+            || matches!(
+                request.command,
+                Command::ProbeFriend { .. }
+                    | Command::ProbeProvider { .. }
+                    | Command::SendFriendRequest { .. }
+                    | Command::SendFileToFriend { .. }
+                    | Command::SendMessageToFriend { .. }
+                    | Command::GetFriendSessions { .. }
+                    | Command::WatchFriendSession { .. }
+                    | Command::SandboxSignIn { .. }
+            )
+        {
             self.started.send(())?;
             self.release.recv()?;
         }
@@ -69,6 +77,66 @@ fn dispatch(
 fn percentile(samples: &mut [Duration], percentile: usize) -> Duration {
     samples.sort_unstable();
     samples[(samples.len() * percentile).div_ceil(100).saturating_sub(1)]
+}
+
+#[test]
+fn archive_snapshot_backlog_leaves_checkout_status_and_rewind_backup_responsive() {
+    let (dispatcher, started, release) = fixture();
+    let (outgoing, replies) = unbounded();
+    let worktree = "held-worktree";
+    let captures: HashSet<_> = (0..=ARCHIVE_SNAPSHOT_WORKERS)
+        .map(|_| {
+            dispatch(
+                &dispatcher,
+                Command::Workspace {
+                    operation: WorkspaceOperation::CaptureRef {
+                        cwd: worktree.into(),
+                        git_ref: waku_protocol::checkpoint::archive_ref(Uuid::new_v4()),
+                    },
+                },
+                &outgoing,
+            )
+        })
+        .collect();
+    for _ in 0..ARCHIVE_SNAPSHOT_WORKERS {
+        started.recv_timeout(Duration::from_secs(1)).unwrap();
+    }
+    for operation in [
+        WorkspaceOperation::InspectCheckoutStatus {
+            cwd: "interactive-worktree".into(),
+            base: None,
+        },
+        WorkspaceOperation::CaptureRef {
+            cwd: "interactive-worktree".into(),
+            git_ref: format!(
+                "refs/waku/revert-backup-{}-{}",
+                Uuid::new_v4(),
+                Uuid::new_v4()
+            ),
+        },
+    ] {
+        let id = dispatch(&dispatcher, Command::Workspace { operation }, &outgoing);
+        assert!(matches!(
+            replies.recv_timeout(Duration::from_secs(1)).unwrap(),
+            ServerMessage::Response { request_id, outcome: ResponseOutcome::Ok { .. } }
+                if request_id == id
+        ));
+    }
+    for _ in &captures {
+        release.send(()).unwrap();
+    }
+    let settled: HashSet<_> = (0..captures.len())
+        .map(
+            |_| match replies.recv_timeout(Duration::from_secs(1)).unwrap() {
+                ServerMessage::Response {
+                    request_id,
+                    outcome: ResponseOutcome::Ok { .. },
+                } => request_id,
+                other => panic!("unexpected archive response: {other:?}"),
+            },
+        )
+        .collect();
+    assert_eq!(settled, captures);
 }
 
 #[test]
