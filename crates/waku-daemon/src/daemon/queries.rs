@@ -1,4 +1,5 @@
 use super::*;
+use waku_base::request_timing::phase;
 
 impl WakuBackend {
     /// Resolve an agent read's target and return its transcript — the
@@ -1043,15 +1044,17 @@ impl WakuBackend {
         // The batch claims dirty marks under the lock, then the write runs
         // unlocked — the same pattern the periodic SaveState uses.
         let batch = {
-            let mut state = self.task_state.lock();
-            if !state.is_session_dirty(session_id) {
+            let mut state = phase("transcript.stateLock", || self.task_state.lock());
+            let Some(batch) = phase("transcript.snapshot", || {
+                self.task_store
+                    .transcript_read_batch(&mut state, session_id)
+            }) else {
                 return Ok(());
-            }
-            let batch = self.task_store.save_batch(&mut state);
+            };
             state.unmark_sessions_dirty(&batch.dirty_ids);
             batch
         };
-        if let Err(error) = self.task_store.write_batch(&batch) {
+        if let Err(error) = phase("transcript.flush", || self.task_store.write_batch(&batch)) {
             let mut state = self.task_state.lock();
             for id in &batch.dirty_ids {
                 state.mark_session_dirty(*id);
@@ -1061,14 +1064,22 @@ impl WakuBackend {
         Ok(())
     }
 
-    /// Bounded window/payload/find reads share one fallback: the index's
-    /// head row missing means "saved before the index existed" — convert
-    /// the legacy rows once, then the read runs against normalized tables.
-    pub(super) fn ensure_transcript_converted(&self, session_id: Uuid) -> anyhow::Result<()> {
-        if self.task_store.transcript_revision(session_id)?.is_none() {
-            self.task_store.convert_transcript(session_id)?;
+    /// A missing head can mean the session predates the index. Let the
+    /// first read detect it so indexed transcripts need no preflight query.
+    fn read_indexed_transcript<T>(
+        &self,
+        session_id: Uuid,
+        read: impl Fn() -> std::io::Result<Option<T>>,
+    ) -> anyhow::Result<Option<T>> {
+        let result = phase("transcript.read", &read)?;
+        if result.is_none()
+            && phase("transcript.convert", || {
+                self.task_store.convert_transcript(session_id)
+            })?
+        {
+            return Ok(phase("transcript.read", read)?);
         }
-        Ok(())
+        Ok(result)
     }
 
     pub(super) fn read_transcript_window(
@@ -1085,16 +1096,16 @@ impl WakuBackend {
             .unwrap_or(WINDOW_DEFAULT_BYTES)
             .clamp(4096, waku_protocol::transcript::PAGE_MAX_BYTES);
         self.flush_transcript_for_read(request.session_id)?;
-        self.ensure_transcript_converted(request.session_id)?;
         let window = self
-            .task_store
-            .read_transcript_window(
-                request.session_id,
-                &request.target,
-                max_entries,
-                max_bytes,
-                request.known_revision,
-            )?
+            .read_indexed_transcript(request.session_id, || {
+                self.task_store.read_transcript_window(
+                    request.session_id,
+                    &request.target,
+                    max_entries,
+                    max_bytes,
+                    request.known_revision,
+                )
+            })?
             .unwrap_or_else(|| waku_protocol::transcript::TranscriptWindow {
                 session_id: request.session_id,
                 revision: 0,
@@ -1124,17 +1135,17 @@ impl WakuBackend {
     ) -> anyhow::Result<waku_protocol::transcript::TranscriptPayload> {
         // No flush here — range reads carry a revision; a field that moved
         // since the client's descriptor reports `stale` and re-reads.
-        self.ensure_transcript_converted(request.session_id)?;
         let payload = self
-            .task_store
-            .read_transcript_payload(
-                request.session_id,
-                request.entry_id,
-                request.field,
-                request.expected_revision,
-                request.offset,
-                request.limit,
-            )?
+            .read_indexed_transcript(request.session_id, || {
+                self.task_store.read_transcript_payload(
+                    request.session_id,
+                    request.entry_id,
+                    request.field,
+                    request.expected_revision,
+                    request.offset,
+                    request.limit,
+                )
+            })?
             .unwrap_or_else(|| waku_protocol::transcript::TranscriptPayload {
                 entry_id: request.entry_id,
                 field: request.field,
@@ -1154,10 +1165,14 @@ impl WakuBackend {
         request: waku_protocol::transcript::TranscriptFindRequest,
     ) -> anyhow::Result<waku_protocol::transcript::TranscriptFindResult> {
         self.flush_transcript_for_read(request.session_id)?;
-        self.ensure_transcript_converted(request.session_id)?;
         let result = self
             .task_store
             .find_transcript(request.session_id, &request)?;
+        if !result.index_complete && self.task_store.convert_transcript(request.session_id)? {
+            return Ok(self
+                .task_store
+                .find_transcript(request.session_id, &request)?);
+        }
         Ok(result)
     }
 

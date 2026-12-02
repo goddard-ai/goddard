@@ -427,7 +427,9 @@ impl SqliteStorage {
             "boss"
         });
         let snapshot = encode(state)?;
+        let started = Instant::now();
         let mut saved = self.saved.lock();
+        measurement.storage_waited(started.elapsed());
         let previous = saved
             .as_ref()
             .context("Boss database must be loaded before saving")?;

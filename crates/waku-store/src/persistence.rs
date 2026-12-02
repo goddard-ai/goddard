@@ -38,6 +38,7 @@ use crate::model::{
     TranscriptNotice,
 };
 use crate::theme::ThemeSettings;
+use crate::transcript_index::{FlatEntry, flatten_transcript, write_transcript_index};
 use waku_protocol::TurnCheckpointIdentity;
 use waku_protocol::computer_use::ComputerAppGrant;
 use waku_protocol::custom_commands::CustomCommand;
@@ -1603,6 +1604,8 @@ pub struct StateStore {
     metadata_versions: Mutex<HashMap<Uuid, (u64, waku_protocol::task_metadata::TaskMetadata)>>,
     blobs: Arc<BlobStore>,
     desktop_files: bool,
+    schema_ready: Mutex<bool>,
+    idle_readers: Mutex<Vec<Connection>>,
 }
 
 struct SessionBatchCommit<'a> {
@@ -1732,6 +1735,8 @@ impl StateStore {
             metadata_versions: Mutex::new(HashMap::new()),
             blobs,
             desktop_files: true,
+            schema_ready: Mutex::new(false),
+            idle_readers: Mutex::new(Vec::new()),
         }
     }
 
@@ -1785,6 +1790,19 @@ impl StateStore {
     }
 
     pub(crate) fn open(&self) -> io::Result<Connection> {
+        let mut schema_ready = self.schema_ready.lock();
+        if *schema_ready {
+            drop(schema_ready);
+            let connection = Connection::open_with_flags(
+                &self.path,
+                OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )
+            .map_err(to_io_error)?;
+            connection
+                .pragma_update(None, "synchronous", "NORMAL")
+                .map_err(to_io_error)?;
+            return Ok(connection);
+        }
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -1795,7 +1813,35 @@ impl StateStore {
             .execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")
             .map_err(to_io_error)?;
         apply_migrations(&connection)?;
+        *schema_ready = true;
         Ok(connection)
+    }
+
+    fn with_reader<T>(&self, read: impl FnOnce(&mut Connection) -> io::Result<T>) -> io::Result<T> {
+        let idle = self.idle_readers.lock().pop();
+        let mut connection = if let Some(connection) = idle {
+            connection
+        } else {
+            let schema_ready = *self.schema_ready.lock();
+            if !schema_ready {
+                self.open()?;
+            }
+            Connection::open_with_flags(
+                &self.path,
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )
+            .map_err(to_io_error)?
+        };
+        let result = read(&mut connection);
+        // Retain a bounded set of warm connections without making readers
+        // queue behind long reads. Never return an open snapshot to the cache.
+        if connection.is_autocommit() {
+            let mut idle = self.idle_readers.lock();
+            if idle.len() < 4 {
+                idle.push(connection);
+            }
+        }
+        result
     }
 
     pub fn load_or_fresh(&self, cwd: PathBuf) -> PersistedState {
@@ -2107,10 +2153,11 @@ impl StateStore {
     /// columns may lag the sessions table (which gets column-only writes), so
     /// callers merge with [`apply_session_detail`] instead of adopting it.
     pub fn load_session_detail(&self, session_id: Uuid) -> io::Result<Option<AgentSession>> {
-        let mut connection = self.open()?;
-        // Keep the detail and message queries on the same WAL snapshot.
-        let transaction = connection.transaction().map_err(to_io_error)?;
-        read_session_detail(&transaction, session_id)
+        self.with_reader(|connection| {
+            // Keep the detail and message queries on the same WAL snapshot.
+            let transaction = connection.transaction().map_err(to_io_error)?;
+            read_session_detail(&transaction, session_id)
+        })
     }
 
     /// One bounded read of the flattened transcript index. `None` means the
@@ -2124,15 +2171,17 @@ impl StateStore {
         max_bytes: u32,
         known_revision: Option<u64>,
     ) -> io::Result<Option<TranscriptWindow>> {
-        let connection = self.open()?;
-        crate::transcript_index::read_transcript_window(
-            &connection,
-            session_id,
-            target,
-            max_entries,
-            max_bytes,
-            known_revision,
-        )
+        self.with_reader(|connection| {
+            let transaction = connection.transaction().map_err(to_io_error)?;
+            crate::transcript_index::read_transcript_window(
+                &transaction,
+                session_id,
+                target,
+                max_entries,
+                max_bytes,
+                known_revision,
+            )
+        })
     }
 
     /// Range-read one stored payload field — a message body's continuation
@@ -2146,16 +2195,18 @@ impl StateStore {
         offset: u64,
         limit: u64,
     ) -> io::Result<Option<TranscriptPayload>> {
-        let connection = self.open()?;
-        crate::transcript_index::read_transcript_payload(
-            &connection,
-            session_id,
-            entry_id,
-            field,
-            expected_revision,
-            offset,
-            limit,
-        )
+        self.with_reader(|connection| {
+            let transaction = connection.transaction().map_err(to_io_error)?;
+            crate::transcript_index::read_transcript_payload(
+                &transaction,
+                session_id,
+                entry_id,
+                field,
+                expected_revision,
+                offset,
+                limit,
+            )
+        })
     }
 
     /// Literal search across the whole retained transcript — conversation
@@ -2165,23 +2216,25 @@ impl StateStore {
         session_id: Uuid,
         request: &TranscriptFindRequest,
     ) -> io::Result<TranscriptFindResult> {
-        let connection = self.open()?;
-        crate::transcript_index::find_transcript(&connection, session_id, request)
+        self.with_reader(|connection| {
+            crate::transcript_index::find_transcript(connection, session_id, request)
+        })
     }
 
     /// Head revision for cheap "did anything change" checks; `None` when the
     /// session is unconverted.
     pub fn transcript_revision(&self, session_id: Uuid) -> io::Result<Option<u64>> {
-        let connection = self.open()?;
-        connection
-            .query_row(
-                "SELECT revision FROM transcript_heads WHERE session_id = ?1",
-                params![session_id.to_string()],
-                |row| row.get::<_, i64>(0),
-            )
-            .optional()
-            .map(|revision| revision.map(|revision| revision as u64))
-            .map_err(to_io_error)
+        self.with_reader(|connection| {
+            connection
+                .query_row(
+                    "SELECT revision FROM transcript_heads WHERE session_id = ?1",
+                    params![session_id.to_string()],
+                    |row| row.get::<_, i64>(0),
+                )
+                .optional()
+                .map(|revision| revision.map(|revision| revision as u64))
+                .map_err(to_io_error)
+        })
     }
 
     /// Builds the flattened index for a session saved before the index
@@ -2206,7 +2259,8 @@ impl StateStore {
         let Some(session) = read_session_detail(&transaction, session_id)? else {
             return Ok(false);
         };
-        crate::transcript_index::write_transcript_index(&transaction, &session, &[])?;
+        let flat = flatten_transcript(&session, &[]);
+        write_transcript_index(&transaction, &session, &flat)?;
         transaction.commit().map_err(to_io_error)?;
         Ok(true)
     }
@@ -2625,20 +2679,7 @@ impl StateStore {
                 (session.has_started() || session.boss_managed)
                     && (dirty.contains(&session.id) || !persisted.contains(&session.id))
             }) {
-                let mut metadata = waku_protocol::task_metadata::TaskMetadata::capture(session);
-                if let Some((revision, previous)) = versions.get(&session.id) {
-                    if session.metadata_revision < *revision {
-                        metadata = previous.clone();
-                        metadata.clone().apply(session);
-                    } else if previous != &metadata && session.metadata_revision == *revision {
-                        session.metadata_revision = revision
-                            .checked_add(1)
-                            .filter(|revision| *revision <= i64::MAX as u64)
-                            .expect("task metadata revision exhausted");
-                    }
-                    session.metadata_revision = session.metadata_revision.max(*revision);
-                }
-                versions.insert(session.id, (session.metadata_revision, metadata));
+                prepare_session_metadata(session, &mut versions);
             }
         }
         let sessions = state
@@ -2658,6 +2699,7 @@ impl StateStore {
             .cloned()
             .collect();
         SaveBatch {
+            write_session_columns: true,
             catalog: Some(SaveCatalog {
                 app_settings: state.app_settings(),
                 app_state: state.app_state(),
@@ -2670,11 +2712,37 @@ impl StateStore {
         }
     }
 
+    /// Snapshot only the dirty session a transcript read needs. First
+    /// persistence still goes through the catalog so a new task and its
+    /// project are written together.
+    pub fn transcript_read_batch(&self, state: &mut PersistedState, id: Uuid) -> Option<SaveBatch> {
+        if !state.is_session_dirty(id) {
+            return None;
+        }
+        let session = state.sessions.iter_mut().find(|session| session.id == id)?;
+        if session.incognito || !(session.has_started() || session.boss_managed) {
+            return None;
+        }
+        if !self.persisted_sessions.lock().contains(&id) {
+            return Some(self.save_batch(state));
+        }
+        externalize_blobs(std::iter::once(&mut *session), &self.blobs);
+        prepare_session_metadata(session, &mut self.metadata_versions.lock());
+        Some(SaveBatch {
+            catalog: None,
+            write_session_columns: true,
+            sessions: vec![session.clone()],
+            dirty_ids: HashSet::from([id]),
+            version: self.next_save_version.fetch_add(1, Ordering::Relaxed),
+        })
+    }
+
     /// Snapshot a receipt's session detail under the caller's state lock.
     /// Only the detail of an existing session is eligible for this write.
     pub fn landing_receipt_batch(&self, session: &AgentSession) -> SaveBatch {
         SaveBatch {
             catalog: None,
+            write_session_columns: false,
             sessions: vec![session.clone()],
             dirty_ids: HashSet::new(),
             version: self.next_save_version.fetch_add(1, Ordering::Relaxed),
@@ -2720,7 +2788,24 @@ impl StateStore {
         } else {
             "sessions"
         });
+        // These projections depend only on the batch snapshot. A receipt for
+        // an archived session can be pruned under the transaction, so prepare
+        // that one after the database check instead.
+        let prepared = batch
+            .sessions
+            .iter()
+            .map(|session| {
+                (session.detail_loaded
+                    && (batch.catalog.is_some()
+                        || session.archived_at.is_none()
+                        || session.details_pruned))
+                    .then(|| PreparedSessionDetail::new(session))
+                    .transpose()
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        let started = Instant::now();
         let mut guard = self.storage.lock();
+        measurement.storage_waited(started.elapsed());
         if guard.is_none() {
             *guard = Some(Storage {
                 connection: self.open()?,
@@ -2763,7 +2848,23 @@ impl StateStore {
             .map(|catalog| serde_json::to_string(&catalog.projects).map(|json| fingerprint(&json)))
             .transpose()
             .map_err(to_io_error)?;
+        let removed = batch.catalog.as_ref().map_or_else(Vec::new, |catalog| {
+            self.persisted_sessions
+                .lock()
+                .difference(&catalog.live_ids)
+                .copied()
+                .collect()
+        });
         measurement.prepared();
+        if batch.sessions.is_empty()
+            && removed.is_empty()
+            && projects_fingerprint.is_none_or(|fingerprint| fingerprint == storage.saved_projects)
+            && checkpoint.is_none()
+            && boss.is_none()
+        {
+            measurement.sample.success = true;
+            return Ok(());
+        }
         let started = Instant::now();
         let result = rusqlite::Transaction::new_unchecked(
             &storage.connection,
@@ -2810,7 +2911,7 @@ impl StateStore {
         let mut written_messages = Vec::new();
         let mut persisted_checkpoints = Vec::new();
         let mut persisted_sessions = Vec::new();
-        for session in &batch.sessions {
+        for (session, prepared) in batch.sessions.iter().zip(prepared) {
             // A batch can be prepared before rewind and acquire this writer
             // after its commit. Fence the detail/message/index write in this
             // same transaction, including after daemon restart.
@@ -2828,8 +2929,19 @@ impl StateStore {
             }) {
                 continue;
             }
-            if batch.catalog.is_some() {
-                // A skeleton updates the list row and leaves detail untouched.
+            if batch.catalog.is_none()
+                && (stored_generation.is_none()
+                    || (!batch.write_session_columns
+                        && stored_generation != Some(session.history_generation))
+                    || storage
+                        .detail_write_versions
+                        .get(&session.id)
+                        .is_some_and(|&version| version > batch.version))
+            {
+                // Scoped writes cannot create a task or revive deleted history.
+                continue;
+            }
+            if batch.write_session_columns {
                 transaction
                     .execute(
                         UPSERT_SESSION,
@@ -2837,8 +2949,6 @@ impl StateStore {
                     )
                     .map_err(to_io_error)?;
                 persisted_sessions.push(session.id);
-            } else if stored_generation != Some(session.history_generation) {
-                continue;
             }
             if !session.detail_loaded
                 || storage
@@ -2876,42 +2986,29 @@ impl StateStore {
                 session,
                 storage.terminal_checkpoints.get(&session.id),
             );
-            let data = session_data_with_checkpoints(session, &checkpoint_cache)?;
+            let prepared = match prepared {
+                Some(prepared) => prepared,
+                None => PreparedSessionDetail::new(session)?,
+            };
+            let data = session_data_with_checkpoints(prepared.detail, session, &checkpoint_cache)?;
             transaction
                 .execute(UPSERT_SESSION_DETAIL, params![session.id.to_string(), data])
                 .map_err(to_io_error)?;
-            let message_fingerprints: Vec<_> = session
-                .messages
-                .iter()
-                .enumerate()
-                .map(|(position, message)| message_fingerprint(message, position))
-                .collect();
             written_messages.push((
                 session.id,
                 write_messages(
                     &transaction,
                     session,
-                    &message_fingerprints,
+                    &prepared.message_fingerprints,
                     storage.written_messages.get(&session.id).unwrap_or(&EMPTY),
                 )?,
             ));
             persisted_checkpoints.push((session.id, checkpoint_cache));
             // The flattened index lives in the same transaction so it can
             // never disagree with the detail/messages it derives from.
-            crate::transcript_index::write_transcript_index(
-                &transaction,
-                session,
-                &message_fingerprints,
-            )?;
+            write_transcript_index(&transaction, session, &prepared.entries)?;
         }
 
-        let removed = batch.catalog.as_ref().map_or_else(Vec::new, |catalog| {
-            self.persisted_sessions
-                .lock()
-                .difference(&catalog.live_ids)
-                .copied()
-                .collect()
-        });
         for id in &removed {
             let key = id.to_string();
             transaction
@@ -3279,6 +3376,7 @@ struct SaveCatalog {
 /// serialization and SQLite transaction without it.
 pub struct SaveBatch {
     catalog: Option<SaveCatalog>,
+    write_session_columns: bool,
     version: u64,
     /// The dirty sessions to write. Skeletons carry no detail and write their
     /// list columns only.
@@ -3287,6 +3385,26 @@ pub struct SaveBatch {
     /// up front and re-add them on failure, so a session re-dirtied mid-write
     /// keeps its flag.
     pub dirty_ids: HashSet<Uuid>,
+}
+
+fn prepare_session_metadata(
+    session: &mut AgentSession,
+    versions: &mut HashMap<Uuid, (u64, waku_protocol::task_metadata::TaskMetadata)>,
+) {
+    let mut metadata = waku_protocol::task_metadata::TaskMetadata::capture(session);
+    if let Some((revision, previous)) = versions.get(&session.id) {
+        if session.metadata_revision < *revision {
+            metadata = previous.clone();
+            metadata.clone().apply(session);
+        } else if previous != &metadata && session.metadata_revision == *revision {
+            session.metadata_revision = revision
+                .checked_add(1)
+                .filter(|revision| *revision <= i64::MAX as u64)
+                .expect("task metadata revision exhausted");
+        }
+        session.metadata_revision = session.metadata_revision.max(*revision);
+    }
+    versions.insert(session.id, (session.metadata_revision, metadata));
 }
 
 /// Detail row + message rows for one session, read on a caller-owned
@@ -3652,10 +3770,10 @@ fn terminal_checkpoints_for_session(
 /// A stale full-session save must not erase a checkpoint written directly to
 /// the detail row while that save was being prepared.
 fn session_data_with_checkpoints(
+    mut value: serde_json::Value,
     session: &AgentSession,
     checkpoints: &HashMap<usize, Checkpoint>,
 ) -> io::Result<String> {
-    let mut value = session_detail_value(session)?;
     let Some(turns) = value
         .get_mut("turns")
         .and_then(serde_json::Value::as_array_mut)
@@ -3704,6 +3822,28 @@ const UPSERT_MESSAGE: &str = "INSERT INTO messages(
          report_trigger = excluded.report_trigger,
          reference_context = excluded.reference_context";
 
+struct PreparedSessionDetail {
+    detail: serde_json::Value,
+    message_fingerprints: Vec<u64>,
+    entries: Vec<FlatEntry>,
+}
+
+impl PreparedSessionDetail {
+    fn new(session: &AgentSession) -> io::Result<Self> {
+        let message_fingerprints: Vec<_> = session
+            .messages
+            .iter()
+            .enumerate()
+            .map(|(position, message)| message_fingerprint(message, position))
+            .collect();
+        Ok(Self {
+            detail: session_detail_value(session)?,
+            entries: flatten_transcript(session, &message_fingerprints),
+            message_fingerprints,
+        })
+    }
+}
+
 /// Replaces a session's messages with the given list.
 ///
 /// Appending during a turn touches only the new rows; obsolete identities are
@@ -3726,11 +3866,10 @@ fn write_messages(
     fingerprints: &[u64],
     written: &HashMap<Uuid, u64>,
 ) -> io::Result<HashMap<Uuid, u64>> {
-    use rusqlite::types::Value;
     let session_id = session.id.to_string();
     let mut stored_ids = {
         let mut statement = transaction
-            .prepare("SELECT id FROM messages WHERE session_id = ?1")
+            .prepare_cached("SELECT id FROM messages WHERE session_id = ?1")
             .map_err(to_io_error)?;
         statement
             .query_map(params![session_id], |row| row.get::<_, String>(0))
@@ -3738,6 +3877,9 @@ fn write_messages(
             .collect::<Result<HashSet<_>, _>>()
             .map_err(to_io_error)?
     };
+    let mut upsert = transaction
+        .prepare_cached(UPSERT_MESSAGE)
+        .map_err(to_io_error)?;
     let mut current = HashMap::with_capacity(session.messages.len());
     for (position, message) in session.messages.iter().enumerate() {
         let message_id = message.id.to_string();
@@ -3776,35 +3918,25 @@ fn write_messages(
             .map(serde_json::to_string)
             .transpose()
             .map_err(to_io_error)?;
-        transaction
-            .execute(
-                UPSERT_MESSAGE,
-                rusqlite::params_from_iter([
-                    Value::Text(message_id),
-                    Value::Text(session_id.clone()),
-                    message
-                        .turn_id
-                        .map_or(Value::Null, |id| Value::Text(id.to_string())),
-                    Value::Integer(position as i64),
-                    Value::Text(tag_of(message.role)),
-                    Value::Text(message.content.clone()),
-                    message
-                        .display_content
-                        .clone()
-                        .map_or(Value::Null, Value::Text),
-                    Value::Text(attachments),
-                    Value::Text(atoms),
-                    Value::Integer(message.created_at as i64),
-                    Value::Integer(i64::from(message.streaming)),
-                    message
-                        .sent_by_task
-                        .map_or(Value::Null, |id| Value::Text(id.to_string())),
-                    Value::Integer(i64::from(message.hidden)),
-                    notice.map_or(Value::Null, Value::Text),
-                    report_trigger.map_or(Value::Null, Value::Text),
-                    reference_context.map_or(Value::Null, Value::Text),
-                ]),
-            )
+        upsert
+            .execute(params![
+                message_id,
+                session_id,
+                message.turn_id.map(|id| id.to_string()),
+                position as i64,
+                tag_of(message.role),
+                message.content,
+                message.display_content,
+                attachments,
+                atoms,
+                message.created_at as i64,
+                message.streaming,
+                message.sent_by_task.map(|id| id.to_string()),
+                message.hidden,
+                notice,
+                report_trigger,
+                reference_context,
+            ])
             .map_err(to_io_error)?;
     }
     for obsolete_id in stored_ids {
@@ -4006,7 +4138,8 @@ const INSERT_PROJECT: &str =
 /// The transcript, written alongside the list row it belongs to.
 const UPSERT_SESSION_DETAIL: &str = "INSERT INTO session_details(session_id, data)
      VALUES(?1, ?2)
-     ON CONFLICT(session_id) DO UPDATE SET data = excluded.data";
+     ON CONFLICT(session_id) DO UPDATE SET data = excluded.data
+     WHERE session_details.data IS NOT excluded.data";
 
 /// Serializes an enum to the same string the JSON blob uses, so a column and
 /// its JSON counterpart can never disagree about spelling.
@@ -4253,15 +4386,16 @@ impl StateStore {
 
     /// These transcripts belong to the daemon even before reattachment.
     pub fn stable_link_session_ids(&self) -> io::Result<HashSet<Uuid>> {
-        let connection = self.open()?;
-        let mut statement = connection
-            .prepare("SELECT session_id FROM stable_runtime_links")
-            .map_err(to_io_error)?;
-        statement
-            .query_map([], |row| row.get::<_, String>(0))
-            .map_err(to_io_error)?
-            .map(|row| Uuid::parse_str(&row.map_err(to_io_error)?).map_err(to_io_error))
-            .collect()
+        self.with_reader(|connection| {
+            let mut statement = connection
+                .prepare_cached("SELECT session_id FROM stable_runtime_links")
+                .map_err(to_io_error)?;
+            statement
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(to_io_error)?
+                .map(|row| Uuid::parse_str(&row.map_err(to_io_error)?).map_err(to_io_error))
+                .collect()
+        })
     }
 
     /// Fence replay before any non-idempotent projection or downstream effect.
@@ -5952,12 +6086,13 @@ mod tests {
         store.save(&mut state).unwrap();
         assert!(state.sessions[0].messages.len() >= 40);
 
-        // A dirty session always rewrites its own two rows; that is the floor
-        // the message count is measured against.
+        // Re-saving a dirty but otherwise unchanged session writes only its
+        // list row. The unchanged detail and index rows stay untouched.
         let before = rows_written(&store);
         state.mark_session_dirty(id);
         store.save(&mut state).unwrap();
         let floor = rows_written(&store) - before;
+        assert_eq!(floor, 1);
 
         let before = rows_written(&store);
         state
@@ -5967,9 +6102,8 @@ mod tests {
         store.save(&mut state).unwrap();
         assert_eq!(
             rows_written(&store) - before,
-            floor + 4,
-            "a new message costs its message row plus transcript-index \
-             entry, turn, and head rows — constant, not the whole transcript"
+            floor + 3,
+            "an append writes its message, index entry, and head"
         );
 
         // Length is not enough to tell rows apart: a typo fix keeps it.
@@ -5983,9 +6117,8 @@ mod tests {
         store.save(&mut state).unwrap();
         assert_eq!(
             rows_written(&store) - before,
-            floor + 4,
-            "an edit that preserves length is still written — message row \
-             plus index entry, turn, and head rows"
+            floor + 3,
+            "an edit that preserves length writes the message row, index entry, and head"
         );
 
         let reopened = store_in(&directory);

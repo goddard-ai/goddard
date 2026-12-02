@@ -115,7 +115,7 @@ struct FlatPayload {
     content: Vec<u8>,
 }
 
-struct FlatEntry {
+pub(crate) struct FlatEntry {
     entry_id: Uuid,
     kind: EntryKind,
     turn_id: Option<Uuid>,
@@ -195,7 +195,10 @@ fn compact_activity(activity: &ActivityItem) -> ActivityItem {
 /// render after `after_message` persisted messages, so the interleave is
 /// "activities anchored at K, then message K" — one `seq` per row, shared by
 /// the writer and nothing else (reads page by `seq` directly).
-fn flatten_transcript(session: &AgentSession, message_fingerprints: &[u64]) -> Vec<FlatEntry> {
+pub(crate) fn flatten_transcript(
+    session: &AgentSession,
+    message_fingerprints: &[u64],
+) -> Vec<FlatEntry> {
     let mut blocks_at: HashMap<usize, Vec<usize>> = HashMap::new();
     for (index, block) in session.transcript_blocks.iter().enumerate() {
         blocks_at
@@ -302,20 +305,20 @@ pub(crate) fn has_head(connection: &Connection, session_id: &str) -> io::Result<
 
 fn read_head(connection: &Connection, session_id: &str) -> io::Result<Option<TranscriptHead>> {
     connection
-        .query_row(
+        .prepare_cached(
             "SELECT revision, entry_count, message_count, queued_messages, details_pruned
              FROM transcript_heads WHERE session_id = ?1",
-            params![session_id],
-            |row| {
-                Ok(TranscriptHead {
-                    revision: row.get::<_, i64>(0)? as u64,
-                    entry_count: row.get(1)?,
-                    message_count: row.get::<_, i64>(2)? as u32,
-                    queued_messages: row.get(3)?,
-                    details_pruned: row.get::<_, i64>(4)? != 0,
-                })
-            },
         )
+        .map_err(to_io_error)?
+        .query_row(params![session_id], |row| {
+            Ok(TranscriptHead {
+                revision: row.get::<_, i64>(0)? as u64,
+                entry_count: row.get(1)?,
+                message_count: row.get::<_, i64>(2)? as u32,
+                queued_messages: row.get(3)?,
+                details_pruned: row.get::<_, i64>(4)? != 0,
+            })
+        })
         .optional()
         .map_err(to_io_error)
 }
@@ -330,14 +333,15 @@ fn read_head(connection: &Connection, session_id: &str) -> io::Result<Option<Tra
 pub(crate) fn write_transcript_index(
     transaction: &Connection,
     session: &AgentSession,
-    message_fingerprints: &[u64],
+    flat: &[FlatEntry],
 ) -> io::Result<u64> {
     let session_id = session.id.to_string();
-    let flat = flatten_transcript(session, message_fingerprints);
+    let head = read_head(transaction, &session_id)?;
+    let next_revision = head.as_ref().map_or(1, |head| head.revision + 1);
 
-    let mut stored_entries: Vec<(Uuid, u64)> = {
+    let stored_entries: Vec<(Uuid, u64)> = {
         let mut statement = transaction
-            .prepare(
+            .prepare_cached(
                 "SELECT entry_id, fingerprint FROM transcript_entries
                  WHERE session_id = ?1 ORDER BY seq",
             )
@@ -355,7 +359,7 @@ pub(crate) fn write_transcript_index(
     };
     let mut stored_payloads: HashMap<(Uuid, String), u64> = {
         let mut statement = transaction
-            .prepare(
+            .prepare_cached(
                 "SELECT entry_id, field, fingerprint FROM transcript_payloads
                  WHERE session_id = ?1",
             )
@@ -376,7 +380,7 @@ pub(crate) fn write_transcript_index(
     };
     let stored_turns: HashMap<Uuid, String> = {
         let mut statement = transaction
-            .prepare("SELECT turn_id, data FROM transcript_turns WHERE session_id = ?1")
+            .prepare_cached("SELECT turn_id, data FROM transcript_turns WHERE session_id = ?1")
             .map_err(to_io_error)?;
         statement
             .query_map(params![session_id], |row| {
@@ -428,9 +432,7 @@ pub(crate) fn write_transcript_index(
                     entry.after_message as i64,
                     entry.block_index.map(|index| index as i64),
                     entry.activity_index.map(|index| index as i64),
-                    // Filled in below after the new revision is known — the
-                    // placeholder keeps the row shape consistent meanwhile.
-                    0_i64,
+                    next_revision as i64,
                     entry.fingerprint as i64,
                     entry.compact,
                     entry.compact.as_ref().map_or(0, |compact| compact.len()) as i64,
@@ -448,18 +450,12 @@ pub(crate) fn write_transcript_index(
             )
             .map_err(to_io_error)?;
     }
-    stored_entries.truncate(flat.len());
-    for (seq, entry) in flat.iter().enumerate() {
-        if seq < stored_entries.len() {
-            stored_entries[seq] = (entry.entry_id, entry.fingerprint);
-        }
-    }
 
     // Payloads: live entry ids bound which stored rows may survive; within a
     // live entry, fields not in `entry.payloads` are deletions.
     let live_entries: HashSet<Uuid> = flat.iter().map(|entry| entry.entry_id).collect();
     let mut live_payloads: HashSet<(Uuid, String)> = HashSet::new();
-    for entry in &flat {
+    for entry in flat {
         if entry.payloads.is_empty() {
             continue;
         }
@@ -485,7 +481,7 @@ pub(crate) fn write_transcript_index(
                                 session_id,
                                 entry.entry_id.to_string(),
                                 field,
-                                0_i64,
+                                next_revision as i64,
                                 payload.fingerprint as i64,
                                 payload.bytes as i64,
                                 i64::from(payload.truncated),
@@ -559,20 +555,19 @@ pub(crate) fn write_transcript_index(
             .map_err(to_io_error)?;
     }
 
-    let head = read_head(transaction, &session_id)?;
-    let revision = match (&head, changed) {
-        (Some(head), false) => head.revision,
-        (Some(head), true) => head.revision + 1,
-        (None, _) => 1,
-    };
-    // A head row missing while rows exist can only mean a crashed conversion;
-    // write it either way — upsert is idempotent.
-    if changed || head.is_none() {
-        let queued_messages =
-            serde_json::to_string(&session.queued_messages).map_err(to_io_error)?;
-        transaction
-            .execute(
-                "INSERT INTO transcript_heads
+    let queued_messages = serde_json::to_string(&session.queued_messages).map_err(to_io_error)?;
+    if !changed
+        && let Some(head) = head
+        && head.entry_count == flat.len() as i64
+        && head.message_count as usize == session.messages.len()
+        && head.queued_messages == queued_messages
+        && head.details_pruned == session.details_pruned
+    {
+        return Ok(head.revision);
+    }
+    transaction
+        .execute(
+            "INSERT INTO transcript_heads
                    (session_id, revision, entry_count, message_count, queued_messages, details_pruned)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                  ON CONFLICT(session_id) DO UPDATE SET
@@ -581,34 +576,17 @@ pub(crate) fn write_transcript_index(
                    message_count = excluded.message_count,
                    queued_messages = excluded.queued_messages,
                    details_pruned = excluded.details_pruned",
-                params![
-                    session_id,
-                    revision as i64,
-                    flat.len() as i64,
-                    session.messages.len() as i64,
-                    queued_messages,
-                    i64::from(session.details_pruned),
-                ],
-            )
-            .map_err(to_io_error)?;
-        // Backfill the row revisions the placeholder wrote — entry and
-        // payload rows changed in this save carry the new head revision.
-        transaction
-            .execute(
-                "UPDATE transcript_entries SET revision = ?2
-                 WHERE session_id = ?1 AND revision = 0",
-                params![session_id, revision as i64],
-            )
-            .map_err(to_io_error)?;
-        transaction
-            .execute(
-                "UPDATE transcript_payloads SET revision = ?2
-                 WHERE session_id = ?1 AND revision = 0",
-                params![session_id, revision as i64],
-            )
-            .map_err(to_io_error)?;
-    }
-    Ok(revision)
+            params![
+                session_id,
+                next_revision as i64,
+                flat.len() as i64,
+                session.messages.len() as i64,
+                queued_messages,
+                i64::from(session.details_pruned),
+            ],
+        )
+        .map_err(to_io_error)?;
+    Ok(next_revision)
 }
 
 /// Drop every normalized row for a removed session — shares the delete path
@@ -678,7 +656,7 @@ fn read_entry_range(
     seq_hi: i64,
 ) -> io::Result<Vec<EntryRow>> {
     let mut statement = connection
-        .prepare(
+        .prepare_cached(
             "SELECT seq, entry_id, kind, turn_id, after_message, block_index,
                     activity_index, revision, compact
              FROM transcript_entries
@@ -1832,6 +1810,51 @@ mod tests {
 
     fn store_in(directory: &std::path::Path) -> StateStore {
         StateStore::daemon(directory.join("app.db"))
+    }
+
+    #[test]
+    fn transcript_read_flush_updates_only_the_requested_task() {
+        let directory = temporary_directory();
+        let store = store_in(&directory);
+        let mut state = PersistedState::empty();
+        let first = session_with_transcript();
+        let second = session_with_transcript();
+        let (first_id, second_id) = (first.id, second.id);
+        state.push_session(first);
+        state.push_session(second);
+        store.save(&mut state).unwrap();
+        let old_revision = store.transcript_revision(first_id).unwrap().unwrap();
+
+        state
+            .session_mut(first_id)
+            .unwrap()
+            .queued_messages
+            .push(waku_protocol::model::QueuedMessage::new("queued for first"));
+        state
+            .session_mut(second_id)
+            .unwrap()
+            .push_message(MessageRole::Assistant, "second task still dirty");
+        let batch = store.transcript_read_batch(&mut state, first_id).unwrap();
+        assert_eq!(batch.dirty_ids, HashSet::from([first_id]));
+        state.unmark_sessions_dirty(&batch.dirty_ids);
+        store.write_batch(&batch).unwrap();
+
+        let window = store
+            .read_transcript_window(
+                first_id,
+                &TranscriptWindowTarget::Latest,
+                4,
+                u32::MAX,
+                Some(old_revision),
+            )
+            .unwrap()
+            .unwrap();
+        assert!(window.revision > old_revision);
+        assert_eq!(window.queued_messages[0].content, "queued for first");
+        assert!(state.is_session_dirty(second_id));
+        let second = store.load_session_detail(second_id).unwrap().unwrap();
+        assert_eq!(second.messages.last().unwrap().content, "answer 2");
+        std::fs::remove_dir_all(directory).ok();
     }
 
     fn activity(kind: ActivityKind, title: &str, output: Option<&str>) -> ActivityItem {
