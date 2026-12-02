@@ -81,7 +81,12 @@ workspace_move?: WorkspaceMove | null,
  * parent's right panel, and deleted when the parent is archived or
  * removed.
  */
-side_chat_of?: string | null, provider: ProviderKind,
+side_chat_of?: string | null,
+/**
+ * The first task in this task's agent-spawned group. Copied from the
+ * spawning task so descendants stay together if an ancestor is removed.
+ */
+spawn_group_root?: string | null, provider: ProviderKind,
 /**
  * Older Antigravity tasks ran in the desktop terminal. New tasks use ACP.
  */

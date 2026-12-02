@@ -800,6 +800,7 @@ pub(super) fn merge_session_catalog_row(
     local.dormant_at = remote.dormant_at;
     local.dormant_exempt_until = remote.dormant_exempt_until;
     local.side_chat_of = remote.side_chat_of;
+    local.spawn_group_root = local.spawn_group_root.or(remote.spawn_group_root);
     // A hydrated session's workspace is at least as fresh as the
     // stored column the projection carries — and may hold an unsaved
     // move — so only skeletons adopt it.

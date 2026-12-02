@@ -4219,6 +4219,7 @@ pub struct Waku {
     /// Fingerprint + snapshot pair backing `sidebar_rows_cached`.
     sidebar_rows_fingerprint: Cell<Option<u64>>,
     sidebar_rows_snapshot: RefCell<Rc<Vec<SidebarRow>>>,
+    sidebar_task_group_roots: RefCell<HashMap<Uuid, Uuid>>,
     sidebar_sticky_task: Cell<Option<sidebar::SidebarStickyTask>>,
     /// Active task lookup for the current list snapshot, including a cached miss.
     sidebar_active_row: Cell<Option<(Uuid, Option<usize>)>>,
@@ -8306,6 +8307,7 @@ impl Waku {
                 sidebar_row_cache: RefCell::new(Vec::new()),
                 sidebar_rows_fingerprint: Cell::new(None),
                 sidebar_rows_snapshot: RefCell::new(Rc::new(Vec::new())),
+                sidebar_task_group_roots: RefCell::default(),
                 sidebar_sticky_task: Cell::new(None),
                 sidebar_active_row: Cell::new(None),
                 sidebar_collapsed_group_members: RefCell::new(Rc::new(HashMap::new())),

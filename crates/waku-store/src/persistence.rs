@@ -2108,7 +2108,7 @@ impl StateStore {
                         created_at, updated_at, last_reply_at, archived_at, pinned_at,
                         dormant_at, dormant_exempt_until, landed_at, workspace, side_chat_of,
                         agent_rename_allowed, boss_managed, planning, runtime_event_cursor,
-                        friend_peer_id, friend_peer_name, reasoning_effort, config_activation, metadata_revision, history_generation, task_configuration, work_activity
+                        friend_peer_id, friend_peer_name, reasoning_effort, config_activation, metadata_revision, history_generation, task_configuration, work_activity, spawn_group_root
                  FROM sessions ORDER BY updated_at",
             )
             .map_err(to_io_error)?;
@@ -2145,6 +2145,7 @@ impl StateStore {
                     row.get::<_, i64>(26)?,
                     row.get::<_, Option<String>>(27)?,
                     row.get::<_, Option<String>>(28)?,
+                    row.get::<_, Option<String>>(29)?,
                 ))
             })
             .map_err(to_io_error)?
@@ -3352,6 +3353,7 @@ type SessionColumns = (
     i64,
     Option<String>,
     Option<String>,
+    Option<String>,
 );
 
 /// Builds a list-only session from its columns. `messages`,
@@ -3390,6 +3392,7 @@ fn session_skeleton(row: SessionColumns) -> Option<AgentSession> {
         history_generation,
         task_configuration,
         work_activity,
+        spawn_group_root,
     ) = row;
     // The column duplicates the detail blob's workspace so list rows can show
     // it. Rows migrated before the column existed or whose JSON fails to parse
@@ -3420,6 +3423,7 @@ fn session_skeleton(row: SessionColumns) -> Option<AgentSession> {
         // Same duplication story as `workspace`: the daemon's side-chat
         // cascade and launch environment need it without a hydrate.
         side_chat_of: side_chat_of.and_then(|id| Uuid::parse_str(&id).ok()),
+        spawn_group_root: spawn_group_root.and_then(|id| Uuid::parse_str(&id).ok()),
         friend_peer_id,
         friend_peer_name,
         agent_rename_allowed,
@@ -3620,19 +3624,21 @@ pub(crate) fn read_session_detail(
 ) -> io::Result<Option<AgentSession>> {
     let id = session_id.to_string();
 
-    let data: Option<(String, u64, u64)> = connection
+    let data: Option<(String, u64, u64, Option<String>)> = connection
         .query_row(
-            "SELECT d.data, s.history_generation, d.tool_text_fields FROM session_details d
+            "SELECT d.data, s.history_generation, d.tool_text_fields, s.spawn_group_root
+             FROM session_details d
              INNER JOIN sessions s ON s.id = d.session_id WHERE s.id = ?1",
             params![id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .optional()
         .map_err(to_io_error)?;
-    let Some((data, generation, tool_text_fields)) = data else {
+    let Some((data, generation, tool_text_fields, spawn_group_root)) = data else {
         return Ok(None);
     };
     let mut stored = serde_json::from_str::<AgentSession>(&data).map_err(to_io_error)?;
+    stored.spawn_group_root = spawn_group_root.and_then(|id| Uuid::parse_str(&id).ok());
     if stored.history_generation != generation {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -4497,8 +4503,8 @@ const UPSERT_SESSION: &str = "INSERT INTO sessions(
          created_at, updated_at, last_reply_at, archived_at, pinned_at,
          dormant_at, dormant_exempt_until, landed_at, workspace, side_chat_of,
          agent_rename_allowed, boss_managed, planning, runtime_event_cursor,
-         friend_peer_id, friend_peer_name, reasoning_effort, config_activation, metadata_revision, history_generation, task_configuration, work_activity
-     ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)
+         friend_peer_id, friend_peer_name, reasoning_effort, config_activation, metadata_revision, history_generation, task_configuration, work_activity, spawn_group_root
+     ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30)
      ON CONFLICT(id) DO UPDATE SET
          project_id    = excluded.project_id,
          title         = CASE WHEN excluded.metadata_revision >= sessions.metadata_revision THEN excluded.title ELSE sessions.title END,
@@ -4530,6 +4536,7 @@ const UPSERT_SESSION: &str = "INSERT INTO sessions(
              THEN excluded.work_activity ELSE sessions.work_activity END,
          workspace     = excluded.workspace,
          side_chat_of  = excluded.side_chat_of,
+         spawn_group_root = COALESCE(sessions.spawn_group_root, excluded.spawn_group_root),
          agent_rename_allowed = CASE WHEN excluded.metadata_revision >= sessions.metadata_revision THEN excluded.agent_rename_allowed ELSE sessions.agent_rename_allowed END,
          boss_managed = excluded.boss_managed,
          planning = excluded.planning,
@@ -4667,6 +4674,9 @@ fn session_params(session: &AgentSession) -> Vec<rusqlite::types::Value> {
             .work_activity
             .and_then(|activity| serde_json::to_string(&activity).ok())
             .map_or(Value::Null, Value::Text),
+        session
+            .spawn_group_root
+            .map_or(Value::Null, |id| Value::Text(id.to_string())),
     ]
 }
 
@@ -6340,6 +6350,45 @@ mod tests {
                 .any(|message| message.content == "an answer")
         );
 
+        fs::remove_dir_all(directory).ok();
+    }
+
+    #[test]
+    fn agent_created_task_keeps_its_creator_in_the_catalog_after_a_stale_save() {
+        let directory = temporary_directory();
+        let store = store_in(&directory);
+        let mut state = PersistedState::fresh(PathBuf::from("/tmp/project"));
+        let parent = state.sessions[0].id;
+        let mut child = state.new_session(state.sessions[0].project_id, ProviderKind::Codex);
+        child.spawn_group_root = Some(parent);
+        child.begin_turn("Do the work");
+        let child_id = child.id;
+        state.push_session(child);
+        store.save(&mut state).unwrap();
+
+        let mut restored = store.load().unwrap();
+        let child = restored
+            .sessions
+            .iter_mut()
+            .find(|task| task.id == child_id)
+            .unwrap();
+        assert!(!child.detail_loaded);
+        assert_eq!(child.spawn_group_root, Some(parent));
+        store.hydrate(child).unwrap();
+        assert_eq!(child.spawn_group_root, Some(parent));
+        child.spawn_group_root = None;
+        restored.mark_session_dirty(child_id);
+        store.save(&mut restored).unwrap();
+
+        let restored = store.load().unwrap();
+        let child = restored
+            .sessions
+            .iter()
+            .find(|task| task.id == child_id)
+            .unwrap();
+        assert_eq!(child.spawn_group_root, Some(parent));
+        let detail = store.load_session_detail(child_id).unwrap().unwrap();
+        assert_eq!(detail.spawn_group_root, Some(parent));
         fs::remove_dir_all(directory).ok();
     }
 

@@ -568,6 +568,44 @@ fn bounds_of(cx: &mut gpui::VisualTestContext, selector: String) -> gpui::Bounds
         .unwrap_or_else(|| panic!("{selector} did not paint"))
 }
 
+#[gpui::test]
+fn sidebar_related_tasks_paint_a_continuous_line_in_the_row_gutter(cx: &mut gpui::TestAppContext) {
+    let (fixture, cx) = open_waku_fixture(cx);
+    let child = fixture.sessions.today.id;
+    let parent = fixture.sessions.yesterday.id;
+    fixture.view.update(cx, |this, cx| {
+        this.state.boss_experiment_enabled = false;
+        this.state.sidebar_grouping = SidebarGrouping::Date;
+        this.state.sidebar_ordering = SidebarOrdering::LastUpdated;
+        this.state
+            .sessions
+            .retain(|task| [child, parent].contains(&task.id));
+        let child = this
+            .state
+            .sessions
+            .iter_mut()
+            .find(|task| task.id == child)
+            .unwrap();
+        child.spawn_group_root = Some(parent);
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    assert!(
+        painted_rows(&fixture.view, cx)
+            .windows(2)
+            .any(|rows| { rows == [SidebarRow::Session(child), SidebarRow::Session(parent)] })
+    );
+    let top = bounds_of(cx, format!("sidebar-related-task-line-{child}"));
+    let bottom = bounds_of(cx, format!("sidebar-related-task-line-{parent}"));
+    let child_row = bounds_of(cx, format!("session-row-{child}"));
+    let parent_row = bounds_of(cx, format!("session-row-{parent}"));
+    assert_eq!(top.origin.x, bottom.origin.x);
+    assert_eq!(top.bottom(), bottom.top());
+    assert!(top.top() > child_row.top());
+    assert!(bottom.bottom() < parent_row.bottom());
+}
+
 fn engaged_alt(view: &Entity<Waku>, cx: &mut gpui::VisualTestContext) -> Option<SidebarGroupAlt> {
     cx.read(|app| view.read(app).sidebar_group_alt.get())
 }

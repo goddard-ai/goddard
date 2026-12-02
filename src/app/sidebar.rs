@@ -1082,19 +1082,80 @@ fn sort_sidebar_sessions(sessions: &mut Vec<&AgentSession>, ordering: SidebarOrd
         .sort_by_key(|session| std::cmp::Reverse(sidebar_ordering_timestamp(session, ordering)));
 }
 
+fn sidebar_task_group_root(roots: &HashMap<Uuid, Uuid>, id: Uuid) -> Uuid {
+    roots.get(&id).copied().unwrap_or(id)
+}
+
+/// Keep the existing sort inside each block and use the first member's
+/// position as the block's sort key.
+fn order_sidebar_task_groups(ids: &mut [Uuid], roots: &HashMap<Uuid, Uuid>) {
+    if roots.is_empty() || ids.len() < 2 {
+        return;
+    }
+    let mut first_positions = HashMap::with_capacity(ids.len());
+    for (index, &id) in ids.iter().enumerate() {
+        first_positions
+            .entry(sidebar_task_group_root(roots, id))
+            .or_insert(index);
+    }
+    ids.sort_by_cached_key(|&id| first_positions[&sidebar_task_group_root(roots, id)]);
+}
+
 /// Busy tasks stay in Today across the day boundary. Other tasks are grouped
-/// by activity date. The ordering preference sorts tasks within each group.
-fn date_sidebar_groups(sessions: &[&AgentSession], dates: SidebarDateContext) -> [Vec<Uuid>; 6] {
+/// by activity date. Related tasks share the newest member's date section,
+/// and the ordering preference sorts the blocks and their members.
+fn date_sidebar_groups(
+    sessions: &[&AgentSession],
+    dates: SidebarDateContext,
+    roots: &HashMap<Uuid, Uuid>,
+) -> [Vec<Uuid>; 6] {
     let mut grouped_sessions: [Vec<Uuid>; 6] = std::array::from_fn(|_| Vec::new());
-    for &session in sessions {
-        let group = if session.is_busy() {
+    let date_index = |session: &AgentSession| {
+        if session.is_busy() {
             SessionDateGroup::Today
         } else {
             session_date_group(sidebar_session_timestamp(session), dates)
-        };
-        grouped_sessions[group.index()].push(session.id);
+        }
+        .index()
+    };
+    let mut newest_dates = HashMap::new();
+    if !roots.is_empty() {
+        for session in sessions {
+            let date = date_index(session);
+            let newest = newest_dates
+                .entry(sidebar_task_group_root(roots, session.id))
+                .or_insert(date);
+            *newest = (*newest).min(date);
+        }
+    }
+    for session in sessions {
+        let index = newest_dates
+            .get(&sidebar_task_group_root(roots, session.id))
+            .copied()
+            .unwrap_or_else(|| date_index(session));
+        grouped_sessions[index].push(session.id);
+    }
+    for group in &mut grouped_sessions {
+        order_sidebar_task_groups(group, roots);
     }
     grouped_sessions
+}
+
+fn sidebar_task_group_connections(
+    rows: &[SidebarRow],
+    index: usize,
+    id: Uuid,
+    roots: &HashMap<Uuid, Uuid>,
+) -> (bool, bool) {
+    let root = sidebar_task_group_root(roots, id);
+    let connects = |row: Option<&SidebarRow>| match row {
+        Some(SidebarRow::Session(neighbor)) => sidebar_task_group_root(roots, *neighbor) == root,
+        _ => false,
+    };
+    (
+        connects(index.checked_sub(1).and_then(|above| rows.get(above))),
+        connects(rows.get(index + 1)),
+    )
 }
 
 /// Whether a session's sidebar row shows given its owning daemon's
@@ -4685,8 +4746,14 @@ impl Waku {
                 continue;
             }
             fingerprint = mix_uuid(fingerprint, session.id);
+            if let Some(root) = session.spawn_group_root {
+                fingerprint = mix_uuid(fingerprint, root);
+            }
             fingerprint = mix_uuid(fingerprint, session.project_id);
             fingerprint = mix(fingerprint, sidebar_session_timestamp(session));
+            if self.state.sidebar_ordering == SidebarOrdering::LastCreated {
+                fingerprint = mix(fingerprint, session.created_at);
+            }
             let pinned = session.pinned_at.is_some();
             let busy = session.is_busy();
             if self.state.sidebar_grouping == SidebarGrouping::Date || (pinned && pinned_folded) {
@@ -4921,12 +4988,19 @@ impl Waku {
                         )
                     }),
             );
+            let roots = self
+                .state
+                .sessions
+                .iter()
+                .filter_map(|task| Some((task.id, task.spawn_group_root?)))
+                .collect();
             let (rows, collapsed_members, deliverables_unread, sticky_task) =
-                self.sidebar_rows(dates);
+                self.sidebar_rows(dates, &roots);
             // A rebuilt snapshot can move the armed group-local Option
             // header — validate it before rows re-render against the drift.
             self.sidebar_group_alt_engagement(&rows);
             *self.sidebar_rows_snapshot.borrow_mut() = Rc::new(rows);
+            *self.sidebar_task_group_roots.borrow_mut() = roots;
             self.sidebar_sticky_task.set(sticky_task);
             *self.sidebar_collapsed_group_members.borrow_mut() = Rc::new(collapsed_members);
             self.sidebar_deliverables_unread.set(deliverables_unread);
@@ -4942,6 +5016,7 @@ impl Waku {
     fn sidebar_rows(
         &self,
         dates: SidebarDateContext,
+        roots: &HashMap<Uuid, Uuid>,
     ) -> (
         Vec<SidebarRow>,
         HashMap<SidebarGroup, Vec<Uuid>>,
@@ -5259,6 +5334,7 @@ impl Waku {
         });
         // Pinned tasks keep activity order independently of the sidebar preference.
         pinned.sort_by_key(|session| std::cmp::Reverse(sidebar_session_timestamp(session)));
+        order_sidebar_task_groups(&mut rushed_ids, roots);
         let rushed_collapsed = self
             .sidebar_collapsed_groups
             .contains(&SidebarGroup::Rushed);
@@ -5279,6 +5355,7 @@ impl Waku {
             SidebarGroup::Pinned,
             &pinned,
             now,
+            roots,
         );
         let pinned_end = rows.len();
         let latest_unpinned = sorted_sessions.first().map(|session| session.id);
@@ -5297,7 +5374,7 @@ impl Waku {
                         true
                     }
                 });
-                let grouped_sessions = date_sidebar_groups(&sorted_sessions, dates);
+                let grouped_sessions = date_sidebar_groups(&sorted_sessions, dates, roots);
                 for date_group in SessionDateGroup::ALL {
                     let group = SidebarGroup::Date(date_group);
                     let collapsed = self.sidebar_collapsed_groups.contains(&group);
@@ -5319,6 +5396,7 @@ impl Waku {
                     SidebarGroup::Dormant,
                     &dormant_sessions,
                     now,
+                    roots,
                 );
             }
             SidebarGrouping::Project => {
@@ -5341,10 +5419,11 @@ impl Waku {
                     if collapsed {
                         collapsed_members.insert(group, sessions.clone());
                     }
-                    let (live, dormant) = sessions
+                    let (mut live, dormant) = sessions
                         .iter()
                         .copied()
                         .partition::<Vec<_>, _>(|id| !dormant_set.contains(id));
+                    order_sidebar_task_groups(&mut live, roots);
                     let revealed_extra_sessions = self
                         .sidebar_project_reveal_counts
                         .get(&group)
@@ -5355,13 +5434,19 @@ impl Waku {
                         .get(&group)
                         .copied()
                         .unwrap_or_default();
-                    let (visible_sessions, fold) = visible_group_rows(
+                    let (mut visible_sessions, fold) = visible_group_rows(
                         &live,
                         &dormant,
                         SIDEBAR_PROJECT_DEFAULT_VISIBLE,
                         revealed_extra_sessions,
                         revealed_dormant_sessions,
                     );
+                    // Keep the dormant reveal count tied to the original
+                    // recency window, then group the rows it actually reveals.
+                    let live_count = live.len().min(
+                        SIDEBAR_PROJECT_DEFAULT_VISIBLE.saturating_add(revealed_extra_sessions),
+                    );
+                    order_sidebar_task_groups(&mut visible_sessions[live_count..], roots);
                     append_sidebar_group_rows(&mut rows, group, &visible_sessions, collapsed, fold);
                 }
             }
@@ -5686,11 +5771,18 @@ impl Waku {
                         .position(|candidate| candidate == session_id)
                 })
                 .flatten();
+                let connections = sidebar_task_group_connections(
+                    rows,
+                    index,
+                    session_id,
+                    &self.sidebar_task_group_roots.borrow(),
+                );
                 self.render_sidebar_session_item(
                     session_id,
                     shortcut_index,
                     row_alt,
                     reveal_on_activation,
+                    connections,
                     cx,
                 )
             }
@@ -6801,6 +6893,7 @@ impl Waku {
         group: SidebarGroup,
         sessions: &[&AgentSession],
         now: u64,
+        roots: &HashMap<Uuid, Uuid>,
     ) {
         let collapsed = self.sidebar_collapsed_groups.contains(&group);
         let expanded = self.sidebar_older_tasks.expanded.contains(&group);
@@ -6809,13 +6902,14 @@ impl Waku {
             SidebarGroup::Pinned => SIDEBAR_PINNED_MIN_VISIBLE,
             _ => 0,
         };
-        let (visible, fold) = sidebar_older_task_rows(
+        let (mut visible, fold) = sidebar_older_task_rows(
             sessions,
             self.state.sidebar_ordering,
             now,
             collapsed || expanded,
             min_visible,
         );
+        order_sidebar_task_groups(&mut visible, roots);
         append_sidebar_group_rows(rows, group, &visible, collapsed, fold);
         if collapsed && !visible.is_empty() {
             collapsed_members.insert(group, visible);
@@ -7343,6 +7437,7 @@ impl Waku {
         shortcut_index: Option<usize>,
         group_alt: bool,
         reveal_on_activation: bool,
+        (connects_above, connects_below): (bool, bool),
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = Theme::current(cx);
@@ -7877,6 +7972,18 @@ impl Waku {
                                         ))),
                                 ),
                         ),
+                )
+            })
+            .when(connects_above || connects_below, |element| {
+                element.child(
+                    div()
+                        .debug_selector(|| format!("sidebar-related-task-line-{session_id}"))
+                        .absolute()
+                        .left(px(left_padding / 2.0 - 1.0))
+                        .top(px(if connects_above { 0.0 } else { 5.0 }))
+                        .bottom(px(if connects_below { 0.0 } else { 5.0 }))
+                        .w(px(1.5))
+                        .bg(theme.text_secondary.opacity(0.55)),
                 )
             })
             .into_any_element()
@@ -10510,7 +10617,7 @@ mod tests {
                 .unwrap(),
             4,
         );
-        let groups = date_sidebar_groups(&sessions, dates);
+        let groups = date_sidebar_groups(&sessions, dates, &HashMap::new());
         assert_eq!(
             groups[SessionDateGroup::Today.index()],
             vec![newcomer.id, replied_today.id]
@@ -10533,19 +10640,81 @@ mod tests {
         session.last_reply_at = Some(session.created_at);
         session.status = SessionStatus::Working;
 
-        let before = date_sidebar_groups(&[&session], SidebarDateContext::new(before_boundary, 4));
+        let before = date_sidebar_groups(
+            &[&session],
+            SidebarDateContext::new(before_boundary, 4),
+            &HashMap::new(),
+        );
         let dates = SidebarDateContext::new(boundary, 4);
-        let after = date_sidebar_groups(&[&session], dates);
+        let after = date_sidebar_groups(&[&session], dates, &HashMap::new());
         assert_eq!(before[SessionDateGroup::Today.index()], vec![session.id]);
         assert_eq!(after[SessionDateGroup::Today.index()], vec![session.id]);
         assert!(after[SessionDateGroup::Yesterday.index()].is_empty());
 
         session.status = SessionStatus::Idle;
-        let settled = date_sidebar_groups(&[&session], dates);
+        let settled = date_sidebar_groups(&[&session], dates, &HashMap::new());
         assert!(settled[SessionDateGroup::Today.index()].is_empty());
         assert_eq!(
             settled[SessionDateGroup::Yesterday.index()],
             vec![session.id]
+        );
+    }
+
+    #[test]
+    fn sidebar_related_tasks_follow_the_newest_member_and_keep_their_own_order() {
+        let now = Local.with_ymd_and_hms(2026, 8, 12, 16, 0, 0).unwrap();
+        let dates = SidebarDateContext::new(now, 4);
+        let now = now.timestamp() as u64;
+        let project = Uuid::new_v4();
+        let mut parent = AgentSession::new(project, ProviderKind::Codex);
+        parent.created_at = now - 3 * 86_400;
+        let mut child = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
+        child.spawn_group_root = Some(parent.id);
+        child.created_at = now - 2 * 86_400;
+        let mut grandchild = AgentSession::new(project, ProviderKind::Codex);
+        grandchild.spawn_group_root = Some(parent.id);
+        grandchild.created_at = now - 120;
+        let mut standalone = AgentSession::new(project, ProviderKind::Codex);
+        standalone.created_at = now - 60;
+
+        let mut sessions = [parent, child, grandchild, standalone];
+        let [parent, child, grandchild, standalone] = sessions.each_ref().map(|task| task.id);
+        let roots = HashMap::from([(child, parent), (grandchild, parent)]);
+        let today = |sessions: &[AgentSession], ordering| {
+            let mut sorted = sessions.iter().collect();
+            sort_sidebar_sessions(&mut sorted, ordering);
+            let [today, ..] = date_sidebar_groups(&sorted, dates, &roots);
+            today
+        };
+        assert_eq!(
+            today(&sessions, SidebarOrdering::LastUpdated),
+            [standalone, grandchild, child, parent],
+        );
+
+        sessions[1].last_reply_at = Some(now);
+        let updated = today(&sessions, SidebarOrdering::LastUpdated);
+        assert_eq!(updated, [child, grandchild, parent, standalone]);
+        assert_eq!(
+            today(&sessions, SidebarOrdering::LastCreated),
+            [standalone, grandchild, child, parent],
+        );
+
+        let rows: Vec<_> = updated.into_iter().map(SidebarRow::Session).collect();
+        assert_eq!(
+            sidebar_task_group_connections(&rows, 0, child, &roots),
+            (false, true)
+        );
+        assert_eq!(
+            sidebar_task_group_connections(&rows, 1, grandchild, &roots),
+            (true, true)
+        );
+        assert_eq!(
+            sidebar_task_group_connections(&rows, 2, parent, &roots),
+            (true, false)
+        );
+        assert_eq!(
+            sidebar_task_group_connections(&rows, 3, standalone, &roots),
+            (false, false)
         );
     }
 

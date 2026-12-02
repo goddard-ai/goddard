@@ -1885,6 +1885,7 @@ impl Backend for WakuBackend {
                             // provider activation mark merges independently.
                             session.config_activation =
                                 existing.config_activation.max(session.config_activation);
+                            session.spawn_group_root = existing.spawn_group_root;
                             *existing = session;
                             true
                         }

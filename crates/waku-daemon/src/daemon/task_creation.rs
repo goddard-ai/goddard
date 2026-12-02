@@ -196,6 +196,16 @@ impl WakuBackend {
         session.adopt_submitted_prompt(&prompt, turn_id, message_id, sender, false, None);
         {
             let mut state = self.task_state.lock();
+            if employee.is_none() && planning.is_none() {
+                session.spawn_group_root = sender.map(|sender| {
+                    state
+                        .sessions
+                        .iter()
+                        .find(|task| task.id == sender)
+                        .and_then(|task| task.spawn_group_root)
+                        .unwrap_or(sender)
+                });
+            }
             state.push_session(session);
             self.task_store.save(&mut state)?;
         }

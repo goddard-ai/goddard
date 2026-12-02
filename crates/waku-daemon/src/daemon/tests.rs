@@ -460,6 +460,7 @@ fn agent_create_inherits_the_senders_access_posture() {
             .last()
             .expect("the spawned task persisted before the failed launch");
         assert_ne!(created.id, sandboxed_id);
+        assert_eq!(created.spawn_group_root, Some(sandboxed_id));
         assert_eq!(created.provider, ProviderKind::Codex);
         assert_eq!(created.runtime_mode, crate::model::RuntimeMode::FullAccess);
         assert_eq!(
@@ -475,16 +476,29 @@ fn agent_create_inherits_the_senders_access_posture() {
     let supervised_id = supervised.id;
     backend.task_state.lock().sessions.push(supervised);
     assert!(create(Some(supervised_id)).is_err());
-    {
+    let child_id = {
         let state = backend.task_state.lock();
         let created = state.sessions.last().unwrap();
         assert_ne!(created.id, supervised_id);
+        assert_eq!(created.spawn_group_root, Some(supervised_id));
         assert_eq!(created.runtime_mode, crate::model::RuntimeMode::Ask);
         assert_eq!(
             created.environment(),
             crate::model::SessionEnvironment::Local
         );
-    }
+        created.id
+    };
+    assert!(create(Some(child_id)).is_err());
+    assert_eq!(
+        backend
+            .task_state
+            .lock()
+            .sessions
+            .last()
+            .unwrap()
+            .spawn_group_root,
+        Some(supervised_id),
+    );
 
     // Senderless creation (the automation scheduler's path) keeps the
     // ordinary defaults.
@@ -492,6 +506,7 @@ fn agent_create_inherits_the_senders_access_posture() {
     {
         let state = backend.task_state.lock();
         let created = state.sessions.last().unwrap();
+        assert_eq!(created.spawn_group_root, None);
         assert_eq!(
             created.runtime_mode,
             crate::model::RuntimeMode::AutoAcceptEdits

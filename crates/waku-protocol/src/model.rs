@@ -1896,6 +1896,10 @@ pub struct AgentSession {
     /// removed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub side_chat_of: Option<Uuid>,
+    /// The first task in this task's agent-spawned group. Copied from the
+    /// spawning task so descendants stay together if an ancestor is removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawn_group_root: Option<Uuid>,
     pub provider: ProviderKind,
     /// Older Antigravity tasks ran in the desktop terminal. New tasks use ACP.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -2163,6 +2167,7 @@ impl AgentSession {
             friend_peer_name: None,
             workspace_move: None,
             side_chat_of: None,
+            spawn_group_root: None,
             provider,
             antigravity_acp: provider == ProviderKind::Antigravity,
             model: None,
@@ -2238,6 +2243,7 @@ impl AgentSession {
             // List consumers need the link: it is how they know to keep the
             // row out of the task list.
             side_chat_of: self.side_chat_of,
+            spawn_group_root: self.spawn_group_root,
             provider: self.provider,
             antigravity_acp: self.antigravity_acp,
             model: self.model.clone(),
@@ -3567,6 +3573,7 @@ impl AgentSession {
         fork.agent_rename_allowed = false;
         // The fork is the user's ordinary task, whatever its source was.
         fork.boss_managed = false;
+        fork.spawn_group_root = None;
         fork.auto_title = Some(fork_title.to_owned());
         fork.auto_title_is_prompt = false;
         fork.status = SessionStatus::Idle;
@@ -8600,6 +8607,7 @@ mod tests {
     fn response_fork_is_a_distinct_idle_session_through_the_selected_turn() {
         let project = Project::from_path(PathBuf::from("/tmp/waku"));
         let mut session = AgentSession::new(project.id, ProviderKind::Codex);
+        session.spawn_group_root = Some(Uuid::new_v4());
 
         let first_turn = session.begin_turn("first");
         let first_message = session.push_message(MessageRole::Assistant, "first answer");
@@ -8619,6 +8627,7 @@ mod tests {
             .unwrap();
 
         assert_ne!(fork.id, session.id);
+        assert_eq!(fork.spawn_group_root, None);
         assert_eq!(fork.title, AgentSession::DEFAULT_TITLE);
         assert_eq!(fork.auto_title.as_deref(), Some("New task (2)"));
         assert_eq!(fork.status, SessionStatus::Idle);
@@ -9402,6 +9411,7 @@ mod tests {
         let project = Project::from_path(PathBuf::from("/tmp/waku"));
         let mut session = AgentSession::new(project.id, ProviderKind::Codex);
         session.title = "Visible title".into();
+        session.spawn_group_root = Some(Uuid::new_v4());
         session.model = Some("gpt-5".into());
         session.status = SessionStatus::Working;
         session.workspace = SessionWorkspace::Worktree {
@@ -9435,6 +9445,7 @@ mod tests {
         let projection = session.list_projection();
 
         assert_eq!(projection.id, session.id);
+        assert_eq!(projection.spawn_group_root, session.spawn_group_root);
         assert_eq!(projection.title, "Visible title");
         assert_eq!(projection.model.as_deref(), Some("gpt-5"));
         assert_eq!(projection.status, SessionStatus::Working);

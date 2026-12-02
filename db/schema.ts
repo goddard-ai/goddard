@@ -92,6 +92,7 @@ export const sessions = sqliteTable(
      * tasks. Side chats stay out of task lists and die with their parent.
      */
     sideChatOf: text("side_chat_of"),
+    spawnGroupRoot: text("spawn_group_root"),
     /**
      * The friend whose chat or transfer created this session — endpoint id
      * and display name, duplicated from `session_details.data` so sidebar

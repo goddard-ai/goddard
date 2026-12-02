@@ -1,0 +1,1 @@
+- Agent-spawned tasks stay together in the sidebar with a muted line. The newest task in your chosen sort order determines where the group appears.
