@@ -35,11 +35,11 @@ use crate::model::{
     AgentSession, Checkpoint, CheckpointStatus, ConfigActivation, FavoriteModel, Message,
     MessageAtom, MessageAttachment, MessageRole, Project, ProviderKind, ReportTrigger,
     RuntimeEventCursor, RuntimeMode, SessionPlanning, SessionWorkspace, TaskWorkActivity,
-    TranscriptNotice,
+    TranscriptBlock, TranscriptNotice,
 };
 use crate::theme::ThemeSettings;
 use crate::transcript_index::{
-    ActivityFingerprints, FlatEntry, StoredTranscriptIndex, flatten_transcript,
+    ActivityFingerprints, FlatEntry, StoredTranscriptIndex, ToolTextComparison, flatten_transcript,
     write_transcript_index,
 };
 use waku_protocol::TurnCheckpointIdentity;
@@ -956,12 +956,17 @@ fn live_references(connection: &Connection, scheme: &str) -> io::Result<HashSet<
         .prepare(
             "SELECT data FROM session_details
              UNION ALL
-             SELECT attachments FROM messages WHERE attachments != '[]'",
+             SELECT attachments FROM messages WHERE attachments != '[]'
+             UNION ALL
+             SELECT json_quote(CAST(p.content AS TEXT)) FROM transcript_payloads p
+                JOIN session_details d ON d.session_id = p.session_id
+              WHERE d.tool_text_fields > 0 AND p.field IN ('detail', 'arguments', 'output')
+                AND instr(CAST(p.content AS TEXT), ?1) > 0",
         )
         .map_err(to_io_error)?;
     let mut references = HashSet::new();
     let rows = statement
-        .query_map([], |row| row.get::<_, String>(0))
+        .query_map([scheme], |row| row.get::<_, String>(0))
         .map_err(to_io_error)?;
     for data in rows.filter_map(Result::ok) {
         collect_references(&data, scheme, &mut references);
@@ -2314,7 +2319,15 @@ impl StateStore {
             return Ok(false);
         };
         let flat = flatten_transcript(&session, &[], None, None);
-        write_transcript_index(&transaction, &session, &flat, None)?;
+        write_transcript_index(
+            &transaction,
+            &session,
+            &flat,
+            None,
+            ToolTextComparison::Bytes {
+                cached_bytes_are_current: false,
+            },
+        )?;
         transaction.commit().map_err(to_io_error)?;
         storage.transcript_indexes.remove(session_id);
         Ok(true)
@@ -2470,7 +2483,7 @@ impl StateStore {
             return Ok(Some(existing));
         }
         turn.checkpoint = Some(checkpoint.clone());
-        let data = session_data(&session)?;
+        let data = session_data(&session, false)?;
         crate::checkpoint::remaining_capture_time()
             .map_err(|error| io::Error::new(io::ErrorKind::TimedOut, error.to_string()))?;
         let updated = transaction
@@ -2587,12 +2600,12 @@ impl StateStore {
             session.prune_transcript_payloads();
             // `session_data` keeps the stored shape — `messages` belongs to
             // its own table and must not round-trip into the blob.
-            let data = session_data(&session)?;
+            let data = session_data(&session, false)?;
             // The EXISTS re-check keeps a session unarchived between the
             // scan and this write from losing payloads it is using again.
             let updated = transaction
                 .execute(
-                    "UPDATE session_details SET data = ?2
+                    "UPDATE session_details SET data = ?2, tool_text_fields = 0
                      WHERE session_id = ?1
                        AND EXISTS (SELECT 1 FROM sessions
                                    WHERE id = ?1
@@ -2867,7 +2880,7 @@ impl StateStore {
                             .iter()
                             .find(|(id, _)| *id == session.id)
                             .map(|(_, cached)| Arc::clone(cached));
-                        PreparedSessionDetail::new(session, previous.as_deref())
+                        PreparedSessionDetail::new(session, previous)
                     })
                     .transpose()
             })
@@ -3066,7 +3079,14 @@ impl StateStore {
             };
             let data = session_data_with_checkpoints(prepared.detail, session, &checkpoint_cache)?;
             transaction
-                .execute(UPSERT_SESSION_DETAIL, params![session.id.to_string(), data])
+                .execute(
+                    UPSERT_SESSION_DETAIL,
+                    params![
+                        session.id.to_string(),
+                        data,
+                        prepared.tool_text_fields as i64
+                    ],
+                )
                 .map_err(to_io_error)?;
             let cached_index = storage.transcript_indexes.get(session.id);
             let (messages, added) = write_messages(
@@ -3079,8 +3099,34 @@ impl StateStore {
             persisted_checkpoints.push((session.id, checkpoint_cache));
             // The flattened index lives in the same transaction so it can
             // never disagree with the detail/messages it derives from.
-            let index =
-                write_transcript_index(&transaction, session, &prepared.entries, cached_index)?;
+            let tool_text_comparison = if prepared.tool_text_fields == 0 {
+                ToolTextComparison::Fingerprint
+            } else {
+                let cached_bytes_are_current = cached_index.is_some()
+                    && prepared
+                        .previous_activity_fingerprints
+                        .as_ref()
+                        .is_some_and(|previous| {
+                            // The preparation snapshot may predate an intervening
+                            // save. Trust byte equality only with the same commit.
+                            self.activity_fingerprints
+                                .lock()
+                                .iter()
+                                .any(|(id, current)| {
+                                    *id == session.id && Arc::ptr_eq(previous, current)
+                                })
+                        });
+                ToolTextComparison::Bytes {
+                    cached_bytes_are_current,
+                }
+            };
+            let index = write_transcript_index(
+                &transaction,
+                session,
+                &prepared.entries,
+                cached_index,
+                tool_text_comparison,
+            )?;
             // Message IDs are global. Importing a row can change its owner
             // even on this connection, where data_version stays unchanged.
             if !added.is_empty() {
@@ -3522,16 +3568,16 @@ pub(crate) fn read_session_detail(
 ) -> io::Result<Option<AgentSession>> {
     let id = session_id.to_string();
 
-    let data: Option<(String, u64)> = connection
+    let data: Option<(String, u64, u64)> = connection
         .query_row(
-            "SELECT d.data, s.history_generation FROM session_details d
+            "SELECT d.data, s.history_generation, d.tool_text_fields FROM session_details d
              INNER JOIN sessions s ON s.id = d.session_id WHERE s.id = ?1",
             params![id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()
         .map_err(to_io_error)?;
-    let Some((data, generation)) = data else {
+    let Some((data, generation, tool_text_fields)) = data else {
         return Ok(None);
     };
     let mut stored = serde_json::from_str::<AgentSession>(&data).map_err(to_io_error)?;
@@ -3544,6 +3590,9 @@ pub(crate) fn read_session_detail(
     // Detail rows predate worktree names; the list row's migration is
     // overwritten when the stored workspace is copied over it.
     stored.workspace.backfill_worktree_name();
+    if tool_text_fields > 0 {
+        restore_tool_text(connection, &mut stored, tool_text_fields)?;
+    }
 
     let mut statement = connection
         .prepare(
@@ -3578,6 +3627,52 @@ pub(crate) fn read_session_detail(
         .filter_map(message_from_row)
         .collect();
     Ok(Some(stored))
+}
+
+fn restore_tool_text(
+    connection: &Connection,
+    session: &mut AgentSession,
+    expected_fields: u64,
+) -> io::Result<()> {
+    let inconsistent =
+        || io::Error::new(io::ErrorKind::InvalidData, "stored tool text is incomplete");
+    let mut activities = session
+        .transcript_blocks
+        .iter_mut()
+        .flat_map(|block| &mut block.activities)
+        .map(|activity| (activity.id, activity))
+        .collect::<HashMap<_, _>>();
+    let mut statement = connection
+        .prepare_cached(
+            "SELECT entry_id, field, CAST(content AS TEXT) FROM transcript_payloads
+             WHERE session_id = ?1 AND field IN ('detail', 'arguments', 'output')",
+        )
+        .map_err(to_io_error)?;
+    let mut rows = statement
+        .query([session.id.to_string()])
+        .map_err(to_io_error)?;
+    let mut restored = 0;
+    while let Some(row) = rows.next().map_err(to_io_error)? {
+        let id: String = row.get(0).map_err(to_io_error)?;
+        let id = Uuid::parse_str(&id).map_err(to_io_error)?;
+        let activity = activities.get_mut(&id).ok_or_else(inconsistent)?;
+        let field = row.get_ref(1).map_err(to_io_error)?;
+        let target = match field.as_str().map_err(to_io_error)? {
+            "detail" => &mut activity.detail,
+            "arguments" => &mut activity.arguments,
+            "output" => &mut activity.output,
+            _ => return Err(inconsistent()),
+        };
+        if target.is_some() {
+            return Err(inconsistent());
+        }
+        *target = Some(row.get(2).map_err(to_io_error)?);
+        restored += 1;
+    }
+    if restored != expected_fields {
+        return Err(inconsistent());
+    }
+    Ok(())
 }
 
 pub(crate) type MessageColumns = (
@@ -3639,22 +3734,25 @@ pub(crate) fn message_from_row(row: MessageColumns) -> Option<Message> {
     })
 }
 
-/// `serde` offers no per-call field skip, so this adapter forwards every
-/// `Serializer` method unchanged except `serialize_struct`, whose field sink
-/// drops the named field before its value is ever serialized. Only the
-/// outermost struct is filtered: nested values serialize through `inner`
-/// untouched.
-struct SkipField<S> {
-    inner: S,
-    field: &'static str,
+/// Adjust only the outer struct. Fields delegated to `inner` use their
+/// regular serialization, including fields on nested structs.
+#[derive(Clone, Copy)]
+enum StoredFields<'a> {
+    Session(Option<&'a [TranscriptBlock]>),
+    Activity,
 }
 
-struct SkipStructField<S> {
+struct StorageSerializer<'a, S> {
     inner: S,
-    field: &'static str,
+    fields: StoredFields<'a>,
 }
 
-impl<S: serde::ser::SerializeStruct> serde::ser::SerializeStruct for SkipStructField<S> {
+struct StorageFields<'a, S> {
+    inner: S,
+    fields: StoredFields<'a>,
+}
+
+impl<S: serde::ser::SerializeStruct> serde::ser::SerializeStruct for StorageFields<'_, S> {
     type Ok = S::Ok;
     type Error = S::Error;
 
@@ -3662,10 +3760,15 @@ impl<S: serde::ser::SerializeStruct> serde::ser::SerializeStruct for SkipStructF
     where
         T: ?Sized + Serialize,
     {
-        if key == self.field {
-            self.inner.skip_field(key)
-        } else {
-            self.inner.serialize_field(key, value)
+        match (self.fields, key) {
+            (StoredFields::Session(_), "messages")
+            | (StoredFields::Activity, "detail" | "arguments" | "output") => {
+                self.inner.skip_field(key)
+            }
+            (StoredFields::Session(Some(blocks)), "transcript_blocks") => self
+                .inner
+                .serialize_field(key, &BlocksWithoutToolText(blocks)),
+            _ => self.inner.serialize_field(key, value),
         }
     }
 
@@ -3674,7 +3777,7 @@ impl<S: serde::ser::SerializeStruct> serde::ser::SerializeStruct for SkipStructF
     }
 }
 
-impl<S: serde::Serializer> serde::Serializer for SkipField<S> {
+impl<'a, S: serde::Serializer> serde::Serializer for StorageSerializer<'a, S> {
     type Ok = S::Ok;
     type Error = S::Error;
     type SerializeSeq = S::SerializeSeq;
@@ -3682,7 +3785,7 @@ impl<S: serde::Serializer> serde::Serializer for SkipField<S> {
     type SerializeTupleStruct = S::SerializeTupleStruct;
     type SerializeTupleVariant = S::SerializeTupleVariant;
     type SerializeMap = S::SerializeMap;
-    type SerializeStruct = SkipStructField<S::SerializeStruct>;
+    type SerializeStruct = StorageFields<'a, S::SerializeStruct>;
     type SerializeStructVariant = S::SerializeStructVariant;
 
     fn serialize_bool(self, v: bool) -> Result<S::Ok, S::Error> {
@@ -3806,10 +3909,10 @@ impl<S: serde::Serializer> serde::Serializer for SkipField<S> {
         self,
         name: &'static str,
         len: usize,
-    ) -> Result<SkipStructField<S::SerializeStruct>, S::Error> {
-        Ok(SkipStructField {
+    ) -> Result<Self::SerializeStruct, S::Error> {
+        Ok(StorageFields {
             inner: self.inner.serialize_struct(name, len)?,
-            field: self.field,
+            fields: self.fields,
         })
     }
     fn serialize_struct_variant(
@@ -3833,21 +3936,59 @@ impl<S: serde::Serializer> serde::Serializer for SkipField<S> {
     }
 }
 
-/// Serialize directly to JSON without duplicating activity payloads in an
-/// intermediate value. Messages already live in their own table.
-fn session_data(session: &AgentSession) -> io::Result<String> {
-    struct SessionDetail<'a>(&'a AgentSession);
+struct BlocksWithoutToolText<'a>(&'a [TranscriptBlock]);
+
+impl Serialize for BlocksWithoutToolText<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // Keep TranscriptBlock's persisted tagged shape.
+        #[derive(Serialize)]
+        struct Block<'a> {
+            after_message: usize,
+            turn_id: Option<Uuid>,
+            content: BlockContent<'a>,
+        }
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase", tag = "kind", content = "data")]
+        enum BlockContent<'a> {
+            Activities(Activities<'a>),
+        }
+        struct Activities<'a>(&'a [crate::model::ActivityItem]);
+        impl Serialize for Activities<'_> {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.collect_seq(self.0.iter().map(ActivityWithoutToolText))
+            }
+        }
+        struct ActivityWithoutToolText<'a>(&'a crate::model::ActivityItem);
+        impl Serialize for ActivityWithoutToolText<'_> {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                self.0.serialize(StorageSerializer {
+                    inner: serializer,
+                    fields: StoredFields::Activity,
+                })
+            }
+        }
+        serializer.collect_seq(self.0.iter().map(|block| Block {
+            after_message: block.after_message,
+            turn_id: block.turn_id,
+            content: BlockContent::Activities(Activities(&block.activities)),
+        }))
+    }
+}
+
+/// Messages and, for large transcripts, tool text live in indexed rows.
+fn session_data(session: &AgentSession, split_tool_text: bool) -> io::Result<String> {
+    struct SessionDetail<'a>(&'a AgentSession, bool);
 
     impl Serialize for SessionDetail<'_> {
         fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-            self.0.serialize(SkipField {
+            self.0.serialize(StorageSerializer {
                 inner: serializer,
-                field: "messages",
+                fields: StoredFields::Session(self.1.then_some(&self.0.transcript_blocks)),
             })
         }
     }
 
-    serde_json::to_string(&SessionDetail(session)).map_err(to_io_error)
+    serde_json::to_string(&SessionDetail(session, split_tool_text)).map_err(to_io_error)
 }
 
 /// Only checkpoints on turns still present in the session are retained, so a
@@ -3938,13 +4079,18 @@ const UPSERT_MESSAGE: &str = "INSERT INTO messages(
 
 struct PreparedSessionDetail<'a> {
     detail: String,
+    tool_text_fields: usize,
     message_fingerprints: Vec<u64>,
     entries: Vec<FlatEntry<'a>>,
     activity_fingerprints: ActivityFingerprints,
+    previous_activity_fingerprints: Option<Arc<ActivityFingerprints>>,
 }
 
 impl<'a> PreparedSessionDetail<'a> {
-    fn new(session: &'a AgentSession, previous: Option<&ActivityFingerprints>) -> io::Result<Self> {
+    fn new(
+        session: &'a AgentSession,
+        previous: Option<Arc<ActivityFingerprints>>,
+    ) -> io::Result<Self> {
         let message_fingerprints: Vec<_> = session
             .messages
             .iter()
@@ -3953,18 +4099,58 @@ impl<'a> PreparedSessionDetail<'a> {
             .collect();
         let mut activity_fingerprints = ActivityFingerprints::default();
         let retain = !session.incognito && session.archived_at.is_none();
+        let tool_text_fields = external_tool_text_field_count(session);
         Ok(Self {
-            detail: session_data(session)?,
+            detail: session_data(session, tool_text_fields > 0)?,
+            tool_text_fields,
             entries: flatten_transcript(
                 session,
                 &message_fingerprints,
-                previous,
+                previous.as_deref(),
                 retain.then_some(&mut activity_fingerprints),
             ),
             message_fingerprints,
             activity_fingerprints,
+            previous_activity_fingerprints: previous,
         })
     }
+}
+
+fn external_tool_text_field_count(session: &AgentSession) -> usize {
+    if session.details_pruned {
+        return 0;
+    }
+    let mut fields = 0;
+    let mut bytes = 0usize;
+    for activity in session
+        .transcript_blocks
+        .iter()
+        .flat_map(|block| &block.activities)
+    {
+        for text in [&activity.detail, &activity.arguments, &activity.output]
+            .into_iter()
+            .flatten()
+        {
+            fields += 1;
+            bytes = bytes.saturating_add(text.len());
+        }
+    }
+    if bytes < 64 * 1024 {
+        return 0;
+    }
+    // The projection is keyed by activity ID and covers only valid anchors.
+    // Keep older or unusual shapes inline when that mapping is ambiguous.
+    let mut ids = HashSet::new();
+    if session.transcript_blocks.iter().any(|block| {
+        block.after_message > session.messages.len()
+            || block
+                .activities
+                .iter()
+                .any(|activity| !ids.insert(activity.id))
+    }) {
+        return 0;
+    }
+    fields
 }
 
 /// Replaces a session's messages with the given list.
@@ -4290,10 +4476,13 @@ const INSERT_PROJECT: &str =
          kind       = excluded.kind";
 
 /// The transcript, written alongside the list row it belongs to.
-const UPSERT_SESSION_DETAIL: &str = "INSERT INTO session_details(session_id, data)
-     VALUES(?1, ?2)
-     ON CONFLICT(session_id) DO UPDATE SET data = excluded.data
-     WHERE session_details.data IS NOT excluded.data";
+const UPSERT_SESSION_DETAIL: &str =
+    "INSERT INTO session_details(session_id, data, tool_text_fields)
+     VALUES(?1, ?2, ?3)
+     ON CONFLICT(session_id) DO UPDATE
+         SET data = excluded.data, tool_text_fields = excluded.tool_text_fields
+     WHERE session_details.data IS NOT excluded.data
+        OR session_details.tool_text_fields <> excluded.tool_text_fields";
 
 /// Serializes an enum to the same string the JSON blob uses, so a column and
 /// its JSON counterpart can never disagree about spelling.
@@ -4921,6 +5110,14 @@ mod tests {
         let store = store_in(&directory);
         let mut state = PersistedState::fresh(PathBuf::from("/tmp/project"));
         state.sessions[0].begin_turn("question");
+        state.sessions[0].transcript_blocks.push(TranscriptBlock {
+            after_message: 1,
+            turn_id: None,
+            activities: vec![
+                ActivityItem::new(None, ActivityKind::Tool, "Command", None, true)
+                    .with_output(Some("original tool output".into())),
+            ],
+        });
         let mut removed = AgentSession::new(state.projects[0].id, ProviderKind::Codex);
         removed.begin_turn("to remove");
         let removed_id = removed.id;
@@ -4933,6 +5130,9 @@ mod tests {
         store.stable_link_save(&row).unwrap();
         let applying = store.stable_link_begin(&row).unwrap();
         state.sessions[0].push_message(MessageRole::Assistant, "streamed reply");
+        let blob_reference = format!("{}test-blob", crate::blob_store::BLOB_SCHEME);
+        let output = format!("{}{blob_reference}", "large tool output\n".repeat(4096));
+        state.sessions[0].transcript_blocks[0].activities[0].output = Some(output.clone());
 
         let connection = Connection::open(store.path()).unwrap();
         connection
@@ -4952,6 +5152,12 @@ mod tests {
         let persisted = reopened.load_session_detail(id).unwrap().unwrap();
         assert_eq!(persisted.messages.len(), 1);
         assert_eq!(persisted.messages[0].content, "question");
+        assert_eq!(
+            persisted.transcript_blocks[0].activities[0]
+                .output
+                .as_deref(),
+            Some("original tool output")
+        );
         assert!(state.dirty_sessions.contains(&id));
         assert!(reopened.load_session_detail(removed_id).unwrap().is_some());
         assert_ne!(reopened.load().unwrap().projects[0].name, "renamed project");
@@ -4965,12 +5171,52 @@ mod tests {
         let persisted = reopened.load_session_detail(id).unwrap().unwrap();
         assert_eq!(persisted.messages.len(), 2);
         assert_eq!(persisted.messages[1].content, "streamed reply");
+        assert_eq!(
+            persisted.transcript_blocks[0].activities[0]
+                .output
+                .as_deref(),
+            Some(output.as_str())
+        );
+        let (fields, data): (i64, String) = connection
+            .query_row(
+                "SELECT tool_text_fields, data FROM session_details WHERE session_id = ?1",
+                [id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(fields, 1);
+        assert!(!data.contains("large tool output"));
+        assert!(
+            live_blob_references(&connection)
+                .unwrap()
+                .contains(&blob_reference)
+        );
         let committed = reopened.stable_link(id).unwrap().unwrap();
         assert_eq!(committed.applied_seq, 3);
         assert_eq!(committed.status, "live");
         assert!(!state.dirty_sessions.contains(&id));
         assert!(reopened.load_session_detail(removed_id).unwrap().is_none());
         assert_eq!(reopened.load().unwrap().projects[0].name, "renamed project");
+
+        // Simulate equal fingerprints with different stored bytes. The
+        // external writer invalidates both the index and byte comparison.
+        let activity_id = state.sessions[0].transcript_blocks[0].activities[0].id;
+        connection
+            .execute(
+                "UPDATE transcript_payloads SET content = CAST('different' AS BLOB)
+                 WHERE session_id = ?1 AND entry_id = ?2 AND field = 'output'",
+                [id.to_string(), activity_id.to_string()],
+            )
+            .unwrap();
+        state.mark_session_dirty(id);
+        store.save(&mut state).unwrap();
+        let persisted = reopened.load_session_detail(id).unwrap().unwrap();
+        assert_eq!(
+            persisted.transcript_blocks[0].activities[0]
+                .output
+                .as_deref(),
+            Some(output.as_str())
+        );
         fs::remove_dir_all(directory).ok();
     }
 
@@ -8136,7 +8382,7 @@ mod tests {
                         true,
                     );
                     tool.arguments = Some("{\"cmd\":\"cargo test\"}".into());
-                    tool.output = Some("pages of output".into());
+                    tool.output = Some("pages of output".repeat(8192));
                     tool.output_truncated = true;
                     tool.file_changes.push(crate::model::ActivityFileChange {
                         path: "src/main.rs".into(),
@@ -8188,13 +8434,22 @@ mod tests {
 
         // The stored blob dropped the payloads and carries the marker.
         let connection = Connection::open(directory.join("app.db")).unwrap();
-        let data: String = connection
+        let (data, tool_text_fields): (String, i64) = connection
             .query_row(
-                "SELECT data FROM session_details WHERE session_id = ?1",
+                "SELECT data, tool_text_fields FROM session_details WHERE session_id = ?1",
                 params![old_id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(tool_text_fields, 0);
+        let payloads: i64 = connection
+            .query_row(
+                "SELECT count(*) FROM transcript_payloads WHERE session_id = ?1",
+                [old_id.to_string()],
                 |row| row.get(0),
             )
             .unwrap();
+        assert_eq!(payloads, 0);
         drop(connection);
         assert!(!data.contains("pages of output"));
         assert!(!data.contains("long chain of thought"));

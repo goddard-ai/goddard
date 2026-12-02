@@ -60,3 +60,19 @@ The timing records contain operation names, times, and outcome codes. They
 carry no request payloads or error text. A `probeDeferred` sample has fresh
 request counters alongside older memory and session data when a daemon lock
 was busy.
+
+## Transcript persistence
+
+When tool detail, arguments, and output total at least 64 KiB, the daemon
+stores those fields only in `transcript_payloads` for sessions with unique
+activity IDs and valid anchors. `session_details.tool_text_fields` records
+how many fields hydration must restore. Inline rows from older versions are
+accepted and change layout on the next eligible save. The detail document,
+payloads, transcript index, and stable-runtime replay cursor commit together.
+Archive pruning clears the count and removes the payloads in one transaction.
+
+The writer compares tool text bytes before reusing a fingerprint for these
+rows. It can reuse an exact comparison from preparation only while the
+snapshot still matches the committed writer state. Otherwise SQLite compares
+the stored bytes. A daemon built before migration 0039 cannot hydrate the
+new layout, so use a pre-migration database copy when testing a downgrade.

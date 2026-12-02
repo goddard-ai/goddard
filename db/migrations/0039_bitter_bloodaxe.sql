@@ -1,0 +1,1 @@
+ALTER TABLE `session_details` ADD `tool_text_fields` integer DEFAULT 0 NOT NULL;

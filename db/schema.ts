@@ -179,8 +179,8 @@ export const messages = sqliteTable(
 );
 
 /**
- * The rest of `AgentSession` as JSON — transcript blocks, turns, provider
- * cursor.
+ * The rest of `AgentSession` as JSON, including transcript structure, turns
+ * and provider cursor. Large tool text can live in transcript_payloads.
  *
  * Split from `sessions` because it is large and rarely read: keeping it in the
  * row would mean listing sessions pages through every transcript, and every
@@ -189,6 +189,8 @@ export const messages = sqliteTable(
 export const sessionDetails = sqliteTable("session_details", {
   sessionId: text("session_id").primaryKey(),
   data: text("data").notNull(),
+  /** Count of tool text fields in transcript_payloads instead of data. */
+  toolTextFields: integer("tool_text_fields").notNull().default(0),
 });
 
 /**

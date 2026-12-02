@@ -1,9 +1,9 @@
 //! Normalized transcript index: flattened entries, lazy payloads, turn rows,
 //! and a per-session head — the storage half of bounded transcript views.
 //!
-//! `session_details.data` stays the authoritative record; these tables are a
-//! derived, index-addressable projection written inside the same save
-//! transaction, so the index can never disagree with the detail it flattens.
+//! Entries, turns, and heads are derived from session details and messages.
+//! Large tool text can live solely in payload rows. The detail document,
+//! payloads, and index change in the same transaction.
 //! A missing `transcript_heads` row means "not converted yet" — readers fall
 //! back to a one-time legacy parse through [`StateStore::convert_transcript`],
 //! which leaves the same tables it would have maintained.
@@ -113,6 +113,7 @@ impl EntryKind {
 struct FlatPayload<'a> {
     field: TranscriptPayloadField,
     fingerprint: u64,
+    matched_cached_bytes: bool,
     bytes: u64,
     truncated: bool,
     content: Cow<'a, [u8]>,
@@ -151,24 +152,25 @@ impl ActivityFingerprints {
         id: Uuid,
         field: TranscriptPayloadField,
         content: &[u8],
-    ) -> u64 {
+    ) -> (u64, bool) {
         const MAX_CACHED_BYTES: usize = 4 * 1024 * 1024;
         if content.len() < 256
             || content.len() > 64 * 1024
             || self.bytes + content.len() > MAX_CACHED_BYTES
         {
-            return fingerprint_bytes(content);
+            return (fingerprint_bytes(content), false);
         }
         let key = (id, field);
-        let value = previous
+        let matched = previous
             .and_then(|previous| previous.values.get(&key))
-            .filter(|(bytes, _)| bytes.as_ref() == content)
+            .filter(|(bytes, _)| bytes.as_ref() == content);
+        let value = matched
             .cloned()
             .unwrap_or_else(|| (Arc::from(content), fingerprint_bytes(content)));
         self.bytes += content.len();
         let fingerprint = value.1;
         self.values.insert(key, value);
-        fingerprint
+        (fingerprint, matched.is_some())
     }
 }
 
@@ -284,15 +286,20 @@ pub(crate) fn flatten_transcript<'a>(
                         .iter()
                         .filter_map(|field| {
                             activity_payload(activity, *field).map(|(content, truncated)| {
-                                let fingerprint = match activity_fingerprints.as_deref_mut() {
-                                    Some(current) => {
-                                        current.fingerprint(previous, activity.id, *field, &content)
-                                    }
-                                    None => fingerprint_bytes(&content),
-                                };
+                                let (fingerprint, matched_cached_bytes) =
+                                    match activity_fingerprints.as_deref_mut() {
+                                        Some(current) => current.fingerprint(
+                                            previous,
+                                            activity.id,
+                                            *field,
+                                            &content,
+                                        ),
+                                        None => (fingerprint_bytes(&content), false),
+                                    };
                                 FlatPayload {
                                     field: *field,
                                     fingerprint,
+                                    matched_cached_bytes,
                                     bytes: content.len() as u64,
                                     truncated,
                                     content,
@@ -395,14 +402,19 @@ fn read_head(connection: &Connection, session_id: &str) -> io::Result<Option<Tra
 
 pub(crate) struct StoredTranscriptIndex {
     entries: Vec<(Uuid, u64)>,
-    payloads: HashMap<(Uuid, String), u64>,
+    payloads: HashMap<(Uuid, String), (u64, bool)>,
     turns: HashMap<Uuid, (i64, String)>,
+}
+
+pub(crate) enum ToolTextComparison {
+    Fingerprint,
+    Bytes { cached_bytes_are_current: bool },
 }
 
 impl StoredTranscriptIndex {
     pub(crate) fn cache_size(&self) -> usize {
         self.entries.capacity() * size_of::<(Uuid, u64)>()
-            + self.payloads.capacity() * (size_of::<(Uuid, String, u64)>() + 16)
+            + self.payloads.capacity() * (size_of::<(Uuid, String, u64, bool)>() + 16)
             + self.turns.capacity() * size_of::<(Uuid, i64, String)>()
             + self
                 .turns
@@ -434,10 +446,10 @@ fn stored_transcript_index(
             .collect::<Result<Vec<_>, _>>()
             .map_err(to_io_error)?
     };
-    let stored_payloads: HashMap<(Uuid, String), u64> = {
+    let stored_payloads: HashMap<(Uuid, String), (u64, bool)> = {
         let mut statement = connection
             .prepare_cached(
-                "SELECT entry_id, field, fingerprint FROM transcript_payloads
+                "SELECT entry_id, field, fingerprint, truncated FROM transcript_payloads
                  WHERE session_id = ?1",
             )
             .map_err(to_io_error)?;
@@ -448,7 +460,7 @@ fn stored_transcript_index(
                         Uuid::parse_str(&row.get::<_, String>(0)?).unwrap_or_default(),
                         row.get::<_, String>(1)?,
                     ),
-                    row.get::<_, i64>(2)? as u64,
+                    (row.get::<_, i64>(2)? as u64, row.get::<_, bool>(3)?),
                 ))
             })
             .map_err(to_io_error)?
@@ -492,6 +504,7 @@ pub(crate) fn write_transcript_index(
     session: &AgentSession,
     flat: &[FlatEntry<'_>],
     cached: Option<&StoredTranscriptIndex>,
+    tool_text_comparison: ToolTextComparison,
 ) -> io::Result<StoredTranscriptIndex> {
     let session_id = session.id.to_string();
     let head = read_head(transaction, &session_id)?;
@@ -575,37 +588,56 @@ pub(crate) fn write_transcript_index(
         for payload in &entry.payloads {
             let field = payload_field_name(payload.field).to_owned();
             let key = (entry.entry_id, field);
-            let previous = stored.payloads.get(&key);
-            current.payloads.insert(key, payload.fingerprint);
-            match previous {
-                Some(stored) if *stored == payload.fingerprint => continue,
-                _ => {
-                    changed = true;
-                    transaction
-                        .execute(
-                            "INSERT INTO transcript_payloads
-                               (session_id, entry_id, field, revision, fingerprint, bytes, truncated, content)
-                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-                             ON CONFLICT(session_id, entry_id, field) DO UPDATE SET
-                               revision = excluded.revision,
-                               fingerprint = excluded.fingerprint,
-                               bytes = excluded.bytes,
-                               truncated = excluded.truncated,
-                               content = excluded.content",
-                            params![
-                                session_id,
-                                entry.entry_id.to_string(),
-                                payload_field_name(payload.field),
-                                next_revision as i64,
-                                payload.fingerprint as i64,
-                                payload.bytes as i64,
-                                i64::from(payload.truncated),
-                                payload.content.as_ref(),
-                            ],
-                        )
-                        .map_err(to_io_error)?;
-                }
+            let identity = (payload.fingerprint, payload.truncated);
+            let same_fingerprint = stored.payloads.get(&key) == Some(&identity);
+            current.payloads.insert(key, identity);
+            // Tool text detached from the detail document is authoritative.
+            // A matching hash is useful for the projection, but only a
+            // byte comparison may suppress this canonical write.
+            let needs_byte_comparison = if let ToolTextComparison::Bytes {
+                cached_bytes_are_current,
+            } = tool_text_comparison
+            {
+                matches!(
+                    payload.field,
+                    TranscriptPayloadField::Detail
+                        | TranscriptPayloadField::Arguments
+                        | TranscriptPayloadField::Output
+                ) && !(cached_bytes_are_current && payload.matched_cached_bytes)
+            } else {
+                false
+            };
+            if same_fingerprint && !needs_byte_comparison {
+                continue;
             }
+            let updated = transaction
+                .prepare_cached(
+                    "INSERT INTO transcript_payloads
+                       (session_id, entry_id, field, revision, fingerprint, bytes, truncated, content)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                     ON CONFLICT(session_id, entry_id, field) DO UPDATE SET
+                       revision = excluded.revision,
+                       fingerprint = excluded.fingerprint,
+                       bytes = excluded.bytes,
+                       truncated = excluded.truncated,
+                       content = excluded.content
+                     WHERE transcript_payloads.fingerprint <> excluded.fingerprint
+                        OR transcript_payloads.truncated <> excluded.truncated
+                        OR transcript_payloads.content IS NOT excluded.content",
+                )
+                .map_err(to_io_error)?
+                .execute(params![
+                    session_id,
+                    entry.entry_id.to_string(),
+                    payload_field_name(payload.field),
+                    next_revision as i64,
+                    payload.fingerprint as i64,
+                    payload.bytes as i64,
+                    payload.truncated,
+                    payload.content.as_ref(),
+                ])
+                .map_err(to_io_error)?;
+            changed |= updated > 0;
         }
     }
     for key @ (entry_id, field) in stored.payloads.keys() {
