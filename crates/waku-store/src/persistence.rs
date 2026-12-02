@@ -1399,24 +1399,12 @@ fn search_history_messages(
             .unwrap_or_default(),
     );
 
+    // The match filter and both window functions reuse these scores. With
+    // terms present, compute them once without carrying message bodies.
+    let score_materialization = if terms.is_empty() { "" } else { "MATERIALIZED" };
     let mut statement = connection
         .prepare(&format!(
-            "WITH winners AS MATERIALIZED ( \
-                 SELECT session_id, message_id, role, created_at, sent_by_task, \
-                    title, auto_title, content_score, title_score, matched_messages, \
-                    COUNT(*) OVER () AS total_sources, session_updated_at \
-             FROM ( \
-                 SELECT scored.*, \
-                        ROW_NUMBER() OVER ( \
-                            PARTITION BY scored.session_id \
-                            ORDER BY scored.content_score DESC, \
-                                     CASE scored.role WHEN 'user' THEN 0 ELSE 1 END, \
-                                     scored.created_at DESC, \
-                                     scored.position DESC \
-                        ) AS pick, \
-                        SUM(CASE WHEN scored.content_score > 0 THEN 1 ELSE 0 END) \
-                            OVER (PARTITION BY scored.session_id) AS matched_messages \
-                 FROM ( \
+            "WITH scored AS {score_materialization} ( \
                      SELECT messages.session_id AS session_id, \
                             messages.id AS message_id, \
                             messages.role AS role, \
@@ -1436,7 +1424,22 @@ fn search_history_messages(
                        AND messages.notice IS NULL \
                        AND {session_clause} \
                        {date_clause} \
-                 ) AS scored \
+             ), winners AS MATERIALIZED ( \
+                 SELECT session_id, message_id, role, created_at, sent_by_task, \
+                    title, auto_title, content_score, title_score, matched_messages, \
+                    COUNT(*) OVER () AS total_sources, session_updated_at \
+             FROM ( \
+                 SELECT scored.*, \
+                        ROW_NUMBER() OVER ( \
+                            PARTITION BY scored.session_id \
+                            ORDER BY scored.content_score DESC, \
+                                     CASE scored.role WHEN 'user' THEN 0 ELSE 1 END, \
+                                     scored.created_at DESC, \
+                                     scored.position DESC \
+                        ) AS pick, \
+                        SUM(CASE WHEN scored.content_score > 0 THEN 1 ELSE 0 END) \
+                            OVER (PARTITION BY scored.session_id) AS matched_messages \
+                 FROM scored \
                  WHERE {match_clause} \
              ) AS ranked \
              WHERE pick = 1 \
