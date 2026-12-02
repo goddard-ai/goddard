@@ -12,6 +12,7 @@
  * fetched only when a session is opened.
  */
 
+import { sql } from "drizzle-orm";
 import { blob, index, integer, primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 /** Independent of transcript saves: design regeneration never replaces discussion. */
@@ -175,7 +176,12 @@ export const messages = sqliteTable(
     /** Provider-facing text no client renders — the internal "continue" nudge. */
     hidden: integer("hidden", { mode: "boolean" }).notNull().default(false),
   },
-  (table) => [index("messages_by_session").on(table.sessionId, table.position)],
+  (table) => [
+    index("messages_by_session").on(table.sessionId, table.position),
+    index("messages_by_visible_prompt")
+      .on(table.sessionId, table.position)
+      .where(sql`role = 'user' AND hidden = 0`),
+  ],
 );
 
 /**
@@ -278,6 +284,7 @@ export const transcriptTurns = sqliteTable(
   (table) => [
     primaryKey({ columns: [table.sessionId, table.turnId] }),
     index("transcript_turns_by_count").on(table.sessionId, table.turnCount),
+    index("transcript_turns_by_position").on(table.sessionId, table.position, table.turnId),
   ],
 );
 

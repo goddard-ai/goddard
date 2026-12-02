@@ -1101,20 +1101,19 @@ pub(crate) fn read_transcript_window(
             // than the budget yields its tail rather than its head — the
             // last entries are the live/most recent content.
             let start: Option<i64> = connection
-                .query_row(
-                    "SELECT min(e.seq) FROM transcript_entries e
-                     INNER JOIN (
-                       SELECT turn_id FROM transcript_turns
-                       WHERE session_id = ?1
-                       ORDER BY position DESC LIMIT 1
-                     ) latest ON latest.turn_id = e.turn_id
-                     WHERE e.session_id = ?1",
-                    params![sid],
-                    |row| row.get(0),
+                .prepare_cached(
+                    "SELECT seq FROM transcript_entries
+                     WHERE session_id = ?1
+                       AND turn_id = (
+                         SELECT turn_id FROM transcript_turns
+                         WHERE session_id = ?1 ORDER BY position DESC LIMIT 1
+                       )
+                     ORDER BY seq LIMIT 1",
                 )
-                .optional()
                 .map_err(to_io_error)?
-                .flatten();
+                .query_row(params![sid], |row| row.get(0))
+                .optional()
+                .map_err(to_io_error)?;
             let lo = start.unwrap_or(0).max(head.entry_count - limit);
             (lo, head.entry_count, false)
         }
@@ -1334,7 +1333,7 @@ pub(crate) fn read_transcript_window(
         // Read only a compact prompt index, never historical message bodies or
         // tool payloads. Ordinary history pages reuse this snapshot client-side.
         let mut statement = connection
-            .prepare(
+            .prepare_cached(
                 "SELECT id, position, substr(COALESCE(display_content, content), 1, 400)
              FROM messages WHERE session_id = ?1 AND role = 'user' AND hidden = 0
              ORDER BY position",
