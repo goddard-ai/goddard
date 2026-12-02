@@ -13,6 +13,7 @@
 //! deserialize a transcript. The schema is defined in `db/schema.ts` and
 //! applied by [`apply_migrations`].
 
+use std::borrow::Borrow;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io;
@@ -2700,8 +2701,8 @@ impl StateStore {
     /// Persists whatever the app marked as changed, so a streaming turn writes
     /// one session row and a selection change writes no rows at all.
     pub fn save(&self, state: &mut PersistedState) -> io::Result<()> {
-        let batch = self.save_batch(state);
-        self.write_batch(&batch)?;
+        let batch = self.borrow_save_batch(state);
+        self.write_batch_with_checkpoint(&batch, None)?;
         state.dirty_sessions.clear();
         Ok(())
     }
@@ -2728,7 +2729,7 @@ impl StateStore {
             ));
         }
         state.mark_session_dirty(applying.session_id);
-        let batch = self.save_batch(state);
+        let batch = self.borrow_save_batch(state);
         self.write_batch_with_checkpoint(&batch, Some((applying, sequence)))?;
         state.dirty_sessions.clear();
         Ok(())
@@ -2744,6 +2745,20 @@ impl StateStore {
     /// re-mark them if the write fails: a session re-dirtied mid-write then
     /// keeps its flag instead of losing it to a stale clear.
     pub fn save_batch(&self, state: &mut PersistedState) -> SaveBatch {
+        let batch = self.borrow_save_batch(state);
+        SaveBatch {
+            catalog: batch.catalog,
+            write_session_columns: batch.write_session_columns,
+            version: batch.version,
+            sessions: batch.sessions.into_iter().cloned().collect(),
+            dirty_ids: batch.dirty_ids,
+        }
+    }
+
+    /// Synchronous saves already have exclusive access to the live state.
+    /// Borrow the transcript through commit and leave cloning to callers
+    /// that need to release their state lock before writing.
+    fn borrow_save_batch<'a>(&self, state: &'a mut PersistedState) -> SaveBatch<&'a AgentSession> {
         // Only changed sessions can hold a new inline payload, so the blob walk
         // follows the same set rather than every transcript on every save.
         // Incognito sessions are excluded here too — externalizing would leak
@@ -2797,7 +2812,6 @@ impl StateStore {
                 }
                 dirty.contains(&session.id) || !persisted.contains(&session.id)
             })
-            .cloned()
             .collect();
         SaveBatch {
             write_session_columns: true,
@@ -2872,7 +2886,7 @@ impl StateStore {
 
     fn write_batch_with_checkpoint(
         &self,
-        batch: &SaveBatch,
+        batch: &SaveBatch<impl Borrow<AgentSession>>,
         checkpoint: Option<(&StableLinkRow, u64)>,
     ) -> io::Result<()> {
         self.write_batch_joint(batch, checkpoint, None)
@@ -2880,7 +2894,7 @@ impl StateStore {
 
     fn write_batch_joint(
         &self,
-        batch: &SaveBatch,
+        batch: &SaveBatch<impl Borrow<AgentSession>>,
         checkpoint: Option<(&StableLinkRow, u64)>,
         mut boss: Option<&mut dyn FnMut(&rusqlite::Transaction<'_>) -> anyhow::Result<()>>,
     ) -> io::Result<()> {
@@ -2895,6 +2909,7 @@ impl StateStore {
         let prepared = batch
             .sessions
             .iter()
+            .map(Borrow::borrow)
             .map(|session| {
                 (session.detail_loaded
                     && (batch.catalog.is_some()
@@ -3025,7 +3040,7 @@ impl StateStore {
         let mut written_indexes = Vec::new();
         let mut persisted_checkpoints = Vec::new();
         let mut persisted_sessions = Vec::new();
-        for (session, prepared) in batch.sessions.iter().zip(prepared) {
+        for (session, prepared) in batch.sessions.iter().map(Borrow::borrow).zip(prepared) {
             // A batch can be prepared before rewind and acquire this writer
             // after its commit. Fence the detail/message/index write in this
             // same transaction, including after daemon restart.
@@ -3560,13 +3575,13 @@ struct SaveCatalog {
 /// Everything one save writes, snapshotted by [`StateStore::save_batch`] while
 /// the caller's state lock is held so [`StateStore::write_batch`] can run its
 /// serialization and SQLite transaction without it.
-pub struct SaveBatch {
+pub struct SaveBatch<Session = AgentSession> {
     catalog: Option<SaveCatalog>,
     write_session_columns: bool,
     version: u64,
     /// The dirty sessions to write. Skeletons carry no detail and write their
     /// list columns only.
-    sessions: Vec<AgentSession>,
+    sessions: Vec<Session>,
     /// The dirty set as captured. Callers racing the write remove these marks
     /// up front and re-add them on failure, so a session re-dirtied mid-write
     /// keeps its flag.

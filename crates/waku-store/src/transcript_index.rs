@@ -270,71 +270,66 @@ pub(crate) fn flatten_transcript<'a>(
     previous: Option<&ActivityFingerprints>,
     mut activity_fingerprints: Option<&mut ActivityFingerprints>,
 ) -> Vec<FlatEntry<'a>> {
-    let mut blocks_at: HashMap<usize, Vec<usize>> = HashMap::new();
-    for (index, block) in session.transcript_blocks.iter().enumerate() {
-        blocks_at
-            .entry(block.after_message)
-            .or_default()
-            .push(index);
+    let mut blocks: Vec<_> = session.transcript_blocks.iter().enumerate().collect();
+    if !blocks.is_sorted_by_key(|(_, block)| block.after_message) {
+        // Older snapshots can contain out-of-order blocks. Preserve the
+        // original order among activities with the same anchor.
+        blocks.sort_unstable_by_key(|(index, block)| (block.after_message, *index));
     }
+    let mut blocks = blocks.into_iter().peekable();
     let message_count = session.messages.len();
     let mut entries = Vec::with_capacity(message_count + session.transcript_blocks.len());
     for anchor in 0..=message_count {
-        if let Some(indices) = blocks_at.get(&anchor) {
-            for &block_index in indices {
-                let block = &session.transcript_blocks[block_index];
-                for (activity_index, activity) in block.activities.iter().enumerate() {
-                    let compact = compact_activity(activity);
-                    let compact_json =
-                        serde_json::to_string(&compact).unwrap_or_else(|_| "{}".into());
-                    let payloads: Vec<FlatPayload<'_>> = ACTIVITY_PAYLOAD_FIELDS
-                        .iter()
-                        .filter_map(|field| {
-                            activity_payload(activity, *field).map(|(content, truncated)| {
-                                let (fingerprint, matched_cached_bytes) =
-                                    match activity_fingerprints.as_deref_mut() {
-                                        Some(current) => current.fingerprint(
-                                            previous,
-                                            activity.id,
-                                            *field,
-                                            &content,
-                                        ),
-                                        None => (fingerprint_bytes(&content), false),
-                                    };
-                                FlatPayload {
-                                    field: *field,
-                                    fingerprint,
-                                    matched_cached_bytes,
-                                    bytes: content.len() as u64,
-                                    truncated,
-                                    content,
-                                }
-                            })
+        while let Some((block_index, block)) =
+            blocks.next_if(|(_, block)| block.after_message == anchor)
+        {
+            for (activity_index, activity) in block.activities.iter().enumerate() {
+                let compact = compact_activity(activity);
+                let compact_json = serde_json::to_string(&compact).unwrap_or_else(|_| "{}".into());
+                let payloads: Vec<FlatPayload<'_>> = ACTIVITY_PAYLOAD_FIELDS
+                    .iter()
+                    .filter_map(|field| {
+                        activity_payload(activity, *field).map(|(content, truncated)| {
+                            let (fingerprint, matched_cached_bytes) =
+                                match activity_fingerprints.as_deref_mut() {
+                                    Some(current) => {
+                                        current.fingerprint(previous, activity.id, *field, &content)
+                                    }
+                                    None => (fingerprint_bytes(&content), false),
+                                };
+                            FlatPayload {
+                                field: *field,
+                                fingerprint,
+                                matched_cached_bytes,
+                                bytes: content.len() as u64,
+                                truncated,
+                                content,
+                            }
                         })
-                        .collect();
-                    let mut fold = Fold::new();
-                    fold.value(2);
-                    fold.opt_uuid(activity.id.into());
-                    fold.opt_uuid(block.turn_id);
-                    fold.value(anchor as u64);
-                    fold.value(block_index as u64);
-                    fold.value(activity_index as u64);
-                    fold.text(&compact_json);
-                    for payload in &payloads {
-                        fold.value(payload.fingerprint);
-                    }
-                    entries.push(FlatEntry {
-                        entry_id: activity.id,
-                        kind: EntryKind::Activity,
-                        turn_id: block.turn_id,
-                        after_message: anchor as u32,
-                        block_index: Some(block_index as u32),
-                        activity_index: Some(activity_index as u32),
-                        fingerprint: fold.finish(),
-                        compact: Some(compact_json),
-                        payloads,
-                    });
+                    })
+                    .collect();
+                let mut fold = Fold::new();
+                fold.value(2);
+                fold.opt_uuid(activity.id.into());
+                fold.opt_uuid(block.turn_id);
+                fold.value(anchor as u64);
+                fold.value(block_index as u64);
+                fold.value(activity_index as u64);
+                fold.text(&compact_json);
+                for payload in &payloads {
+                    fold.value(payload.fingerprint);
                 }
+                entries.push(FlatEntry {
+                    entry_id: activity.id,
+                    kind: EntryKind::Activity,
+                    turn_id: block.turn_id,
+                    after_message: anchor as u32,
+                    block_index: Some(block_index as u32),
+                    activity_index: Some(activity_index as u32),
+                    fingerprint: fold.finish(),
+                    compact: Some(compact_json),
+                    payloads,
+                });
             }
         }
         if let Some(message) = session.messages.get(anchor) {
@@ -2115,6 +2110,28 @@ mod tests {
             session.finish_active_turn(TurnStatus::Completed);
         }
         session
+    }
+
+    #[test]
+    fn transcript_entries_keep_activity_order_at_shared_anchors() {
+        let mut session = session_with_transcript();
+        let mut extra = session.transcript_blocks[0].clone();
+        extra.activities[0].id = Uuid::new_v4();
+        let mut expected: Vec<_> = session
+            .transcript_blocks
+            .iter()
+            .map(|block| block.activities[0].id)
+            .collect();
+        expected.insert(1, extra.activities[0].id);
+        session.transcript_blocks.reverse();
+        session.transcript_blocks.push(extra);
+
+        let activities: Vec<_> = flatten_transcript(&session, &[], None, None)
+            .iter()
+            .filter(|entry| entry.kind == EntryKind::Activity)
+            .map(|entry| entry.entry_id)
+            .collect();
+        assert_eq!(activities, expected);
     }
 
     #[test]
