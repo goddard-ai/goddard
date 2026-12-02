@@ -4362,6 +4362,10 @@ fn workspace_operation_kind(operation: &WorkspaceOperation) -> &'static str {
         WorkspaceOperation::RepairWorktrees { .. } => "repairWorktrees",
         WorkspaceOperation::InspectCommit { .. } => "inspectCommit",
         WorkspaceOperation::InspectCheckoutStatus { .. } => "inspectCheckoutStatus",
+        WorkspaceOperation::InspectArchivePreview {
+            eligibility_only: true,
+            ..
+        } => "inspectArchivePreview:eligibility",
         WorkspaceOperation::InspectArchivePreview { .. } => "inspectArchivePreview",
         WorkspaceOperation::InspectReclaimable { .. } => "inspectReclaimable",
         WorkspaceOperation::ReclaimPaths { .. } => "reclaimPaths",

@@ -1477,6 +1477,7 @@ impl Waku {
                                         waku_client::WorkspaceOperation::InspectArchivePreview {
                                             cwd: path.clone(),
                                             base,
+                                            eligibility_only: true,
                                         },
                                     ),
                                     Ok(waku_client::WorkspaceResult::ArchivePreview {

@@ -1,0 +1,1 @@
+- Git status loads sooner when background archive checks encounter worktrees with many untracked files.

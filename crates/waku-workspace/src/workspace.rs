@@ -324,9 +324,17 @@ pub fn execute(operation: WorkspaceOperation, qa_branch: &str) -> anyhow::Result
                 status: crate::git_commit::checkout_status(&cwd, base.as_deref())?,
             }
         }
-        WorkspaceOperation::InspectArchivePreview { cwd, base } => {
+        WorkspaceOperation::InspectArchivePreview {
+            cwd,
+            base,
+            eligibility_only,
+        } => {
             WorkspaceResult::ArchivePreview {
-                preview: crate::git_commit::archive_preview(&cwd, base.as_deref())?,
+                preview: if eligibility_only {
+                    crate::git_commit::archive_eligibility(&cwd, base.as_deref())?
+                } else {
+                    crate::git_commit::archive_preview(&cwd, base.as_deref())?
+                },
             }
         }
         WorkspaceOperation::InspectReclaimable { cwd } => WorkspaceResult::Reclaimable {

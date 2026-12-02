@@ -185,6 +185,20 @@ fn is_checkout(cwd: &Path) -> anyhow::Result<bool> {
 /// work tree. A deleted directory has an empty preview: there is nothing
 /// left to preserve. `base` is the worktree's recorded base branch.
 pub fn archive_preview(cwd: &Path, base: Option<&str>) -> anyhow::Result<Option<ArchivePreview>> {
+    inspect_archive(cwd, base, false)
+}
+
+/// Check whether both archive preview lists would be empty. A dirty checkout
+/// needs preserving regardless of what its commit history contains.
+pub fn archive_eligibility(cwd: &Path, base: Option<&str>) -> anyhow::Result<Option<ArchivePreview>> {
+    inspect_archive(cwd, base, true)
+}
+
+fn inspect_archive(
+    cwd: &Path,
+    base: Option<&str>,
+    eligibility_only: bool,
+) -> anyhow::Result<Option<ArchivePreview>> {
     if !cwd
         .try_exists()
         .context("could not inspect archive directory")?
@@ -196,23 +210,32 @@ pub fn archive_preview(cwd: &Path, base: Option<&str>) -> anyhow::Result<Option<
     {
         return Ok(None);
     }
-    let files = git_stdout(cwd, &["status", "--porcelain=v1", "--untracked-files=all"])?
-        .lines()
-        .filter_map(|line| {
-            // Porcelain v1 is "XY <path>"; renames append " -> <original>",
-            // which stays part of the shown path.
-            let (status, path) = line.split_at_checked(3)?;
-            Some(StatusEntry {
-                status: status.trim().to_owned(),
-                path: path.to_owned(),
-            })
+    let untracked = if eligibility_only {
+        "--untracked-files=normal"
+    } else {
+        "--untracked-files=all"
+    };
+    let status = git_stdout(cwd, &["status", "--porcelain=v1", untracked])?;
+    let mut files = status.lines().filter_map(|line| {
+        // Porcelain v1 is "XY <path>"; renames append " -> <original>",
+        // which stays part of the shown path.
+        let (status, path) = line.split_at_checked(3)?;
+        Some(StatusEntry {
+            status: status.trim().to_owned(),
+            path: path.to_owned(),
         })
-        .collect();
+    });
+    if eligibility_only && let Some(file) = files.next() {
+        return Ok(Some(ArchivePreview {
+            files: vec![file],
+            unpushed_commits: Vec::new(),
+        }));
+    }
     // Match `checkout_status`: commits only this checkout holds, and none at
     // all when the repository has no remote to push to.
     let unpushed_commits = checkout_only_subjects(cwd, base)?;
     Ok(Some(ArchivePreview {
-        files,
+        files: files.collect(),
         unpushed_commits,
     }))
 }
@@ -1152,6 +1175,27 @@ mod host_tests {
             preview.files
         );
         assert_eq!(preview.unpushed_commits, ["add new.txt"]);
+
+        let eligibility = archive_eligibility(&root, None).unwrap().unwrap();
+        assert_eq!(eligibility.files.len(), 1);
+        assert!(eligibility.unpushed_commits.is_empty());
+
+        fs::remove_file(root.join("scratch.txt")).unwrap();
+        run_git(&root, &["restore", "README.md"]);
+        let eligibility = archive_eligibility(&root, None).unwrap().unwrap();
+        assert!(eligibility.files.is_empty());
+        assert_eq!(eligibility.unpushed_commits, ["add new.txt"]);
+
+        run_git(&root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        let eligibility = archive_eligibility(&root, None).unwrap().unwrap();
+        assert!(eligibility.files.is_empty());
+        assert!(eligibility.unpushed_commits.is_empty());
+
+        fs::create_dir(root.join("scratch")).unwrap();
+        fs::write(root.join("scratch").join("nested.txt"), "untracked\n").unwrap();
+        let eligibility = archive_eligibility(&root, None).unwrap().unwrap();
+        assert_eq!(eligibility.files.len(), 1);
+        assert_eq!(eligibility.files[0].status, "??");
     }
 
     #[test]

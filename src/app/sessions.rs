@@ -3414,6 +3414,7 @@ impl Waku {
                         waku_client::WorkspaceOperation::InspectArchivePreview {
                             cwd: workspace,
                             base,
+                            eligibility_only: false,
                         },
                     ) {
                         Ok(waku_client::WorkspaceResult::ArchivePreview { preview }) => preview,
@@ -3749,6 +3750,7 @@ impl Waku {
                         waku_client::WorkspaceOperation::InspectArchivePreview {
                             cwd: workspace,
                             base,
+                            eligibility_only: false,
                         },
                     ) {
                         Ok(waku_client::WorkspaceResult::ArchivePreview { preview }) => preview,

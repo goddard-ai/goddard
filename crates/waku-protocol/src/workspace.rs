@@ -1013,6 +1013,10 @@ pub enum WorkspaceOperation {
         cwd: PathBuf,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         base: Option<String>,
+        /// Only the emptiness of both lists together is meaningful. The
+        /// daemon can return the first reason the worktree needs preserving.
+        #[serde(default, skip_serializing_if = "crate::model::is_false")]
+        eligibility_only: bool,
     },
     /// Reproducible-output directories (dependency installs, build
     /// artifacts) under `cwd` — git-ignored and on the daemon's
