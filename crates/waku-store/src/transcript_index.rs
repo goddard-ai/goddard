@@ -1563,16 +1563,13 @@ pub(crate) fn find_transcript(
     let mut page_lo = resume.map(|cursor| cursor.seq).unwrap_or(0).max(0);
     const FIND_PAGE: i64 = 512;
     'scan: loop {
-        let rows = read_entry_range(
-            connection,
-            &sid,
-            page_lo,
-            (page_lo + FIND_PAGE).min(head.entry_count),
-        )?;
+        let page_hi = page_lo.saturating_add(FIND_PAGE).min(head.entry_count);
+        let rows = read_entry_range(connection, &sid, page_lo, page_hi)?;
         let Some(last_seq) = rows.last().map(|last| last.seq) else {
             complete = true;
             break;
         };
+        let hits = find_field_hits(connection, &sid, page_lo, page_hi, &needle, &scopes)?;
         for row in rows {
             // Within one entry the in-scope fields scan in a fixed order so
             // a mid-entry cursor resumes deterministically.
@@ -1607,9 +1604,7 @@ pub(crate) fn find_transcript(
                 {
                     continue;
                 }
-                // Cheap existence check — never transfers a non-matching field.
-                let hit = field_contains(connection, &sid, &row, field, &needle)?;
-                if !hit {
+                if !hits.contains(&(row.seq, field)) {
                     continue;
                 }
                 let mut field_offset =
@@ -1686,44 +1681,67 @@ pub(crate) fn find_transcript(
     })
 }
 
-/// `instr` existence check over the stored field — folded ASCII like the
-/// existing message search, so punctuation and multiline needles behave the
-/// same way on both surfaces.
-fn field_contains(
+/// Find matches for a whole page without copying non-matching text out of
+/// SQLite. The literal predicates retain the original ASCII folding.
+fn find_field_hits(
     connection: &Connection,
     session_id: &str,
-    row: &EntryRow,
-    field: TranscriptPayloadField,
+    lo: i64,
+    hi: i64,
     needle: &str,
-) -> io::Result<bool> {
-    if row.kind == EntryKind::Message {
-        connection
-            .query_row(
-                "SELECT instr(lower(content), lower(?3)) > 0
-                 FROM messages WHERE session_id = ?1 AND id = ?2",
-                params![session_id, row.entry_id.to_string(), needle],
-                |row| row.get::<_, i64>(0),
-            )
-            .map(|hit| hit != 0)
-            .map_err(to_io_error)
-    } else {
-        connection
-            .query_row(
-                "SELECT instr(lower(CAST(content AS TEXT)), lower(?3)) > 0
-                 FROM transcript_payloads
-                 WHERE session_id = ?1 AND entry_id = ?2 AND field = ?4",
-                params![
-                    session_id,
-                    row.entry_id.to_string(),
-                    needle,
-                    payload_field_name(field)
-                ],
-                |row| row.get::<_, i64>(0),
-            )
-            .optional()
-            .map(|row| row.map_or(false, |hit: i64| hit != 0))
-            .map_err(to_io_error)
+    scopes: &HashSet<TranscriptFindScope>,
+) -> io::Result<HashSet<(i64, TranscriptPayloadField)>> {
+    let activity_field = |scope, field| scopes.contains(&scope).then(|| payload_field_name(field));
+    let mut statement = connection
+        .prepare_cached(
+            "SELECT e.seq, 'content'
+               FROM transcript_entries e
+               JOIN messages m ON m.id = e.entry_id AND m.session_id = e.session_id
+              WHERE ?5 AND e.session_id = ?1 AND e.seq >= ?2 AND e.seq < ?3
+                AND e.kind = 'message' AND instr(lower(m.content), ?4) > 0
+              UNION ALL
+             SELECT e.seq, p.field
+               FROM transcript_entries e
+               JOIN transcript_payloads p
+                 ON p.session_id = e.session_id AND p.entry_id = e.entry_id
+              WHERE e.session_id = ?1 AND e.seq >= ?2 AND e.seq < ?3
+                AND e.kind = 'activity' AND p.field IN (?6, ?7, ?8, ?9)
+                AND instr(lower(CAST(p.content AS TEXT)), ?4) > 0",
+        )
+        .map_err(to_io_error)?;
+    let rows = statement
+        .query_map(
+            params![
+                session_id,
+                lo,
+                hi,
+                needle,
+                scopes.contains(&TranscriptFindScope::Conversation),
+                activity_field(TranscriptFindScope::Outputs, TranscriptPayloadField::Output),
+                activity_field(
+                    TranscriptFindScope::Arguments,
+                    TranscriptPayloadField::Arguments
+                ),
+                activity_field(
+                    TranscriptFindScope::Reasoning,
+                    TranscriptPayloadField::Reasoning
+                ),
+                activity_field(TranscriptFindScope::Details, TranscriptPayloadField::Detail),
+            ],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+        )
+        .map_err(to_io_error)?;
+    let mut hits = HashSet::new();
+    for row in rows {
+        let (seq, field) = row.map_err(to_io_error)?;
+        if let Some(field) = std::iter::once(TranscriptPayloadField::Content)
+            .chain(ACTIVITY_PAYLOAD_FIELDS)
+            .find(|candidate| payload_field_name(*candidate) == field)
+        {
+            hits.insert((seq, field));
+        }
     }
+    Ok(hits)
 }
 
 /// Fetch `[offset, offset+len)` of one searchable field — message columns or

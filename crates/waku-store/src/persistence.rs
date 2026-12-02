@@ -1193,7 +1193,6 @@ fn search_session_messages(
                  SELECT messages.session_id,
                         messages.id,
                         messages.role,
-                        messages.content,
                         messages.created_at,
                         messages.position,
                         sessions.updated_at AS session_updated_at,
@@ -1229,12 +1228,16 @@ fn search_session_messages(
                      ORDER BY relevance DESC, source_rank, created_at DESC, position DESC
                  ) AS session_match_rank
                    FROM matched
+             ), winners AS MATERIALIZED (
+                 SELECT session_id, id, role, relevance, session_updated_at, source_rank
+                   FROM ranked
+                  WHERE session_match_rank = 1
+                  ORDER BY relevance DESC, source_rank, session_updated_at DESC, session_id
+                  LIMIT ?2
              )
-             SELECT session_id, id, role, content, relevance, session_updated_at
-               FROM ranked
-              WHERE session_match_rank = 1
-              ORDER BY relevance DESC, source_rank, session_updated_at DESC, session_id
-              LIMIT ?2",
+             SELECT w.session_id, w.id, w.role, m.content, w.relevance, w.session_updated_at
+               FROM winners w INNER JOIN messages m ON m.id = w.id
+              ORDER BY w.relevance DESC, w.source_rank, w.session_updated_at DESC, w.session_id",
         ))
         .map_err(to_io_error)?;
     let limit = i64::try_from(limit).unwrap_or(i64::MAX);
@@ -1384,9 +1387,10 @@ fn search_history_messages(
 
     let mut statement = connection
         .prepare(&format!(
-            "SELECT session_id, message_id, role, content, created_at, sent_by_task, \
+            "WITH winners AS MATERIALIZED ( \
+                 SELECT session_id, message_id, role, created_at, sent_by_task, \
                     title, auto_title, content_score, title_score, matched_messages, \
-                    COUNT(*) OVER () AS total_sources \
+                    COUNT(*) OVER () AS total_sources, session_updated_at \
              FROM ( \
                  SELECT scored.*, \
                         ROW_NUMBER() OVER ( \
@@ -1402,7 +1406,6 @@ fn search_history_messages(
                      SELECT messages.session_id AS session_id, \
                             messages.id AS message_id, \
                             messages.role AS role, \
-                            messages.content AS content, \
                             messages.created_at AS created_at, \
                             messages.position AS position, \
                             messages.sent_by_task AS sent_by_task, \
@@ -1425,7 +1428,14 @@ fn search_history_messages(
              WHERE pick = 1 \
              ORDER BY (content_score + title_score) DESC, content_score DESC, \
                       session_updated_at DESC, session_id \
-             LIMIT ?{limit_param} OFFSET ?{offset_param}",
+             LIMIT ?{limit_param} OFFSET ?{offset_param} \
+             ) \
+             SELECT w.session_id, w.message_id, w.role, m.content, w.created_at, w.sent_by_task, \
+                    w.title, w.auto_title, w.content_score, w.title_score, w.matched_messages, \
+                    w.total_sources \
+               FROM winners w INNER JOIN messages m ON m.id = w.message_id \
+              ORDER BY (w.content_score + w.title_score) DESC, w.content_score DESC, \
+                       w.session_updated_at DESC, w.session_id",
         ))
         .map_err(to_io_error)?;
 
