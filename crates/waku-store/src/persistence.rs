@@ -13,7 +13,7 @@
 //! deserialize a transcript. The schema is defined in `db/schema.ts` and
 //! applied by [`apply_migrations`].
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -38,7 +38,9 @@ use crate::model::{
     TranscriptNotice,
 };
 use crate::theme::ThemeSettings;
-use crate::transcript_index::{FlatEntry, flatten_transcript, write_transcript_index};
+use crate::transcript_index::{
+    FlatEntry, StoredTranscriptIndex, flatten_transcript, write_transcript_index,
+};
 use waku_protocol::TurnCheckpointIdentity;
 use waku_protocol::computer_use::ComputerAppGrant;
 use waku_protocol::custom_commands::CustomCommand;
@@ -987,8 +989,12 @@ fn collect_references(data: &str, scheme: &str, references: &mut HashSet<String>
 }
 
 pub(crate) fn fingerprint(value: &str) -> u64 {
+    fingerprint_bytes(value.as_bytes())
+}
+
+pub(crate) fn fingerprint_bytes(value: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in value.as_bytes() {
+    for byte in value {
         hash ^= u64::from(*byte);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
@@ -1569,6 +1575,7 @@ pub fn apply_migrations(connection: &Connection) -> io::Result<usize> {
 
 struct Storage {
     connection: Connection,
+    transcript_indexes: TranscriptWriteCache,
     /// Per session, the fingerprint of each message row as this connection last
     /// wrote it, so a save only touches the messages that actually changed.
     /// See [`write_messages`].
@@ -1582,6 +1589,49 @@ struct Storage {
     saved_projects: u64,
     saved_app_settings: u64,
     saved_app_state: u64,
+}
+
+#[derive(Default)]
+struct TranscriptWriteCache {
+    data_version: Option<i64>,
+    recent: VecDeque<(Uuid, StoredTranscriptIndex)>,
+}
+
+impl TranscriptWriteCache {
+    fn invalidate_external_writes(&mut self, transaction: &Connection) -> io::Result<()> {
+        // Read this after BEGIN IMMEDIATE. Another connection cannot replace
+        // rows between the check and the write. Our own commits leave it alone.
+        let version = transaction
+            .pragma_query_value(None, "data_version", |row| row.get(0))
+            .map_err(to_io_error)?;
+        if self.data_version != Some(version) {
+            self.recent.clear();
+            self.data_version = Some(version);
+        }
+        Ok(())
+    }
+
+    fn get(&self, id: Uuid) -> Option<&StoredTranscriptIndex> {
+        self.recent
+            .iter()
+            .find(|(key, _)| *key == id)
+            .map(|(_, index)| index)
+    }
+
+    fn remove(&mut self, id: Uuid) {
+        self.recent.retain(|(key, _)| *key != id);
+    }
+
+    fn remember(&mut self, id: Uuid, index: StoredTranscriptIndex) {
+        self.remove(id);
+        if index.cache_size() > 2 * 1024 * 1024 {
+            return;
+        }
+        if self.recent.len() == 4 {
+            self.recent.pop_front();
+        }
+        self.recent.push_back((id, index));
+    }
 }
 
 pub struct StateStore {
@@ -2087,6 +2137,7 @@ impl StateStore {
         let mut storage = self.storage.lock();
         *storage = Some(Storage {
             connection,
+            transcript_indexes: TranscriptWriteCache::default(),
             // A fresh connection has written nothing yet. Sessions loaded here
             // are skeletons anyway, so the first save of one is a full write.
             written_messages: HashMap::new(),
@@ -2260,8 +2311,9 @@ impl StateStore {
             return Ok(false);
         };
         let flat = flatten_transcript(&session, &[]);
-        write_transcript_index(&transaction, &session, &flat)?;
+        write_transcript_index(&transaction, &session, &flat, None)?;
         transaction.commit().map_err(to_io_error)?;
+        storage.transcript_indexes.remove(session_id);
         Ok(true)
     }
 
@@ -2350,6 +2402,7 @@ impl StateStore {
         if guard.is_none() {
             *guard = Some(Storage {
                 connection: self.open()?,
+                transcript_indexes: TranscriptWriteCache::default(),
                 written_messages: HashMap::new(),
                 detail_write_versions: HashMap::new(),
                 terminal_checkpoints: HashMap::new(),
@@ -2478,6 +2531,7 @@ impl StateStore {
         if guard.is_none() {
             *guard = Some(Storage {
                 connection: self.open()?,
+                transcript_indexes: TranscriptWriteCache::default(),
                 written_messages: HashMap::new(),
                 detail_write_versions: HashMap::new(),
                 terminal_checkpoints: HashMap::new(),
@@ -2550,6 +2604,9 @@ impl StateStore {
             }
         }
         transaction.commit().map_err(to_io_error)?;
+        if pruned > 0 {
+            storage.transcript_indexes.recent.clear();
+        }
         Ok(pruned)
     }
 
@@ -2809,6 +2866,7 @@ impl StateStore {
         if guard.is_none() {
             *guard = Some(Storage {
                 connection: self.open()?,
+                transcript_indexes: TranscriptWriteCache::default(),
                 written_messages: HashMap::new(),
                 detail_write_versions: HashMap::new(),
                 terminal_checkpoints: HashMap::new(),
@@ -2874,6 +2932,9 @@ impl StateStore {
         let transaction = result.map_err(to_io_error)?;
         let started = Instant::now();
         let changes_before = transaction.total_changes();
+        storage
+            .transcript_indexes
+            .invalidate_external_writes(&transaction)?;
         if let (Some(catalog), Some(projects_fingerprint)) = (&batch.catalog, projects_fingerprint)
             && projects_fingerprint != storage.saved_projects
         {
@@ -2909,6 +2970,7 @@ impl StateStore {
         // does not leave this connection believing rows it never wrote are on
         // disk — which would make the next save skip them for good.
         let mut written_messages = Vec::new();
+        let mut written_indexes = Vec::new();
         let mut persisted_checkpoints = Vec::new();
         let mut persisted_sessions = Vec::new();
         for (session, prepared) in batch.sessions.iter().zip(prepared) {
@@ -3006,7 +3068,13 @@ impl StateStore {
             persisted_checkpoints.push((session.id, checkpoint_cache));
             // The flattened index lives in the same transaction so it can
             // never disagree with the detail/messages it derives from.
-            write_transcript_index(&transaction, session, &prepared.entries)?;
+            let index = write_transcript_index(
+                &transaction,
+                session,
+                &prepared.entries,
+                storage.transcript_indexes.get(session.id),
+            )?;
+            written_indexes.push((session.id, index));
         }
 
         for id in &removed {
@@ -3053,8 +3121,12 @@ impl StateStore {
         }
         for id in removed {
             storage.written_messages.remove(&id);
+            storage.transcript_indexes.remove(id);
             storage.detail_write_versions.remove(&id);
             storage.terminal_checkpoints.remove(&id);
+        }
+        for (id, index) in written_indexes {
+            storage.transcript_indexes.remember(id, index);
         }
         for (session_id, fingerprints) in written_messages {
             storage.written_messages.insert(session_id, fingerprints);
@@ -3727,21 +3799,21 @@ impl<S: serde::Serializer> serde::Serializer for SkipField<S> {
     }
 }
 
-/// The `session_details.data` DOM for a session, with `messages` never
-/// materialized — they are rows in `messages` instead, so `data` holds no
-/// copy that could go stale, and nothing builds one just to discard it.
-fn session_detail_value(session: &AgentSession) -> io::Result<serde_json::Value> {
-    session
-        .serialize(SkipField {
-            inner: serde_json::value::Serializer,
-            field: "messages",
-        })
-        .map_err(to_io_error)
-}
-
-/// Serializes a session for the `data` column, omitting `messages`.
+/// Serialize directly to JSON without duplicating activity payloads in an
+/// intermediate value. Messages already live in their own table.
 fn session_data(session: &AgentSession) -> io::Result<String> {
-    serde_json::to_string(&session_detail_value(session)?).map_err(to_io_error)
+    struct SessionDetail<'a>(&'a AgentSession);
+
+    impl Serialize for SessionDetail<'_> {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            self.0.serialize(SkipField {
+                inner: serializer,
+                field: "messages",
+            })
+        }
+    }
+
+    serde_json::to_string(&SessionDetail(session)).map_err(to_io_error)
 }
 
 /// Only checkpoints on turns still present in the session are retained, so a
@@ -3770,10 +3842,18 @@ fn terminal_checkpoints_for_session(
 /// A stale full-session save must not erase a checkpoint written directly to
 /// the detail row while that save was being prepared.
 fn session_data_with_checkpoints(
-    mut value: serde_json::Value,
+    data: String,
     session: &AgentSession,
     checkpoints: &HashMap<usize, Checkpoint>,
 ) -> io::Result<String> {
+    if !session.turns.iter().any(|turn| {
+        checkpoints
+            .get(&turn.turn_count)
+            .is_some_and(|checkpoint| turn.checkpoint.as_ref() != Some(checkpoint))
+    }) {
+        return Ok(data);
+    }
+    let mut value: serde_json::Value = serde_json::from_str(&data).map_err(to_io_error)?;
     let Some(turns) = value
         .get_mut("turns")
         .and_then(serde_json::Value::as_array_mut)
@@ -3822,14 +3902,14 @@ const UPSERT_MESSAGE: &str = "INSERT INTO messages(
          report_trigger = excluded.report_trigger,
          reference_context = excluded.reference_context";
 
-struct PreparedSessionDetail {
-    detail: serde_json::Value,
+struct PreparedSessionDetail<'a> {
+    detail: String,
     message_fingerprints: Vec<u64>,
-    entries: Vec<FlatEntry>,
+    entries: Vec<FlatEntry<'a>>,
 }
 
-impl PreparedSessionDetail {
-    fn new(session: &AgentSession) -> io::Result<Self> {
+impl<'a> PreparedSessionDetail<'a> {
+    fn new(session: &'a AgentSession) -> io::Result<Self> {
         let message_fingerprints: Vec<_> = session
             .messages
             .iter()
@@ -3837,7 +3917,7 @@ impl PreparedSessionDetail {
             .map(|(position, message)| message_fingerprint(message, position))
             .collect();
         Ok(Self {
-            detail: session_detail_value(session)?,
+            detail: session_data(session)?,
             entries: flatten_transcript(session, &message_fingerprints),
             message_fingerprints,
         })
@@ -3867,23 +3947,32 @@ fn write_messages(
     written: &HashMap<Uuid, u64>,
 ) -> io::Result<HashMap<Uuid, u64>> {
     let session_id = session.id.to_string();
-    let mut stored_ids = {
+    let (mut stored_ids, invalid_ids) = {
         let mut statement = transaction
             .prepare_cached("SELECT id FROM messages WHERE session_id = ?1")
             .map_err(to_io_error)?;
-        statement
-            .query_map(params![session_id], |row| row.get::<_, String>(0))
-            .map_err(to_io_error)?
-            .collect::<Result<HashSet<_>, _>>()
-            .map_err(to_io_error)?
+        let mut rows = statement.query(params![session_id]).map_err(to_io_error)?;
+        let mut ids = HashSet::with_capacity(session.messages.len());
+        let mut invalid_ids = Vec::new();
+        while let Some(row) = rows.next().map_err(to_io_error)? {
+            let id = row.get_ref(0).map_err(to_io_error)?;
+            let id = id.as_str().map_err(to_io_error)?;
+            if let Ok(uuid) = Uuid::parse_str(id)
+                && uuid.hyphenated().encode_lower(&mut Uuid::encode_buffer()) == id
+            {
+                ids.insert(uuid);
+            } else {
+                invalid_ids.push(id.to_owned());
+            }
+        }
+        (ids, invalid_ids)
     };
     let mut upsert = transaction
         .prepare_cached(UPSERT_MESSAGE)
         .map_err(to_io_error)?;
     let mut current = HashMap::with_capacity(session.messages.len());
     for (position, message) in session.messages.iter().enumerate() {
-        let message_id = message.id.to_string();
-        let stored = stored_ids.remove(&message_id);
+        let stored = stored_ids.remove(&message.id);
         let fingerprint = fingerprints[position];
         current.insert(message.id, fingerprint);
         // Another writer may have removed a row this connection still caches.
@@ -3920,7 +4009,7 @@ fn write_messages(
             .map_err(to_io_error)?;
         upsert
             .execute(params![
-                message_id,
+                message.id.to_string(),
                 session_id,
                 message.turn_id.map(|id| id.to_string()),
                 position as i64,
@@ -3939,7 +4028,11 @@ fn write_messages(
             ])
             .map_err(to_io_error)?;
     }
-    for obsolete_id in stored_ids {
+    for obsolete_id in stored_ids
+        .into_iter()
+        .map(|id| id.to_string())
+        .chain(invalid_ids)
+    {
         transaction
             .execute(
                 "DELETE FROM messages WHERE session_id = ?1 AND id = ?2",
@@ -4404,7 +4497,15 @@ impl StateStore {
         if row.status != "live" {
             return Err(io::Error::other("stable-runtime link needs reconciliation"));
         }
-        update_stable_link(&self.open()?, row, "applying", row.applied_seq)?;
+        let storage = self.storage.lock();
+        if let Some(storage) = storage.as_ref() {
+            // Reuse the projection writer for the fence. This is still its
+            // own commit, and it does not invalidate transcript fingerprints.
+            update_stable_link(&storage.connection, row, "applying", row.applied_seq)?;
+        } else {
+            drop(storage);
+            update_stable_link(&self.open()?, row, "applying", row.applied_seq)?;
+        }
         let mut applying = row.clone();
         applying.status = "applying".into();
         Ok(applying)
