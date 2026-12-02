@@ -1402,9 +1402,8 @@ impl EventSink {
 /// One connected client's delivery state.
 struct Subscriber {
     messages: Sender<ServerMessage>,
-    /// Signalled when the subscriber falls too far behind and is dropped from
-    /// the hub. The connection polls it and closes, letting the client
-    /// reconnect and resume from its last replayed cursor.
+    /// Signalled when an event or reply queue overflows. The connection
+    /// closes so the client can reconnect and resume from its replay cursor.
     kicked: Sender<()>,
     /// When set, only `Event`s for this session reach the subscriber —
     /// friend session feeds subscribe to one session, not the journal.
@@ -1426,7 +1425,7 @@ struct Subscriber {
 
 impl Subscriber {
     fn new(messages: Sender<ServerMessage>) -> (Self, Receiver<()>) {
-        let (kicked, kicked_rx) = unbounded();
+        let (kicked, kicked_rx) = bounded(1);
         (
             Self {
                 messages,
@@ -1579,9 +1578,36 @@ impl Drop for SessionStream {
     }
 }
 
+/// Sends completed RPCs to one connection without holding a daemon worker
+/// behind its socket writer. The handler caches each response before delivery.
+#[derive(Clone)]
+struct RequestReplies {
+    messages: Sender<ServerMessage>,
+    kicked: Sender<()>,
+}
+
+impl RequestReplies {
+    fn send(&self, message: ServerMessage) {
+        if matches!(
+            self.messages.try_send(message),
+            Err(crossbeam_channel::TrySendError::Full(_))
+        ) {
+            let _ = self.kicked.try_send(());
+        }
+    }
+
+    #[cfg(test)]
+    fn detached(messages: Sender<ServerMessage>) -> Self {
+        Self {
+            messages,
+            kicked: bounded(1).0,
+        }
+    }
+}
+
 struct DispatchedRequest {
     request: Request,
-    outgoing: Sender<ServerMessage>,
+    outgoing: RequestReplies,
     source_subscriber_id: u64,
     /// `Some` when the sending connection authenticated with a scoped agent
     /// credential; the id names the Waku task that credential belongs to.
@@ -1815,7 +1841,7 @@ impl Hub {
             state
                 .terminal_owners
                 .retain(|_, owner| *owner != subscriber_id);
-            let _ = kicked.send(());
+            let _ = kicked.try_send(());
         }
     }
 
@@ -1987,7 +2013,7 @@ impl Hub {
             state
                 .terminal_owners
                 .retain(|_, owner| *owner != subscriber_id);
-            let _ = kicked.send(());
+            let _ = kicked.try_send(());
         }
     }
 
@@ -2102,7 +2128,7 @@ impl Hub {
             state
                 .terminal_owners
                 .retain(|_, owner| *owner != subscriber_id);
-            let _ = kicked.send(());
+            let _ = kicked.try_send(());
         }
         delivered
     }
@@ -2375,13 +2401,20 @@ impl RequestDispatcher {
         source_subscriber_id: u64,
         agent: Option<Uuid>,
     ) {
-        let _ = self.dispatch_inner(request, outgoing, source_subscriber_id, agent, None, 0);
+        let _ = self.dispatch_inner(
+            request,
+            RequestReplies::detached(outgoing),
+            source_subscriber_id,
+            agent,
+            None,
+            0,
+        );
     }
 
     fn dispatch_from_connection(
         &self,
         request: Request,
-        outgoing: Sender<ServerMessage>,
+        outgoing: RequestReplies,
         source_subscriber_id: u64,
         agent: Option<Uuid>,
         state: &mut ConnectionDispatchState,
@@ -2400,7 +2433,7 @@ impl RequestDispatcher {
     fn dispatch_inner(
         &self,
         request: Request,
-        outgoing: Sender<ServerMessage>,
+        outgoing: RequestReplies,
         source_subscriber_id: u64,
         agent: Option<Uuid>,
         connection_state: Option<&mut ConnectionDispatchState>,
@@ -2432,7 +2465,7 @@ impl RequestDispatcher {
     fn dispatch_computer_use(
         &self,
         request: Request,
-        outgoing: Sender<ServerMessage>,
+        outgoing: RequestReplies,
         source_subscriber_id: u64,
         agent: Option<Uuid>,
     ) {
@@ -2510,7 +2543,7 @@ impl RequestDispatcher {
     fn dispatch_independent(
         &self,
         request: Request,
-        outgoing: Sender<ServerMessage>,
+        outgoing: RequestReplies,
         source_subscriber_id: u64,
         agent: Option<Uuid>,
         mut connection_state: Option<&mut ConnectionDispatchState>,
@@ -2681,7 +2714,7 @@ impl RequestDispatcher {
         if let Some(response) =
             dispatch_error_message(failed_request_id, failed_session_id, &self.hub, error)
         {
-            let _ = failed_outgoing.send(response);
+            failed_outgoing.send(response);
         }
         true
     }
@@ -2689,7 +2722,7 @@ impl RequestDispatcher {
     fn dispatch_runtime(
         &self,
         request: Request,
-        outgoing: Sender<ServerMessage>,
+        outgoing: RequestReplies,
         source_subscriber_id: u64,
         agent: Option<Uuid>,
     ) {
@@ -3317,6 +3350,14 @@ fn handle_connection(
     // Both lanes stay bounded; the hub's slow-subscriber/replay policy is intact.
     let (navigation_outgoing, navigation_rx) = bounded(NAVIGATION_REQUEST_QUEUE);
     let (subscriber, kicked) = Subscriber::new(outgoing.clone());
+    let outgoing = RequestReplies {
+        messages: outgoing,
+        kicked: subscriber.kicked.clone(),
+    };
+    let navigation_outgoing = RequestReplies {
+        messages: navigation_outgoing,
+        kicked: subscriber.kicked.clone(),
+    };
     // Agent connections receive no event stream, so they never join the hub.
     // The sentinel id can only ever be their own: real ids count up from 0.
     let subscriber_id = if agent.is_some() {
@@ -3346,6 +3387,9 @@ fn handle_connection(
             }
             let started = Instant::now();
             for _ in 0..SOCKET_WRITE_BATCH {
+                if kicked.try_recv().is_ok() {
+                    break 'connection;
+                }
                 // Let bulk traffic make progress even during repeated navigation.
                 let message = if navigation_burst < NAVIGATION_REPLY_BURST {
                     navigation_rx.try_recv().ok().map(|message| {
@@ -3396,7 +3440,7 @@ fn handle_connection(
                         if agent.is_some() && !is_agent_command(&request.command) {
                             let request_id = request.request_id;
                             if !request_id.is_nil() {
-                                let _ = outgoing.send(ServerMessage::Response {
+                                outgoing.send(ServerMessage::Response {
                                     request_id,
                                     outcome: ResponseOutcome::Error {
                                         error: RpcError::from(anyhow::anyhow!(
@@ -3424,7 +3468,7 @@ fn handle_connection(
                                 }
                             };
                             if !request.request_id.is_nil() {
-                                let _ = outgoing.send(ServerMessage::Response {
+                                outgoing.send(ServerMessage::Response {
                                     request_id: request.request_id,
                                     outcome,
                                 });
@@ -3517,7 +3561,7 @@ fn handle_connection(
                         // still carries a request id worth answering; otherwise
                         // the caller waits out its whole response timeout.
                         if let Some(request_id) = undecodable_request_id(&text) {
-                            let _ = outgoing.send(ServerMessage::Response {
+                            outgoing.send(ServerMessage::Response {
                                 request_id,
                                 outcome: ResponseOutcome::Error {
                                     error: RpcError::from(anyhow::anyhow!(
@@ -4000,7 +4044,7 @@ enum TaskCatalogAction {
 
 fn handle_request(
     request: Request,
-    outgoing: Sender<ServerMessage>,
+    outgoing: RequestReplies,
     source_subscriber_id: u64,
     agent: Option<Uuid>,
     backend: Arc<dyn Backend>,
@@ -4019,7 +4063,7 @@ fn handle_request(
 
 fn handle_request_with_cancellation(
     request: Request,
-    outgoing: Sender<ServerMessage>,
+    outgoing: RequestReplies,
     source_subscriber_id: u64,
     agent: Option<Uuid>,
     backend: Arc<dyn Backend>,
@@ -4120,7 +4164,7 @@ fn handle_request_with_cancellation(
         }
     }
     if !notification {
-        let _ = outgoing.send(ServerMessage::Response {
+        outgoing.send(ServerMessage::Response {
             request_id,
             outcome: outcome.clone(),
         });
@@ -4487,7 +4531,7 @@ fn task_catalog_action(command: &Command) -> TaskCatalogAction {
 fn send_dispatch_error(
     request_id: Uuid,
     session_id: Uuid,
-    outgoing: Sender<ServerMessage>,
+    outgoing: RequestReplies,
     hub: &Arc<Hub>,
     message: String,
 ) {
@@ -4497,7 +4541,7 @@ fn send_dispatch_error(
         code: None,
     };
     if let Some(response) = dispatch_error_message(request_id, session_id, hub, error) {
-        let _ = outgoing.send(response);
+        outgoing.send(response);
     }
 }
 
@@ -6112,7 +6156,7 @@ mod tests {
                 runtime_id: Uuid::nil(),
                 command: Command::GetSettings,
             },
-            outgoing,
+            RequestReplies::detached(outgoing),
             0,
             None,
             Arc::new(TestBackend::default()),
@@ -6566,7 +6610,7 @@ mod tests {
                     runtime_id: Uuid::nil(),
                     command,
                 },
-                outgoing.clone(),
+                RequestReplies::detached(outgoing.clone()),
                 0,
                 Some(task),
                 connection,

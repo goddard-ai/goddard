@@ -104,6 +104,153 @@ fn read(socket: &mut tungstenite::WebSocket<TcpStream>) -> (Uuid, ResponseOutcom
         other => panic!("unexpected {other:?}"),
     }
 }
+
+#[test]
+fn unread_navigation_replies_do_not_pin_workers_for_other_clients() {
+    struct NavigationBackend {
+        started: Sender<()>,
+        release: Receiver<()>,
+        finished: Sender<()>,
+        executions: AtomicUsize,
+    }
+
+    impl Backend for NavigationBackend {
+        fn handle(
+            &self,
+            request: Request,
+            _: EventSink,
+            _: Option<Uuid>,
+        ) -> anyhow::Result<ResponsePayload> {
+            if matches!(
+                request.command,
+                Command::Workspace {
+                    operation: WorkspaceOperation::ReadTextFile { root, .. }
+                } if root.as_path() == std::path::Path::new("unread-client")
+            ) {
+                if self.executions.fetch_add(1, Ordering::Relaxed) < NAVIGATION_REQUEST_WORKERS {
+                    self.started.send(())?;
+                    self.release.recv()?;
+                }
+                self.finished.send(())?;
+            }
+            Ok(ResponsePayload::Ack)
+        }
+    }
+
+    let (started, started_rx) = unbounded();
+    let (release, release_rx) = unbounded();
+    let (finished, finished_rx) = unbounded();
+    let backend = Arc::new(NavigationBackend {
+        started,
+        release: release_rx,
+        finished,
+        executions: AtomicUsize::new(0),
+    });
+    let hub = Arc::new(Hub::default());
+    let dispatcher = Arc::new(RequestDispatcher::new(backend.clone(), hub.clone()));
+    let navigation = |root: &str| {
+        request(Command::Workspace {
+            operation: WorkspaceOperation::ReadTextFile {
+                root: root.into(),
+                relative_path: "fixture.txt".into(),
+            },
+        })
+    };
+    let (mut unread, _, unread_thread) = connect(dispatcher.clone(), hub.clone());
+    let count = NAVIGATION_REQUEST_WORKERS + NAVIGATION_REQUEST_QUEUE;
+    let slow_requests: Vec<_> = (0..count).map(|_| navigation("unread-client")).collect();
+    for request in &slow_requests {
+        write_json(&mut unread, &ClientMessage::Request(request.clone())).unwrap();
+    }
+    for _ in 0..NAVIGATION_REQUEST_WORKERS {
+        started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    }
+    let marker = request(Command::GetSettings);
+    let marker_id = marker.request_id;
+    write_json(&mut unread, &ClientMessage::Request(marker)).unwrap();
+    assert_eq!(read(&mut unread).0, marker_id);
+
+    // The bulk lane parks the real socket writer while the navigation lane
+    // fills with small RPC replies. Peek observes the write without draining it.
+    let bulk_id = Uuid::new_v4();
+    hub.state
+        .lock()
+        .subscribers
+        .values()
+        .next()
+        .unwrap()
+        .messages
+        .try_send(ServerMessage::Response {
+            request_id: bulk_id,
+            outcome: ResponseOutcome::Ok {
+                payload: ResponsePayload::Workspace {
+                    result: waku_protocol::WorkspaceResult::TextFile {
+                        content: "x".repeat(16 * 1024 * 1024),
+                    },
+                },
+            },
+        })
+        .unwrap();
+    assert_eq!(unread.get_ref().peek(&mut [0]).unwrap(), 1);
+    let (mut reader, reader_shutdown, reader_thread) = connect(dispatcher, hub);
+    for _ in 0..NAVIGATION_REQUEST_WORKERS {
+        release.send(()).unwrap();
+    }
+    for _ in 0..count {
+        finished_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    }
+
+    let began = Instant::now();
+    let probes: HashSet<_> = (0..30)
+        .map(|_| {
+            let request = navigation("reading-client");
+            let id = request.request_id;
+            write_json(&mut reader, &ClientMessage::Request(request)).unwrap();
+            id
+        })
+        .collect();
+    let replies: HashSet<_> = (0..probes.len())
+        .map(|_| {
+            let (id, outcome) = read(&mut reader);
+            assert!(matches!(outcome, ResponseOutcome::Ok { .. }));
+            id
+        })
+        .collect();
+    let elapsed = began.elapsed();
+
+    // Let the socket finish its outstanding write. The overflow itself
+    // must close this connection even though the client can read again.
+    unread.set_config(|config| {
+        config.max_frame_size = Some(MAX_WIRE_MESSAGE_BYTES);
+    });
+    assert_eq!(read(&mut unread).0, bulk_id);
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while !unread_thread.is_finished() {
+        assert!(
+            Instant::now() < deadline,
+            "overflow did not close the connection"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    unread_thread.join().unwrap();
+    // A caller retrying an identical RPC ID can still recover its cached
+    // response after a disconnect, even if that response never reached it.
+    for request in slow_requests {
+        let id = request.request_id;
+        write_json(&mut reader, &ClientMessage::Request(request)).unwrap();
+        let (got, outcome) = read(&mut reader);
+        assert_eq!(got, id);
+        assert!(matches!(outcome, ResponseOutcome::Ok { .. }));
+    }
+    assert_eq!(backend.executions.load(Ordering::Relaxed), count);
+    drop(reader);
+    reader_shutdown.store(true, Ordering::Release);
+    reader_thread.join().unwrap();
+    assert_eq!(replies, probes);
+    eprintln!("30 navigation replies took {elapsed:?} under unread-client saturation");
+    assert!(elapsed < Duration::from_secs(1));
+}
+
 #[test]
 fn saturated_admission_keeps_the_submitting_connection_responsive() {
     let (started, started_rx) = unbounded();
@@ -310,7 +457,7 @@ fn expired_deferred_admission_is_reported_and_never_runs() {
     let mut connection = ConnectionDispatchState::default();
     assert!(dispatcher.dispatch_from_connection(
         expired,
-        outgoing.clone(),
+        RequestReplies::detached(outgoing.clone()),
         0,
         None,
         &mut connection,
@@ -415,7 +562,7 @@ fn slow_or_disconnected_connection_keeps_other_admission_independent() {
     let mut stalled = ConnectionDispatchState::default();
     assert!(dispatcher.dispatch_from_connection(
         expired,
-        stalled_outgoing,
+        RequestReplies::detached(stalled_outgoing),
         0,
         None,
         &mut stalled,
