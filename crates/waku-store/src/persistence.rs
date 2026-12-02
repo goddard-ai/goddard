@@ -2981,7 +2981,7 @@ impl StateStore {
         // Applied only after the commit below, so a transaction that rolls back
         // does not leave this connection believing rows it never wrote are on
         // disk — which would make the next save skip them for good.
-        let mut written_messages = Vec::new();
+        let mut written_messages = HashMap::<Uuid, HashMap<Uuid, u64>>::new();
         let mut written_indexes = Vec::new();
         let mut persisted_checkpoints = Vec::new();
         let mut persisted_sessions = Vec::new();
@@ -3068,24 +3068,36 @@ impl StateStore {
             transaction
                 .execute(UPSERT_SESSION_DETAIL, params![session.id.to_string(), data])
                 .map_err(to_io_error)?;
-            written_messages.push((
-                session.id,
-                write_messages(
-                    &transaction,
-                    session,
-                    &prepared.message_fingerprints,
-                    storage.written_messages.get(&session.id).unwrap_or(&EMPTY),
-                )?,
-            ));
+            let cached_index = storage.transcript_indexes.get(session.id);
+            let (messages, added) = write_messages(
+                &transaction,
+                session,
+                &prepared.message_fingerprints,
+                storage.written_messages.get(&session.id).unwrap_or(&EMPTY),
+                cached_index.is_some(),
+            )?;
             persisted_checkpoints.push((session.id, checkpoint_cache));
             // The flattened index lives in the same transaction so it can
             // never disagree with the detail/messages it derives from.
-            let index = write_transcript_index(
-                &transaction,
-                session,
-                &prepared.entries,
-                storage.transcript_indexes.get(session.id),
-            )?;
+            let index =
+                write_transcript_index(&transaction, session, &prepared.entries, cached_index)?;
+            // Message IDs are global. Importing a row can change its owner
+            // even on this connection, where data_version stays unchanged.
+            if !added.is_empty() {
+                let could_have_lost_message = |id: &Uuid| {
+                    *id != session.id
+                        && written_messages
+                            .get(id)
+                            .or_else(|| storage.written_messages.get(id))
+                            .is_some_and(|rows| added.iter().any(|id| rows.contains_key(id)))
+                };
+                storage
+                    .transcript_indexes
+                    .recent
+                    .retain(|(id, _)| !could_have_lost_message(id));
+                written_indexes.retain(|(id, _, _)| !could_have_lost_message(id));
+            }
+            written_messages.insert(session.id, messages);
             written_indexes.push((session.id, index, prepared.activity_fingerprints));
         }
 
@@ -3976,9 +3988,12 @@ fn write_messages(
     session: &AgentSession,
     fingerprints: &[u64],
     written: &HashMap<Uuid, u64>,
-) -> io::Result<HashMap<Uuid, u64>> {
+    committed_membership: bool,
+) -> io::Result<(HashMap<Uuid, u64>, Vec<Uuid>)> {
     let session_id = session.id.to_string();
-    let (mut stored_ids, invalid_ids) = {
+    let (mut stored_ids, invalid_ids) = if committed_membership {
+        (HashSet::new(), Vec::new())
+    } else {
         let mut statement = transaction
             .prepare_cached("SELECT id FROM messages WHERE session_id = ?1")
             .map_err(to_io_error)?;
@@ -4002,13 +4017,21 @@ fn write_messages(
         .prepare_cached(UPSERT_MESSAGE)
         .map_err(to_io_error)?;
     let mut current = HashMap::with_capacity(session.messages.len());
+    let mut added = Vec::new();
     for (position, message) in session.messages.iter().enumerate() {
-        let stored = stored_ids.remove(&message.id);
+        let stored = if committed_membership {
+            written.contains_key(&message.id)
+        } else {
+            stored_ids.remove(&message.id)
+        };
         let fingerprint = fingerprints[position];
         current.insert(message.id, fingerprint);
         // Another writer may have removed a row this connection still caches.
         if stored && written.get(&message.id) == Some(&fingerprint) {
             continue;
+        }
+        if !stored {
+            added.push(message.id);
         }
         let attachments = if message.attachments.is_empty() {
             "[]".to_owned()
@@ -4059,8 +4082,15 @@ fn write_messages(
             ])
             .map_err(to_io_error)?;
     }
+    let obsolete_committed = committed_membership
+        .then_some(written)
+        .into_iter()
+        .flat_map(HashMap::keys)
+        .filter(|id| !current.contains_key(id))
+        .copied();
     for obsolete_id in stored_ids
         .into_iter()
+        .chain(obsolete_committed)
         .map(|id| id.to_string())
         .chain(invalid_ids)
     {
@@ -4071,7 +4101,7 @@ fn write_messages(
             )
             .map_err(to_io_error)?;
     }
-    Ok(current)
+    Ok((current, added))
 }
 
 /// Fingerprint of every column [`write_messages`] stores for a message.
@@ -6264,6 +6294,37 @@ mod tests {
             "and so did the append"
         );
 
+        fs::remove_dir_all(directory).ok();
+    }
+
+    #[test]
+    fn a_save_recovers_a_cached_message_claimed_by_another_task() {
+        let directory = temporary_directory();
+        let store = store_in(&directory);
+        let mut state = PersistedState::fresh(PathBuf::from("/tmp/project"));
+        let first = state.sessions[0].id;
+        state.session_mut(first).unwrap().begin_turn("keep this");
+        store.save(&mut state).unwrap();
+        let message = state.sessions[0].messages[0].clone();
+        let mut other = AgentSession::new(state.projects[0].id, ProviderKind::Codex);
+        other.begin_turn("another task");
+        other.messages.push(message.clone());
+        state.push_session(other);
+        store.save(&mut state).unwrap();
+        assert!(
+            store
+                .load_session_detail(first)
+                .unwrap()
+                .unwrap()
+                .messages
+                .is_empty()
+        );
+
+        state.mark_session_dirty(first);
+        store.save(&mut state).unwrap();
+        let restored = store.load_session_detail(first).unwrap().unwrap();
+        assert_eq!(restored.messages[0].id, message.id);
+        assert_eq!(restored.messages[0].content, "keep this");
         fs::remove_dir_all(directory).ok();
     }
 
