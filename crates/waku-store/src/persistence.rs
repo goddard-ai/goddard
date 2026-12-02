@@ -1551,9 +1551,27 @@ pub fn apply_migrations(connection: &Connection) -> io::Result<usize> {
     connection
         .execute_batch(MIGRATIONS_TABLE)
         .map_err(to_io_error)?;
+    let known_tags = connection
+        .prepare("SELECT tag FROM migrations")
+        .and_then(|mut statement| {
+            statement
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<Result<HashSet<_>, _>>()
+        })
+        .map_err(to_io_error)?;
     let mut applied = 0;
     for (tag, sql) in MIGRATIONS {
-        let already_applied: bool = connection
+        if known_tags.contains(*tag) {
+            continue;
+        }
+        let transaction = rusqlite::Transaction::new_unchecked(
+            connection,
+            rusqlite::TransactionBehavior::Immediate,
+        )
+        .map_err(to_io_error)?;
+        // A different connection may have applied a missing migration
+        // before this one acquired the writer.
+        let already_applied: bool = transaction
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM migrations WHERE tag = ?1)",
                 params![tag],
@@ -1563,7 +1581,6 @@ pub fn apply_migrations(connection: &Connection) -> io::Result<usize> {
         if already_applied {
             continue;
         }
-        let transaction = connection.unchecked_transaction().map_err(to_io_error)?;
         transaction
             .execute_batch(sql)
             .map_err(|error| io::Error::other(format!("migration {tag} failed: {error}")))?;
@@ -7244,6 +7261,30 @@ mod tests {
 
         // Re-running is a no-op; a second CREATE TABLE would otherwise error.
         assert_eq!(apply_migrations(&connection).unwrap(), 0);
+    }
+
+    #[test]
+    fn concurrent_migration_runners_do_not_reapply_schema_changes() {
+        let directory = temporary_directory();
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("app.db");
+        let first = Connection::open(&path).unwrap();
+        first.execute_batch("PRAGMA journal_mode=WAL").unwrap();
+        let second = Connection::open(&path).unwrap();
+        let start = std::sync::Barrier::new(2);
+        let applied = std::thread::scope(|scope| {
+            let worker_start = &start;
+            let worker = scope.spawn(move || {
+                worker_start.wait();
+                apply_migrations(&second).unwrap()
+            });
+            start.wait();
+            apply_migrations(&first).unwrap() + worker.join().unwrap()
+        });
+        assert_eq!(applied, MIGRATIONS.len());
+        assert_eq!(apply_migrations(&first).unwrap(), 0);
+        drop(first);
+        fs::remove_dir_all(directory).ok();
     }
 
     #[test]
