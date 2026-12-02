@@ -11,6 +11,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::io;
+use std::sync::Arc;
 
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
@@ -131,6 +132,46 @@ pub(crate) struct FlatEntry<'a> {
     payloads: Vec<FlatPayload<'a>>,
 }
 
+/// Reuses the persisted fingerprint only after an exact comparison. Retain
+/// bounded tool text and leave small or exceptionally large fields uncached.
+#[derive(Default)]
+pub(crate) struct ActivityFingerprints {
+    values: HashMap<(Uuid, TranscriptPayloadField), (Arc<[u8]>, u64)>,
+    bytes: usize,
+}
+
+impl ActivityFingerprints {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+
+    fn fingerprint(
+        &mut self,
+        previous: Option<&Self>,
+        id: Uuid,
+        field: TranscriptPayloadField,
+        content: &[u8],
+    ) -> u64 {
+        const MAX_CACHED_BYTES: usize = 4 * 1024 * 1024;
+        if content.len() < 256
+            || content.len() > 64 * 1024
+            || self.bytes + content.len() > MAX_CACHED_BYTES
+        {
+            return fingerprint_bytes(content);
+        }
+        let key = (id, field);
+        let value = previous
+            .and_then(|previous| previous.values.get(&key))
+            .filter(|(bytes, _)| bytes.as_ref() == content)
+            .cloned()
+            .unwrap_or_else(|| (Arc::from(content), fingerprint_bytes(content)));
+        self.bytes += content.len();
+        let fingerprint = value.1;
+        self.values.insert(key, value);
+        fingerprint
+    }
+}
+
 /// The JSON encoding one activity payload field gets in `transcript_payloads`.
 /// Structured fields serialize their model value so a range read can still
 /// return lossless data; text fields store the text verbatim.
@@ -219,6 +260,8 @@ fn compact_activity(activity: &ActivityItem) -> ActivityItem {
 pub(crate) fn flatten_transcript<'a>(
     session: &'a AgentSession,
     message_fingerprints: &[u64],
+    previous: Option<&ActivityFingerprints>,
+    mut activity_fingerprints: Option<&mut ActivityFingerprints>,
 ) -> Vec<FlatEntry<'a>> {
     let mut blocks_at: HashMap<usize, Vec<usize>> = HashMap::new();
     for (index, block) in session.transcript_blocks.iter().enumerate() {
@@ -241,9 +284,15 @@ pub(crate) fn flatten_transcript<'a>(
                         .iter()
                         .filter_map(|field| {
                             activity_payload(activity, *field).map(|(content, truncated)| {
+                                let fingerprint = match activity_fingerprints.as_deref_mut() {
+                                    Some(current) => {
+                                        current.fingerprint(previous, activity.id, *field, &content)
+                                    }
+                                    None => fingerprint_bytes(&content),
+                                };
                                 FlatPayload {
                                     field: *field,
-                                    fingerprint: fingerprint_bytes(&content),
+                                    fingerprint,
                                     bytes: content.len() as u64,
                                     truncated,
                                     content,
@@ -1948,6 +1997,50 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(payload.content, "output text number 0 with needle 0");
+        std::fs::remove_dir_all(directory).ok();
+    }
+
+    #[test]
+    fn a_same_length_tool_output_edit_replaces_cached_payload_bytes() {
+        let directory = temporary_directory();
+        let store = store_in(&directory);
+        let mut state = PersistedState::empty();
+        let mut session = session_with_transcript();
+        let id = session.id;
+        let activity = &mut session.transcript_blocks[0].activities[0];
+        let activity_id = activity.id;
+        activity.output = Some("old ".repeat(128));
+        state.push_session(session);
+        store.save(&mut state).unwrap();
+        let before = store
+            .read_transcript_payload(
+                id,
+                activity_id,
+                TranscriptPayloadField::Output,
+                None,
+                0,
+                512,
+            )
+            .unwrap()
+            .unwrap();
+
+        let replacement = "new ".repeat(128);
+        state.session_mut(id).unwrap().transcript_blocks[0].activities[0].output =
+            Some(replacement.clone());
+        store.save(&mut state).unwrap();
+        let after = store
+            .read_transcript_payload(
+                id,
+                activity_id,
+                TranscriptPayloadField::Output,
+                None,
+                0,
+                512,
+            )
+            .unwrap()
+            .unwrap();
+        assert!(after.revision > before.revision);
+        assert_eq!(after.content, replacement);
         std::fs::remove_dir_all(directory).ok();
     }
 

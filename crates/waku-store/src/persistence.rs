@@ -39,7 +39,8 @@ use crate::model::{
 };
 use crate::theme::ThemeSettings;
 use crate::transcript_index::{
-    FlatEntry, StoredTranscriptIndex, flatten_transcript, write_transcript_index,
+    ActivityFingerprints, FlatEntry, StoredTranscriptIndex, flatten_transcript,
+    write_transcript_index,
 };
 use waku_protocol::TurnCheckpointIdentity;
 use waku_protocol::computer_use::ComputerAppGrant;
@@ -1645,6 +1646,7 @@ pub struct StateStore {
     /// Read-only migration sources for the former combined settings document.
     legacy_settings_paths: Vec<PathBuf>,
     storage: Mutex<Option<Storage>>,
+    activity_fingerprints: Mutex<VecDeque<(Uuid, Arc<ActivityFingerprints>)>>,
     /// The committed row IDs can be snapshotted while a write is in flight.
     /// Writers update this under the storage lock after the transaction commits.
     persisted_sessions: Mutex<HashSet<Uuid>>,
@@ -1780,6 +1782,7 @@ impl StateStore {
             legacy_settings_paths,
             path,
             storage: Mutex::new(None),
+            activity_fingerprints: Mutex::new(VecDeque::new()),
             persisted_sessions: Mutex::new(HashSet::new()),
             next_save_version: AtomicU64::new(1),
             metadata_versions: Mutex::new(HashMap::new()),
@@ -2310,7 +2313,7 @@ impl StateStore {
         let Some(session) = read_session_detail(&transaction, session_id)? else {
             return Ok(false);
         };
-        let flat = flatten_transcript(&session, &[]);
+        let flat = flatten_transcript(&session, &[], None, None);
         write_transcript_index(&transaction, &session, &flat, None)?;
         transaction.commit().map_err(to_io_error)?;
         storage.transcript_indexes.remove(session_id);
@@ -2606,6 +2609,7 @@ impl StateStore {
         transaction.commit().map_err(to_io_error)?;
         if pruned > 0 {
             storage.transcript_indexes.recent.clear();
+            self.activity_fingerprints.lock().clear();
         }
         Ok(pruned)
     }
@@ -2856,7 +2860,15 @@ impl StateStore {
                     && (batch.catalog.is_some()
                         || session.archived_at.is_none()
                         || session.details_pruned))
-                    .then(|| PreparedSessionDetail::new(session))
+                    .then(|| {
+                        let previous = self
+                            .activity_fingerprints
+                            .lock()
+                            .iter()
+                            .find(|(id, _)| *id == session.id)
+                            .map(|(_, cached)| Arc::clone(cached));
+                        PreparedSessionDetail::new(session, previous.as_deref())
+                    })
                     .transpose()
             })
             .collect::<io::Result<Vec<_>>>()?;
@@ -3050,7 +3062,7 @@ impl StateStore {
             );
             let prepared = match prepared {
                 Some(prepared) => prepared,
-                None => PreparedSessionDetail::new(session)?,
+                None => PreparedSessionDetail::new(session, None)?,
             };
             let data = session_data_with_checkpoints(prepared.detail, session, &checkpoint_cache)?;
             transaction
@@ -3074,7 +3086,7 @@ impl StateStore {
                 &prepared.entries,
                 storage.transcript_indexes.get(session.id),
             )?;
-            written_indexes.push((session.id, index));
+            written_indexes.push((session.id, index, prepared.activity_fingerprints));
         }
 
         for id in &removed {
@@ -3119,15 +3131,25 @@ impl StateStore {
                 known_sessions.remove(id);
             }
         }
+        let mut activity_fingerprints = self.activity_fingerprints.lock();
         for id in removed {
+            activity_fingerprints.retain(|(session_id, _)| *session_id != id);
             storage.written_messages.remove(&id);
             storage.transcript_indexes.remove(id);
             storage.detail_write_versions.remove(&id);
             storage.terminal_checkpoints.remove(&id);
         }
-        for (id, index) in written_indexes {
+        for (id, index, fingerprints) in written_indexes {
             storage.transcript_indexes.remember(id, index);
+            activity_fingerprints.retain(|(session_id, _)| *session_id != id);
+            if !fingerprints.is_empty() {
+                if activity_fingerprints.len() == 2 {
+                    activity_fingerprints.pop_front();
+                }
+                activity_fingerprints.push_back((id, Arc::new(fingerprints)));
+            }
         }
+        drop(activity_fingerprints);
         for (session_id, fingerprints) in written_messages {
             storage.written_messages.insert(session_id, fingerprints);
             storage
@@ -3906,20 +3928,29 @@ struct PreparedSessionDetail<'a> {
     detail: String,
     message_fingerprints: Vec<u64>,
     entries: Vec<FlatEntry<'a>>,
+    activity_fingerprints: ActivityFingerprints,
 }
 
 impl<'a> PreparedSessionDetail<'a> {
-    fn new(session: &'a AgentSession) -> io::Result<Self> {
+    fn new(session: &'a AgentSession, previous: Option<&ActivityFingerprints>) -> io::Result<Self> {
         let message_fingerprints: Vec<_> = session
             .messages
             .iter()
             .enumerate()
             .map(|(position, message)| message_fingerprint(message, position))
             .collect();
+        let mut activity_fingerprints = ActivityFingerprints::default();
+        let retain = !session.incognito && session.archived_at.is_none();
         Ok(Self {
             detail: session_data(session)?,
-            entries: flatten_transcript(session, &message_fingerprints),
+            entries: flatten_transcript(
+                session,
+                &message_fingerprints,
+                previous,
+                retain.then_some(&mut activity_fingerprints),
+            ),
             message_fingerprints,
+            activity_fingerprints,
         })
     }
 }
