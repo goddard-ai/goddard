@@ -4227,6 +4227,8 @@ errors.task_changes_retrying:
 
 errors.daemon_disconnected:
   en: Goddard daemon is disconnected
+errors.runtime_request_queue_full:
+  en: The runtime request queue is full. Try again shortly.
 errors.remote_connect:
   en: "Could not connect to %{name}: %{error}"
 errors.path_outside_workspace:

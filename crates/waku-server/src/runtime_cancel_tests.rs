@@ -95,7 +95,7 @@ impl Backend for HeldRuntime {
 }
 
 struct Fixture {
-    dispatcher: RequestDispatcher,
+    dispatcher: Arc<RequestDispatcher>,
     started: Receiver<()>,
     release: Sender<()>,
     stopped: Receiver<Uuid>,
@@ -121,7 +121,7 @@ impl Fixture {
         let (outgoing, replies) = unbounded();
         let runtime = Uuid::new_v4();
         Self {
-            dispatcher: RequestDispatcher::new(
+            dispatcher: Arc::new(RequestDispatcher::new(
                 Arc::new(HeldRuntime {
                     runtime_id: runtime,
                     started,
@@ -134,7 +134,7 @@ impl Fixture {
                     retired: AtomicBool::new(false),
                 }),
                 Arc::new(Hub::default()),
-            ),
+            )),
             started: started_rx,
             release,
             stopped: stopped_rx,
@@ -228,6 +228,190 @@ fn prompt(text: &str) -> Command {
         hidden: false,
         attachments: Vec::new(),
     }
+}
+
+#[test]
+fn held_runtime_rejects_excess_prompts_and_keeps_stop_reachable() {
+    // Hold a real mailbox at the backend boundary while a client submits
+    // prompts faster than that runtime can execute them.
+    const SUBMISSIONS: usize = 512;
+    let fixture = Fixture::new();
+    let active = fixture.send(Command::Rollback { turns: 1 });
+    fixture.started.recv_timeout(Duration::from_secs(2)).unwrap();
+    let body = "a".repeat(64 * 1024);
+    let requests: Vec<_> = (0..SUBMISSIONS)
+        .map(|i| {
+            let text = format!("{i}:{body}");
+            (fixture.send(prompt(&text)), text)
+        })
+        .collect();
+    let pending = fixture.dispatcher.runtime_mailboxes.lock()[&fixture.session]
+        .sender
+        .len();
+    let rejections: HashSet<_> = fixture
+        .replies
+        .try_iter()
+        .map(|reply| match reply {
+            ServerMessage::Response {
+                request_id,
+                outcome: ResponseOutcome::Error { error },
+            } if error.code == Some(waku_protocol::RpcErrorCode::AdmissionBusy) => request_id,
+            other => panic!("unexpected overload reply: {other:?}"),
+        })
+        .collect();
+    eprintln!(
+        "held mailbox retained {pending} prompts (~{} MiB) and rejected {} before release",
+        pending * body.len() / (1024 * 1024),
+        rejections.len()
+    );
+    assert_eq!(pending, RUNTIME_REQUEST_QUEUE);
+    let hub = fixture.dispatcher.hub.clone();
+    hub.begin_runtime(fixture.session, fixture.runtime);
+    let (mut other, _, other_thread) =
+        super::queue_admission_tests::connect(fixture.dispatcher.clone(), hub.clone());
+    let (mut legacy, legacy_shutdown, legacy_thread) =
+        super::queue_admission_tests::connect(fixture.dispatcher.clone(), hub.clone());
+    write_json(
+        &mut legacy,
+        &ClientMessage::Request(Request {
+            request_id: Uuid::nil(),
+            session_id: fixture.session,
+            runtime_id: fixture.runtime,
+            command: prompt("legacy overflow"),
+        }),
+    )
+    .unwrap();
+    let message = legacy.read().unwrap().into_text().unwrap();
+    assert!(matches!(
+        serde_json::from_str::<ServerMessage>(&message).unwrap(),
+        ServerMessage::Event(event) if event.event.kind == "localizedNotice"
+            && event.event.payload["message"] == RUNTIME_ADMISSION_FULL
+    ));
+
+    let health = Uuid::new_v4();
+    write_json(
+        &mut other,
+        &ClientMessage::Request(Request {
+            request_id: health,
+            session_id: Uuid::nil(),
+            runtime_id: Uuid::nil(),
+            command: Command::GetSettings,
+        }),
+    )
+    .unwrap();
+    let (id, outcome) = super::queue_admission_tests::read(&mut other);
+    assert_eq!(id, health);
+    assert!(matches!(outcome, ResponseOutcome::Ok { .. }));
+    // Without an active runtime stream for the notification, send the retry
+    // close reason on that connection instead of reporting success.
+    write_json(
+        &mut other,
+        &ClientMessage::Request(Request {
+            request_id: Uuid::nil(),
+            session_id: fixture.session,
+            runtime_id: Uuid::new_v4(),
+            command: prompt("obsolete notification"),
+        }),
+    )
+    .unwrap();
+    assert!(matches!(
+        other.read().unwrap(),
+        Message::Close(Some(frame)) if frame.code == CloseCode::Again
+    ));
+    other_thread.join().unwrap();
+
+    let stop = Uuid::new_v4();
+    write_json(
+        &mut legacy,
+        &ClientMessage::Request(Request {
+            request_id: stop,
+            session_id: fixture.session,
+            runtime_id: fixture.runtime,
+            command: Command::Cancel,
+        }),
+    )
+    .unwrap();
+    fixture
+        .signals
+        .recv_timeout(Duration::from_millis(250))
+        .unwrap();
+    fixture.release.send(()).unwrap();
+    assert_eq!(pending + rejections.len(), SUBMISSIONS);
+    let completed = fixture.replies(pending + 1);
+    let (id, outcome) = super::queue_admission_tests::read(&mut legacy);
+    assert_eq!(id, stop);
+    assert!(matches!(outcome, ResponseOutcome::Ok { .. }));
+    drop(legacy);
+    legacy_shutdown.store(true, Ordering::Release);
+    legacy_thread.join().unwrap();
+    assert!(matches!(completed[&active], ResponseOutcome::Ok { .. }));
+    assert_eq!(fixture.stopped.try_iter().collect::<Vec<_>>(), [stop]);
+    let expected: Vec<_> = requests
+        .into_iter()
+        .filter_map(|(id, text)| {
+            if rejections.contains(&id) {
+                assert!(!completed.contains_key(&id));
+                None
+            } else {
+                assert!(matches!(completed[&id], ResponseOutcome::Ok { .. }));
+                Some(text)
+            }
+        })
+        .collect();
+    assert_eq!(fixture.prompts.try_iter().collect::<Vec<_>>(), expected);
+    let after = fixture.send(prompt("after recovery"));
+    assert!(matches!(fixture.replies(1)[&after], ResponseOutcome::Ok { .. }));
+    assert_eq!(fixture.prompts.try_recv().unwrap(), "after recovery");
+}
+
+#[test]
+fn runtime_mailboxes_enforce_per_session_and_shared_byte_budgets() {
+    let fixture = Fixture::new();
+    let enqueue = |session_id, command, encoded_bytes| {
+        let request_id = Uuid::new_v4();
+        assert!(fixture.dispatcher.dispatch_inner(
+            Request {
+                request_id,
+                session_id,
+                runtime_id: fixture.runtime,
+                command,
+            },
+            RequestReplies::detached(fixture.outgoing.clone()),
+            0,
+            None,
+            None,
+            encoded_bytes,
+        ));
+        request_id
+    };
+    let mut accepted = HashSet::new();
+    for _ in 0..RUNTIME_TOTAL_QUEUED_BYTES / RUNTIME_MAILBOX_BYTES {
+        let session = Uuid::new_v4();
+        accepted.insert(enqueue(session, Command::Rollback { turns: 1 }, 0));
+        fixture.started.recv_timeout(Duration::from_secs(2)).unwrap();
+        accepted.insert(enqueue(session, prompt("accepted"), RUNTIME_MAILBOX_BYTES));
+        let busy = enqueue(session, prompt("over per-session byte budget"), 1);
+        assert!(matches!(
+            &fixture.replies(1)[&busy],
+            ResponseOutcome::Error { error }
+                if error.code == Some(waku_protocol::RpcErrorCode::AdmissionBusy)
+        ));
+    }
+    let new_session = Uuid::new_v4();
+    let busy = enqueue(new_session, prompt("over shared byte budget"), 1);
+    assert!(matches!(
+        &fixture.replies(1)[&busy],
+        ResponseOutcome::Error { error }
+            if error.code == Some(waku_protocol::RpcErrorCode::AdmissionBusy)
+    ));
+    assert!(!fixture.dispatcher.runtime_mailboxes.lock().contains_key(&new_session));
+    for _ in 0..RUNTIME_TOTAL_QUEUED_BYTES / RUNTIME_MAILBOX_BYTES {
+        fixture.release.send(()).unwrap();
+    }
+    let completed = fixture.replies(accepted.len());
+    assert!(accepted.iter().all(|id| matches!(completed[id], ResponseOutcome::Ok { .. })));
+    let recovered = enqueue(new_session, prompt("after recovery"), RUNTIME_MAILBOX_BYTES);
+    assert!(matches!(fixture.replies(1)[&recovered], ResponseOutcome::Ok { .. }));
 }
 
 #[test]

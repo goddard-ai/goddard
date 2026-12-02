@@ -16,7 +16,7 @@ use tungstenite::handshake::server::{
     ErrorResponse, Request as HandshakeRequest, Response as HandshakeResponse,
 };
 use tungstenite::http::{StatusCode, header::ORIGIN};
-use tungstenite::protocol::WebSocketConfig;
+use tungstenite::protocol::{CloseFrame, WebSocketConfig, frame::coding::CloseCode};
 use tungstenite::{Message, WebSocket, accept_hdr_with_config};
 use uuid::Uuid;
 use waku_base::request_timing::PhaseCapture;
@@ -87,6 +87,12 @@ const HEALTH_REQUEST_WORKERS: usize = 2;
 const HEALTH_REQUEST_QUEUE: usize = 16;
 const NAVIGATION_REQUEST_WORKERS: usize = 2;
 const NAVIGATION_REQUEST_QUEUE: usize = 64;
+const RUNTIME_REQUEST_QUEUE: usize = 256;
+// Keep room for Stop and end-of-lifecycle commands on the same FIFO.
+const RUNTIME_CONTROL_RESERVE: usize = 32;
+const RUNTIME_MAILBOX_BYTES: usize = MAX_WIRE_MESSAGE_BYTES;
+const RUNTIME_TOTAL_QUEUED_BYTES: usize = 4 * MAX_WIRE_MESSAGE_BYTES;
+const RUNTIME_ADMISSION_FULL: &str = "The runtime request queue is full. Try again shortly.";
 /// A pooled request job. The label is the command's wire `type` tag —
 /// Workspace and resource jobs add their operation tag — so a
 /// full or slow pool names what it holds instead of just counting it.
@@ -1613,12 +1619,54 @@ struct DispatchedRequest {
     /// credential; the id names the Waku task that credential belongs to.
     agent: Option<Uuid>,
     signalled_operation: Option<Arc<RuntimeCancellation>>,
+    queued_bytes: Option<RuntimeQueueBytes>,
 }
 
 struct RuntimeMailbox {
     id: Uuid,
     sender: Sender<DispatchedRequest>,
-    active: Option<Arc<Mutex<Option<Arc<RuntimeCancellation>>>>>,
+    runtime: Option<RuntimeMailboxState>,
+}
+
+struct RuntimeMailboxState {
+    active: Arc<Mutex<Option<Arc<RuntimeCancellation>>>>,
+    queued_bytes: Arc<AtomicUsize>,
+}
+
+struct RuntimeQueueBytes {
+    mailbox: Arc<AtomicUsize>,
+    total: Arc<AtomicUsize>,
+    bytes: usize,
+}
+
+impl RuntimeQueueBytes {
+    // All producers reserve under the runtime mailbox registry lock. Workers
+    // can only decrease these counters while a producer holds that lock.
+    fn reserve(
+        mailbox: &Arc<AtomicUsize>,
+        total: &Arc<AtomicUsize>,
+        bytes: usize,
+    ) -> Option<Self> {
+        if bytes > RUNTIME_MAILBOX_BYTES.saturating_sub(mailbox.load(Ordering::Acquire))
+            || bytes > RUNTIME_TOTAL_QUEUED_BYTES.saturating_sub(total.load(Ordering::Acquire))
+        {
+            return None;
+        }
+        mailbox.fetch_add(bytes, Ordering::AcqRel);
+        total.fetch_add(bytes, Ordering::AcqRel);
+        Some(Self {
+            mailbox: mailbox.clone(),
+            total: total.clone(),
+            bytes,
+        })
+    }
+}
+
+impl Drop for RuntimeQueueBytes {
+    fn drop(&mut self) {
+        self.mailbox.fetch_sub(self.bytes, Ordering::AcqRel);
+        self.total.fetch_sub(self.bytes, Ordering::AcqRel);
+    }
 }
 
 struct RequestDispatcher {
@@ -1629,6 +1677,7 @@ struct RequestDispatcher {
     /// lifecycle order across desktop and web clients without serializing
     /// unrelated sessions or read-only requests.
     runtime_mailboxes: Arc<Mutex<HashMap<Uuid, RuntimeMailbox>>>,
+    runtime_queued_bytes: Arc<AtomicUsize>,
     computer_use_mailboxes: Arc<Mutex<HashMap<Uuid, RuntimeMailbox>>>,
     heavy_requests: IndependentRequestPool,
     control_requests: IndependentRequestPool,
@@ -2299,6 +2348,7 @@ impl RequestDispatcher {
             backend,
             hub,
             runtime_mailboxes: Arc::new(Mutex::new(HashMap::new())),
+            runtime_queued_bytes: Arc::new(AtomicUsize::new(0)),
             computer_use_mailboxes: Arc::new(Mutex::new(HashMap::new())),
             heavy_requests: IndependentRequestPool::new(
                 "heavy",
@@ -2448,8 +2498,7 @@ impl RequestDispatcher {
             self.dispatch_computer_use(request, outgoing, source_subscriber_id, agent);
             true
         } else if command_targets_runtime(&request.command) {
-            self.dispatch_runtime(request, outgoing, source_subscriber_id, agent);
-            true
+            self.dispatch_runtime(request, outgoing, source_subscriber_id, agent, encoded_bytes)
         } else {
             self.dispatch_independent(
                 request,
@@ -2479,6 +2528,7 @@ impl RequestDispatcher {
             source_subscriber_id,
             agent,
             signalled_operation: None,
+            queued_bytes: None,
         };
         let mut mailboxes = self.computer_use_mailboxes.lock();
         if let Some(mailbox) = mailboxes.get(&task) {
@@ -2505,7 +2555,7 @@ impl RequestDispatcher {
             RuntimeMailbox {
                 id: mailbox_id,
                 sender,
-                active: None,
+                runtime: None,
             },
         );
         let registry = Arc::downgrade(&self.computer_use_mailboxes);
@@ -2725,20 +2775,49 @@ impl RequestDispatcher {
         outgoing: RequestReplies,
         source_subscriber_id: u64,
         agent: Option<Uuid>,
-    ) {
+        encoded_bytes: usize,
+    ) -> bool {
         let session_id = request.session_id;
         let failed_request_id = request.request_id;
         let failed_outgoing = outgoing.clone();
+        let reserved_control = matches!(
+            &request.command,
+            Command::Cancel
+                | Command::CancelComputerUse
+                | Command::CloseSession
+                | Command::CloseTerminal
+                | Command::RemoveSession
+        );
         let mut dispatched = DispatchedRequest {
             request,
             outgoing,
             source_subscriber_id,
             agent,
             signalled_operation: None,
+            queued_bytes: None,
         };
         loop {
             let mut mailboxes = self.runtime_mailboxes.lock();
             if let Some(mailbox) = mailboxes.get(&session_id) {
+                let state = mailbox
+                    .runtime
+                    .as_ref()
+                    .expect("runtime mailboxes have cancellation and admission state");
+                if !reserved_control {
+                    if mailbox.sender.len() >= RUNTIME_REQUEST_QUEUE {
+                        drop(mailboxes);
+                        return self.reject_runtime_admission(dispatched);
+                    }
+                    dispatched.queued_bytes = RuntimeQueueBytes::reserve(
+                        &state.queued_bytes,
+                        &self.runtime_queued_bytes,
+                        encoded_bytes,
+                    );
+                    if dispatched.queued_bytes.is_none() {
+                        drop(mailboxes);
+                        return self.reject_runtime_admission(dispatched);
+                    }
+                }
                 // Signal only the captured owner, after the same credential
                 // and completed-request checks used by execution. Keeping
                 // this under the active gate prevents a late callback from
@@ -2751,17 +2830,23 @@ impl RequestDispatcher {
                             .hub
                             .cached_response(dispatched.request.request_id)
                             .is_none())
-                    && let Some(active) = &mailbox.active
-                    && let Some(active) = active.lock().as_ref()
+                    && let Some(active) = state.active.lock().as_ref()
                 {
                     if active.signal(dispatched.request.runtime_id) {
                         dispatched.signalled_operation = Some(active.clone());
                     }
                 }
+                if reserved_control
+                    && mailbox.sender.len() >= RUNTIME_REQUEST_QUEUE + RUNTIME_CONTROL_RESERVE
+                {
+                    drop(mailboxes);
+                    return self.reject_runtime_admission(dispatched);
+                }
                 match mailbox.sender.send(dispatched) {
-                    Ok(()) => return,
+                    Ok(()) => return true,
                     Err(error) => {
                         dispatched = error.0;
+                        drop(dispatched.queued_bytes.take());
                         mailboxes.remove(&session_id);
                         continue;
                     }
@@ -2769,7 +2854,21 @@ impl RequestDispatcher {
             }
 
             let mailbox_id = Uuid::new_v4();
+            // Admission under the registry lock bounds the FIFO. Keep its
+            // allocation lazy so an idle runtime does not reserve the cap.
             let (sender, requests) = unbounded();
+            let queued_bytes = Arc::default();
+            if !reserved_control {
+                dispatched.queued_bytes = RuntimeQueueBytes::reserve(
+                    &queued_bytes,
+                    &self.runtime_queued_bytes,
+                    encoded_bytes,
+                );
+                if dispatched.queued_bytes.is_none() {
+                    drop(mailboxes);
+                    return self.reject_runtime_admission(dispatched);
+                }
+            }
             let active = Arc::new(Mutex::new(None));
             sender
                 .send(dispatched)
@@ -2779,7 +2878,10 @@ impl RequestDispatcher {
                 RuntimeMailbox {
                     id: mailbox_id,
                     sender,
-                    active: Some(active.clone()),
+                    runtime: Some(RuntimeMailboxState {
+                        active: active.clone(),
+                        queued_bytes,
+                    }),
                 },
             );
 
@@ -2815,7 +2917,51 @@ impl RequestDispatcher {
                     format!("could not start runtime worker: {error}"),
                 );
             }
-            return;
+            return true;
+        }
+    }
+
+    fn reject_runtime_admission(&self, dispatched: DispatchedRequest) -> bool {
+        let request = dispatched.request;
+        if request.request_id.is_nil() {
+            let event = match request.command {
+                // The next poll will reissue this read-only refresh.
+                Command::RefreshBackgroundWork => return true,
+                Command::WriteTerminal { .. }
+                | Command::ResizeTerminal { .. }
+                | Command::CloseTerminal => WireDriverEvent::new(
+                    "terminalError",
+                    serde_json::Value::String(RUNTIME_ADMISSION_FULL.into()),
+                ),
+                _ => WireDriverEvent::new(
+                    "localizedNotice",
+                    serde_json::json!({
+                        "message": RUNTIME_ADMISSION_FULL,
+                        "i18n": { "key": "errors.runtime_request_queue_full" }
+                    }),
+                ),
+            };
+            // Notify only the submitting client, without settling an active
+            // provider turn or changing other subscribers' state.
+            if self.hub.emit_to(
+                request.session_id,
+                request.runtime_id,
+                event,
+                dispatched.source_subscriber_id,
+            ) {
+                return true;
+            }
+        }
+        let error = RpcError::admission_busy(RUNTIME_ADMISSION_FULL);
+        if let Some(response) =
+            dispatch_error_message(request.request_id, request.session_id, &self.hub, error)
+        {
+            dispatched.outgoing.send(response);
+            true
+        } else {
+            // Legacy notifications cannot receive a correlated busy reply.
+            // Close that connection so the failure is visible to the client.
+            false
         }
     }
 }
@@ -3487,6 +3633,10 @@ fn handle_connection(
                                 &mut connection_dispatch,
                                 text.len(),
                             ) {
+                                let _ = socket.close(Some(CloseFrame {
+                                    code: CloseCode::Again,
+                                    reason: "daemon request queue is full; retry shortly".into(),
+                                }));
                                 break 'connection;
                             }
                         }
@@ -3909,13 +4059,14 @@ fn run_runtime_mailbox(
     let mut active_runtime_id = None;
     let mut pending = None;
     loop {
-        let dispatched = match pending.take() {
+        let mut dispatched = match pending.take() {
             Some(request) => request,
             None => match requests.recv() {
                 Ok(request) => request,
                 Err(_) => return,
             },
         };
+        drop(dispatched.queued_bytes.take());
         let runtime_id = dispatched.request.runtime_id;
         let starts_runtime = matches!(
             &dispatched.request.command,

@@ -48,7 +48,7 @@ fn request(command: Command) -> Request {
         command,
     }
 }
-fn connect(
+pub(super) fn connect(
     dispatcher: Arc<RequestDispatcher>,
     hub: Arc<Hub>,
 ) -> (
@@ -93,7 +93,7 @@ fn connect(
     assert!(matches!(message, ServerMessage::Hello { .. }));
     (socket, shutdown, thread)
 }
-fn read(socket: &mut tungstenite::WebSocket<TcpStream>) -> (Uuid, ResponseOutcome) {
+pub(super) fn read(socket: &mut tungstenite::WebSocket<TcpStream>) -> (Uuid, ResponseOutcome) {
     let message: ServerMessage =
         serde_json::from_str(socket.read().unwrap().into_text().unwrap().as_ref()).unwrap();
     match message {
