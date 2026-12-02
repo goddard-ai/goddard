@@ -1603,7 +1603,7 @@ struct Storage {
     /// Per session, the fingerprint of each message row as this connection last
     /// wrote it, so a save only touches the messages that actually changed.
     /// See [`write_messages`].
-    written_messages: HashMap<Uuid, HashMap<Uuid, u64>>,
+    written_messages: HashMap<Uuid, Vec<(Uuid, u64)>>,
     /// A scoped receipt write and a catalog save can reach the writer in
     /// either order. Keep the newer detail snapshot for each task.
     detail_write_versions: HashMap<Uuid, u64>,
@@ -3036,7 +3036,7 @@ impl StateStore {
         // Applied only after the commit below, so a transaction that rolls back
         // does not leave this connection believing rows it never wrote are on
         // disk — which would make the next save skip them for good.
-        let mut written_messages = HashMap::<Uuid, HashMap<Uuid, u64>>::new();
+        let mut written_messages = Vec::new();
         let mut written_indexes = Vec::new();
         let mut persisted_checkpoints = Vec::new();
         let mut persisted_sessions = Vec::new();
@@ -3131,11 +3131,14 @@ impl StateStore {
                 )
                 .map_err(to_io_error)?;
             let cached_index = storage.transcript_indexes.get(session.id);
-            let (messages, added) = write_messages(
+            let messages = write_messages(
                 &transaction,
                 session,
                 &prepared.message_fingerprints,
-                storage.written_messages.get(&session.id).unwrap_or(&EMPTY),
+                storage
+                    .written_messages
+                    .get(&session.id)
+                    .map_or(&[], Vec::as_slice),
                 cached_index.is_some(),
             )?;
             persisted_checkpoints.push((session.id, checkpoint_cache));
@@ -3171,22 +3174,19 @@ impl StateStore {
             )?;
             // Message IDs are global. Importing a row can change its owner
             // even on this connection, where data_version stays unchanged.
-            if !added.is_empty() {
-                let could_have_lost_message = |id: &Uuid| {
-                    *id != session.id
-                        && written_messages
-                            .get(id)
-                            .or_else(|| storage.written_messages.get(id))
-                            .is_some_and(|rows| added.iter().any(|id| rows.contains_key(id)))
-                };
+            if !messages.displaced_tasks.is_empty() {
                 storage
                     .transcript_indexes
                     .recent
-                    .retain(|(id, _)| !could_have_lost_message(id));
-                written_indexes.retain(|(id, _, _)| !could_have_lost_message(id));
+                    .retain(|(id, _)| !messages.displaced_tasks.contains(id));
+                written_indexes.retain(|(id, _, _)| !messages.displaced_tasks.contains(id));
             }
-            written_messages.insert(session.id, messages);
-            written_indexes.push((session.id, index, prepared.activity_fingerprints));
+            written_messages.push((session.id, messages.fingerprints));
+            if messages.unique_ids {
+                written_indexes.push((session.id, index, prepared.activity_fingerprints));
+            } else {
+                storage.transcript_indexes.remove(session.id);
+            }
         }
 
         for id in &removed {
@@ -3763,7 +3763,12 @@ pub(crate) fn message_from_row(row: MessageColumns) -> Option<Message> {
     Some(Message {
         id: Uuid::parse_str(&id).ok()?,
         turn_id: turn_id.as_deref().and_then(|id| Uuid::parse_str(id).ok()),
-        role: serde_json::from_value(serde_json::Value::String(role)).ok()?,
+        role: match role.as_str() {
+            "user" => MessageRole::User,
+            "assistant" => MessageRole::Assistant,
+            "system" => MessageRole::System,
+            _ => return None,
+        },
         content,
         notice: notice.and_then(|json| serde_json::from_str::<TranscriptNotice>(&json).ok()),
         display_content,
@@ -4126,6 +4131,14 @@ const UPSERT_MESSAGE: &str = "INSERT INTO messages(
          report_trigger = excluded.report_trigger,
          reference_context = excluded.reference_context";
 
+fn message_role_tag(role: MessageRole) -> &'static str {
+    match role {
+        MessageRole::User => "user",
+        MessageRole::Assistant => "assistant",
+        MessageRole::System => "system",
+    }
+}
+
 struct PreparedSessionDetail<'a> {
     detail: String,
     tool_text_fields: usize,
@@ -4202,31 +4215,35 @@ fn external_tool_text_field_count(session: &AgentSession) -> usize {
     fields
 }
 
-/// Replaces a session's messages with the given list.
-///
-/// Appending during a turn touches only the new rows; obsolete identities are
-/// removed even when another client replaces a message at the same position.
-/// Writes the messages whose stored row would actually differ.
-///
-/// A streaming turn saves once a second, and every one of those saves used to
-/// re-upsert the whole transcript: a `to_string` of the id, a clone of the
-/// body, a `serde_json` round-trip for the role, and a statement, per message.
-/// At two thousand messages that is upwards of 15ms — several frames — spent
-/// rewriting rows that are byte-for-byte what SQLite already holds.
-///
-/// `written` is what the connection was last told, keyed by message id, so the
-/// comparison costs one hash of each body instead of a write of it. Returns the
-/// map to remember for next time; the caller installs it only once the
-/// transaction commits, so a rolled-back write is not recorded as done.
+struct WrittenMessages {
+    fingerprints: Vec<(Uuid, u64)>,
+    displaced_tasks: HashSet<Uuid>,
+    unique_ids: bool,
+}
+
+/// Reconcile message rows by position when the committed IDs are still
+/// aligned. Reorders and cold saves check SQLite membership by ID so they
+/// can remove obsolete rows and recover from another writer's deletions.
 fn write_messages(
     transaction: &Connection,
     session: &AgentSession,
     fingerprints: &[u64],
-    written: &HashMap<Uuid, u64>,
+    written: &[(Uuid, u64)],
     committed_membership: bool,
-) -> io::Result<(HashMap<Uuid, u64>, Vec<Uuid>)> {
+) -> io::Result<WrittenMessages> {
+    let aligned = committed_membership
+        && session
+            .messages
+            .iter()
+            .zip(written)
+            .all(|(message, (id, _))| message.id == *id);
+    let written_by_id: HashMap<_, _> = if aligned {
+        HashMap::new()
+    } else {
+        written.iter().copied().collect()
+    };
     let session_id = session.id.to_string();
-    let (mut stored_ids, invalid_ids) = if committed_membership {
+    let (mut stored_ids, invalid_ids) = if aligned {
         (HashSet::new(), Vec::new())
     } else {
         let mut statement = transaction
@@ -4251,22 +4268,36 @@ fn write_messages(
     let mut upsert = transaction
         .prepare_cached(UPSERT_MESSAGE)
         .map_err(to_io_error)?;
-    let mut current = HashMap::with_capacity(session.messages.len());
-    let mut added = Vec::new();
+    let mut current = Vec::with_capacity(session.messages.len());
+    let mut displaced_tasks = HashSet::new();
+    let mut unique_ids = true;
     for (position, message) in session.messages.iter().enumerate() {
-        let stored = if committed_membership {
-            written.contains_key(&message.id)
+        let (stored, previous) = if aligned {
+            let previous = written.get(position).map(|(_, fingerprint)| *fingerprint);
+            (previous.is_some(), previous)
         } else {
-            stored_ids.remove(&message.id)
+            let stored = stored_ids.remove(&message.id);
+            (stored, written_by_id.get(&message.id).copied())
         };
         let fingerprint = fingerprints[position];
-        current.insert(message.id, fingerprint);
-        // Another writer may have removed a row this connection still caches.
-        if stored && written.get(&message.id) == Some(&fingerprint) {
+        current.push((message.id, fingerprint));
+        if stored && previous == Some(fingerprint) {
             continue;
         }
         if !stored {
-            added.push(message.id);
+            let owner: Option<String> = transaction
+                .prepare_cached("SELECT session_id FROM messages WHERE id = ?1")
+                .map_err(to_io_error)?
+                .query_row([message.id.to_string()], |row| row.get(0))
+                .optional()
+                .map_err(to_io_error)?;
+            if let Some(owner) = owner.and_then(|owner| Uuid::parse_str(&owner).ok()) {
+                if owner == session.id {
+                    unique_ids = false;
+                } else {
+                    displaced_tasks.insert(owner);
+                }
+            }
         }
         let attachments = if message.attachments.is_empty() {
             "[]".to_owned()
@@ -4302,7 +4333,7 @@ fn write_messages(
                 session_id,
                 message.turn_id.map(|id| id.to_string()),
                 position as i64,
-                tag_of(message.role),
+                message_role_tag(message.role),
                 message.content,
                 message.display_content,
                 attachments,
@@ -4317,12 +4348,11 @@ fn write_messages(
             ])
             .map_err(to_io_error)?;
     }
-    let obsolete_committed = committed_membership
-        .then_some(written)
+    let obsolete_committed = aligned
+        .then(|| written.get(session.messages.len()..).unwrap_or_default())
         .into_iter()
-        .flat_map(HashMap::keys)
-        .filter(|id| !current.contains_key(id))
-        .copied();
+        .flatten()
+        .map(|(id, _)| *id);
     for obsolete_id in stored_ids
         .into_iter()
         .chain(obsolete_committed)
@@ -4336,7 +4366,11 @@ fn write_messages(
             )
             .map_err(to_io_error)?;
     }
-    Ok((current, added))
+    Ok(WrittenMessages {
+        fingerprints: current,
+        displaced_tasks,
+        unique_ids,
+    })
 }
 
 /// Fingerprint of every column [`write_messages`] stores for a message.
@@ -4346,9 +4380,6 @@ fn write_messages(
 /// Folded a word at a time because this runs over the whole transcript on
 /// every save, which is what [`fingerprint`]'s byte-at-a-time loop is too slow
 /// for.
-/// Stand-in for "this connection has written nothing for that session yet".
-static EMPTY: std::sync::LazyLock<HashMap<Uuid, u64>> = std::sync::LazyLock::new(HashMap::new);
-
 pub(crate) fn message_fingerprint(message: &Message, position: usize) -> u64 {
     const PRIME: u64 = 0x0000_0100_0000_01b3;
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
@@ -4361,7 +4392,7 @@ pub(crate) fn message_fingerprint(message: &Message, position: usize) -> u64 {
     fold(message.created_at);
     fold(u64::from(message.streaming));
     fold(u64::from(message.hidden));
-    fold(fingerprint(&tag_of(message.role)));
+    fold(fingerprint(message_role_tag(message.role)));
     let (high, low) = message.id.as_u64_pair();
     fold(high);
     fold(low);
@@ -6620,6 +6651,25 @@ mod tests {
         let restored = store.load_session_detail(first).unwrap().unwrap();
         assert_eq!(restored.messages[0].id, message.id);
         assert_eq!(restored.messages[0].content, "keep this");
+        fs::remove_dir_all(directory).ok();
+    }
+
+    #[test]
+    fn a_save_updates_stored_positions_after_reordering_messages() {
+        let directory = temporary_directory();
+        let store = store_in(&directory);
+        let mut state = PersistedState::fresh(PathBuf::from("/tmp/project"));
+        let id = state.sessions[0].id;
+        let session = state.session_mut(id).unwrap();
+        session.begin_turn("question");
+        session.push_message(MessageRole::Assistant, "first");
+        session.push_message(MessageRole::Assistant, "second");
+        store.save(&mut state).unwrap();
+        state.session_mut(id).unwrap().messages.swap(1, 2);
+        store.save(&mut state).unwrap();
+        let restored = store.load_session_detail(id).unwrap().unwrap();
+        assert_eq!(restored.messages[1].content, "second");
+        assert_eq!(restored.messages[2].content, "first");
         fs::remove_dir_all(directory).ok();
     }
 
