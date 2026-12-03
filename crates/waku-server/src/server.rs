@@ -73,6 +73,7 @@ const PROVIDER_USAGE_WORKERS: usize = 2;
 const PROVIDER_USAGE_QUEUE: usize = 12;
 const PROVIDER_PROBE_WORKERS: usize = 2;
 const PROVIDER_PROBE_QUEUE: usize = 12;
+const PROVIDER_VERSION_WORKERS: usize = 2;
 const PROVIDER_VERSION_QUEUE: usize = 12;
 const RESOURCE_REQUEST_WORKERS: usize = 2;
 const RESOURCE_REQUEST_QUEUE: usize = 24;
@@ -2460,7 +2461,7 @@ impl RequestDispatcher {
             ),
             provider_versions: IndependentRequestPool::new(
                 "provider-version",
-                1,
+                PROVIDER_VERSION_WORKERS,
                 PROVIDER_VERSION_QUEUE,
             ),
             // A cold model check reads and hashes the model from disk.

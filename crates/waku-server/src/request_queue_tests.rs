@@ -209,7 +209,7 @@ fn provider_backlogs_leave_workspace_and_health_responsive() {
     );
     for (discover_models, probe_version, workers) in [
         (true, false, PROVIDER_PROBE_WORKERS),
-        (false, true, 1),
+        (false, true, PROVIDER_VERSION_WORKERS),
     ] {
         assert_backlog_leaves_workspace_and_health_responsive(
             Command::ProbeProvider {
@@ -224,7 +224,7 @@ fn provider_backlogs_leave_workspace_and_health_responsive() {
 }
 
 #[test]
-fn version_check_reaches_a_worker_while_catalog_workers_are_busy() {
+fn version_checks_run_in_parallel_while_catalog_workers_are_busy() {
     let (dispatcher, started, release) = fixture();
     let (outgoing, replies) = unbounded();
     let probe = |discover_models, probe_version| Command::ProbeProvider {
@@ -239,8 +239,10 @@ fn version_check_reaches_a_worker_while_catalog_workers_are_busy() {
     for _ in 0..PROVIDER_PROBE_WORKERS {
         started.recv_timeout(Duration::from_secs(1)).unwrap();
     }
-    expected.insert(dispatch(&dispatcher, probe(false, true), &outgoing));
-    started.recv_timeout(Duration::from_secs(1)).unwrap();
+    for _ in 0..2 {
+        expected.insert(dispatch(&dispatcher, probe(false, true), &outgoing));
+        started.recv_timeout(Duration::from_secs(1)).unwrap();
+    }
 
     for _ in &expected {
         release.send(()).unwrap();
