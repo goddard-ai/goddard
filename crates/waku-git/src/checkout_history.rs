@@ -79,7 +79,11 @@ impl CheckoutHistoryState {
                 "refs/replace",
             ],
         )?;
-        let base = crate::git_panel::land_base(cwd, recorded_base)?
+        let selected_base = match recorded_base_from_refs(recorded_base, branch.as_deref(), &refs) {
+            Some(base) => Some(base.to_owned()),
+            None => crate::git_panel::land_base(cwd, recorded_base)?,
+        };
+        let base = selected_base
             .map(|base| {
                 let oid = complete_git_stdout(cwd, &["rev-parse", "--verify", &base])?;
                 Ok::<_, anyhow::Error>((base, oid))
@@ -130,6 +134,28 @@ impl CheckoutHistoryState {
         }
         Ok(count)
     }
+}
+
+/// An existing recorded base takes precedence over Git's fallback candidates.
+/// The ref snapshot already contains the full local name and the checked-out
+/// branch is already known.
+fn recorded_base_from_refs<'a>(
+    recorded: Option<&'a str>,
+    branch: Option<&str>,
+    refs: &str,
+) -> Option<&'a str> {
+    let recorded = recorded?;
+    let current = match branch {
+        Some(branch) => Some(branch.strip_prefix("refs/heads/")?),
+        None => None,
+    };
+    if current == Some(recorded) {
+        return None;
+    }
+    refs.lines()
+        .filter_map(|line| line.strip_prefix("refs/heads/")?.split_once('\0'))
+        .any(|(name, _)| name == recorded)
+        .then_some(recorded)
 }
 
 fn graph_metadata(path: &Path) -> anyhow::Result<Option<Vec<u8>>> {
@@ -297,6 +323,34 @@ mod host_tests {
         assert_eq!(before.head, after.head);
         assert_ne!(before, after);
         assert_eq!(after.base.as_ref().unwrap().0, "dev");
+    }
+
+    #[test]
+    fn recorded_base_ref_lookup_preserves_fallback_and_git_revision_resolution() {
+        let repo = Repository::new();
+        git(&repo.0, &["branch", "team/base", "main"]);
+        // A name can be both a local branch and a tag. Keep Git's resolution
+        // of the short name used by the history comparison.
+        git(&repo.0, &["tag", "team/base", "HEAD"]);
+        let key = CheckoutHistoryState::read(&repo.0, Some("team/base"))
+            .unwrap()
+            .unwrap();
+        let base = key.base.unwrap();
+        assert_eq!(base.0, "team/base");
+        assert_eq!(
+            base.1,
+            complete_git_stdout(&repo.0, &["rev-parse", "--verify", "team/base"]).unwrap()
+        );
+        for recorded in ["session", "missing", "base"] {
+            assert_eq!(
+                CheckoutHistoryState::read(&repo.0, Some(recorded))
+                    .unwrap()
+                    .unwrap()
+                    .base
+                    .map(|(name, _)| name),
+                crate::git_panel::land_base(&repo.0, Some(recorded)).unwrap()
+            );
+        }
     }
 
     #[cfg(unix)]
