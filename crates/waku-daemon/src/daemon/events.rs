@@ -515,6 +515,7 @@ mod recency_tests {
             assert_eq!(restored.messages.len(), 2);
             assert_eq!(restored.messages[1].id, submission_id);
             assert_eq!(restored.messages[1].turn_id, Some(turn_id));
+            drop(store);
             std::fs::remove_dir_all(root).unwrap();
         }
     }
