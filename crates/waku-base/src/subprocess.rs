@@ -7,7 +7,7 @@
 //! `Proc::status`, `Proc::spawn_bounded`) through [`acquire`], so at most
 //! [`MAX_CONCURRENT_SUBPROCESSES`] children hold permits at a time and the
 //! rest queue inside the spawn call itself.
-//! The daemon reserves one of these slots for interactive checkout work.
+//! The daemon reserves separate slots for checkout status and prompt starts.
 //!
 //! Long-lived children — provider sessions, services, terminals — must not
 //! hold a permit: they would park it for hours and starve everything else.
@@ -43,7 +43,8 @@ type PermitTokens = (
 
 struct PermitPool {
     shared: PermitTokens,
-    interactive: Option<PermitTokens>,
+    checkout_status: Option<PermitTokens>,
+    prompt_start: Option<PermitTokens>,
 }
 
 fn tokens(count: usize) -> PermitTokens {
@@ -56,28 +57,41 @@ fn tokens(count: usize) -> PermitTokens {
 
 static PERMITS: OnceLock<PermitPool> = OnceLock::new();
 
-/// Keep one of the existing slots available for interactive daemon work.
+/// Keep one slot each for checkout status and prompt-start captures.
 /// Call once at daemon startup before acquiring any permits.
-pub fn reserve_interactive_slot() {
+pub fn reserve_interactive_slots() {
     assert!(
         PERMITS
             .set(PermitPool {
-                shared: tokens(MAX_CONCURRENT_SUBPROCESSES - 1),
-                interactive: Some(tokens(1)),
+                shared: tokens(MAX_CONCURRENT_SUBPROCESSES - 2),
+                checkout_status: Some(tokens(1)),
+                prompt_start: Some(tokens(1)),
             })
             .is_ok(),
         "subprocess permits must be configured before first use"
     );
 }
 
+#[derive(Clone, Copy)]
+pub enum InteractiveOperation {
+    CheckoutStatus,
+    PromptStart,
+}
+
 thread_local! {
-    static INTERACTIVE: Cell<bool> = const { Cell::new(false) };
+    static INTERACTIVE: Cell<Option<InteractiveOperation>> = const { Cell::new(None) };
 }
 
 /// Give bounded subprocesses started on this thread access to the reserved
 /// slot for the duration of a synchronous interactive operation.
-pub fn with_interactive_permits<T>(operation: impl FnOnce() -> T) -> T {
-    struct Restore<'a>(&'a Cell<bool>, bool);
+pub fn with_interactive_permits<T>(
+    class: InteractiveOperation,
+    operation: impl FnOnce() -> T,
+) -> T {
+    struct Restore<'a>(
+        &'a Cell<Option<InteractiveOperation>>,
+        Option<InteractiveOperation>,
+    );
 
     impl Drop for Restore<'_> {
         fn drop(&mut self) {
@@ -86,7 +100,7 @@ pub fn with_interactive_permits<T>(operation: impl FnOnce() -> T) -> T {
     }
 
     INTERACTIVE.with(|active| {
-        let _restore = Restore(active, active.replace(true));
+        let _restore = Restore(active, active.replace(Some(class)));
         operation()
     })
 }
@@ -94,7 +108,8 @@ pub fn with_interactive_permits<T>(operation: impl FnOnce() -> T) -> T {
 fn permits() -> &'static PermitPool {
     PERMITS.get_or_init(|| PermitPool {
         shared: tokens(MAX_CONCURRENT_SUBPROCESSES),
-        interactive: None,
+        checkout_status: None,
+        prompt_start: None,
     })
 }
 
@@ -213,7 +228,11 @@ fn acquire_cancellable_on(
         stats.entry(label.clone()).or_default().in_flight += 1;
     }
     let waited = Instant::now();
-    let interactive = pool.interactive.as_ref().filter(|_| INTERACTIVE.get());
+    let interactive = match INTERACTIVE.get() {
+        Some(InteractiveOperation::CheckoutStatus) => pool.checkout_status.as_ref(),
+        Some(InteractiveOperation::PromptStart) => pool.prompt_start.as_ref(),
+        None => None,
+    };
     let slot = loop {
         if cancellation.is_some_and(|cancelled| cancelled.load(Ordering::Acquire)) {
             break None;
@@ -297,37 +316,47 @@ mod tests {
     fn test_pool(count: usize) -> PermitPool {
         PermitPool {
             shared: tokens(count),
-            interactive: None,
+            checkout_status: None,
+            prompt_start: None,
         }
     }
 
     #[test]
-    fn interactive_permits_use_reserved_capacity_and_can_borrow_shared_capacity() {
+    fn interactive_operations_use_separate_reservations_and_can_borrow_shared_capacity() {
+        use InteractiveOperation::{CheckoutStatus, PromptStart};
+
         let pool = PermitPool {
             shared: tokens(1),
-            interactive: Some(tokens(1)),
+            checkout_status: Some(tokens(1)),
+            prompt_start: Some(tokens(1)),
         };
         let acquire =
             |label: &str, timeout| acquire_on(&pool, label.into(), Instant::now() + timeout);
         let ready = Duration::from_secs(5);
         let saturated = Duration::from_millis(30);
-        let reserved = with_interactive_permits(|| acquire("reserve-interactive", ready)).unwrap();
+        let prompt =
+            with_interactive_permits(PromptStart, || acquire("reserve-prompt", ready)).unwrap();
         // Acquiring interactive capacity first leaves the shared slot free.
         let ordinary = acquire("reserve-ordinary", ready).unwrap();
+        let checkout =
+            with_interactive_permits(CheckoutStatus, || acquire("reserve-checkout", ready))
+                .unwrap();
+        drop(checkout);
         assert_eq!(
-            with_interactive_permits(|| acquire("reserve-saturated", saturated))
+            with_interactive_permits(PromptStart, || acquire("reserve-saturated", saturated))
                 .err()
-                .expect("all capacity is occupied")
+                .expect("prompt start cannot take the free checkout reservation")
                 .kind(),
             io::ErrorKind::TimedOut,
         );
         drop(ordinary);
-        let shared = with_interactive_permits(|| acquire("reserve-spillover", ready)).unwrap();
-        drop(reserved);
+        let shared =
+            with_interactive_permits(PromptStart, || acquire("reserve-spillover", ready)).unwrap();
+        drop(prompt);
         assert_eq!(
             acquire("reserve-inaccessible", saturated)
                 .err()
-                .expect("ordinary work cannot use the free reserved slot")
+                .expect("ordinary work cannot use a free reserved slot")
                 .kind(),
             io::ErrorKind::TimedOut,
         );

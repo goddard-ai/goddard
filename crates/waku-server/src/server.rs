@@ -4660,13 +4660,16 @@ fn handle_request_inner(
         let events = hub
             .event_sink(session_id, runtime_id)
             .with_source_subscriber(source_subscriber_id);
-        let interactive = matches!(
-            &request.command,
+        use waku_base::subprocess::{InteractiveOperation, with_interactive_permits};
+        let interactive = match &request.command {
             Command::Workspace {
-                operation: WorkspaceOperation::InspectCheckoutStatus { .. }
-                    | WorkspaceOperation::CaptureTurnStart { .. }
-            }
-        );
+                operation: WorkspaceOperation::InspectCheckoutStatus { .. },
+            } => Some(InteractiveOperation::CheckoutStatus),
+            Command::Workspace {
+                operation: WorkspaceOperation::CaptureTurnStart { .. },
+            } => Some(InteractiveOperation::PromptStart),
+            _ => None,
+        };
         let handle = || match execution {
             RequestExecution::Checkpoint(capture) => capture(),
             RequestExecution::Runtime(cancellation) => {
@@ -4674,10 +4677,9 @@ fn handle_request_inner(
             }
             RequestExecution::Normal => backend.handle(request, events, agent),
         };
-        let result = if interactive {
-            waku_base::subprocess::with_interactive_permits(handle)
-        } else {
-            handle()
+        let result = match interactive {
+            Some(class) => with_interactive_permits(class, handle),
+            None => handle(),
         };
         let outcome = match result {
             Ok(payload) => ResponseOutcome::Ok { payload },
