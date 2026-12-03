@@ -7,6 +7,7 @@
 //! `Proc::status`, `Proc::spawn_bounded`) through [`acquire`], so at most
 //! [`MAX_CONCURRENT_SUBPROCESSES`] children hold permits at a time and the
 //! rest queue inside the spawn call itself.
+//! The daemon reserves one of these slots for interactive checkout work.
 //!
 //! Long-lived children — provider sessions, services, terminals — must not
 //! hold a permit: they would park it for hours and starve everything else.
@@ -16,6 +17,7 @@
 //! diagnosable after the fact: `wait_ms` shows the cap itself hurting,
 //! `hold_ms`/`max_hold_ms` show which label hogs permits.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::io;
@@ -25,9 +27,8 @@ use std::time::{Duration, Instant};
 
 use waku_protocol::SubprocessLabelSample;
 
-/// Concurrent bounded-duration children. Worker threads spend the wait
-/// blocked in `recv_timeout`, not running — the cap prices the children,
-/// not the threads.
+/// Concurrent bounded-duration children. Workers block while waiting for a
+/// slot, so this limit applies to running children.
 const MAX_CONCURRENT_SUBPROCESSES: usize = 8;
 /// A spawn that cannot get a permit this long fails without starting a child.
 const PERMIT_WAIT: Duration = Duration::from_secs(60);
@@ -40,18 +41,90 @@ type PermitTokens = (
     crossbeam_channel::Receiver<()>,
 );
 
-/// `Permit`-returned tokens ride a bounded channel pre-filled with
-/// [`MAX_CONCURRENT_SUBPROCESSES`] units: `recv` acquires, `send` releases.
-/// Only permit holders ever send, so a release always has room.
-fn permits() -> &'static PermitTokens {
-    static PERMITS: OnceLock<PermitTokens> = OnceLock::new();
-    PERMITS.get_or_init(|| {
-        let (sender, receiver) = crossbeam_channel::bounded(MAX_CONCURRENT_SUBPROCESSES);
-        for _ in 0..MAX_CONCURRENT_SUBPROCESSES {
-            sender.try_send(()).expect("a fresh channel has room");
+struct PermitPool {
+    shared: PermitTokens,
+    interactive: Option<PermitTokens>,
+}
+
+fn tokens(count: usize) -> PermitTokens {
+    let (sender, receiver) = crossbeam_channel::bounded(count);
+    for _ in 0..count {
+        sender.try_send(()).expect("a fresh channel has room");
+    }
+    (sender, receiver)
+}
+
+static PERMITS: OnceLock<PermitPool> = OnceLock::new();
+
+/// Keep one of the existing slots available for interactive daemon work.
+/// Call once at daemon startup before acquiring any permits.
+pub fn reserve_interactive_slot() {
+    assert!(
+        PERMITS
+            .set(PermitPool {
+                shared: tokens(MAX_CONCURRENT_SUBPROCESSES - 1),
+                interactive: Some(tokens(1)),
+            })
+            .is_ok(),
+        "subprocess permits must be configured before first use"
+    );
+}
+
+thread_local! {
+    static INTERACTIVE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Give bounded subprocesses started on this thread access to the reserved
+/// slot for the duration of a synchronous interactive operation.
+pub fn with_interactive_permits<T>(operation: impl FnOnce() -> T) -> T {
+    struct Restore<'a>(&'a Cell<bool>, bool);
+
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            self.0.set(self.1);
         }
-        (sender, receiver)
+    }
+
+    INTERACTIVE.with(|active| {
+        let _restore = Restore(active, active.replace(true));
+        operation()
     })
+}
+
+fn permits() -> &'static PermitPool {
+    PERMITS.get_or_init(|| PermitPool {
+        shared: tokens(MAX_CONCURRENT_SUBPROCESSES),
+        interactive: None,
+    })
+}
+
+fn receive_permit<'a>(
+    shared: &'a PermitTokens,
+    interactive: Option<&'a PermitTokens>,
+    wait: Duration,
+) -> Result<&'a crossbeam_channel::Sender<()>, crossbeam_channel::RecvTimeoutError> {
+    use crossbeam_channel::{RecvTimeoutError, Select};
+
+    let Some(interactive) = interactive else {
+        shared.1.recv_timeout(wait)?;
+        return Ok(&shared.0);
+    };
+    // Prefer the reserved slot so shared slots stay available for other work.
+    let mut select = Select::new_biased();
+    let reserved = select.recv(&interactive.1);
+    select.recv(&shared.1);
+    let ready = select
+        .select_timeout(wait)
+        .map_err(|_| RecvTimeoutError::Timeout)?;
+    let (sender, receiver) = if ready.index() == reserved {
+        interactive
+    } else {
+        shared
+    };
+    ready
+        .recv(receiver)
+        .map_err(|_| RecvTimeoutError::Disconnected)?;
+    Ok(sender)
 }
 
 #[derive(Default)]
@@ -125,12 +198,12 @@ impl Drop for Permit {
     }
 }
 
-fn acquire_on(tokens: &PermitTokens, label: String, deadline: Instant) -> io::Result<Permit> {
-    acquire_cancellable_on(tokens, label, deadline, None)
+fn acquire_on(pool: &PermitPool, label: String, deadline: Instant) -> io::Result<Permit> {
+    acquire_cancellable_on(pool, label, deadline, None)
 }
 
 fn acquire_cancellable_on(
-    tokens: &PermitTokens,
+    pool: &PermitPool,
     label: String,
     deadline: Instant,
     cancellation: Option<&AtomicBool>,
@@ -140,23 +213,24 @@ fn acquire_cancellable_on(
         stats.entry(label.clone()).or_default().in_flight += 1;
     }
     let waited = Instant::now();
-    let held = loop {
+    let interactive = pool.interactive.as_ref().filter(|_| INTERACTIVE.get());
+    let slot = loop {
         if cancellation.is_some_and(|cancelled| cancelled.load(Ordering::Acquire)) {
-            break false;
+            break None;
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            break false;
+            break None;
         }
         let wait = if cancellation.is_some() {
             remaining.min(Duration::from_millis(10))
         } else {
             remaining
         };
-        match tokens.1.recv_timeout(wait) {
-            Ok(()) => break true,
+        match receive_permit(&pool.shared, interactive, wait) {
+            Ok(sender) => break Some(sender),
             Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
-            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break false,
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break None,
         }
     };
     let cancelled = cancellation.is_some_and(|cancelled| cancelled.load(Ordering::Acquire));
@@ -167,30 +241,33 @@ fn acquire_cancellable_on(
         let entry = stats.entry(label.clone()).or_default();
         entry.wait_ms += wait_ms;
         entry.max_wait_ms = entry.max_wait_ms.max(wait_ms);
-        if !held || expired || cancelled {
+        if slot.is_none() || expired || cancelled {
             entry.in_flight = entry.in_flight.saturating_sub(1);
         }
     }
-    if !held || expired || cancelled {
-        if held {
-            let _ = tokens.0.try_send(());
+    match slot {
+        Some(sender) if !expired && !cancelled => Ok(Permit {
+            tokens: sender.clone(),
+            label,
+            started: Instant::now(),
+        }),
+        slot => {
+            if let Some(sender) = slot {
+                let _ = sender.try_send(());
+            }
+            Err(if cancelled {
+                io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    format!("subprocess `{label}` cancelled waiting for a spawn slot"),
+                )
+            } else {
+                io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("subprocess `{label}` deadline expired waiting for a spawn slot"),
+                )
+            })
         }
-        if cancelled {
-            return Err(io::Error::new(
-                io::ErrorKind::Interrupted,
-                format!("subprocess `{label}` cancelled waiting for a spawn slot"),
-            ));
-        }
-        return Err(io::Error::new(
-            io::ErrorKind::TimedOut,
-            format!("subprocess `{label}` deadline expired waiting for a spawn slot"),
-        ));
     }
-    Ok(Permit {
-        tokens: tokens.0.clone(),
-        label,
-        started: Instant::now(),
-    })
 }
 
 /// Wait for a spawn slot for `label`, failing after [`PERMIT_WAIT`].
@@ -217,17 +294,50 @@ mod tests {
     use super::*;
     use std::sync::mpsc;
 
-    fn test_tokens(count: usize) -> PermitTokens {
-        let (sender, receiver) = crossbeam_channel::bounded(count);
-        for _ in 0..count {
-            sender.try_send(()).unwrap();
+    fn test_pool(count: usize) -> PermitPool {
+        PermitPool {
+            shared: tokens(count),
+            interactive: None,
         }
-        (sender, receiver)
+    }
+
+    #[test]
+    fn interactive_permits_use_reserved_capacity_and_can_borrow_shared_capacity() {
+        let pool = PermitPool {
+            shared: tokens(1),
+            interactive: Some(tokens(1)),
+        };
+        let acquire =
+            |label: &str, timeout| acquire_on(&pool, label.into(), Instant::now() + timeout);
+        let ready = Duration::from_secs(5);
+        let saturated = Duration::from_millis(30);
+        let reserved = with_interactive_permits(|| acquire("reserve-interactive", ready)).unwrap();
+        // Acquiring interactive capacity first leaves the shared slot free.
+        let ordinary = acquire("reserve-ordinary", ready).unwrap();
+        assert_eq!(
+            with_interactive_permits(|| acquire("reserve-saturated", saturated))
+                .err()
+                .expect("all capacity is occupied")
+                .kind(),
+            io::ErrorKind::TimedOut,
+        );
+        drop(ordinary);
+        let shared = with_interactive_permits(|| acquire("reserve-spillover", ready)).unwrap();
+        drop(reserved);
+        assert_eq!(
+            acquire("reserve-inaccessible", saturated)
+                .err()
+                .expect("ordinary work cannot use the free reserved slot")
+                .kind(),
+            io::ErrorKind::TimedOut,
+        );
+        drop(shared);
+        assert!(acquire("reserve-recovered", ready).is_ok());
     }
 
     #[test]
     fn a_permit_waits_until_a_token_frees() {
-        let tokens = test_tokens(1);
+        let tokens = test_pool(1);
         let first = acquire_on(
             &tokens,
             "test-first".to_owned(),
@@ -258,7 +368,7 @@ mod tests {
 
     #[test]
     fn a_timed_out_waiter_does_not_receive_or_mint_a_permit() {
-        let tokens = test_tokens(1);
+        let tokens = test_pool(1);
         let first = acquire_on(
             &tokens,
             "test-holder".to_owned(),
@@ -276,15 +386,15 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         assert_eq!(snapshot()[&label].in_flight, 0);
         assert_eq!(snapshot()[&label].spawns, 0);
-        assert!(tokens.1.try_recv().is_err());
+        assert!(tokens.shared.1.try_recv().is_err());
         drop(first);
-        assert!(tokens.1.try_recv().is_ok());
-        assert!(tokens.1.try_recv().is_err());
+        assert!(tokens.shared.1.try_recv().is_ok());
+        assert!(tokens.shared.1.try_recv().is_err());
     }
 
     #[test]
     fn cancellation_releases_a_saturated_waiter_without_minting_a_token() {
-        let tokens = test_tokens(1);
+        let tokens = test_pool(1);
         let held = acquire_on(
             &tokens,
             "cancel-test-holder".into(),
@@ -328,7 +438,7 @@ mod tests {
         assert_eq!(sample.in_flight, 0);
         assert_eq!(sample.spawns, 0);
         assert!(sample.max_wait_ms >= 30);
-        assert!(tokens.1.try_recv().is_err());
+        assert!(tokens.shared.1.try_recv().is_err());
         drop(held);
         let fresh = acquire_on(
             &tokens,
@@ -336,19 +446,19 @@ mod tests {
             Instant::now() + Duration::from_secs(5),
         )
         .unwrap();
-        assert!(tokens.1.try_recv().is_err());
+        assert!(tokens.shared.1.try_recv().is_err());
         drop(fresh);
-        assert!(tokens.1.try_recv().is_ok());
-        assert!(tokens.1.try_recv().is_err());
+        assert!(tokens.shared.1.try_recv().is_ok());
+        assert!(tokens.shared.1.try_recv().is_err());
     }
 
     #[test]
     fn an_expired_deadline_cannot_take_an_available_slot() {
-        let tokens = test_tokens(1);
+        let tokens = test_pool(1);
         let error = acquire_on(&tokens, "test-already-expired".to_owned(), Instant::now())
             .err()
             .expect("expired admission must fail");
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-        assert!(tokens.1.try_recv().is_ok());
+        assert!(tokens.shared.1.try_recv().is_ok());
     }
 }

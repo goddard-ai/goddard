@@ -4600,11 +4600,23 @@ fn handle_request_with_cancellation(
         let events = hub
             .event_sink(session_id, runtime_id)
             .with_source_subscriber(source_subscriber_id);
-        let result = match cancellation {
+        let interactive = matches!(
+            &request.command,
+            Command::Workspace {
+                operation: WorkspaceOperation::InspectCheckoutStatus { .. }
+                    | WorkspaceOperation::CaptureTurnStart { .. }
+            }
+        );
+        let handle = || match cancellation {
             Some(cancellation) => {
                 backend.handle_with_cancellation(request, events, agent, cancellation)
             }
             None => backend.handle(request, events, agent),
+        };
+        let result = if interactive {
+            waku_base::subprocess::with_interactive_permits(handle)
+        } else {
+            handle()
         };
         let outcome = match result {
             Ok(payload) => ResponseOutcome::Ok { payload },

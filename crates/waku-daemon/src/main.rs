@@ -11,6 +11,7 @@ use waku_protocol::{
 };
 
 fn main() -> anyhow::Result<()> {
+    waku_base::subprocess::reserve_interactive_slot();
     // Register the embedded locale catalog with waku-protocol before any wire
     // type renders text in this process.
     waku_daemon::i18n::install();
