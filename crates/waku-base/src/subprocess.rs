@@ -4,10 +4,10 @@
 //! hurts a loaded machine is how many children are alive at once — a dozen
 //! `git` invocations or provider probes each fork and fight over the disk.
 //! `command_env` routes every bounded-duration spawn (`Proc::output`,
-//! `Proc::status`, `Proc::spawn_bounded`) through [`acquire`], so at most
-//! [`MAX_CONCURRENT_SUBPROCESSES`] children hold permits at a time and the
-//! rest queue inside the spawn call itself.
-//! The daemon reserves separate slots for checkout status and prompt starts.
+//! `Proc::status`, `Proc::spawn_bounded`) through [`acquire`]. Children
+//! beyond the permit budget wait inside the spawn call itself.
+//! Other processes share eight slots. The daemon has seven shared slots
+//! plus one each for checkout status and prompt-start captures.
 //!
 //! Long-lived children — provider sessions, services, terminals — must not
 //! hold a permit: they would park it for hours and starve everything else.
@@ -27,9 +27,8 @@ use std::time::{Duration, Instant};
 
 use waku_protocol::SubprocessLabelSample;
 
-/// Concurrent bounded-duration children. Workers block while waiting for a
-/// slot, so this limit applies to running children.
-const MAX_CONCURRENT_SUBPROCESSES: usize = 8;
+const DEFAULT_SUBPROCESS_SLOTS: usize = 8;
+const DAEMON_SHARED_SUBPROCESS_SLOTS: usize = 7;
 /// A spawn that cannot get a permit this long fails without starting a child.
 const PERMIT_WAIT: Duration = Duration::from_secs(60);
 /// One child holding a permit this long earns a stderr line; the aggregate
@@ -63,7 +62,7 @@ pub fn reserve_interactive_slots() {
     assert!(
         PERMITS
             .set(PermitPool {
-                shared: tokens(MAX_CONCURRENT_SUBPROCESSES - 2),
+                shared: tokens(DAEMON_SHARED_SUBPROCESS_SLOTS),
                 checkout_status: Some(tokens(1)),
                 prompt_start: Some(tokens(1)),
             })
@@ -107,7 +106,7 @@ pub fn with_interactive_permits<T>(
 
 fn permits() -> &'static PermitPool {
     PERMITS.get_or_init(|| PermitPool {
-        shared: tokens(MAX_CONCURRENT_SUBPROCESSES),
+        shared: tokens(DEFAULT_SUBPROCESS_SLOTS),
         checkout_status: None,
         prompt_start: None,
     })
