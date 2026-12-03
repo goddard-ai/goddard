@@ -7,6 +7,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
 use serde::Deserialize;
@@ -16,18 +17,21 @@ use waku_protocol::workspace::{
     PullRequestReviewComment, PullRequestReviewDecision, PullRequestState, PullRequestSummary,
     WorkItemQueryState,
 };
+use waku_exec::capture::{CaptureOptions, OutputLimit, capture};
 
 use crate::github::{GhComment, GhUser, gh_output, gh_query_state, gh_time, parse_gh_stdout};
 
 /// Keeps a reused branch's history from paging the whole sidebar scan.
 const PULL_REQUEST_LIST_LIMIT: &str = "30";
+const PULL_REQUEST_LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
 /// The repo-wide browser pages deeper than the badge scan.
 const PULL_REQUEST_REPO_LIST_LIMIT: &str = "100";
 
 const PULL_REQUEST_LIST_FIELDS: &str = "number,title,url,state,isDraft,author,headRefName,baseRefName,createdAt,updatedAt,reviewDecision,statusCheckRollup,additions,deletions";
 
 pub fn list(cwd: &Path, head_branch: &str) -> anyhow::Result<Option<Vec<PullRequestSummary>>> {
-    let output = crate::command_env::search_path_command("gh")
+    let mut command = crate::command_env::search_path_command("gh");
+    command
         .args([
             "pr",
             "list",
@@ -40,8 +44,16 @@ pub fn list(cwd: &Path, head_branch: &str) -> anyhow::Result<Option<Vec<PullRequ
             "--json",
             "number,title,url,state,isDraft,baseRefName,createdAt,updatedAt,reviewDecision,statusCheckRollup,additions,deletions",
         ])
-        .current_dir(cwd)
-        .output();
+        .current_dir(cwd);
+    let output = capture(
+        &mut command,
+        CaptureOptions {
+            deadline: Instant::now() + PULL_REQUEST_LOOKUP_TIMEOUT,
+            stdout: OutputLimit::Exact(waku_git::process::MAX_METADATA_BYTES),
+            stderr: OutputLimit::Prefix(waku_git::process::MAX_DIAGNOSTIC_BYTES),
+        },
+        None,
+    );
     let output = match output {
         Ok(output) if output.status.success() => output,
         _ => return Ok(None),

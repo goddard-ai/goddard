@@ -31,6 +31,9 @@ impl Backend for SlowBackend {
                     | Command::GetFriendSessions { .. }
                     | Command::WatchFriendSession { .. }
                     | Command::SandboxSignIn { .. }
+                    | Command::Workspace {
+                        operation: WorkspaceOperation::ListPullRequests { .. }
+                    }
             )
         {
             self.started.send(())?;
@@ -137,6 +140,59 @@ fn archive_snapshot_backlog_leaves_checkout_status_and_rewind_backup_responsive(
         )
         .collect();
     assert_eq!(settled, captures);
+}
+
+#[test]
+fn pull_request_backlog_leaves_checkout_status_responsive() {
+    let (dispatcher, started, release) = fixture();
+    let (outgoing, replies) = unbounded();
+    let lookups: HashSet<_> = (0..HEAVY_REQUEST_WORKERS)
+        .map(|index| {
+            dispatch(
+                &dispatcher,
+                Command::Workspace {
+                    operation: WorkspaceOperation::ListPullRequests {
+                        cwd: "sidebar-worktree".into(),
+                        head_branch: format!("fixture-{index}"),
+                    },
+                },
+                &outgoing,
+            )
+        })
+        .collect();
+    for _ in 0..PULL_REQUEST_LOOKUP_WORKERS {
+        started.recv_timeout(Duration::from_secs(1)).unwrap();
+    }
+    let status = dispatch(
+        &dispatcher,
+        Command::Workspace {
+            operation: WorkspaceOperation::InspectCheckoutStatus {
+                cwd: "interactive-worktree".into(),
+                base: None,
+            },
+        },
+        &outgoing,
+    );
+    assert!(matches!(
+        replies.recv_timeout(Duration::from_secs(1)).unwrap(),
+        ServerMessage::Response { request_id, outcome: ResponseOutcome::Ok { .. } }
+            if request_id == status
+    ));
+    for _ in &lookups {
+        release.send(()).unwrap();
+    }
+    let settled: HashSet<_> = (0..lookups.len())
+        .map(
+            |_| match replies.recv_timeout(Duration::from_secs(1)).unwrap() {
+                ServerMessage::Response {
+                    request_id,
+                    outcome: ResponseOutcome::Ok { .. },
+                } => request_id,
+                other => panic!("unexpected pull-request response: {other:?}"),
+            },
+        )
+        .collect();
+    assert_eq!(lookups, settled);
 }
 
 #[test]

@@ -67,6 +67,8 @@ const FILE_TREE_REQUEST_WORKERS: usize = 1;
 const FILE_TREE_REQUEST_QUEUE: usize = 8;
 const ARCHIVE_SNAPSHOT_WORKERS: usize = 2;
 const ARCHIVE_SNAPSHOT_QUEUE: usize = 24;
+const PULL_REQUEST_LOOKUP_WORKERS: usize = 2;
+const PULL_REQUEST_LOOKUP_QUEUE: usize = 16;
 const RESOURCE_REQUEST_WORKERS: usize = 2;
 const RESOURCE_REQUEST_QUEUE: usize = 24;
 const RESOURCE_CLEANUP_REQUEST_QUEUE: usize = 24;
@@ -573,10 +575,11 @@ enum RequestPoolKind {
     Resource,
     ResourceCleanup,
     ArchiveSnapshot,
+    PullRequestLookup,
 }
 
 impl RequestPoolKind {
-    const COUNT: usize = Self::ArchiveSnapshot as usize + 1;
+    const COUNT: usize = Self::PullRequestLookup as usize + 1;
 
     fn pool(self, dispatcher: &RequestDispatcher) -> &IndependentRequestPool {
         match self {
@@ -590,6 +593,7 @@ impl RequestPoolKind {
             Self::Resource => &dispatcher.resource_requests,
             Self::ResourceCleanup => &dispatcher.resource_cleanup_requests,
             Self::ArchiveSnapshot => &dispatcher.archive_snapshot_requests,
+            Self::PullRequestLookup => &dispatcher.pull_request_lookups,
         }
     }
 
@@ -1689,6 +1693,7 @@ struct RequestDispatcher {
     resource_requests: IndependentRequestPool,
     resource_cleanup_requests: IndependentRequestPool,
     archive_snapshot_requests: IndependentRequestPool,
+    pull_request_lookups: IndependentRequestPool,
     /// The runtime-controlled non-loopback listener, installed by `serve`
     /// once this dispatcher is shared so an exposure request arriving on
     /// any listener can rebind it.
@@ -2406,6 +2411,13 @@ impl RequestDispatcher {
                 ARCHIVE_SNAPSHOT_WORKERS,
                 ARCHIVE_SNAPSHOT_QUEUE,
             ),
+            // Sidebar polling waits on GitHub. Keep that wait out of the
+            // capacity shared by interactive workspace operations.
+            pull_request_lookups: IndependentRequestPool::new(
+                "pull-request-lookup",
+                PULL_REQUEST_LOOKUP_WORKERS,
+                PULL_REQUEST_LOOKUP_QUEUE,
+            ),
             exposure: OnceLock::new(),
         }
     }
@@ -2685,6 +2697,13 @@ impl RequestDispatcher {
             } if waku_protocol::checkpoint::is_archive_ref(git_ref)
         ) {
             RequestPoolKind::ArchiveSnapshot
+        } else if matches!(
+            &request.command,
+            Command::Workspace {
+                operation: WorkspaceOperation::ListPullRequests { .. }
+            }
+        ) {
+            RequestPoolKind::PullRequestLookup
         } else if agent.is_none()
             && matches!(
                 &request.command,
