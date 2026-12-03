@@ -1256,10 +1256,19 @@ impl WakuBackend {
             }
             expired
         };
-        for (session_id, workspace) in expired {
-            if let Some(cwd) = workspace {
-                let _ = crate::checkpoint::delete_all_session_refs(&cwd, session_id);
+        let mut sessions_by_checkout = HashMap::<&Path, Vec<Uuid>>::new();
+        for (session_id, cwd) in &expired {
+            if let Some(cwd) = cwd {
+                sessions_by_checkout
+                    .entry(cwd)
+                    .or_default()
+                    .push(*session_id);
             }
+        }
+        for (cwd, session_ids) in sessions_by_checkout {
+            crate::checkpoint::delete_expired_session_refs(cwd, &session_ids);
+        }
+        for (session_id, _) in expired {
             let _ = self.remove_session(session_id);
         }
     }

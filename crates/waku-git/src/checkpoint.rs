@@ -1240,6 +1240,37 @@ pub fn delete_session_refs(
 pub fn delete_all_session_refs(cwd: &Path, session_id: Uuid) -> anyhow::Result<()> {
     let refs = session_checkpoint_ref_commits(cwd, session_id);
     let mut commands = String::new();
+    append_session_ref_deletes(&mut commands, session_id, refs);
+    update_refs(cwd, commands)
+}
+
+/// Reclaim expired sessions in bounded groups. If a group fails, retain the
+/// per-session failure isolation of ordinary checkpoint removal.
+pub fn delete_expired_session_refs(cwd: &Path, session_ids: &[Uuid]) {
+    const BATCH_SIZE: usize = 32;
+    for batch in session_ids.chunks(BATCH_SIZE) {
+        if batch.len() > 1 && delete_session_ref_batch(cwd, batch).is_ok() {
+            continue;
+        }
+        for session_id in batch {
+            let _ = delete_all_session_refs(cwd, *session_id);
+        }
+    }
+}
+
+fn delete_session_ref_batch(cwd: &Path, session_ids: &[Uuid]) -> anyhow::Result<()> {
+    let mut commands = String::new();
+    for (id, refs) in list_session_checkpoint_refs(cwd, session_ids)? {
+        append_session_ref_deletes(&mut commands, id, refs);
+    }
+    update_refs(cwd, commands)
+}
+
+fn append_session_ref_deletes(
+    commands: &mut String,
+    session_id: Uuid,
+    refs: SessionCheckpointRefs,
+) {
     for turn_count in refs.turns.keys() {
         commands.push_str(&format!(
             "delete {}\n",
@@ -1264,7 +1295,6 @@ pub fn delete_all_session_refs(cwd: &Path, session_id: Uuid) -> anyhow::Result<(
             turn_base_ref(session_id, *turn_count)
         ));
     }
-    update_refs(cwd, commands)
 }
 
 pub fn copy_session_refs(
@@ -1319,56 +1349,59 @@ struct SessionCheckpointRefs {
     bases: HashMap<usize, String>,
 }
 
+impl SessionCheckpointRefs {
+    fn insert_turn_ref(&mut self, suffix: &str, commit: &str) {
+        let (turn_count, refs) = if let Some(turn_count) = suffix.strip_prefix("base-") {
+            (turn_count, &mut self.bases)
+        } else if let Some(turn_count) = suffix.strip_prefix("start-") {
+            (turn_count, &mut self.starts)
+        } else if let Some(turn_count) = suffix.strip_prefix("diff-") {
+            (turn_count, &mut self.diff_bases)
+        } else {
+            (suffix, &mut self.turns)
+        };
+        if let Ok(turn_count) = turn_count.parse() {
+            refs.insert(turn_count, commit.to_owned());
+        }
+    }
+}
+
 /// Every checkpoint ref for `session_id`, resolved in one `git for-each-ref`.
 fn session_checkpoint_ref_commits(cwd: &Path, session_id: Uuid) -> SessionCheckpointRefs {
-    let prefix = format!("refs/waku/session-{session_id}-");
-    git_output(
-        cwd,
-        [
-            "for-each-ref",
-            "--format=%(refname) %(objectname)",
-            &format!("{prefix}*"),
-        ],
-    )
-    .map(|output| {
-        let mut refs = SessionCheckpointRefs::default();
-        for line in output.lines() {
-            let Some((refname, commit)) = line.trim().split_once(' ') else {
-                continue;
-            };
-            let Some(suffix) = refname.strip_prefix(prefix.as_str()) else {
-                continue;
-            };
-            let target = if let Some(turn_count) = suffix.strip_prefix("turn-base-") {
-                turn_count
-                    .parse()
-                    .ok()
-                    .map(|turn_count| (&mut refs.bases, turn_count))
-            } else if let Some(turn_count) = suffix.strip_prefix("turn-start-") {
-                turn_count
-                    .parse()
-                    .ok()
-                    .map(|turn_count| (&mut refs.starts, turn_count))
-            } else if let Some(turn_count) = suffix.strip_prefix("turn-diff-") {
-                turn_count
-                    .parse()
-                    .ok()
-                    .map(|turn_count| (&mut refs.diff_bases, turn_count))
-            } else if let Some(turn_count) = suffix.strip_prefix("turn-") {
-                turn_count
-                    .parse()
-                    .ok()
-                    .map(|turn_count| (&mut refs.turns, turn_count))
-            } else {
-                None
-            };
-            if let Some((target, turn_count)) = target {
-                target.insert(turn_count, commit.to_owned());
-            }
+    list_session_checkpoint_refs(cwd, &[session_id])
+        .ok()
+        .and_then(|mut refs| refs.remove(&session_id))
+        .unwrap_or_default()
+}
+
+fn list_session_checkpoint_refs(
+    cwd: &Path,
+    session_ids: &[Uuid],
+) -> anyhow::Result<HashMap<Uuid, SessionCheckpointRefs>> {
+    let prefixes = session_ids
+        .iter()
+        .map(|id| (format!("refs/waku/session-{id}"), *id))
+        .collect::<HashMap<_, _>>();
+    let args = [
+        "for-each-ref".to_owned(),
+        "--format=%(refname) %(objectname)".to_owned(),
+    ]
+    .into_iter()
+    .chain(prefixes.keys().map(|prefix| format!("{prefix}-turn-*")));
+    let output = git_output(cwd, args)?;
+    let mut refs = HashMap::<Uuid, SessionCheckpointRefs>::new();
+    for line in output.lines() {
+        let Some((refname, commit)) = line.split_once(' ') else {
+            continue;
+        };
+        let Some((prefix, suffix)) = refname.split_once("-turn-") else {
+            continue;
+        };
+        if let Some(id) = prefixes.get(prefix) {
+            refs.entry(*id).or_default().insert_turn_ref(suffix, commit);
         }
-        refs
-    })
-    .unwrap_or_default()
+    }
+    Ok(refs)
 }
 
 /// Applies a batch of ref updates through one `git update-ref --stdin`.
@@ -1794,6 +1827,40 @@ mod host_tests {
         assert_eq!(session_turn_refs(&directory, other), HashSet::from([5]));
         assert!(session_turn_refs(&directory, Uuid::new_v4()).is_empty());
         fs::remove_dir_all(&directory).ok();
+    }
+
+    #[test]
+    fn expired_session_batch_removes_only_owned_checkpoint_refs() {
+        let directory = diverged_repository();
+        let expired = [Uuid::new_v4(), Uuid::new_v4()];
+        let current = Uuid::new_v4();
+        let retained = [
+            checkpoint_ref(current, 1),
+            format!("refs/waku/session-{}-turn-custom", expired[0]),
+        ];
+        let refs = expired.into_iter().flat_map(|id| {
+            [
+                checkpoint_ref(id, 1),
+                turn_start_ref(id, 1),
+                turn_diff_base_ref(id, 1),
+                turn_base_ref(id, 1),
+            ]
+        });
+        for reference in refs.chain(retained.iter().cloned()) {
+            git_ok(&directory, &["update-ref", &reference, "HEAD"]);
+        }
+
+        delete_expired_session_refs(&directory, &expired);
+        delete_expired_session_refs(&directory, &expired);
+        let remaining = git_text(
+            &directory,
+            &["for-each-ref", "--format=%(refname)", "refs/waku/"],
+        );
+        assert_eq!(
+            remaining.lines().collect::<HashSet<_>>(),
+            retained.iter().map(String::as_str).collect()
+        );
+        fs::remove_dir_all(&directory).unwrap();
     }
 
     /// Deletes and copies go through one batched `git update-ref --stdin`
