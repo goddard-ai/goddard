@@ -73,6 +73,7 @@ const PROVIDER_USAGE_WORKERS: usize = 2;
 const PROVIDER_USAGE_QUEUE: usize = 12;
 const PROVIDER_PROBE_WORKERS: usize = 2;
 const PROVIDER_PROBE_QUEUE: usize = 12;
+const PROVIDER_VERSION_QUEUE: usize = 12;
 const RESOURCE_REQUEST_WORKERS: usize = 2;
 const RESOURCE_REQUEST_QUEUE: usize = 24;
 const RESOURCE_INVENTORY_QUEUE: usize = 24;
@@ -586,10 +587,11 @@ enum RequestPoolKind {
     ProviderProbe,
     ResourceInventory,
     WhistleStatus,
+    ProviderVersion,
 }
 
 impl RequestPoolKind {
-    const COUNT: usize = Self::WhistleStatus as usize + 1;
+    const COUNT: usize = Self::ProviderVersion as usize + 1;
 
     fn pool(self, dispatcher: &RequestDispatcher) -> &IndependentRequestPool {
         match self {
@@ -608,6 +610,7 @@ impl RequestPoolKind {
             Self::PullRequestLookup => &dispatcher.pull_request_lookups,
             Self::ProviderUsage => &dispatcher.provider_usage,
             Self::ProviderProbe => &dispatcher.provider_probes,
+            Self::ProviderVersion => &dispatcher.provider_versions,
         }
     }
 
@@ -1712,6 +1715,7 @@ struct RequestDispatcher {
     pull_request_lookups: IndependentRequestPool,
     provider_usage: IndependentRequestPool,
     provider_probes: IndependentRequestPool,
+    provider_versions: IndependentRequestPool,
     /// The runtime-controlled non-loopback listener, installed by `serve`
     /// once this dispatcher is shared so an exposure request arriving on
     /// any listener can rebind it.
@@ -2454,6 +2458,11 @@ impl RequestDispatcher {
                 PROVIDER_PROBE_WORKERS,
                 PROVIDER_PROBE_QUEUE,
             ),
+            provider_versions: IndependentRequestPool::new(
+                "provider-version",
+                1,
+                PROVIDER_VERSION_QUEUE,
+            ),
             // A cold model check reads and hashes the model from disk.
             whistle_status_requests: IndependentRequestPool::new(
                 "whistle-status",
@@ -2751,14 +2760,19 @@ impl RequestDispatcher {
         } else if matches!(
             &request.command,
             Command::ProbeProvider {
-                probe_version: true,
-                ..
-            } | Command::ProbeProvider {
                 discover_models: true,
                 ..
             }
         ) {
             RequestPoolKind::ProviderProbe
+        } else if matches!(
+            &request.command,
+            Command::ProbeProvider {
+                probe_version: true,
+                ..
+            }
+        ) {
+            RequestPoolKind::ProviderVersion
         } else if agent.is_none()
             && matches!(
                 &request.command,

@@ -207,7 +207,10 @@ fn provider_backlogs_leave_workspace_and_health_responsive() {
         },
         PROVIDER_USAGE_WORKERS,
     );
-    for (discover_models, probe_version) in [(true, false), (false, true)] {
+    for (discover_models, probe_version, workers) in [
+        (true, false, PROVIDER_PROBE_WORKERS),
+        (false, true, 1),
+    ] {
         assert_backlog_leaves_workspace_and_health_responsive(
             Command::ProbeProvider {
                 provider: ProviderKind::Codex,
@@ -215,8 +218,42 @@ fn provider_backlogs_leave_workspace_and_health_responsive() {
                 discover_models,
                 probe_version,
             },
-            PROVIDER_PROBE_WORKERS,
+            workers,
         );
+    }
+}
+
+#[test]
+fn version_check_reaches_a_worker_while_catalog_workers_are_busy() {
+    let (dispatcher, started, release) = fixture();
+    let (outgoing, replies) = unbounded();
+    let probe = |discover_models, probe_version| Command::ProbeProvider {
+        provider: ProviderKind::Grok,
+        binary_override: None,
+        discover_models,
+        probe_version,
+    };
+    let mut expected: HashSet<_> = (0..PROVIDER_PROBE_WORKERS)
+        .map(|_| dispatch(&dispatcher, probe(true, false), &outgoing))
+        .collect();
+    for _ in 0..PROVIDER_PROBE_WORKERS {
+        started.recv_timeout(Duration::from_secs(1)).unwrap();
+    }
+    expected.insert(dispatch(&dispatcher, probe(false, true), &outgoing));
+    started.recv_timeout(Duration::from_secs(1)).unwrap();
+
+    for _ in &expected {
+        release.send(()).unwrap();
+    }
+    for _ in 0..expected.len() {
+        let ServerMessage::Response {
+            request_id,
+            outcome: ResponseOutcome::Ok { .. },
+        } = replies.recv_timeout(Duration::from_secs(1)).unwrap()
+        else {
+            panic!("expected a successful probe response");
+        };
+        assert!(expected.remove(&request_id));
     }
 }
 

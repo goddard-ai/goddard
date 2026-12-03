@@ -11,6 +11,7 @@ use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::schema::v1::{ClientCapabilities, Implementation, InitializeRequest};
 use agent_client_protocol::{Agent, Client, ConnectionTo, UntypedMessage};
 use serde_json::{Map, Value, json};
+use waku_exec::capture::{CaptureOptions, CapturedOutput, OutputLimit, capture};
 
 use crate::model::{ProviderAgentPreset, ProviderKind, ProviderModel, ProviderModelOption};
 use waku_protocol::model_catalog::normalize_reasoning_effort;
@@ -25,6 +26,24 @@ const CODEX_RPC_TIMEOUT: Duration = Duration::from_secs(5);
 const PI_RPC_TIMEOUT: Duration = Duration::from_secs(30);
 const CURSOR_ACP_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(15);
 const DROID_ACP_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(20);
+const CLI_CATALOG_TIMEOUT: Duration = Duration::from_secs(10);
+const CLI_CATALOG_OUTPUT_BYTES: usize = 1024 * 1024;
+
+fn capture_catalog_listing(
+    command: &mut crate::command_env::Proc,
+    deadline: Instant,
+) -> Option<CapturedOutput> {
+    capture(
+        command,
+        CaptureOptions {
+            deadline,
+            stdout: OutputLimit::Exact(CLI_CATALOG_OUTPUT_BYTES),
+            stderr: OutputLimit::Exact(CLI_CATALOG_OUTPUT_BYTES),
+        },
+        None,
+    )
+    .ok()
+}
 
 pub fn fallback_models(provider: ProviderKind) -> Vec<ProviderModel> {
     match provider {
@@ -432,7 +451,8 @@ fn discover_cursor_models(binary: &Path) -> Vec<ProviderModel> {
     }
     let mut command = crate::command_env::command(binary);
     let command = command.arg("models");
-    let Ok(output) = command.output() else {
+    let Some(output) = capture_catalog_listing(command, Instant::now() + CLI_CATALOG_TIMEOUT)
+    else {
         return Vec::new();
     };
     let combined = format!(
@@ -1435,21 +1455,25 @@ fn parse_droid_models(entries: &[Value]) -> Vec<ProviderModel> {
 }
 
 fn discover_fx_models(binary: &Path) -> Vec<ProviderModel> {
+    let deadline = Instant::now() + CLI_CATALOG_TIMEOUT;
     let mut command = crate::command_env::command(binary);
     let command = command.args(["models", "--json"]);
-    let Ok(output) = command.output() else {
+    let Some(output) = capture_catalog_listing(command, deadline) else {
         return Vec::new();
     };
     let Ok(catalog) = serde_json::from_slice::<Value>(&output.stdout) else {
         return Vec::new();
     };
-    parse_fx_models(&catalog, discover_fx_default_model(binary).as_deref())
+    parse_fx_models(
+        &catalog,
+        discover_fx_default_model(binary, deadline).as_deref(),
+    )
 }
 
-fn discover_fx_default_model(binary: &Path) -> Option<String> {
+fn discover_fx_default_model(binary: &Path, deadline: Instant) -> Option<String> {
     let mut command = crate::command_env::command(binary);
     let command = command.args(["status", "--json"]);
-    let output = command.output().ok()?;
+    let output = capture_catalog_listing(command, deadline)?;
     let status = serde_json::from_slice::<Value>(&output.stdout).ok()?;
     status
         .get("model")
@@ -1491,7 +1515,8 @@ fn discover_devin_models(binary: &Path) -> Vec<ProviderModel> {
     }
     let mut command = crate::command_env::command(binary);
     let command = command.args(["models", "list", "--format", "json"]);
-    let Ok(output) = command.output() else {
+    let Some(output) = capture_catalog_listing(command, Instant::now() + CLI_CATALOG_TIMEOUT)
+    else {
         return Vec::new();
     };
     let Ok(catalog) = serde_json::from_slice::<Value>(&output.stdout) else {
@@ -1691,7 +1716,8 @@ fn parse_devin_model(value: &Value) -> Option<ProviderModel> {
 fn discover_antigravity_models(binary: &Path) -> Vec<ProviderModel> {
     let mut command = crate::command_env::command(binary);
     let command = command.arg("models");
-    let Ok(output) = command.output() else {
+    let Some(output) = capture_catalog_listing(command, Instant::now() + CLI_CATALOG_TIMEOUT)
+    else {
         return Vec::new();
     };
     parse_antigravity_models(&String::from_utf8_lossy(&output.stdout))
@@ -1718,7 +1744,8 @@ fn parse_antigravity_models(output: &str) -> Vec<ProviderModel> {
 fn discover_grok_models(binary: &Path) -> Vec<ProviderModel> {
     let mut command = crate::command_env::command(binary);
     let command = command.arg("models");
-    let Ok(output) = command.output() else {
+    let Some(output) = capture_catalog_listing(command, Instant::now() + CLI_CATALOG_TIMEOUT)
+    else {
         return Vec::new();
     };
     let combined = format!(
@@ -1868,21 +1895,25 @@ fn parse_grok_models_cache(bytes: &[u8]) -> HashMap<String, GrokCachedEfforts> {
 /// catalog itself; it omits the configured default, so the human-readable
 /// listing supplies that single field.
 fn discover_kimi_models(binary: &Path) -> Vec<ProviderModel> {
+    let deadline = Instant::now() + CLI_CATALOG_TIMEOUT;
     let mut command = crate::command_env::command(binary);
     let command = command.args(["provider", "list", "--json"]);
-    let Ok(output) = command.output() else {
+    let Some(output) = capture_catalog_listing(command, deadline) else {
         return Vec::new();
     };
     let Ok(catalog) = serde_json::from_slice::<Value>(&output.stdout) else {
         return Vec::new();
     };
-    parse_kimi_models(&catalog, discover_kimi_default_model(binary).as_deref())
+    parse_kimi_models(
+        &catalog,
+        discover_kimi_default_model(binary, deadline).as_deref(),
+    )
 }
 
-fn discover_kimi_default_model(binary: &Path) -> Option<String> {
+fn discover_kimi_default_model(binary: &Path, deadline: Instant) -> Option<String> {
     let mut command = crate::command_env::command(binary);
     let command = command.args(["provider", "list"]);
-    let output = command.output().ok()?;
+    let output = capture_catalog_listing(command, deadline)?;
     parse_kimi_default_model(&String::from_utf8_lossy(&output.stdout))
 }
 

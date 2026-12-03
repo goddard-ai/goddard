@@ -1,0 +1,1 @@
+- A stalled provider model listing uses the last available catalog while version checks continue.
