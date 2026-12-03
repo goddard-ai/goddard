@@ -837,8 +837,11 @@ impl ConnectionDispatchState {
         let mut blocked = [false; RequestPoolKind::COUNT];
         let mut can_continue = true;
 
-        for _ in 0..attempts {
+        for remaining in (1..=attempts).rev() {
             if deliver_errors && self.responses.len() >= MAX_PENDING_ADMISSION_ERRORS {
+                // The unvisited entries precede the blocked entries we already
+                // moved to the back. Restore their order before yielding.
+                self.pending.rotate_left(remaining);
                 break;
             }
             let Some(mut pending) = self.pending.pop_front() else {

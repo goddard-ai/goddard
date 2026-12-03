@@ -399,6 +399,78 @@ fn hosted_evaluations_leave_task_controls_responsive() {
     );
 }
 
+#[test]
+fn deferred_admissions_keep_their_order_when_the_error_buffer_fills() {
+    let (dispatcher, started, _release) = fixture();
+    let mut connection = ConnectionDispatchState::default();
+    let (outgoing, _replies) = unbounded();
+    let session_id = Uuid::new_v4();
+    let poll = Command::GetWhistleStatus;
+    let evaluation = Command::Evaluate {
+        state: serde_json::Value::Null,
+        questions: BTreeMap::new(),
+        feature: None,
+        timeout_secs: None,
+    };
+    let mut submit = |command| {
+        let request_id = Uuid::new_v4();
+        assert!(dispatcher.dispatch_from_connection(
+            Request {
+                request_id,
+                session_id,
+                runtime_id: Uuid::nil(),
+                command,
+            },
+            RequestReplies::detached(outgoing.clone()),
+            0,
+            None,
+            &mut connection,
+            128,
+        ));
+        request_id
+    };
+
+    for (command, workers, slots) in [
+        (&poll, 1, WHISTLE_STATUS_QUEUE),
+        (&evaluation, EVALUATION_WORKERS, EVALUATION_QUEUE),
+    ] {
+        for _ in 0..workers {
+            submit(command.clone());
+            started.recv_timeout(Duration::from_secs(1)).unwrap();
+        }
+        for _ in 0..slots {
+            submit(command.clone());
+        }
+    }
+
+    let first = submit(poll.clone());
+    let expired = submit(evaluation);
+    let second = submit(poll);
+    assert_eq!(connection.pending.len(), 3);
+    assert_eq!(connection.pending[1].request_id, expired);
+    // Simulate expiry while visiting the second entry in a retry pass.
+    connection.pending[1].deadline = Instant::now();
+    for _ in 1..MAX_PENDING_ADMISSION_ERRORS {
+        connection.responses.push_back(ServerMessage::Response {
+            request_id: Uuid::new_v4(),
+            outcome: ResponseOutcome::Ok {
+                payload: ResponsePayload::Ack,
+            },
+        });
+    }
+
+    assert!(connection.retry_pending(&dispatcher, &dispatcher.hub, true));
+    assert_eq!(connection.responses.len(), MAX_PENDING_ADMISSION_ERRORS);
+    assert_eq!(
+        connection
+            .pending
+            .iter()
+            .map(|pending| pending.request_id)
+            .collect::<Vec<_>>(),
+        [first, second],
+    );
+}
+
 fn assert_backlog_leaves_workspace_and_health_responsive(command: Command, workers: usize) {
     let (dispatcher, started, release) = fixture();
     let (outgoing, replies) = unbounded();
