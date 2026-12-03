@@ -70,6 +70,8 @@ const PROJECT_FILE_INDEX_WORKERS: usize = 2;
 const PROJECT_FILE_INDEX_QUEUE: usize = 16;
 const ARCHIVE_SNAPSHOT_WORKERS: usize = 2;
 const ARCHIVE_SNAPSHOT_QUEUE: usize = 24;
+const ARCHIVE_PREVIEW_WORKERS: usize = 2;
+const ARCHIVE_PREVIEW_QUEUE: usize = 8;
 const WORKTREE_REMOVAL_WORKERS: usize = 2;
 const WORKTREE_REMOVAL_QUEUE: usize = 16;
 const TURN_CHECKPOINT_WORKERS: usize = 2;
@@ -654,10 +656,11 @@ enum RequestPoolKind {
     WorktreeRemoval,
     TurnCheckpoint,
     NotificationPoll,
+    ArchivePreview,
 }
 
 impl RequestPoolKind {
-    const COUNT: usize = Self::NotificationPoll as usize + 1;
+    const COUNT: usize = Self::ArchivePreview as usize + 1;
 
     fn pool(self, dispatcher: &RequestDispatcher) -> &IndependentRequestPool {
         match self {
@@ -674,6 +677,7 @@ impl RequestPoolKind {
             Self::ResourceCleanup => &dispatcher.resource_cleanup_requests,
             Self::ResourceInventory => &dispatcher.resource_inventory_requests,
             Self::ArchiveSnapshot => &dispatcher.archive_snapshot_requests,
+            Self::ArchivePreview => &dispatcher.archive_previews,
             Self::WorktreeRemoval => &dispatcher.worktree_removals,
             Self::TurnCheckpoint => &dispatcher.turn_checkpoints,
             Self::NotificationPoll => &dispatcher.notification_polls,
@@ -1790,6 +1794,7 @@ struct RequestDispatcher {
     resource_cleanup_requests: IndependentRequestPool,
     resource_inventory_requests: IndependentRequestPool,
     archive_snapshot_requests: IndependentRequestPool,
+    archive_previews: IndependentRequestPool,
     worktree_removals: IndependentRequestPool,
     turn_checkpoints: IndependentRequestPool,
     notification_polls: IndependentRequestPool,
@@ -2525,6 +2530,11 @@ impl RequestDispatcher {
                 ARCHIVE_SNAPSHOT_WORKERS,
                 ARCHIVE_SNAPSHOT_QUEUE,
             ),
+            archive_previews: IndependentRequestPool::lazy(
+                "archive-preview",
+                ARCHIVE_PREVIEW_WORKERS,
+                ARCHIVE_PREVIEW_QUEUE,
+            ),
             worktree_removals: IndependentRequestPool::lazy(
                 "worktree-removal",
                 WORKTREE_REMOVAL_WORKERS,
@@ -2884,6 +2894,16 @@ impl RequestDispatcher {
         ) {
             // The dormant sweep checks eligibility before taking its snapshot.
             RequestPoolKind::ArchiveSnapshot
+        } else if matches!(
+            &request.command,
+            Command::Workspace {
+                operation: WorkspaceOperation::InspectArchivePreview {
+                    eligibility_only: false,
+                    ..
+                }
+            }
+        ) {
+            RequestPoolKind::ArchivePreview
         } else if matches!(
             &request.command,
             Command::Workspace {

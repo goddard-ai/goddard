@@ -113,6 +113,20 @@ fn dormant_archive_checks_leave_foreground_git_responsive() {
 }
 
 #[test]
+fn manual_archive_previews_leave_new_turns_and_health_responsive() {
+    assert_backlog_leaves_workspace_and_health_responsive(
+        Command::Workspace {
+            operation: WorkspaceOperation::InspectArchivePreview {
+                cwd: "held-worktree".into(),
+                base: None,
+                eligibility_only: false,
+            },
+        },
+        ARCHIVE_PREVIEW_WORKERS,
+    );
+}
+
+#[test]
 fn worktree_removals_leave_workspace_and_health_responsive() {
     assert_backlog_leaves_workspace_and_health_responsive(
         Command::Workspace {
