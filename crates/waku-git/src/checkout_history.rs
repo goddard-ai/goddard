@@ -17,9 +17,8 @@ const MAX_GRAPH_METADATA_BYTES: u64 = 1024 * 1024;
 pub struct CheckoutHistoryState {
     common_dir: PathBuf,
     git_dir: PathBuf,
-    head: Option<String>,
+    head: String,
     branch: Option<String>,
-    has_remote: bool,
     refs: String,
     base: Option<(String, String)>,
     shallow: Option<Vec<u8>>,
@@ -33,31 +32,32 @@ impl CheckoutHistoryState {
     /// `None` means there is no configured remote or no HEAD commit: history
     /// is immediately zero and does not need a retained cache entry.
     pub fn read(cwd: &Path, recorded_base: Option<&str>) -> anyhow::Result<Option<Self>> {
-        let has_remote = !complete_git_stdout(cwd, &["remote"])?.is_empty();
-        if !has_remote {
+        if complete_git_stdout(cwd, &["remote"])?.is_empty() {
             return Ok(None);
         }
-        let head =
-            complete_git_optional_stdout(cwd, &["rev-parse", "--verify", "--quiet", "HEAD"])?;
-        if head.is_none() {
-            return Ok(None);
-        }
-        let directories = complete_git_stdout(
+        let Some(identity) = complete_git_optional_stdout(
             cwd,
             &[
                 "rev-parse",
                 "--path-format=absolute",
                 "--git-common-dir",
                 "--git-dir",
+                "--verify",
+                "--quiet",
+                "HEAD",
             ],
-        )?;
-        let mut directories = directories.lines();
-        let common_dir = directories
+        )?
+        else {
+            return Ok(None);
+        };
+        let mut identity = identity.lines();
+        let common_dir = identity
             .next()
             .context("Git returned no common directory")?;
-        let git_dir = directories
+        let git_dir = identity
             .next()
             .context("Git returned no worktree directory")?;
+        let head = identity.next().context("Git returned no HEAD")?.to_owned();
         let common_dir = dunce::canonicalize(common_dir)
             .context("could not resolve the common Git directory")?;
         let git_dir =
@@ -79,16 +79,12 @@ impl CheckoutHistoryState {
                 "refs/replace",
             ],
         )?;
-        let base = if has_remote && head.is_some() {
-            crate::git_panel::land_base(cwd, recorded_base)?
-                .map(|base| {
-                    let oid = complete_git_stdout(cwd, &["rev-parse", "--verify", &base])?;
-                    Ok::<_, anyhow::Error>((base, oid))
-                })
-                .transpose()?
-        } else {
-            None
-        };
+        let base = crate::git_panel::land_base(cwd, recorded_base)?
+            .map(|base| {
+                let oid = complete_git_stdout(cwd, &["rev-parse", "--verify", &base])?;
+                Ok::<_, anyhow::Error>((base, oid))
+            })
+            .transpose()?;
         let shallow = graph_metadata(&common_dir.join("shallow"))?;
         let grafts = graph_metadata(&common_dir.join("info/grafts"))?;
         Ok(Some(Self {
@@ -96,7 +92,6 @@ impl CheckoutHistoryState {
             git_dir,
             head,
             branch,
-            has_remote,
             refs,
             base,
             shallow,
@@ -110,7 +105,7 @@ impl CheckoutHistoryState {
         std::mem::size_of::<Self>()
             + self.common_dir.as_os_str().len()
             + self.git_dir.as_os_str().len()
-            + self.head.as_ref().map_or(0, String::capacity)
+            + self.head.capacity()
             + self.branch.as_ref().map_or(0, String::capacity)
             + self.refs.capacity()
             + self
@@ -225,6 +220,9 @@ mod host_tests {
             );
         }
 
+        git(&repo.0, &["symbolic-ref", "HEAD", "refs/heads/unborn"]);
+        assert!(CheckoutHistoryState::read(&repo.0, None).unwrap().is_none());
+        git(&repo.0, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         git(&repo.0, &["remote", "remove", "origin"]);
         assert!(CheckoutHistoryState::read(&repo.0, None).unwrap().is_none());
     }

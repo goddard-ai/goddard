@@ -1,0 +1,1 @@
+- Git status badges refresh with less delay when several tasks are visible.
