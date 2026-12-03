@@ -8,16 +8,18 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use waku_exec::capture::{CaptureOptions, OutputLimit, capture};
 use waku_protocol::composer::{CommandScope, SlashCommand};
 use waku_protocol::model::ProviderKind;
 
 const CLI_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_CAPTURE_BYTES: usize = 4 * 1024 * 1024;
+const PROBE_REPLY_QUEUE: usize = 8;
 const COMMAND_CATALOG_CAP: usize = 500;
 
 /// Discover the command surface the installed CLI can expose without creating
@@ -74,6 +76,7 @@ fn discover_claude(binary: &Path, project_root: &Path) -> Option<Vec<SlashComman
 }
 
 fn discover_codex(binary: &Path, project_root: &Path) -> Option<Vec<SlashCommand>> {
+    let deadline = Instant::now() + CLI_PROBE_TIMEOUT;
     let mut command = crate::command_env::command(binary);
     command
         .args(["app-server", "--listen", "stdio://"])
@@ -95,7 +98,7 @@ fn discover_codex(binary: &Path, project_root: &Path) -> Option<Vec<SlashCommand
         return None;
     };
     let stderr_reader = drain_stderr(stderr);
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = mpsc::sync_channel(PROBE_REPLY_QUEUE);
     let reader = thread::spawn(move || read_json_lines(stdout, tx));
 
     let initialize = json!({
@@ -111,10 +114,9 @@ fn discover_codex(binary: &Path, project_root: &Path) -> Option<Vec<SlashCommand
         }
     });
     let commands = if write_json_line(&mut stdin, &initialize).is_ok()
-        && recv_rpc_response(&rx, 0, CLI_PROBE_TIMEOUT).is_some()
+        && recv_matching(&rx, deadline, |value| response_id(value) == Some(0)).is_some()
         && write_json_line(&mut stdin, &json!({"method": "initialized", "params": {}})).is_ok()
     {
-        let mut commands = Vec::new();
         // Codex does not publish a TUI command registry, but it does publish
         // the effective feature set backing the native commands Goddard bridges.
         // Availability therefore comes from the installed CLI/config rather
@@ -124,27 +126,40 @@ fn discover_codex(binary: &Path, project_root: &Path) -> Option<Vec<SlashCommand
             "id": 1,
             "params": {"cursor": null, "limit": COMMAND_CATALOG_CAP, "threadId": null}
         });
-        if write_json_line(&mut stdin, &feature_request).is_ok()
-            && let Some(value) = recv_rpc_response(&rx, 1, CLI_PROBE_TIMEOUT)
-        {
-            commands.extend(parse_codex_command_features(&value));
-        }
-
         let cwd = project_root.to_string_lossy();
-        let request = json!({
+        let skills_request = json!({
             "method": "skills/list",
             "id": 2,
             "params": {"cwds": [cwd.as_ref()]}
         });
-        if write_json_line(&mut stdin, &request).is_ok() {
-            if let Some(value) = recv_rpc_response(&rx, 2, CLI_PROBE_TIMEOUT) {
-                commands.extend(parse_codex_skills(&value, project_root));
+        // The reads are independent. Send both before awaiting either so a
+        // slow feature registry cannot prevent the skills read from starting.
+        let mut features_pending = write_json_line(&mut stdin, &feature_request).is_ok();
+        let mut skills_pending = write_json_line(&mut stdin, &skills_request).is_ok();
+        let mut features = Vec::new();
+        let mut skills = Vec::new();
+        while features_pending || skills_pending {
+            let Some(value) = recv_matching(&rx, deadline, |value| match response_id(value) {
+                Some(1) => features_pending,
+                Some(2) => skills_pending,
+                _ => false,
+            }) else {
+                break;
+            };
+            if response_id(&value) == Some(1) {
+                features = parse_codex_command_features(&value);
+                features_pending = false;
+            } else {
+                skills = parse_codex_skills(&value, project_root);
+                skills_pending = false;
             }
         }
-        Some(commands)
+        features.extend(skills);
+        Some(features)
     } else {
         None
     };
+    drop(rx);
     terminate_child(&mut child);
     drop(stdin);
     let _ = reader.join();
@@ -423,28 +438,20 @@ fn command(
 
 fn capture_json(binary: &Path, args: &[&str], cwd: &Path) -> Option<Value> {
     let mut command = crate::command_env::command(binary);
-    command
-        .args(args)
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let mut child = crate::sandbox::spawn(command.command_ref(), None).ok()?;
-    let Some(stdout) = child.stdout.take() else {
-        terminate_child(&mut child);
-        return None;
-    };
-    let Some(stderr) = child.stderr.take() else {
-        terminate_child(&mut child);
-        return None;
-    };
-    let stderr_reader = drain_stderr(stderr);
-    let reader = thread::spawn(move || read_bounded(stdout, MAX_CAPTURE_BYTES));
-    let success = wait_for_child(&mut child, CLI_PROBE_TIMEOUT);
-    let output = reader.join().ok().flatten()?;
-    let _ = stderr_reader.join();
-    success
-        .then(|| serde_json::from_slice(&output).ok())
+    let output = capture(
+        command.args(args).current_dir(cwd),
+        CaptureOptions {
+            deadline: Instant::now() + CLI_PROBE_TIMEOUT,
+            stdout: OutputLimit::Exact(MAX_CAPTURE_BYTES),
+            stderr: OutputLimit::Prefix(8 * 1024),
+        },
+        None,
+    )
+    .ok()?;
+    output
+        .status
+        .success()
+        .then(|| serde_json::from_slice(&output.stdout).ok())
         .flatten()
 }
 
@@ -458,6 +465,7 @@ fn probe_json_lines(
     matches: impl Fn(&Value) -> bool,
     env: &[(&str, &str)],
 ) -> Option<Value> {
+    let deadline = Instant::now() + timeout;
     let mut command = crate::command_env::command(binary);
     command
         .args(args)
@@ -480,14 +488,15 @@ fn probe_json_lines(
         return None;
     };
     let stderr_reader = drain_stderr(stderr);
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = mpsc::sync_channel(PROBE_REPLY_QUEUE);
     let reader = thread::spawn(move || read_json_lines(stdout, tx));
     let result = if stdin.write_all(input).is_ok() && stdin.flush().is_ok() {
         drop(stdin);
-        recv_matching(&rx, timeout, matches)
+        recv_matching(&rx, deadline, matches)
     } else {
         None
     };
+    drop(rx);
     terminate_child(&mut child);
     let _ = reader.join();
     let _ = stderr_reader.join();
@@ -500,12 +509,20 @@ fn drain_stderr(stderr: Box<dyn Read + Send>) -> thread::JoinHandle<()> {
     })
 }
 
-fn read_json_lines(reader: impl Read, tx: mpsc::Sender<Value>) {
-    for line in BufReader::new(reader).lines().map_while(Result::ok) {
-        if line.len() > MAX_CAPTURE_BYTES {
-            continue;
+fn read_json_lines(reader: impl Read, tx: SyncSender<Value>) {
+    let mut reader = BufReader::new(reader.take((MAX_CAPTURE_BYTES + 1) as u64));
+    let mut line = Vec::new();
+    let mut remaining = MAX_CAPTURE_BYTES;
+    loop {
+        line.clear();
+        let Ok(read) = reader.read_until(b'\n', &mut line) else {
+            break;
+        };
+        if read == 0 || read > remaining {
+            break;
         }
-        if let Ok(value) = serde_json::from_str(&line)
+        remaining -= read;
+        if let Ok(value) = serde_json::from_slice(&line)
             && tx.send(value).is_err()
         {
             break;
@@ -515,10 +532,9 @@ fn read_json_lines(reader: impl Read, tx: mpsc::Sender<Value>) {
 
 fn recv_matching(
     rx: &Receiver<Value>,
-    timeout: Duration,
+    deadline: Instant,
     matches: impl Fn(&Value) -> bool,
 ) -> Option<Value> {
-    let deadline = Instant::now() + timeout;
     loop {
         let remaining = deadline.checked_duration_since(Instant::now())?;
         let value = rx.recv_timeout(remaining).ok()?;
@@ -528,46 +544,14 @@ fn recv_matching(
     }
 }
 
-fn recv_rpc_response(rx: &Receiver<Value>, id: u64, timeout: Duration) -> Option<Value> {
-    recv_matching(rx, timeout, |value| {
-        value.get("id").and_then(Value::as_u64) == Some(id)
-    })
+fn response_id(value: &Value) -> Option<u64> {
+    value.get("id").and_then(Value::as_u64)
 }
 
 fn write_json_line(writer: &mut impl Write, value: &Value) -> std::io::Result<()> {
     serde_json::to_writer(&mut *writer, value)?;
     writer.write_all(b"\n")?;
     writer.flush()
-}
-
-fn read_bounded(mut reader: impl Read, limit: usize) -> Option<Vec<u8>> {
-    let mut output = Vec::new();
-    let mut chunk = [0_u8; 8192];
-    let mut exceeded = false;
-    loop {
-        let read = reader.read(&mut chunk).ok()?;
-        if read == 0 {
-            break;
-        }
-        let remaining = limit.saturating_sub(output.len());
-        output.extend_from_slice(&chunk[..read.min(remaining)]);
-        exceeded |= read > remaining;
-    }
-    (!exceeded).then_some(output)
-}
-
-fn wait_for_child(child: &mut crate::sandbox::DriverChild, timeout: Duration) -> bool {
-    let deadline = Instant::now() + timeout;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return status.success(),
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
-            Ok(None) | Err(_) => {
-                terminate_child(child);
-                return false;
-            }
-        }
-    }
 }
 
 fn terminate_child(child: &mut crate::sandbox::DriverChild) {
@@ -578,6 +562,16 @@ fn terminate_child(child: &mut crate::sandbox::DriverChild) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rpc_catalog_reader_bounds_stdout_and_preserves_complete_replies() {
+        let mut input = b"{\"id\":1}\n".to_vec();
+        input.extend(std::iter::repeat_n(b'x', MAX_CAPTURE_BYTES));
+        input.extend_from_slice(b"\n{\"id\":2}\n");
+        let (tx, rx) = mpsc::sync_channel(2);
+        read_json_lines(input.as_slice(), tx);
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), vec![json!({"id":1})]);
+    }
 
     #[test]
     fn parses_claude_initialization_metadata() {

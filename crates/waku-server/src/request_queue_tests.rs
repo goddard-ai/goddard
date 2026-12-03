@@ -39,6 +39,7 @@ impl Backend for SlowBackend {
                         operation: WorkspaceOperation::ListPullRequests { .. }
                             | WorkspaceOperation::FetchUpstream { .. }
                             | WorkspaceOperation::ListProjectFiles { .. }
+                            | WorkspaceOperation::DiscoverSlashCommands { .. }
                     }
             )
         {
@@ -280,6 +281,20 @@ fn provider_history_backlog_leaves_workspace_and_health_responsive() {
     assert_backlog_leaves_workspace_and_health_responsive(
         Command::RefreshSessionHistory,
         PROVIDER_HISTORY_WORKERS,
+    );
+}
+
+#[test]
+fn slash_catalog_backlog_leaves_workspace_and_health_responsive() {
+    assert_backlog_leaves_workspace_and_health_responsive(
+        Command::Workspace {
+            operation: WorkspaceOperation::DiscoverSlashCommands {
+                provider: ProviderKind::Amp,
+                project_root: "repository".into(),
+                binary_override: None,
+            },
+        },
+        SLASH_CATALOG_WORKERS,
     );
 }
 
