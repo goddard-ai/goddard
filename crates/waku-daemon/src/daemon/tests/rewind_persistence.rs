@@ -81,6 +81,32 @@ fn deferred_end_checkpoint_cannot_bind_to_a_replaced_turn() {
 }
 
 #[test]
+fn ending_checkpoint_returns_the_saved_result_for_a_cold_task() {
+    let root = std::env::temp_dir().join(format!("checkpoint-end-cold-{}", Uuid::new_v4()));
+    let (backend, session_id) = surface_test_backend(&root);
+    let cwd = root.join("repo");
+    assert!(!backend.task_state.lock().sessions[0].detail_loaded);
+
+    let checkpoint = backend
+        .capture_turn_checkpoint(cwd.clone(), session_id, 1, false, None)
+        .unwrap();
+    assert_eq!(checkpoint.status, CheckpointStatus::Unavailable);
+    assert_eq!(
+        backend.task_store.load_turn_checkpoint(session_id, 1).unwrap(),
+        Some(checkpoint.clone())
+    );
+    assert!(!backend.task_state.lock().sessions[0].detail_loaded);
+    assert_eq!(
+        backend
+            .capture_turn_checkpoint(cwd, session_id, 1, false, None)
+            .unwrap(),
+        checkpoint
+    );
+    drop(backend);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn rewind_to_beginning_keeps_the_task_and_options_after_reload() {
     let root = std::env::temp_dir().join(format!("rewind-persistence-{}", Uuid::new_v4()));
     let (backend, session_id) = surface_test_backend(&root);

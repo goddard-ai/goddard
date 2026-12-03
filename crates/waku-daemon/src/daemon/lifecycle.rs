@@ -962,10 +962,11 @@ impl WakuBackend {
             capture_started.elapsed()
         );
         let persist_started = std::time::Instant::now();
-        let checkpoint = self
+        let stored_checkpoint = self
             .task_store
-            .save_turn_checkpoint(session_id, turn_count, &identity, &checkpoint)?
-            .unwrap_or(checkpoint);
+            .save_turn_checkpoint(session_id, turn_count, &identity, &checkpoint)?;
+        let persisted = stored_checkpoint.is_some();
+        let checkpoint = stored_checkpoint.unwrap_or(checkpoint);
         let mut state = crate::checkpoint::lock_capture_mutex(&self.task_state)?;
         {
             let session = state
@@ -977,7 +978,7 @@ impl WakuBackend {
                 session.history_generation == identity.history_generation,
                 "checkpoint belongs to obsolete task history"
             );
-            {
+            if session.detail_loaded {
                 let turn = session
                     .turns
                     .iter_mut()
@@ -994,6 +995,10 @@ impl WakuBackend {
                     return Ok(existing.clone());
                 }
                 turn.checkpoint = Some(checkpoint.clone());
+            } else {
+                // A list-only session has no in-memory turn to update.
+                // The store already verified the identity before saving.
+                anyhow::ensure!(persisted, "checkpoint turn was removed or replaced");
             }
         }
         drop(state);
