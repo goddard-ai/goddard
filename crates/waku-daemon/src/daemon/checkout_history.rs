@@ -68,6 +68,9 @@ impl CheckoutHistoryCache {
             let Some(state) = CheckoutHistoryState::read(cwd, base)? else {
                 return Ok(0);
             };
+            if state.head_matches_remote_tip() {
+                return Ok(0);
+            }
             let key = Arc::new(state);
             self.get_or_compute(key.clone(), deadline, || key.count_if_unchanged(cwd, base))
         })
@@ -308,6 +311,31 @@ mod tests {
                 .unpushed_commits,
             ["session work"]
         );
+    }
+
+    #[test]
+    fn exact_remote_tip_skips_cold_history_work_and_ref_changes_restore_it() {
+        let repo = Repository::new();
+        let cache = CheckoutHistoryCache::default();
+        git(
+            &repo.0,
+            &["update-ref", "refs/remotes/origin/session", "HEAD"],
+        );
+        fs::write(repo.0.join("untracked.txt"), "dirty\n").unwrap();
+
+        let published = cache.inspect(&repo.0, None).unwrap().unwrap();
+        assert!(published.uncommitted_changes);
+        assert_eq!(published.unpushed_commits, 0);
+        assert!(cache.state.lock().entries.is_empty());
+
+        git(
+            &repo.0,
+            &["update-ref", "-d", "refs/remotes/origin/session"],
+        );
+        let local = cache.inspect(&repo.0, None).unwrap().unwrap();
+        assert!(local.uncommitted_changes);
+        assert_eq!(local.unpushed_commits, 1);
+        assert_eq!(cache.state.lock().entries.len(), 1);
     }
 
     #[test]

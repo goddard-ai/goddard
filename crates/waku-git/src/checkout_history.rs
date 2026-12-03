@@ -163,6 +163,15 @@ impl CheckoutHistoryState {
             + self.grafts.as_ref().map_or(0, Vec::capacity)
     }
 
+    /// A remote-tracking ref at HEAD excludes its entire history from the
+    /// checkout-only count, regardless of the selected landing base.
+    pub fn head_matches_remote_tip(&self) -> bool {
+        self.refs
+            .lines()
+            .filter_map(|line| line.strip_prefix("refs/remotes/"))
+            .any(|line| line.split('\0').nth(1) == Some(self.head.as_str()))
+    }
+
     /// A count is publishable only if the ref-dependent inputs remain the
     /// ones the caller used to identify it. Archive previews do not call this
     /// cache-facing API and continue to inspect their full subject list.
