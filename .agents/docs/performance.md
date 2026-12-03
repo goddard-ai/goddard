@@ -43,6 +43,8 @@ Read `requestPools` in the daemon's `daemon-stats.jsonl` to investigate slow
 requests from normal use. Samples are written about once a minute. Look at
 `workers`, `queued`, and `oldestWaitingMs` to identify a saturated pool. The
 oldest wait includes requests still trying to enter the execution queue.
+Optional pools report zero workers until their first submission starts them.
+The first submission's admission time includes worker startup.
 
 - `active` lists requests holding workers, with the current phase and elapsed
   time when a phase is instrumented.

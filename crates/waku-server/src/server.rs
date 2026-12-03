@@ -297,14 +297,54 @@ pub fn request_pool_snapshot() -> BTreeMap<String, waku_protocol::RequestPoolSam
 struct IndependentRequestPool {
     name: &'static str,
     jobs: Sender<PoolJob>,
+    lazy_workers: Option<LazyRequestWorkers>,
     deferred_count: Arc<AtomicUsize>,
     deferred_bytes: Arc<AtomicUsize>,
 }
 
+struct LazyRequestWorkers {
+    receiver: Mutex<Option<Receiver<PoolJob>>>,
+    count: usize,
+    started: OnceLock<()>,
+}
+
 impl IndependentRequestPool {
     fn new(name: &'static str, workers: usize, queue_capacity: usize) -> Self {
+        let (pool, receiver) = Self::register(name, queue_capacity);
+        pool.start_workers(receiver, workers);
+        pool
+    }
+
+    fn lazy(name: &'static str, workers: usize, queue_capacity: usize) -> Self {
+        let (mut pool, receiver) = Self::register(name, queue_capacity);
+        pool.lazy_workers = Some(LazyRequestWorkers {
+            receiver: Mutex::new(Some(receiver)),
+            count: workers,
+            started: OnceLock::new(),
+        });
+        pool
+    }
+
+    fn register(name: &'static str, queue_capacity: usize) -> (Self, Receiver<PoolJob>) {
         let (jobs, receiver) = bounded::<PoolJob>(queue_capacity);
+        request_pools()
+            .lock()
+            .insert(name.to_owned(), (RequestPoolStats::default(), jobs.clone()));
+        (
+            Self {
+                name,
+                jobs,
+                lazy_workers: None,
+                deferred_count: Arc::new(AtomicUsize::new(0)),
+                deferred_bytes: Arc::new(AtomicUsize::new(0)),
+            },
+            receiver,
+        )
+    }
+
+    fn start_workers(&self, receiver: Receiver<PoolJob>, workers: usize) {
         let mut started_workers = 0;
+        let name = self.name;
         for index in 0..workers {
             let receiver = receiver.clone();
             let pool_name = name.to_owned();
@@ -397,18 +437,19 @@ impl IndependentRequestPool {
                 started_workers += 1;
             }
         }
-        let stats = RequestPoolStats {
-            workers: started_workers,
-            ..RequestPoolStats::default()
-        };
-        request_pools()
-            .lock()
-            .insert(name.to_owned(), (stats, jobs.clone()));
-        Self {
-            name,
-            jobs,
-            deferred_count: Arc::new(AtomicUsize::new(0)),
-            deferred_bytes: Arc::new(AtomicUsize::new(0)),
+        if let Some((stats, jobs)) = request_pools().lock().get_mut(name)
+            && jobs.same_channel(&self.jobs)
+        {
+            stats.workers = started_workers;
+        }
+    }
+
+    fn start_lazy_workers(&self) {
+        if let Some(lazy) = &self.lazy_workers {
+            lazy.started.get_or_init(|| {
+                let receiver = lazy.receiver.lock().take().expect("new pool has a receiver");
+                self.start_workers(receiver, lazy.count);
+            });
         }
     }
 
@@ -483,6 +524,10 @@ impl IndependentRequestPool {
             .waiting
             .insert(submission.sequence, submission.started);
         job.submission = Some(submission);
+        drop(pools);
+        // Start optional workers inside the first submission's admission time.
+        // Every submitting connection waits for the same one-time startup.
+        self.start_lazy_workers();
         submission
     }
 
@@ -2449,63 +2494,63 @@ impl RequestDispatcher {
             ),
             // Full status and fresh device claims can wait for host inventory.
             // Lease operations do not need that observation.
-            resource_inventory_requests: IndependentRequestPool::new(
+            resource_inventory_requests: IndependentRequestPool::lazy(
                 "resource-inventory",
                 1,
                 RESOURCE_INVENTORY_QUEUE,
             ),
             // Bulk archive captures can walk and hash entire worktrees. Keep
             // their backlog out of the queue used for interactive Git work.
-            archive_snapshot_requests: IndependentRequestPool::new(
+            archive_snapshot_requests: IndependentRequestPool::lazy(
                 "archive-snapshot",
                 ARCHIVE_SNAPSHOT_WORKERS,
                 ARCHIVE_SNAPSHOT_QUEUE,
             ),
             // Sidebar polling waits on GitHub. Keep that wait out of the
             // capacity shared by interactive workspace operations.
-            pull_request_lookups: IndependentRequestPool::new(
+            pull_request_lookups: IndependentRequestPool::lazy(
                 "pull-request-lookup",
                 PULL_REQUEST_LOOKUP_WORKERS,
                 PULL_REQUEST_LOOKUP_QUEUE,
             ),
-            project_file_indexes: IndependentRequestPool::new(
+            project_file_indexes: IndependentRequestPool::lazy(
                 "project-file-index",
                 PROJECT_FILE_INDEX_WORKERS,
                 PROJECT_FILE_INDEX_QUEUE,
             ),
-            upstream_fetches: IndependentRequestPool::new(
+            upstream_fetches: IndependentRequestPool::lazy(
                 "upstream-fetch",
                 UPSTREAM_FETCH_WORKERS,
                 UPSTREAM_FETCH_QUEUE,
             ),
             // A usage refresh can wait on a provider even when no task is active.
-            provider_usage: IndependentRequestPool::new(
+            provider_usage: IndependentRequestPool::lazy(
                 "provider-usage",
                 PROVIDER_USAGE_WORKERS,
                 PROVIDER_USAGE_QUEUE,
             ),
-            provider_probes: IndependentRequestPool::new(
+            provider_probes: IndependentRequestPool::lazy(
                 "provider-probe",
                 PROVIDER_PROBE_WORKERS,
                 PROVIDER_PROBE_QUEUE,
             ),
-            provider_versions: IndependentRequestPool::new(
+            provider_versions: IndependentRequestPool::lazy(
                 "provider-version",
                 PROVIDER_VERSION_WORKERS,
                 PROVIDER_VERSION_QUEUE,
             ),
-            provider_history_refreshes: IndependentRequestPool::new(
+            provider_history_refreshes: IndependentRequestPool::lazy(
                 "provider-history",
                 PROVIDER_HISTORY_WORKERS,
                 PROVIDER_HISTORY_QUEUE,
             ),
-            slash_catalogs: IndependentRequestPool::new(
+            slash_catalogs: IndependentRequestPool::lazy(
                 "slash-catalog",
                 SLASH_CATALOG_WORKERS,
                 SLASH_CATALOG_QUEUE,
             ),
             // A cold model check reads and hashes the model from disk.
-            whistle_status_requests: IndependentRequestPool::new(
+            whistle_status_requests: IndependentRequestPool::lazy(
                 "whistle-status",
                 1,
                 WHISTLE_STATUS_QUEUE,
@@ -5059,6 +5104,39 @@ mod tests {
         queued_rx
             .recv_timeout(Duration::from_secs(1))
             .expect("the queued request should run after capacity frees");
+    }
+
+    #[test]
+    fn lazy_request_pool_starts_once_for_concurrent_first_submissions() {
+        let pool = IndependentRequestPool::lazy("lazy-start-test", 2, 2);
+        let workers = || request_pools().lock()[pool.name].0.workers;
+        assert_eq!(workers(), 0);
+        let (started_tx, started_rx) = crossbeam_channel::unbounded();
+        let (release_tx, release_rx) = crossbeam_channel::unbounded();
+        let gate = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                let started_tx = started_tx.clone();
+                let release_rx = release_rx.clone();
+                let pool = &pool;
+                let gate = &gate;
+                scope.spawn(move || {
+                    gate.wait();
+                    pool.try_submit(test_job("first", move || {
+                        started_tx.send(()).unwrap();
+                        let _ = release_rx.recv();
+                    }))
+                    .unwrap();
+                });
+            }
+        });
+        assert_eq!(workers(), 2);
+        for _ in 0..2 {
+            started_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        }
+        for _ in 0..2 {
+            release_tx.send(()).unwrap();
+        }
     }
 
     #[test]
