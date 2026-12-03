@@ -27,7 +27,7 @@ pub use waku_protocol::git::{
 };
 
 /// Inspect branch metadata, upstream divergence, and worktree change counts.
-/// Use [`inspect_metadata`] for branch pickers and labels that need no counts.
+/// Use [`inspect_metadata`] for branch pickers that need no counts.
 pub fn inspect(cwd: &Path) -> anyhow::Result<Option<BranchSnapshot>> {
     crate::process::with_deadline(
         std::time::Instant::now() + crate::process::READ_TIMEOUT,
@@ -90,15 +90,35 @@ fn branch_identity(cwd: &Path) -> anyhow::Result<(Option<String>, Option<String>
 pub fn inspect_metadata(cwd: &Path) -> anyhow::Result<Option<BranchMetadata>> {
     crate::process::with_deadline(
         std::time::Instant::now() + crate::process::READ_TIMEOUT,
-        || inspect_metadata_inner(cwd),
+        || inspect_metadata_inner(cwd, false),
     )
 }
 
-fn inspect_metadata_inner(cwd: &Path) -> anyhow::Result<Option<BranchMetadata>> {
+/// Resolve the checkout identity for a label without enumerating refs or
+/// reading remotes. The other branch metadata fields are absent.
+pub fn inspect_identity(cwd: &Path) -> anyhow::Result<Option<BranchMetadata>> {
+    crate::process::with_deadline(
+        std::time::Instant::now() + crate::process::READ_TIMEOUT,
+        || inspect_metadata_inner(cwd, true),
+    )
+}
+
+fn inspect_metadata_inner(cwd: &Path, identity_only: bool) -> anyhow::Result<Option<BranchMetadata>> {
     let Some(repository) = repository_root(cwd)? else {
         return Ok(None);
     };
     let (current, detached_head) = branch_identity(cwd)?;
+    if identity_only {
+        return Ok(Some(BranchMetadata {
+            repository,
+            current,
+            detached_head,
+            default_branch: None,
+            remote_default: None,
+            origin_url: None,
+            branches: Vec::new(),
+        }));
+    }
 
     // `%(worktreepath)` is empty for an available branch and points at the
     // owning checkout otherwise. A NUL separates it from the branch name so
@@ -685,12 +705,16 @@ mod host_tests {
         let root = std::env::temp_dir().join(format!("waku-branch-metadata-{}", Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
         assert_eq!(inspect_metadata(&root).unwrap(), None);
+        assert_eq!(inspect_identity(&root).unwrap(), None);
         run_git(&root, &["init", "-b", "main"]);
         let unborn = inspect_metadata(&root).unwrap().unwrap();
         assert_eq!(unborn.current.as_deref(), Some("main"));
         assert_eq!(unborn.default_branch.as_deref(), Some("main"));
         assert!(unborn.detached_head.is_none());
         assert!(unborn.branches.is_empty());
+        let identity = inspect_identity(&root).unwrap().unwrap();
+        assert_eq!(identity.repository, unborn.repository);
+        assert_eq!(identity.display_branch(), unborn.display_branch());
         fs::remove_dir_all(&root).unwrap();
 
         let repository = repository();
@@ -699,6 +723,8 @@ mod host_tests {
         assert!(detached.current.is_none());
         assert_eq!(detached.display_branch(), detached.detached_head.as_deref());
         assert!(detached.detached_head.is_some());
+        let identity = inspect_identity(&repository).unwrap().unwrap();
+        assert_eq!(identity.display_branch(), detached.display_branch());
         fs::remove_dir_all(repository).unwrap();
     }
 
@@ -708,7 +734,12 @@ mod host_tests {
         const CHILD_KIND: &str = "GODDARD_TEST_BRANCH_INSPECTION_KIND";
         if let Some(repository) = std::env::var_os(CHILD_REPOSITORY) {
             let repository = PathBuf::from(repository);
-            if std::env::var(CHILD_KIND).unwrap() == "metadata" {
+            let kind = std::env::var(CHILD_KIND).unwrap();
+            if kind == "identity" {
+                let snapshot = inspect_identity(&repository).unwrap().unwrap();
+                assert_eq!(snapshot.display_branch(), Some("main"));
+                assert!(snapshot.branches.is_empty());
+            } else if kind == "metadata" {
                 let snapshot = inspect_metadata(&repository).unwrap().unwrap();
                 assert_eq!(snapshot.current.as_deref(), Some("main"));
                 assert!(
@@ -734,7 +765,7 @@ mod host_tests {
         );
         fs::write(repository.join("README.md"), "main\nmodified\n").unwrap();
         fs::write(repository.join("untracked.txt"), "untracked\n").unwrap();
-        for kind in ["metadata", "upstream"] {
+        for kind in ["identity", "metadata", "upstream"] {
             let trace = repository.join(format!(".git/{kind}-trace.jsonl"));
             // Keep Git's tracing environment inside a child test process so
             // parallel tests do not mutate or observe process-global state.
@@ -778,7 +809,9 @@ mod host_tests {
                     .any(|command| matches!(command.as_str(), "diff" | "ls-files" | "status")),
                 "{kind} inspected worktree contents: {commands:?}"
             );
-            if kind == "metadata" {
+            if kind == "identity" {
+                assert_eq!(commands, ["rev-parse", "branch"]);
+            } else if kind == "metadata" {
                 assert!(!commands.iter().any(|command| command == "rev-list"));
             } else {
                 assert!(commands.iter().any(|command| command == "rev-list"));

@@ -3575,6 +3575,7 @@ impl Waku {
                             let branch = match workspace.request(
                                 waku_client::WorkspaceOperation::InspectBranchMetadata {
                                     cwd: path.clone(),
+                                    identity_only: true,
                                 },
                             ) {
                                 Ok(waku_client::WorkspaceResult::BranchMetadata {
@@ -3826,6 +3827,7 @@ impl Waku {
                                     let resolved_branch = match workspace.request(
                                         waku_client::WorkspaceOperation::InspectBranchMetadata {
                                             cwd: cwd.clone(),
+                                            identity_only: true,
                                         },
                                     ) {
                                         Ok(waku_client::WorkspaceResult::BranchMetadata {

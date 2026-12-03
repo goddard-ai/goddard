@@ -1556,6 +1556,7 @@ impl Waku {
                 .spawn(async move {
                     client.request(waku_client::WorkspaceOperation::InspectBranchMetadata {
                         cwd: workspace,
+                        identity_only: false,
                     })
                 })
                 .await;

@@ -791,6 +791,7 @@ impl Waku {
                                     || match workspace.request(
                                         waku_client::WorkspaceOperation::InspectBranchMetadata {
                                             cwd: cwd.clone(),
+                                            identity_only: true,
                                         },
                                     ) {
                                         Ok(waku_client::WorkspaceResult::BranchMetadata {
@@ -2160,7 +2161,10 @@ impl Waku {
                     let WorkspaceResult::BranchMetadata {
                         snapshot: Some(metadata),
                     } = workspace
-                        .request(WorkspaceOperation::InspectBranchMetadata { cwd: cwd.clone() })?
+                        .request(WorkspaceOperation::InspectBranchMetadata {
+                            cwd: cwd.clone(),
+                            identity_only: false,
+                        })?
                     else {
                         anyhow::bail!("terminal is not in a Git checkout");
                     };

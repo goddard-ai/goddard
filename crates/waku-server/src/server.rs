@@ -4558,6 +4558,10 @@ fn workspace_operation_kind(operation: &WorkspaceOperation) -> &'static str {
         WorkspaceOperation::ArchiveProjectlessWorkspace { .. } => "archiveProjectlessWorkspace",
         WorkspaceOperation::RestoreProjectlessWorkspace { .. } => "restoreProjectlessWorkspace",
         WorkspaceOperation::DeleteProjectlessWorkspace { .. } => "deleteProjectlessWorkspace",
+        WorkspaceOperation::InspectBranchMetadata {
+            identity_only: true,
+            ..
+        } => "inspectBranchMetadata:identity",
         WorkspaceOperation::InspectBranchMetadata { .. } => "inspectBranchMetadata",
         WorkspaceOperation::InspectUpstreamStatus { .. } => "inspectUpstreamStatus",
         WorkspaceOperation::InspectBranches { .. } => "inspectBranches",

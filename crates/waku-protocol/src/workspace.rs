@@ -840,6 +840,9 @@ pub enum WorkspaceOperation {
     InspectBranchMetadata {
         #[ts(type = "string")]
         cwd: PathBuf,
+        /// Only repository, current branch, and detached HEAD are needed.
+        #[serde(default, skip_serializing_if = "crate::model::is_false")]
+        identity_only: bool,
     },
     /// Checkout identity and upstream divergence without worktree scans.
     InspectUpstreamStatus {

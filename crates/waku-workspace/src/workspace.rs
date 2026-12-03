@@ -223,9 +223,15 @@ pub fn execute(operation: WorkspaceOperation, qa_branch: &str) -> anyhow::Result
             crate::projectless::remove_workspace(&path)?;
             WorkspaceResult::Ack
         }
-        WorkspaceOperation::InspectBranchMetadata { cwd } => WorkspaceResult::BranchMetadata {
-            snapshot: crate::git_branch::inspect_metadata(&cwd)?,
-        },
+        WorkspaceOperation::InspectBranchMetadata { cwd, identity_only } => {
+            WorkspaceResult::BranchMetadata {
+                snapshot: if identity_only {
+                    crate::git_branch::inspect_identity(&cwd)?
+                } else {
+                    crate::git_branch::inspect_metadata(&cwd)?
+                },
+            }
+        }
         WorkspaceOperation::InspectUpstreamStatus { cwd } => WorkspaceResult::UpstreamStatus {
             snapshot: crate::git_branch::inspect_upstream(&cwd)?,
         },
