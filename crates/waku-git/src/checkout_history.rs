@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, bail};
 
 use crate::git_commit::{
-    checkout_only_subjects_at, complete_git_optional_stdout, complete_git_stdout,
+    CheckoutHistoryBase, checkout_only_subjects_at, complete_git_optional_stdout,
+    complete_git_stdout,
 };
 
 const MAX_GRAPH_METADATA_BYTES: u64 = 1024 * 1024;
@@ -180,9 +181,12 @@ impl CheckoutHistoryState {
         cwd: &Path,
         recorded_base: Option<&str>,
     ) -> anyhow::Result<u64> {
-        let count = checkout_only_subjects_at(cwd, &self.head, || {
-            Ok(self.base.as_ref().map(|(_, oid)| oid.clone()))
-        })?
+        let count = checkout_only_subjects_at(
+            cwd,
+            &self.head,
+            self.branch.as_deref(),
+            CheckoutHistoryBase::Resolved(self.base.as_ref().map(|(_, oid)| oid.as_str())),
+        )?
         .len() as u64;
         if Some(self) != Self::read(cwd, recorded_base)?.as_ref() {
             bail!("repository refs changed while inspecting checkout history; retry shortly");
@@ -306,6 +310,20 @@ mod host_tests {
         git(&repo.0, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         git(&repo.0, &["remote", "remove", "origin"]);
         assert!(CheckoutHistoryState::read(&repo.0, None).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_same_named_tag_does_not_make_the_checkout_branch_a_safety_ref() {
+        let repo = Repository::new();
+        git(&repo.0, &["tag", "session", "main"]);
+        let state = CheckoutHistoryState::read(&repo.0, Some("main"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(state.count_if_unchanged(&repo.0, Some("main")).unwrap(), 1);
+        let preview = crate::git_commit::archive_preview(&repo.0, Some("main"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(preview.unpushed_commits, ["session work"]);
     }
 
     #[test]

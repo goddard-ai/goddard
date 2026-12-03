@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, anyhow, bail};
 use uuid::Uuid;
 
+use crate::process::CaptureError;
+
 pub use waku_base::ansi::strip_ansi;
 pub use waku_protocol::git::{
     AgentInvocation, ArchivePreview, CheckoutStatus, CommitSnapshot as Snapshot, StatusEntry,
@@ -261,39 +263,97 @@ pub(crate) fn checkout_only_subjects(
     {
         return Ok(Vec::new());
     }
-    checkout_only_subjects_at(cwd, "HEAD", || crate::git_panel::land_base(cwd, base))
+    checkout_only_subjects_at(
+        cwd,
+        "HEAD",
+        complete_git_optional_stdout(cwd, &["symbolic-ref", "-q", "HEAD"])?.as_deref(),
+        CheckoutHistoryBase::Resolve(base),
+    )
+}
+
+pub(crate) enum CheckoutHistoryBase<'a> {
+    Resolve(Option<&'a str>),
+    Resolved(Option<&'a str>),
 }
 
 pub(crate) fn checkout_only_subjects_at(
     cwd: &Path,
     head: &str,
-    resolve_base: impl FnOnce() -> anyhow::Result<Option<String>>,
+    head_ref: Option<&str>,
+    base: CheckoutHistoryBase<'_>,
 ) -> anyhow::Result<Vec<String>> {
     let mut args = vec!["log", "--format=%H%x00%s", head, "--not"];
-    let exclude = complete_git_optional_stdout(cwd, &["symbolic-ref", "-q", "--short", "HEAD"])?
+    // `--exclude` before `--branches` takes a name relative to refs/heads.
+    let exclude = head_ref
+        .and_then(|name| name.strip_prefix("refs/heads/"))
         .map(|branch| format!("--exclude={branch}"));
     if let Some(exclude) = &exclude {
         args.push(exclude.as_str());
     }
     args.extend(["--branches", "--tags", "--remotes"]);
-    let log = complete_git_stdout(cwd, &args)?;
-    let mut commits: Vec<(String, String)> = log
+    let plain_log = |args: &[&str]| complete_git_stdout(cwd, args).map(|log| (log, false));
+    let (log, includes_parents) = if matches!(base, CheckoutHistoryBase::Resolved(Some(_))) {
+        args[1] = "--format=%H%x00%P%x00%s";
+        match complete_git_stdout(cwd, &args) {
+            Ok(log) => (log, true),
+            Err(error)
+                if matches!(
+                    error.downcast_ref::<CaptureError>(),
+                    Some(CaptureError::OutputLimit {
+                        stream: "stdout",
+                        ..
+                    })
+                ) =>
+            {
+                args[1] = "--format=%H%x00%s";
+                plain_log(&args)?
+            }
+            Err(error) => return Err(error),
+        }
+    } else {
+        plain_log(&args)?
+    };
+    let mut base_is_ancestor = false;
+    let mut commits: Vec<(&str, &str)> = log
         .lines()
         .filter_map(|line| line.split_once('\0'))
+        .filter_map(|(sha, entry)| {
+            if !includes_parents {
+                return Some((sha, entry));
+            }
+            let (parents, subject) = entry.split_once('\0')?;
+            if let CheckoutHistoryBase::Resolved(Some(base)) = base {
+                base_is_ancestor |= parents
+                    .split_ascii_whitespace()
+                    .any(|parent| parent == base);
+            }
+            Some((sha, subject))
+        })
         .filter(|(_, subject)| !subject.trim().is_empty())
-        .map(|(sha, subject)| (sha.to_owned(), subject.to_owned()))
         .collect();
-    if !commits.is_empty()
-        && let Some(base) = resolve_base()?
-    {
-        let cherry = complete_git_stdout(cwd, &["cherry", &base, head])?;
-        let landed: std::collections::HashSet<&str> = cherry
-            .lines()
-            .filter_map(|line| line.strip_prefix("- "))
-            .collect();
-        commits.retain(|(sha, _)| !landed.contains(sha.as_str()));
+    // An ancestor has no base-only patches for `git cherry` to match.
+    if !commits.is_empty() && !base_is_ancestor {
+        let resolved;
+        let base = match base {
+            CheckoutHistoryBase::Resolve(base) => {
+                resolved = crate::git_panel::land_base(cwd, base)?;
+                resolved.as_deref()
+            }
+            CheckoutHistoryBase::Resolved(base) => base,
+        };
+        if let Some(base) = base {
+            let cherry = complete_git_stdout(cwd, &["cherry", base, head])?;
+            let landed: std::collections::HashSet<&str> = cherry
+                .lines()
+                .filter_map(|line| line.strip_prefix("- "))
+                .collect();
+            commits.retain(|(sha, _)| !landed.contains(sha));
+        }
     }
-    Ok(commits.into_iter().map(|(_, subject)| subject).collect())
+    Ok(commits
+        .into_iter()
+        .map(|(_, subject)| subject.to_owned())
+        .collect())
 }
 
 /// Metadata and history must be complete before they can become cache keys or
