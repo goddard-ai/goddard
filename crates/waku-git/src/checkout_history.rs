@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, bail};
 
 use crate::git_commit::{
-    checkout_only_subjects, complete_git_optional_stdout, complete_git_stdout,
+    checkout_only_subjects_at, complete_git_optional_stdout, complete_git_stdout,
 };
 
 const MAX_GRAPH_METADATA_BYTES: u64 = 1024 * 1024;
@@ -180,7 +180,10 @@ impl CheckoutHistoryState {
         cwd: &Path,
         recorded_base: Option<&str>,
     ) -> anyhow::Result<u64> {
-        let count = checkout_only_subjects(cwd, recorded_base)?.len() as u64;
+        let count = checkout_only_subjects_at(cwd, &self.head, || {
+            Ok(self.base.as_ref().map(|(_, oid)| oid.clone()))
+        })?
+        .len() as u64;
         if Some(self) != Self::read(cwd, recorded_base)?.as_ref() {
             bail!("repository refs changed while inspecting checkout history; retry shortly");
         }

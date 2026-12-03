@@ -261,7 +261,15 @@ pub(crate) fn checkout_only_subjects(
     {
         return Ok(Vec::new());
     }
-    let mut args = vec!["log", "--format=%H%x00%s", "HEAD", "--not"];
+    checkout_only_subjects_at(cwd, "HEAD", || crate::git_panel::land_base(cwd, base))
+}
+
+pub(crate) fn checkout_only_subjects_at(
+    cwd: &Path,
+    head: &str,
+    resolve_base: impl FnOnce() -> anyhow::Result<Option<String>>,
+) -> anyhow::Result<Vec<String>> {
+    let mut args = vec!["log", "--format=%H%x00%s", head, "--not"];
     let exclude = complete_git_optional_stdout(cwd, &["symbolic-ref", "-q", "--short", "HEAD"])?
         .map(|branch| format!("--exclude={branch}"));
     if let Some(exclude) = &exclude {
@@ -276,9 +284,9 @@ pub(crate) fn checkout_only_subjects(
         .map(|(sha, subject)| (sha.to_owned(), subject.to_owned()))
         .collect();
     if !commits.is_empty()
-        && let Some(base) = crate::git_panel::land_base(cwd, base)?
+        && let Some(base) = resolve_base()?
     {
-        let cherry = complete_git_stdout(cwd, &["cherry", &base, "HEAD"])?;
+        let cherry = complete_git_stdout(cwd, &["cherry", &base, head])?;
         let landed: std::collections::HashSet<&str> = cherry
             .lines()
             .filter_map(|line| line.strip_prefix("- "))
