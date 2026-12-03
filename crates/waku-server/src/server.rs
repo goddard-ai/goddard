@@ -73,6 +73,8 @@ const WORKTREE_REMOVAL_WORKERS: usize = 2;
 const WORKTREE_REMOVAL_QUEUE: usize = 16;
 const TURN_CHECKPOINT_WORKERS: usize = 2;
 const TURN_CHECKPOINT_QUEUE: usize = 16;
+const NOTIFICATION_POLL_WORKERS: usize = 2;
+const NOTIFICATION_POLL_QUEUE: usize = 8;
 const PULL_REQUEST_LOOKUP_WORKERS: usize = 2;
 const PULL_REQUEST_LOOKUP_QUEUE: usize = 16;
 const UPSTREAM_FETCH_WORKERS: usize = 2;
@@ -650,10 +652,11 @@ enum RequestPoolKind {
     Evaluation,
     WorktreeRemoval,
     TurnCheckpoint,
+    NotificationPoll,
 }
 
 impl RequestPoolKind {
-    const COUNT: usize = Self::TurnCheckpoint as usize + 1;
+    const COUNT: usize = Self::NotificationPoll as usize + 1;
 
     fn pool(self, dispatcher: &RequestDispatcher) -> &IndependentRequestPool {
         match self {
@@ -672,6 +675,7 @@ impl RequestPoolKind {
             Self::ArchiveSnapshot => &dispatcher.archive_snapshot_requests,
             Self::WorktreeRemoval => &dispatcher.worktree_removals,
             Self::TurnCheckpoint => &dispatcher.turn_checkpoints,
+            Self::NotificationPoll => &dispatcher.notification_polls,
             Self::PullRequestLookup => &dispatcher.pull_request_lookups,
             Self::UpstreamFetch => &dispatcher.upstream_fetches,
             Self::ProviderUsage => &dispatcher.provider_usage,
@@ -1784,6 +1788,7 @@ struct RequestDispatcher {
     archive_snapshot_requests: IndependentRequestPool,
     worktree_removals: IndependentRequestPool,
     turn_checkpoints: IndependentRequestPool,
+    notification_polls: IndependentRequestPool,
     pull_request_lookups: IndependentRequestPool,
     upstream_fetches: IndependentRequestPool,
     provider_usage: IndependentRequestPool,
@@ -2528,6 +2533,11 @@ impl RequestDispatcher {
                 TURN_CHECKPOINT_WORKERS,
                 TURN_CHECKPOINT_QUEUE,
             ),
+            notification_polls: IndependentRequestPool::lazy(
+                "notification-poll",
+                NOTIFICATION_POLL_WORKERS,
+                NOTIFICATION_POLL_QUEUE,
+            ),
             // Sidebar polling waits on GitHub. Keep that wait out of the
             // capacity shared by interactive workspace operations.
             pull_request_lookups: IndependentRequestPool::lazy(
@@ -2884,6 +2894,13 @@ impl RequestDispatcher {
             }
         ) {
             RequestPoolKind::TurnCheckpoint
+        } else if matches!(
+            &request.command,
+            Command::Workspace {
+                operation: WorkspaceOperation::ListNotifications { .. }
+            }
+        ) {
+            RequestPoolKind::NotificationPoll
         } else if matches!(
             &request.command,
             Command::Workspace {

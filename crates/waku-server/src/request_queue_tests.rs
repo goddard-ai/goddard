@@ -43,6 +43,7 @@ impl Backend for SlowBackend {
                             | WorkspaceOperation::DiscoverSlashCommands { .. }
                             | WorkspaceOperation::RemoveWorktree { .. }
                             | WorkspaceOperation::CaptureTurn { .. }
+                            | WorkspaceOperation::ListNotifications { .. }
                     }
             )
         {
@@ -137,6 +138,20 @@ fn completed_turn_checkpoints_leave_new_turns_and_health_responsive() {
             },
         },
         TURN_CHECKPOINT_WORKERS,
+    );
+}
+
+#[test]
+fn notification_polls_leave_new_turns_and_health_responsive() {
+    assert_backlog_leaves_workspace_and_health_responsive(
+        Command::Workspace {
+            operation: WorkspaceOperation::ListNotifications {
+                all: false,
+                etag: None,
+                if_modified_since: None,
+            },
+        },
+        NOTIFICATION_POLL_WORKERS,
     );
 }
 

@@ -1,0 +1,1 @@
+- Keep prompt preparation and checkout status responsive during slow GitHub inbox polls.
