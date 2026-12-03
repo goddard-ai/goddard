@@ -92,6 +92,7 @@ const LONG_CONTROL_REQUEST_WORKERS: usize = 4;
 const LONG_CONTROL_REQUEST_QUEUE: usize = 64;
 const HEALTH_REQUEST_WORKERS: usize = 2;
 const HEALTH_REQUEST_QUEUE: usize = 16;
+const WHISTLE_STATUS_QUEUE: usize = 16;
 const NAVIGATION_REQUEST_WORKERS: usize = 2;
 const NAVIGATION_REQUEST_QUEUE: usize = 64;
 const RUNTIME_REQUEST_QUEUE: usize = 256;
@@ -584,10 +585,11 @@ enum RequestPoolKind {
     ProviderUsage,
     ProviderProbe,
     ResourceInventory,
+    WhistleStatus,
 }
 
 impl RequestPoolKind {
-    const COUNT: usize = Self::ResourceInventory as usize + 1;
+    const COUNT: usize = Self::WhistleStatus as usize + 1;
 
     fn pool(self, dispatcher: &RequestDispatcher) -> &IndependentRequestPool {
         match self {
@@ -595,6 +597,7 @@ impl RequestPoolKind {
             Self::Control => &dispatcher.control_requests,
             Self::LongControl => &dispatcher.long_control_requests,
             Self::Health => &dispatcher.health_requests,
+            Self::WhistleStatus => &dispatcher.whistle_status_requests,
             Self::Navigation => &dispatcher.navigation_requests,
             Self::FileTree => &dispatcher.file_tree_requests,
             Self::TaskSave => &dispatcher.task_save_requests,
@@ -1698,6 +1701,7 @@ struct RequestDispatcher {
     control_requests: IndependentRequestPool,
     long_control_requests: IndependentRequestPool,
     health_requests: IndependentRequestPool,
+    whistle_status_requests: IndependentRequestPool,
     navigation_requests: IndependentRequestPool,
     file_tree_requests: IndependentRequestPool,
     task_save_requests: IndependentRequestPool,
@@ -2450,6 +2454,12 @@ impl RequestDispatcher {
                 PROVIDER_PROBE_WORKERS,
                 PROVIDER_PROBE_QUEUE,
             ),
+            // A cold model check reads and hashes the model from disk.
+            whistle_status_requests: IndependentRequestPool::new(
+                "whistle-status",
+                1,
+                WHISTLE_STATUS_QUEUE,
+            ),
             exposure: OnceLock::new(),
         }
     }
@@ -2782,6 +2792,8 @@ impl RequestDispatcher {
             RequestPoolKind::LongControl
         } else if is_subprocess_heavy(&request.command) {
             RequestPoolKind::Heavy
+        } else if matches!(&request.command, Command::GetWhistleStatus) {
+            RequestPoolKind::WhistleStatus
         } else if is_health_check(&request.command) {
             RequestPoolKind::Health
         } else {
@@ -4108,7 +4120,7 @@ fn is_navigation_request(command: &Command) -> bool {
 fn is_health_check(command: &Command) -> bool {
     matches!(
         command,
-        Command::GetSettings | Command::GetDaemonStats | Command::GetWhistleStatus
+        Command::GetSettings | Command::GetDaemonStats
     )
 }
 

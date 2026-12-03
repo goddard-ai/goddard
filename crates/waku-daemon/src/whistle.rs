@@ -5,8 +5,9 @@
 
 use std::{
     ffi::{CStr, CString, c_char},
-    fs,
-    path::PathBuf,
+    fs::{self, File, Metadata, OpenOptions},
+    io::{self, Read},
+    path::{Path, PathBuf},
     process::Command,
     sync::{Mutex, OnceLock},
 };
@@ -24,6 +25,8 @@ const OUTPUT_CAPACITY: usize = 1 << 20;
 
 static ENGINE: OnceLock<Mutex<bool>> = OnceLock::new();
 static MODEL_DOWNLOAD: Mutex<()> = Mutex::new(());
+#[cfg(unix)]
+static MODEL_STATUS: ModelStatusCache = ModelStatusCache(Mutex::new(None));
 
 #[cfg(whistle_native)]
 unsafe extern "C" {
@@ -63,7 +66,11 @@ pub fn model_path() -> PathBuf {
 }
 
 pub fn status() -> (bool, bool) {
-    (cfg!(whistle_native), valid_model(&model_path()))
+    #[cfg(unix)]
+    let downloaded = MODEL_STATUS.downloaded(&model_path());
+    #[cfg(not(unix))]
+    let downloaded = valid_model(&model_path());
+    (cfg!(whistle_native), downloaded)
 }
 
 pub fn download_model() -> anyhow::Result<()> {
@@ -198,17 +205,119 @@ pub fn transcribe(
     unreachable!("target support was checked above")
 }
 
-fn valid_model(path: &std::path::Path) -> bool {
-    let Ok(metadata) = fs::metadata(path) else {
-        return false;
-    };
-    if metadata.len() != MODEL_SIZE {
-        return false;
+#[cfg(unix)]
+#[derive(Eq, PartialEq)]
+struct ModelStamp {
+    device: u64,
+    inode: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+
+#[cfg(unix)]
+impl ModelStamp {
+    fn new(metadata: &Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+
+        Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            modified: (metadata.mtime(), metadata.mtime_nsec()),
+            changed: (metadata.ctime(), metadata.ctime_nsec()),
+        }
     }
-    let Ok(bytes) = fs::read(path) else {
-        return false;
-    };
-    format!("{:x}", Sha256::digest(bytes)) == MODEL_SHA256
+}
+
+#[cfg(unix)]
+struct ModelStatusCache(Mutex<Option<(ModelStamp, bool)>>);
+
+#[cfg(unix)]
+impl ModelStatusCache {
+    fn downloaded(&self, path: &Path) -> bool {
+        let Some((file, metadata)) = open_model(path) else {
+            return false;
+        };
+        let stamp = ModelStamp::new(&metadata);
+        let mut cached = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((cached_stamp, valid)) = cached.as_ref()
+            && *cached_stamp == stamp
+        {
+            return *valid;
+        }
+        let Ok(bytes) = read_model(&file) else {
+            return false;
+        };
+        // Cache stable digest results, including a corrupt file. A read error
+        // or a change during verification must get another chance on the next request.
+        if !file.metadata().is_ok_and(|metadata| {
+            metadata.len() == MODEL_SIZE && ModelStamp::new(&metadata) == stamp
+        }) {
+            return false;
+        }
+        let valid = matches_model_digest(&bytes);
+        *cached = Some((stamp, valid));
+        valid
+    }
+}
+
+fn open_model(path: &Path) -> Option<(File, Metadata)> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(path).ok()?;
+    let metadata = file.metadata().ok()?;
+    (metadata.is_file() && metadata.len() == MODEL_SIZE).then_some((file, metadata))
+}
+
+fn read_model(file: &File) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::with_capacity(MODEL_SIZE as usize);
+    file.take(MODEL_SIZE + 1).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn matches_model_digest(bytes: &[u8]) -> bool {
+    bytes.len() as u64 == MODEL_SIZE && format!("{:x}", Sha256::digest(bytes)) == MODEL_SHA256
+}
+
+fn valid_model(path: &Path) -> bool {
+    open_model(path)
+        .and_then(|(file, _)| read_model(&file).ok())
+        .is_some_and(|bytes| matches_model_digest(&bytes))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn readiness_cache_rechecks_a_same_size_replacement() {
+        let root = std::env::temp_dir().join(format!("waku-whistle-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let model = root.join("model.cact");
+        let replacement = root.join("replacement.cact");
+        File::create(&model).unwrap().set_len(MODEL_SIZE).unwrap();
+        File::create(&replacement)
+            .unwrap()
+            .set_len(MODEL_SIZE)
+            .unwrap();
+        let stamp = ModelStamp::new(&fs::metadata(&model).unwrap());
+        let cache = ModelStatusCache(Mutex::new(Some((stamp, true))));
+
+        let initially_verified = cache.downloaded(&model);
+        fs::rename(&replacement, &model).unwrap();
+        let replacement_verified = cache.downloaded(&model);
+        fs::remove_dir_all(root).unwrap();
+
+        assert!(initially_verified);
+        assert!(!replacement_verified);
+    }
 }
 
 #[cfg(whistle_native)]

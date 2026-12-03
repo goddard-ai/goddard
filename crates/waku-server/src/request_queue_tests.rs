@@ -26,6 +26,7 @@ impl Backend for SlowBackend {
                 Command::ProbeFriend { .. }
                     | Command::ProbeProvider { .. }
                     | Command::FetchPlanUsage { .. }
+                    | Command::GetWhistleStatus
                     | Command::SendFriendRequest { .. }
                     | Command::SendFileToFriend { .. }
                     | Command::SendMessageToFriend { .. }
@@ -198,7 +199,7 @@ fn pull_request_backlog_leaves_checkout_status_responsive() {
 
 #[test]
 fn provider_backlogs_leave_workspace_and_health_responsive() {
-    assert_provider_backlog_isolated(
+    assert_backlog_leaves_workspace_and_health_responsive(
         Command::FetchPlanUsage {
             provider: ProviderKind::Grok,
             binary_override: None,
@@ -207,7 +208,7 @@ fn provider_backlogs_leave_workspace_and_health_responsive() {
         PROVIDER_USAGE_WORKERS,
     );
     for (discover_models, probe_version) in [(true, false), (false, true)] {
-        assert_provider_backlog_isolated(
+        assert_backlog_leaves_workspace_and_health_responsive(
             Command::ProbeProvider {
                 provider: ProviderKind::Codex,
                 binary_override: None,
@@ -219,7 +220,12 @@ fn provider_backlogs_leave_workspace_and_health_responsive() {
     }
 }
 
-fn assert_provider_backlog_isolated(command: Command, workers: usize) {
+#[test]
+fn whistle_verification_backlog_leaves_health_responsive() {
+    assert_backlog_leaves_workspace_and_health_responsive(Command::GetWhistleStatus, 1);
+}
+
+fn assert_backlog_leaves_workspace_and_health_responsive(command: Command, workers: usize) {
     let (dispatcher, started, release) = fixture();
     let (outgoing, replies) = unbounded();
     let mut background: HashSet<_> = (0..HEAVY_REQUEST_WORKERS)
@@ -262,7 +268,7 @@ fn assert_provider_backlog_isolated(command: Command, workers: usize) {
             outcome: ResponseOutcome::Ok { .. },
         } = replies.recv_timeout(Duration::from_secs(1)).unwrap()
         else {
-            panic!("expected a successful provider response");
+            panic!("expected a successful background response");
         };
         assert!(background.remove(&request_id));
     }
