@@ -2,6 +2,41 @@ use super::*;
 use std::os::unix::fs::PermissionsExt as _;
 
 #[test]
+fn deferred_checkpoint_start_keeps_rewind_and_history_fences() {
+    let root = std::env::temp_dir().join(format!("checkpoint-admission-{}", Uuid::new_v4()));
+    let (backend, session_id) = surface_test_backend(&root);
+    let backend = Arc::new(backend);
+    let cwd = root.join("repo");
+    let mut first = backend
+        .clone()
+        .prepare_turn_start(&cwd, session_id, 1, Some(0))
+        .unwrap();
+    let claim = (first.try_claim)().unwrap().expect("free worktree");
+    let mut waiting = backend
+        .clone()
+        .prepare_turn_start(&cwd, session_id, 1, Some(0))
+        .unwrap();
+    assert!((waiting.try_claim)().unwrap().is_none());
+    drop(claim);
+
+    let lane = backend.checkpoint_capture_lane(&cwd).unwrap();
+    {
+        let _rewind = lane.preempt();
+        let error = (waiting.try_claim)().err().expect("rewind cancels the waiter");
+        assert!(error.to_string().contains("superseded"));
+    }
+
+    let mut stale = backend
+        .prepare_turn_start(&cwd, session_id, 1, Some(u64::MAX))
+        .unwrap();
+    let execute = (stale.try_claim)().unwrap().expect("rewind released the worktree");
+    let error = execute().unwrap_err();
+    assert!(error.to_string().contains("obsolete task history"));
+    drop((first, waiting, stale));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn rewind_to_beginning_keeps_the_task_and_options_after_reload() {
     let root = std::env::temp_dir().join(format!("rewind-persistence-{}", Uuid::new_v4()));
     let (backend, session_id) = surface_test_backend(&root);

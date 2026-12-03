@@ -33,6 +33,11 @@ use waku_protocol::{
     SequencedEvent, ServerMessage, WireDriverEvent,
 };
 
+#[path = "checkpoint_admission.rs"]
+mod checkpoint_admission;
+use checkpoint_admission::CheckpointStartQueue;
+pub use checkpoint_admission::{CheckpointStartAction, CheckpointStartWait};
+
 const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(25);
 static PARKED_LANDINGS: AtomicUsize = AtomicUsize::new(0);
 struct ParkedLanding;
@@ -1068,6 +1073,15 @@ impl RuntimeCancellation {
 }
 
 pub trait Backend: Send + Sync + 'static {
+    /// On the checkpoint admission thread, prepare the worktree claim
+    /// before a start checkpoint enters the ordinary workspace queue.
+    fn prepare_checkpoint_start(
+        self: Arc<Self>,
+        _request: &Request,
+    ) -> Option<anyhow::Result<CheckpointStartWait>> {
+        None
+    }
+
     /// Resolve a scoped agent credential to the Waku task that owns it. The
     /// default answers for backends without an agent surface.
     fn authenticate_agent(&self, token: &str) -> Option<Uuid> {
@@ -1786,6 +1800,8 @@ struct RequestDispatcher {
     runtime_queued_bytes: Arc<AtomicUsize>,
     computer_use_mailboxes: Arc<Mutex<HashMap<Uuid, RuntimeMailbox>>>,
     heavy_requests: IndependentRequestPool,
+    checkpoint_start_requests: Arc<IndependentRequestPool>,
+    checkpoint_starts: CheckpointStartQueue,
     control_requests: IndependentRequestPool,
     long_control_requests: IndependentRequestPool,
     health_requests: IndependentRequestPool,
@@ -2477,6 +2493,14 @@ impl RequestDispatcher {
                 HEAVY_REQUEST_WORKERS,
                 HEAVY_REQUEST_QUEUE,
             ),
+            // Admission holds worktree waiters. A rendezvous hands a claimed
+            // worktree directly to an available worker without queuing the lock.
+            checkpoint_start_requests: Arc::new(IndependentRequestPool::lazy(
+                "checkpoint-start",
+                HEAVY_REQUEST_WORKERS,
+                0,
+            )),
+            checkpoint_starts: CheckpointStartQueue::default(),
             control_requests: IndependentRequestPool::new(
                 "control",
                 CONTROL_REQUEST_WORKERS,
@@ -2815,6 +2839,36 @@ impl RequestDispatcher {
         let failed_request_id = request.request_id;
         let failed_session_id = request.session_id;
         let failed_outgoing = outgoing.clone();
+        if agent.is_none()
+            && matches!(
+                &request.command,
+                Command::Workspace {
+                    operation: WorkspaceOperation::CaptureTurnStart { .. }
+                }
+            )
+        {
+            return match self.checkpoint_starts.submit(
+                self,
+                request,
+                outgoing,
+                source_subscriber_id,
+                encoded_bytes,
+            ) {
+                Ok(()) => true,
+                Err(error) => {
+                    if let Some(state) = connection_state {
+                        state.queue_error(failed_request_id, failed_session_id, &hub, error)
+                    } else {
+                        if let Some(response) =
+                            dispatch_error_message(failed_request_id, failed_session_id, &hub, error)
+                        {
+                            failed_outgoing.send(response);
+                        }
+                        true
+                    }
+                }
+            };
+        }
         // An ask parks until the user answers — minutes, not subprocess
         // time — and spawns nothing itself, so no bounded worker may hold
         // it. `finalizePlan` parks on the same kind of user answer — the
@@ -4560,6 +4614,32 @@ fn handle_request_with_cancellation(
     hub: Arc<Hub>,
     cancellation: Option<&RuntimeCancellation>,
 ) -> HandledRequest {
+    handle_request_inner(
+        request,
+        outgoing,
+        source_subscriber_id,
+        agent,
+        backend,
+        hub,
+        cancellation.map_or(RequestExecution::Normal, RequestExecution::Runtime),
+    )
+}
+
+enum RequestExecution<'a> {
+    Normal,
+    Runtime(&'a RuntimeCancellation),
+    CheckpointStart(CheckpointStartAction),
+}
+
+fn handle_request_inner(
+    request: Request,
+    outgoing: RequestReplies,
+    source_subscriber_id: u64,
+    agent: Option<Uuid>,
+    backend: Arc<dyn Backend>,
+    hub: Arc<Hub>,
+    execution: RequestExecution<'_>,
+) -> HandledRequest {
     let request_id = request.request_id;
     let notification = request_id.is_nil();
     let session_id = request.session_id;
@@ -4607,11 +4687,12 @@ fn handle_request_with_cancellation(
                     | WorkspaceOperation::CaptureTurnStart { .. }
             }
         );
-        let handle = || match cancellation {
-            Some(cancellation) => {
+        let handle = || match execution {
+            RequestExecution::CheckpointStart(start) => start(),
+            RequestExecution::Runtime(cancellation) => {
                 backend.handle_with_cancellation(request, events, agent, cancellation)
             }
-            None => backend.handle(request, events, agent),
+            RequestExecution::Normal => backend.handle(request, events, agent),
         };
         let result = if interactive {
             waku_base::subprocess::with_interactive_permits(handle)

@@ -103,12 +103,36 @@ pub fn with_turn_capture_deadline<T>(
     with_capture_deadline(TURN_CAPTURE_TIMEOUT, capture)
 }
 
+/// An absolute cutoff that can follow a capture across an admission wait.
+pub fn turn_capture_deadline() -> Instant {
+    TURN_CAPTURE_DEADLINE
+        .with(Cell::get)
+        .unwrap_or_else(|| Instant::now() + TURN_CAPTURE_TIMEOUT)
+}
+
+pub fn with_turn_capture_deadline_at<T>(
+    deadline: Instant,
+    capture: impl FnOnce() -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    with_capture_cutoff(deadline, capture)
+}
+
 fn with_capture_deadline<T>(
     timeout: Duration,
     capture: impl FnOnce() -> anyhow::Result<T>,
 ) -> anyhow::Result<T> {
+    let deadline = TURN_CAPTURE_DEADLINE
+        .with(Cell::get)
+        .unwrap_or_else(|| Instant::now() + timeout);
+    with_capture_cutoff(deadline, capture)
+}
+
+fn with_capture_cutoff<T>(
+    deadline: Instant,
+    capture: impl FnOnce() -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
     let previous = TURN_CAPTURE_DEADLINE.with(Cell::get);
-    let deadline = previous.unwrap_or_else(|| Instant::now() + timeout);
+    let deadline = previous.map_or(deadline, |previous| previous.min(deadline));
     TURN_CAPTURE_DEADLINE.with(|current| current.set(Some(deadline)));
     let _scope = TurnCaptureDeadlineScope { previous };
     let result = capture();

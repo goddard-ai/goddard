@@ -179,6 +179,25 @@ impl WakuBackend {
 }
 
 impl Backend for WakuBackend {
+    fn prepare_checkpoint_start(
+        self: Arc<Self>,
+        request: &Request,
+    ) -> Option<anyhow::Result<crate::server::CheckpointStartWait>> {
+        let Command::Workspace {
+            operation:
+                WorkspaceOperation::CaptureTurnStart {
+                    cwd,
+                    session_id,
+                    turn_count,
+                    history_generation,
+                },
+        } = &request.command
+        else {
+            return None;
+        };
+        Some(self.prepare_turn_start(cwd, *session_id, *turn_count, *history_generation))
+    }
+
     fn prepare_idle_shutdown(&self, owner: Uuid, request: Uuid) -> Option<Uuid> {
         self.idle_shutdown
             .prepare(owner, request, || self.idle_shutdown_quiescent())

@@ -4,7 +4,7 @@ use waku_protocol::TurnCheckpointIdentity;
 
 #[derive(Default)]
 pub(super) struct CheckpointCaptureLane {
-    serial: Mutex<()>,
+    serial: Arc<Mutex<()>>,
     cancellation: Mutex<Arc<AtomicBool>>,
 }
 
@@ -41,6 +41,10 @@ impl WakuBackend {
     ) -> anyhow::Result<Arc<CheckpointCaptureLane>> {
         crate::checkpoint::remaining_capture_time()?;
         let cwd = dunce::canonicalize(cwd).context("could not resolve checkpoint worktree")?;
+        self.checkpoint_capture_lane_at(cwd)
+    }
+
+    fn checkpoint_capture_lane_at(&self, cwd: PathBuf) -> anyhow::Result<Arc<CheckpointCaptureLane>> {
         crate::checkpoint::remaining_capture_time()?;
         let mut lanes = crate::checkpoint::lock_capture_mutex(&self.checkpoint_capture_locks)?;
         Ok(lanes
@@ -125,17 +129,89 @@ impl WakuBackend {
             let cancellation = crate::checkpoint::lock_capture_mutex(&lane.cancellation)?.clone();
             crate::checkpoint::with_capture_cancellation(cancellation, || {
                 let _serial = crate::checkpoint::lock_capture_mutex(&lane.serial)?;
-                let current_generation = crate::checkpoint::lock_capture_mutex(&self.task_state)?
-                    .sessions
-                    .iter()
-                    .find(|session| session.id == session_id)
-                    .map_or(0, |session| session.history_generation);
-                anyhow::ensure!(
-                    history_generation.unwrap_or(0) == current_generation,
-                    "starting checkpoint belongs to obsolete task history; refresh this client"
-                );
-                crate::checkpoint::capture_turn_start(&cwd, session_id, turn_count)
+                self.capture_turn_start_locked(&cwd, session_id, turn_count, history_generation)
             })
+        })
+    }
+
+    fn capture_turn_start_locked(
+        &self,
+        cwd: &Path,
+        session_id: Uuid,
+        turn_count: usize,
+        history_generation: Option<u64>,
+    ) -> anyhow::Result<()> {
+        let current_generation = crate::checkpoint::lock_capture_mutex(&self.task_state)?
+            .sessions
+            .iter()
+            .find(|session| session.id == session_id)
+            .map_or(0, |session| session.history_generation);
+        anyhow::ensure!(
+            history_generation.unwrap_or(0) == current_generation,
+            "starting checkpoint belongs to obsolete task history; refresh this client"
+        );
+        crate::checkpoint::capture_turn_start(cwd, session_id, turn_count)
+    }
+
+    pub(super) fn prepare_turn_start(
+        self: Arc<Self>,
+        cwd: &Path,
+        session_id: Uuid,
+        turn_count: usize,
+        history_generation: Option<u64>,
+    ) -> anyhow::Result<crate::server::CheckpointStartWait> {
+        let work = Arc::new(self.idle_shutdown.enter()?);
+        let deadline = crate::checkpoint::turn_capture_deadline();
+        let (worktree, lane) = crate::checkpoint::with_turn_capture_deadline_at(deadline, || {
+            let cwd = dunce::canonicalize(cwd).context("could not resolve checkpoint worktree")?;
+            let lane = self.checkpoint_capture_lane_at(cwd.clone())?;
+            Ok((Arc::<Path>::from(cwd), lane))
+        })?;
+        let cwd = worktree.clone();
+        let mut token = None;
+        Ok(crate::server::CheckpointStartWait {
+            worktree,
+            deadline,
+            try_claim: Box::new(move || {
+                if token.is_none() {
+                    let Some(cancellation) = lane.cancellation.try_lock() else {
+                        // Rewind is replacing the token. Wait to see the new generation.
+                        return Ok(None);
+                    };
+                    token = Some(cancellation.clone());
+                }
+                let cancellation = token.as_ref().expect("checkpoint has a cancellation token");
+                crate::checkpoint::with_turn_capture_deadline_at(deadline, || {
+                    crate::checkpoint::with_capture_cancellation(cancellation.clone(), || {
+                        crate::checkpoint::remaining_capture_time()?;
+                        let Some(serial) = lane.serial.try_lock_arc() else {
+                            return Ok(None);
+                        };
+                        let backend = self.clone();
+                        let cwd = cwd.clone();
+                        let cancellation = cancellation.clone();
+                        let work = work.clone();
+                        let action: crate::server::CheckpointStartAction = Box::new(move || {
+                            let _work = work;
+                            let _serial = serial;
+                            crate::checkpoint::with_turn_capture_deadline_at(deadline, || {
+                                crate::checkpoint::with_capture_cancellation(cancellation, || {
+                                    backend.capture_turn_start_locked(
+                                        &cwd,
+                                        session_id,
+                                        turn_count,
+                                        history_generation,
+                                    )?;
+                                    Ok(ResponsePayload::Workspace {
+                                        result: WorkspaceResult::Ack,
+                                    })
+                                })
+                            })
+                        });
+                        Ok(Some(action))
+                    })
+                })
+            }),
         })
     }
 

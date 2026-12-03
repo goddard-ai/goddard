@@ -1,0 +1,1 @@
+- Keep checkout status and prompt preparation responsive when several tasks wait for a checkpoint in the same worktree.
