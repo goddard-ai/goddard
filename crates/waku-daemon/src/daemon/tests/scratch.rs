@@ -1,3 +1,4 @@
+use super::super::scratch::sweep_scratch;
 use super::*;
 use waku_protocol::scratch::ScratchOperation;
 use waku_protocol::workspace::WorkspaceResult;
@@ -263,7 +264,7 @@ fn stale_or_dead_owners_have_nothing_to_reclaim() {
     };
     assert_eq!(reclaimed_bytes, 0);
     assert!(pool.exists(), "reclaim refuses a dead owner…");
-    backend.sweep_scratch();
+    sweep_scratch(&root.join("scratch"), &backend.task_state);
     assert!(!pool.exists(), "…and the sweep collects it");
 
     drop(backend);
@@ -289,10 +290,14 @@ fn the_sweep_keeps_live_pools_and_leaves_foreign_entries_alone() {
     let uuid_file = scratch.join(Uuid::new_v4().to_string());
     std::fs::write(&uuid_file, b"marker").unwrap();
 
-    backend.sweep_scratch();
+    let interrupted = scratch.join(Uuid::new_v4().simple().to_string());
+    std::fs::create_dir_all(interrupted.join("pool")).unwrap();
+
+    sweep_scratch(&scratch, &backend.task_state);
     assert!(live.exists());
     assert!(!orphan.exists());
     assert!(!dead.exists());
+    assert!(!interrupted.exists());
     assert!(foreign_dir.exists());
     assert!(uuid_file.exists());
 

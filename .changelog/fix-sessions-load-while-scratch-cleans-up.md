@@ -1,0 +1,1 @@
+- The task list can load while the daemon cleans up leftover task scratch files.

@@ -268,6 +268,7 @@ impl WakuBackend {
             #[cfg(test)]
             runtime_test_forward: None,
             archive_detail_prune_running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            scratch_sweep_running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             idle_reaper_started: std::sync::atomic::AtomicBool::new(false),
             build_commit,
             daemon_address: Arc::new(Mutex::new(None)),
@@ -344,6 +345,7 @@ impl WakuBackend {
             }
         }
         backend.purge_expired_archived_sessions();
+        backend.start_scratch_sweep();
         backend.sweep_retired_plan_delivery();
         backend.start_archive_detail_prune();
         backend.install_link_handlers();
@@ -1260,10 +1262,6 @@ impl WakuBackend {
             }
             let _ = self.remove_session(session_id);
         }
-        // The same trigger reconciles scratch pools: directories whose
-        // owner archived, left, or never registered — including pools a
-        // crashed archive path could not finish dropping.
-        self.sweep_scratch();
     }
 
     /// Strips heavyweight transcript payloads from detail rows archived past

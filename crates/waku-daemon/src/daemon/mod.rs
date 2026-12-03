@@ -576,6 +576,7 @@ pub struct WakuBackend {
     /// Whether an archive-detail prune sweep is running on its own thread.
     /// `LoadTaskState` retriggers the sweep; the flag keeps one in flight.
     archive_detail_prune_running: Arc<std::sync::atomic::AtomicBool>,
+    scratch_sweep_running: Arc<std::sync::atomic::AtomicBool>,
     /// Guards spawning the idle-runtime reaper — `set_event_source` may be
     /// installed more than once in tests that bind two servers to one
     /// backend.

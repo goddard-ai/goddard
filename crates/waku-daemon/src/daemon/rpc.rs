@@ -148,6 +148,9 @@ impl WakuBackend {
         !self
             .archive_detail_prune_running
             .load(std::sync::atomic::Ordering::Acquire)
+            && !self
+                .scratch_sweep_running
+                .load(std::sync::atomic::Ordering::Acquire)
             && self.repo_maps.0.lock().building.is_empty()
             && self.sessions.lock().is_empty()
             && self.terminals.lock().is_empty()
@@ -1419,6 +1422,7 @@ impl Backend for WakuBackend {
             }
             Command::LoadTaskState => {
                 self.purge_expired_archived_sessions();
+                self.start_scratch_sweep();
                 self.start_archive_detail_prune();
                 let boss = self.boss.document();
                 // Boss-managed rows ride the catalog even unstarted — a
