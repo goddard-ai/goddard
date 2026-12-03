@@ -7,7 +7,7 @@ export type ResourceStatus = { policy: ResourcePolicy, reservations: Array<Reser
 /**
  * Running devices not attributed to a reservation. Never stopped by Goddard.
  */
-external_devices: Array<string>, observation_errors: Array<string>, request_id: string | null, borrowed: boolean,
+external_devices: Array<string>, observation_errors: Array<string>, request_id: string | null, borrowed: boolean, lease_status_supported?: boolean,
 /**
  * Why a denied `Admission` could not take capacity this pass —
  * empty for granted admissions and every other operation.

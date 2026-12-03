@@ -52,6 +52,15 @@ fn is_admission_busy(error: &anyhow::Error) -> bool {
         .is_some_and(|rpc| rpc.code == Some(RpcErrorCode::AdmissionBusy))
 }
 
+fn is_unsupported_lease_status(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<RpcError>().is_some_and(|rpc| {
+        rpc.code.is_none()
+            && rpc
+                .message
+                .starts_with("daemon could not decode request: unknown variant `lease_status`")
+    })
+}
+
 fn reservation(status: &ResourceStatus, id: Uuid) -> Result<&Reservation> {
     status
         .reservations
@@ -259,14 +268,22 @@ fn run(id: Uuid, borrowed: bool, turn_scoped: bool, argv: Vec<String>) -> Result
             .spawn()?;
         let pid = child.id();
         // Child cannot start user tooling until its process group is durably recorded.
-        if let Err(error) = request(ResourceOperation::Attach {
+        let attached = match request(ResourceOperation::Attach {
             id,
             workload_pid: pid,
         }) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(error);
-        }
+            Ok(status) => status,
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error);
+            }
+        };
+        let mut lease_status = if attached.lease_status_supported {
+            ResourceOperation::LeaseStatus { id }
+        } else {
+            ResourceOperation::Status { id: Some(id) }
+        };
         std::fs::write(gate.join("go"), b"")?;
         let mut admission_busy: Option<(Instant, anyhow::Error)> = None;
         let mut admission_backoff = Duration::from_millis(50);
@@ -310,8 +327,19 @@ fn run(id: Uuid, borrowed: bool, turn_scoped: bool, argv: Vec<String>) -> Result
             } else if let Some(error) = previous_error.filter(|_| started >= admission_deadline) {
                 Err(error)
             } else {
-                request(ResourceOperation::Status { id: Some(id) })
-                    .and_then(|s| Ok(interrupted() || reservation(&s, id)?.cancelled))
+                let result = match request(lease_status.clone()) {
+                    Err(error)
+                        if matches!(lease_status, ResourceOperation::LeaseStatus { .. })
+                            && is_unsupported_lease_status(&error) =>
+                    {
+                        // Each poll reconnects, so Attach may have reached a
+                        // newer daemon than the one serving this request.
+                        lease_status = ResourceOperation::Status { id: Some(id) };
+                        request(lease_status.clone())
+                    }
+                    result => result,
+                };
+                result.and_then(|s| Ok(interrupted() || reservation(&s, id)?.cancelled))
             };
             let stop_error = match observation {
                 Ok(false) => {

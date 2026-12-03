@@ -4527,6 +4527,7 @@ fn pool_job_label(command: &Command) -> String {
                 ResourceOperation::Release { .. } => "release",
                 ResourceOperation::Cancel { .. } => "cancel",
                 ResourceOperation::Status { .. } => "status",
+                ResourceOperation::LeaseStatus { .. } => "leaseStatus",
             };
             format!("agentResources:{name}")
         }

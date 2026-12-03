@@ -105,6 +105,11 @@ pub enum ResourceOperation {
         #[serde(default)]
         id: Option<Uuid>,
     },
+    /// Check a running reservation without refreshing host device inventory.
+    /// Advertised by a successful attach so older daemons can use Status.
+    LeaseStatus {
+        id: Uuid,
+    },
 }
 pub fn default_wait() -> u32 {
     600
@@ -204,6 +209,8 @@ pub struct ResourceStatus {
     pub observation_errors: Vec<String>,
     pub request_id: Option<Uuid>,
     pub borrowed: bool,
+    #[serde(default, skip_serializing_if = "crate::model::is_false")]
+    pub lease_status_supported: bool,
     /// Why a denied `Admission` could not take capacity this pass —
     /// empty for granted admissions and every other operation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

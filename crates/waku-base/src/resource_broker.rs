@@ -189,7 +189,10 @@ impl Broker {
                     read_json(&self.root.join("policy.json"))?.unwrap_or_default(),
                 ))
             })?;
-        let before_poll = matches!(operation, ResourceOperation::Status { .. })
+        let before_poll = matches!(
+            operation,
+            ResourceOperation::Status { .. } | ResourceOperation::LeaseStatus { .. }
+        )
             .then(|| ledger.reservations.clone());
         let observation = observe();
         let now = now();
@@ -505,6 +508,10 @@ impl Broker {
                 }
                 request_id = id.or(clear_lock);
             }
+            ResourceOperation::LeaseStatus { id } => {
+                let _ = owned(&mut ledger, task, id)?;
+                request_id = Some(id);
+            }
         }
         schedule(&mut ledger, &policy, &observation, now);
         // Polls can grant waiters, prune dead rows, or record orphan
@@ -567,6 +574,7 @@ impl Broker {
         })?;
         drop(lock);
         Ok(ResourceStatus {
+            lease_status_supported: true,
             policy,
             reservations: ledger.reservations,
             external_devices,
@@ -1414,6 +1422,12 @@ mod tests {
         // they report "not probed" instead of a live inventory.
         let status = h.broker.operate(task, acquisition(build(), None)).unwrap();
         assert_eq!(status.observation_errors, ["device inventory not probed"]);
+        let lease = ResourceOperation::LeaseStatus { id: id(&status) };
+        let supervised = h.broker.operate(task, lease.clone()).unwrap();
+        assert!(supervised.lease_status_supported);
+        assert!(granted(&supervised, id(&status)));
+        assert_eq!(supervised.observation_errors, ["device inventory not probed"]);
+        assert!(h.broker.operate(Uuid::new_v4(), lease).is_err());
         let status = h
             .broker
             .operate(task, ResourceOperation::Release { id: id(&status) })

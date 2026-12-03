@@ -25,6 +25,7 @@ struct State {
     deny_attach: bool,
     park_acquire: bool,
     turn_id: Option<Uuid>,
+    lease_status_supported: bool,
     status_errors: VecDeque<RpcError>,
 }
 struct Daemon {
@@ -186,8 +187,19 @@ impl Daemon {
                         r.released = true;
                         r.cancelled = true;
                     }
-                    ResourceOperation::Status { id: requested } => {
-                        state.actions.push("status".into());
+                    operation @ (ResourceOperation::Status { .. } | ResourceOperation::LeaseStatus { .. }) => {
+                        let requested = match operation {
+                            ResourceOperation::Status { id } => {
+                                state.actions.push("status".into());
+                                id
+                            }
+                            ResourceOperation::LeaseStatus { id } => {
+                                assert!(state.lease_status_supported);
+                                state.actions.push("lease_status".into());
+                                Some(id)
+                            }
+                            _ => unreachable!(),
+                        };
                         status_error = state.status_errors.pop_front();
                         id = requested;
                         if state.park_acquire
@@ -224,6 +236,7 @@ impl Daemon {
                                         reservations: state.reservations.clone(),
                                         request_id: id,
                                         borrowed,
+                                        lease_status_supported: state.lease_status_supported,
                                         ..Default::default()
                                     },
                                 },
@@ -303,6 +316,15 @@ fn supervision_retries_only_admission_busy_without_losing_the_workload() {
     let busy = RpcError::admission_busy("daemon is busy; retry shortly");
     for (name, errors, child_seconds, succeeds) in [
         ("transient", vec![busy.clone()], 1, true),
+        ("older_daemon", vec![busy.clone()], 1, true),
+        (
+            "daemon_downgrade",
+            vec![RpcError::from(anyhow::anyhow!(
+                "daemon could not decode request: unknown variant `lease_status`, expected `status`"
+            ))],
+            1,
+            true,
+        ),
         (
             "authentication",
             vec![RpcError::from(anyhow::anyhow!("authentication failed"))],
@@ -313,7 +335,12 @@ fn supervision_retries_only_admission_busy_without_losing_the_workload() {
         ("completed_while_busy", vec![busy.clone(); 100], 1, true),
     ] {
         let daemon = Daemon::start();
-        daemon.state.lock().unwrap().status_errors = errors.into();
+        let supported = name != "older_daemon";
+        {
+            let mut state = daemon.state.lock().unwrap();
+            state.lease_status_supported = supported;
+            state.status_errors = errors.into();
+        }
         let script = format!("/bin/sleep {child_seconds}; printf survived");
         let began = Instant::now();
         let mut child = daemon
@@ -348,8 +375,14 @@ fn supervision_retries_only_admission_busy_without_losing_the_workload() {
         let statuses = state
             .actions
             .iter()
-            .filter(|action| *action == "status")
+            .filter(|action| matches!(action.as_str(), "lease_status" | "status"))
             .count();
+        let lease_statuses = state.actions.iter().filter(|action| *action == "lease_status").count();
+        assert_eq!(lease_statuses, match name {
+            "older_daemon" => 0,
+            "daemon_downgrade" => 1,
+            _ => statuses,
+        });
         for action in ["acquire", "attach", "release"] {
             assert_eq!(
                 state.actions.iter().filter(|seen| *seen == action).count(),
