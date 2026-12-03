@@ -71,6 +71,8 @@ const ARCHIVE_SNAPSHOT_WORKERS: usize = 2;
 const ARCHIVE_SNAPSHOT_QUEUE: usize = 24;
 const WORKTREE_REMOVAL_WORKERS: usize = 2;
 const WORKTREE_REMOVAL_QUEUE: usize = 16;
+const TURN_CHECKPOINT_WORKERS: usize = 2;
+const TURN_CHECKPOINT_QUEUE: usize = 16;
 const PULL_REQUEST_LOOKUP_WORKERS: usize = 2;
 const PULL_REQUEST_LOOKUP_QUEUE: usize = 16;
 const UPSTREAM_FETCH_WORKERS: usize = 2;
@@ -647,10 +649,11 @@ enum RequestPoolKind {
     SlashCatalog,
     Evaluation,
     WorktreeRemoval,
+    TurnCheckpoint,
 }
 
 impl RequestPoolKind {
-    const COUNT: usize = Self::WorktreeRemoval as usize + 1;
+    const COUNT: usize = Self::TurnCheckpoint as usize + 1;
 
     fn pool(self, dispatcher: &RequestDispatcher) -> &IndependentRequestPool {
         match self {
@@ -668,6 +671,7 @@ impl RequestPoolKind {
             Self::ResourceInventory => &dispatcher.resource_inventory_requests,
             Self::ArchiveSnapshot => &dispatcher.archive_snapshot_requests,
             Self::WorktreeRemoval => &dispatcher.worktree_removals,
+            Self::TurnCheckpoint => &dispatcher.turn_checkpoints,
             Self::PullRequestLookup => &dispatcher.pull_request_lookups,
             Self::UpstreamFetch => &dispatcher.upstream_fetches,
             Self::ProviderUsage => &dispatcher.provider_usage,
@@ -1779,6 +1783,7 @@ struct RequestDispatcher {
     resource_inventory_requests: IndependentRequestPool,
     archive_snapshot_requests: IndependentRequestPool,
     worktree_removals: IndependentRequestPool,
+    turn_checkpoints: IndependentRequestPool,
     pull_request_lookups: IndependentRequestPool,
     upstream_fetches: IndependentRequestPool,
     provider_usage: IndependentRequestPool,
@@ -2516,6 +2521,13 @@ impl RequestDispatcher {
                 WORKTREE_REMOVAL_WORKERS,
                 WORKTREE_REMOVAL_QUEUE,
             ),
+            // Completed turns can hash a whole worktree while another prompt
+            // waits for its own turn-start checkpoint.
+            turn_checkpoints: IndependentRequestPool::lazy(
+                "turn-checkpoint",
+                TURN_CHECKPOINT_WORKERS,
+                TURN_CHECKPOINT_QUEUE,
+            ),
             // Sidebar polling waits on GitHub. Keep that wait out of the
             // capacity shared by interactive workspace operations.
             pull_request_lookups: IndependentRequestPool::lazy(
@@ -2865,6 +2877,13 @@ impl RequestDispatcher {
             }
         ) {
             RequestPoolKind::WorktreeRemoval
+        } else if matches!(
+            &request.command,
+            Command::Workspace {
+                operation: WorkspaceOperation::CaptureTurn { .. }
+            }
+        ) {
+            RequestPoolKind::TurnCheckpoint
         } else if matches!(
             &request.command,
             Command::Workspace {

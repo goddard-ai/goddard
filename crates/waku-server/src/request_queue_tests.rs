@@ -42,6 +42,7 @@ impl Backend for SlowBackend {
                             | WorkspaceOperation::ListProjectFiles { .. }
                             | WorkspaceOperation::DiscoverSlashCommands { .. }
                             | WorkspaceOperation::RemoveWorktree { .. }
+                            | WorkspaceOperation::CaptureTurn { .. }
                     }
             )
         {
@@ -120,6 +121,22 @@ fn worktree_removals_leave_workspace_and_health_responsive() {
             },
         },
         WORKTREE_REMOVAL_WORKERS,
+    );
+}
+
+#[test]
+fn completed_turn_checkpoints_leave_new_turns_and_health_responsive() {
+    assert_backlog_leaves_workspace_and_health_responsive(
+        Command::Workspace {
+            operation: WorkspaceOperation::CaptureTurn {
+                cwd: "held-worktree".into(),
+                session_id: Uuid::new_v4(),
+                turn_count: 1,
+                untouched: false,
+                identity: None,
+            },
+        },
+        TURN_CHECKPOINT_WORKERS,
     );
 }
 
@@ -391,6 +408,18 @@ fn assert_backlog_leaves_workspace_and_health_responsive(command: Command, worke
         ),
         dispatch(&dispatcher, Command::GetSettings, &outgoing),
         dispatch(&dispatcher, Command::LoadTaskState, &outgoing),
+        dispatch(
+            &dispatcher,
+            Command::Workspace {
+                operation: WorkspaceOperation::CaptureTurnStart {
+                    cwd: "interactive-worktree".into(),
+                    session_id: Uuid::new_v4(),
+                    turn_count: 1,
+                    history_generation: None,
+                },
+            },
+            &outgoing,
+        ),
     ]);
     for _ in 0..foreground.len() {
         let ServerMessage::Response {
