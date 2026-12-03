@@ -35,20 +35,46 @@ impl CheckoutHistoryState {
         if complete_git_stdout(cwd, &["remote"])?.is_empty() {
             return Ok(None);
         }
-        let Some(identity) = complete_git_optional_stdout(
-            cwd,
-            &[
-                "rev-parse",
-                "--path-format=absolute",
-                "--git-common-dir",
-                "--git-dir",
-                "--verify",
-                "--quiet",
-                "HEAD",
-            ],
-        )?
-        else {
-            return Ok(None);
+        let combined_identity = recorded_base.and_then(|recorded| {
+            complete_git_stdout(
+                cwd,
+                &[
+                    "rev-parse",
+                    "--path-format=absolute",
+                    "--git-common-dir",
+                    "--git-dir",
+                    "--revs-only",
+                    "--end-of-options",
+                    "HEAD",
+                    recorded,
+                    "--",
+                ],
+            )
+            .ok()
+            .filter(|output| output.lines().count() == 4)
+        });
+        let (identity, includes_recorded_oid) = match combined_identity {
+            Some(identity) => (identity, true),
+            None => {
+                // A missing recorded base does not mean HEAD is missing.
+                // Verify HEAD alone before applying the normal base fallback.
+                let Some(identity) = complete_git_optional_stdout(
+                    cwd,
+                    &[
+                        "rev-parse",
+                        "--path-format=absolute",
+                        "--git-common-dir",
+                        "--git-dir",
+                        "--verify",
+                        "--quiet",
+                        "HEAD",
+                    ],
+                )?
+                else {
+                    return Ok(None);
+                };
+                (identity, false)
+            }
         };
         let mut identity = identity.lines();
         let common_dir = identity
@@ -58,6 +84,11 @@ impl CheckoutHistoryState {
             .next()
             .context("Git returned no worktree directory")?;
         let head = identity.next().context("Git returned no HEAD")?.to_owned();
+        let recorded_oid = if includes_recorded_oid {
+            identity.next()
+        } else {
+            None
+        };
         let common_dir = dunce::canonicalize(common_dir)
             .context("could not resolve the common Git directory")?;
         let git_dir =
@@ -94,7 +125,10 @@ impl CheckoutHistoryState {
         };
         let base = selected_base
             .map(|base| {
-                let oid = complete_git_stdout(cwd, &["rev-parse", "--verify", &base])?;
+                let oid = match recorded_oid.filter(|_| Some(base.as_str()) == recorded_base) {
+                    Some(oid) => oid.to_owned(),
+                    None => complete_git_stdout(cwd, &["rev-parse", "--verify", &base])?,
+                };
                 Ok::<_, anyhow::Error>((base, oid))
             })
             .transpose()?;
