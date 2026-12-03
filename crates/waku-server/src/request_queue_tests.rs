@@ -27,6 +27,7 @@ impl Backend for SlowBackend {
                 Command::ProbeFriend { .. }
                     | Command::ProbeProvider { .. }
                     | Command::FetchPlanUsage { .. }
+                    | Command::LoadUsageHistory { .. }
                     | Command::RefreshSessionHistory
                     | Command::Evaluate { .. }
                     | Command::GetWhistleStatus
@@ -410,6 +411,17 @@ fn hosted_evaluations_leave_task_controls_responsive() {
             timeout_secs: None,
         },
         EVALUATION_WORKERS,
+    );
+}
+
+#[test]
+fn usage_history_leaves_new_turns_and_health_responsive() {
+    assert_backlog_leaves_workspace_and_health_responsive(
+        Command::LoadUsageHistory {
+            window: waku_protocol::usage_history::UsageWindow::TrailingDays(7),
+            project_roots: Vec::new(),
+        },
+        USAGE_HISTORY_WORKERS,
     );
 }
 

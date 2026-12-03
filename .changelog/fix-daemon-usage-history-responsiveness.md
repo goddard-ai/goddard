@@ -1,0 +1,1 @@
+- Keep checkout status and new prompts responsive while the Usage page loads pricing and scans local history.

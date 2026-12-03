@@ -72,6 +72,8 @@ const ARCHIVE_SNAPSHOT_WORKERS: usize = 2;
 const ARCHIVE_SNAPSHOT_QUEUE: usize = 24;
 const ARCHIVE_PREVIEW_WORKERS: usize = 2;
 const ARCHIVE_PREVIEW_QUEUE: usize = 8;
+const USAGE_HISTORY_WORKERS: usize = 2;
+const USAGE_HISTORY_QUEUE: usize = 8;
 const WORKTREE_REMOVAL_WORKERS: usize = 2;
 const WORKTREE_REMOVAL_QUEUE: usize = 16;
 const TURN_CHECKPOINT_WORKERS: usize = 2;
@@ -657,10 +659,11 @@ enum RequestPoolKind {
     TurnCheckpoint,
     NotificationPoll,
     ArchivePreview,
+    UsageHistory,
 }
 
 impl RequestPoolKind {
-    const COUNT: usize = Self::ArchivePreview as usize + 1;
+    const COUNT: usize = Self::UsageHistory as usize + 1;
 
     fn pool(self, dispatcher: &RequestDispatcher) -> &IndependentRequestPool {
         match self {
@@ -684,6 +687,7 @@ impl RequestPoolKind {
             Self::PullRequestLookup => &dispatcher.pull_request_lookups,
             Self::UpstreamFetch => &dispatcher.upstream_fetches,
             Self::ProviderUsage => &dispatcher.provider_usage,
+            Self::UsageHistory => &dispatcher.usage_history,
             Self::ProviderProbe => &dispatcher.provider_probes,
             Self::ProviderVersion => &dispatcher.provider_versions,
             Self::ProviderHistory => &dispatcher.provider_history_refreshes,
@@ -1801,6 +1805,7 @@ struct RequestDispatcher {
     pull_request_lookups: IndependentRequestPool,
     upstream_fetches: IndependentRequestPool,
     provider_usage: IndependentRequestPool,
+    usage_history: IndependentRequestPool,
     provider_probes: IndependentRequestPool,
     provider_versions: IndependentRequestPool,
     provider_history_refreshes: IndependentRequestPool,
@@ -2569,6 +2574,12 @@ impl RequestDispatcher {
                 UPSTREAM_FETCH_WORKERS,
                 UPSTREAM_FETCH_QUEUE,
             ),
+            // History loads pricing and scans transcripts before replying.
+            usage_history: IndependentRequestPool::lazy(
+                "usage-history",
+                USAGE_HISTORY_WORKERS,
+                USAGE_HISTORY_QUEUE,
+            ),
             // A usage refresh can wait on a provider even when no task is active.
             provider_usage: IndependentRequestPool::lazy(
                 "provider-usage",
@@ -2948,6 +2959,8 @@ impl RequestDispatcher {
             RequestPoolKind::ProjectFileIndex
         } else if matches!(&request.command, Command::FetchPlanUsage { .. }) {
             RequestPoolKind::ProviderUsage
+        } else if matches!(&request.command, Command::LoadUsageHistory { .. }) {
+            RequestPoolKind::UsageHistory
         } else if matches!(
             &request.command,
             Command::ProbeProvider {
