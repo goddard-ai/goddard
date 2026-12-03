@@ -75,6 +75,7 @@ const PROVIDER_PROBE_WORKERS: usize = 2;
 const PROVIDER_PROBE_QUEUE: usize = 12;
 const RESOURCE_REQUEST_WORKERS: usize = 2;
 const RESOURCE_REQUEST_QUEUE: usize = 24;
+const RESOURCE_INVENTORY_QUEUE: usize = 24;
 const RESOURCE_CLEANUP_REQUEST_QUEUE: usize = 24;
 /// A request may wait this long for bounded pool capacity before receiving a
 /// busy response. While it waits, its connection keeps reading other requests.
@@ -582,10 +583,11 @@ enum RequestPoolKind {
     PullRequestLookup,
     ProviderUsage,
     ProviderProbe,
+    ResourceInventory,
 }
 
 impl RequestPoolKind {
-    const COUNT: usize = Self::ProviderProbe as usize + 1;
+    const COUNT: usize = Self::ResourceInventory as usize + 1;
 
     fn pool(self, dispatcher: &RequestDispatcher) -> &IndependentRequestPool {
         match self {
@@ -598,6 +600,7 @@ impl RequestPoolKind {
             Self::TaskSave => &dispatcher.task_save_requests,
             Self::Resource => &dispatcher.resource_requests,
             Self::ResourceCleanup => &dispatcher.resource_cleanup_requests,
+            Self::ResourceInventory => &dispatcher.resource_inventory_requests,
             Self::ArchiveSnapshot => &dispatcher.archive_snapshot_requests,
             Self::PullRequestLookup => &dispatcher.pull_request_lookups,
             Self::ProviderUsage => &dispatcher.provider_usage,
@@ -1700,6 +1703,7 @@ struct RequestDispatcher {
     task_save_requests: IndependentRequestPool,
     resource_requests: IndependentRequestPool,
     resource_cleanup_requests: IndependentRequestPool,
+    resource_inventory_requests: IndependentRequestPool,
     archive_snapshot_requests: IndependentRequestPool,
     pull_request_lookups: IndependentRequestPool,
     provider_usage: IndependentRequestPool,
@@ -2407,12 +2411,19 @@ impl RequestDispatcher {
                 RESOURCE_REQUEST_WORKERS,
                 RESOURCE_REQUEST_QUEUE,
             ),
-            // Keep cleanup admissible even if inventory probes occupy the
-            // resource workers. Both pools still transact through the host lock.
+            // Keep cleanup admissible while regular resource jobs are busy.
+            // Both pools still transact through the host lock.
             resource_cleanup_requests: IndependentRequestPool::new(
                 "resource-cleanup",
                 1,
                 RESOURCE_CLEANUP_REQUEST_QUEUE,
+            ),
+            // A cold inventory status holds the host probe cache while it
+            // refreshes. Lease operations do not need that observation.
+            resource_inventory_requests: IndependentRequestPool::new(
+                "resource-inventory",
+                1,
+                RESOURCE_INVENTORY_QUEUE,
             ),
             // Bulk archive captures can walk and hash entire worktrees. Keep
             // their backlog out of the queue used for interactive Git work.
@@ -2762,6 +2773,8 @@ impl RequestDispatcher {
                     | ResourceOperation::Finish { .. }
             ) {
                 RequestPoolKind::ResourceCleanup
+            } else if matches!(operation, ResourceOperation::Status { .. }) {
+                RequestPoolKind::ResourceInventory
             } else {
                 RequestPoolKind::Resource
             }
@@ -6768,7 +6781,7 @@ mod tests {
     }
 
     #[test]
-    fn resource_cleanup_and_heavy_requests_bypass_saturated_resource_workers() {
+    fn resource_backlogs_leave_lease_checks_cleanup_and_heavy_requests_responsive() {
         struct BlockedResourceBackend {
             entered: Sender<()>,
             unblock: Receiver<()>,
@@ -6826,33 +6839,48 @@ mod tests {
             ));
             request_id
         };
-        dispatch(
-            &mut connection,
-            Command::AgentResources {
-                operation: ResourceOperation::Acquire {
-                    resources: Default::default(),
-                    purpose: "test".into(),
-                    holder_pid: std::process::id(),
-                    wait_seconds: 60,
-                    parent: None,
-                },
-            },
-        );
         let poll = || Command::AgentResources {
             operation: ResourceOperation::Status { id: Some(id) },
         };
-        for _ in 1..RESOURCE_REQUEST_WORKERS {
+        dispatch(&mut connection, poll());
+        entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        for _ in 0..=RESOURCE_INVENTORY_QUEUE {
             dispatch(&mut connection, poll());
+        }
+        assert_eq!(connection.pending.len(), 1);
+        let lease = dispatch(
+            &mut connection,
+            Command::AgentResources {
+                operation: ResourceOperation::LeaseStatus { id },
+            },
+        );
+        assert!(matches!(
+            responses.recv_timeout(Duration::from_secs(2)).unwrap(),
+            ServerMessage::Response { request_id, outcome: ResponseOutcome::Ok { .. } }
+                if request_id == lease
+        ));
+
+        let acquire = || Command::AgentResources {
+            operation: ResourceOperation::Acquire {
+                resources: Default::default(),
+                purpose: "test".into(),
+                holder_pid: std::process::id(),
+                wait_seconds: 60,
+                parent: None,
+            },
+        };
+        for _ in 0..RESOURCE_REQUEST_WORKERS {
+            dispatch(&mut connection, acquire());
         }
         for _ in 0..RESOURCE_REQUEST_WORKERS {
             entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
         }
         for _ in 0..=RESOURCE_REQUEST_QUEUE {
-            dispatch(&mut connection, poll());
+            dispatch(&mut connection, acquire());
         }
-        assert_eq!(connection.pending.len(), 1);
+        assert_eq!(connection.pending.len(), 2);
         assert!(connection.retry_pending(&dispatcher, &hub, true));
-        assert_eq!(connection.pending.len(), 1);
+        assert_eq!(connection.pending.len(), 2);
 
         let mut expected = HashSet::from([
             dispatch(

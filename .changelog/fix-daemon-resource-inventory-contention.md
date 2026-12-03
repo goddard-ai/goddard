@@ -1,0 +1,1 @@
+- Workload supervision can check reservations while a device inventory refresh is running.
