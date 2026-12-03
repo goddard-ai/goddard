@@ -37,6 +37,7 @@ impl Backend for SlowBackend {
                     | Command::Workspace {
                         operation: WorkspaceOperation::ListPullRequests { .. }
                             | WorkspaceOperation::FetchUpstream { .. }
+                            | WorkspaceOperation::ListProjectFiles { .. }
                     }
             )
         {
@@ -256,6 +257,20 @@ fn automatic_upstream_fetches_leave_workspace_and_health_responsive() {
             },
         },
         UPSTREAM_FETCH_WORKERS,
+    );
+}
+
+#[test]
+fn project_file_index_backlog_leaves_workspace_and_health_responsive() {
+    assert_backlog_leaves_workspace_and_health_responsive(
+        Command::Workspace {
+            operation: WorkspaceOperation::ListProjectFiles {
+                root: "repository".into(),
+                cap: 100,
+                listing: waku_protocol::workspace::ProjectFilesListing::WorkingTree,
+            },
+        },
+        PROJECT_FILE_INDEX_WORKERS,
     );
 }
 

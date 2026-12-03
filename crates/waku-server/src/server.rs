@@ -65,6 +65,8 @@ const HEAVY_REQUEST_WORKERS: usize = 3;
 const HEAVY_REQUEST_QUEUE: usize = 24;
 const FILE_TREE_REQUEST_WORKERS: usize = 1;
 const FILE_TREE_REQUEST_QUEUE: usize = 8;
+const PROJECT_FILE_INDEX_WORKERS: usize = 2;
+const PROJECT_FILE_INDEX_QUEUE: usize = 16;
 const ARCHIVE_SNAPSHOT_WORKERS: usize = 2;
 const ARCHIVE_SNAPSHOT_QUEUE: usize = 24;
 const PULL_REQUEST_LOOKUP_WORKERS: usize = 2;
@@ -592,10 +594,11 @@ enum RequestPoolKind {
     WhistleStatus,
     ProviderVersion,
     UpstreamFetch,
+    ProjectFileIndex,
 }
 
 impl RequestPoolKind {
-    const COUNT: usize = Self::UpstreamFetch as usize + 1;
+    const COUNT: usize = Self::ProjectFileIndex as usize + 1;
 
     fn pool(self, dispatcher: &RequestDispatcher) -> &IndependentRequestPool {
         match self {
@@ -606,6 +609,7 @@ impl RequestPoolKind {
             Self::WhistleStatus => &dispatcher.whistle_status_requests,
             Self::Navigation => &dispatcher.navigation_requests,
             Self::FileTree => &dispatcher.file_tree_requests,
+            Self::ProjectFileIndex => &dispatcher.project_file_indexes,
             Self::TaskSave => &dispatcher.task_save_requests,
             Self::Resource => &dispatcher.resource_requests,
             Self::ResourceCleanup => &dispatcher.resource_cleanup_requests,
@@ -1712,6 +1716,7 @@ struct RequestDispatcher {
     whistle_status_requests: IndependentRequestPool,
     navigation_requests: IndependentRequestPool,
     file_tree_requests: IndependentRequestPool,
+    project_file_indexes: IndependentRequestPool,
     task_save_requests: IndependentRequestPool,
     resource_requests: IndependentRequestPool,
     resource_cleanup_requests: IndependentRequestPool,
@@ -2453,6 +2458,11 @@ impl RequestDispatcher {
                 PULL_REQUEST_LOOKUP_WORKERS,
                 PULL_REQUEST_LOOKUP_QUEUE,
             ),
+            project_file_indexes: IndependentRequestPool::new(
+                "project-file-index",
+                PROJECT_FILE_INDEX_WORKERS,
+                PROJECT_FILE_INDEX_QUEUE,
+            ),
             upstream_fetches: IndependentRequestPool::new(
                 "upstream-fetch",
                 UPSTREAM_FETCH_WORKERS,
@@ -2782,6 +2792,13 @@ impl RequestDispatcher {
             }
         ) {
             RequestPoolKind::UpstreamFetch
+        } else if matches!(
+            &request.command,
+            Command::Workspace {
+                operation: WorkspaceOperation::ListProjectFiles { .. }
+            }
+        ) {
+            RequestPoolKind::ProjectFileIndex
         } else if matches!(&request.command, Command::FetchPlanUsage { .. }) {
             RequestPoolKind::ProviderUsage
         } else if matches!(

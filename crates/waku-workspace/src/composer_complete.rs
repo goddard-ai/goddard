@@ -7,11 +7,14 @@
 //! reads the cached results and nothing else.
 
 use std::collections::BTreeSet;
+use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Matcher, Utf32Str};
+use waku_exec::capture::{CaptureOptions, OutputLimit, capture, capture_nul_records};
 pub use waku_protocol::composer::{CommandScope, FileEntry, SlashCommand};
 use waku_protocol::model::{ProviderKind, ReportedCommand};
 use waku_protocol::workspace::ProjectFilesListing;
@@ -27,6 +30,9 @@ pub const FILE_INDEX_CAP: usize = 50_000;
 const COMMAND_SCAN_CAP: usize = 500;
 const COMMAND_FILE_MAX_BYTES: u64 = 64 * 1024;
 const WALK_MAX_DEPTH: usize = 8;
+const FILE_INDEX_TIMEOUT: Duration = Duration::from_secs(10);
+const FILE_INDEX_OUTPUT_BYTES: usize = 32 * 1024 * 1024;
+const FILE_INDEX_WALK_ENTRY_LIMIT: usize = 250_000;
 
 // ── Trigger detection ──────────────────────────────────────────────────────
 
@@ -797,26 +803,31 @@ pub fn list_project_files(
     cap: usize,
     listing: &ProjectFilesListing,
 ) -> Vec<FileEntry> {
+    let cap = cap.min(FILE_INDEX_CAP);
+    if cap == 0 {
+        return Vec::new();
+    }
+    let deadline = Instant::now() + FILE_INDEX_TIMEOUT;
     let mut linked_paths = BTreeSet::<String>::new();
     let files = match listing {
         ProjectFilesListing::BaseRef { base_ref } => {
-            git_ref_listed_files(root, base_ref.as_deref(), cap)
+            git_ref_listed_files(root, base_ref.as_deref(), cap, deadline)
         }
         ProjectFilesListing::BaseRefWithUntracked { base_ref, paths } => {
-            let linked = git_untracked_linked_files(root, paths, cap).unwrap_or_default();
+            let linked = git_untracked_linked_files(root, paths, cap, deadline).unwrap_or_default();
             linked_paths.extend(linked.iter().cloned());
             let base_cap = cap.saturating_sub(linked.len());
-            let mut base = git_ref_listed_files(root, base_ref.as_deref(), base_cap)
-                .or_else(|| git_listed_files(root, base_cap))
-                .unwrap_or_else(|| walked_files(root, base_cap));
+            let mut base = git_ref_listed_files(root, base_ref.as_deref(), base_cap, deadline)
+                .or_else(|| git_listed_files(root, base_cap, deadline))
+                .unwrap_or_else(|| walked_files(root, base_cap, deadline));
             base.retain(|path| !linked_paths.contains(path.as_str()));
             base.extend(linked);
             Some(base)
         }
         ProjectFilesListing::WorkingTree => None,
     }
-    .or_else(|| git_listed_files(root, cap))
-    .unwrap_or_else(|| walked_files(root, cap));
+    .or_else(|| git_listed_files(root, cap, deadline))
+    .unwrap_or_else(|| walked_files(root, cap, deadline));
     let mut directories = BTreeSet::new();
     for file in &files {
         let mut path = file.as_str();
@@ -856,7 +867,12 @@ pub fn list_project_files(
 /// ignored. Literal pathspecs prevent names containing glob characters from
 /// expanding to other files; exact matching avoids including a directory's
 /// untracked descendants.
-fn git_untracked_linked_files(root: &Path, paths: &[String], cap: usize) -> Option<Vec<String>> {
+fn git_untracked_linked_files(
+    root: &Path,
+    paths: &[String],
+    cap: usize,
+    deadline: Instant,
+) -> Option<Vec<String>> {
     const PATHSPEC_BATCH: usize = 128;
 
     let mut files = BTreeSet::new();
@@ -864,9 +880,16 @@ fn git_untracked_linked_files(root: &Path, paths: &[String], cap: usize) -> Opti
         if files.len() >= cap {
             break;
         }
-        let candidates = batch.iter().map(String::as_str).collect::<BTreeSet<_>>();
-        let mut command = crate::command_env::search_path_command("git");
-        command.arg("-C").arg(root).args([
+        let candidates = batch
+            .iter()
+            .map(String::as_str)
+            .filter(|path| !path.is_empty() && !path.contains('\0'))
+            .collect::<BTreeSet<_>>();
+        if candidates.is_empty() {
+            continue;
+        }
+        let mut command = file_index_command(root);
+        command.args([
             "ls-files",
             "--others",
             "--exclude-standard",
@@ -874,12 +897,19 @@ fn git_untracked_linked_files(root: &Path, paths: &[String], cap: usize) -> Opti
             "-z",
             "--",
         ]);
-        for path in batch {
-            if !path.is_empty() && !path.contains('\0') {
-                command.arg(format!(":(literal){path}"));
-            }
+        for path in &candidates {
+            command.arg(format!(":(literal){path}"));
         }
-        let output = command.output().ok()?;
+        let output = capture(
+            &mut command,
+            CaptureOptions {
+                deadline,
+                stdout: OutputLimit::Exact(FILE_INDEX_OUTPUT_BYTES),
+                stderr: OutputLimit::Prefix(8 * 1024),
+            },
+            None,
+        )
+        .ok()?;
         if !output.status.success() {
             return None;
         }
@@ -894,31 +924,37 @@ fn git_untracked_linked_files(root: &Path, paths: &[String], cap: usize) -> Opti
     Some(files.into_iter().take(cap).collect())
 }
 
-fn git_listed_files(root: &Path, cap: usize) -> Option<Vec<String>> {
-    let output = crate::command_env::search_path_command("git")
-        .arg("-C")
-        .arg(root)
-        .args([
+fn file_index_command(root: &Path) -> waku_exec::command_env::Proc {
+    let mut command = crate::command_env::search_path_command("git");
+    command.arg("-C").arg(root).env("GIT_OPTIONAL_LOCKS", "0");
+    command
+}
+
+fn git_listed_files(root: &Path, cap: usize, deadline: Instant) -> Option<Vec<String>> {
+    read_listed_files(
+        file_index_command(root).args([
             "ls-files",
             "--cached",
             "--others",
             "--exclude-standard",
             "-z",
-        ])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let listing = String::from_utf8(output.stdout).ok()?;
-    Some(
-        listing
-            .split('\0')
-            .filter(|path| !path.is_empty())
-            .take(cap)
-            .map(str::to_owned)
-            .collect(),
+        ]),
+        cap,
+        deadline,
     )
+}
+
+fn read_listed_files(
+    command: &mut waku_exec::command_env::Proc,
+    cap: usize,
+    deadline: Instant,
+) -> Option<Vec<String>> {
+    let Some(cap) = NonZeroUsize::new(cap) else {
+        return Some(Vec::new());
+    };
+    let output = capture_nul_records(command, deadline, cap, FILE_INDEX_OUTPUT_BYTES).ok()?;
+    let listing = String::from_utf8(output).ok()?;
+    Some(listing.split_terminator('\0').map(str::to_owned).collect())
 }
 
 /// The committed paths at `base_ref`, scoped to `root`'s prefix the way
@@ -927,31 +963,30 @@ fn git_listed_files(root: &Path, cap: usize) -> Option<Vec<String>> {
 /// `None` or an empty ref resolves the repository's default branch,
 /// matching worktree creation. Untracked files never appear: a worktree
 /// based on a ref holds only what the ref commits.
-fn git_ref_listed_files(root: &Path, base_ref: Option<&str>, cap: usize) -> Option<Vec<String>> {
+fn git_ref_listed_files(
+    root: &Path,
+    base_ref: Option<&str>,
+    cap: usize,
+    deadline: Instant,
+) -> Option<Vec<String>> {
+    if cap == 0 {
+        return Some(Vec::new());
+    }
     let base_ref = base_ref
         .map(str::trim)
         .filter(|reference| !reference.is_empty())
         .map(str::to_owned)
         .map(Ok)
-        .unwrap_or_else(|| waku_git::worktree::default_base_ref(root))
+        .unwrap_or_else(|| {
+            waku_git::process::with_deadline(deadline, || {
+                waku_git::worktree::default_base_ref(root)
+            })
+        })
         .ok()?;
-    let output = crate::command_env::search_path_command("git")
-        .arg("-C")
-        .arg(root)
-        .args(["ls-tree", "-r", "--name-only", "-z", &base_ref])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let listing = String::from_utf8(output.stdout).ok()?;
-    Some(
-        listing
-            .split('\0')
-            .filter(|path| !path.is_empty())
-            .take(cap)
-            .map(str::to_owned)
-            .collect(),
+    read_listed_files(
+        file_index_command(root).args(["ls-tree", "-r", "--name-only", "-z", &base_ref]),
+        cap,
+        deadline,
     )
 }
 
@@ -967,17 +1002,28 @@ const WALK_SKIP: [&str; 7] = [
     "__pycache__",
 ];
 
-fn walked_files(root: &Path, cap: usize) -> Vec<String> {
+fn walked_files(root: &Path, cap: usize, deadline: Instant) -> Vec<String> {
     let mut files = Vec::new();
+    let mut remaining_entries = FILE_INDEX_WALK_ENTRY_LIMIT;
     let mut stack = vec![(root.to_path_buf(), String::new(), 0usize)];
     while let Some((dir, prefix, depth)) = stack.pop() {
+        if Instant::now() >= deadline {
+            break;
+        }
         if depth > WALK_MAX_DEPTH || files.len() >= cap {
             continue;
         }
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
-        for entry in entries.flatten() {
+        for entry in entries {
+            if remaining_entries == 0 || Instant::now() >= deadline {
+                return files;
+            }
+            remaining_entries -= 1;
+            let Ok(entry) = entry else {
+                continue;
+            };
             if files.len() >= cap {
                 break;
             }
@@ -1915,6 +1961,22 @@ mod tests {
         assert!(default.iter().any(|path| path == "main.rs"));
         assert!(!default.iter().any(|path| path == "feature.rs"));
         assert!(!default.iter().any(|path| path == "scratch.txt"));
+
+        let linked = list_project_files(
+            &root,
+            2,
+            &ProjectFilesListing::BaseRefWithUntracked {
+                base_ref: Some("feature".to_owned()),
+                paths: vec!["scratch.txt".to_owned()],
+            },
+        );
+        assert_eq!(
+            linked
+                .iter()
+                .map(|entry| entry.path.as_str())
+                .collect::<Vec<_>>(),
+            ["scratch.txt", "feature.rs"]
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }

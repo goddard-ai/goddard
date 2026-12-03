@@ -1,0 +1,1 @@
+- Git status stays responsive while the file finder and composer index project files. Large Git listings stop once enough results are available.

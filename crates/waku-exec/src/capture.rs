@@ -3,6 +3,7 @@
 
 use std::fmt;
 use std::io::{self, Read, Write};
+use std::num::NonZeroUsize;
 use std::process::{ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -77,9 +78,11 @@ impl From<io::Error> for CaptureError {
     }
 }
 
+#[derive(Default)]
 struct StreamOutput {
     bytes: Vec<u8>,
     truncated: bool,
+    reached_record_limit: bool,
 }
 
 enum Event {
@@ -107,7 +110,31 @@ pub fn capture(
     options: CaptureOptions,
     input: Option<&[u8]>,
 ) -> Result<CapturedOutput, CaptureError> {
-    capture_inner(command, options, input, None)
+    capture_inner(command, options, input, None, None).map(|(output, _)| output)
+}
+
+/// Read up to the requested number of complete NUL-delimited stdout records.
+/// For read-only producers, reaching the record limit stops and reaps the
+/// whole process tree. A producer that exits sooner must exit successfully.
+pub fn capture_nul_records(
+    command: &mut Proc,
+    deadline: Instant,
+    max_records: NonZeroUsize,
+    max_bytes: usize,
+) -> Result<Vec<u8>, CaptureError> {
+    let options = CaptureOptions {
+        deadline,
+        stdout: OutputLimit::Exact(max_bytes),
+        stderr: OutputLimit::Prefix(8 * 1024),
+    };
+    let (output, stopped) = capture_inner(command, options, None, None, Some(max_records))?;
+    if !stopped && !output.status.success() {
+        return Err(io::Error::other(format!("process exited with {}", output.status)).into());
+    }
+    if output.stdout.last().is_some_and(|byte| *byte != 0) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "incomplete stdout record").into());
+    }
+    Ok(output.stdout)
 }
 
 /// Cancellation includes permit admission, owned descendants, and pipe cleanup.
@@ -118,7 +145,7 @@ pub fn capture_cancellable(
     input: Option<&[u8]>,
     cancellation: &AtomicBool,
 ) -> Result<CapturedOutput, CaptureError> {
-    capture_inner(command, options, input, Some(cancellation))
+    capture_inner(command, options, input, Some(cancellation), None).map(|(output, _)| output)
 }
 
 fn check_cancellation(cancellation: Option<&AtomicBool>) -> Result<(), CaptureError> {
@@ -133,7 +160,8 @@ fn capture_inner(
     options: CaptureOptions,
     input: Option<&[u8]>,
     external_cancellation: Option<&AtomicBool>,
-) -> Result<CapturedOutput, CaptureError> {
+    stdout_records: Option<NonZeroUsize>,
+) -> Result<(CapturedOutput, bool), CaptureError> {
     check_cancellation(external_cancellation)?;
     #[cfg(unix)]
     command.process_group(0);
@@ -219,6 +247,7 @@ fn capture_inner(
                     read_stream(
                         stdout,
                         options.stdout,
+                        stdout_records,
                         "stdout",
                         options.deadline,
                         cancellation,
@@ -236,6 +265,7 @@ fn capture_inner(
                     read_stream(
                         stderr,
                         options.stderr,
+                        None,
                         "stderr",
                         options.deadline,
                         cancellation,
@@ -285,7 +315,13 @@ fn capture_inner(
                     result?;
                     exited = true;
                 }
-                Event::Stdout(result) => stdout = Some(result?),
+                Event::Stdout(result) => {
+                    let output = result?;
+                    if output.reached_record_limit {
+                        return Ok((output, stderr.unwrap_or_default()));
+                    }
+                    stdout = Some(output);
+                }
                 Event::Stderr(result) => stderr = Some(result?),
                 Event::Input(result) => {
                     result?;
@@ -303,13 +339,16 @@ fn capture_inner(
     // may still need to signal its group. Reap only after every worker joins.
     let status = child.wait();
     match result {
-        Ok((stdout, stderr)) => Ok(CapturedOutput {
-            status: status?,
-            stdout: stdout.bytes,
-            stderr: stderr.bytes,
-            stdout_truncated: stdout.truncated,
-            stderr_truncated: stderr.truncated,
-        }),
+        Ok((stdout, stderr)) => Ok((
+            CapturedOutput {
+                status: status?,
+                stdout: stdout.bytes,
+                stderr: stderr.bytes,
+                stdout_truncated: stdout.truncated,
+                stderr_truncated: stderr.truncated,
+            },
+            stdout.reached_record_limit,
+        )),
         Err(error) => Err(error),
     }
 }
@@ -450,6 +489,7 @@ fn wait_ready(
 fn read_stream(
     mut pipe: impl Read + Pipe,
     policy: OutputLimit,
+    record_limit: Option<NonZeroUsize>,
     stream: &'static str,
     deadline: Instant,
     cancelled: &AtomicBool,
@@ -458,10 +498,8 @@ fn read_stream(
     let limit = match policy {
         OutputLimit::Exact(limit) | OutputLimit::Prefix(limit) => limit,
     };
-    let mut output = StreamOutput {
-        bytes: Vec::new(),
-        truncated: false,
-    };
+    let mut output = StreamOutput::default();
+    let mut remaining_records = record_limit.map(NonZeroUsize::get);
     let mut chunk = [0; 8192];
     loop {
         wait_ready(&pipe, false, deadline, cancelled)?;
@@ -479,6 +517,18 @@ fn read_stream(
             Err(error) => return Err(error.into()),
         };
         let keep = count.min(limit.saturating_sub(output.bytes.len()));
+        if let Some(remaining) = &mut remaining_records {
+            for (index, byte) in chunk[..keep].iter().enumerate() {
+                if *byte == 0 {
+                    *remaining -= 1;
+                    if *remaining == 0 {
+                        output.bytes.extend_from_slice(&chunk[..=index]);
+                        output.reached_record_limit = true;
+                        return Ok(output);
+                    }
+                }
+            }
+        }
         output.bytes.extend_from_slice(&chunk[..keep]);
         if keep < count {
             if matches!(policy, OutputLimit::Exact(_)) {
@@ -574,6 +624,63 @@ mod native_tests {
         assert_eq!(output.stdout, [0; 4]);
         assert!(output.stdout_truncated);
         assert_eq!(output.stderr, b"finished");
+    }
+
+    #[test]
+    fn record_limit_returns_complete_records_and_stops_the_process_tree() {
+        let pid_file = std::env::temp_dir().join(format!(
+            "goddard-record-capture-{}.pid",
+            uuid::Uuid::new_v4()
+        ));
+        let mut command = crate::command_env::plain_command("/bin/sh");
+        command
+            .args([
+                "-c",
+                "sleep 30 & printf '%s' \"$!\" > \"$1\"; printf 'file one\\000file two\\000ignored'; wait",
+                "record-limit-test",
+            ])
+            .arg(&pid_file);
+        let output = capture_nul_records(
+            &mut command,
+            Instant::now() + Duration::from_secs(5),
+            NonZeroUsize::new(2).unwrap(),
+            18,
+        )
+        .unwrap();
+        assert_eq!(output, b"file one\0file two\0");
+
+        let pid = std::fs::read_to_string(&pid_file).unwrap();
+        std::fs::remove_file(pid_file).unwrap();
+        let status = std::process::Command::new("/bin/ps")
+            .args(["-o", "stat=", "-p", &pid])
+            .output()
+            .unwrap();
+        let status = String::from_utf8_lossy(&status.stdout);
+        assert!(status.trim().is_empty() || status.trim_start().starts_with('Z'));
+    }
+
+    #[test]
+    fn record_capture_requires_a_successful_complete_short_listing() {
+        for (script, expected) in [
+            ("printf 'one\\000'", Ok(b"one\0".as_slice())),
+            ("printf one", Err(io::ErrorKind::InvalidData)),
+            ("printf 'one\\000'; exit 2", Err(io::ErrorKind::Other)),
+        ] {
+            let mut command = crate::command_env::plain_command("/bin/sh");
+            command.args(["-c", script]);
+            let result = capture_nul_records(
+                &mut command,
+                Instant::now() + Duration::from_secs(5),
+                NonZeroUsize::new(2).unwrap(),
+                32,
+            );
+            match expected {
+                Ok(bytes) => assert_eq!(result.unwrap(), bytes),
+                Err(kind) => {
+                    assert!(matches!(result, Err(CaptureError::Io(error)) if error.kind() == kind))
+                }
+            }
+        }
     }
 
     #[test]
