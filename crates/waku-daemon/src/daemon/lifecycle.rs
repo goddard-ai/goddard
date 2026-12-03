@@ -267,6 +267,7 @@ impl WakuBackend {
             runtime_test_env: None,
             #[cfg(test)]
             runtime_test_forward: None,
+            archive_expiry_sweep: Mutex::new(()),
             archive_detail_prune_running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scratch_sweep_running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             idle_reaper_started: std::sync::atomic::AtomicBool::new(false),
@@ -1220,6 +1221,9 @@ impl WakuBackend {
     /// refs are deleted. A projectless workspace does leave with its last
     /// task — `remove_session` drops the live directory and any archive zip.
     pub(super) fn purge_expired_archived_sessions(&self) {
+        // Concurrent catalog loads must see the completed sweep without
+        // repeating its Git transactions and per-session store writes.
+        let _sweep = self.archive_expiry_sweep.lock();
         let now = crate::model::unix_time();
         let cutoff = now.saturating_sub(ARCHIVED_SESSION_RETENTION_SECONDS);
         let protected = protected_employee_transcripts(&self.boss.document(), now);
