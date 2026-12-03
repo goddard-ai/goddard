@@ -44,6 +44,7 @@ impl Drop for ParkedLanding {
 const SOCKET_POLL_INTERVAL: Duration = Duration::from_millis(25);
 // Yield to inbound clicks even when producers keep the outbound FIFO full.
 const BUSY_SOCKET_POLL_INTERVAL: Duration = Duration::from_millis(1);
+const QUICK_REPLY_POLL_WINDOW: Duration = Duration::from_millis(5);
 const SOCKET_WRITE_BATCH: usize = 32;
 const SOCKET_WRITE_BUDGET: Duration = Duration::from_millis(2);
 const NAVIGATION_REPLY_BURST: usize = 8;
@@ -3813,6 +3814,7 @@ fn handle_connection(
     let loop_result = (|| -> anyhow::Result<()> {
         let mut read_timeout = SOCKET_POLL_INTERVAL;
         let mut navigation_burst = 0;
+        let mut quick_reply = None;
         'connection: while !shutdown.load(Ordering::Acquire) {
             if kicked.try_recv().is_ok() {
                 break;
@@ -3852,14 +3854,23 @@ fn handle_connection(
                 if write_json(&mut socket, &message).is_err() {
                     break 'connection;
                 }
+                if let ServerMessage::Response { request_id, .. } = &message
+                    && quick_reply.is_some_and(|(id, _)| id == *request_id)
+                {
+                    quick_reply = None;
+                }
                 if started.elapsed() >= SOCKET_WRITE_BUDGET {
                     break;
                 }
             }
-            // A busy connection must not pay a 25ms idle poll after each batch.
+            // A cheap worker can finish just after the socket begins reading.
+            // Poll briefly for that reply before returning to the idle interval.
+            let waiting_for_quick_reply =
+                quick_reply.is_some_and(|(_, deadline)| Instant::now() < deadline);
             let timeout = if outgoing_rx.is_empty()
                 && navigation_rx.is_empty()
                 && connection_dispatch.responses.is_empty()
+                && !waiting_for_quick_reply
             {
                 SOCKET_POLL_INTERVAL
             } else {
@@ -3909,11 +3920,15 @@ fn handle_connection(
                                 });
                             }
                         } else {
-                            let replies = if is_navigation_request(&request.command) {
+                            let navigation = is_navigation_request(&request.command);
+                            let replies = if navigation {
                                 navigation_outgoing.clone()
                             } else {
                                 outgoing.clone()
                             };
+                            let request_id = request.request_id;
+                            let expect_quick_reply = !request_id.is_nil()
+                                && (navigation || is_health_check(&request.command));
                             if !dispatcher.dispatch_from_connection(
                                 request,
                                 replies,
@@ -3927,6 +3942,10 @@ fn handle_connection(
                                     reason: "daemon request queue is full; retry shortly".into(),
                                 }));
                                 break 'connection;
+                            }
+                            if expect_quick_reply {
+                                quick_reply =
+                                    Some((request_id, Instant::now() + QUICK_REPLY_POLL_WINDOW));
                             }
                         }
                     }

@@ -1,0 +1,1 @@
+- Deliver quick daemon health and navigation replies sooner on otherwise idle connections.
