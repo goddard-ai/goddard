@@ -1517,6 +1517,9 @@ pub struct AppSettings {
     /// Local hour at which Today and Yesterday roll over in the sidebar (0–6).
     #[serde(default = "default_sidebar_day_start_hour")]
     pub sidebar_day_start_hour: u32,
+    /// Group parent tasks with the tasks they spawn in the sidebar.
+    #[serde(default)]
+    pub sidebar_group_related_tasks: bool,
     /// ⌘-click (Ctrl-click on Linux and Windows) keeps opening links and
     /// file paths in the integrated terminal even while the running program
     /// reports mouse input. Off forwards those clicks to the program
@@ -1791,6 +1794,7 @@ impl Default for AppSettings {
             sidebar_draft_preview_color: SidebarDraftPreviewColor::default(),
             dormant_after_days: default_dormant_after_days(),
             sidebar_day_start_hour: DEFAULT_SIDEBAR_DAY_START_HOUR,
+            sidebar_group_related_tasks: false,
             terminal_open_links_in_mouse_mode: true,
             terminal_link_modifier: TerminalLinkModifier::default(),
             terminal_copy_on_select: true,
@@ -2435,6 +2439,8 @@ pub struct PersistedState {
     /// Local hour at which Today and Yesterday roll over in the sidebar (0–6).
     #[serde(default = "default_sidebar_day_start_hour")]
     pub sidebar_day_start_hour: u32,
+    #[serde(default)]
+    pub sidebar_group_related_tasks: bool,
     /// ⌘-click (Ctrl-click on Linux and Windows) keeps opening links and
     /// file paths in the integrated terminal even while the running program
     /// reports mouse input.
@@ -3026,6 +3032,7 @@ impl PersistedState {
             sidebar_draft_preview_color: SidebarDraftPreviewColor::default(),
             dormant_after_days: default_dormant_after_days(),
             sidebar_day_start_hour: DEFAULT_SIDEBAR_DAY_START_HOUR,
+            sidebar_group_related_tasks: false,
             terminal_open_links_in_mouse_mode: true,
             terminal_link_modifier: TerminalLinkModifier::default(),
             terminal_copy_on_select: true,
@@ -3628,6 +3635,7 @@ impl PersistedState {
             sidebar_draft_preview_color: self.sidebar_draft_preview_color,
             dormant_after_days: self.dormant_after_days,
             sidebar_day_start_hour: self.sidebar_day_start_hour.min(6),
+            sidebar_group_related_tasks: self.sidebar_group_related_tasks,
             terminal_open_links_in_mouse_mode: self.terminal_open_links_in_mouse_mode,
             terminal_link_modifier: self.terminal_link_modifier,
             terminal_copy_on_select: self.terminal_copy_on_select,
@@ -3832,6 +3840,7 @@ impl PersistedState {
         self.sidebar_draft_preview_color = settings.sidebar_draft_preview_color;
         self.dormant_after_days = settings.dormant_after_days;
         self.sidebar_day_start_hour = settings.sidebar_day_start_hour.min(6);
+        self.sidebar_group_related_tasks = settings.sidebar_group_related_tasks;
         self.terminal_open_links_in_mouse_mode = settings.terminal_open_links_in_mouse_mode;
         self.terminal_link_modifier = settings.terminal_link_modifier;
         self.terminal_copy_on_select = settings.terminal_copy_on_select;
@@ -5953,6 +5962,21 @@ mod tests {
         );
         state.apply_app_settings(serde_json::from_str(r#"{"sidebar_day_start_hour":99}"#).unwrap());
         assert_eq!(state.sidebar_day_start_hour, 6);
+    }
+
+    #[test]
+    fn sidebar_related_tasks_default_off_and_round_trip_in_settings() {
+        let mut state = PersistedState::empty();
+        assert!(!state.sidebar_group_related_tasks);
+        state.sidebar_group_related_tasks = true;
+        let settings = serde_json::to_value(state.app_settings()).unwrap();
+        assert_eq!(settings["sidebar_group_related_tasks"], true);
+
+        let mut restored = PersistedState::empty();
+        restored.apply_app_settings(serde_json::from_value(settings).unwrap());
+        assert!(restored.sidebar_group_related_tasks);
+        restored.apply_app_settings(serde_json::from_str("{}").unwrap());
+        assert!(!restored.sidebar_group_related_tasks);
     }
 
     #[test]

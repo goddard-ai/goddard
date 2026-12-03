@@ -1147,6 +1147,9 @@ fn sidebar_task_group_connections(
     id: Uuid,
     roots: &HashMap<Uuid, Uuid>,
 ) -> (bool, bool) {
+    if roots.is_empty() {
+        return (false, false);
+    }
     let root = sidebar_task_group_root(roots, id);
     let connects = |row: Option<&SidebarRow>| match row {
         Some(SidebarRow::Session(neighbor)) => sidebar_task_group_root(roots, *neighbor) == root,
@@ -4687,6 +4690,8 @@ impl Waku {
             .fold(0u64, |combined, id| combined.wrapping_add(mix_uuid(0, id)));
         fingerprint = mix(fingerprint, pending_archives);
         fingerprint = mix(fingerprint, u64::from(self.state.sidebar_employee_groups));
+        let group_related_tasks = self.state.sidebar_group_related_tasks;
+        fingerprint = mix(fingerprint, u64::from(group_related_tasks));
         fingerprint = mix(
             fingerprint,
             match self.state.sidebar_grouping {
@@ -4746,7 +4751,7 @@ impl Waku {
                 continue;
             }
             fingerprint = mix_uuid(fingerprint, session.id);
-            if let Some(root) = session.spawn_group_root {
+            if group_related_tasks && let Some(root) = session.spawn_group_root {
                 fingerprint = mix_uuid(fingerprint, root);
             }
             fingerprint = mix_uuid(fingerprint, session.project_id);
@@ -4988,12 +4993,15 @@ impl Waku {
                         )
                     }),
             );
-            let roots = self
-                .state
-                .sessions
-                .iter()
-                .filter_map(|task| Some((task.id, task.spawn_group_root?)))
-                .collect();
+            let roots = if group_related_tasks {
+                self.state
+                    .sessions
+                    .iter()
+                    .filter_map(|task| Some((task.id, task.spawn_group_root?)))
+                    .collect()
+            } else {
+                HashMap::new()
+            };
             let (rows, collapsed_members, deliverables_unread, sticky_task) =
                 self.sidebar_rows(dates, &roots);
             // A rebuilt snapshot can move the armed group-local Option

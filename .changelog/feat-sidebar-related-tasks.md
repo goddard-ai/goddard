@@ -1,1 +1,1 @@
-- Agent-spawned tasks stay together in the sidebar with a muted line. The newest task in your chosen sort order determines where the group appears.
+- Turn on **Group related tasks** in General settings to keep agent-spawned tasks together in the sidebar. The newest task in your chosen sort order determines where the group appears.

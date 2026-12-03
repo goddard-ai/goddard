@@ -350,6 +350,7 @@ pub(super) const SETTINGS_SEARCH_TITLES: &[(SettingsPage, &[&str])] = &[
             "settings.check_for_updates",
             "settings.update_channel",
             "settings.default_workspace",
+            "settings.sidebar_group_related_tasks",
             "settings.dormant_after",
             "settings.starred_idle_before_unseen",
             "settings.prefer_starred_when_nothing_unread",
@@ -2185,6 +2186,24 @@ impl Waku {
                     220.0,
                     cx,
                     |this, hour, _window, cx| this.set_sidebar_day_start_hour(hour, cx),
+                ),
+                theme,
+                search,
+            ),
+            setting_card(
+                "icons/fork.svg",
+                tr!("settings.sidebar_group_related_tasks"),
+                tr!("settings.sidebar_group_related_tasks_description"),
+                toggle_switch(
+                    "sidebar-group-related-tasks-toggle",
+                    self.state.sidebar_group_related_tasks,
+                    false,
+                    theme,
+                    cx,
+                    {
+                        let enabled = self.state.sidebar_group_related_tasks;
+                        move |this, _, cx| this.set_sidebar_group_related_tasks(!enabled, cx)
+                    },
                 ),
                 theme,
                 search,
@@ -13061,6 +13080,15 @@ impl Waku {
             return;
         }
         self.state.sidebar_day_start_hour = hour;
+        self.save();
+        cx.notify();
+    }
+
+    fn set_sidebar_group_related_tasks(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.state.sidebar_group_related_tasks == enabled {
+            return;
+        }
+        self.state.sidebar_group_related_tasks = enabled;
         self.save();
         cx.notify();
     }
