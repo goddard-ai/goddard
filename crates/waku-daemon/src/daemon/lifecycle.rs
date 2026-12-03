@@ -1267,7 +1267,7 @@ impl WakuBackend {
         let store = Arc::clone(&self.task_store);
         let boss = Arc::clone(&self.boss);
         let running = Arc::clone(&self.archive_detail_prune_running);
-        let _ = std::thread::Builder::new()
+        let started = std::thread::Builder::new()
             .name("waku-archive-prune".to_owned())
             .spawn(move || {
                 let cutoff =
@@ -1294,7 +1294,13 @@ impl WakuBackend {
                         }
                     }
                 }
+                drop(store);
+                drop(boss);
                 running.store(false, Ordering::Release);
             });
+        if started.is_err() {
+            self.archive_detail_prune_running
+                .store(false, Ordering::Release);
+        }
     }
 }

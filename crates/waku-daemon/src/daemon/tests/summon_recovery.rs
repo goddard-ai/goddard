@@ -1,4 +1,6 @@
 use super::*;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 use waku_protocol::boss::{EmployeeLifecycle, NewOutcome};
 
 // These three fixtures deliberately read or obstruct the legacy JSON host.
@@ -8,6 +10,17 @@ fn file_summon_test_backend(root: &Path) -> (WakuBackend, Uuid) {
     backend.boss = Arc::new(crate::boss::BossService::open(root.join("boss")).unwrap());
     backend.boss.set_session_id(boss).unwrap();
     (backend, boss)
+}
+
+fn drop_summon_backend(backend: WakuBackend) {
+    // The startup archive worker holds the database open independently of
+    // the backend. Wait before reopening or deleting the fixture directory.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while backend.archive_detail_prune_running.load(Ordering::Acquire) {
+        assert!(Instant::now() < deadline, "startup archive pruning stalled");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    drop(backend);
 }
 
 #[test]
@@ -79,7 +92,7 @@ fn new_outcome_and_finisher_are_published_with_the_employee() {
         EmployeeLifecycle::Queued
     );
     drop(reopened);
-    drop(backend);
+    drop_summon_backend(backend);
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -139,7 +152,7 @@ fn rejected_new_outcome_summons_leave_no_orphan_work() {
         assert_eq!(reopened.document().outcomes[0].id, valid.id);
         assert!(reopened.document().employees.is_empty());
         drop(reopened);
-        drop(backend);
+        drop_summon_backend(backend);
         std::fs::remove_dir_all(root).unwrap();
     }
 }
@@ -190,7 +203,7 @@ fn failed_summon_commit_keeps_outcome_and_employee_unadmitted() {
     assert!(reopened.document().employees.is_empty());
     assert!(reopened.document().outcomes.is_empty());
     drop(reopened);
-    drop(backend);
+    drop_summon_backend(backend);
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -219,7 +232,7 @@ fn summon_request_id_survives_retirement_and_restart() {
     backend.boss.set_employee_expired_at(session_id, 1).unwrap();
     assert_eq!(backend.boss.retire_expired(3_601).unwrap().len(), 1);
     assert!(backend.boss.document().employees.is_empty());
-    drop(backend);
+    drop_summon_backend(backend);
     let backend = WakuBackend::new(
         DaemonSettingsStore::open(root.join("settings.json")).unwrap(),
         StateStore::daemon(root.join("app.db")),
@@ -249,7 +262,7 @@ fn summon_request_id_survives_retirement_and_restart() {
         .unwrap_err();
     assert!(error.to_string().contains("already used"), "{error:#}");
     assert!(backend.boss.document().employees.is_empty());
-    drop(backend);
+    drop_summon_backend(backend);
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -325,7 +338,8 @@ fn database_admission_commits_session_employee_and_outcome_together() {
         Some(session_id)
     );
     assert!(reopened.employee(session_id).is_some());
+    drop(reopened);
     drop(connection);
-    drop(backend);
+    drop_summon_backend(backend);
     std::fs::remove_dir_all(root).unwrap();
 }
