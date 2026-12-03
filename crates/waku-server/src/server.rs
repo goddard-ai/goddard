@@ -69,6 +69,8 @@ const ARCHIVE_SNAPSHOT_WORKERS: usize = 2;
 const ARCHIVE_SNAPSHOT_QUEUE: usize = 24;
 const PULL_REQUEST_LOOKUP_WORKERS: usize = 2;
 const PULL_REQUEST_LOOKUP_QUEUE: usize = 16;
+const PROVIDER_USAGE_WORKERS: usize = 2;
+const PROVIDER_USAGE_QUEUE: usize = 12;
 const RESOURCE_REQUEST_WORKERS: usize = 2;
 const RESOURCE_REQUEST_QUEUE: usize = 24;
 const RESOURCE_CLEANUP_REQUEST_QUEUE: usize = 24;
@@ -576,10 +578,11 @@ enum RequestPoolKind {
     ResourceCleanup,
     ArchiveSnapshot,
     PullRequestLookup,
+    ProviderUsage,
 }
 
 impl RequestPoolKind {
-    const COUNT: usize = Self::PullRequestLookup as usize + 1;
+    const COUNT: usize = Self::ProviderUsage as usize + 1;
 
     fn pool(self, dispatcher: &RequestDispatcher) -> &IndependentRequestPool {
         match self {
@@ -594,6 +597,7 @@ impl RequestPoolKind {
             Self::ResourceCleanup => &dispatcher.resource_cleanup_requests,
             Self::ArchiveSnapshot => &dispatcher.archive_snapshot_requests,
             Self::PullRequestLookup => &dispatcher.pull_request_lookups,
+            Self::ProviderUsage => &dispatcher.provider_usage,
         }
     }
 
@@ -1694,6 +1698,7 @@ struct RequestDispatcher {
     resource_cleanup_requests: IndependentRequestPool,
     archive_snapshot_requests: IndependentRequestPool,
     pull_request_lookups: IndependentRequestPool,
+    provider_usage: IndependentRequestPool,
     /// The runtime-controlled non-loopback listener, installed by `serve`
     /// once this dispatcher is shared so an exposure request arriving on
     /// any listener can rebind it.
@@ -2418,6 +2423,12 @@ impl RequestDispatcher {
                 PULL_REQUEST_LOOKUP_WORKERS,
                 PULL_REQUEST_LOOKUP_QUEUE,
             ),
+            // A usage refresh can wait on a provider even when no task is active.
+            provider_usage: IndependentRequestPool::new(
+                "provider-usage",
+                PROVIDER_USAGE_WORKERS,
+                PROVIDER_USAGE_QUEUE,
+            ),
             exposure: OnceLock::new(),
         }
     }
@@ -2704,6 +2715,8 @@ impl RequestDispatcher {
             }
         ) {
             RequestPoolKind::PullRequestLookup
+        } else if matches!(&request.command, Command::FetchPlanUsage { .. }) {
+            RequestPoolKind::ProviderUsage
         } else if agent.is_none()
             && matches!(
                 &request.command,
@@ -3988,7 +4001,6 @@ fn is_subprocess_heavy(command: &Command) -> bool {
         Command::Transcribe { .. }
             | Command::DownloadWhistleModel
             | Command::ProbeProvider { .. }
-            | Command::FetchPlanUsage { .. }
             | Command::LoadUsageHistory { .. }
             | Command::ListProviderSessions { .. }
             | Command::RefreshSessionHistory

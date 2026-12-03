@@ -25,6 +25,7 @@ impl Backend for SlowBackend {
                 request.command,
                 Command::ProbeFriend { .. }
                     | Command::ProbeProvider { .. }
+                    | Command::FetchPlanUsage { .. }
                     | Command::SendFriendRequest { .. }
                     | Command::SendFileToFriend { .. }
                     | Command::SendMessageToFriend { .. }
@@ -193,6 +194,66 @@ fn pull_request_backlog_leaves_checkout_status_responsive() {
         )
         .collect();
     assert_eq!(lookups, settled);
+}
+
+#[test]
+fn provider_usage_backlog_leaves_workspace_and_health_responsive() {
+    let (dispatcher, started, release) = fixture();
+    let (outgoing, replies) = unbounded();
+    let mut usage: HashSet<_> = (0..HEAVY_REQUEST_WORKERS)
+        .map(|_| {
+            dispatch(
+                &dispatcher,
+                Command::FetchPlanUsage {
+                    provider: ProviderKind::Grok,
+                    binary_override: None,
+                    cli_version: None,
+                },
+                &outgoing,
+            )
+        })
+        .collect();
+    for _ in 0..PROVIDER_USAGE_WORKERS {
+        started.recv_timeout(Duration::from_secs(1)).unwrap();
+    }
+    assert!(started.try_recv().is_err());
+
+    let mut foreground = HashSet::from([
+        dispatch(
+            &dispatcher,
+            Command::Workspace {
+                operation: WorkspaceOperation::InspectCheckoutStatus {
+                    cwd: "interactive-worktree".into(),
+                    base: None,
+                },
+            },
+            &outgoing,
+        ),
+        dispatch(&dispatcher, Command::GetSettings, &outgoing),
+    ]);
+    for _ in 0..foreground.len() {
+        let ServerMessage::Response {
+            request_id,
+            outcome: ResponseOutcome::Ok { .. },
+        } = replies.recv_timeout(Duration::from_secs(1)).unwrap()
+        else {
+            panic!("expected a successful foreground response");
+        };
+        assert!(foreground.remove(&request_id));
+    }
+    for _ in &usage {
+        release.send(()).unwrap();
+    }
+    for _ in 0..usage.len() {
+        let ServerMessage::Response {
+            request_id,
+            outcome: ResponseOutcome::Ok { .. },
+        } = replies.recv_timeout(Duration::from_secs(1)).unwrap()
+        else {
+            panic!("expected a successful usage response");
+        };
+        assert!(usage.remove(&request_id));
+    }
 }
 
 #[test]
