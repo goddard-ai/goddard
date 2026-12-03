@@ -197,23 +197,35 @@ fn pull_request_backlog_leaves_checkout_status_responsive() {
 }
 
 #[test]
-fn provider_usage_backlog_leaves_workspace_and_health_responsive() {
+fn provider_backlogs_leave_workspace_and_health_responsive() {
+    assert_provider_backlog_isolated(
+        Command::FetchPlanUsage {
+            provider: ProviderKind::Grok,
+            binary_override: None,
+            cli_version: None,
+        },
+        PROVIDER_USAGE_WORKERS,
+    );
+    for (discover_models, probe_version) in [(true, false), (false, true)] {
+        assert_provider_backlog_isolated(
+            Command::ProbeProvider {
+                provider: ProviderKind::Codex,
+                binary_override: None,
+                discover_models,
+                probe_version,
+            },
+            PROVIDER_PROBE_WORKERS,
+        );
+    }
+}
+
+fn assert_provider_backlog_isolated(command: Command, workers: usize) {
     let (dispatcher, started, release) = fixture();
     let (outgoing, replies) = unbounded();
-    let mut usage: HashSet<_> = (0..HEAVY_REQUEST_WORKERS)
-        .map(|_| {
-            dispatch(
-                &dispatcher,
-                Command::FetchPlanUsage {
-                    provider: ProviderKind::Grok,
-                    binary_override: None,
-                    cli_version: None,
-                },
-                &outgoing,
-            )
-        })
+    let mut background: HashSet<_> = (0..HEAVY_REQUEST_WORKERS)
+        .map(|_| dispatch(&dispatcher, command.clone(), &outgoing))
         .collect();
-    for _ in 0..PROVIDER_USAGE_WORKERS {
+    for _ in 0..workers {
         started.recv_timeout(Duration::from_secs(1)).unwrap();
     }
     assert!(started.try_recv().is_err());
@@ -241,18 +253,18 @@ fn provider_usage_backlog_leaves_workspace_and_health_responsive() {
         };
         assert!(foreground.remove(&request_id));
     }
-    for _ in &usage {
+    for _ in &background {
         release.send(()).unwrap();
     }
-    for _ in 0..usage.len() {
+    for _ in 0..background.len() {
         let ServerMessage::Response {
             request_id,
             outcome: ResponseOutcome::Ok { .. },
         } = replies.recv_timeout(Duration::from_secs(1)).unwrap()
         else {
-            panic!("expected a successful usage response");
+            panic!("expected a successful provider response");
         };
-        assert!(usage.remove(&request_id));
+        assert!(background.remove(&request_id));
     }
 }
 
