@@ -62,7 +62,6 @@ impl CheckoutHistoryState {
             .context("could not resolve the common Git directory")?;
         let git_dir =
             dunce::canonicalize(git_dir).context("could not resolve the worktree Git directory")?;
-        let branch = complete_git_optional_stdout(cwd, &["symbolic-ref", "-q", "HEAD"])?;
         // Checkpoint refs cannot change checkout_only_subjects and must not
         // invalidate every cache entry whenever another task finishes a turn.
         // Replace refs and shallow/graft metadata can change reachability even
@@ -72,13 +71,23 @@ impl CheckoutHistoryState {
             &[
                 "for-each-ref",
                 "--sort=refname",
-                "--format=%(refname)%00%(objectname)%00%(symref)",
+                "--format=%(refname)%00%(objectname)%00%(symref)%00%(HEAD)",
                 "refs/heads",
                 "refs/tags",
                 "refs/remotes",
                 "refs/replace",
             ],
         )?;
+        let checked_out = refs.lines().find_map(|line| {
+            let (name, _) = line.strip_suffix("\0*")?.split_once('\0')?;
+            Some(name.to_owned())
+        });
+        let branch = match checked_out {
+            Some(branch) => Some(branch),
+            // Detached HEAD and symbolic refs outside the snapshot have
+            // no marker. Keep Git's direct HEAD probe for those cases.
+            None => complete_git_optional_stdout(cwd, &["symbolic-ref", "-q", "HEAD"])?,
+        };
         let selected_base = match recorded_base_from_refs(recorded_base, branch.as_deref(), &refs) {
             Some(base) => Some(base.to_owned()),
             None => crate::git_panel::land_base(cwd, recorded_base)?,
@@ -293,6 +302,14 @@ mod host_tests {
         let dev = CheckoutHistoryState::read(&repo.0, None).unwrap().unwrap();
         assert_ne!(main, dev);
         assert_eq!(dev.base.as_ref().unwrap().0, "dev");
+
+        git(&repo.0, &["update-ref", "refs/waku/private", "HEAD"]);
+        git(&repo.0, &["symbolic-ref", "HEAD", "refs/waku/private"]);
+        let custom_head = CheckoutHistoryState::read(&repo.0, Some("main"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(custom_head.head, detached.head);
+        assert_eq!(custom_head.branch.as_deref(), Some("refs/waku/private"));
     }
 
     #[test]
