@@ -202,12 +202,18 @@ impl RequestPoolStats {
     }
 }
 
-/// Per-pool counters for the `daemon-stats.jsonl` sample — the entry holds
-/// the jobs channel so a snapshot can read live execution and deferred depth.
-static REQUEST_POOLS: OnceLock<Mutex<HashMap<String, (RequestPoolStats, Sender<PoolJob>)>>> =
-    OnceLock::new();
+/// Retain the most recent statistics for each lane without keeping its queue
+/// open after the dispatcher shuts down.
+#[derive(Clone)]
+struct RequestPoolTelemetry {
+    stats: Arc<Mutex<RequestPoolStats>>,
+    jobs: Weak<Sender<PoolJob>>,
+    queue_capacity: u32,
+}
 
-fn request_pools() -> &'static Mutex<HashMap<String, (RequestPoolStats, Sender<PoolJob>)>> {
+static REQUEST_POOLS: OnceLock<Mutex<HashMap<&'static str, RequestPoolTelemetry>>> = OnceLock::new();
+
+fn request_pools() -> &'static Mutex<HashMap<&'static str, RequestPoolTelemetry>> {
     REQUEST_POOLS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -215,12 +221,19 @@ fn request_pools() -> &'static Mutex<HashMap<String, (RequestPoolStats, Sender<P
 /// `queued` and each command's `running`/`running_ms` read live at call
 /// time — the fields that name a pinned queue's jobs.
 pub fn request_pool_snapshot() -> BTreeMap<String, waku_protocol::RequestPoolSample> {
-    let mut pools = request_pools().lock();
+    let pools = request_pools().lock().clone();
     let at_ms = timestamp_ms();
     let mut warnings = Vec::new();
     let snapshot = pools
-        .iter_mut()
-        .map(|(name, (stats, jobs))| {
+        .into_iter()
+        .map(|(name, telemetry)| {
+            let mut stats = telemetry.stats.lock();
+            let queued = telemetry.jobs.upgrade().map_or_else(
+                // After the last sender drops, workers may still be draining
+                // accepted jobs. No new submissions can enter this pool.
+                || stats.waiting.len().saturating_sub(stats.deferred),
+                |jobs| jobs.len(),
+            );
             let mut commands: BTreeMap<String, waku_protocol::RequestCommandSample> = stats
                 .commands
                 .iter()
@@ -246,7 +259,7 @@ pub fn request_pool_snapshot() -> BTreeMap<String, waku_protocol::RequestPoolSam
             for running in &mut stats.running {
                 let running_ms = running.started.elapsed().as_millis() as u64;
                 if running_ms >= OUTLIER_JOB_RUN.as_millis() as u64 && !running.outlier_logged {
-                    warnings.push((name.clone(), running.label.clone(), running_ms));
+                    warnings.push((name, running.label.clone(), running_ms));
                     running.outlier_logged = true;
                 }
                 let command = commands.entry(running.label.clone()).or_default();
@@ -267,16 +280,16 @@ pub fn request_pool_snapshot() -> BTreeMap<String, waku_protocol::RequestPoolSam
                 });
             }
             (
-                name.clone(),
+                name.to_owned(),
                 waku_protocol::RequestPoolSample {
                     workers: stats.workers,
-                    queue_capacity: jobs.capacity().unwrap_or_default() as u32,
+                    queue_capacity: telemetry.queue_capacity,
                     oldest_waiting_ms: stats
                         .waiting
                         .first_key_value()
                         .map_or(0, |(_, started)| started.elapsed().as_millis() as u64),
                     submits: stats.submits,
-                    queued: jobs.len().saturating_add(stats.deferred) as u32,
+                    queued: queued.saturating_add(stats.deferred) as u32,
                     waited: stats.waited,
                     wait_ms: stats.wait_ms,
                     max_wait_ms: stats.max_wait_ms,
@@ -288,7 +301,6 @@ pub fn request_pool_snapshot() -> BTreeMap<String, waku_protocol::RequestPoolSam
             )
         })
         .collect();
-    drop(pools);
     for (pool, label, running_ms) in warnings {
         eprintln!("goddard-daemon: {pool} request `{label}` has held a worker for {running_ms}ms");
     }
@@ -298,7 +310,8 @@ pub fn request_pool_snapshot() -> BTreeMap<String, waku_protocol::RequestPoolSam
 /// Fixed execution, queue, and deferred-admission bounds for daemon requests.
 struct IndependentRequestPool {
     name: &'static str,
-    jobs: Sender<PoolJob>,
+    jobs: Arc<Sender<PoolJob>>,
+    stats: Arc<Mutex<RequestPoolStats>>,
     lazy_workers: Option<LazyRequestWorkers>,
     deferred_count: Arc<AtomicUsize>,
     deferred_bytes: Arc<AtomicUsize>,
@@ -329,13 +342,21 @@ impl IndependentRequestPool {
 
     fn register(name: &'static str, queue_capacity: usize) -> (Self, Receiver<PoolJob>) {
         let (jobs, receiver) = bounded::<PoolJob>(queue_capacity);
-        request_pools()
-            .lock()
-            .insert(name.to_owned(), (RequestPoolStats::default(), jobs.clone()));
+        let jobs = Arc::new(jobs);
+        let stats = Arc::new(Mutex::new(RequestPoolStats::default()));
+        request_pools().lock().insert(
+            name,
+            RequestPoolTelemetry {
+                stats: Arc::clone(&stats),
+                jobs: Arc::downgrade(&jobs),
+                queue_capacity: queue_capacity as u32,
+            },
+        );
         (
             Self {
                 name,
                 jobs,
+                stats,
                 lazy_workers: None,
                 deferred_count: Arc::new(AtomicUsize::new(0)),
                 deferred_bytes: Arc::new(AtomicUsize::new(0)),
@@ -349,7 +370,7 @@ impl IndependentRequestPool {
         let name = self.name;
         for index in 0..workers {
             let receiver = receiver.clone();
-            let pool_name = name.to_owned();
+            let pool_stats = Arc::clone(&self.stats);
             let worker_name = format!("goddard-daemon-{name}-{index}");
             if let Err(error) = std::thread::Builder::new()
                 .name(worker_name.clone())
@@ -364,11 +385,7 @@ impl IndependentRequestPool {
                         let admission_ms = admission.as_millis() as u64;
                         let queue_ms = queuing.as_millis() as u64;
                         {
-                            let mut pools = request_pools().lock();
-                            let stats = &mut pools
-                                .get_mut(&pool_name)
-                                .expect("a pool registers itself at construction")
-                                .0;
+                            let mut stats = pool_stats.lock();
                             stats.waiting.remove(&submission.sequence);
                             let command = stats.command(&job.label);
                             command.queued = command.queued.saturating_sub(1);
@@ -406,11 +423,7 @@ impl IndependentRequestPool {
                                 outcome: Some(outcome),
                             });
                         {
-                            let mut pools = request_pools().lock();
-                            let stats = &mut pools
-                                .get_mut(&pool_name)
-                                .expect("a pool registers itself at construction")
-                                .0;
+                            let mut stats = pool_stats.lock();
                             stats.running.retain(|job| job.worker != worker_name);
                             let command = stats.command(&job.label);
                             command.completed += 1;
@@ -427,7 +440,7 @@ impl IndependentRequestPool {
                         }
                         if run_ms >= OUTLIER_JOB_RUN.as_millis() as u64 {
                             eprintln!(
-                                "goddard-daemon: {pool_name} request `{}` held a worker for {run_ms}ms",
+                                "goddard-daemon: {name} request `{}` held a worker for {run_ms}ms",
                                 job.label
                             );
                         }
@@ -439,11 +452,7 @@ impl IndependentRequestPool {
                 started_workers += 1;
             }
         }
-        if let Some((stats, jobs)) = request_pools().lock().get_mut(name)
-            && jobs.same_channel(&self.jobs)
-        {
-            stats.workers = started_workers;
-        }
+        self.stats.lock().workers = started_workers;
     }
 
     fn start_lazy_workers(&self) {
@@ -507,11 +516,7 @@ impl IndependentRequestPool {
     }
 
     fn record_submission_start(&self, job: &mut PoolJob) -> PoolSubmission {
-        let mut pools = request_pools().lock();
-        let stats = &mut pools
-            .get_mut(self.name)
-            .expect("a pool registers itself at construction")
-            .0;
+        let mut stats = self.stats.lock();
         stats.submits += 1;
         let submission = PoolSubmission {
             sequence: stats.submits,
@@ -526,7 +531,7 @@ impl IndependentRequestPool {
             .waiting
             .insert(submission.sequence, submission.started);
         job.submission = Some(submission);
-        drop(pools);
+        drop(stats);
         // Start optional workers inside the first submission's admission time.
         // Every submitting connection waits for the same one-time startup.
         self.start_lazy_workers();
@@ -540,11 +545,7 @@ impl IndependentRequestPool {
         outcome: Option<RequestTimingOutcome>,
     ) {
         let wait_ms = submission.started.elapsed().as_millis() as u64;
-        let mut pools = request_pools().lock();
-        let stats = &mut pools
-            .get_mut(self.name)
-            .expect("a pool registers itself at construction")
-            .0;
+        let mut stats = self.stats.lock();
         // Sub-millisecond admission found queue capacity without observable
         // waiting; longer admission time is accumulated for the sample.
         if wait_ms >= 1 {
@@ -594,14 +595,9 @@ impl IndependentRequestPool {
             return None;
         }
 
-        request_pools()
-            .lock()
-            .get_mut(self.name)
-            .expect("a pool registers itself at construction")
-            .0
-            .deferred += 1;
+        self.stats.lock().deferred += 1;
         Some(DeferredAdmissionSlot {
-            pool_name: self.name,
+            stats: Arc::clone(&self.stats),
             count: self.deferred_count.clone(),
             bytes: self.deferred_bytes.clone(),
             encoded_bytes,
@@ -610,7 +606,7 @@ impl IndependentRequestPool {
 }
 
 struct DeferredAdmissionSlot {
-    pool_name: &'static str,
+    stats: Arc<Mutex<RequestPoolStats>>,
     count: Arc<AtomicUsize>,
     bytes: Arc<AtomicUsize>,
     encoded_bytes: usize,
@@ -620,9 +616,8 @@ impl Drop for DeferredAdmissionSlot {
     fn drop(&mut self) {
         self.count.fetch_sub(1, Ordering::AcqRel);
         self.bytes.fetch_sub(self.encoded_bytes, Ordering::AcqRel);
-        if let Some((stats, _)) = request_pools().lock().get_mut(self.pool_name) {
-            stats.deferred = stats.deferred.saturating_sub(1);
-        }
+        let mut stats = self.stats.lock();
+        stats.deferred = stats.deferred.saturating_sub(1);
     }
 }
 
@@ -5121,7 +5116,7 @@ mod tests {
     #[test]
     fn lazy_request_pool_starts_once_for_concurrent_first_submissions() {
         let pool = IndependentRequestPool::lazy("lazy-start-test", 2, 2);
-        let workers = || request_pools().lock()[pool.name].0.workers;
+        let workers = || pool.stats.lock().workers;
         assert_eq!(workers(), 0);
         let (started_tx, started_rx) = crossbeam_channel::unbounded();
         let (release_tx, release_rx) = crossbeam_channel::unbounded();
@@ -5149,6 +5144,56 @@ mod tests {
         for _ in 0..2 {
             release_tx.send(()).unwrap();
         }
+    }
+
+    #[test]
+    fn telemetry_keeps_same_named_dispatchers_separate() {
+        let older = IndependentRequestPool::new("replacement-stats-test", 1, 2);
+        let current = IndependentRequestPool::new("replacement-stats-test", 1, 2);
+        let (started, received) = crossbeam_channel::bounded(1);
+        let (release, gate) = crossbeam_channel::bounded::<()>(1);
+        let deferred = older.reserve_deferred(1).unwrap();
+        older
+            .try_submit(test_job("older-request", move || {
+                started.send(()).unwrap();
+                let _ = gate.recv();
+            }))
+            .unwrap();
+        received.recv_timeout(Duration::from_secs(1)).unwrap();
+
+        let snapshot = request_pool_snapshot();
+        let sample = &snapshot[current.name];
+        assert_eq!(sample.submits, 0);
+        assert_eq!(sample.queued, 0);
+        assert!(sample.active.is_empty());
+        drop(deferred);
+        assert_eq!(older.stats.lock().deferred, 0);
+        release.send(()).unwrap();
+    }
+
+    #[test]
+    fn telemetry_retains_final_counts_without_owning_the_worker_channel() {
+        let name = "retired-worker-stats-test";
+        let pool = IndependentRequestPool::new(name, 1, 3);
+        let (started, received) = crossbeam_channel::bounded(1);
+        let (release, gate) = crossbeam_channel::bounded::<()>(1);
+        pool.try_submit(test_job("held-request", move || {
+            started.send(()).unwrap();
+            let _ = gate.recv();
+        })).unwrap();
+        received.recv_timeout(Duration::from_secs(1)).unwrap();
+        let (drained, completed) = crossbeam_channel::bounded(1);
+        pool.try_submit(test_job("queued-request", move || drained.send(()).unwrap())).unwrap();
+
+        let sender = Arc::downgrade(&pool.jobs);
+        drop(pool);
+        assert!(sender.upgrade().is_none());
+        let snapshot = request_pool_snapshot();
+        assert_eq!(snapshot[name].queue_capacity, 3);
+        assert_eq!(snapshot[name].queued, 1);
+        release.send(()).unwrap();
+        completed.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert_eq!(request_pool_snapshot()[name].queued, 0);
     }
 
     #[test]
