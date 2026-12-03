@@ -1,11 +1,31 @@
 use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 use waku_protocol::TurnCheckpointIdentity;
 
 #[derive(Default)]
 pub(super) struct CheckpointCaptureLane {
     serial: Arc<Mutex<()>>,
     cancellation: Mutex<Arc<AtomicBool>>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum CheckpointKind {
+    Start(Option<u64>),
+    End {
+        untouched: bool,
+        identity: Option<TurnCheckpointIdentity>,
+    },
+}
+
+#[derive(Clone, Copy)]
+enum PreparedCheckpoint {
+    Start(Option<u64>),
+    End {
+        untouched: bool,
+        identity: TurnCheckpointIdentity,
+        waiting_since: Instant,
+    },
 }
 
 pub(super) struct CheckpointMutation<'a> {
@@ -153,13 +173,13 @@ impl WakuBackend {
         crate::checkpoint::capture_turn_start(cwd, session_id, turn_count)
     }
 
-    pub(super) fn prepare_turn_start(
+    pub(super) fn prepare_turn_checkpoint(
         self: Arc<Self>,
         cwd: &Path,
         session_id: Uuid,
         turn_count: usize,
-        history_generation: Option<u64>,
-    ) -> anyhow::Result<crate::server::CheckpointStartWait> {
+        kind: CheckpointKind,
+    ) -> anyhow::Result<crate::server::CheckpointWait> {
         let work = Arc::new(self.idle_shutdown.enter()?);
         let deadline = crate::checkpoint::turn_capture_deadline();
         let (worktree, lane) = crate::checkpoint::with_turn_capture_deadline_at(deadline, || {
@@ -169,10 +189,11 @@ impl WakuBackend {
         })?;
         let cwd = worktree.clone();
         let mut token = None;
-        Ok(crate::server::CheckpointStartWait {
+        let mut prepared = None;
+        Ok(crate::server::CheckpointWait {
             worktree,
             deadline,
-            try_claim: Box::new(move || {
+            poll: Box::new(move |may_claim| {
                 if token.is_none() {
                     let Some(cancellation) = lane.cancellation.try_lock() else {
                         // Rewind is replacing the token. Wait to see the new generation.
@@ -184,6 +205,31 @@ impl WakuBackend {
                 crate::checkpoint::with_turn_capture_deadline_at(deadline, || {
                     crate::checkpoint::with_capture_cancellation(cancellation.clone(), || {
                         crate::checkpoint::remaining_capture_time()?;
+                        let capture = match prepared {
+                            Some(capture) => capture,
+                            None => {
+                                let capture = match kind {
+                                    CheckpointKind::Start(history_generation) => {
+                                        PreparedCheckpoint::Start(history_generation)
+                                    }
+                                    CheckpointKind::End { untouched, identity } => {
+                                        let identity = self.resolve_checkpoint_identity(
+                                            session_id, turn_count, identity,
+                                        )?;
+                                        PreparedCheckpoint::End {
+                                            untouched,
+                                            identity,
+                                            waiting_since: Instant::now(),
+                                        }
+                                    }
+                                };
+                                prepared = Some(capture);
+                                capture
+                            }
+                        };
+                        if !may_claim {
+                            return Ok(None);
+                        }
                         let Some(serial) = lane.serial.try_lock_arc() else {
                             return Ok(None);
                         };
@@ -191,20 +237,38 @@ impl WakuBackend {
                         let cwd = cwd.clone();
                         let cancellation = cancellation.clone();
                         let work = work.clone();
-                        let action: crate::server::CheckpointStartAction = Box::new(move || {
+                        let claimed_at = Instant::now();
+                        let action: crate::server::CheckpointAction = Box::new(move || {
                             let _work = work;
                             let _serial = serial;
                             crate::checkpoint::with_turn_capture_deadline_at(deadline, || {
                                 crate::checkpoint::with_capture_cancellation(cancellation, || {
-                                    backend.capture_turn_start_locked(
-                                        &cwd,
-                                        session_id,
-                                        turn_count,
-                                        history_generation,
-                                    )?;
-                                    Ok(ResponsePayload::Workspace {
-                                        result: WorkspaceResult::Ack,
-                                    })
+                                    let result = match capture {
+                                        PreparedCheckpoint::Start(history_generation) => {
+                                            backend.capture_turn_start_locked(
+                                                &cwd,
+                                                session_id,
+                                                turn_count,
+                                                history_generation,
+                                            )?;
+                                            WorkspaceResult::Ack
+                                        }
+                                        PreparedCheckpoint::End {
+                                            untouched,
+                                            identity,
+                                            waiting_since,
+                                        } => WorkspaceResult::Checkpoint {
+                                            checkpoint: backend.capture_turn_end_locked(
+                                                cwd.to_path_buf(),
+                                                session_id,
+                                                turn_count,
+                                                untouched,
+                                                identity,
+                                                claimed_at.duration_since(waiting_since),
+                                            )?,
+                                        },
+                                    };
+                                    Ok(ResponsePayload::Workspace { result })
                                 })
                             })
                         });
@@ -786,8 +850,7 @@ impl WakuBackend {
                 let waiting = std::time::Instant::now();
                 let _serial = crate::checkpoint::lock_capture_mutex(&lane.serial)?;
                 let capture_lock_wait = waiting.elapsed();
-                self.resolve_checkpoint_identity(session_id, turn_count, Some(identity))?;
-                self.capture_turn_checkpoint_inner(
+                self.capture_turn_end_locked(
                     cwd,
                     session_id,
                     turn_count,
@@ -797,6 +860,26 @@ impl WakuBackend {
                 )
             })
         })
+    }
+
+    fn capture_turn_end_locked(
+        &self,
+        cwd: PathBuf,
+        session_id: Uuid,
+        turn_count: usize,
+        untouched: bool,
+        identity: TurnCheckpointIdentity,
+        capture_lock_wait: std::time::Duration,
+    ) -> anyhow::Result<Checkpoint> {
+        self.resolve_checkpoint_identity(session_id, turn_count, Some(identity))?;
+        self.capture_turn_checkpoint_inner(
+            cwd,
+            session_id,
+            turn_count,
+            untouched,
+            identity,
+            capture_lock_wait,
+        )
     }
 
     pub(super) fn capture_turn_checkpoint_inner(

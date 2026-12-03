@@ -179,23 +179,48 @@ impl WakuBackend {
 }
 
 impl Backend for WakuBackend {
-    fn prepare_checkpoint_start(
+    fn prepare_checkpoint(
         self: Arc<Self>,
         request: &Request,
-    ) -> Option<anyhow::Result<crate::server::CheckpointStartWait>> {
-        let Command::Workspace {
-            operation:
-                WorkspaceOperation::CaptureTurnStart {
-                    cwd,
-                    session_id,
-                    turn_count,
-                    history_generation,
+    ) -> Option<anyhow::Result<crate::server::CheckpointWait>> {
+        use super::lifecycle::CheckpointKind;
+
+        let (cwd, session_id, turn_count, kind) = match &request.command {
+            Command::Workspace {
+                operation:
+                    WorkspaceOperation::CaptureTurnStart {
+                        cwd,
+                        session_id,
+                        turn_count,
+                        history_generation,
+                    },
+            } => (
+                cwd,
+                session_id,
+                turn_count,
+                CheckpointKind::Start(*history_generation),
+            ),
+            Command::Workspace {
+                operation:
+                    WorkspaceOperation::CaptureTurn {
+                        cwd,
+                        session_id,
+                        turn_count,
+                        untouched,
+                        identity,
+                    },
+            } => (
+                cwd,
+                session_id,
+                turn_count,
+                CheckpointKind::End {
+                    untouched: *untouched,
+                    identity: *identity,
                 },
-        } = &request.command
-        else {
-            return None;
+            ),
+            _ => return None,
         };
-        Some(self.prepare_turn_start(cwd, *session_id, *turn_count, *history_generation))
+        Some(self.prepare_turn_checkpoint(cwd, *session_id, *turn_count, kind))
     }
 
     fn prepare_idle_shutdown(&self, owner: Uuid, request: Uuid) -> Option<Uuid> {

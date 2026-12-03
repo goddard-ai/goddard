@@ -35,8 +35,8 @@ use waku_protocol::{
 
 #[path = "checkpoint_admission.rs"]
 mod checkpoint_admission;
-use checkpoint_admission::CheckpointStartQueue;
-pub use checkpoint_admission::{CheckpointStartAction, CheckpointStartWait};
+use checkpoint_admission::CheckpointQueue;
+pub use checkpoint_admission::{CheckpointAction, CheckpointWait};
 
 const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(25);
 static PARKED_LANDINGS: AtomicUsize = AtomicUsize::new(0);
@@ -82,7 +82,6 @@ const USAGE_HISTORY_QUEUE: usize = 8;
 const WORKTREE_REMOVAL_WORKERS: usize = 2;
 const WORKTREE_REMOVAL_QUEUE: usize = 16;
 const TURN_CHECKPOINT_WORKERS: usize = 2;
-const TURN_CHECKPOINT_QUEUE: usize = 16;
 const NOTIFICATION_POLL_WORKERS: usize = 2;
 const NOTIFICATION_POLL_QUEUE: usize = 8;
 const PULL_REQUEST_LOOKUP_WORKERS: usize = 2;
@@ -661,7 +660,6 @@ enum RequestPoolKind {
     SlashCatalog,
     Evaluation,
     WorktreeRemoval,
-    TurnCheckpoint,
     NotificationPoll,
     ArchivePreview,
     UsageHistory,
@@ -687,7 +685,6 @@ impl RequestPoolKind {
             Self::ArchiveSnapshot => &dispatcher.archive_snapshot_requests,
             Self::ArchivePreview => &dispatcher.archive_previews,
             Self::WorktreeRemoval => &dispatcher.worktree_removals,
-            Self::TurnCheckpoint => &dispatcher.turn_checkpoints,
             Self::NotificationPoll => &dispatcher.notification_polls,
             Self::PullRequestLookup => &dispatcher.pull_request_lookups,
             Self::UpstreamFetch => &dispatcher.upstream_fetches,
@@ -1073,12 +1070,12 @@ impl RuntimeCancellation {
 }
 
 pub trait Backend: Send + Sync + 'static {
-    /// On the checkpoint admission thread, prepare the worktree claim
-    /// before a start checkpoint enters the ordinary workspace queue.
-    fn prepare_checkpoint_start(
+    /// Prepare a worktree claim on the checkpoint admission thread before
+    /// handing the capture to a worker.
+    fn prepare_checkpoint(
         self: Arc<Self>,
         _request: &Request,
-    ) -> Option<anyhow::Result<CheckpointStartWait>> {
+    ) -> Option<anyhow::Result<CheckpointWait>> {
         None
     }
 
@@ -1800,8 +1797,7 @@ struct RequestDispatcher {
     runtime_queued_bytes: Arc<AtomicUsize>,
     computer_use_mailboxes: Arc<Mutex<HashMap<Uuid, RuntimeMailbox>>>,
     heavy_requests: IndependentRequestPool,
-    checkpoint_start_requests: Arc<IndependentRequestPool>,
-    checkpoint_starts: CheckpointStartQueue,
+    checkpoint_starts: CheckpointQueue,
     control_requests: IndependentRequestPool,
     long_control_requests: IndependentRequestPool,
     health_requests: IndependentRequestPool,
@@ -1816,7 +1812,7 @@ struct RequestDispatcher {
     archive_snapshot_requests: IndependentRequestPool,
     archive_previews: IndependentRequestPool,
     worktree_removals: IndependentRequestPool,
-    turn_checkpoints: IndependentRequestPool,
+    turn_checkpoints: CheckpointQueue,
     notification_polls: IndependentRequestPool,
     pull_request_lookups: IndependentRequestPool,
     upstream_fetches: IndependentRequestPool,
@@ -2493,14 +2489,7 @@ impl RequestDispatcher {
                 HEAVY_REQUEST_WORKERS,
                 HEAVY_REQUEST_QUEUE,
             ),
-            // Admission holds worktree waiters. A rendezvous hands a claimed
-            // worktree directly to an available worker without queuing the lock.
-            checkpoint_start_requests: Arc::new(IndependentRequestPool::lazy(
-                "checkpoint-start",
-                HEAVY_REQUEST_WORKERS,
-                0,
-            )),
-            checkpoint_starts: CheckpointStartQueue::default(),
+            checkpoint_starts: CheckpointQueue::new("checkpoint-start", HEAVY_REQUEST_WORKERS),
             control_requests: IndependentRequestPool::new(
                 "control",
                 CONTROL_REQUEST_WORKERS,
@@ -2571,11 +2560,7 @@ impl RequestDispatcher {
             ),
             // Completed turns can hash a whole worktree while another prompt
             // waits for its own turn-start checkpoint.
-            turn_checkpoints: IndependentRequestPool::lazy(
-                "turn-checkpoint",
-                TURN_CHECKPOINT_WORKERS,
-                TURN_CHECKPOINT_QUEUE,
-            ),
+            turn_checkpoints: CheckpointQueue::new("turn-checkpoint", TURN_CHECKPOINT_WORKERS),
             notification_polls: IndependentRequestPool::lazy(
                 "notification-poll",
                 NOTIFICATION_POLL_WORKERS,
@@ -2839,15 +2824,17 @@ impl RequestDispatcher {
         let failed_request_id = request.request_id;
         let failed_session_id = request.session_id;
         let failed_outgoing = outgoing.clone();
-        if agent.is_none()
-            && matches!(
-                &request.command,
-                Command::Workspace {
-                    operation: WorkspaceOperation::CaptureTurnStart { .. }
-                }
-            )
-        {
-            return match self.checkpoint_starts.submit(
+        let checkpoint_queue = match &request.command {
+            Command::Workspace {
+                operation: WorkspaceOperation::CaptureTurnStart { .. },
+            } => Some(&self.checkpoint_starts),
+            Command::Workspace {
+                operation: WorkspaceOperation::CaptureTurn { .. },
+            } => Some(&self.turn_checkpoints),
+            _ => None,
+        };
+        if let Some(queue) = checkpoint_queue.filter(|_| agent.is_none()) {
+            return match queue.submit(
                 self,
                 request,
                 outgoing,
@@ -2976,13 +2963,6 @@ impl RequestDispatcher {
             }
         ) {
             RequestPoolKind::WorktreeRemoval
-        } else if matches!(
-            &request.command,
-            Command::Workspace {
-                operation: WorkspaceOperation::CaptureTurn { .. }
-            }
-        ) {
-            RequestPoolKind::TurnCheckpoint
         } else if matches!(
             &request.command,
             Command::Workspace {
@@ -4628,7 +4608,7 @@ fn handle_request_with_cancellation(
 enum RequestExecution<'a> {
     Normal,
     Runtime(&'a RuntimeCancellation),
-    CheckpointStart(CheckpointStartAction),
+    Checkpoint(CheckpointAction),
 }
 
 fn handle_request_inner(
@@ -4688,7 +4668,7 @@ fn handle_request_inner(
             }
         );
         let handle = || match execution {
-            RequestExecution::CheckpointStart(start) => start(),
+            RequestExecution::Checkpoint(capture) => capture(),
             RequestExecution::Runtime(cancellation) => {
                 backend.handle_with_cancellation(request, events, agent, cancellation)
             }

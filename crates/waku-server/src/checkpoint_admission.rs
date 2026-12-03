@@ -5,41 +5,49 @@ const RETRY_INTERVAL: Duration = Duration::from_millis(10);
 const BUSY: &str = "daemon is busy preparing turn checkpoints; retry shortly";
 const UNAVAILABLE: &str = "checkpoint admission is unavailable";
 
-pub type CheckpointStartAction =
-    Box<dyn FnOnce() -> anyhow::Result<ResponsePayload> + Send + 'static>;
+pub type CheckpointAction = Box<dyn FnOnce() -> anyhow::Result<ResponsePayload> + Send + 'static>;
 
 /// A prepared checkpoint owns its canonical worktree identity and time budget.
-/// Claiming is nonblocking. A successful action keeps the checkout claim alive
-/// until the worker executes it or the action is dropped.
-pub struct CheckpointStartWait {
+/// Each poll observes cancellation and binds the original turn, even when an
+/// earlier request has priority. A successful claim lives until the worker
+/// executes the action or the action is dropped.
+pub struct CheckpointWait {
     pub worktree: Arc<Path>,
     pub deadline: Instant,
-    pub try_claim: Box<dyn FnMut() -> anyhow::Result<Option<CheckpointStartAction>> + Send>,
+    pub poll: Box<dyn FnMut(bool) -> anyhow::Result<Option<CheckpointAction>> + Send>,
 }
 
-#[derive(Default)]
-pub(super) struct CheckpointStartQueue {
-    incoming: OnceLock<Option<Sender<PendingStart>>>,
+pub(super) struct CheckpointQueue {
+    pool: Arc<IndependentRequestPool>,
+    incoming: OnceLock<Option<Sender<PendingCheckpoint>>>,
 }
 
-struct PendingStart {
+struct PendingCheckpoint {
     request: Request,
     outgoing: RequestReplies,
     job: Option<PoolJob>,
     submission: PoolSubmission,
-    action: Arc<Mutex<Option<CheckpointStartAction>>>,
-    state: StartState,
+    action: Arc<Mutex<Option<CheckpointAction>>>,
+    state: CheckpointState,
     ready_since: Option<Instant>,
     _slot: DeferredAdmissionSlot,
 }
 
-enum StartState {
+enum CheckpointState {
     Unprepared,
-    Waiting(CheckpointStartWait),
+    Waiting(CheckpointWait),
     Ready,
 }
 
-impl CheckpointStartQueue {
+impl CheckpointQueue {
+    pub(super) fn new(name: &'static str, workers: usize) -> Self {
+        Self {
+            // Hand off a worktree claim to a waiting worker directly.
+            pool: Arc::new(IndependentRequestPool::lazy(name, workers, 0)),
+            incoming: OnceLock::new(),
+        }
+    }
+
     pub(super) fn submit(
         &self,
         dispatcher: &RequestDispatcher,
@@ -69,7 +77,7 @@ impl CheckpointStartQueue {
                 let execution = action
                     .lock()
                     .take()
-                    .map_or(RequestExecution::Normal, RequestExecution::CheckpointStart);
+                    .map_or(RequestExecution::Normal, RequestExecution::Checkpoint);
                 let handled = handle_request_inner(
                     request,
                     outgoing,
@@ -85,7 +93,7 @@ impl CheckpointStartQueue {
                 }
             })
         };
-        let pool = &dispatcher.checkpoint_start_requests;
+        let pool = &self.pool;
         let label = pool_job_label(&request.command);
         let mut job = PoolJob {
             label: label.clone(),
@@ -109,18 +117,18 @@ impl CheckpointStartQueue {
             let backend = dispatcher.backend.clone();
             let hub = dispatcher.hub.clone();
             std::thread::Builder::new()
-                .name("goddard-checkpoint-admission".into())
+                .name(format!("goddard-{}-admission", pool.name))
                 .spawn(move || run_queue(receiver, pool, backend, hub))
                 .ok()
                 .map(|_| sender)
         });
-        let pending = PendingStart {
+        let pending = PendingCheckpoint {
             request,
             outgoing,
             job: Some(job),
             submission,
             action,
-            state: StartState::Unprepared,
+            state: CheckpointState::Unprepared,
             ready_since: None,
             _slot: slot,
         };
@@ -141,12 +149,12 @@ impl CheckpointStartQueue {
 }
 
 fn run_queue(
-    incoming: Receiver<PendingStart>,
+    incoming: Receiver<PendingCheckpoint>,
     pool: Arc<IndependentRequestPool>,
     backend: Arc<dyn Backend>,
     hub: Arc<Hub>,
 ) {
-    let mut pending = VecDeque::<PendingStart>::new();
+    let mut pending = VecDeque::<PendingCheckpoint>::new();
     let mut connected = true;
     let mut worktrees = HashSet::new();
     while connected || !pending.is_empty() {
@@ -187,15 +195,15 @@ fn run_queue(
     }
 }
 
-type RejectedStart = (RpcError, RequestTimingOutcome);
+type RejectedCheckpoint = (RpcError, RequestTimingOutcome);
 
-impl PendingStart {
+impl PendingCheckpoint {
     fn try_admit(
         &mut self,
         pool: &IndependentRequestPool,
         backend: &Arc<dyn Backend>,
         worktrees: &mut HashSet<Arc<Path>>,
-    ) -> Result<bool, RejectedStart> {
+    ) -> Result<bool, RejectedCheckpoint> {
         let busy = || {
             (
                 RpcError::admission_busy(BUSY),
@@ -203,32 +211,30 @@ impl PendingStart {
             )
         };
         let failed = |error| (RpcError::from(error), RequestTimingOutcome::Error);
-        if matches!(self.state, StartState::Unprepared) {
+        if matches!(self.state, CheckpointState::Unprepared) {
             if self.submission.started.elapsed() >= POOL_SUBMIT_WAIT {
                 return Err(busy());
             }
-            self.state = match backend.clone().prepare_checkpoint_start(&self.request) {
-                Some(result) => StartState::Waiting(result.map_err(failed)?),
-                None => StartState::Ready,
+            self.state = match backend.clone().prepare_checkpoint(&self.request) {
+                Some(result) => CheckpointState::Waiting(result.map_err(failed)?),
+                None => CheckpointState::Ready,
             };
         }
         let action = match &mut self.state {
-            StartState::Waiting(wait) => {
+            CheckpointState::Waiting(wait) => {
                 if Instant::now() >= wait.deadline {
                     return Err(failed(anyhow::anyhow!(
                         "turn checkpoint capture exceeded its 30-second time limit"
                     )));
                 }
-                if !worktrees.insert(wait.worktree.clone()) {
-                    return Ok(false);
-                }
-                let Some(action) = (wait.try_claim)().map_err(failed)? else {
+                let may_claim = worktrees.insert(wait.worktree.clone());
+                let Some(action) = (wait.poll)(may_claim).map_err(failed)? else {
                     return Ok(false);
                 };
                 Some(action)
             }
-            StartState::Ready => None,
-            StartState::Unprepared => unreachable!(),
+            CheckpointState::Ready => None,
+            CheckpointState::Unprepared => unreachable!(),
         };
         let ready_since = self.ready_since.get_or_insert_with(Instant::now);
         if ready_since.elapsed() >= POOL_SUBMIT_WAIT {
@@ -287,10 +293,10 @@ mod tests {
     struct WaitingCheckpoint(Arc<AtomicBool>);
 
     impl Backend for WaitingCheckpoint {
-        fn prepare_checkpoint_start(
+        fn prepare_checkpoint(
             self: Arc<Self>,
             request: &Request,
-        ) -> Option<anyhow::Result<CheckpointStartWait>> {
+        ) -> Option<anyhow::Result<CheckpointWait>> {
             let Command::Workspace {
                 operation: WorkspaceOperation::CaptureTurnStart { cwd, .. },
             } = &request.command
@@ -302,11 +308,11 @@ mod tests {
                 "alias" => ("same-worktree", false),
                 _ => ("another-worktree", false),
             };
-            Some(Ok(CheckpointStartWait {
+            Some(Ok(CheckpointWait {
                 worktree: Arc::from(Path::new(worktree)),
                 deadline: Instant::now() + Duration::from_secs(30),
-                try_claim: Box::new(move || {
-                    if waiting && !self.0.load(Ordering::Acquire) {
+                poll: Box::new(move |may_claim| {
+                    if !may_claim || waiting && !self.0.load(Ordering::Acquire) {
                         return Ok(None);
                     }
                     Ok(Some(Box::new(|| Ok(ResponsePayload::Ack))))

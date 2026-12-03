@@ -1,4 +1,5 @@
 use super::*;
+use crate::daemon::lifecycle::CheckpointKind;
 use std::os::unix::fs::PermissionsExt as _;
 
 #[test]
@@ -9,30 +10,73 @@ fn deferred_checkpoint_start_keeps_rewind_and_history_fences() {
     let cwd = root.join("repo");
     let mut first = backend
         .clone()
-        .prepare_turn_start(&cwd, session_id, 1, Some(0))
+        .prepare_turn_checkpoint(&cwd, session_id, 1, CheckpointKind::Start(Some(0)))
         .unwrap();
-    let claim = (first.try_claim)().unwrap().expect("free worktree");
+    let claim = (first.poll)(true).unwrap().expect("free worktree");
     let mut waiting = backend
         .clone()
-        .prepare_turn_start(&cwd, session_id, 1, Some(0))
+        .prepare_turn_checkpoint(&cwd, session_id, 1, CheckpointKind::Start(Some(0)))
         .unwrap();
-    assert!((waiting.try_claim)().unwrap().is_none());
+    assert!((waiting.poll)(true).unwrap().is_none());
     drop(claim);
 
     let lane = backend.checkpoint_capture_lane(&cwd).unwrap();
     {
         let _rewind = lane.preempt();
-        let error = (waiting.try_claim)().err().expect("rewind cancels the waiter");
+        let error = (waiting.poll)(true).err().expect("rewind cancels the waiter");
         assert!(error.to_string().contains("superseded"));
     }
 
     let mut stale = backend
-        .prepare_turn_start(&cwd, session_id, 1, Some(u64::MAX))
+        .prepare_turn_checkpoint(&cwd, session_id, 1, CheckpointKind::Start(Some(u64::MAX)))
         .unwrap();
-    let execute = (stale.try_claim)().unwrap().expect("rewind released the worktree");
+    let execute = (stale.poll)(true).unwrap().expect("rewind released the worktree");
     let error = execute().unwrap_err();
     assert!(error.to_string().contains("obsolete task history"));
     drop((first, waiting, stale));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn deferred_end_checkpoint_cannot_bind_to_a_replaced_turn() {
+    let root = std::env::temp_dir().join(format!("checkpoint-end-admission-{}", Uuid::new_v4()));
+    let (backend, session_id) = surface_test_backend(&root);
+    let backend = Arc::new(backend);
+    let cwd = root.join("repo");
+    let mut holder = backend
+        .clone()
+        .prepare_turn_checkpoint(&cwd, session_id, 1, CheckpointKind::Start(Some(0)))
+        .unwrap();
+    let claim = (holder.poll)(true).unwrap().expect("free worktree");
+    let mut waiting = backend
+        .clone()
+        .prepare_turn_checkpoint(
+            &cwd,
+            session_id,
+            1,
+            CheckpointKind::End {
+                untouched: false,
+                identity: None,
+            },
+        )
+        .unwrap();
+    assert!((waiting.poll)(false).unwrap().is_none());
+
+    {
+        let mut state = backend.task_state.lock();
+        let session = state
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == session_id)
+            .unwrap();
+        backend.task_store.hydrate(session).unwrap();
+        session.turns[0].id = Uuid::new_v4();
+    }
+    drop(claim);
+    let execute = (waiting.poll)(true).unwrap().expect("free worktree");
+    let error = execute().unwrap_err();
+    assert!(error.to_string().contains("obsolete task history"));
+    drop((holder, waiting, backend));
     std::fs::remove_dir_all(root).unwrap();
 }
 
