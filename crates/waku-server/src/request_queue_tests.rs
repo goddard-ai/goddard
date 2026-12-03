@@ -27,6 +27,7 @@ impl Backend for SlowBackend {
                 Command::ProbeFriend { .. }
                     | Command::ProbeProvider { .. }
                     | Command::FetchPlanUsage { .. }
+                    | Command::RefreshSessionHistory
                     | Command::GetWhistleStatus
                     | Command::SendFriendRequest { .. }
                     | Command::SendFileToFriend { .. }
@@ -271,6 +272,14 @@ fn project_file_index_backlog_leaves_workspace_and_health_responsive() {
             },
         },
         PROJECT_FILE_INDEX_WORKERS,
+    );
+}
+
+#[test]
+fn provider_history_backlog_leaves_workspace_and_health_responsive() {
+    assert_backlog_leaves_workspace_and_health_responsive(
+        Command::RefreshSessionHistory,
+        PROVIDER_HISTORY_WORKERS,
     );
 }
 

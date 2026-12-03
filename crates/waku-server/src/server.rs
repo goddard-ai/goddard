@@ -79,6 +79,8 @@ const PROVIDER_PROBE_WORKERS: usize = 2;
 const PROVIDER_PROBE_QUEUE: usize = 12;
 const PROVIDER_VERSION_WORKERS: usize = 2;
 const PROVIDER_VERSION_QUEUE: usize = 12;
+const PROVIDER_HISTORY_WORKERS: usize = 2;
+const PROVIDER_HISTORY_QUEUE: usize = 16;
 const RESOURCE_REQUEST_WORKERS: usize = 2;
 const RESOURCE_REQUEST_QUEUE: usize = 24;
 const RESOURCE_INVENTORY_QUEUE: usize = 24;
@@ -595,10 +597,11 @@ enum RequestPoolKind {
     ProviderVersion,
     UpstreamFetch,
     ProjectFileIndex,
+    ProviderHistory,
 }
 
 impl RequestPoolKind {
-    const COUNT: usize = Self::ProjectFileIndex as usize + 1;
+    const COUNT: usize = Self::ProviderHistory as usize + 1;
 
     fn pool(self, dispatcher: &RequestDispatcher) -> &IndependentRequestPool {
         match self {
@@ -620,6 +623,7 @@ impl RequestPoolKind {
             Self::ProviderUsage => &dispatcher.provider_usage,
             Self::ProviderProbe => &dispatcher.provider_probes,
             Self::ProviderVersion => &dispatcher.provider_versions,
+            Self::ProviderHistory => &dispatcher.provider_history_refreshes,
         }
     }
 
@@ -1727,6 +1731,7 @@ struct RequestDispatcher {
     provider_usage: IndependentRequestPool,
     provider_probes: IndependentRequestPool,
     provider_versions: IndependentRequestPool,
+    provider_history_refreshes: IndependentRequestPool,
     /// The runtime-controlled non-loopback listener, installed by `serve`
     /// once this dispatcher is shared so an exposure request arriving on
     /// any listener can rebind it.
@@ -2484,6 +2489,11 @@ impl RequestDispatcher {
                 PROVIDER_VERSION_WORKERS,
                 PROVIDER_VERSION_QUEUE,
             ),
+            provider_history_refreshes: IndependentRequestPool::new(
+                "provider-history",
+                PROVIDER_HISTORY_WORKERS,
+                PROVIDER_HISTORY_QUEUE,
+            ),
             // A cold model check reads and hashes the model from disk.
             whistle_status_requests: IndependentRequestPool::new(
                 "whistle-status",
@@ -2817,6 +2827,8 @@ impl RequestDispatcher {
             }
         ) {
             RequestPoolKind::ProviderVersion
+        } else if matches!(&request.command, Command::RefreshSessionHistory) {
+            RequestPoolKind::ProviderHistory
         } else if agent.is_none()
             && matches!(
                 &request.command,
@@ -4123,7 +4135,6 @@ fn is_subprocess_heavy(command: &Command) -> bool {
             | Command::ProbeProvider { .. }
             | Command::LoadUsageHistory { .. }
             | Command::ListProviderSessions { .. }
-            | Command::RefreshSessionHistory
             | Command::LoadProviderSession { .. }
             | Command::ForkProviderSession { .. }
             | Command::Workspace { .. }
