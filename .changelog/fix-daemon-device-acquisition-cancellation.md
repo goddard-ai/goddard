@@ -1,0 +1,1 @@
+- Workload cancellation and lease checks can proceed while a device acquisition refreshes inventory.

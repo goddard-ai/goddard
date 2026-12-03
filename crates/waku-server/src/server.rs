@@ -2422,8 +2422,8 @@ impl RequestDispatcher {
                 1,
                 RESOURCE_CLEANUP_REQUEST_QUEUE,
             ),
-            // A cold inventory status holds the host probe cache while it
-            // refreshes. Lease operations do not need that observation.
+            // Full status and fresh device claims can wait for host inventory.
+            // Lease operations do not need that observation.
             resource_inventory_requests: IndependentRequestPool::new(
                 "resource-inventory",
                 1,
@@ -2783,11 +2783,27 @@ impl RequestDispatcher {
                     | ResourceOperation::Finish { .. }
             ) {
                 RequestPoolKind::ResourceCleanup
-            } else if matches!(operation, ResourceOperation::Status { .. }) {
+            } else if matches!(operation, ResourceOperation::Status { .. })
+                || operation.needs_fresh_inventory()
+            {
                 RequestPoolKind::ResourceInventory
             } else {
                 RequestPoolKind::Resource
             }
+        } else if matches!(
+            &request.command,
+            Command::Boss {
+                operation: waku_protocol::boss::BossOperation::ResourceStatus
+            }
+        ) {
+            RequestPoolKind::ResourceInventory
+        } else if matches!(
+            &request.command,
+            Command::Boss {
+                operation: waku_protocol::boss::BossOperation::ClearResourceLock { .. }
+            }
+        ) {
+            RequestPoolKind::ResourceCleanup
         } else if is_long_control_wait(&request.command) {
             RequestPoolKind::LongControl
         } else if is_subprocess_heavy(&request.command) {

@@ -111,6 +111,19 @@ pub enum ResourceOperation {
         id: Uuid,
     },
 }
+
+impl ResourceOperation {
+    /// Whether granting this request requires a fresh host device observation.
+    pub fn needs_fresh_inventory(&self) -> bool {
+        match self {
+            Self::Acquire { resources, .. } | Self::Admission { resources, .. } => {
+                !resources.exclusive.is_empty() || resources.resident_devices > 0
+            }
+            _ => false,
+        }
+    }
+}
+
 pub fn default_wait() -> u32 {
     600
 }
