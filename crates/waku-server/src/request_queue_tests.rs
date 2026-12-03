@@ -14,13 +14,14 @@ impl Backend for SlowBackend {
         _: EventSink,
         _: Option<Uuid>,
     ) -> anyhow::Result<ResponsePayload> {
-        let held_capture = matches!(
+        let held_archive_work = matches!(
             &request.command,
             Command::Workspace {
                 operation: WorkspaceOperation::CaptureRef { cwd, .. }
+                    | WorkspaceOperation::InspectArchivePreview { cwd, .. }
             } if cwd == std::path::Path::new("held-worktree")
         );
-        if held_capture
+        if held_archive_work
             || matches!(
                 request.command,
                 Command::ProbeFriend { .. }
@@ -86,18 +87,34 @@ fn percentile(samples: &mut [Duration], percentile: usize) -> Duration {
 
 #[test]
 fn archive_snapshot_backlog_leaves_checkout_status_and_rewind_backup_responsive() {
+    assert_archive_work_leaves_checkout_and_rewind_responsive(|| WorkspaceOperation::CaptureRef {
+        cwd: "held-worktree".into(),
+        git_ref: waku_protocol::checkpoint::archive_ref(Uuid::new_v4()),
+    });
+}
+
+#[test]
+fn dormant_archive_checks_leave_foreground_git_responsive() {
+    assert_archive_work_leaves_checkout_and_rewind_responsive(|| {
+        WorkspaceOperation::InspectArchivePreview {
+            cwd: "held-worktree".into(),
+            base: None,
+            eligibility_only: true,
+        }
+    });
+}
+
+fn assert_archive_work_leaves_checkout_and_rewind_responsive(
+    background_operation: impl Fn() -> WorkspaceOperation,
+) {
     let (dispatcher, started, release) = fixture();
     let (outgoing, replies) = unbounded();
-    let worktree = "held-worktree";
-    let captures: HashSet<_> = (0..=ARCHIVE_SNAPSHOT_WORKERS)
+    let background: HashSet<_> = (0..=ARCHIVE_SNAPSHOT_WORKERS)
         .map(|_| {
             dispatch(
                 &dispatcher,
                 Command::Workspace {
-                    operation: WorkspaceOperation::CaptureRef {
-                        cwd: worktree.into(),
-                        git_ref: waku_protocol::checkpoint::archive_ref(Uuid::new_v4()),
-                    },
+                    operation: background_operation(),
                 },
                 &outgoing,
             )
@@ -107,6 +124,11 @@ fn archive_snapshot_backlog_leaves_checkout_status_and_rewind_backup_responsive(
         started.recv_timeout(Duration::from_secs(1)).unwrap();
     }
     for operation in [
+        WorkspaceOperation::InspectArchivePreview {
+            cwd: "interactive-worktree".into(),
+            base: None,
+            eligibility_only: false,
+        },
         WorkspaceOperation::InspectCheckoutStatus {
             cwd: "interactive-worktree".into(),
             base: None,
@@ -127,10 +149,10 @@ fn archive_snapshot_backlog_leaves_checkout_status_and_rewind_backup_responsive(
                 if request_id == id
         ));
     }
-    for _ in &captures {
+    for _ in &background {
         release.send(()).unwrap();
     }
-    let settled: HashSet<_> = (0..captures.len())
+    let settled: HashSet<_> = (0..background.len())
         .map(
             |_| match replies.recv_timeout(Duration::from_secs(1)).unwrap() {
                 ServerMessage::Response {
@@ -141,7 +163,7 @@ fn archive_snapshot_backlog_leaves_checkout_status_and_rewind_backup_responsive(
             },
         )
         .collect();
-    assert_eq!(settled, captures);
+    assert_eq!(settled, background);
 }
 
 #[test]

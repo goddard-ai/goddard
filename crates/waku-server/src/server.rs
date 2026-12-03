@@ -2747,7 +2747,16 @@ impl RequestDispatcher {
                 operation: WorkspaceOperation::CaptureRef { git_ref, .. }
                     | WorkspaceOperation::CaptureCommittedRef { git_ref, .. }
             } if waku_protocol::checkpoint::is_archive_ref(git_ref)
+        ) || matches!(
+            &request.command,
+            Command::Workspace {
+                operation: WorkspaceOperation::InspectArchivePreview {
+                    eligibility_only: true,
+                    ..
+                }
+            }
         ) {
+            // The dormant sweep checks eligibility before taking its snapshot.
             RequestPoolKind::ArchiveSnapshot
         } else if matches!(
             &request.command,

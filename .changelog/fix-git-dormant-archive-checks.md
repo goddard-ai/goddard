@@ -1,1 +1,1 @@
-- Git status loads sooner when background archive checks encounter worktrees with many untracked files.
+- Git status and rewind stay responsive while Goddard checks dormant worktrees for archiving.
