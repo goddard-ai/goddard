@@ -28,6 +28,7 @@ impl Backend for SlowBackend {
                     | Command::ProbeProvider { .. }
                     | Command::FetchPlanUsage { .. }
                     | Command::RefreshSessionHistory
+                    | Command::Evaluate { .. }
                     | Command::GetWhistleStatus
                     | Command::SendFriendRequest { .. }
                     | Command::SendFileToFriend { .. }
@@ -339,6 +340,19 @@ fn whistle_verification_backlog_leaves_health_responsive() {
     assert_backlog_leaves_workspace_and_health_responsive(Command::GetWhistleStatus, 1);
 }
 
+#[test]
+fn hosted_evaluations_leave_task_controls_responsive() {
+    assert_backlog_leaves_workspace_and_health_responsive(
+        Command::Evaluate {
+            state: serde_json::Value::Null,
+            questions: BTreeMap::new(),
+            feature: None,
+            timeout_secs: None,
+        },
+        EVALUATION_WORKERS,
+    );
+}
+
 fn assert_backlog_leaves_workspace_and_health_responsive(command: Command, workers: usize) {
     let (dispatcher, started, release) = fixture();
     let (outgoing, replies) = unbounded();
@@ -362,6 +376,7 @@ fn assert_backlog_leaves_workspace_and_health_responsive(command: Command, worke
             &outgoing,
         ),
         dispatch(&dispatcher, Command::GetSettings, &outgoing),
+        dispatch(&dispatcher, Command::LoadTaskState, &outgoing),
     ]);
     for _ in 0..foreground.len() {
         let ServerMessage::Response {

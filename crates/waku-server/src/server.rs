@@ -83,6 +83,8 @@ const PROVIDER_HISTORY_WORKERS: usize = 2;
 const PROVIDER_HISTORY_QUEUE: usize = 16;
 const SLASH_CATALOG_WORKERS: usize = 2;
 const SLASH_CATALOG_QUEUE: usize = 12;
+const EVALUATION_WORKERS: usize = 2;
+const EVALUATION_QUEUE: usize = 16;
 const RESOURCE_REQUEST_WORKERS: usize = 2;
 const RESOURCE_REQUEST_QUEUE: usize = 24;
 const RESOURCE_INVENTORY_QUEUE: usize = 24;
@@ -646,10 +648,11 @@ enum RequestPoolKind {
     ProjectFileIndex,
     ProviderHistory,
     SlashCatalog,
+    Evaluation,
 }
 
 impl RequestPoolKind {
-    const COUNT: usize = Self::SlashCatalog as usize + 1;
+    const COUNT: usize = Self::Evaluation as usize + 1;
 
     fn pool(self, dispatcher: &RequestDispatcher) -> &IndependentRequestPool {
         match self {
@@ -673,6 +676,7 @@ impl RequestPoolKind {
             Self::ProviderVersion => &dispatcher.provider_versions,
             Self::ProviderHistory => &dispatcher.provider_history_refreshes,
             Self::SlashCatalog => &dispatcher.slash_catalogs,
+            Self::Evaluation => &dispatcher.evaluations,
         }
     }
 
@@ -1782,6 +1786,7 @@ struct RequestDispatcher {
     provider_versions: IndependentRequestPool,
     provider_history_refreshes: IndependentRequestPool,
     slash_catalogs: IndependentRequestPool,
+    evaluations: IndependentRequestPool,
     /// The runtime-controlled non-loopback listener, installed by `serve`
     /// once this dispatcher is shared so an exposure request arriving on
     /// any listener can rebind it.
@@ -2549,6 +2554,11 @@ impl RequestDispatcher {
                 SLASH_CATALOG_WORKERS,
                 SLASH_CATALOG_QUEUE,
             ),
+            evaluations: IndependentRequestPool::lazy(
+                "evaluation",
+                EVALUATION_WORKERS,
+                EVALUATION_QUEUE,
+            ),
             // A cold model check reads and hashes the model from disk.
             whistle_status_requests: IndependentRequestPool::lazy(
                 "whistle-status",
@@ -2938,6 +2948,8 @@ impl RequestDispatcher {
             RequestPoolKind::ResourceCleanup
         } else if is_long_control_wait(&request.command) {
             RequestPoolKind::LongControl
+        } else if matches!(&request.command, Command::Evaluate { .. }) {
+            RequestPoolKind::Evaluation
         } else if is_subprocess_heavy(&request.command) {
             RequestPoolKind::Heavy
         } else if matches!(&request.command, Command::GetWhistleStatus) {
