@@ -69,6 +69,8 @@ const PROJECT_FILE_INDEX_WORKERS: usize = 2;
 const PROJECT_FILE_INDEX_QUEUE: usize = 16;
 const ARCHIVE_SNAPSHOT_WORKERS: usize = 2;
 const ARCHIVE_SNAPSHOT_QUEUE: usize = 24;
+const WORKTREE_REMOVAL_WORKERS: usize = 2;
+const WORKTREE_REMOVAL_QUEUE: usize = 16;
 const PULL_REQUEST_LOOKUP_WORKERS: usize = 2;
 const PULL_REQUEST_LOOKUP_QUEUE: usize = 16;
 const UPSTREAM_FETCH_WORKERS: usize = 2;
@@ -644,10 +646,11 @@ enum RequestPoolKind {
     ProviderHistory,
     SlashCatalog,
     Evaluation,
+    WorktreeRemoval,
 }
 
 impl RequestPoolKind {
-    const COUNT: usize = Self::Evaluation as usize + 1;
+    const COUNT: usize = Self::WorktreeRemoval as usize + 1;
 
     fn pool(self, dispatcher: &RequestDispatcher) -> &IndependentRequestPool {
         match self {
@@ -664,6 +667,7 @@ impl RequestPoolKind {
             Self::ResourceCleanup => &dispatcher.resource_cleanup_requests,
             Self::ResourceInventory => &dispatcher.resource_inventory_requests,
             Self::ArchiveSnapshot => &dispatcher.archive_snapshot_requests,
+            Self::WorktreeRemoval => &dispatcher.worktree_removals,
             Self::PullRequestLookup => &dispatcher.pull_request_lookups,
             Self::UpstreamFetch => &dispatcher.upstream_fetches,
             Self::ProviderUsage => &dispatcher.provider_usage,
@@ -1774,6 +1778,7 @@ struct RequestDispatcher {
     resource_cleanup_requests: IndependentRequestPool,
     resource_inventory_requests: IndependentRequestPool,
     archive_snapshot_requests: IndependentRequestPool,
+    worktree_removals: IndependentRequestPool,
     pull_request_lookups: IndependentRequestPool,
     upstream_fetches: IndependentRequestPool,
     provider_usage: IndependentRequestPool,
@@ -2506,6 +2511,11 @@ impl RequestDispatcher {
                 ARCHIVE_SNAPSHOT_WORKERS,
                 ARCHIVE_SNAPSHOT_QUEUE,
             ),
+            worktree_removals: IndependentRequestPool::lazy(
+                "worktree-removal",
+                WORKTREE_REMOVAL_WORKERS,
+                WORKTREE_REMOVAL_QUEUE,
+            ),
             // Sidebar polling waits on GitHub. Keep that wait out of the
             // capacity shared by interactive workspace operations.
             pull_request_lookups: IndependentRequestPool::lazy(
@@ -2848,6 +2858,13 @@ impl RequestDispatcher {
         ) {
             // The dormant sweep checks eligibility before taking its snapshot.
             RequestPoolKind::ArchiveSnapshot
+        } else if matches!(
+            &request.command,
+            Command::Workspace {
+                operation: WorkspaceOperation::RemoveWorktree { .. }
+            }
+        ) {
+            RequestPoolKind::WorktreeRemoval
         } else if matches!(
             &request.command,
             Command::Workspace {

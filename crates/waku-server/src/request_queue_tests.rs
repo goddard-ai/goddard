@@ -41,6 +41,7 @@ impl Backend for SlowBackend {
                             | WorkspaceOperation::FetchUpstream { .. }
                             | WorkspaceOperation::ListProjectFiles { .. }
                             | WorkspaceOperation::DiscoverSlashCommands { .. }
+                            | WorkspaceOperation::RemoveWorktree { .. }
                     }
             )
         {
@@ -107,6 +108,19 @@ fn dormant_archive_checks_leave_foreground_git_responsive() {
             eligibility_only: true,
         }
     });
+}
+
+#[test]
+fn worktree_removals_leave_workspace_and_health_responsive() {
+    assert_backlog_leaves_workspace_and_health_responsive(
+        Command::Workspace {
+            operation: WorkspaceOperation::RemoveWorktree {
+                path: "held-worktree".into(),
+                force: true,
+            },
+        },
+        WORKTREE_REMOVAL_WORKERS,
+    );
 }
 
 fn assert_archive_work_leaves_checkout_and_rewind_responsive(
