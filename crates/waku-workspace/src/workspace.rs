@@ -979,15 +979,19 @@ fn search_directories(roots: &[PathBuf], max_depth: usize, cap: usize) -> Vec<Pa
             if name.starts_with('.') || DIRECTORY_SEARCH_SKIP.contains(&name) {
                 continue;
             }
-            // `fs::metadata` follows symlinks; the depth cap bounds the
-            // cycles a linked tree could create.
-            let Ok(metadata) = fs::metadata(entry.path()) else {
+            let Ok(file_type) = entry.file_type() else {
                 continue;
             };
-            if !metadata.is_dir() {
+            if !file_type.is_dir() && !file_type.is_symlink() {
                 continue;
             }
             let path = entry.path();
+            // Follow directory symlinks. The depth cap bounds linked cycles.
+            if file_type.is_symlink()
+                && !fs::metadata(&path).is_ok_and(|metadata| metadata.is_dir())
+            {
+                continue;
+            }
             let is_repo = path.join(".git").exists();
             found.push((is_repo, depth, path.clone()));
             visit(&path, depth + 1, max_depth, found, cap);
