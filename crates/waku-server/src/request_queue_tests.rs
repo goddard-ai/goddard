@@ -36,6 +36,7 @@ impl Backend for SlowBackend {
                     | Command::SandboxSignIn { .. }
                     | Command::Workspace {
                         operation: WorkspaceOperation::ListPullRequests { .. }
+                            | WorkspaceOperation::FetchUpstream { .. }
                     }
             )
         {
@@ -243,6 +244,19 @@ fn provider_backlogs_leave_workspace_and_health_responsive() {
             workers,
         );
     }
+}
+
+#[test]
+fn automatic_upstream_fetches_leave_workspace_and_health_responsive() {
+    assert_backlog_leaves_workspace_and_health_responsive(
+        Command::Workspace {
+            operation: WorkspaceOperation::FetchUpstream {
+                cwd: "repository".into(),
+                base: "main".into(),
+            },
+        },
+        UPSTREAM_FETCH_WORKERS,
+    );
 }
 
 #[test]

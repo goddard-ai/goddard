@@ -69,6 +69,8 @@ const ARCHIVE_SNAPSHOT_WORKERS: usize = 2;
 const ARCHIVE_SNAPSHOT_QUEUE: usize = 24;
 const PULL_REQUEST_LOOKUP_WORKERS: usize = 2;
 const PULL_REQUEST_LOOKUP_QUEUE: usize = 16;
+const UPSTREAM_FETCH_WORKERS: usize = 2;
+const UPSTREAM_FETCH_QUEUE: usize = 16;
 const PROVIDER_USAGE_WORKERS: usize = 2;
 const PROVIDER_USAGE_QUEUE: usize = 12;
 const PROVIDER_PROBE_WORKERS: usize = 2;
@@ -589,10 +591,11 @@ enum RequestPoolKind {
     ResourceInventory,
     WhistleStatus,
     ProviderVersion,
+    UpstreamFetch,
 }
 
 impl RequestPoolKind {
-    const COUNT: usize = Self::ProviderVersion as usize + 1;
+    const COUNT: usize = Self::UpstreamFetch as usize + 1;
 
     fn pool(self, dispatcher: &RequestDispatcher) -> &IndependentRequestPool {
         match self {
@@ -609,6 +612,7 @@ impl RequestPoolKind {
             Self::ResourceInventory => &dispatcher.resource_inventory_requests,
             Self::ArchiveSnapshot => &dispatcher.archive_snapshot_requests,
             Self::PullRequestLookup => &dispatcher.pull_request_lookups,
+            Self::UpstreamFetch => &dispatcher.upstream_fetches,
             Self::ProviderUsage => &dispatcher.provider_usage,
             Self::ProviderProbe => &dispatcher.provider_probes,
             Self::ProviderVersion => &dispatcher.provider_versions,
@@ -1714,6 +1718,7 @@ struct RequestDispatcher {
     resource_inventory_requests: IndependentRequestPool,
     archive_snapshot_requests: IndependentRequestPool,
     pull_request_lookups: IndependentRequestPool,
+    upstream_fetches: IndependentRequestPool,
     provider_usage: IndependentRequestPool,
     provider_probes: IndependentRequestPool,
     provider_versions: IndependentRequestPool,
@@ -2448,6 +2453,11 @@ impl RequestDispatcher {
                 PULL_REQUEST_LOOKUP_WORKERS,
                 PULL_REQUEST_LOOKUP_QUEUE,
             ),
+            upstream_fetches: IndependentRequestPool::new(
+                "upstream-fetch",
+                UPSTREAM_FETCH_WORKERS,
+                UPSTREAM_FETCH_QUEUE,
+            ),
             // A usage refresh can wait on a provider even when no task is active.
             provider_usage: IndependentRequestPool::new(
                 "provider-usage",
@@ -2765,6 +2775,13 @@ impl RequestDispatcher {
             }
         ) {
             RequestPoolKind::PullRequestLookup
+        } else if matches!(
+            &request.command,
+            Command::Workspace {
+                operation: WorkspaceOperation::FetchUpstream { .. }
+            }
+        ) {
+            RequestPoolKind::UpstreamFetch
         } else if matches!(&request.command, Command::FetchPlanUsage { .. }) {
             RequestPoolKind::ProviderUsage
         } else if matches!(
