@@ -1733,7 +1733,7 @@ function NewTaskCanvas({
                 label={projectDisplayName(project, t('project.no_project_name'))}
                 menuClassName="w-60 text-sm"
                 placement="below"
-                triggerClassName="h-auto max-w-64 rounded-none border-b-2 border-dotted border-[var(--text-secondary)] px-0 text-[20px] font-medium leading-6 text-foreground hover:bg-transparent focus-visible:ring-0 focus-visible:border-ring"
+                triggerClassName="h-auto max-w-64 rounded-none border-b border-dotted border-[var(--text-secondary)] px-0 text-[20px] font-medium leading-6 text-foreground hover:bg-transparent focus-visible:ring-0 focus-visible:border-ring"
               />
               <span>{t('onboarding.question_mark')}</span>
             </>

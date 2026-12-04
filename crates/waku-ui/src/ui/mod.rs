@@ -788,9 +788,9 @@ impl RenderOnce for ProjectNameSelector {
                 canvas(
                     |_, _, _| {},
                     move |bounds, _, window, _| {
-                        let y = bounds.origin.y + bounds.size.height - px(1.0);
+                        let y = bounds.origin.y + bounds.size.height - px(0.5);
                         let mut builder =
-                            PathBuilder::stroke(px(2.0)).dash_array(&[px(2.0), px(2.0)]);
+                            PathBuilder::stroke(px(1.0)).dash_array(&[px(2.0), px(2.0)]);
                         builder.move_to(point(bounds.origin.x, y));
                         builder.line_to(point(bounds.origin.x + bounds.size.width, y));
                         if let Ok(line) = builder.build() {
