@@ -426,6 +426,19 @@ pub fn execute(operation: WorkspaceOperation, qa_branch: &str) -> anyhow::Result
         WorkspaceOperation::InspectGitPanel { cwd, base } => WorkspaceResult::GitPanel {
             snapshot: crate::git_panel::inspect(&cwd, base.as_deref())?,
         },
+        WorkspaceOperation::InspectTurnLand {
+            cwd,
+            session_id,
+            turn_count,
+            base,
+        } => WorkspaceResult::Bool {
+            value: crate::checkpoint::turn_has_unlanded_commits(
+                &cwd,
+                session_id,
+                turn_count,
+                base.as_deref(),
+            )?,
+        },
         WorkspaceOperation::StageFile { cwd, path } => {
             crate::git_panel::stage(&cwd, &path)?;
             WorkspaceResult::Ack

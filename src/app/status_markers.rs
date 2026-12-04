@@ -1610,6 +1610,7 @@ impl Waku {
         let mut changed_turns = BTreeSet::new();
         while let Ok((turn_id, result)) = self.status_marker_events.try_recv() {
             self.status_marker_in_flight.remove(&turn_id);
+            changed = true;
             match result {
                 Ok(mut verdict) => {
                     let evaluation = &verdict.evaluation;
@@ -1667,7 +1668,6 @@ impl Waku {
                         verdict.missing_check = None;
                     }
                     self.turn_status_markers.insert(turn_id, verdict);
-                    changed = true;
                 }
                 Err(error) => {
                     eprintln!("Goddard: status marker evaluation failed: {error}");

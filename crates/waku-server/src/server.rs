@@ -4995,6 +4995,7 @@ fn workspace_operation_kind(operation: &WorkspaceOperation) -> &'static str {
         WorkspaceOperation::BasePushState { .. } => "basePushState",
         WorkspaceOperation::FetchUpstream { .. } => "fetchUpstream",
         WorkspaceOperation::InspectGitPanel { .. } => "inspectGitPanel",
+        WorkspaceOperation::InspectTurnLand { .. } => "inspectTurnLand",
         WorkspaceOperation::StageFile { .. } => "stageFile",
         WorkspaceOperation::UnstageFile { .. } => "unstageFile",
         WorkspaceOperation::DiscardFile { .. } => "discardFile",

@@ -1141,6 +1141,15 @@ pub enum WorkspaceOperation {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         base: Option<String>,
     },
+    /// Whether the turn introduced a commit still available to land.
+    InspectTurnLand {
+        #[ts(type = "string")]
+        cwd: PathBuf,
+        session_id: Uuid,
+        turn_count: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<String>,
+    },
     StageFile {
         #[ts(type = "string")]
         cwd: PathBuf,

@@ -10041,6 +10041,97 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
+    fn completed_worktree_turn_offers_land_only_in_an_empty_suggestion_row(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::super::status_markers::StatusSuggestedAction;
+        use waku_client::workspace::{WorkspaceOperation, WorkspaceResult};
+
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.join("project"));
+        let worktree = dir.join("task-worktree");
+        std::fs::create_dir_all(&project.path).unwrap();
+        std::fs::create_dir_all(&worktree).unwrap();
+        let mut session = AgentSession::new(project.id, ProviderKind::Codex);
+        session.workspace = SessionWorkspace::Worktree {
+            path: worktree.clone(),
+            name: "task-worktree".into(),
+            branch: Some("task".into()),
+            base_branch: Some("main".into()),
+            adopted_by: None,
+            borrowed: false,
+        };
+        let session_id = session.id;
+        let turn_id = session.begin_turn("Commit the change");
+        let (_, turn_count) = session.finish_active_turn(TurnStatus::Completed).unwrap();
+        attach_changed_files(&mut session, Vec::new());
+        let daemon = FakeDaemon::start(
+            dir,
+            project.clone(),
+            vec![session.clone()],
+            boss_state(None, Vec::new()),
+        );
+        let expected_path = worktree.clone();
+        *daemon.response_hook.lock() = Some(Arc::new(move |_, command| {
+            let Command::Workspace {
+                operation: WorkspaceOperation::InspectTurnLand {
+                    cwd,
+                    session_id: id,
+                    turn_count: count,
+                    base,
+                },
+            } = command else {
+                return None;
+            };
+            assert_eq!((cwd, *id, *count), (&expected_path, session_id, turn_count));
+            assert_eq!(base.as_deref(), Some("main"));
+            Some(ResponseOutcome::Ok {
+                payload: ResponsePayload::Workspace {
+                    result: WorkspaceResult::Bool { value: true },
+                },
+            })
+        }));
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.state.selected_session = Some(session_id);
+            waku.state.projects = vec![project];
+            waku.state.sessions = vec![session];
+            waku.state.status_markers_enabled = true;
+            waku.state.action_predictions_enabled = true;
+            waku.turn_status_suggestions.insert(turn_id, Vec::new());
+            waku.refresh_turn_land_suggestion(cx);
+        });
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !update_app(vcx, &view, |waku, _, cx| waku.action_suggestion_row_visible(cx)) {
+            assert!(Instant::now() < deadline, "Land suggestion did not appear");
+            std::thread::sleep(Duration::from_millis(10));
+            vcx.run_until_parked();
+        }
+        update_app(vcx, &view, |waku, window, cx| {
+            assert!(waku.render_action_suggestion(window, cx).is_some());
+            waku.turn_status_suggestions
+                .insert(turn_id, vec![StatusSuggestedAction::FixErrors]);
+            assert!(waku.render_action_suggestion(window, cx).is_some());
+            waku.state.disabled_suggested_actions.insert("land".into());
+            assert!(waku.action_suggestion_row_visible(cx), "Fix Errors takes priority");
+            waku.turn_status_suggestions.insert(turn_id, Vec::new());
+            assert!(!waku.accept_displayed_suggestion(cx));
+            waku.state.disabled_suggested_actions.remove("land");
+            assert!(waku.accept_displayed_suggestion(cx));
+        });
+        wait_for(vcx, &view, |_| {
+            daemon.commands.lock().iter().any(|record| matches!(
+                &record.command,
+                Command::Workspace {
+                    operation: WorkspaceOperation::Land { cwd, base, .. }
+                        | WorkspaceOperation::StartLanding { cwd, base, .. },
+                } if cwd == &worktree && base.as_deref() == Some("main")
+            ))
+        });
+    }
+
+    #[gpui::test]
     fn git_panel_renders_during_queued_landing(cx: &mut gpui::TestAppContext) {
         let (_env, dir) = isolated_env();
         let project = Project::from_path(dir.join("project"));
@@ -10063,6 +10154,7 @@ mod live_employee_approvals {
             waku.action_suggestion = Some(super::super::action_predictions::ActionSuggestion {
                 prediction_id: Some(Uuid::new_v4()),
                 session_id,
+                turn_id: None,
                 action: "land",
                 base: None,
                 preempts_status: false,

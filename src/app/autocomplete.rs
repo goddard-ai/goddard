@@ -573,6 +573,7 @@ impl Waku {
     /// background executor and re-runs this when it arrives. Nothing here may
     /// touch the filesystem directly.
     pub(super) fn refresh_composer_sources(&mut self, cx: &mut Context<Self>) {
+        self.refresh_turn_land_suggestion(cx);
         let Some(files_key) = self
             .transcript_session()
             .and_then(|session| self.mention_files_key(session))

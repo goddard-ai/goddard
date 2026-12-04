@@ -3396,6 +3396,7 @@ pub struct Waku {
     /// The gated pick floating above the composer, cleared when its
     /// prediction resolves.
     action_suggestion: Option<action_predictions::ActionSuggestion>,
+    turn_land_suggestions: QueryCache<action_predictions::TurnLandQuery, bool>,
     /// Focus handle for the suggestion chip — stored so tab focus survives
     /// re-renders instead of resetting every frame.
     action_suggestion_focus: FocusHandle,
@@ -7931,6 +7932,7 @@ impl Waku {
                 action_journal: action_predictions::load_action_journal(),
                 pending_action_predictions: Vec::new(),
                 action_suggestion: None,
+                turn_land_suggestions: QueryCache::coalescing(MAX_CACHED_WORKSPACES),
                 action_suggestion_focus: cx.focus_handle(),
                 status_suggestion_focuses: (0..3).map(|_| cx.focus_handle()).collect(),
                 pending_action_prediction_turns: HashMap::new(),

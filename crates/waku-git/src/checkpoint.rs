@@ -445,7 +445,69 @@ fn capture_worktree_commit_from_turn_start(
     start_ref: &str,
     head: Option<&str>,
 ) -> anyhow::Result<String> {
-    capture_worktree_commit_with_base(cwd, head, "Goddard worktree snapshot", &[], Some(start_ref))
+    // Pin the real ending HEAD. The snapshot tree can also contain dirty
+    // files, so neither its object ID nor its tree identifies a user commit.
+    let parents = head.into_iter().map(str::to_owned).collect::<Vec<_>>();
+    capture_worktree_commit_with_base(
+        cwd,
+        head,
+        "Goddard worktree snapshot",
+        &parents,
+        Some(start_ref),
+    )
+}
+
+/// Whether a commit introduced during this turn is still reachable from the
+/// checkout and missing from the branch the Land action would update.
+pub fn turn_has_unlanded_commits(
+    cwd: &Path,
+    session_id: Uuid,
+    turn_count: usize,
+    recorded_base: Option<&str>,
+) -> anyhow::Result<bool> {
+    let start_ref = turn_start_ref(session_id, turn_count);
+    let Some(start_snapshot) = resolve_ref(cwd, &start_ref) else {
+        return Ok(false);
+    };
+    let Some(end_snapshot) = resolve_ref(cwd, &checkpoint_ref(session_id, turn_count)) else {
+        return Ok(false);
+    };
+    // An untouched turn reuses the start snapshot. Older ending snapshots
+    // have no parent and provide no evidence of the real ending HEAD.
+    if start_snapshot == end_snapshot {
+        return Ok(false);
+    }
+    let Some(end_head) = resolve_ref(cwd, &format!("{end_snapshot}^1")) else {
+        return Ok(false);
+    };
+    let start = turn_start_metadata(cwd, &start_snapshot)?;
+    if start.head.as_deref() == Some(&end_head) {
+        return Ok(false);
+    }
+    let Some(base) = crate::git_panel::land_base(cwd, recorded_base)? else {
+        return Ok(false);
+    };
+    let Some(current_head) = resolve_ref(cwd, "HEAD") else {
+        return Ok(false);
+    };
+    // Common ancestors restrict the walk to commits that were present at
+    // settle and are still reachable now, even after a later ref change.
+    let common = if current_head == end_head {
+        end_head
+    } else {
+        git_output(cwd, ["merge-base", "--all", &end_head, &current_head])?
+    };
+    let input = format!(
+        "{}\n--not\nrefs/heads/{base}\n{}",
+        common.trim(),
+        turn_start_exclusions(&start_snapshot, &start),
+    );
+    let commits = git_stdin(
+        cwd,
+        ["rev-list", "--max-count=1", "--stdin"],
+        input.as_bytes(),
+    )?;
+    Ok(!commits.trim().is_empty())
 }
 
 fn capture_worktree_commit_with_base(
@@ -1074,27 +1136,28 @@ fn target_branch_start(
     // own capped parent list cannot carry the whole set on its own. The revs
     // go over stdin so a very ref-heavy repository stays inside the spawn
     // limit.
-    let mut input = end_head.to_owned().into_bytes();
-    input.extend_from_slice(b"\n--not\n");
-    input.extend_from_slice(start_ref.as_bytes());
-    input.push(b'\n');
-    if let Some(head) = metadata.head.as_ref() {
-        input.extend_from_slice(head.as_bytes());
-        input.push(b'\n');
-    }
-    for commit in metadata.refs.values() {
-        input.extend_from_slice(commit.as_bytes());
-        input.push(b'\n');
-    }
+    let input = format!(
+        "{end_head}\n--not\n{}",
+        turn_start_exclusions(start_ref, metadata)
+    );
     let new_commits = git_stdin(
         cwd,
         ["rev-list", "--first-parent", "--reverse", "--stdin"],
-        &input,
+        input.as_bytes(),
     )?;
     let Some(first_new_commit) = new_commits.lines().find(|line| !line.trim().is_empty()) else {
         return Ok(end_head.to_owned());
     };
     resolve_ref(cwd, &format!("{first_new_commit}^1")).map_or_else(|| empty_tree_commit(cwd), Ok)
+}
+
+fn turn_start_exclusions(start: &str, metadata: &TurnStartMetadata) -> String {
+    let mut exclusions = format!("{start}\n");
+    for commit in metadata.head.iter().chain(metadata.refs.values()) {
+        exclusions.push_str(commit);
+        exclusions.push('\n');
+    }
+    exclusions
 }
 
 fn virtual_branch_start(
@@ -2381,6 +2444,45 @@ mod host_tests {
             "a branch switch alone is not a file edit: {:?}",
             turn.files
         );
+        assert!(!turn_has_unlanded_commits(&directory, session_id, 1, Some("main")).unwrap());
+        fs::remove_dir_all(directory).ok();
+    }
+
+    #[test]
+    fn turn_land_requires_a_commit_from_the_turn_that_is_still_unlanded() {
+        let directory = diverged_repository();
+        let session_id = Uuid::new_v4();
+        git_ok(&directory, &["switch", "--quiet", "feature"]);
+        let pre_turn = git_text(&directory, &["rev-parse", "HEAD"]);
+        let can_land =
+            |turn| turn_has_unlanded_commits(&directory, session_id, turn, Some("main")).unwrap();
+
+        capture_turn_start(&directory, session_id, 1).unwrap();
+        fs::write(directory.join("target.txt"), "uncommitted change\n").unwrap();
+        capture_turn(&directory, session_id, 1).unwrap();
+        assert!(!can_land(1), "a dirty snapshot is not a commit");
+
+        git_ok(&directory, &["commit", "-qam", "between turns"]);
+        assert!(!can_land(1), "a later commit does not belong to the turn");
+        capture_turn_start(&directory, session_id, 2).unwrap();
+        git_ok(
+            &directory,
+            &["commit", "-q", "--allow-empty", "-m", "during turn"],
+        );
+        capture_turn(&directory, session_id, 2).unwrap();
+        assert!(can_land(2), "an actual commit need not change the tree");
+
+        git_ok(
+            &directory,
+            &["commit", "-q", "--allow-empty", "-m", "after turn"],
+        );
+        assert!(can_land(2), "the turn commit is still reachable");
+        git_ok(&directory, &["branch", "-f", "main", "HEAD"]);
+        assert!(!can_land(2), "the landing base already contains the commit");
+        git_ok(&directory, &["branch", "-f", "main", &pre_turn]);
+        git_ok(&directory, &["reset", "--hard", &pre_turn]);
+        assert!(!can_land(2), "the checkout no longer contains the commit");
+
         fs::remove_dir_all(directory).ok();
     }
 

@@ -7514,6 +7514,9 @@ impl Waku {
     ) {
         if enabled {
             self.state.disabled_suggested_actions.remove(id);
+            if id == "land" {
+                self.refresh_turn_land_suggestion(cx);
+            }
         } else {
             self.state.disabled_suggested_actions.insert(id.to_owned());
             if self
@@ -8438,6 +8441,9 @@ impl Waku {
             self.clear_action_predictions();
         }
         self.state.action_predictions_enabled = enabled;
+        if enabled {
+            self.refresh_turn_land_suggestion(cx);
+        }
         self.close_jev_page_if_unused();
         self.save();
         cx.notify();

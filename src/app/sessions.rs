@@ -2288,11 +2288,15 @@ impl Waku {
     /// expire on a timer, they are dropped at the moments the answer plausibly
     /// moved — coming back to the window, or a turn finishing.
     pub(super) fn invalidate_workspace_queries(&mut self, cx: &mut Context<Self>) {
+        // A Git operation in another checkout can move this task's base.
+        self.turn_land_suggestions.clear();
         let Some(workspace_path) = self.resolve_right_panel_files_root(cx) else {
+            self.refresh_turn_land_suggestion(cx);
             return;
         };
         self.branch_snapshots.invalidate(&workspace_path);
         self.invalidate_workspace_remote_files(&workspace_path);
+        self.refresh_turn_land_suggestion(cx);
         self.invalidate_base_push_state(&workspace_path);
         self.mention_files
             .invalidate_where(|key| key.0 == workspace_path);

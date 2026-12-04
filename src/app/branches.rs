@@ -227,6 +227,7 @@ impl Waku {
         self.branch_snapshots.invalidate(&path.to_path_buf());
         self.invalidate_workspace_remote_files(path);
         self.invalidate_base_push_state(path);
+        self.refresh_turn_land_suggestion(cx);
         cx.notify();
     }
 
@@ -235,6 +236,8 @@ impl Waku {
     pub(super) fn invalidate_workspace_remote_files(&mut self, path: &std::path::Path) {
         self.remote_files
             .invalidate_where(|(workspace, _)| workspace == path);
+        self.turn_land_suggestions
+            .invalidate_where(|query| query.cwd == path);
     }
 
     /// Read whether a workspace file is reachable on the `origin` remote,

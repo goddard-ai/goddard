@@ -5815,6 +5815,9 @@ impl Waku {
                         waku.splice_transcript_rows_after_visibility_change(&previous_kinds);
                         waku.remeasure_changed_files(turn_id);
                     }
+                    if waku.composer_session_id() == Some(session_id) {
+                        waku.refresh_turn_land_suggestion(cx);
+                    }
                     let resume_queue = waku.pending_queue_drains.contains(&session_id);
                     if resume_queue {
                         waku.pending_queue_drains.retain(|id| *id != session_id);
