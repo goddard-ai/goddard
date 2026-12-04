@@ -2837,6 +2837,57 @@ impl Waku {
         cx.notify();
     }
 
+    fn activate_sidebar_terminal(
+        &mut self,
+        terminal_id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let terminal_id = self.terminal_group_anchor(terminal_id);
+        if let Some(session_id) = self
+            .terminal_records
+            .get(&terminal_id)
+            .and_then(|record| record.session)
+        {
+            self.settings_page = None;
+            self.sidebar_group_alt.set(None);
+            if self.navigation_location() != Some(NavigationLocation::Task(session_id))
+                || self.big_picture.rush_session_id().is_some()
+                || self
+                    .pending_session_activation
+                    .is_some_and(|pending| pending.session_id != session_id)
+            {
+                // Mount the owner's strip before selecting its terminal, even
+                // while the task's transcript is still loading.
+                self.request_session_activation(session_id, SessionActivationTransition::Visit, cx);
+            }
+            if self.state.selected_session == Some(session_id) {
+                self.dismiss_project_files_panel(cx);
+                if let Some(index) = self
+                    .right_panel_surfaces
+                    .iter()
+                    .position(|surface| surface.terminal_id() == Some(terminal_id))
+                {
+                    self.right_panel_active_surface = Some(index);
+                    self.reveal_right_panel_tab(index);
+                    self.set_right_panel_visible(true, cx);
+                    cx.notify();
+                    return;
+                }
+                if self
+                    .terminal_records
+                    .get(&terminal_id)
+                    .and_then(|record| record.session)
+                    == Some(session_id)
+                {
+                    self.open_right_panel_surface(RightPanelSurface::Terminal(terminal_id), cx);
+                    return;
+                }
+            }
+        }
+        self.select_terminal(terminal_id, window, cx);
+    }
+
     /// Show a terminal full-width in the main area. Entering terminal mode
     /// parks the session selection — composer draft, transcript scroll, and
     /// right-panel state are stored exactly as a session switch stores them.
@@ -4429,6 +4480,7 @@ impl Waku {
             .id(SharedString::from(format!(
                 "sidebar-terminal-{terminal_id}"
             )))
+            .debug_selector(|| format!("sidebar-terminal-{terminal_id}"))
             .group(group_name.clone())
             .w_full()
             .min_w_0()
@@ -4543,7 +4595,7 @@ impl Waku {
                     .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                         let key = event.keystroke.key.as_str();
                         if matches!(key, "enter" | "space") {
-                            this.select_terminal(terminal_id, window, cx);
+                            this.activate_sidebar_terminal(terminal_id, window, cx);
                             cx.stop_propagation();
                         } else if key == "f10" && event.keystroke.modifiers.shift {
                             keyboard_menu.open_context_menu(window, cx);
@@ -4579,7 +4631,7 @@ impl Waku {
                         },
                     ))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.select_terminal(terminal_id, window, cx);
+                        this.activate_sidebar_terminal(terminal_id, window, cx);
                     }))
             });
 

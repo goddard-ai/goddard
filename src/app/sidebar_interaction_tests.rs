@@ -569,6 +569,39 @@ fn bounds_of(cx: &mut gpui::VisualTestContext, selector: String) -> gpui::Bounds
 }
 
 #[gpui::test]
+fn clicking_a_task_terminal_opens_its_task_and_focuses_its_panel(cx: &mut gpui::TestAppContext) {
+    let (fixture, cx) = open_waku_fixture(cx);
+    let owner = fixture.sessions.today.id;
+    let other = fixture.sessions.yesterday.id;
+    let terminal_id = fixture.view.update(cx, |this, cx| {
+        this.request_session_activation(owner, SessionActivationTransition::Visit, cx);
+        this.set_right_panel_visible(false, cx);
+        let terminal_id = this
+            .create_terminal(fixture._data_dir.clone(), Some(owner), None, cx)
+            .unwrap();
+        this.request_session_activation(other, SessionActivationTransition::Visit, cx);
+        this.set_sidebar_group_collapsed(SidebarGroup::Terminals, false, cx);
+        this.reveal_sidebar_terminal(terminal_id);
+        terminal_id
+    });
+    cx.run_until_parked();
+
+    let row = bounds_of(cx, format!("sidebar-terminal-{terminal_id}"));
+    cx.simulate_click(row.center(), Modifiers::none());
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.simulate_next_frame(cx);
+        let app = fixture.view.read(cx);
+        assert_eq!(app.state.selected_session, Some(owner));
+        assert!(app.right_panel_visible);
+        assert_eq!(
+            app.focused_right_panel_terminal(window, cx),
+            Some(terminal_id)
+        );
+    });
+}
+
+#[gpui::test]
 fn sidebar_related_tasks_only_group_when_enabled(cx: &mut gpui::TestAppContext) {
     let (fixture, cx) = open_waku_fixture(cx);
     let child = fixture.sessions.today.id;
