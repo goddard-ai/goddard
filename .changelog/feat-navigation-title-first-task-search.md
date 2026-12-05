@@ -1,0 +1,1 @@
+- Cmd+K puts exact task titles first, favors tasks in the sidebar and recent updates, and searches messages only when no task title matches.

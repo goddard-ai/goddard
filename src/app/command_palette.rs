@@ -2,9 +2,10 @@
 //!
 //! The search field keeps real focus while the list cursor is drawn, matching
 //! native pickers and Zed's command palette. Metadata results rebuild when the
-//! query changes; persisted transcript matches join from a debounced background
-//! SQLite scan. Caret blinks therefore repaint one in-memory snapshot instead
-//! of re-fuzzy-matching history or touching storage every frame.
+//! query changes. A debounced background SQLite scan supplies transcript matches
+//! when task titles do not match. Caret blinks repaint the in-memory snapshot.
+
+use std::cmp::Reverse;
 
 use gpui::{Action, KeyBinding, StyledText, TextRun, actions};
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
@@ -37,7 +38,7 @@ actions!(
 const SEARCH_CONTEXT: &str = "CommandPalette > TextInput";
 const MAX_TASK_RESULTS: usize = 12;
 const MAX_UNARCHIVE_RESULTS: usize = 20;
-const MIN_EXACT_COMMAND_SUBSTRING_CHARS: usize = 3;
+const MIN_LITERAL_PALETTE_SUBSTRING_CHARS: usize = 3;
 const MAX_RESUME_RESULTS: usize = 30;
 const PROVIDER_SESSION_CATALOG_LIMIT: usize = 250;
 const MESSAGE_SEARCH_LIMIT: usize = 50;
@@ -555,8 +556,39 @@ fn palette_label_contains_literal_query(normalized_query: &str, label: &str) -> 
                 .chars()
                 .filter(|character| !character.is_whitespace())
                 .count()
-                >= MIN_EXACT_COMMAND_SUBSTRING_CHARS
+                >= MIN_LITERAL_PALETTE_SUBSTRING_CHARS
                 && label.contains(normalized_query)))
+}
+
+fn rank_palette_title_matches(
+    candidates: &[CommandPaletteItem],
+    normalized_query: &str,
+    sidebar_sessions: &HashSet<Uuid>,
+    score: &mut impl FnMut(&str) -> Option<u32>,
+) -> Vec<ScoredPaletteItem> {
+    let mut matches = candidates
+        .iter()
+        .filter(|item| palette_label_contains_literal_query(normalized_query, &item.label))
+        .map(|item| ScoredPaletteItem {
+            score: score(&item.label).unwrap_or_default(),
+            item: item.clone(),
+        })
+        .collect::<Vec<_>>();
+    matches.sort_by_cached_key(|matched| {
+        let exact = palette_labels_match_exactly(normalized_query, &matched.item.label);
+        (
+            Reverse(exact),
+            Reverse(palette_task_in_sidebar(&matched.item, sidebar_sessions)),
+            Reverse((!exact).then_some(matched.score)),
+            Reverse(matched.item.recency),
+            matched.item.order,
+        )
+    });
+    matches
+}
+
+fn palette_task_in_sidebar(item: &CommandPaletteItem, sidebar_sessions: &HashSet<Uuid>) -> bool {
+    matches!(item.action, PaletteAction::SelectTask(id) if sidebar_sessions.contains(&id))
 }
 
 /// The user-level template directory — scanned into the composer's command
@@ -2577,97 +2609,66 @@ impl Waku {
             cx.notify();
             return;
         }
-        if matches!(
-            self.command_palette.view,
-            CommandPaletteView::WorktreeProjects
-                | CommandPaletteView::WorktreeSearch
-                | CommandPaletteView::WorktreeTasks
-                | CommandPaletteView::Resume
-                | CommandPaletteView::ResumeProviders
-                | CommandPaletteView::RunScriptProjects
-                | CommandPaletteView::RunScripts
-                | CommandPaletteView::RunScriptWorktrees
-                | CommandPaletteView::RemoveProject
-                | CommandPaletteView::FocusProject
-                | CommandPaletteView::Unarchive
-                | CommandPaletteView::ShareFileFriends
-                | CommandPaletteView::SyncProjects(_)
-                | CommandPaletteView::SyncTargets(_, _)
-                | CommandPaletteView::ShareProjects
-                | CommandPaletteView::ShareProjectFriends(_)
-                | CommandPaletteView::NewTaskIn
-                | CommandPaletteView::IssueProjects
-                | CommandPaletteView::BackupProjects
-                | CommandPaletteView::BackupRemotes
-                | CommandPaletteView::BackupBranch
-                | CommandPaletteView::SyncBranchProjects
-                | CommandPaletteView::CodeBlockProjects
-                | CommandPaletteView::IssueTemplates
-                | CommandPaletteView::RebaseBase
-                | CommandPaletteView::SavePrompt
-                | CommandPaletteView::RecentPrompts
-        ) {
-            self.refresh_command_palette_results(query, false, cx);
-            cx.notify();
+        self.refresh_command_palette_results(query, false, cx);
+        cx.notify();
+    }
+
+    fn update_command_palette_message_search(
+        &mut self,
+        query: Option<&str>,
+        candidates: &[CommandPaletteItem],
+        sidebar_sessions: &HashSet<Uuid>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.command_palette.active_message_query.as_deref() == query {
             return;
         }
-        let query = query.trim().to_owned();
+        self.command_palette.active_message_query = query.map(str::to_owned);
         self.command_palette.message_search_error = None;
-        self.command_palette.active_message_query = (!query.is_empty()).then(|| query.clone());
-        let fetch = if query.is_empty() {
+        let Some(query) = query.map(str::to_owned) else {
             self.command_palette.message_matches_query = None;
             self.command_palette.message_matches.clear();
             self.command_palette.message_search_pending = false;
-            None
-        } else {
-            match self.command_palette.message_searches.read(&query) {
-                Query::Ready(matches) => {
-                    self.command_palette.message_matches_query = Some(query.clone());
-                    self.command_palette.message_matches = matches
-                        .iter()
-                        .cloned()
-                        .map(|matched| (matched.session_id, matched))
-                        .collect();
-                    self.command_palette.message_search_pending = false;
-                    None
-                }
-                Query::Pending => {
-                    self.command_palette.message_search_pending = true;
-                    None
-                }
-                Query::Missing(token) => {
-                    self.command_palette.message_search_pending = true;
-                    Some(token)
-                }
+            return;
+        };
+        let fetch = match self.command_palette.message_searches.read(&query) {
+            Query::Ready(matches) => {
+                self.command_palette.message_matches_query = Some(query.clone());
+                self.command_palette.message_matches = matches
+                    .iter()
+                    .cloned()
+                    .map(|matched| (matched.session_id, matched))
+                    .collect();
+                self.command_palette.message_search_pending = false;
+                None
+            }
+            Query::Pending => {
+                self.command_palette.message_search_pending = true;
+                None
+            }
+            Query::Missing(token) => {
+                self.command_palette.message_search_pending = true;
+                Some(token)
             }
         };
-        self.refresh_command_palette_results(&query, false, cx);
-        cx.notify();
-
         let Some(token) = fetch else {
             return;
         };
-        let session_ids = self
-            .state
-            .sessions
+        let session_ids = candidates
             .iter()
-            .filter(|session| {
-                session.has_started()
-                    && !session.boss_managed
-                    && !session.is_side_chat()
-                    && self
-                        .focused_project_id()
-                        .is_none_or(|id| session.project_id == id)
+            .filter_map(|item| match item.action {
+                PaletteAction::SelectTask(id) => Some(id),
+                _ => None,
             })
-            .map(|session| session.id)
             .collect();
         let focus_generation = self.command_palette.focus_generation;
         let (updates_tx, updates_rx) = smol::channel::unbounded();
-        let search = self.store.session_message_search_with_updates(
+        let search = self.store.session_message_search_with_priority(
             query.clone(),
             MESSAGE_SEARCH_LIMIT,
             crate::persistence::SessionMessageSearchScope::Active,
             Some(session_ids),
+            sidebar_sessions.clone(),
             move |update| {
                 let _ = updates_tx.try_send(update);
             },
@@ -4172,11 +4173,6 @@ impl Waku {
                 }
                 let detail = details.join(" · ");
                 let label = session.display_title().to_owned();
-                let content_match = self
-                    .command_palette
-                    .message_matches
-                    .get(&session.id)
-                    .cloned();
                 CommandPaletteItem {
                     section: PaletteSection::Tasks,
                     search_text: format!(
@@ -4195,7 +4191,7 @@ impl Waku {
                     },
                     shortcut: None,
                     action: PaletteAction::SelectTask(session.id),
-                    content_match,
+                    content_match: None,
                     order,
                     recency: session.updated_at,
                 }
@@ -5661,7 +5657,15 @@ impl Waku {
         self.refresh_command_palette_results(&query, true, cx);
     }
 
-    fn refresh_command_palette_results(&mut self, query: &str, preserve_selection: bool, cx: &App) {
+    fn refresh_command_palette_results(
+        &mut self,
+        query: &str,
+        preserve_selection: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.command_palette.view != CommandPaletteView::Commands {
+            self.update_command_palette_message_search(None, &[], &HashSet::new(), cx);
+        }
         match self.command_palette.view {
             CommandPaletteView::WorktreeProjects
             | CommandPaletteView::WorktreeSearch
@@ -5759,6 +5763,7 @@ impl Waku {
             .is_some_and(|state| state.0.is_some());
         let query = query.trim();
         if query.is_empty() {
+            self.update_command_palette_message_search(None, &[], &HashSet::new(), cx);
             self.command_palette.results =
                 self.command_palette_commands(false, updater_available, cx);
             self.command_palette.selected = 0;
@@ -5769,71 +5774,87 @@ impl Waku {
         // `field:value` filters lift out of the free text — the fuzzy pattern
         // scores titles and excerpts against the remaining needle only.
         let search = crate::persistence::parse_session_message_search(query);
-        let needle = search.text.as_str();
-        let normalized_needle = needle.trim().to_lowercase();
+        let needle = search.text.trim();
+        let normalized_needle = needle.to_lowercase();
         let pattern = Pattern::parse(needle, CaseMatching::Ignore, Normalization::Smart);
-        let message_matches_are_current =
-            self.command_palette.message_matches_query.as_deref() == Some(query);
+        let sidebar_sessions = self
+            .sidebar_rows_cached()
+            .iter()
+            .filter_map(super::sidebar::sidebar_row_session_id)
+            .collect::<HashSet<_>>();
+        let candidates = self.command_palette_task_candidates(&search, true);
         let mut utf32 = Vec::new();
-        let mut tasks = self
-            .command_palette_task_candidates(&search, true)
-            .into_iter()
-            .filter_map(|mut item| {
-                if needle.is_empty() {
-                    // A filters-only query lists the surviving tasks verbatim.
-                    return Some(ScoredPaletteItem { score: 0, item });
-                }
-                if !message_matches_are_current && let Some(matched) = item.content_match.as_mut() {
-                    matched.relevance = None;
-                }
-                let metadata_score = pattern.score(
-                    Utf32Str::new(&item.search_text, &mut utf32),
+        let mut tasks = rank_palette_title_matches(
+            &candidates,
+            &normalized_needle,
+            &sidebar_sessions,
+            &mut |label| {
+                pattern.score(
+                    Utf32Str::new(label, &mut utf32),
                     &mut self.command_palette.matcher,
-                );
-                let content_score = item.content_match.as_ref().and_then(|matched| {
-                    pattern.score(
-                        Utf32Str::new(&matched.snippet, &mut utf32),
+                )
+            },
+        );
+        let message_query =
+            (!needle.is_empty() && tasks.is_empty() && !candidates.is_empty()).then_some(query);
+        self.update_command_palette_message_search(
+            message_query,
+            &candidates,
+            &sidebar_sessions,
+            cx,
+        );
+        if tasks.is_empty() {
+            let message_matches_are_current =
+                self.command_palette.message_matches_query.as_deref() == Some(query);
+            tasks = candidates
+                .into_iter()
+                .filter_map(|mut item| {
+                    if needle.is_empty() {
+                        // A filters-only query lists the surviving tasks verbatim.
+                        return Some(ScoredPaletteItem { score: 0, item });
+                    }
+                    let metadata_score = pattern.score(
+                        Utf32Str::new(&item.search_text, &mut utf32),
                         &mut self.command_palette.matcher,
-                    )
-                });
-                let current_content_match =
-                    message_matches_are_current && item.content_match.is_some();
-                if content_score.is_none() && !current_content_match {
-                    // Pending queries retain the last resolved transcript
-                    // snapshot, but an unrelated old excerpt should neither
-                    // keep a row alive nor be displayed under the new query.
-                    item.content_match = None;
-                }
-                metadata_score
-                    .into_iter()
-                    .chain(content_score)
-                    .max()
-                    .or_else(|| current_content_match.then_some(0))
-                    .map(|score| ScoredPaletteItem { score, item })
-            })
-            .collect::<Vec<_>>();
-        tasks.sort_by(|a, b| {
-            palette_labels_match_exactly(&normalized_needle, &b.item.label)
-                .cmp(&palette_labels_match_exactly(
-                    &normalized_needle,
-                    &a.item.label,
-                ))
-                .then_with(|| {
-                    b.item
-                        .content_match
-                        .as_ref()
-                        .map_or(0, |hit| hit.relevance.unwrap_or_default())
-                        .cmp(
-                            &a.item
-                                .content_match
-                                .as_ref()
-                                .map_or(0, |hit| hit.relevance.unwrap_or_default()),
+                    );
+                    let matched = match item.action {
+                        PaletteAction::SelectTask(id) => {
+                            self.command_palette.message_matches.get(&id)
+                        }
+                        _ => None,
+                    };
+                    let content_score = matched.and_then(|hit| {
+                        pattern.score(
+                            Utf32Str::new(&hit.snippet, &mut utf32),
+                            &mut self.command_palette.matcher,
                         )
+                    });
+                    if message_matches_are_current || content_score.is_some() {
+                        item.content_match = matched.cloned();
+                        if !message_matches_are_current
+                            && let Some(hit) = item.content_match.as_mut()
+                        {
+                            hit.relevance = None;
+                        }
+                    }
+                    content_score
+                        .or_else(|| item.content_match.as_ref().map(|_| 0))
+                        .or(metadata_score)
+                        .map(|score| ScoredPaletteItem { score, item })
                 })
-                .then(b.score.cmp(&a.score))
-                .then(b.item.recency.cmp(&a.item.recency))
-                .then(a.item.order.cmp(&b.item.order))
-        });
+                .collect();
+            tasks.sort_by_cached_key(|matched| {
+                let content = matched.item.content_match.as_ref();
+                (
+                    Reverse(content.is_some()),
+                    Reverse(palette_task_in_sidebar(&matched.item, &sidebar_sessions)),
+                    Reverse(content.and_then(|hit| hit.relevance).unwrap_or_default()),
+                    Reverse(matched.score),
+                    Reverse(matched.item.recency),
+                    matched.item.order,
+                )
+            });
+        }
         tasks.truncate(MAX_TASK_RESULTS);
 
         // A filters-only query is a task search — matching every command
@@ -7848,6 +7869,43 @@ mod tests {
         assert!(score("open proj", "Open project folder repository").is_some());
         assert!(score("cmptr use", "Computer Use settings accessibility").is_some());
         assert!(score("totally absent", "Open project folder repository").is_none());
+    }
+
+    #[test]
+    fn task_title_search_prefers_exact_sidebar_and_recent_matches() {
+        let task = |id, title: &str, recency| {
+            let mut item = CommandPaletteItem::command(
+                PaletteSection::Tasks,
+                title.into(),
+                "icons/search.svg",
+                None,
+                PaletteAction::SelectTask(Uuid::from_u128(id)),
+                "",
+                id as usize,
+            );
+            item.recency = recency;
+            item
+        };
+        let candidates = [
+            task(1, "Release checklist", 10),
+            task(2, " Release Checklist ", 20),
+            task(3, "Release checklist", 100),
+            task(4, "Release checklist follow-ups", 200),
+            task(5, "Release checklist follow-ups", 300),
+            task(6, "Release the checklist", 400),
+        ];
+        let sidebar = HashSet::from([1, 2, 4].map(Uuid::from_u128));
+        let matches =
+            rank_palette_title_matches(&candidates, "release checklist", &sidebar, &mut |title| {
+                score("release checklist", title)
+            });
+        assert_eq!(
+            matches.iter().map(|hit| hit.item.order).collect::<Vec<_>>(),
+            [2, 1, 3, 4, 5],
+        );
+        assert!(
+            rank_palette_title_matches(&candidates, "re", &sidebar, &mut |_| Some(1)).is_empty()
+        );
     }
 
     #[test]

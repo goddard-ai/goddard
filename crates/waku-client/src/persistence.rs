@@ -47,7 +47,7 @@ pub use waku_protocol::persistence::{
     parse_session_message_search, resolve_named_search_project, session_message_match_ranges,
 };
 
-/// A globally ranked snapshot as independent transcript-search hosts reply.
+/// A globally ranked snapshot as independent transcript-search requests reply.
 #[derive(Clone, Debug)]
 pub struct SessionMessageSearchProgress {
     pub matches: Vec<SessionMessageMatch>,
@@ -4615,15 +4615,39 @@ impl StateStore {
         limit: usize,
         scope: SessionMessageSearchScope,
         session_ids: Option<Vec<Uuid>>,
+        on_update: impl FnMut(SessionMessageSearchProgress) + Send + 'static,
+    ) -> impl FnOnce() -> io::Result<Vec<SessionMessageMatch>> + Send + 'static {
+        self.session_message_search_with_priority(
+            query,
+            limit,
+            scope,
+            session_ids,
+            HashSet::new(),
+            on_update,
+        )
+    }
+
+    /// With an allowlist, search preferred tasks in their own batches so the
+    /// per-host result cap cannot discard them before the merge applies priority.
+    pub fn session_message_search_with_priority(
+        &self,
+        query: String,
+        limit: usize,
+        scope: SessionMessageSearchScope,
+        session_ids: Option<Vec<Uuid>>,
+        preferred_session_ids: HashSet<Uuid>,
         mut on_update: impl FnMut(SessionMessageSearchProgress) + Send + 'static,
     ) -> impl FnOnce() -> io::Result<Vec<SessionMessageMatch>> + Send + 'static {
         let daemons = self.daemons.clone();
         move || {
             let mut by_host = session_ids.map(|ids| {
-                let mut grouped: HashMap<DaemonKey, Vec<Uuid>> = HashMap::new();
+                let mut grouped: HashMap<(DaemonKey, bool), Vec<Uuid>> = HashMap::new();
                 for id in ids {
                     grouped
-                        .entry(daemons.session_owner(id))
+                        .entry((
+                            daemons.session_owner(id),
+                            preferred_session_ids.contains(&id),
+                        ))
                         .or_default()
                         .push(id);
                 }
@@ -4631,15 +4655,15 @@ impl StateStore {
             });
             let mut jobs = Vec::new();
             for (key, daemon) in daemons.connected() {
-                let ids = if let Some(grouped) = by_host.as_mut() {
-                    let Some(ids) = grouped.remove(&key) else {
-                        continue;
-                    };
-                    Some(ids)
+                if let Some(grouped) = by_host.as_mut() {
+                    for preferred in [true, false] {
+                        if let Some(ids) = grouped.remove(&(key, preferred)) {
+                            jobs.push((daemon.clone(), Some(ids)));
+                        }
+                    }
                 } else {
-                    None
-                };
-                jobs.push((daemon, ids));
+                    jobs.push((daemon, None));
+                }
             }
             // Cached tasks can belong to a host that is currently disconnected.
             let unavailable = by_host.as_ref().map_or(0, HashMap::len);
@@ -4689,9 +4713,12 @@ impl StateStore {
                     match result {
                         Ok(found) => {
                             progress.matches.extend(found);
-                            progress
-                                .matches
-                                .sort_by(SessionMessageMatch::compare_relevance);
+                            progress.matches.sort_by(|a, b| {
+                                preferred_session_ids
+                                    .contains(&b.session_id)
+                                    .cmp(&preferred_session_ids.contains(&a.session_id))
+                                    .then_with(|| a.compare_relevance(b))
+                            });
                             let mut seen = HashSet::new();
                             progress.matches.retain(|hit| seen.insert(hit.session_id));
                             // Taking the best N after every merge is equivalent to

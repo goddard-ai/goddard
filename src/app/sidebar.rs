@@ -1785,7 +1785,7 @@ fn sidebar_group_header_occurrence(rows: &[SidebarRow], index: usize) -> usize {
 /// The session a row navigates to — `Planning` rows carry a session the
 /// same way `Session` rows do, so every traversal that walks "the session
 /// rows" (⌘D, ⌘1–9, multi-select ranges, landing indexes) sees them.
-fn sidebar_row_session_id(row: &SidebarRow) -> Option<Uuid> {
+pub(super) fn sidebar_row_session_id(row: &SidebarRow) -> Option<Uuid> {
     match sidebar_row_selection(row) {
         Some(SidebarSelection::Session(id)) => Some(id),
         _ => None,

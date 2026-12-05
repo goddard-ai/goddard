@@ -432,6 +432,47 @@ fn transcript_search_publishes_fast_hosts_and_merges_before_limiting() {
 }
 
 #[test]
+fn transcript_search_prefers_sidebar_tasks_before_the_result_cap() {
+    let sidebar_hit = transcript_match(1);
+    let sidebar_id = sidebar_hit.session_id;
+    let other_hit = transcript_match(100);
+    let other_id = other_hit.session_id;
+    let local = DaemonFixture::with_handler(move |command| {
+        let Command::SearchSessionMessages {
+            session_ids, limit, ..
+        } = command
+        else {
+            return None;
+        };
+        let matches = [&other_hit, &sidebar_hit]
+            .into_iter()
+            .filter(|hit| {
+                session_ids
+                    .as_ref()
+                    .is_none_or(|ids| ids.contains(&hit.session_id))
+            })
+            .take(*limit)
+            .cloned()
+            .collect();
+        Some(ResponsePayload::SessionMessageMatches { matches })
+    });
+    let fixture = StoreFixture::new(&local);
+
+    let hits = fixture.store.session_message_search_with_priority(
+        "needle".into(),
+        1,
+        SessionMessageSearchScope::Active,
+        Some(vec![other_id, sidebar_id]),
+        HashSet::from([sidebar_id]),
+        |_| {},
+    )()
+    .unwrap();
+
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].session_id, sidebar_id);
+}
+
+#[test]
 fn transcript_search_reports_partial_total_and_disconnected_host_failures() {
     // An unexpected payload is a failed search, never a successful empty result.
     let failing = DaemonFixture::new();
