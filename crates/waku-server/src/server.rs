@@ -122,6 +122,8 @@ const HEALTH_REQUEST_QUEUE: usize = 16;
 const WHISTLE_STATUS_QUEUE: usize = 16;
 const NAVIGATION_REQUEST_WORKERS: usize = 2;
 const NAVIGATION_REQUEST_QUEUE: usize = 64;
+const LANDING_CONTROL_WORKERS: usize = 2;
+const LANDING_CONTROL_QUEUE: usize = 64;
 const RUNTIME_REQUEST_QUEUE: usize = 256;
 // Keep room for Stop and end-of-lifecycle commands on the same FIFO.
 const RUNTIME_CONTROL_RESERVE: usize = 32;
@@ -663,10 +665,11 @@ enum RequestPoolKind {
     NotificationPoll,
     ArchivePreview,
     UsageHistory,
+    LandingControl,
 }
 
 impl RequestPoolKind {
-    const COUNT: usize = Self::UsageHistory as usize + 1;
+    const COUNT: usize = Self::LandingControl as usize + 1;
 
     fn pool(self, dispatcher: &RequestDispatcher) -> &IndependentRequestPool {
         match self {
@@ -676,6 +679,7 @@ impl RequestPoolKind {
             Self::Health => &dispatcher.health_requests,
             Self::WhistleStatus => &dispatcher.whistle_status_requests,
             Self::Navigation => &dispatcher.navigation_requests,
+            Self::LandingControl => &dispatcher.landing_controls,
             Self::FileTree => &dispatcher.file_tree_requests,
             Self::ProjectFileIndex => &dispatcher.project_file_indexes,
             Self::TaskSave => &dispatcher.task_save_requests,
@@ -1803,6 +1807,7 @@ struct RequestDispatcher {
     health_requests: IndependentRequestPool,
     whistle_status_requests: IndependentRequestPool,
     navigation_requests: IndependentRequestPool,
+    landing_controls: IndependentRequestPool,
     file_tree_requests: IndependentRequestPool,
     project_file_indexes: IndependentRequestPool,
     task_save_requests: IndependentRequestPool,
@@ -2510,6 +2515,13 @@ impl RequestDispatcher {
                 NAVIGATION_REQUEST_WORKERS,
                 NAVIGATION_REQUEST_QUEUE,
             ),
+            // Concurrent landing status polls can hold workers while
+            // looking up a shared queue or returning a large result.
+            landing_controls: IndependentRequestPool::lazy(
+                "landing-control",
+                LANDING_CONTROL_WORKERS,
+                LANDING_CONTROL_QUEUE,
+            ),
             file_tree_requests: IndependentRequestPool::new(
                 "file-tree",
                 FILE_TREE_REQUEST_WORKERS,
@@ -2927,7 +2939,9 @@ impl RequestDispatcher {
             }
             return true;
         }
-        let pool_kind = if is_navigation_request(&request.command) {
+        let pool_kind = if is_landing_control(&request.command) {
+            RequestPoolKind::LandingControl
+        } else if is_navigation_request(&request.command) {
             RequestPoolKind::Navigation
         } else if matches!(
             &request.command,
@@ -3987,15 +4001,16 @@ fn handle_connection(
                                 });
                             }
                         } else {
-                            let navigation = is_navigation_request(&request.command);
-                            let replies = if navigation {
+                            let priority_reply = is_navigation_request(&request.command)
+                                || is_landing_control(&request.command);
+                            let replies = if priority_reply {
                                 navigation_outgoing.clone()
                             } else {
                                 outgoing.clone()
                             };
                             let request_id = request.request_id;
                             let expect_quick_reply = !request_id.is_nil()
-                                && (navigation || is_health_check(&request.command));
+                                && (priority_reply || is_health_check(&request.command));
                             if !dispatcher.dispatch_from_connection(
                                 request,
                                 replies,
@@ -4329,14 +4344,7 @@ fn command_targets_runtime(command: &Command) -> bool {
 }
 
 fn is_subprocess_heavy(command: &Command) -> bool {
-    if matches!(
-        command,
-        Command::Workspace {
-            operation: WorkspaceOperation::LandingJob { .. }
-                | WorkspaceOperation::LandingSnapshot { .. }
-                | WorkspaceOperation::CancelQueuedLanding { .. }
-        }
-    ) {
+    if is_landing_control(command) {
         return false;
     }
     matches!(
@@ -4393,7 +4401,7 @@ fn is_long_control_wait(command: &Command) -> bool {
     )
 }
 
-/// Task mounting and memory-only landing controls use this responsive lane.
+/// Task mounting and file previews use this responsive lane.
 /// Attach stays in the runtime mailbox and its original outbound FIFO: its
 /// replay events must still arrive before the attach response.
 fn is_navigation_request(command: &Command) -> bool {
@@ -4406,10 +4414,18 @@ fn is_navigation_request(command: &Command) -> bool {
             | Command::Workspace {
                 operation: WorkspaceOperation::ReadTextFile { .. }
                     | WorkspaceOperation::ReadBinaryFile { .. }
-                    | WorkspaceOperation::LandingJob { .. }
-                    | WorkspaceOperation::LandingSnapshot { .. }
-                    | WorkspaceOperation::CancelQueuedLanding { .. }
             }
+    )
+}
+
+fn is_landing_control(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Workspace {
+            operation: WorkspaceOperation::LandingJob { .. }
+                | WorkspaceOperation::LandingSnapshot { .. }
+                | WorkspaceOperation::CancelQueuedLanding { .. }
+        }
     )
 }
 
@@ -7375,6 +7391,11 @@ mod tests {
                     Command::Workspace {
                         operation: WorkspaceOperation::ListTree { root, .. }
                     } if root.as_os_str() == "held-tree"
+                ) || matches!(
+                    &request.command,
+                    Command::Workspace {
+                        operation: WorkspaceOperation::LandingJob { id }
+                    } if id.is_nil()
                 ) {
                     self.started.send(()).unwrap();
                     self.release.recv().unwrap();
@@ -7385,7 +7406,11 @@ mod tests {
         struct Release(Sender<()>);
         impl Drop for Release {
             fn drop(&mut self) {
-                for _ in 0..CONTROL_REQUEST_WORKERS + HEAVY_REQUEST_WORKERS + 1 {
+                for _ in 0..CONTROL_REQUEST_WORKERS
+                    + HEAVY_REQUEST_WORKERS
+                    + NAVIGATION_REQUEST_WORKERS
+                    + 1
+                {
                     let _ = self.0.send(());
                 }
             }
@@ -7520,6 +7545,49 @@ mod tests {
                 "navigation waited behind bulk work"
             );
         }
+
+        // A backlog of landing polls must leave workers available to open a task.
+        for _ in 0..NAVIGATION_REQUEST_WORKERS {
+            let request_id = Uuid::new_v4();
+            bulk_ids.insert(request_id);
+            dispatcher.dispatch(
+                Request {
+                    request_id,
+                    session_id: Uuid::nil(),
+                    runtime_id: Uuid::nil(),
+                    command: Command::Workspace {
+                        operation: WorkspaceOperation::LandingJob { id: Uuid::nil() },
+                    },
+                },
+                outgoing.clone(),
+                0,
+                None,
+            );
+        }
+        for _ in 0..NAVIGATION_REQUEST_WORKERS {
+            started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        }
+        let request_id = Uuid::new_v4();
+        dispatcher.dispatch(
+            Request {
+                request_id,
+                session_id: Uuid::nil(),
+                runtime_id: Uuid::nil(),
+                command: Command::HydrateSession {
+                    session_id: Uuid::new_v4(),
+                },
+            },
+            outgoing,
+            0,
+            None,
+        );
+        assert!(
+            matches!(
+                responses.recv_timeout(Duration::from_secs(2)),
+                Ok(ServerMessage::Response { request_id: got, .. }) if got == request_id
+            ),
+            "task hydration waited behind landing status polls"
+        );
         drop(release);
         // Every admitted bulk request still completes after its own work unblocks.
         while !bulk_ids.is_empty() {
