@@ -748,6 +748,17 @@ impl Waku {
             return;
         };
         let revision = preview.document.as_ref().map(|d| d.revision().to_owned());
+        let feedback = self
+            .state
+            .sessions
+            .iter()
+            .find(|session| session.id == task)
+            .and_then(|session| {
+                let document = preview.document.as_ref()?;
+                let text = saved_comment_feedback(&path, document, &preview.threads, &operation)?;
+                let owner = crate::persistence::ComposerDraftKey::for_session(session);
+                Some((owner, text))
+            });
         let Some(client) = self.daemon_for_session(task).map(|d| d.client()) else {
             if let Some(view) = &preview.view {
                 view.read(cx).wireframe_script("window.goddardWireframe?.setError('Select a connected task to save comments.');");
@@ -803,6 +814,12 @@ impl Waku {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                if result.is_ok()
+                    && let Some((owner, text)) = feedback
+                    && this.state.sessions.iter().any(|session| session.id == task)
+                {
+                    this.stage_saved_wireframe_comment(owner, text, cx);
+                }
                 let Some(preview) = this
                     .html_wireframe_preview
                     .as_mut()
@@ -856,6 +873,47 @@ impl Waku {
     }
 }
 
+fn saved_comment_feedback(
+    path: &str,
+    document: &HtmlWireframe,
+    threads: &[WireframeCommentThread],
+    operation: &Op,
+) -> Option<String> {
+    let (screen, anchor, body, reply_to) = match operation {
+        Op::Add {
+            screen,
+            anchor,
+            body,
+            ..
+        } => (screen, anchor, body, None),
+        Op::Reply { thread, body, .. } => {
+            let thread = threads.iter().find(|item| item.id == *thread)?;
+            (&thread.screen, &thread.anchor, body, Some(thread))
+        }
+        _ => return None,
+    };
+    let doc_id = document.id();
+    let revision = document.revision();
+    let anchor_id = anchor.as_deref().unwrap_or("screen");
+    let mut text = format!(
+        "Wireframe feedback: {path}\nDocument: {doc_id}\nPreview revision: {revision}\nScreen: {screen}\nAnchor: {anchor_id}\n"
+    );
+    if let Some(thread) = reply_to {
+        text.push_str(&format!("Thread: {} ({})\n", thread.id, thread.label));
+    }
+    text.push_str("\nUser:\n");
+    quote_comment(&mut text, body);
+    Some(text)
+}
+
+fn quote_comment(text: &mut String, body: &str) {
+    for line in body.lines() {
+        text.push_str("> ");
+        text.push_str(line);
+        text.push('\n');
+    }
+}
+
 fn feedback_snapshot(
     path: &str,
     document: &str,
@@ -875,11 +933,7 @@ fn feedback_snapshot(
             "\n{} (message {}):\n",
             message.author_label, message.id
         ));
-        for line in message.body.lines() {
-            text.push_str("> ");
-            text.push_str(line);
-            text.push('\n');
-        }
+        quote_comment(&mut text, &message.body);
     }
     text.push('\n');
     text
@@ -888,6 +942,31 @@ fn feedback_snapshot(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saving_a_comment_prepares_only_that_note_for_the_draft() {
+        let source = include_str!("../../crates/waku-protocol/tests/fixtures/tasks.wireframe.html");
+        let document = HtmlWireframe::parse(source).unwrap();
+        let operation = Op::Add {
+            screen: "tasks".into(),
+            anchor: Some("task-sidebar".into()),
+            body: "Keep navigation visible\n<literal markup>".into(),
+            key: "comment-key".into(),
+        };
+        let text =
+            saved_comment_feedback("design.wireframe.html", &document, &[], &operation).unwrap();
+        assert!(text.contains("Anchor: task-sidebar"));
+        assert!(text.contains("> Keep navigation visible\n> <literal markup>"));
+        assert!(
+            saved_comment_feedback(
+                "design.wireframe.html",
+                &document,
+                &[],
+                &Op::List { offset: 0 }
+            )
+            .is_none()
+        );
+    }
 
     #[test]
     fn feedback_keeps_both_revisions_and_quotes_literal_discussion() {

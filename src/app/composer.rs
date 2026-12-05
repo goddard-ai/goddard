@@ -33,6 +33,7 @@ pub(super) const SESSION_DROP_GROUP: &str = "session-file-drop";
 /// opens itself, rather than a block of bytes folded into every draft sync.
 const PASTED_TEXT_FILE_BYTES: usize = 64 * 1024;
 const PASTED_TEXT_FILE_NAME: &str = "paste.txt";
+const WIREFRAME_FEEDBACK_LABEL: &str = "Wireframe feedback";
 
 const DOUBLE_CHECK_PROMPT: &str = "Double check the parent task's current position. Read its relevant transcript and identify the strongest reasonable challenge to its assumptions, reasoning, or conclusion. Be cordial but firm, specific, and fair. If the human holds a strong belief, acknowledge its importance and apologize briefly if the challenge may feel uncomfortable; then explore the disagreement thoughtfully and respectfully without dismissing the belief. Distinguish evidence from interpretation, concede sound points, and explain what would change your mind. If the parent agent can be messaged, send it one focused challenge and consider its reply. Otherwise, present the challenge here. Do not edit files or take other actions beyond reading and this discussion. If there is no clear position yet, ask the human what they want checked.";
 
@@ -3745,10 +3746,52 @@ impl Waku {
         }
         self.stage_text_block(
             text,
-            Some("Wireframe feedback"),
+            Some(WIREFRAME_FEEDBACK_LABEL),
             "wireframe-feedback.txt",
             cx,
         );
+    }
+
+    pub(super) fn stage_saved_wireframe_comment(
+        &mut self,
+        owner: crate::persistence::ComposerDraftKey,
+        text: String,
+        cx: &mut Context<Self>,
+    ) {
+        let owner = self.rotated_draft_key(owner);
+        if self.composer_draft_key() == Some(owner) {
+            self.stage_wireframe_feedback(text, cx);
+            return;
+        }
+        if self.draft_key_incognito(owner) {
+            return;
+        }
+        let mut draft = self.composer_drafts.get(owner).cloned().unwrap_or_default();
+        let payload = text.trim();
+        if draft.inline_atoms.iter().any(|atom| {
+            matches!(&atom.kind, crate::persistence::ComposerDraftInlineAtomKind::PastedText { text, .. } if text.trim() == payload)
+        }) {
+            return;
+        }
+        if !draft.text.is_empty() {
+            draft.text.push_str("\n\n");
+        }
+        let offset = draft.text.len();
+        draft.text.push_str(payload);
+        draft
+            .inline_atoms
+            .push(crate::persistence::ComposerDraftInlineAtom {
+                offset,
+                length: payload.len(),
+                revision: Uuid::new_v4(),
+                kind: crate::persistence::ComposerDraftInlineAtomKind::PastedText {
+                    text,
+                    paste_category: Some(WIREFRAME_FEEDBACK_LABEL.to_owned()),
+                },
+            });
+        self.composer_drafts.set(owner, draft);
+        self.schedule_composer_draft_save(cx);
+        cx.notify();
     }
 
     fn stage_text_block(
