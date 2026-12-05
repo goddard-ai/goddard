@@ -32,6 +32,7 @@ pub(super) const SESSION_DROP_GROUP: &str = "session-file-drop";
 /// stored as a durable `.txt` blob instead — a real file attachment the agent
 /// opens itself, rather than a block of bytes folded into every draft sync.
 const PASTED_TEXT_FILE_BYTES: usize = 64 * 1024;
+const PASTED_TEXT_FILE_NAME: &str = "paste.txt";
 
 const DOUBLE_CHECK_PROMPT: &str = "Double check the parent task's current position. Read its relevant transcript and identify the strongest reasonable challenge to its assumptions, reasoning, or conclusion. Be cordial but firm, specific, and fair. If the human holds a strong belief, acknowledge its importance and apologize briefly if the challenge may feel uncomfortable; then explore the disagreement thoughtfully and respectfully without dismissing the belief. Distinguish evidence from interpretation, concede sound points, and explain what would change your mind. If the parent agent can be messaged, send it one focused challenge and consider its reply. Otherwise, present the challenge here. Do not edit files or take other actions beyond reading and this discussion. If there is no clear position yet, ask the human what they want checked.";
 
@@ -3733,20 +3734,51 @@ impl Waku {
     /// attachment; under it the paste folds into the field as an inline
     /// atom at the caret, and still joins the submission verbatim.
     pub(super) fn stage_pasted_text(&mut self, text: String, cx: &mut Context<Self>) {
+        self.stage_text_block(text, None, PASTED_TEXT_FILE_NAME, cx);
+    }
+
+    pub(super) fn stage_wireframe_feedback(&mut self, text: String, cx: &mut Context<Self>) {
+        if self.composer_inline_atoms.iter().any(|atom| {
+            matches!(&atom.kind, ComposerAtomKind::PastedText(staged) if staged.trim() == text.trim())
+        }) {
+            return;
+        }
+        self.stage_text_block(
+            text,
+            Some("Wireframe feedback"),
+            "wireframe-feedback.txt",
+            cx,
+        );
+    }
+
+    fn stage_text_block(
+        &mut self,
+        text: String,
+        label: Option<&str>,
+        file_name: &'static str,
+        cx: &mut Context<Self>,
+    ) {
         if text.len() <= PASTED_TEXT_FILE_BYTES {
             let revision = Uuid::new_v4();
-            let marker = self
-                .composer
-                .update(cx, |composer, cx| composer.insert_inline_marker(cx));
+            let marker = self.composer.update(cx, |composer, cx| {
+                if label.is_some() {
+                    let end = composer.content(cx).len();
+                    composer.insert_inline_marker_at(end..end, cx)
+                } else {
+                    composer.insert_inline_marker(cx)
+                }
+            });
             self.composer_inline_atoms.push(ComposerInlineAtom {
                 marker,
                 revision,
-                paste_category: None,
+                paste_category: label.map(str::to_owned),
                 kind: ComposerAtomKind::PastedText(text),
             });
             self.composer_inline_atoms.sort_by_key(|atom| atom.marker);
             self.sync_inline_atoms(cx);
-            self.classify_pasted_atom(revision, cx);
+            if label.is_none() {
+                self.classify_pasted_atom(revision, cx);
+            }
             self.schedule_composer_draft_save(cx);
             cx.notify();
             return;
@@ -3789,7 +3821,7 @@ impl Waku {
                     if waku.stage_daemon_attachment(
                         &ComposerCard::Main,
                         path,
-                        "paste.txt".to_owned(),
+                        file_name.to_owned(),
                         false,
                         false,
                         reference,
@@ -5598,7 +5630,11 @@ impl Waku {
                     .truncate()
                     .text_size(sp(12.5))
                     .text_color(theme.text_secondary)
-                    .child(tr!("composer.pasted_block")),
+                    .child(if attachment.name.as_ref() == PASTED_TEXT_FILE_NAME {
+                        SharedString::from(tr!("composer.pasted_block"))
+                    } else {
+                        attachment.name.clone()
+                    }),
             )
             .child(
                 div()

@@ -9911,6 +9911,58 @@ mod live_employee_approvals {
         });
     }
 
+    #[gpui::test]
+    fn wireframe_feedback_stages_as_composer_context(cx: &mut gpui::TestAppContext) {
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.join("project"));
+        let mut session = AgentSession::new(project.id, ProviderKind::Codex);
+        session.begin_turn("Initial prompt");
+        session.finish_active_turn(TurnStatus::Completed);
+        session.detail_loaded = true;
+        let daemon = FakeDaemon::start(
+            dir,
+            project.clone(),
+            vec![session.clone()],
+            boss_state(None, Vec::new()),
+        );
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        let feedback = "Wireframe feedback: design.wireframe.html\n> Keep the sidebar visible.";
+        let draft = "Update the layout.";
+        update_app(vcx, &view, |waku, window, cx| {
+            crate::input::init(cx);
+            waku.state.projects = vec![project];
+            waku.state.sessions = vec![session.clone()];
+            waku.request_session_activation(
+                session.id,
+                super::super::SessionActivationTransition::Visit,
+                cx,
+            );
+            waku.composer
+                .update(cx, |input, cx| input.set_content(draft, cx));
+            waku.refocus_composer(window, cx);
+        });
+        vcx.simulate_keystrokes("secondary-a");
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.stage_wireframe_feedback(feedback.to_owned(), cx);
+            waku.stage_wireframe_feedback(feedback.to_owned(), cx);
+        });
+        update_app(vcx, &view, |waku, _, cx| {
+            let marker = crate::input::INLINE_ATOM_MARKER;
+            assert_eq!(
+                waku.composer.read(cx).content(cx),
+                format!("{draft} {marker}")
+            );
+            let submission = waku.voice_pad_composer_submission(cx).unwrap();
+            assert_eq!(submission.prompt, format!("{draft} {feedback}"));
+            assert_eq!(submission.message_atoms.len(), 1);
+            assert_eq!(
+                submission.message_atoms[0].label,
+                "Wireframe feedback (2 lines)"
+            );
+        });
+    }
+
     // Exercises actual clipboard/key dispatch and task draft switching, without screenshots.
     #[gpui::test]
     fn composer_chips_copy_between_tasks_and_survive_undo(cx: &mut gpui::TestAppContext) {

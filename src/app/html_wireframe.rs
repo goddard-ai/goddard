@@ -636,10 +636,7 @@ impl Waku {
                         .as_ref()
                         .map_or("unknown", |d| d.revision());
                     let text = feedback_snapshot(path, &envelope.document, revision, thread);
-                    if !self.composer.read(cx).content(cx).contains(&text) {
-                        self.composer
-                            .update(cx, |composer, cx| composer.insert_text(&text, cx));
-                    }
+                    self.stage_wireframe_feedback(text, cx);
                     self.release_html_wireframe_keyboard(cx);
                     window.focus(&self.composer.read(cx).focus(), cx);
                     cx.notify();

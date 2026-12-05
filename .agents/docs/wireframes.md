@@ -147,9 +147,9 @@ goddard-agent wireframe comment reply designs/tasks.wireframe.html \
 ```
 
 Saving or reading a reply does not start an agent turn. **Add to message**
-stages the saved thread, document path, revision, and anchor in the owning
-task's composer. The user may edit or remove that text and chooses when to
-Send. Agents can also read saved replies through the commands above.
+attaches the saved thread, document path, revision, and anchor to the owning
+task's draft. The user can open or remove the attachment and chooses when to
+send the message. Agents can also read saved replies through the commands above.
 
 HTML files are limited to 1 MiB, 2,000 DOM nodes, 64 nesting levels, and 64
 screens. Each document's discussion supports at most 200 threads, 128 messages
