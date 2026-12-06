@@ -3502,6 +3502,7 @@ pub struct Waku {
     /// detached work, or a queued turn-checkpoint capture — and drain once it
     /// goes quiet. Unarchived or removed sessions drop out on the next pass.
     pending_workspace_cleanups: HashSet<Uuid>,
+    workspace_cleanups_in_flight: HashSet<Uuid>,
     /// Explicit clean-and-archive choices; lost intent defaults to preserving work.
     clean_archive_workspaces: HashSet<Uuid>,
     archive_cleanup_wake_scheduled: bool,
@@ -7970,6 +7971,7 @@ impl Waku {
                 stopped_queue_sends: HashMap::new(),
                 cancel_drains: HashMap::new(),
                 pending_workspace_cleanups: intent_workspace_cleanups,
+                workspace_cleanups_in_flight: HashSet::new(),
                 clean_archive_workspaces: HashSet::new(),
                 archive_cleanup_wake_scheduled: false,
                 stream_state_dirty: false,

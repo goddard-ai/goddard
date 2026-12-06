@@ -2041,6 +2041,7 @@ impl Waku {
                         return;
                     }
                     signal_event_pump(&event_wake);
+                    let mut last_catalog_load = Instant::now();
                     client = loop {
                         crossbeam_channel::select! {
                             recv(clients) -> replacement => {
@@ -2063,7 +2064,15 @@ impl Waku {
                                     };
                                     break replacement;
                                 }
+                                // Coalesce bursts across successive fetches. An isolated
+                                // revision after idle still refreshes immediately.
+                                const CATALOG_REFRESH_INTERVAL: Duration = Duration::from_millis(150);
+                                let delay = CATALOG_REFRESH_INTERVAL.saturating_sub(last_catalog_load.elapsed());
+                                if !delay.is_zero() {
+                                    std::thread::sleep(delay);
+                                }
                                 while revisions.try_recv().is_ok() {}
+                                last_catalog_load = Instant::now();
                                 if let Some(state) = load_remote_boss_state(&client) {
                                     if boss_updates.send((key, state)).is_err() { return; }
                                 }

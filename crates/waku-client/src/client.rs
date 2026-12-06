@@ -852,6 +852,21 @@ impl DaemonClient {
         if self.inner.disconnected.load(Ordering::Acquire) {
             bail!("Goddard daemon is disconnected");
         }
+        let background_archive = matches!(
+            &command,
+            Command::Workspace {
+                operation: WorkspaceOperation::CaptureRef { git_ref, .. }
+                    | WorkspaceOperation::CaptureCommittedRef { git_ref, .. },
+            } if waku_protocol::checkpoint::is_archive_ref(git_ref)
+        ) || matches!(
+            &command,
+            Command::Workspace {
+                operation: WorkspaceOperation::InspectArchivePreview {
+                    eligibility_only: true,
+                    ..
+                } | WorkspaceOperation::ArchiveProjectlessWorkspace { .. },
+            }
+        );
         let deadline = timeout.map(|timeout| Instant::now() + timeout);
         let request_id = Uuid::new_v4();
         let (response, response_rx) = bounded(1);
@@ -862,12 +877,15 @@ impl DaemonClient {
             runtime_id,
             command,
         });
-        if self
-            .inner
-            .outgoing
-            .send(Outgoing::Message(message))
-            .is_err()
-        {
+        let failed = if background_archive {
+            self.inner.bulk.send(message).is_err()
+        } else {
+            self.inner
+                .outgoing
+                .send(Outgoing::Message(message))
+                .is_err()
+        };
+        if failed {
             self.inner.pending.lock().remove(&request_id);
             bail!("Goddard daemon connection is closed");
         }

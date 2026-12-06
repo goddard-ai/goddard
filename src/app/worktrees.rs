@@ -1175,6 +1175,11 @@ impl Waku {
     /// every session is archived and quiet, the daemon zips the workspace
     /// into `~/.goddard/archives` and removes it instead.
     pub(super) fn drain_pending_workspace_cleanups(&mut self, cx: &mut Context<Self>) {
+        const ARCHIVE_CLEANUP_CONCURRENCY: usize = 2;
+        let available = ARCHIVE_CLEANUP_CONCURRENCY - self.workspace_cleanups_in_flight.len();
+        if available == 0 {
+            return;
+        }
         if !self.pending_workspace_cleanups.is_empty()
             && !self.archive_cleanup_wake_scheduled
             && let Some(delay) = self.sidebar_intents.next_cleanup_wake()
@@ -1193,7 +1198,17 @@ impl Waku {
         let mut ready = Vec::new();
         let mut projectless_ready = Vec::new();
         let mut archived_codex_runtimes = Vec::new();
-        for session_id in std::mem::take(&mut self.pending_workspace_cleanups) {
+        let mut pending = std::mem::take(&mut self.pending_workspace_cleanups).into_iter();
+        while let Some(session_id) = pending.next() {
+            if ready.len() + projectless_ready.len() == available {
+                deferred.insert(session_id);
+                deferred.extend(pending);
+                break;
+            }
+            if self.workspace_cleanups_in_flight.contains(&session_id) {
+                deferred.insert(session_id);
+                continue;
+            }
             let Some(session) = self
                 .state
                 .sessions
@@ -1292,11 +1307,18 @@ impl Waku {
             // The existence fallback only asks the local filesystem — a
             // remote path always reads as absent here.
             let local = !self.is_remote_session(session_id);
+            let archive = self
+                .sidebar_intents
+                .archive_cleanup_operation(self.daemons.session_owner(session_id), session_id);
+            self.workspace_cleanups_in_flight.insert(session_id);
             cx.spawn(async move |waku, cx| {
                 let workspace_path = path.clone();
                 let removed = cx
                     .background_executor()
                     .spawn(async move {
+                        if local && matches!(path.try_exists(), Ok(false)) {
+                            return true;
+                        }
                         workspace
                             .request(
                                 waku_client::WorkspaceOperation::ArchiveProjectlessWorkspace {
@@ -1307,11 +1329,15 @@ impl Waku {
                             || (local && !path.exists())
                     })
                     .await;
-                if removed {
-                    let _ = waku.update(cx, move |waku, cx| {
-                        waku.close_workspace_terminals(session_id, &workspace_path, cx);
-                    });
-                }
+                let _ = waku.update(cx, move |waku, cx| {
+                    waku.finish_workspace_cleanup(
+                        session_id,
+                        archive,
+                        &workspace_path,
+                        removed,
+                        cx,
+                    );
+                });
             })
             .detach();
         }
@@ -1324,11 +1350,18 @@ impl Waku {
                 continue;
             };
             let local = !self.is_remote_session(session_id);
+            let archive = self
+                .sidebar_intents
+                .archive_cleanup_operation(self.daemons.session_owner(session_id), session_id);
+            self.workspace_cleanups_in_flight.insert(session_id);
             cx.spawn(async move |waku, cx| {
                 let worktree_path = path.clone();
                 let removed = cx
                     .background_executor()
                     .spawn(async move {
+                        if local && matches!(path.try_exists(), Ok(false)) {
+                            return true;
+                        }
                         let git_ref = checkpoint::archive_ref(session_id);
                         let capture = if committed_only {
                             waku_client::WorkspaceOperation::CaptureCommittedRef {
@@ -1365,18 +1398,41 @@ impl Waku {
                                 || (local && !path.exists()))
                     })
                     .await;
-                if removed {
-                    let _ = waku.update(cx, move |waku, cx| {
-                        waku.close_workspace_terminals(session_id, &worktree_path, cx);
-                    });
-                } else if committed_only {
-                    let _ = waku.update(cx, |waku, _| {
+                let _ = waku.update(cx, move |waku, cx| {
+                    if !removed && committed_only {
                         waku.show_toast(tr!("archive.clean_failed"));
-                    });
-                }
+                    }
+                    waku.finish_workspace_cleanup(session_id, archive, &worktree_path, removed, cx);
+                });
             })
             .detach();
         }
+    }
+
+    fn finish_workspace_cleanup(
+        &mut self,
+        session_id: Uuid,
+        archive: Option<Uuid>,
+        path: &Path,
+        removed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.workspace_cleanups_in_flight.remove(&session_id);
+        let current_archive = self
+            .sidebar_intents
+            .archive_cleanup_operation(self.daemons.session_owner(session_id), session_id);
+        if archive == current_archive {
+            // Refreshes during this attempt are duplicates. A later refresh
+            // can retry a failure or pick up a distinct archive operation.
+            self.pending_workspace_cleanups.remove(&session_id);
+            if removed && let Some(operation) = archive {
+                self.sidebar_intents.mark_workspace_cleaned(operation);
+            }
+        }
+        if removed {
+            self.close_workspace_terminals(session_id, path, cx);
+        }
+        self.drain_pending_workspace_cleanups(cx);
     }
 
     /// Snapshot-and-remove the clean worktrees of dormant sessions, on the

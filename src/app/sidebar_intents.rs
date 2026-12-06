@@ -29,6 +29,8 @@ pub(super) struct Entry {
     due: u64,
     phase: Phase,
     reason: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    workspace_cleaned: bool,
 }
 impl Entry {
     fn identity(&self) -> (DaemonKey, String) {
@@ -73,6 +75,7 @@ enum Control {
     Record(Entry),
     Forget(Entry),
     ClearUndo(Uuid),
+    WorkspaceCleaned(Uuid),
     Wake,
 }
 struct Completion {
@@ -270,6 +273,7 @@ impl SidebarIntents {
                 Phase::Queued
             },
             reason: None,
+            workspace_cleaned: false,
         };
         if entry.archiving() {
             self.last_archive = Some(entry.batch);
@@ -500,7 +504,9 @@ impl SidebarIntents {
     pub fn cleanup_ids(&self) -> HashSet<Uuid> {
         self.entries
             .values()
-            .filter(|e| !matches!(e.phase, Phase::Preflight | Phase::Removed))
+            .filter(|e| {
+                !e.workspace_cleaned && !matches!(e.phase, Phase::Preflight | Phase::Removed)
+            })
             .filter_map(|e| match &e.intent.edit {
                 SidebarEdit::Task {
                     id,
@@ -513,6 +519,28 @@ impl SidebarIntents {
             })
             .collect()
     }
+    pub fn archive_cleanup_operation(&self, key: DaemonKey, id: Uuid) -> Option<Uuid> {
+        self.task_entries
+            .get(&id)?
+            .iter()
+            .filter_map(|entry_key| self.entries.get(entry_key))
+            .find(|entry| {
+                entry.key == key && entry.archiving() && matches!(entry.phase, Phase::Confirmed(_))
+            })
+            .map(|entry| entry.intent.operation_id)
+    }
+
+    pub fn mark_workspace_cleaned(&mut self, operation: Uuid) {
+        if let Some(entry) = self
+            .entries
+            .values_mut()
+            .find(|entry| entry.intent.operation_id == operation)
+        {
+            entry.workspace_cleaned = true;
+            let _ = self.tx.send(Control::WorkspaceCleaned(operation));
+        }
+    }
+
     pub fn next_cleanup_wake(&self) -> Option<Duration> {
         let now = unix_time();
         self.entries
@@ -550,6 +578,7 @@ impl SidebarIntents {
             entry.intent.expected = None;
             entry.attempts = 0;
             entry.due = 0;
+            entry.workspace_cleaned = false;
             entry.reason = None;
             entry.adopting = adopt;
             entry.phase = if adopt {
@@ -637,6 +666,7 @@ fn coordinate(
     let mut workers: HashMap<DaemonKey, Sender<Entry>> = HashMap::new();
     let mut busy = HashSet::new();
     let mut journal_dirty = false;
+    let mut cleanup_write_due: Option<Instant> = None;
     let mut notifications = Vec::new();
     let mut disk_failed = false;
     loop {
@@ -652,9 +682,20 @@ fn coordinate(
                 .min()
                 .unwrap_or(Duration::from_secs(3600))
         };
+        let wait = cleanup_write_due
+            .map(|due| wait.min(due.saturating_duration_since(Instant::now())))
+            .unwrap_or(wait);
         let mut received_completion = None;
         let command = crossbeam_channel::select! {
-            recv(rx) -> command => match command { Ok(command) => Some(command), Err(_) => break },
+            recv(rx) -> command => match command {
+                Ok(command) => Some(command),
+                Err(_) => {
+                    if writable && (journal_dirty || cleanup_write_due.is_some()) {
+                        let _ = write_journal(&path, &journal);
+                    }
+                    break;
+                }
+            },
             recv(done_rx) -> completion => { received_completion = completion.ok(); None },
             default(wait) => None,
         };
@@ -670,6 +711,17 @@ fn coordinate(
                     journal.entries.retain(|e| e.identity() != entry.identity());
                     journal.entries.push(entry);
                     dirty = true;
+                }
+                Control::WorkspaceCleaned(operation) => {
+                    if let Some(entry) = journal.entries.iter_mut().find(|entry| {
+                        entry.intent.operation_id == operation && !entry.workspace_cleaned
+                    }) {
+                        entry.workspace_cleaned = true;
+                        // A startup pass can finish many already-absent directories
+                        // together. Fold their receipts into one journal write.
+                        cleanup_write_due
+                            .get_or_insert_with(|| Instant::now() + Duration::from_secs(1));
+                    }
                 }
                 Control::ClearUndo(batch) => {
                     if journal.last_archive == Some(batch) {
@@ -769,6 +821,10 @@ fn coordinate(
                 });
                 dirty = true;
             }
+        }
+        if dirty || cleanup_write_due.is_some_and(|due| Instant::now() >= due) {
+            cleanup_write_due = None;
+            dirty = true;
         }
         journal_dirty = dirty;
         if !writable {
@@ -1643,6 +1699,36 @@ mod tests {
         assert!(queue.cleanup_ids().is_empty());
         assert!(!queue.entries.values().next().unwrap().archiving());
     }
+    #[test]
+    fn completed_workspace_cleanup_is_scoped_to_one_archive() {
+        let mut queue = queue();
+        let id = Uuid::new_v4();
+        let archive = || SidebarEdit::Task {
+            id,
+            edit: TaskMetadataEdit::Archive {
+                archived_at: Some(1),
+            },
+        };
+        let first = queue.record(DaemonKey::Local, archive(), None, false);
+        queue.entries.values_mut().next().unwrap().phase = Phase::Confirmed(1);
+        assert!(queue.cleanup_ids().contains(&id));
+
+        queue.mark_workspace_cleaned(first);
+        let entry = queue.entries.values_mut().next().unwrap();
+        let persisted = serde_json::to_vec(entry).unwrap();
+        *entry = serde_json::from_slice(&persisted).unwrap();
+        assert!(!queue.cleanup_ids().contains(&id));
+
+        let second = queue.record(DaemonKey::Local, archive(), None, false);
+        queue.entries.values_mut().next().unwrap().phase = Phase::Confirmed(2);
+        queue.mark_workspace_cleaned(first);
+        assert_eq!(
+            queue.archive_cleanup_operation(DaemonKey::Local, id),
+            Some(second)
+        );
+        assert!(queue.cleanup_ids().contains(&id));
+    }
+
     #[test]
     fn sidebar_confirmed_fences_overlay_old_snapshots_but_release_to_newer_remote_edits() {
         let mut queue = queue();
