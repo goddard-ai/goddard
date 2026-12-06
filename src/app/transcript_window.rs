@@ -866,77 +866,7 @@ impl Waku {
         session_id: Uuid,
         cx: &mut Context<Self>,
     ) {
-        let Some(view) = self.transcript_views.get(&session_id) else {
-            return;
-        };
-        if view.loading_before || !view.has_more_before {
-            return;
-        }
-        let Some(cursor) = view.previous else {
-            return;
-        };
-        let Some(daemon) = self.daemon_for_session(session_id) else {
-            return;
-        };
-        if !daemon.client().transcript_windows_available() {
-            return;
-        }
-        if let Some(view) = self.transcript_views.get_mut(&session_id) {
-            view.loading_before = true;
-            view.before_error = None;
-        }
-        cx.notify();
-        let client = daemon.client();
-        cx.spawn(async move |waku, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    client.read_transcript_window(
-                        waku_protocol::transcript::TranscriptWindowRequest {
-                            session_id,
-                            target: waku_protocol::transcript::TranscriptWindowTarget::Before {
-                                cursor,
-                            },
-                            max_entries: Some(super::transcript_preload::TRANSCRIPT_PAGE_ENTRIES),
-                            max_bytes: None,
-                            known_revision: None,
-                        },
-                    )
-                })
-                .await;
-            let _ = waku.update(cx, |waku, cx| {
-                if waku
-                    .transcript_views
-                    .get(&session_id)
-                    .is_none_or(|view| view.previous != Some(cursor))
-                {
-                    return;
-                }
-                let previous = waku.snapshot_history_page_rows(session_id);
-                if let Some(view) = waku.transcript_views.get_mut(&session_id) {
-                    view.loading_before = false;
-                }
-                match result {
-                    Ok(window) => {
-                        if let Some(session) = waku.state.session_mut(session_id)
-                            && let Some(view) = waku.transcript_views.get_mut(&session_id)
-                        {
-                            splice_window(session, view, &window, WindowMerge::Before);
-                        }
-                        if let Some(previous) = previous {
-                            waku.splice_history_page(&previous);
-                        }
-                    }
-                    Err(error) => {
-                        if let Some(view) = waku.transcript_views.get_mut(&session_id) {
-                            view.before_error = Some(format!("{error:#}"));
-                        }
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        self.load_transcript_history_page(session_id, WindowMerge::Before, cx);
     }
 
     pub(super) fn extend_window_after_provider_refresh(
@@ -965,15 +895,20 @@ impl Waku {
     /// behind the materialized slice — the direction a mid-transcript view
     /// (find reveal) fills toward the live tail.
     fn load_transcript_history_after(&mut self, session_id: Uuid, cx: &mut Context<Self>) {
-        let Some(view) = self.transcript_views.get(&session_id) else {
-            return;
+        self.load_transcript_history_page(session_id, WindowMerge::After, cx);
+    }
+
+    fn load_transcript_history_page(
+        &mut self,
+        session_id: Uuid,
+        direction: WindowMerge,
+        cx: &mut Context<Self>,
+    ) {
+        use super::transcript_preload::{
+            TRANSCRIPT_PAGE_ENTRIES, read_latest_window, read_window_around_entry,
         };
-        if view.loading_after || !view.has_more_after {
-            return;
-        }
-        let Some(cursor) = view.next else {
-            return;
-        };
+        use waku_protocol::transcript::{TranscriptWindowRequest, TranscriptWindowTarget};
+
         let Some(daemon) = self.daemon_for_session(session_id) else {
             return;
         };
@@ -981,55 +916,141 @@ impl Waku {
         if !client.transcript_windows_available() {
             return;
         }
-        if let Some(view) = self.transcript_views.get_mut(&session_id) {
-            view.loading_after = true;
-            view.after_error = None;
-        }
+        let Some(view) = self.transcript_views.get_mut(&session_id) else {
+            return;
+        };
+        let (cursor, loading, error) = match direction {
+            WindowMerge::Before => (
+                view.previous,
+                &mut view.loading_before,
+                &mut view.before_error,
+            ),
+            WindowMerge::After => (view.next, &mut view.loading_after, &mut view.after_error),
+        };
+        let Some(cursor) = cursor.filter(|_| !*loading) else {
+            return;
+        };
+        *loading = true;
+        *error = None;
+        let offset = self.active_transcript_rows().logical_scroll_top();
+        let anchor = (self.transcript_session_id() == Some(session_id))
+            .then(|| self.transcript_scroll_entry(offset.item_ix))
+            .flatten();
         cx.notify();
+
         cx.spawn(async move |waku, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    client.read_transcript_window(
-                        waku_protocol::transcript::TranscriptWindowRequest {
-                            session_id,
-                            target: waku_protocol::transcript::TranscriptWindowTarget::After {
-                                cursor,
-                            },
-                            max_entries: Some(super::transcript_preload::TRANSCRIPT_PAGE_ENTRIES),
-                            max_bytes: None,
-                            known_revision: None,
-                        },
-                    )
+                    let target = match direction {
+                        WindowMerge::Before => TranscriptWindowTarget::Before { cursor },
+                        WindowMerge::After => TranscriptWindowTarget::After { cursor },
+                    };
+                    let window = client.read_transcript_window(TranscriptWindowRequest {
+                        session_id,
+                        target,
+                        max_entries: Some(TRANSCRIPT_PAGE_ENTRIES),
+                        max_bytes: None,
+                        known_revision: None,
+                    })?;
+                    anyhow::ensure!(
+                        window.session_id == session_id,
+                        "transcript page belongs to another task"
+                    );
+                    if !window.invalid_cursor {
+                        return Ok((window, None));
+                    }
+                    // A rewrite made the edge cursor unusable. Recover once
+                    // while this edge is still marked in flight.
+                    if let Some(entry_id) = anchor
+                        && let Ok(window) = read_window_around_entry(&client, session_id, entry_id)
+                        && window
+                            .entries
+                            .iter()
+                            .any(|entry| entry.entry_id() == entry_id)
+                    {
+                        return Ok((
+                            window,
+                            Some(TranscriptLanding::EntryPosition {
+                                entry_id,
+                                offset: offset.offset_in_item,
+                            }),
+                        ));
+                    }
+                    let window = read_latest_window(&client, session_id, None)?;
+                    Ok::<_, anyhow::Error>((window, Some(TranscriptLanding::Tail)))
                 })
                 .await;
             let _ = waku.update(cx, |waku, cx| {
-                if waku
-                    .transcript_views
-                    .get(&session_id)
-                    .is_none_or(|view| view.next != Some(cursor))
-                {
+                let Some(view) = waku.transcript_views.get_mut(&session_id) else {
+                    return;
+                };
+                let (edge, loading, error) = match direction {
+                    WindowMerge::Before => (
+                        view.previous,
+                        &mut view.loading_before,
+                        &mut view.before_error,
+                    ),
+                    WindowMerge::After => {
+                        (view.next, &mut view.loading_after, &mut view.after_error)
+                    }
+                };
+                if edge != Some(cursor) || !*loading {
                     return;
                 }
-                let previous = waku.snapshot_history_page_rows(session_id);
-                if let Some(view) = waku.transcript_views.get_mut(&session_id) {
-                    view.loading_after = false;
-                }
-                match result {
-                    Ok(window) => {
-                        if let Some(session) = waku.state.session_mut(session_id)
-                            && let Some(view) = waku.transcript_views.get_mut(&session_id)
-                        {
-                            splice_window(session, view, &window, WindowMerge::After);
-                        }
-                        if let Some(previous) = previous {
-                            waku.splice_history_page(&previous);
-                        }
+                *loading = false;
+                let (window, landing) = match result {
+                    Ok(result) if result.0.revision >= view.revision => result,
+                    Ok(_) => {
+                        cx.notify();
+                        return;
                     }
-                    Err(error) => {
-                        if let Some(view) = waku.transcript_views.get_mut(&session_id) {
-                            view.after_error = Some(format!("{error:#}"));
-                        }
+                    Err(failure) => {
+                        *error = Some(format!("{failure:#}"));
+                        cx.notify();
+                        return;
+                    }
+                };
+                if let Some(landing) = landing {
+                    let Some(session) = waku.state.session_mut(session_id) else {
+                        return;
+                    };
+                    let generation = window
+                        .session_header
+                        .as_ref()
+                        .map_or(session.history_generation, |header| {
+                            header.history_generation
+                        });
+                    if generation < session.history_generation {
+                        cx.notify();
+                        return;
+                    }
+                    let follow_ups = std::mem::take(&mut session.queued_messages);
+                    session.turns.clear();
+                    let same_history = generation == session.history_generation;
+                    if !same_history {
+                        session.history_generation = generation;
+                        session.runtime_event_cursor = None;
+                    }
+                    let recovered = materialize_session(session, &window);
+                    if same_history {
+                        super::runtime::carry_local_follow_ups(follow_ups, session);
+                    }
+                    waku.transcript_views.insert(session_id, recovered);
+                    waku.transcript_navigation_turns_fingerprint.set(None);
+                    if waku.transcript_session_id() == Some(session_id) {
+                        waku.reset_transcript_rows(waku.transcript_row_count());
+                        waku.scroll_to_transcript_landing(landing, cx);
+                    }
+                } else {
+                    let previous = waku.snapshot_history_page_rows(session_id);
+                    if let Some(session) = waku.state.session_mut(session_id)
+                        && let Some(view) = waku.transcript_views.get_mut(&session_id)
+                    {
+                        splice_window(session, view, &window, direction);
+                    }
+                    if let Some(previous) = previous {
+                        waku.splice_history_page(&previous);
                     }
                 }
                 cx.notify();
