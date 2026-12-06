@@ -1054,7 +1054,14 @@ impl WakuBackend {
             state.unmark_sessions_dirty(&batch.dirty_ids);
             batch
         };
-        if let Err(error) = phase("transcript.flush", || self.task_store.write_batch(&batch)) {
+        self.write_transcript_read_batch(&batch)
+    }
+
+    pub(super) fn write_transcript_read_batch(
+        &self,
+        batch: &crate::persistence::SaveBatch,
+    ) -> anyhow::Result<()> {
+        if let Err(error) = phase("transcript.flush", || self.task_store.write_batch(batch)) {
             let mut state = self.task_state.lock();
             for id in &batch.dirty_ids {
                 state.mark_session_dirty(*id);
@@ -1095,7 +1102,13 @@ impl WakuBackend {
             .max_bytes
             .unwrap_or(WINDOW_DEFAULT_BYTES)
             .clamp(4096, waku_protocol::transcript::PAGE_MAX_BYTES);
-        self.flush_transcript_for_read(request.session_id)?;
+        use waku_protocol::transcript::TranscriptWindowTarget;
+        if !matches!(
+            request.target,
+            TranscriptWindowTarget::Before { .. } | TranscriptWindowTarget::Navigation
+        ) {
+            self.flush_transcript_for_read(request.session_id)?;
+        }
         let window = self
             .read_indexed_transcript(request.session_id, || {
                 self.task_store.read_transcript_window_with_options(

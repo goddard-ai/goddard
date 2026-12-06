@@ -2058,15 +2058,41 @@ impl Backend for WakuBackend {
             }
             Command::RefreshSessionHistory { windowed } => {
                 use waku_protocol::provider_session::CodexHistoryRefresh;
-                let baseline = {
+                let baseline = loop {
+                    let generation = {
+                        let state = self.task_state.lock();
+                        let session = state
+                            .sessions
+                            .iter()
+                            .find(|s| s.id == session_id)
+                            .ok_or_else(|| anyhow!("the task no longer exists"))?;
+                        if session.detail_loaded {
+                            break CodexHistoryRefresh::capture(session);
+                        }
+                        session.history_generation
+                    };
+                    let stored = self.task_store.load_session_detail(session_id)?;
                     let mut state = self.task_state.lock();
                     let session = state
                         .sessions
                         .iter_mut()
                         .find(|s| s.id == session_id)
                         .ok_or_else(|| anyhow!("the task no longer exists"))?;
-                    self.task_store.hydrate(session)?;
-                    CodexHistoryRefresh::capture(session)
+                    if session.history_generation != generation {
+                        continue;
+                    }
+                    if !session.detail_loaded {
+                        if let Some(stored) = stored {
+                            anyhow::ensure!(
+                                stored.history_generation == generation,
+                                "stored detail belongs to a different task history generation"
+                            );
+                            crate::persistence::apply_session_detail(session, stored);
+                        } else {
+                            session.detail_loaded = true;
+                        }
+                    }
+                    break CodexHistoryRefresh::capture(session);
                 };
                 let Some(baseline) = baseline else {
                     return Ok(ResponsePayload::ProviderSessionHistory {
@@ -2082,20 +2108,31 @@ impl Backend for WakuBackend {
                     baseline.thread_id(),
                     usize::MAX,
                 )?;
-                let mut state = self.task_state.lock();
-                let session = state.sessions.iter_mut().find(|s| s.id == session_id);
-                let current = session
-                    .as_ref()
-                    .is_some_and(|session| baseline.still_current(session));
-                // Filtered clients cannot own transcript replacement. Import
-                // the native suffix under the same baseline fence here.
-                if current
-                    && (windowed || events.task_views_enabled())
-                    && let Some(session) = session
-                    && waku_protocol::provider_session::append_codex_history(session, &history)
-                {
-                    state.mark_session_dirty(session_id);
-                    self.task_store.save(&mut state)?;
+                let (current, batch) = {
+                    let mut state = self.task_state.lock();
+                    let session = state.sessions.iter_mut().find(|s| s.id == session_id);
+                    let current = session
+                        .as_ref()
+                        .is_some_and(|session| baseline.still_current(session));
+                    // Apply the provider suffix only to the history it was read for.
+                    let batch = if current
+                        && (windowed || events.task_views_enabled())
+                        && let Some(session) = session
+                        && waku_protocol::provider_session::append_codex_history(session, &history)
+                    {
+                        state.mark_session_dirty(session_id);
+                        let batch = self.task_store.transcript_read_batch(&mut state, session_id);
+                        if let Some(batch) = &batch {
+                            state.unmark_sessions_dirty(&batch.dirty_ids);
+                        }
+                        batch
+                    } else {
+                        None
+                    };
+                    (current, batch)
+                };
+                if let Some(batch) = batch {
+                    self.write_transcript_read_batch(&batch)?;
                     if windowed {
                         return Ok(ResponsePayload::Ack);
                     }

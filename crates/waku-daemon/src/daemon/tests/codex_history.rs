@@ -133,6 +133,12 @@ for line in sys.stdin:
         serde_json::to_vec(&turns).unwrap(),
     )
     .unwrap();
+    backend
+        .task_state
+        .lock()
+        .session_mut(session_id)
+        .unwrap()
+        .release_transcript();
     assert!(matches!(refresh(true), ResponsePayload::Ack));
     assert!(matches!(
         refresh(true),
