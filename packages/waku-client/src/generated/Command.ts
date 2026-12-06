@@ -104,7 +104,12 @@ queuedMessage?: QueuedMessage | null, } | { "type": "compact" } | { "type": "can
  * stored prefix rather than replacing it. Entries not listed here
  * are complete sessions as before.
  */
-sessionTails: Array<SessionDetailTail>, } | { "type": "removeSession" } | { "type": "removeProject", projectId: string, } | { "type": "refreshSessionHistory" } | { "type": "hydrateSession", sessionId: string, } | { "type": "readTranscriptWindow", request: TranscriptWindowRequest, } | { "type": "readTranscriptPayload", request: TranscriptPayloadRequest, } | { "type": "findTranscript", request: TranscriptFindRequest, } | { "type": "indexSession" } | { "type": "searchSessionMessages", query: string, limit: number,
+sessionTails: Array<SessionDetailTail>, } | { "type": "removeSession" } | { "type": "removeProject", projectId: string, } | { "type": "refreshSessionHistory",
+/**
+ * Import on the daemon and report an append with Ack. A paged
+ * client can fetch the new entries through its existing cursor.
+ */
+windowed?: boolean, } | { "type": "hydrateSession", sessionId: string, } | { "type": "readTranscriptWindow", request: TranscriptWindowRequest, } | { "type": "readTranscriptPayload", request: TranscriptPayloadRequest, } | { "type": "findTranscript", request: TranscriptFindRequest, } | { "type": "indexSession" } | { "type": "searchSessionMessages", query: string, limit: number,
 /**
  * Which sessions the search scans; absent means active tasks, so
  * pre-scope clients keep their palette behavior.

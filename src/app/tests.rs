@@ -6608,6 +6608,7 @@ fn a_parked_position_tails_only_while_the_session_still_works() {
     let watching = TranscriptScrollPosition {
         offset,
         tail_while_busy: true,
+        entry_id: None,
     };
     assert!(matches!(
         transcript_position_landing(watching, true),
@@ -6624,6 +6625,7 @@ fn a_parked_position_tails_only_while_the_session_still_works() {
     let reading = TranscriptScrollPosition {
         offset,
         tail_while_busy: false,
+        entry_id: None,
     };
     for busy in [true, false] {
         assert!(matches!(
@@ -9253,6 +9255,24 @@ mod live_employee_approvals {
             boss: waku_client::boss::BossState,
             task_views_available: bool,
         ) -> Self {
+            Self::start_with_capabilities(
+                default_cwd,
+                project,
+                sessions,
+                boss,
+                task_views_available,
+                false,
+            )
+        }
+
+        fn start_with_capabilities(
+            default_cwd: PathBuf,
+            project: Project,
+            sessions: Vec<AgentSession>,
+            boss: waku_client::boss::BossState,
+            task_views_available: bool,
+            transcript_windows_available: bool,
+        ) -> Self {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let address = listener.local_addr().unwrap().to_string();
             let daemon = Self {
@@ -9333,7 +9353,7 @@ mod live_employee_approvals {
                                                 daemon_commit: None,
                                                 agent_cli_available: false,
                                                 task_views_available,
-                                                transcript_windows_available: false,
+                                                transcript_windows_available,
                                                 landing_queue_available: false,
                                                 landing_receipts_available: task_views_available,
                                             })
@@ -9567,6 +9587,99 @@ mod live_employee_approvals {
             std::env::remove_var("GODDARD_APP_EXECUTABLE");
         }
         (guard, dir)
+    }
+
+    #[gpui::test]
+    fn cold_task_open_uses_a_page_with_saved_settings(cx: &mut gpui::TestAppContext) {
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.clone());
+        let mut session = AgentSession::new(project.id, ProviderKind::Codex);
+        session.runtime_mode = RuntimeMode::FullAccess;
+        session.model = Some("saved-model".into());
+        session.begin_turn("Latest prompt");
+        session.finish_active_turn(TurnStatus::Completed);
+        let session_id = session.id;
+        let message = &session.messages[0];
+        let mut header = session.clone();
+        header.release_transcript();
+        header.metadata_revision = 1;
+        let window: waku_protocol::transcript::TranscriptWindow =
+            serde_json::from_value(serde_json::json!({
+                "sessionId": session_id,
+                "revision": 1,
+                "sessionHeader": header,
+                "messageBase": 999,
+                "messageCount": 1000,
+                "entryCount": 1000,
+                "hasMoreBefore": true,
+                "entries": [{
+                    "seq": 999,
+                    "turnId": message.turn_id,
+                    "afterMessage": 999,
+                    "revision": 1,
+                    "data": {"kind": "message", "message": message, "payloads": []}
+                }],
+                "turns": session.turns,
+            }))
+            .unwrap();
+        // A catalog projection may be stale. Opening must use the saved
+        // settings that came with the page before enabling the composer.
+        session.runtime_mode = RuntimeMode::default();
+        session.model = None;
+        let daemon = FakeDaemon::start_with_capabilities(
+            dir,
+            project,
+            vec![session],
+            boss_state(None, Vec::new()),
+            true,
+            true,
+        );
+        *daemon.response_hook.lock() = Some(Arc::new(move |_, command| match command {
+            Command::ReadTranscriptWindow { request } if request.session_id == session_id => {
+                assert!(matches!(
+                    request.target,
+                    waku_protocol::transcript::TranscriptWindowTarget::Latest
+                ));
+                Some(ResponseOutcome::Ok {
+                    payload: ResponsePayload::TranscriptWindow {
+                        window: window.clone(),
+                    },
+                })
+            }
+            Command::AttachSession => Some(ResponseOutcome::Ok {
+                payload: ResponsePayload::SessionRuntime {
+                    runtime_id: None,
+                    supports_steer: false,
+                    supports_user_input_actions: false,
+                },
+            }),
+            _ => None,
+        }));
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.select_session(session_id, cx)
+        });
+        wait_for(vcx, &view, |waku| {
+            waku.selected_session()
+                .is_some_and(|session| session.id == session_id && session.detail_loaded)
+        });
+        read_app(vcx, &view, |waku| {
+            let session = waku.selected_session().unwrap();
+            assert!(
+                waku.transcript_views
+                    .get(&session_id)
+                    .is_some_and(|view| view.has_more_before),
+                "the selected task should still hold a transcript page"
+            );
+            assert_eq!(session.runtime_mode, RuntimeMode::FullAccess);
+            assert_eq!(session.model.as_deref(), Some("saved-model"));
+            assert_eq!(session.messages.len(), 1);
+        });
+        assert!(!daemon.commands.lock().iter().any(|command| matches!(
+            command.command,
+            Command::HydrateSession { session_id: id } if id == session_id
+        )));
     }
 
     #[gpui::test]
@@ -10971,6 +11084,7 @@ mod live_employee_approvals {
                         offset_in_item: px(7.0),
                     },
                     tail_while_busy: false,
+                    entry_id: None,
                 },
             );
             // Reopening an older task changes visit order, regardless of updated_at.

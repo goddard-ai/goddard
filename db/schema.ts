@@ -302,6 +302,8 @@ export const transcriptHeads = sqliteTable("transcript_heads", {
   messageCount: integer("message_count").notNull(),
   /** JSON-serialized QueuedMessage array. */
   queuedMessages: text("queued_messages").notNull().default("[]"),
+  /** Saved session detail without transcript rows or queued messages. */
+  sessionHeader: text("session_header"),
   detailsPruned: integer("details_pruned", { mode: "boolean" }).notNull().default(false),
 });
 

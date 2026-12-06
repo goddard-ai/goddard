@@ -364,6 +364,7 @@ struct TranscriptHead {
     entry_count: i64,
     message_count: u32,
     queued_messages: String,
+    session_header: Option<String>,
     details_pruned: bool,
 }
 
@@ -383,7 +384,7 @@ pub(crate) fn has_head(connection: &Connection, session_id: &str) -> io::Result<
 fn read_head(connection: &Connection, session_id: &str) -> io::Result<Option<TranscriptHead>> {
     connection
         .prepare_cached(
-            "SELECT revision, entry_count, message_count, queued_messages, details_pruned
+            "SELECT revision, entry_count, message_count, queued_messages, details_pruned, session_header
              FROM transcript_heads WHERE session_id = ?1",
         )
         .map_err(to_io_error)?
@@ -393,6 +394,7 @@ fn read_head(connection: &Connection, session_id: &str) -> io::Result<Option<Tra
                 entry_count: row.get(1)?,
                 message_count: row.get::<_, i64>(2)? as u32,
                 queued_messages: row.get(3)?,
+                session_header: row.get(5)?,
                 details_pruned: row.get::<_, i64>(4)? != 0,
             })
         })
@@ -696,11 +698,13 @@ pub(crate) fn write_transcript_index(
     }
 
     let queued_messages = serde_json::to_string(&session.queued_messages).map_err(to_io_error)?;
+    let session_header = crate::persistence::transcript_session_header(session)?;
     if !changed
         && let Some(head) = head
         && head.entry_count == flat.len() as i64
         && head.message_count as usize == session.messages.len()
         && head.queued_messages == queued_messages
+        && head.session_header.as_deref() == Some(&session_header)
         && head.details_pruned == session.details_pruned
     {
         return Ok(current);
@@ -708,14 +712,16 @@ pub(crate) fn write_transcript_index(
     transaction
         .execute(
             "INSERT INTO transcript_heads
-                   (session_id, revision, entry_count, message_count, queued_messages, details_pruned)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                   (session_id, revision, entry_count, message_count, queued_messages, details_pruned,
+                    session_header)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                  ON CONFLICT(session_id) DO UPDATE SET
                    revision = excluded.revision,
                    entry_count = excluded.entry_count,
                    message_count = excluded.message_count,
                    queued_messages = excluded.queued_messages,
-                   details_pruned = excluded.details_pruned",
+                   details_pruned = excluded.details_pruned,
+                   session_header = excluded.session_header",
             params![
                 session_id,
                 next_revision as i64,
@@ -723,6 +729,7 @@ pub(crate) fn write_transcript_index(
                 session.messages.len() as i64,
                 queued_messages,
                 i64::from(session.details_pruned),
+                session_header,
             ],
         )
         .map_err(to_io_error)?;
@@ -1053,6 +1060,28 @@ fn entry_wire_bytes(entry: &TranscriptEntry) -> usize {
     base + 96
 }
 
+fn read_window_session_header(
+    connection: &Connection,
+    session_id: &str,
+    head: &TranscriptHead,
+) -> io::Result<Option<Box<AgentSession>>> {
+    let Some(data) = &head.session_header else {
+        return Ok(None);
+    };
+    let Some(mut session) = crate::persistence::read_session_skeleton(connection, session_id)?
+    else {
+        return Ok(None);
+    };
+    let mut stored: AgentSession = serde_json::from_str(data).map_err(to_io_error)?;
+    if stored.history_generation != session.history_generation {
+        return Ok(None);
+    }
+    stored.migrate_legacy_state();
+    stored.details_pruned = head.details_pruned;
+    crate::persistence::apply_session_detail(&mut session, stored);
+    Ok(Some(Box::new(session)))
+}
+
 /// One bounded read of the flattened index. `None` means the session has no
 /// head row — the caller converts it (one-time legacy parse) and retries.
 pub(crate) fn read_transcript_window(
@@ -1067,8 +1096,34 @@ pub(crate) fn read_transcript_window(
     let Some(head) = read_head(connection, &sid)? else {
         return Ok(None);
     };
-    let queued_messages: Vec<waku_protocol::model::QueuedMessage> =
+    let mut queued_messages: Vec<waku_protocol::model::QueuedMessage> =
         serde_json::from_str(&head.queued_messages).unwrap_or_default();
+    if !queued_messages.is_empty() {
+        let mut delivered = connection
+            .prepare_cached("SELECT 1 FROM messages WHERE id = ?1 AND session_id = ?2")
+            .map_err(to_io_error)?;
+        let mut pending = Vec::with_capacity(queued_messages.len());
+        for queued in queued_messages {
+            if !delivered
+                .exists(params![queued.id.to_string(), sid])
+                .map_err(to_io_error)?
+            {
+                pending.push(queued);
+            }
+        }
+        queued_messages = pending;
+    }
+    let session_header = if matches!(
+        target,
+        TranscriptWindowTarget::Latest | TranscriptWindowTarget::Around { .. }
+    ) {
+        read_window_session_header(connection, &sid, &head)?
+    } else {
+        None
+    };
+    let event_cursor = session_header
+        .as_ref()
+        .and_then(|header| header.runtime_event_cursor);
     let mut window = TranscriptWindow {
         session_id,
         revision: head.revision,
@@ -1087,7 +1142,8 @@ pub(crate) fn read_transcript_window(
         turns: Vec::new(),
         navigation: None,
         queued_messages,
-        event_cursor: None,
+        session_header,
+        event_cursor,
     };
     if known_revision == Some(head.revision) {
         window.unchanged = true;
@@ -2132,6 +2188,71 @@ mod tests {
             .map(|entry| entry.entry_id)
             .collect();
         assert_eq!(activities, expected);
+    }
+
+    #[test]
+    fn latest_page_reads_saved_settings_after_a_catalog_only_edit() {
+        let directory = temporary_directory();
+        let store = store_in(&directory);
+        let mut state = PersistedState::empty();
+        let mut session = session_with_transcript();
+        session.runtime_mode = waku_protocol::model::RuntimeMode::FullAccess;
+        session.model = Some("saved-model".into());
+        let session_id = session.id;
+        state.push_session(session);
+        store.save(&mut state).unwrap();
+
+        let latest = |revision| {
+            store
+                .read_transcript_window(
+                    session_id,
+                    &TranscriptWindowTarget::Latest,
+                    2,
+                    64 * 1024,
+                    revision,
+                )
+                .unwrap()
+                .unwrap()
+        };
+        let first = latest(None);
+        assert_eq!(first.entries.len(), 2);
+        assert!(first.has_more_before);
+        let header = first.session_header.unwrap();
+        assert_eq!(
+            header.runtime_mode,
+            waku_protocol::model::RuntimeMode::FullAccess
+        );
+        assert_eq!(header.model.as_deref(), Some("saved-model"));
+        assert!(header.messages.is_empty());
+        assert!(header.transcript_blocks.is_empty());
+        assert!(header.turns.is_empty());
+
+        let session = state.session_mut(session_id).unwrap();
+        session.release_transcript();
+        session.runtime_mode = waku_protocol::model::RuntimeMode::AutoAcceptEdits;
+        session.model = Some("new-model".into());
+        state.mark_session_dirty(session_id);
+        store.save(&mut state).unwrap();
+
+        let next = latest(Some(first.revision));
+        assert!(next.unchanged);
+        assert!(next.entries.is_empty());
+        let header = next.session_header.unwrap();
+        assert_eq!(
+            header.runtime_mode,
+            waku_protocol::model::RuntimeMode::AutoAcceptEdits
+        );
+        assert_eq!(header.model.as_deref(), Some("new-model"));
+        assert_eq!(
+            store
+                .load_session_detail(session_id)
+                .unwrap()
+                .unwrap()
+                .messages
+                .len(),
+            6
+        );
+        std::fs::remove_dir_all(directory).ok();
     }
 
     #[test]

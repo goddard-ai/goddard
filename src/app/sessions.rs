@@ -867,6 +867,7 @@ impl Waku {
 
     fn refresh_codex_history(&mut self, session_id: Uuid, cx: &mut Context<Self>) {
         use waku_protocol::provider_session::{CodexHistoryRefresh, append_codex_history};
+        let windowed = self.transcript_views.contains_key(&session_id);
         let Some(baseline) = self
             .state
             .sessions
@@ -897,7 +898,7 @@ impl Waku {
                     daemon.client().request(
                         session_id,
                         Uuid::nil(),
-                        waku_client::Command::RefreshSessionHistory,
+                        waku_client::Command::RefreshSessionHistory { windowed },
                     )
                 })
                 .await;
@@ -906,6 +907,9 @@ impl Waku {
                     .provider_refreshes
                     .remove(&session_id);
                 match result {
+                    Ok(waku_client::ResponsePayload::Ack) if windowed => {
+                        waku.extend_window_after_provider_refresh(session_id, cx);
+                    }
                     Ok(waku_client::ResponsePayload::ProviderSessionHistory {
                         history, ..
                     }) => {
@@ -915,7 +919,8 @@ impl Waku {
                             .iter_mut()
                             .find(|s| s.id == session_id)
                             .is_some_and(|session| {
-                                baseline.still_current(session)
+                                !windowed
+                                    && baseline.still_current(session)
                                     && append_codex_history(session, &history)
                             });
                         if applied {
@@ -1230,21 +1235,75 @@ impl Waku {
                 self.session_hydrations.complete(session_id);
                 continue;
             }
-            if self.daemon_for_session(session_id).is_none() {
+            let Some(daemon) = self.daemon_for_session(session_id) else {
                 self.retry_session_hydration(session_id, cx);
                 if let waku_client::DaemonKey::Remote(host) = self.daemons.session_owner(session_id)
                 {
                     self.use_remote_host(host, cx);
                 }
                 continue;
-            }
+            };
+            let client = daemon.client();
+            // Legacy scroll positions used absolute list offsets. Recreate
+            // that list when restoring one, while entry anchors can page.
+            let landing = self.saved_transcript_landing(session_id);
+            let anchor = match landing {
+                Some(TranscriptLanding::EntryPosition { entry_id, .. }) => Some(entry_id),
+                _ => None,
+            };
+            let windowed = visible == Some(session_id)
+                && client.transcript_windows_available()
+                && !matches!(landing, Some(TranscriptLanding::Position(_)))
+                && self.state.sessions.iter().any(|session| {
+                    session.id == session_id
+                        && !session.detail_loaded
+                        && !session.boss_managed
+                        && !session.incognito
+                        && session.side_chat_of.is_none()
+                        && !session.uses_antigravity_terminal()
+                });
+            let preload = (windowed && anchor.is_none())
+                .then(|| self.transcript_preloads.take(session_id))
+                .flatten();
             let store = self.store.clone();
             cx.spawn(async move |waku, cx| {
+                let cached = match preload {
+                    Some(read) => read.await,
+                    None => None,
+                };
                 let result = cx
                     .background_executor()
                     .spawn(async move {
-                        // Transcript windows omit saved permission and provider settings.
-                        // Hydrate the authoritative session before enabling the composer.
+                        let window = windowed.then(|| match anchor {
+                            Some(entry_id) => super::transcript_preload::read_window_around_entry(
+                                &client, session_id, entry_id,
+                            )
+                            .or_else(|_| {
+                                super::transcript_preload::read_latest_window(
+                                    &client, session_id, None,
+                                )
+                            }),
+                            None => super::transcript_preload::read_latest_window(
+                                &client, session_id, cached,
+                            ),
+                        });
+                        if let Some(Ok(mut window)) = window
+                            && let Some(header) = window.session_header.take()
+                            && header.id == session_id
+                            && !window.entries.is_empty()
+                        {
+                            let mut session = *header;
+                            let view = super::transcript_window::materialize_session(
+                                &mut session,
+                                &window,
+                            );
+                            session.migrate_legacy_state();
+                            // Recovering an orphaned turn can write a checkpoint
+                            // and change history. Use full detail for that repair.
+                            if settle_idle_session_detail(&mut session).is_none() {
+                                return Ok((session, None, Some(view)));
+                            }
+                        }
                         let mut session =
                             store.load_session_detail(session_id)?.ok_or_else(|| {
                                 std::io::Error::new(
@@ -1254,7 +1313,7 @@ impl Waku {
                             })?;
                         session.migrate_legacy_state();
                         let interrupted_turn = settle_idle_session_detail(&mut session);
-                        Ok::<_, std::io::Error>((session, interrupted_turn))
+                        Ok::<_, std::io::Error>((session, interrupted_turn, None))
                     })
                     .await;
                 let _ = waku.update(cx, |waku, cx| {
@@ -1264,7 +1323,7 @@ impl Waku {
                         eprintln!("transcript open: load_ms={}", started.elapsed().as_millis(),);
                     }
                     match result {
-                        Ok((mut session, interrupted_turn)) => {
+                        Ok((mut session, interrupted_turn, view)) => {
                             waku.session_hydrations.complete(session_id);
                             if waku.sidebar_intents.task_removed(session_id) {
                                 waku.start_pending_session_hydrations(cx);
@@ -1298,13 +1357,37 @@ impl Waku {
                                 .iter_mut()
                                 .find(|existing| existing.id == session_id)
                             {
-                                let merged = super::runtime::merge_hydrated_session(
-                                    existing, session, refreshing,
-                                );
-                                waku.pending_task_metadata.overlay(existing);
+                                let window_configuration = (view.is_some()
+                                    && session.metadata_revision >= existing.metadata_revision)
+                                    .then(|| {
+                                        use waku_protocol::task_metadata::{
+                                            TaskMetadataEdit, TaskMetadataField,
+                                        };
+                                        TaskMetadataEdit::capture(
+                                            TaskMetadataField::Configuration,
+                                            &session,
+                                        )
+                                    });
+                                let merged = if view.is_some()
+                                    && existing.history_generation > session.history_generation
+                                {
+                                    false
+                                } else {
+                                    super::runtime::merge_hydrated_session(
+                                        existing, session, refreshing,
+                                    )
+                                };
                                 if merged {
-                                    waku.transcript_views.remove(&session_id);
+                                    if let Some(configuration) = window_configuration {
+                                        configuration.apply(existing);
+                                    }
+                                    if let Some(view) = view {
+                                        waku.transcript_views.insert(session_id, view);
+                                    } else {
+                                        waku.transcript_views.remove(&session_id);
+                                    }
                                 }
+                                waku.pending_task_metadata.overlay(existing);
                                 merged
                             } else {
                                 false
@@ -2269,11 +2352,23 @@ impl Waku {
         // A bottom-aligned list reports a past-the-end index while parked on
         // the tail; there is nothing to restore — the tail is the default.
         if offset.item_ix < rows.item_count() {
+            let entry_id = self
+                .transcript_views
+                .contains_key(&session_id)
+                .then(|| self.transcript_scroll_entry(offset.item_ix))
+                .flatten();
+            // Keep a durable entry anchor for windowed offsets. A raw row
+            // index here would point elsewhere after an eviction.
+            if self.transcript_views.contains_key(&session_id) && entry_id.is_none() {
+                self.transcript_scroll_positions.remove(&session_id);
+                return;
+            }
             self.transcript_scroll_positions.insert(
                 session_id,
                 TranscriptScrollPosition {
                     offset,
                     tail_while_busy: self.transcript_watches_live_turn(),
+                    entry_id,
                 },
             );
         } else {

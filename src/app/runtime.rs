@@ -91,19 +91,21 @@ fn refreshing_a_task_keeps_the_current_follow_up_order() {
 
 fn check_submission_runtime(
     daemon: waku_client::DaemonSupervisor,
+    store: &StateStore,
     session_id: Uuid,
     expected: Option<Uuid>,
     incognito: bool,
+    windowed: bool,
 ) -> anyhow::Result<SubmissionRuntime> {
     let client = daemon.client();
     let response = client.request(session_id, Uuid::nil(), waku_client::Command::AttachSession)?;
     let waku_client::ResponsePayload::SessionRuntime { runtime_id, .. } = response else {
         anyhow::bail!("Goddard daemon returned an invalid runtime attachment response");
     };
-    if expected.is_some() && runtime_id == expected {
+    if !windowed && expected.is_some() && runtime_id == expected {
         return Ok(SubmissionRuntime::Current);
     }
-    let session = waku_client::persistence::hydrate_session(&daemon, session_id)?;
+    let session = store.load_session_detail(session_id)?;
     anyhow::ensure!(
         session.is_some() || (incognito && runtime_id.is_none()),
         "the task is no longer available"
@@ -4428,6 +4430,11 @@ impl Waku {
                     .detach();
                 } else {
                     self.runtime_attach_misses.remove(&session_id);
+                    if self.transcript_views.contains_key(&session_id) {
+                        self.stale_task_details.insert(session_id);
+                        self.ensure_session_loaded(session_id, cx);
+                        return;
+                    }
                     if !self.resume_lost_runtime(session_id, cx) {
                         self.interrupt_orphaned_runtime(session_id, cx);
                     }
@@ -5473,17 +5480,14 @@ impl Waku {
                 .err()
                 .map(|error| error.to_string())
         };
-        // A windowed session holds a slice, not the transcript — persisting
-        // it as detail would truncate the store's copy and its index. Such
-        // rows save as skeletons: the previous full detail stays on disk and
-        // the in-memory flag restores immediately after the synchronous
-        // write.
+        // Windows can omit historical rows and lazy fields. Save them as
+        // skeletons so desktop writes cannot overwrite the stored detail.
         let windowed: Vec<Uuid> = self
             .state
             .sessions
             .iter()
             .filter(|session| {
-                session.detail_loaded && self.session_transcript_is_partial(session.id)
+                session.detail_loaded && self.transcript_views.contains_key(&session.id)
             })
             .map(|session| session.id)
             .collect();
@@ -7032,7 +7036,7 @@ impl Waku {
         let project_id = session.project_id;
         let workspace = session.workspace.clone();
         let allow_worktree_creation = !session.has_started();
-        let next_turn_count = session.turns.len() + 1;
+        let next_turn_count = session.turns.last().map_or(1, |turn| turn.turn_count + 1);
         let provisional_cwd = self
             .workspace_path_for_session(session)
             .map(Path::to_path_buf)
@@ -8837,6 +8841,7 @@ impl Waku {
         let session = session.expect("eligible submission has a session");
         let token = Uuid::new_v4();
         let incognito = session.incognito;
+        let windowed = self.transcript_views.contains_key(&session_id);
         let mut check = RuntimeSubmissionCheck {
             token,
             runtime_id: remote_runtime,
@@ -8871,11 +8876,19 @@ impl Waku {
             self.active_transcript_rows().scroll_to_reveal_item(row);
         }
         let daemon = daemon.expect("eligible submission has a connected daemon");
+        let store = self.store.clone();
         cx.spawn(async move |waku, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    check_submission_runtime(daemon, session_id, remote_runtime, incognito)
+                    check_submission_runtime(
+                        daemon,
+                        &store,
+                        session_id,
+                        remote_runtime,
+                        incognito,
+                        windowed,
+                    )
                 })
                 .await;
             let _ = waku.update(cx, |waku, cx| {
@@ -9185,6 +9198,13 @@ impl Waku {
         else {
             return;
         };
+        if self.transcript_views.contains_key(&session_id) {
+            // The runtime check normally promotes a window to full detail.
+            // Keep the draft if a concurrent attachment deferred that check.
+            self.restore_composer_submission(session_id, submission, cx);
+            cx.notify();
+            return;
+        }
         // An expired employee owns no runtime to start — a prompt or steer
         // re-enters admission instead and resumes the same transcript once
         // a slot frees. Sending it through the provider launch path only

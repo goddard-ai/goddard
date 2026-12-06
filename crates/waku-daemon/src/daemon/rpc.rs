@@ -785,8 +785,8 @@ impl Backend for WakuBackend {
                 // snapshot — it materializes through `readTranscriptWindow`,
                 // so subscribing must not hydrate. Its snapshot stays the
                 // summary shape; turns and queue arrive inside the window.
-                let compact = detail
-                    && payloads == waku_protocol::transcript::TaskViewPayloadInterest::Compact;
+                let compact =
+                    payloads == waku_protocol::transcript::TaskViewPayloadInterest::Compact;
                 let locate = |state: &PersistedState| {
                     state
                         .sessions
@@ -2056,7 +2056,7 @@ impl Backend for WakuBackend {
                 self.remove_project(project_id)?;
                 Ok(ResponsePayload::Ack)
             }
-            Command::RefreshSessionHistory => {
+            Command::RefreshSessionHistory { windowed } => {
                 use waku_protocol::provider_session::CodexHistoryRefresh;
                 let baseline = {
                     let mut state = self.task_state.lock();
@@ -2090,16 +2090,23 @@ impl Backend for WakuBackend {
                 // Filtered clients cannot own transcript replacement. Import
                 // the native suffix under the same baseline fence here.
                 if current
-                    && events.task_views_enabled()
+                    && (windowed || events.task_views_enabled())
                     && let Some(session) = session
                     && waku_protocol::provider_session::append_codex_history(session, &history)
                 {
                     state.mark_session_dirty(session_id);
                     self.task_store.save(&mut state)?;
+                    if windowed {
+                        return Ok(ResponsePayload::Ack);
+                    }
                 }
                 // Legacy clients keep their existing merge-and-save contract.
                 Ok(ResponsePayload::ProviderSessionHistory {
-                    history: if current { history } else { Default::default() },
+                    history: if current && !windowed {
+                        history
+                    } else {
+                        Default::default()
+                    },
                     resolved_cwd: None,
                 })
             }

@@ -3025,7 +3025,7 @@ impl RequestDispatcher {
             }
         ) {
             RequestPoolKind::ProviderVersion
-        } else if matches!(&request.command, Command::RefreshSessionHistory) {
+        } else if matches!(&request.command, Command::RefreshSessionHistory { .. }) {
             RequestPoolKind::ProviderHistory
         } else if matches!(
             &request.command,
@@ -4819,7 +4819,7 @@ fn command_kind(command: &Command) -> &'static str {
         Command::SwitchSessionProvider { .. } => "switchSessionProvider",
         Command::RemoveSession => "removeSession",
         Command::RemoveProject { .. } => "removeProject",
-        Command::RefreshSessionHistory => "refreshSessionHistory",
+        Command::RefreshSessionHistory { .. } => "refreshSessionHistory",
         Command::HydrateSession { .. } => "hydrateSession",
         Command::ReadTranscriptWindow { .. } => "readTranscriptWindow",
         Command::ReadTranscriptPayload { .. } => "readTranscriptPayload",

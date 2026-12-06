@@ -825,6 +825,29 @@ impl Waku {
                 self.active_transcript_rows().scroll_to(offset);
                 self.transcript_is_scrolled.set(true);
             }
+            TranscriptLanding::EntryPosition { entry_id, offset } => {
+                self.refresh_transcript_row_kinds();
+                let row = self.transcript_session().and_then(|session| {
+                    let kinds = self.transcript_row_kinds.borrow();
+                    kinds.iter().position(|&kind| {
+                        transcript_row_entry(session, kind) == Some(entry_id)
+                            || matches!(kind, TranscriptRowKind::TurnBlock(index)
+                                if session.transcript_blocks.get(index).is_some_and(|block|
+                                    block.activities.iter().any(|activity| activity.id == entry_id)))
+                    })
+                });
+                if let Some(item_ix) = row {
+                    self.scroll_to_transcript_landing(
+                        TranscriptLanding::Position(ListOffset {
+                            item_ix,
+                            offset_in_item: offset,
+                        }),
+                        cx,
+                    );
+                } else {
+                    self.pin_transcript_to_tail();
+                }
+            }
             TranscriptLanding::Tail => {
                 self.pin_transcript_to_tail();
             }
@@ -843,6 +866,12 @@ impl Waku {
                 }
             }
         }
+    }
+
+    pub(super) fn transcript_scroll_entry(&self, row: usize) -> Option<Uuid> {
+        let session = self.transcript_session()?;
+        let kinds = self.transcript_row_kinds.borrow();
+        transcript_row_entry(session, *kinds.get(row)?)
     }
 
     pub(super) fn update_transcript_anchor_end_space(&self, window: &Window) -> Pixels {
@@ -2432,8 +2461,36 @@ pub(super) fn transcript_position_landing(
 ) -> TranscriptLanding {
     if position.tail_while_busy && session_busy {
         TranscriptLanding::Tail
+    } else if let Some(entry_id) = position.entry_id {
+        TranscriptLanding::EntryPosition {
+            entry_id,
+            offset: position.offset.offset_in_item,
+        }
     } else {
         TranscriptLanding::Position(position.offset)
+    }
+}
+
+fn transcript_row_entry(session: &AgentSession, row: TranscriptRowKind) -> Option<Uuid> {
+    match row {
+        TranscriptRowKind::Message(index) | TranscriptRowKind::ResponseFooter(_, index) => {
+            session.messages.get(index).map(|message| message.id)
+        }
+        TranscriptRowKind::TurnBlock(index) => session
+            .transcript_blocks
+            .get(index)?
+            .activities
+            .first()
+            .map(|activity| activity.id),
+        TranscriptRowKind::BossTrigger(message_id) => Some(message_id),
+        _ => {
+            let turn_id = row_turn_id(session, row)?;
+            session
+                .messages
+                .iter()
+                .find(|m| m.turn_id == Some(turn_id))
+                .map(|m| m.id)
+        }
     }
 }
 

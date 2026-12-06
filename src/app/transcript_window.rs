@@ -897,7 +897,7 @@ impl Waku {
                             target: waku_protocol::transcript::TranscriptWindowTarget::Before {
                                 cursor,
                             },
-                            max_entries: None,
+                            max_entries: Some(super::transcript_preload::TRANSCRIPT_PAGE_ENTRIES),
                             max_bytes: None,
                             known_revision: None,
                         },
@@ -939,6 +939,28 @@ impl Waku {
         .detach();
     }
 
+    pub(super) fn extend_window_after_provider_refresh(
+        &mut self,
+        session_id: Uuid,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(view) = self.transcript_views.get_mut(&session_id) else {
+            return;
+        };
+        if view.has_more_after {
+            return;
+        }
+        let seq = view.seq_hi - 1;
+        if let Some((&entry_id, _)) = view.entry_seq.iter().find(|&(_, &index)| index == seq) {
+            view.next = Some(waku_protocol::transcript::TranscriptCursor { seq, entry_id });
+            view.has_more_after = true;
+            self.sync_transcript_rows();
+            if self.transcript_session_id() == Some(session_id) {
+                self.load_transcript_history_after(session_id, cx);
+            }
+        }
+    }
+
     /// Fetch the page starting at the window's `next` cursor and splice it
     /// behind the materialized slice — the direction a mid-transcript view
     /// (find reveal) fills toward the live tail.
@@ -974,7 +996,7 @@ impl Waku {
                             target: waku_protocol::transcript::TranscriptWindowTarget::After {
                                 cursor,
                             },
-                            max_entries: None,
+                            max_entries: Some(super::transcript_preload::TRANSCRIPT_PAGE_ENTRIES),
                             max_bytes: None,
                             known_revision: None,
                         },
@@ -1462,6 +1484,7 @@ mod tests {
             turns: Vec::new(),
             navigation: None,
             queued_messages: Vec::new(),
+            session_header: None,
             event_cursor: None,
         }
     }

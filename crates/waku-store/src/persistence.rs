@@ -2103,51 +2103,11 @@ impl StateStore {
         // fetched per session by `hydrate`, so startup cost does not grow with
         // how much history exists.
         let mut sessions = connection
-            .prepare(
-                "SELECT id, project_id, title, auto_title, provider, model, status,
-                        created_at, updated_at, last_reply_at, archived_at, pinned_at,
-                        dormant_at, dormant_exempt_until, landed_at, workspace, side_chat_of,
-                        agent_rename_allowed, boss_managed, planning, runtime_event_cursor,
-                        friend_peer_id, friend_peer_name, reasoning_effort, config_activation, metadata_revision, history_generation, task_configuration, work_activity, spawn_group_root
-                 FROM sessions ORDER BY updated_at",
-            )
+            .prepare(&format!("{SESSION_COLUMNS_QUERY} ORDER BY updated_at"))
             .map_err(to_io_error)?;
         let mut persisted_sessions = HashSet::new();
         state.sessions = sessions
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, Option<String>>(3)?,
-                    row.get::<_, String>(4)?,
-                    row.get::<_, Option<String>>(5)?,
-                    row.get::<_, String>(6)?,
-                    row.get::<_, i64>(7)?,
-                    row.get::<_, i64>(8)?,
-                    row.get::<_, Option<i64>>(9)?,
-                    row.get::<_, Option<i64>>(10)?,
-                    row.get::<_, Option<i64>>(11)?,
-                    row.get::<_, Option<i64>>(12)?,
-                    row.get::<_, Option<i64>>(13)?,
-                    row.get::<_, Option<i64>>(14)?,
-                    row.get::<_, Option<String>>(15)?,
-                    row.get::<_, Option<String>>(16)?,
-                    row.get::<_, bool>(17)?,
-                    row.get::<_, bool>(18)?,
-                    row.get::<_, Option<String>>(19)?,
-                    row.get::<_, Option<String>>(20)?,
-                    row.get::<_, Option<String>>(21)?,
-                    row.get::<_, Option<String>>(22)?,
-                    row.get::<_, Option<String>>(23)?,
-                    row.get::<_, Option<String>>(24)?,
-                    row.get::<_, i64>(25)?,
-                    row.get::<_, i64>(26)?,
-                    row.get::<_, Option<String>>(27)?,
-                    row.get::<_, Option<String>>(28)?,
-                    row.get::<_, Option<String>>(29)?,
-                ))
-            })
+            .query_map([], session_columns)
             .map_err(to_io_error)?
             .filter_map(Result::ok)
             .filter_map(|row| {
@@ -3356,6 +3316,64 @@ type SessionColumns = (
     Option<String>,
 );
 
+const SESSION_COLUMNS_QUERY: &str =
+    "SELECT id, project_id, title, auto_title, provider, model, status,
+                        created_at, updated_at, last_reply_at, archived_at, pinned_at,
+                        dormant_at, dormant_exempt_until, landed_at, workspace, side_chat_of,
+                        agent_rename_allowed, boss_managed, planning, runtime_event_cursor,
+                        friend_peer_id, friend_peer_name, reasoning_effort, config_activation, metadata_revision, history_generation, task_configuration, work_activity, spawn_group_root
+                 FROM sessions";
+
+fn session_columns(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionColumns> {
+    Ok((
+        row.get::<_, String>(0)?,
+        row.get::<_, String>(1)?,
+        row.get::<_, String>(2)?,
+        row.get::<_, Option<String>>(3)?,
+        row.get::<_, String>(4)?,
+        row.get::<_, Option<String>>(5)?,
+        row.get::<_, String>(6)?,
+        row.get::<_, i64>(7)?,
+        row.get::<_, i64>(8)?,
+        row.get::<_, Option<i64>>(9)?,
+        row.get::<_, Option<i64>>(10)?,
+        row.get::<_, Option<i64>>(11)?,
+        row.get::<_, Option<i64>>(12)?,
+        row.get::<_, Option<i64>>(13)?,
+        row.get::<_, Option<i64>>(14)?,
+        row.get::<_, Option<String>>(15)?,
+        row.get::<_, Option<String>>(16)?,
+        row.get::<_, bool>(17)?,
+        row.get::<_, bool>(18)?,
+        row.get::<_, Option<String>>(19)?,
+        row.get::<_, Option<String>>(20)?,
+        row.get::<_, Option<String>>(21)?,
+        row.get::<_, Option<String>>(22)?,
+        row.get::<_, Option<String>>(23)?,
+        row.get::<_, Option<String>>(24)?,
+        row.get::<_, i64>(25)?,
+        row.get::<_, i64>(26)?,
+        row.get::<_, Option<String>>(27)?,
+        row.get::<_, Option<String>>(28)?,
+        row.get::<_, Option<String>>(29)?,
+    ))
+}
+
+pub(crate) fn read_session_skeleton(
+    connection: &Connection,
+    session_id: &str,
+) -> io::Result<Option<AgentSession>> {
+    let row = connection
+        .query_row(
+            &format!("{SESSION_COLUMNS_QUERY} WHERE id = ?1"),
+            [session_id],
+            session_columns,
+        )
+        .optional()
+        .map_err(to_io_error)?;
+    Ok(row.and_then(session_skeleton))
+}
+
 /// Builds a list-only session from its columns. `messages`,
 /// `transcript_blocks` and `turns` stay empty until [`StateStore::hydrate`].
 ///
@@ -3802,6 +3820,7 @@ pub(crate) fn message_from_row(row: MessageColumns) -> Option<Message> {
 #[derive(Clone, Copy)]
 enum StoredFields<'a> {
     Session(Option<&'a [TranscriptBlock]>),
+    SessionHeader,
     Activity,
 }
 
@@ -3825,6 +3844,10 @@ impl<S: serde::ser::SerializeStruct> serde::ser::SerializeStruct for StorageFiel
     {
         match (self.fields, key) {
             (StoredFields::Session(_), "messages")
+            | (
+                StoredFields::SessionHeader,
+                "messages" | "transcript_blocks" | "turns" | "queued_messages",
+            )
             | (StoredFields::Activity, "detail" | "arguments" | "output") => {
                 self.inner.skip_field(key)
             }
@@ -4052,6 +4075,19 @@ fn session_data(session: &AgentSession, split_tool_text: bool) -> io::Result<Str
     }
 
     serde_json::to_string(&SessionDetail(session, split_tool_text)).map_err(to_io_error)
+}
+
+pub(crate) fn transcript_session_header(session: &AgentSession) -> io::Result<String> {
+    struct Header<'a>(&'a AgentSession);
+    impl Serialize for Header<'_> {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            self.0.serialize(StorageSerializer {
+                inner: serializer,
+                fields: StoredFields::SessionHeader,
+            })
+        }
+    }
+    serde_json::to_string(&Header(session)).map_err(to_io_error)
 }
 
 /// Only checkpoints on turns still present in the session are retained, so a

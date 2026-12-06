@@ -168,7 +168,7 @@ pub(super) fn handle_driver_command(
         | Command::ApplySidebarIntent { .. }
         | Command::RemoveSession
         | Command::RemoveProject { .. }
-        | Command::RefreshSessionHistory
+        | Command::RefreshSessionHistory { .. }
         | Command::HydrateSession { .. }
         | Command::IndexSession
         | Command::SearchSessionMessages { .. }

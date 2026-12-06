@@ -55,21 +55,21 @@ for line in sys.stdin:
         serde_json::to_vec(&turns).unwrap(),
     )
     .unwrap();
-    let refresh = || {
+    let refresh = |windowed| {
         backend
             .handle(
                 Request {
                     request_id: Uuid::new_v4(),
                     session_id,
                     runtime_id: Uuid::nil(),
-                    command: Command::RefreshSessionHistory,
+                    command: Command::RefreshSessionHistory { windowed },
                 },
                 EventSink::detached(),
                 None,
             )
             .unwrap()
     };
-    refresh();
+    refresh(false);
     turns.push(native_turn("sent from CLI"));
     std::fs::write(
         native.with_extension("json"),
@@ -77,7 +77,7 @@ for line in sys.stdin:
     )
     .unwrap();
     for _ in 0..2 {
-        let ResponsePayload::ProviderSessionHistory { history, .. } = refresh() else {
+        let ResponsePayload::ProviderSessionHistory { history, .. } = refresh(false) else {
             panic!("expected refreshed history")
         };
         // The second response still serves a window behind the daemon's copy.
@@ -116,6 +116,41 @@ for line in sys.stdin:
         assert_eq!(stored.messages[0].id, original_message_id);
         assert_eq!(stored.messages[1].content, "sent from CLI");
     }
+    use waku_protocol::transcript::{TranscriptCursor, TranscriptWindowTarget};
+    let page = backend
+        .task_store
+        .read_transcript_window(session_id, &TranscriptWindowTarget::Latest, 8, 4096, None)
+        .unwrap()
+        .unwrap();
+    let last = page.entries.last().unwrap();
+    let cursor = TranscriptCursor {
+        seq: last.seq,
+        entry_id: last.entry_id(),
+    };
+    turns.push(native_turn("later CLI turn"));
+    std::fs::write(
+        native.with_extension("json"),
+        serde_json::to_vec(&turns).unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(refresh(true), ResponsePayload::Ack));
+    assert!(matches!(
+        refresh(true),
+        ResponsePayload::ProviderSessionHistory { history, .. } if history.turns.is_empty()
+    ));
+    let appended = backend
+        .task_store
+        .read_transcript_window(
+            session_id,
+            &TranscriptWindowTarget::After { cursor },
+            8,
+            4096,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(appended.entries.len(), 2);
+    assert_eq!(appended.message_count, 5);
     // Failed provider reads leave the persisted transcript intact.
     std::fs::write(native.with_extension("json"), "invalid json").unwrap();
     assert!(
@@ -125,7 +160,7 @@ for line in sys.stdin:
                     request_id: Uuid::new_v4(),
                     session_id,
                     runtime_id: Uuid::nil(),
-                    command: Command::RefreshSessionHistory,
+                    command: Command::RefreshSessionHistory { windowed: false },
                 },
                 EventSink::detached(),
                 None
@@ -140,7 +175,7 @@ for line in sys.stdin:
             .unwrap()
             .messages
             .len(),
-        3
+        5
     );
     drop(backend);
     std::fs::remove_dir_all(root).unwrap();

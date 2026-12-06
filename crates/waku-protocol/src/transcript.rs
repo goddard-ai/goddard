@@ -264,6 +264,10 @@ pub struct TranscriptWindow {
     /// composer without hydrating the session.
     #[serde(default)]
     pub queued_messages: Vec<QueuedMessage>,
+    /// Authoritative saved session detail without history, on Latest/Around replies.
+    /// Older daemons omit this and clients can use full session hydration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_header: Option<Box<crate::model::AgentSession>>,
     /// Runtime replay position at snapshot time; the client applies live
     /// events strictly after it so snapshot and stream meet at one boundary.
     #[serde(default, skip_serializing_if = "Option::is_none")]

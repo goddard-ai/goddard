@@ -1147,6 +1147,8 @@ pub struct PersistedTranscriptScrollPosition {
     pub offset_in_item: f32,
     #[serde(default)]
     pub tail_while_busy: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_id: Option<Uuid>,
 }
 
 /// A right-panel tab that can be reopened without runtime objects. Browser

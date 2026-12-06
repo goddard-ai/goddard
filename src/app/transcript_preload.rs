@@ -6,6 +6,7 @@ use waku_protocol::transcript::{
 
 const HOVER_DELAY: Duration = Duration::from_millis(200);
 const CACHE_CAPACITY: usize = 3;
+pub(super) const TRANSCRIPT_PAGE_ENTRIES: u32 = 64;
 
 type PreloadRead = Shared<BoxFuture<'static, Option<Arc<PreloadedWindow>>>>;
 
@@ -96,11 +97,26 @@ pub(super) fn read_latest_window(
     let reply = client.read_transcript_window(TranscriptWindowRequest {
         session_id,
         target: TranscriptWindowTarget::Latest,
-        max_entries: None,
+        max_entries: Some(TRANSCRIPT_PAGE_ENTRIES),
         max_bytes: None,
         known_revision: cached.as_ref().map(|p| p.window.revision),
     })?;
     Ok(resolve_window_reply(session_id, cached, reply)?)
+}
+
+pub(super) fn read_window_around_entry(
+    client: &waku_client::DaemonClient,
+    session_id: Uuid,
+    entry_id: Uuid,
+) -> anyhow::Result<TranscriptWindow> {
+    let reply = client.read_transcript_window(TranscriptWindowRequest {
+        session_id,
+        target: TranscriptWindowTarget::Around { entry_id },
+        max_entries: Some(TRANSCRIPT_PAGE_ENTRIES),
+        max_bytes: None,
+        known_revision: None,
+    })?;
+    Ok(resolve_window_reply(session_id, None, reply)?)
 }
 
 fn resolve_window_reply(
@@ -122,6 +138,7 @@ fn resolve_window_reply(
     let mut window = Arc::unwrap_or_clone(cached).window;
     // These control fields accompany even an unchanged content revision.
     window.queued_messages = reply.queued_messages;
+    window.session_header = reply.session_header;
     window.event_cursor = reply.event_cursor;
     Ok(window)
 }

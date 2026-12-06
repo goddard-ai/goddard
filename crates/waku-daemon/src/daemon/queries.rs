@@ -1124,6 +1124,7 @@ impl WakuBackend {
                 turns: Vec::new(),
                 navigation: None,
                 queued_messages: Vec::new(),
+                session_header: None,
                 event_cursor: None,
             });
         Ok(window)

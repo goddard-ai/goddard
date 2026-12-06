@@ -469,9 +469,13 @@ pub enum Command {
     RemoveProject {
         project_id: Uuid,
     },
-    /// Read current native history for an idle Codex task. The client guards,
-    /// appends, and saves the suffix through the ordinary task-save path.
-    RefreshSessionHistory,
+    /// Read current native history for an idle Codex task.
+    RefreshSessionHistory {
+        /// Import on the daemon and report an append with Ack. A paged
+        /// client can fetch the new entries through its existing cursor.
+        #[serde(default, skip_serializing_if = "crate::model::is_false")]
+        windowed: bool,
+    },
     HydrateSession {
         session_id: Uuid,
     },

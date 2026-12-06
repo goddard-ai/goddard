@@ -2146,6 +2146,7 @@ fn persisted_transcript_scroll_position(
         item_ix: position.offset.item_ix,
         offset_in_item: f32::from(position.offset.offset_in_item),
         tail_while_busy: position.tail_while_busy,
+        entry_id: position.entry_id,
     }
 }
 
@@ -2158,6 +2159,7 @@ fn transcript_scroll_position_from_persisted(
             offset_in_item: px(position.offset_in_item),
         },
         tail_while_busy: position.tail_while_busy,
+        entry_id: position.entry_id,
     }
 }
 
@@ -2463,6 +2465,10 @@ enum TranscriptLanding {
     /// The reading position the session held when the reader left it;
     /// back/forward history restores it.
     Position(ListOffset),
+    EntryPosition {
+        entry_id: Uuid,
+        offset: Pixels,
+    },
     /// The streaming tail — the reader left a busy session while its live
     /// turn was on screen and the session is still working.
     Tail,
@@ -2482,6 +2488,7 @@ enum TranscriptLanding {
 struct TranscriptScrollPosition {
     offset: ListOffset,
     tail_while_busy: bool,
+    entry_id: Option<Uuid>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
