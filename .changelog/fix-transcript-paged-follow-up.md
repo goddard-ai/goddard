@@ -1,0 +1,1 @@
+- Sending a follow-up from a long task can reuse the loaded transcript page.

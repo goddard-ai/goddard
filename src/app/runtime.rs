@@ -40,8 +40,17 @@ impl ComposerSubmission {
     }
 }
 
+#[derive(Clone, Copy)]
+struct PagedSubmissionBaseline {
+    last_turn: (Uuid, usize),
+}
+
 enum SubmissionRuntime {
     Current,
+    Paged {
+        header: Box<AgentSession>,
+        baseline: PagedSubmissionBaseline,
+    },
     Retired {
         session: Option<AgentSession>,
         has_runtime: bool,
@@ -96,6 +105,7 @@ fn check_submission_runtime(
     expected: Option<Uuid>,
     incognito: bool,
     windowed: bool,
+    paged: Option<PagedSubmissionBaseline>,
 ) -> anyhow::Result<SubmissionRuntime> {
     let client = daemon.client();
     let response = client.request(session_id, Uuid::nil(), waku_client::Command::AttachSession)?;
@@ -104,6 +114,36 @@ fn check_submission_runtime(
     };
     if !windowed && expected.is_some() && runtime_id == expected {
         return Ok(SubmissionRuntime::Current);
+    }
+    if runtime_id == expected
+        && let Some(paged) = paged
+    {
+        use waku_protocol::transcript::{TranscriptWindowRequest, TranscriptWindowTarget};
+        let window = client.read_transcript_window(TranscriptWindowRequest {
+            session_id,
+            target: TranscriptWindowTarget::Latest,
+            max_entries: Some(1),
+            max_bytes: Some(4096),
+            known_revision: None,
+            defer_navigation: true,
+        })?;
+        if window.session_id == session_id
+            && !window.invalid_cursor
+            && window
+                .turns
+                .iter()
+                .max_by_key(|turn| turn.turn_count)
+                .is_some_and(|turn| {
+                    (turn.id, turn.turn_count) == paged.last_turn
+                        && turn.status != TurnStatus::Running
+                })
+            && let Some(header) = window.session_header
+        {
+            return Ok(SubmissionRuntime::Paged {
+                header,
+                baseline: paged,
+            });
+        }
     }
     let session = store.load_session_detail(session_id)?;
     anyhow::ensure!(
@@ -8835,13 +8875,27 @@ impl Waku {
             .then(|| self.daemons.daemon_for_session(session_id))
             .flatten();
         if !eligible || daemon.is_none() {
-            self.submit_validated_submission_for_session(session_id, submission, cx);
+            self.submit_validated_submission_for_session(session_id, submission, false, cx);
             return;
         }
         let session = session.expect("eligible submission has a session");
         let token = Uuid::new_v4();
         let incognito = session.incognito;
-        let windowed = self.transcript_views.contains_key(&session_id);
+        let view = self.transcript_views.get(&session_id);
+        let windowed = view.is_some();
+        let paged = view
+            .filter(|view| {
+                !view.has_more_after
+                    && session.pending_provider_context.is_none()
+                    && session.workspace_moved_from.is_none()
+                    && session.workspace_move.is_none()
+            })
+            .and_then(|_| {
+                let turn = session.turns.last()?;
+                Some(PagedSubmissionBaseline {
+                    last_turn: (turn.id, turn.turn_count),
+                })
+            });
         let mut check = RuntimeSubmissionCheck {
             token,
             runtime_id: remote_runtime,
@@ -8888,6 +8942,7 @@ impl Waku {
                         remote_runtime,
                         incognito,
                         windowed,
+                        paged,
                     )
                 })
                 .await;
@@ -9035,8 +9090,45 @@ impl Waku {
             Ok(result)
         });
         let mut submissions = check.submissions;
+        let allow_window = matches!(&result, Ok(SubmissionRuntime::Paged { .. }));
         match result {
             Ok(SubmissionRuntime::Current) => {}
+            Ok(SubmissionRuntime::Paged {
+                mut header,
+                baseline,
+            }) => {
+                self.pending_task_metadata.overlay(&mut header);
+                let at_checked_tail = self
+                    .transcript_views
+                    .get(&session_id)
+                    .is_some_and(|view| !view.has_more_after)
+                    && self
+                        .state
+                        .sessions
+                        .iter()
+                        .find(|session| session.id == session_id)
+                        .and_then(|session| session.turns.last())
+                        .is_some_and(|turn| (turn.id, turn.turn_count) == baseline.last_turn);
+                if !at_checked_tail
+                    || header.id != session_id
+                    || header.history_generation != check.history_generation
+                    || header.provider != check.provider
+                    || header.project_id != check.project_id
+                    || header.is_busy()
+                    || header.archived_at.is_some()
+                    || header.quarantined
+                    || self.workspace_path_for_session(&header).map(Path::to_path_buf)
+                        != check.cwd
+                    || self.session_options(&header) != check.options
+                {
+                    self.recover_runtime_submissions(session_id, check.project_id, submissions, cx);
+                    self.show_toast(
+                        "The task changed before the message was sent. Your message was kept.",
+                    );
+                    self.refresh_runtime_submission_indicator(session_id, cx);
+                    return;
+                }
+            }
             Ok(SubmissionRuntime::Retired {
                 mut session,
                 has_runtime,
@@ -9117,7 +9209,12 @@ impl Waku {
             }
         }
         while let Some(submission) = submissions.pop_front() {
-            self.submit_validated_submission_for_session(session_id, submission, cx);
+            self.submit_validated_submission_for_session(
+                session_id,
+                submission,
+                allow_window,
+                cx,
+            );
         }
         self.refresh_runtime_submission_indicator(session_id, cx);
     }
@@ -9126,6 +9223,7 @@ impl Waku {
         &mut self,
         session_id: Uuid,
         mut submission: ComposerSubmission,
+        allow_window: bool,
         cx: &mut Context<Self>,
     ) {
         let session_id = self.resolve_boss_chat_session(session_id);
@@ -9198,9 +9296,8 @@ impl Waku {
         else {
             return;
         };
-        if self.transcript_views.contains_key(&session_id) {
-            // The runtime check normally promotes a window to full detail.
-            // Keep the draft if a concurrent attachment deferred that check.
+        if !allow_window && self.transcript_views.contains_key(&session_id) {
+            // Keep the draft if a concurrent attachment deferred validation.
             self.restore_composer_submission(session_id, submission, cx);
             cx.notify();
             return;
@@ -9307,7 +9404,11 @@ impl Waku {
                 .unwrap_or(&submission.prompt)
                 .trim()
                 .is_empty();
-        let next_turn_count = session.turns.len() + 1;
+        let next_turn_count = if allow_window {
+            session.turns.last().map_or(1, |turn| turn.turn_count + 1)
+        } else {
+            session.turns.len() + 1
+        };
         let provider = session.provider.id();
         let model = self
             .session_options(session)
@@ -9480,6 +9581,11 @@ impl Waku {
                         submission.message_atoms.clone(),
                     )
                 };
+                if allow_window
+                    && let Some(turn) = session.turns.last_mut()
+                {
+                    turn.turn_count = next_turn_count;
+                }
                 // A submission drained out of the follow-up queue sends under
                 // its chip's id: `adopt_submitted_prompt` retires a queue
                 // entry whose id arrives as the delivered message id, so the
@@ -9643,7 +9749,7 @@ impl Waku {
                 .sessions
                 .iter()
                 .find(|session| session.id == session_id)
-                .filter(|session| session.turns.len() == 1 || session.incognito)
+                .filter(|session| (!allow_window && session.turns.len() == 1) || session.incognito)
                 .cloned()
         });
         cx.spawn(async move |waku, cx| {

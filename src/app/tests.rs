@@ -9598,7 +9598,9 @@ mod live_employee_approvals {
         session.model = Some("saved-model".into());
         session.begin_turn("Latest prompt");
         session.finish_active_turn(TurnStatus::Completed);
+        session.turns[0].turn_count = 500;
         let session_id = session.id;
+        let runtime_id = Uuid::new_v4();
         let message = &session.messages[0];
         let mut header = session.clone();
         header.release_transcript();
@@ -9652,7 +9654,7 @@ mod live_employee_approvals {
             }
             Command::AttachSession => Some(ResponseOutcome::Ok {
                 payload: ResponsePayload::SessionRuntime {
-                    runtime_id: None,
+                    runtime_id: Some(runtime_id),
                     supports_steer: false,
                     supports_user_input_actions: false,
                 },
@@ -9679,6 +9681,20 @@ mod live_employee_approvals {
             assert_eq!(session.runtime_mode, RuntimeMode::FullAccess);
             assert_eq!(session.model.as_deref(), Some("saved-model"));
             assert_eq!(session.messages.len(), 1);
+        });
+        wait_for(vcx, &view, |waku| waku.runtimes.contains_key(&session_id));
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.submit_composer_submission(ComposerSubmission::plain("Follow up".into()), cx);
+        });
+        wait_for(vcx, &view, |_| {
+            daemon.commands_for(session_id).iter().any(|command| matches!(
+                command, Command::PromptWithConfiguration { prompt, .. } if prompt == "Follow up"
+            ))
+        });
+        read_app(vcx, &view, |waku| {
+            let session = waku.selected_session().unwrap();
+            assert_eq!(session.turns.last().unwrap().turn_count, 501);
+            assert!(waku.transcript_views[&session_id].has_more_before);
         });
         assert!(!daemon.commands.lock().iter().any(|command| matches!(
             command.command,
