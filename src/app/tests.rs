@@ -9664,6 +9664,17 @@ mod live_employee_approvals {
         let supervisor = DaemonSupervisor::connect(&daemon.address, "test".into()).unwrap();
         let (view, vcx) = test_app(cx, supervisor);
         update_app(vcx, &view, |waku, _, cx| {
+            waku.transcript_scroll_positions.insert(
+                session_id,
+                TranscriptScrollPosition {
+                    offset: ListOffset {
+                        item_ix: 806,
+                        offset_in_item: px(695.0),
+                    },
+                    tail_while_busy: false,
+                    entry_id: None,
+                },
+            );
             waku.select_session(session_id, cx)
         });
         wait_for(vcx, &view, |waku| {
@@ -9681,6 +9692,10 @@ mod live_employee_approvals {
             assert_eq!(session.runtime_mode, RuntimeMode::FullAccess);
             assert_eq!(session.model.as_deref(), Some("saved-model"));
             assert_eq!(session.messages.len(), 1);
+            assert!(matches!(
+                waku.saved_transcript_landing(session_id),
+                None | Some(TranscriptLanding::Tail)
+            ));
         });
         wait_for(vcx, &view, |waku| waku.runtimes.contains_key(&session_id));
         update_app(vcx, &view, |waku, _, cx| {

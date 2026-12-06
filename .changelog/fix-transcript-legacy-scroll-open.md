@@ -1,0 +1,1 @@
+- Long tasks open at the latest messages when their saved scroll position predates paged history.

@@ -733,7 +733,15 @@ impl Waku {
             .sessions
             .iter()
             .any(|session| session.id == session_id && session.is_busy());
-        Some(transcript_position_landing(position, busy))
+        let landing = transcript_position_landing(position, busy);
+        if self.transcript_views.contains_key(&session_id)
+            && matches!(landing, TranscriptLanding::Position(_))
+        {
+            // Legacy positions use row numbers from the complete transcript.
+            // A bounded page has its own row numbers and starts at the tail.
+            return Some(TranscriptLanding::Tail);
+        }
+        Some(landing)
     }
 
     /// Park the transcript where a session activation should land. Runs after

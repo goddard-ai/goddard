@@ -1244,8 +1244,7 @@ impl Waku {
                 continue;
             };
             let client = daemon.client();
-            // Legacy scroll positions used absolute list offsets. Recreate
-            // that list when restoring one, while entry anchors can page.
+            // Only an entry anchor can identify a position in a cold page.
             let landing = self.saved_transcript_landing(session_id);
             let anchor = match landing {
                 Some(TranscriptLanding::EntryPosition { entry_id, .. }) => Some(entry_id),
@@ -1253,7 +1252,6 @@ impl Waku {
             };
             let windowed = visible == Some(session_id)
                 && client.transcript_windows_available()
-                && !matches!(landing, Some(TranscriptLanding::Position(_)))
                 && self.state.sessions.iter().any(|session| {
                     session.id == session_id
                         && !session.detail_loaded
