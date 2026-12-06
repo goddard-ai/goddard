@@ -10,4 +10,8 @@ maxEntries: number | null, maxBytes: number | null,
  * The caller's cached head revision. When it still matches, the window
  * returns `unchanged` with no entries.
  */
-knownRevision?: number | null, };
+knownRevision?: number | null,
+/**
+ * Fetch the turn rail separately from the content window.
+ */
+deferNavigation?: boolean, };

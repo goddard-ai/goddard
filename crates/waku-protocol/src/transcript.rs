@@ -57,6 +57,8 @@ pub struct TranscriptCursor {
 pub enum TranscriptWindowTarget {
     /// The latest user turn plus its work, bounded — the task-open shape.
     Latest,
+    /// The prompt index for the turn rail, without transcript entries.
+    Navigation,
     /// The page ending just before `cursor`, for scroll-up.
     Before { cursor: TranscriptCursor },
     /// The page starting just after `cursor`, for gap/refresh fills.
@@ -87,6 +89,9 @@ pub struct TranscriptWindowRequest {
     /// returns `unchanged` with no entries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub known_revision: Option<u64>,
+    /// Fetch the turn rail separately from the content window.
+    #[serde(default, skip_serializing_if = "crate::model::is_false")]
+    pub defer_navigation: bool,
 }
 
 /// A transcript field that can hold bulk text — the unit lazy loading and

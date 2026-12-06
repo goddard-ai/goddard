@@ -63,6 +63,7 @@ pub(super) struct TranscriptViewState {
     pub message_count: u32,
     pub navigation: Option<Vec<waku_protocol::transcript::TranscriptNavigationEntry>>,
     pub navigation_request: Option<Uuid>,
+    navigation_load: Option<Uuid>,
     pub has_more_before: bool,
     pub has_more_after: bool,
     /// Edge cursors for the next `Before`/`After` page.
@@ -106,6 +107,7 @@ pub(super) fn materialize_session(
         message_count: window.message_count,
         navigation: window.navigation.clone(),
         navigation_request: None,
+        navigation_load: None,
         has_more_before: window.has_more_before,
         has_more_after: window.has_more_after,
         previous: window.previous,
@@ -200,6 +202,7 @@ pub(super) fn splice_window(
         message_count: view.message_count,
         navigation: None,
         navigation_request: None,
+        navigation_load: None,
         has_more_before: false,
         has_more_after: false,
         previous: None,
@@ -702,6 +705,58 @@ fn splice_history_page_rows(
 }
 
 impl Waku {
+    pub(super) fn load_transcript_navigation(&mut self, cx: &mut Context<Self>) {
+        use waku_protocol::transcript::{TranscriptWindowRequest, TranscriptWindowTarget};
+
+        let Some(session_id) = self.transcript_session_id() else {
+            return;
+        };
+        let Some(view) = self.transcript_views.get_mut(&session_id) else {
+            return;
+        };
+        if view.navigation.is_some() || view.navigation_load.is_some() {
+            return;
+        }
+        let Some(daemon) = self.daemons.daemon_for_session(session_id) else {
+            return;
+        };
+        let request = Uuid::new_v4();
+        view.navigation_load = Some(request);
+        let client = daemon.client();
+        cx.spawn(async move |waku, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    client.read_transcript_window(TranscriptWindowRequest {
+                        session_id,
+                        target: TranscriptWindowTarget::Navigation,
+                        max_entries: None,
+                        max_bytes: None,
+                        known_revision: None,
+                        defer_navigation: false,
+                    })
+                })
+                .await;
+            let _ = waku.update(cx, |waku, cx| {
+                let Some(view) = waku.transcript_views.get_mut(&session_id) else {
+                    return;
+                };
+                if view.navigation_load != Some(request) {
+                    return;
+                }
+                if let Ok(window) = result
+                    && window.session_id == session_id
+                    && let Some(navigation) = window.navigation
+                {
+                    view.navigation = Some(navigation);
+                    waku.transcript_navigation_turns_fingerprint.set(None);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     /// A rail target outside the slice is an entry reveal, never a reason to
     /// hydrate every intervening transcript page. Only the latest click wins.
     pub(super) fn load_navigation_turn(&mut self, message_id: Uuid, cx: &mut Context<Self>) {
@@ -733,6 +788,7 @@ impl Waku {
                             max_entries: None,
                             max_bytes: None,
                             known_revision: None,
+                            defer_navigation: false,
                         },
                     )
                 })
@@ -952,6 +1008,7 @@ impl Waku {
                         max_entries: Some(TRANSCRIPT_PAGE_ENTRIES),
                         max_bytes: None,
                         known_revision: None,
+                        defer_navigation: false,
                     })?;
                     anyhow::ensure!(
                         window.session_id == session_id,

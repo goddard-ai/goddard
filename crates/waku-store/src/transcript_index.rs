@@ -1091,6 +1091,7 @@ pub(crate) fn read_transcript_window(
     max_entries: u32,
     max_bytes: u32,
     known_revision: Option<u64>,
+    defer_navigation: bool,
 ) -> io::Result<Option<TranscriptWindow>> {
     let sid = session_id.to_string();
     let Some(head) = read_head(connection, &sid)? else {
@@ -1150,8 +1151,14 @@ pub(crate) fn read_transcript_window(
         return Ok(Some(window));
     }
 
+    if matches!(target, TranscriptWindowTarget::Navigation) {
+        window.navigation = Some(read_transcript_navigation(connection, &sid)?);
+        return Ok(Some(window));
+    }
+
     let limit = max_entries.max(1).min(2000) as i64;
     let (mut seq_lo, mut seq_hi, invalid): (i64, i64, bool) = match target {
+        TranscriptWindowTarget::Navigation => unreachable!("navigation returned above"),
         TranscriptWindowTarget::Latest => {
             // The latest user turn anchors the window's top; a turn bigger
             // than the budget yields its tail rather than its head — the
@@ -1382,42 +1389,49 @@ pub(crate) fn read_transcript_window(
             .filter_map(|data| serde_json::from_str::<AgentTurn>(&data).ok())
             .collect();
     }
-    if matches!(
-        target,
-        TranscriptWindowTarget::Latest | TranscriptWindowTarget::Around { .. }
-    ) {
-        // Read only a compact prompt index, never historical message bodies or
-        // tool payloads. Ordinary history pages reuse this snapshot client-side.
-        let mut statement = connection
-            .prepare_cached(
-                "SELECT id, position, substr(COALESCE(display_content, content), 1, 400)
-             FROM messages WHERE session_id = ?1 AND role = 'user' AND hidden = 0
-             ORDER BY position",
-            )
-            .map_err(to_io_error)?;
-        let rows = statement
-            .query_map(params![sid], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, u32>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            })
-            .map_err(to_io_error)?;
-        let mut navigation = Vec::new();
-        for row in rows {
-            let (id, message_index, prompt) = row.map_err(to_io_error)?;
-            let message_id = Uuid::parse_str(&id)
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-            navigation.push(waku_protocol::transcript::TranscriptNavigationEntry {
-                message_id,
-                message_index,
-                prompt,
-            });
-        }
-        window.navigation = Some(navigation);
+    if !defer_navigation
+        && matches!(
+            target,
+            TranscriptWindowTarget::Latest | TranscriptWindowTarget::Around { .. }
+        )
+    {
+        window.navigation = Some(read_transcript_navigation(connection, &sid)?);
     }
     Ok(Some(window))
+}
+
+fn read_transcript_navigation(
+    connection: &Connection,
+    session_id: &str,
+) -> io::Result<Vec<waku_protocol::transcript::TranscriptNavigationEntry>> {
+    let mut statement = connection
+        .prepare_cached(
+            "SELECT id, position, substr(COALESCE(display_content, content), 1, 400)
+         FROM messages WHERE session_id = ?1 AND role = 'user' AND hidden = 0
+         ORDER BY position",
+        )
+        .map_err(to_io_error)?;
+    let rows = statement
+        .query_map(params![session_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, u32>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })
+        .map_err(to_io_error)?;
+    let mut navigation = Vec::new();
+    for row in rows {
+        let (id, message_index, prompt) = row.map_err(to_io_error)?;
+        let message_id = Uuid::parse_str(&id)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        navigation.push(waku_protocol::transcript::TranscriptNavigationEntry {
+            message_id,
+            message_index,
+            prompt,
+        });
+    }
+    Ok(navigation)
 }
 
 /// Hydrate `rows` into wire entries: message rows join `messages` (bodies
@@ -2474,7 +2488,24 @@ mod tests {
             .read_transcript_window(id, &TranscriptWindowTarget::Latest, 1, 4096, None)
             .unwrap()
             .unwrap();
-        let navigation = latest.navigation.as_ref().unwrap();
+        let content = store
+            .read_transcript_window_with_options(
+                id,
+                &TranscriptWindowTarget::Latest,
+                1,
+                4096,
+                None,
+                true,
+            )
+            .unwrap()
+            .unwrap();
+        assert!(content.navigation.is_none());
+        let index = store
+            .read_transcript_window(id, &TranscriptWindowTarget::Navigation, 1, 4096, None)
+            .unwrap()
+            .unwrap();
+        assert!(index.entries.is_empty());
+        let navigation = index.navigation.as_ref().unwrap();
         assert_eq!(
             navigation
                 .iter()

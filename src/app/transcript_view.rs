@@ -310,7 +310,10 @@ impl Waku {
         // resizes, so short windows fill without waiting for a scroll gesture.
         let entity = cx.entity().downgrade();
         window.on_next_frame(move |_, cx| {
-            let _ = entity.update(cx, |this, cx| this.load_transcript_history_at_top(cx));
+            let _ = entity.update(cx, |this, cx| {
+                this.load_transcript_history_at_top(cx);
+                this.load_transcript_navigation(cx);
+            });
         });
         self.retire_fading_working_indicator(cx);
         self.retire_fading_queued_card(cx);

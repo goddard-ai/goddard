@@ -9636,14 +9636,18 @@ mod live_employee_approvals {
         );
         *daemon.response_hook.lock() = Some(Arc::new(move |_, command| match command {
             Command::ReadTranscriptWindow { request } if request.session_id == session_id => {
-                assert!(matches!(
-                    request.target,
-                    waku_protocol::transcript::TranscriptWindowTarget::Latest
-                ));
+                use waku_protocol::transcript::TranscriptWindowTarget;
+                let mut window = window.clone();
+                match request.target {
+                    TranscriptWindowTarget::Latest => assert!(request.defer_navigation),
+                    TranscriptWindowTarget::Navigation => {
+                        window.entries.clear();
+                        window.navigation = Some(Vec::new());
+                    }
+                    _ => panic!("unexpected transcript request"),
+                }
                 Some(ResponseOutcome::Ok {
-                    payload: ResponsePayload::TranscriptWindow {
-                        window: window.clone(),
-                    },
+                    payload: ResponsePayload::TranscriptWindow { window },
                 })
             }
             Command::AttachSession => Some(ResponseOutcome::Ok {

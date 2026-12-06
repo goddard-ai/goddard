@@ -760,7 +760,8 @@ impl Waku {
         let landing = if attention {
             // Open on the last turn so the new work — or the pending
             // question — is what's on screen.
-            (!self.navigation_turns().is_empty())
+            self.last_transcript_prompt()
+                .is_some()
                 .then_some(TranscriptLanding::LastTurn)
                 .or(saved)
         } else {
@@ -852,9 +853,18 @@ impl Waku {
                 self.pin_transcript_to_tail();
             }
             TranscriptLanding::LastTurn => {
-                if let Some(message_id) = self.navigation_turns().last().map(|turn| turn.message_id)
-                {
-                    self.scroll_to_navigation_turn(message_id, cx);
+                if let Some(message_id) = self.last_transcript_prompt() {
+                    if self.navigation_turns().is_empty() {
+                        self.scroll_to_transcript_landing(
+                            TranscriptLanding::EntryPosition {
+                                entry_id: message_id,
+                                offset: Pixels::ZERO,
+                            },
+                            cx,
+                        );
+                    } else {
+                        self.scroll_to_navigation_turn(message_id, cx);
+                    }
                 }
             }
             TranscriptLanding::MatchReveal(pending) => {
@@ -866,6 +876,20 @@ impl Waku {
                 }
             }
         }
+    }
+
+    fn last_transcript_prompt(&self) -> Option<Uuid> {
+        self.navigation_turns()
+            .last()
+            .map(|turn| turn.message_id)
+            .or_else(|| {
+                self.transcript_session()?
+                    .messages
+                    .iter()
+                    .rev()
+                    .find(|message| message.role == MessageRole::User && !message.hidden)
+                    .map(|message| message.id)
+            })
     }
 
     pub(super) fn transcript_scroll_entry(&self, row: usize) -> Option<Uuid> {

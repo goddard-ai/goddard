@@ -100,6 +100,7 @@ pub(super) fn read_latest_window(
         max_entries: Some(TRANSCRIPT_PAGE_ENTRIES),
         max_bytes: None,
         known_revision: cached.as_ref().map(|p| p.window.revision),
+        defer_navigation: true,
     })?;
     Ok(resolve_window_reply(session_id, cached, reply)?)
 }
@@ -115,6 +116,7 @@ pub(super) fn read_window_around_entry(
         max_entries: Some(TRANSCRIPT_PAGE_ENTRIES),
         max_bytes: None,
         known_revision: None,
+        defer_navigation: true,
     })?;
     Ok(resolve_window_reply(session_id, None, reply)?)
 }

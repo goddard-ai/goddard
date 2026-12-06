@@ -4,4 +4,4 @@ import type { TranscriptCursor } from "./TranscriptCursor";
 /**
  * Which slice of the flattened transcript to read.
  */
-export type TranscriptWindowTarget = { "kind": "latest" } | { "kind": "before", cursor: TranscriptCursor, } | { "kind": "after", cursor: TranscriptCursor, } | { "kind": "around", entryId: string, } | { "kind": "turn", turnId: string, after?: number | null, };
+export type TranscriptWindowTarget = { "kind": "latest" } | { "kind": "navigation" } | { "kind": "before", cursor: TranscriptCursor, } | { "kind": "after", cursor: TranscriptCursor, } | { "kind": "around", entryId: string, } | { "kind": "turn", turnId: string, after?: number | null, };

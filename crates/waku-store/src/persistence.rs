@@ -2222,6 +2222,20 @@ impl StateStore {
         max_bytes: u32,
         known_revision: Option<u64>,
     ) -> io::Result<Option<TranscriptWindow>> {
+        self.read_transcript_window_with_options(
+            session_id, target, max_entries, max_bytes, known_revision, false,
+        )
+    }
+
+    pub fn read_transcript_window_with_options(
+        &self,
+        session_id: Uuid,
+        target: &TranscriptWindowTarget,
+        max_entries: u32,
+        max_bytes: u32,
+        known_revision: Option<u64>,
+        defer_navigation: bool,
+    ) -> io::Result<Option<TranscriptWindow>> {
         self.with_reader(|connection| {
             let transaction = connection.transaction().map_err(to_io_error)?;
             crate::transcript_index::read_transcript_window(
@@ -2231,6 +2245,7 @@ impl StateStore {
                 max_entries,
                 max_bytes,
                 known_revision,
+                defer_navigation,
             )
         })
     }

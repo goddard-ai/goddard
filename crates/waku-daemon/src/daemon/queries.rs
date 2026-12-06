@@ -1098,12 +1098,13 @@ impl WakuBackend {
         self.flush_transcript_for_read(request.session_id)?;
         let window = self
             .read_indexed_transcript(request.session_id, || {
-                self.task_store.read_transcript_window(
+                self.task_store.read_transcript_window_with_options(
                     request.session_id,
                     &request.target,
                     max_entries,
                     max_bytes,
                     request.known_revision,
+                    request.defer_navigation,
                 )
             })?
             .unwrap_or_else(|| waku_protocol::transcript::TranscriptWindow {
