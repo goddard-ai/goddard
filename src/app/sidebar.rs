@@ -4281,10 +4281,14 @@ impl Waku {
         let Some(index) = sidebar_session_row_index(&rows, id) else {
             return;
         };
-        self.sidebar_list_state.scroll_to(ListOffset {
-            item_ix: index,
-            offset_in_item: Pixels::ZERO,
-        });
+        if let Some(offset) = sidebar_reveal_offset(
+            &rows,
+            index,
+            self.sidebar_list_state.logical_scroll_top(),
+            self.sidebar_history_height.get(),
+        ) {
+            self.sidebar_list_state.scroll_to(offset);
+        }
         let menu = if matches!(rows[index], SidebarRow::Planning(_)) {
             self.menu_handle(format!("boss-planning-{id}"), cx)
         } else {

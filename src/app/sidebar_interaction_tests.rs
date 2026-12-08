@@ -1220,25 +1220,26 @@ fn sidebar_sticks_the_active_task_at_the_edge_until_revealed(cx: &mut gpui::Test
     assert!(cx.debug_bounds("sidebar-sticky-task").is_some());
 
     let top = scroll_top(cx);
-    activate(today, cx);
-    assert_eq!(scroll_top(cx), top);
-    assert_eq!(viewport(cx), full_viewport);
-    assert!(cx.debug_bounds("sidebar-sticky-task").is_none());
-    let below = bounds_of(cx, "sidebar-active-below".into());
-    let row = bounds_of(cx, format!("session-row-{today}"));
-    assert_eq!(below.bottom(), full_viewport.bottom());
-    assert!(row.top() >= below.top() && row.bottom() <= below.bottom());
-
     activate(yesterday, cx);
     assert_eq!(scroll_top(cx), top);
     assert_eq!(viewport(cx), full_viewport);
     assert!(cx.debug_bounds("sidebar-sticky-task").is_none());
-    let offscreen_row = bounds_of(cx, format!("session-row-{yesterday}"));
+    let below = bounds_of(cx, "sidebar-active-below".into());
+    let row = bounds_of(cx, format!("session-row-{yesterday}"));
+    assert_eq!(below.bottom(), full_viewport.bottom());
+    assert!(row.top() >= below.top() && row.bottom() <= below.bottom());
+
+    activate(today, cx);
+    assert_eq!(scroll_top(cx), top);
+    assert_eq!(viewport(cx), full_viewport);
+    assert!(cx.debug_bounds("sidebar-sticky-task").is_none());
+    let offscreen_row = bounds_of(cx, format!("session-row-{today}"));
     cx.simulate_click(offscreen_row.center(), Modifiers::none());
     cx.run_until_parked();
     assert!(cx.debug_bounds("sidebar-active-below").is_none());
-    let row = bounds_of(cx, format!("session-row-{yesterday}"));
-    assert!(row.top() >= viewport(cx).top() && row.bottom() <= viewport(cx).bottom());
+    let row = bounds_of(cx, format!("session-row-{today}"));
+    assert!(row.top() >= viewport(cx).top());
+    assert_eq!(row.bottom(), offscreen_row.bottom());
     assert_eq!(row.size, offscreen_row.size);
     assert_eq!(row.left(), offscreen_row.left());
 
@@ -1278,7 +1279,8 @@ fn sidebar_sticks_the_active_task_at_the_edge_until_revealed(cx: &mut gpui::Test
     cx.run_until_parked();
     assert!(cx.debug_bounds("sidebar-active-above").is_none());
     let row = bounds_of(cx, format!("session-row-{first_id}"));
-    assert!(row.top() >= viewport(cx).top() && row.bottom() <= viewport(cx).bottom());
+    assert_eq!(row.top(), above.top());
+    assert!(row.bottom() <= viewport(cx).bottom());
 }
 
 #[gpui::test]

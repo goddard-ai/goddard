@@ -1,1 +1,1 @@
-- When the active task scrolls out of view, its regular row stays visible at the edge of the sidebar without shifting the list. Select it to scroll back to the task. At the bottom edge, the active task takes priority over the latest unpinned task.
+- When the active task scrolls out of view, its row stays at the edge of the sidebar. Select it to scroll just enough to bring the task back into view. At the bottom edge, the active task takes priority over the latest unpinned task.
