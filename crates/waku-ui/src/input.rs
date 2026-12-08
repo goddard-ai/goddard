@@ -649,6 +649,8 @@ pub struct CollapsedPaste(pub String);
 /// The field inserted a paste that its owner marked for submission.
 struct PasteSubmit;
 
+type PasteSubmitParser = Box<dyn for<'a> Fn(&'a str) -> Option<&'a str>>;
+
 /// Byte-level splice report emitted whenever `content` changes, ahead of
 /// [`InputEvent::Edited`], so an owner anchoring state to text offsets — the
 /// composer's inline atoms — can remap it without diffing the whole
@@ -943,7 +945,7 @@ pub struct TextInput {
     /// Large text pastes surface as [`CollapsedPaste`] instead of splicing
     /// into the field.
     accepts_collapsed_paste: bool,
-    paste_submit_text: Option<fn(&str) -> Option<&str>>,
+    paste_submit_text: Option<PasteSubmitParser>,
     /// One atom per [`INLINE_ATOM_MARKER`] in content order — what each
     /// marker substitutes to in the painted text. The owner keeps it in step
     /// with its atom list; a marker beyond the list paints as nothing.
@@ -2730,6 +2732,7 @@ impl TextInput {
         {
             let submit_text = self
                 .paste_submit_text
+                .as_ref()
                 .and_then(|parse| parse(&content.text));
             let text = submit_text.unwrap_or(&content.text);
             if submit_text != Some("") {
@@ -2743,7 +2746,7 @@ impl TextInput {
         let Some(text) = clipboard.text() else {
             return;
         };
-        let submit_text = self.paste_submit_text.and_then(|parse| parse(&text));
+        let submit_text = self.paste_submit_text.as_ref().and_then(|parse| parse(&text));
         if submit_text == Some("") {
             cx.emit(PasteSubmit);
             return;
@@ -4780,10 +4783,14 @@ impl ComposerInput {
     }
 
     /// Recognize a submit marker and paste the prefix returned by `parse`.
-    pub fn paste_to_submit(self, parse: fn(&str) -> Option<&str>, cx: &mut Context<Self>) -> Self {
-        self.input
-            .update(cx, |input, _| input.paste_submit_text = Some(parse));
-        self
+    pub fn set_paste_submit_parser(
+        &mut self,
+        parse: Option<impl for<'a> Fn(&'a str) -> Option<&'a str> + 'static>,
+        cx: &mut Context<Self>,
+    ) {
+        self.input.update(cx, |input, _| {
+            input.paste_submit_text = parse.map(|parse| Box::new(parse) as PasteSubmitParser);
+        });
     }
 
     /// Splice an [`INLINE_ATOM_MARKER`] over the current selection, inline:

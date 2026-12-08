@@ -544,6 +544,10 @@ fn default_notification_enabled() -> bool {
     true
 }
 
+fn default_composer_paste_submit_word() -> String {
+    "bo".to_owned()
+}
+
 fn default_dictation_enabled() -> bool {
     true
 }
@@ -1499,6 +1503,11 @@ pub struct AppSettings {
     /// Swap the composer's Enter chords: Enter steers into the running turn
     /// and ⌘⏎ submits the draft instead of the other way around.
     pub composer_enter_steers: bool,
+    /// Enable sending and navigating when a paste ends with the configured word.
+    #[serde(default)]
+    pub composer_paste_submit_enabled: bool,
+    #[serde(default = "default_composer_paste_submit_word")]
+    pub composer_paste_submit_word: String,
     /// Sending a prompt leaves a scrolled-up transcript where the reader left
     /// it instead of jumping to the new message.
     pub transcript_keep_scroll_on_send: bool,
@@ -1789,6 +1798,8 @@ impl Default for AppSettings {
             sidebar_employee_groups: true,
             employee_chats_in_boss_panel: true,
             composer_enter_steers: false,
+            composer_paste_submit_enabled: false,
+            composer_paste_submit_word: default_composer_paste_submit_word(),
             transcript_keep_scroll_on_send: false,
             transcript_compact_on_send: false,
             composer_dictation_enabled: default_dictation_enabled(),
@@ -2418,6 +2429,11 @@ pub struct PersistedState {
     /// the running turn and ⌘⏎ submits the draft.
     #[serde(default)]
     pub composer_enter_steers: bool,
+    /// Enable sending and navigating when a paste ends with the configured word.
+    #[serde(default)]
+    pub composer_paste_submit_enabled: bool,
+    #[serde(default = "default_composer_paste_submit_word")]
+    pub composer_paste_submit_word: String,
     /// Whether sending a prompt leaves a scrolled-up transcript where the
     /// reader left it instead of jumping to the new message.
     #[serde(default)]
@@ -3027,6 +3043,8 @@ impl PersistedState {
             sidebar_employee_groups: true,
             employee_chats_in_boss_panel: true,
             composer_enter_steers: false,
+            composer_paste_submit_enabled: false,
+            composer_paste_submit_word: default_composer_paste_submit_word(),
             transcript_keep_scroll_on_send: false,
             transcript_compact_on_send: false,
             composer_dictation_enabled: default_dictation_enabled(),
@@ -3630,6 +3648,8 @@ impl PersistedState {
             sidebar_employee_groups: self.sidebar_employee_groups,
             employee_chats_in_boss_panel: self.employee_chats_in_boss_panel,
             composer_enter_steers: self.composer_enter_steers,
+            composer_paste_submit_enabled: self.composer_paste_submit_enabled,
+            composer_paste_submit_word: self.composer_paste_submit_word.clone(),
             transcript_keep_scroll_on_send: self.transcript_keep_scroll_on_send,
             transcript_compact_on_send: self.transcript_compact_on_send,
             composer_dictation_enabled: self.composer_dictation_enabled,
@@ -3835,6 +3855,8 @@ impl PersistedState {
         self.sidebar_employee_groups = settings.sidebar_employee_groups;
         self.employee_chats_in_boss_panel = settings.employee_chats_in_boss_panel;
         self.composer_enter_steers = settings.composer_enter_steers;
+        self.composer_paste_submit_enabled = settings.composer_paste_submit_enabled;
+        self.composer_paste_submit_word = settings.composer_paste_submit_word;
         self.transcript_keep_scroll_on_send = settings.transcript_keep_scroll_on_send;
         self.transcript_compact_on_send = settings.transcript_compact_on_send;
         self.composer_dictation_enabled = settings.composer_dictation_enabled;
@@ -6026,6 +6048,24 @@ mod tests {
         let mut restored = PersistedState::empty();
         restored.apply_app_settings(serde_json::from_value(settings).unwrap());
         assert!(restored.sidebar_composer_drafts);
+    }
+
+    #[test]
+    fn composer_paste_submit_defaults_off_and_persists_the_trigger() {
+        let defaults: AppSettings = serde_json::from_str("{}").unwrap();
+        assert!(!defaults.composer_paste_submit_enabled);
+        assert_eq!(defaults.composer_paste_submit_word, "bo");
+
+        let mut state = PersistedState::empty();
+        assert!(!state.composer_paste_submit_enabled);
+        state.composer_paste_submit_enabled = true;
+        state.composer_paste_submit_word = "send now".into();
+
+        let saved = serde_json::to_string(&state.app_settings()).unwrap();
+        let mut restored = PersistedState::empty();
+        restored.apply_app_settings(serde_json::from_str(&saved).unwrap());
+        assert!(restored.composer_paste_submit_enabled);
+        assert_eq!(restored.composer_paste_submit_word, "send now");
     }
 
     #[test]

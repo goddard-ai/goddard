@@ -35,13 +35,33 @@ const PASTED_TEXT_FILE_BYTES: usize = 64 * 1024;
 const PASTED_TEXT_FILE_NAME: &str = "paste.txt";
 const WIREFRAME_FEEDBACK_LABEL: &str = "Wireframe feedback";
 
-pub(super) fn paste_submit_text(text: &str) -> Option<&str> {
+pub(super) fn configure_paste_submit(
+    input: &mut ComposerInput,
+    state: &PersistedState,
+    cx: &mut Context<ComposerInput>,
+) {
+    let word = state.composer_paste_submit_word.trim();
+    let parser = (state.composer_paste_submit_enabled && !word.is_empty())
+        .then(|| paste_submit_parser(word.to_owned()));
+    input.set_paste_submit_parser(parser, cx);
+}
+
+fn paste_submit_parser(word: String) -> impl for<'a> Fn(&'a str) -> Option<&'a str> {
+    move |text| paste_submit_text(text, &word)
+}
+
+fn paste_submit_text<'a>(text: &'a str, word: &str) -> Option<&'a str> {
+    let (first, rest) = {
+        let mut chars = word.chars();
+        (chars.next()?, chars.as_str())
+    };
+    let sentence_case = format!("{}{rest}", first.to_uppercase());
     let text = text.trim_end();
-    let marker = text.split_whitespace().next_back()?;
-    match marker {
-        "bo" | "Bo." | "Bo" => Some(text[..text.len() - marker.len()].trim_end()),
-        _ => None,
-    }
+    [word, sentence_case.as_str(), &format!("{sentence_case}.")]
+        .into_iter()
+        .filter_map(|marker| text.strip_suffix(marker))
+        .find(|prefix| prefix.is_empty() || prefix.ends_with(char::is_whitespace))
+        .map(str::trim_end)
 }
 
 const DOUBLE_CHECK_PROMPT: &str = "Double check the parent task's current position. Read its relevant transcript and identify the strongest reasonable challenge to its assumptions, reasoning, or conclusion. Be cordial but firm, specific, and fair. If the human holds a strong belief, acknowledge its importance and apologize briefly if the challenge may feel uncomfortable; then explore the disagreement thoughtfully and respectfully without dismissing the belief. Distinguish evidence from interpretation, concede sound points, and explain what would change your mind. If the parent agent can be messaged, send it one focused challenge and consider its reply. Otherwise, present the challenge here. Do not edit files or take other actions beyond reading and this discussion. If there is no clear position yet, ask the human what they want checked.";
@@ -10478,15 +10498,25 @@ mod composer_content_tests {
     #[test]
     fn only_a_standalone_final_paste_marker_submits() {
         for marker in ["bo", "Bo.", "Bo"] {
-            assert_eq!(paste_submit_text(marker), Some(""));
+            assert_eq!(paste_submit_text(marker, "bo"), Some(""));
             assert_eq!(
-                paste_submit_text(&format!("Review the changes.\n{marker}\r\n")),
+                paste_submit_text(&format!("Review the changes.\n{marker}\r\n"), "bo"),
                 Some("Review the changes.")
             );
         }
         for text in ["", "combo", "review bo first", "review bo.", "review BO"] {
-            assert_eq!(paste_submit_text(text), None);
+            assert_eq!(paste_submit_text(text, "bo"), None);
         }
+        assert_eq!(
+            paste_submit_text("Review this. Go!", "go!"),
+            Some("Review this.")
+        );
+        assert_eq!(
+            paste_submit_text("Review this. Send now.", "send now"),
+            Some("Review this.")
+        );
+        assert_eq!(paste_submit_text("Review this. Bo.", "go!"), None);
+        assert_eq!(paste_submit_text("Review this.", ""), None);
     }
 
     #[test]

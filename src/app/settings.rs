@@ -357,6 +357,8 @@ pub(super) const SETTINGS_SEARCH_TITLES: &[(SettingsPage, &[&str])] = &[
             "settings.sidebar_shortcut_tags",
             "settings.sidebar_composer_drafts",
             "settings.composer_enter_steers",
+            "settings.composer_paste_submit",
+            "settings.composer_paste_submit_word",
             "settings.transcript_keep_scroll_on_send",
             "settings.composer_dictation",
             "settings.three_finger_swipe_navigation",
@@ -2346,6 +2348,39 @@ impl Waku {
                         move |this, _, cx| this.set_composer_enter_steers(!enabled, cx)
                     },
                 ),
+                theme,
+                search,
+            ),
+            setting_card(
+                "icons/corner-down-right.svg",
+                tr!("settings.composer_paste_submit"),
+                tr!(
+                    "settings.composer_paste_submit_description",
+                    action = unread_action.clone()
+                ),
+                toggle_switch(
+                    "composer-paste-submit-toggle",
+                    self.state.composer_paste_submit_enabled,
+                    false,
+                    theme,
+                    cx,
+                    |this, _, cx| {
+                        this.state.composer_paste_submit_enabled =
+                            !this.state.composer_paste_submit_enabled;
+                        this.update_composer_paste_submit(cx);
+                    },
+                ),
+                theme,
+                search,
+            ),
+            setting_card(
+                "icons/corner-down-right.svg",
+                tr!("settings.composer_paste_submit_word"),
+                tr!("settings.composer_paste_submit_word_description"),
+                div().w(px(160.0)).flex_shrink_0().child(TextField::new(
+                    "composer-paste-submit-word",
+                    self.composer_paste_submit_word_input.clone(),
+                )),
                 theme,
                 search,
             ),
@@ -13198,6 +13233,16 @@ impl Waku {
         cx.notify();
     }
 
+    pub(super) fn update_composer_paste_submit(&mut self, cx: &mut Context<Self>) {
+        self.composer.update(cx, |input, cx| {
+            composer::configure_paste_submit(input, &self.state, cx);
+        });
+        if let Err(error) = self.store.save_app_settings(&self.state) {
+            eprintln!("could not save the composer paste shortcut: {error}");
+        }
+        cx.notify();
+    }
+
     fn set_transcript_compact_on_send(&mut self, enabled: bool, cx: &mut Context<Self>) {
         if self.state.transcript_compact_on_send == enabled {
             return;
@@ -15885,6 +15930,9 @@ impl Waku {
         self.settings_search.update(cx, |input, cx| {
             input.set_accessibility_label(tr!("settings.search"), cx);
             input.set_placeholder(tr!("settings.search"), cx)
+        });
+        self.composer_paste_submit_word_input.update(cx, |input, cx| {
+            input.set_accessibility_label(tr!("settings.composer_paste_submit_word"), cx);
         });
         self.archived_search.update(cx, |input, cx| {
             input.set_accessibility_label(tr!("settings.archived_search"), cx);

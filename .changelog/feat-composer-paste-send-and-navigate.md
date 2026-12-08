@@ -1,1 +1,1 @@
-- Paste text ending in a standalone `bo`, `Bo.`, or `Bo` into the main composer to send the draft without the marker and then run the Cmd-D task navigation action.
+- In Settings → General, turn on **Send and navigate on paste** and choose the trigger word (defaults to `bo`). Pasting text that ends with the trigger sends the draft without the trigger and runs your next-unread-task shortcut.

@@ -2757,6 +2757,7 @@ pub struct Waku {
     keyboard_options: keyboard_options::KeyboardOptionsUi,
     big_picture: big_picture::BigPictureUi,
     settings_search: Entity<TextInput>,
+    composer_paste_submit_word_input: Entity<TextInput>,
     /// The Appearance page's two font pickers — one per configurable face.
     ui_font_selector: settings::FontSelector,
     code_font_selector: settings::FontSelector,
@@ -5849,10 +5850,11 @@ impl Waku {
         });
 
         let composer = cx.new(|cx| {
-            ComposerInput::new(window, cx)
+            let mut input = ComposerInput::new(window, cx)
                 .padding_x(px(14.0), cx)
-                .collapsed_paste(cx)
-                .paste_to_submit(composer::paste_submit_text, cx)
+                .collapsed_paste(cx);
+            composer::configure_paste_submit(&mut input, &state, cx);
+            input
         });
         let user_input_answer = cx.new(|cx| {
             TextInput::new(window, cx)
@@ -5981,6 +5983,13 @@ impl Waku {
                 .clear_on_escape()
                 .accessibility_label(tr!("settings.search"))
                 .placeholder(tr!("settings.search"))
+        });
+        let composer_paste_submit_word_input = cx.new(|cx| {
+            let mut input = TextInput::new(window, cx)
+                .tab_index(0)
+                .accessibility_label(tr!("settings.composer_paste_submit_word"));
+            input.set_content(state.composer_paste_submit_word.as_str(), cx);
+            input
         });
         let friend_code_input = cx.new(|cx| {
             TextInput::new(window, cx)
@@ -7187,6 +7196,19 @@ impl Waku {
             )
             .detach();
             cx.subscribe(
+                &composer_paste_submit_word_input,
+                |this: &mut Self, input, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Edited) {
+                        let word = input.read(cx).content().trim().to_owned();
+                        if this.state.composer_paste_submit_word != word {
+                            this.state.composer_paste_submit_word = word;
+                            this.update_composer_paste_submit(cx);
+                        }
+                    }
+                },
+            )
+            .detach();
+            cx.subscribe(
                 &archived_search,
                 |this: &mut Self, _, event: &InputEvent, cx| {
                     if matches!(event, InputEvent::Edited) {
@@ -7686,6 +7708,7 @@ impl Waku {
                 project_switch_pending: HashSet::new(),
                 project_switch_reset_pending: HashSet::new(),
                 settings_search,
+                composer_paste_submit_word_input,
                 friend_code_input,
                 friend_add_open: false,
                 friend_profile_open: false,
