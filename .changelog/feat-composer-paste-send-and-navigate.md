@@ -1,0 +1,1 @@
+- Paste text ending in a standalone `bo`, `Bo.`, or `Bo` into the main composer to send the draft without the marker and then run the Cmd-D task navigation action.

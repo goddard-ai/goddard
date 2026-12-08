@@ -30,8 +30,8 @@ use crate::computer_use::{
 use crate::driver::{self, DriverHandle, DriverStartOptions, SessionOptions};
 use crate::git_branch::{BranchSnapshot, RemoteFileRef};
 use crate::input::{
-    ComposerAttachmentPaste, ComposerEvent, ComposerInput, ComposerSplice, ComposerTextPaste,
-    INLINE_ATOM_MARKER, InputEvent, TextInput, Undo,
+    ComposerAttachmentPaste, ComposerEvent, ComposerInput, ComposerPasteSubmit, ComposerSplice,
+    ComposerTextPaste, INLINE_ATOM_MARKER, InputEvent, TextInput, Undo,
 };
 use crate::md;
 use crate::model::{
@@ -5852,6 +5852,7 @@ impl Waku {
             ComposerInput::new(window, cx)
                 .padding_x(px(14.0), cx)
                 .collapsed_paste(cx)
+                .paste_to_submit(composer::paste_submit_text, cx)
         });
         let user_input_answer = cx.new(|cx| {
             TextInput::new(window, cx)
@@ -6974,6 +6975,15 @@ impl Waku {
                 &composer,
                 |this: &mut Self, _, event: &ComposerTextPaste, cx| {
                     this.stage_pasted_text(event.0.clone(), cx);
+                },
+            )
+            .detach();
+
+            cx.subscribe_in(
+                &composer,
+                window,
+                |this: &mut Self, _, _: &ComposerPasteSubmit, window, cx| {
+                    this.submit_composer_marked_paste(window, cx);
                 },
             )
             .detach();

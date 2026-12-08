@@ -35,6 +35,15 @@ const PASTED_TEXT_FILE_BYTES: usize = 64 * 1024;
 const PASTED_TEXT_FILE_NAME: &str = "paste.txt";
 const WIREFRAME_FEEDBACK_LABEL: &str = "Wireframe feedback";
 
+pub(super) fn paste_submit_text(text: &str) -> Option<&str> {
+    let text = text.trim_end();
+    let marker = text.split_whitespace().next_back()?;
+    match marker {
+        "bo" | "Bo." | "Bo" => Some(text[..text.len() - marker.len()].trim_end()),
+        _ => None,
+    }
+}
+
 const DOUBLE_CHECK_PROMPT: &str = "Double check the parent task's current position. Read its relevant transcript and identify the strongest reasonable challenge to its assumptions, reasoning, or conclusion. Be cordial but firm, specific, and fair. If the human holds a strong belief, acknowledge its importance and apologize briefly if the challenge may feel uncomfortable; then explore the disagreement thoughtfully and respectfully without dismissing the belief. Distinguish evidence from interpretation, concede sound points, and explain what would change your mind. If the parent agent can be messaged, send it one focused challenge and consider its reply. Otherwise, present the challenge here. Do not edit files or take other actions beyond reading and this discussion. If there is no clear position yet, ask the human what they want checked.";
 
 /// Key context the pasted-text editor card declares, so Escape reaches it
@@ -6419,11 +6428,12 @@ impl Waku {
 
     /// A submit click goes where Enter would: the overlay's own routing while
     /// Big Picture is open, the selected session otherwise.
-    pub(super) fn route_composer_submission(
+    fn route_composer_submission(
         &mut self,
         submission: ComposerSubmission,
+        navigate_after_send: bool,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         if !submission.hidden {
             let prompt = submission.human_prompt().trim().to_owned();
             if !prompt.is_empty() {
@@ -6431,9 +6441,10 @@ impl Waku {
             }
         }
         if self.big_picture.is_open() {
-            self.submit_big_picture_submission(submission, cx);
+            self.submit_big_picture_draft(submission, navigate_after_send, cx)
         } else {
             self.submit_composer_submission(submission, cx);
+            true
         }
     }
 
@@ -7469,11 +7480,7 @@ impl Waku {
                     self.submit_voice_scratchpad(cx);
                     return;
                 }
-                let prompt = self.composer.read(cx).content(cx).to_owned();
-                if let Some(submission) = self.submission_with_attachments(&prompt, cx) {
-                    self.composer.update(cx, |input, cx| input.clear(cx));
-                    self.route_composer_submission(submission, cx);
-                }
+                self.send_main_composer_draft(false, cx);
             }
             ComposerCard::SideChat {
                 session_id,
@@ -7486,6 +7493,44 @@ impl Waku {
                 composer.update(cx, |input, cx| input.clear(cx));
                 self.submit_side_chat_prompt(*session_id, prompt, cx);
             }
+        }
+    }
+
+    fn send_main_composer_draft(
+        &mut self,
+        navigate_after_send: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let prompt = self.composer.read(cx).content(cx).to_owned();
+        let Some(submission) = self.submission_with_attachments(&prompt, cx) else {
+            return false;
+        };
+        self.composer.update(cx, |input, cx| input.clear(cx));
+        self.route_composer_submission(submission, navigate_after_send, cx)
+    }
+
+    pub(super) fn submit_composer_marked_paste(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(session) = self.composer_session() {
+            let session_id = session.id;
+            if !self.qa_accepts_submission(session_id)
+                || self.response_fork_preparations.contains_key(&session_id)
+            {
+                return;
+            }
+            if !self.session_detail_is_ready(session) {
+                self.ensure_session_loaded(session_id, cx);
+                cx.notify();
+                return;
+            }
+        } else if !self.big_picture.is_open() && self.composer_boss_command().is_none() {
+            return;
+        }
+        if self.send_main_composer_draft(true, cx) {
+            self.go_to_next_unread_completion_action(&GoToNextUnreadCompletion, window, cx);
         }
     }
 
@@ -10428,7 +10473,21 @@ fn composer_content_is_empty(
 
 #[cfg(test)]
 mod composer_content_tests {
-    use super::composer_content_is_empty;
+    use super::{composer_content_is_empty, paste_submit_text};
+
+    #[test]
+    fn only_a_standalone_final_paste_marker_submits() {
+        for marker in ["bo", "Bo.", "Bo"] {
+            assert_eq!(paste_submit_text(marker), Some(""));
+            assert_eq!(
+                paste_submit_text(&format!("Review the changes.\n{marker}\r\n")),
+                Some("Review the changes.")
+            );
+        }
+        for text in ["", "combo", "review bo first", "review bo.", "review BO"] {
+            assert_eq!(paste_submit_text(text), None);
+        }
+    }
 
     #[test]
     fn suggestion_emptiness_includes_all_composer_content() {
