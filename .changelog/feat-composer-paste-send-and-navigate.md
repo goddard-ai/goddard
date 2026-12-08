@@ -1,1 +1,1 @@
-- In Settings → General, turn on **Send and navigate on paste** and choose the trigger word (defaults to `bo`). Pasting text that ends with the trigger sends the draft without the trigger and runs your next-unread-task shortcut.
+- In Settings → General, turn on **Send and navigate on paste** and enter one or more trigger words separated by commas (defaults to `bo`). Pasting text that ends with a trigger sends the draft without the trigger and runs your next-unread-task shortcut.

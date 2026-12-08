@@ -40,28 +40,35 @@ pub(super) fn configure_paste_submit(
     state: &PersistedState,
     cx: &mut Context<ComposerInput>,
 ) {
-    let word = state.composer_paste_submit_word.trim();
-    let parser = (state.composer_paste_submit_enabled && !word.is_empty())
-        .then(|| paste_submit_parser(word.to_owned()));
+    let parser = state
+        .composer_paste_submit_enabled
+        .then(|| paste_submit_parser(&state.composer_paste_submit_word));
     input.set_paste_submit_parser(parser, cx);
 }
 
-fn paste_submit_parser(word: String) -> impl for<'a> Fn(&'a str) -> Option<&'a str> {
-    move |text| paste_submit_text(text, &word)
-}
-
-fn paste_submit_text<'a>(text: &'a str, word: &str) -> Option<&'a str> {
-    let (first, rest) = {
-        let mut chars = word.chars();
-        (chars.next()?, chars.as_str())
-    };
-    let sentence_case = format!("{}{rest}", first.to_uppercase());
-    let text = text.trim_end();
-    [word, sentence_case.as_str(), &format!("{sentence_case}.")]
-        .into_iter()
-        .filter_map(|marker| text.strip_suffix(marker))
-        .find(|prefix| prefix.is_empty() || prefix.ends_with(char::is_whitespace))
-        .map(str::trim_end)
+fn paste_submit_parser(words: &str) -> impl for<'a> Fn(&'a str) -> Option<&'a str> + use<> {
+    let mut markers: Vec<String> = words
+        .split(',')
+        .map(str::trim)
+        .filter_map(|word| {
+            let mut chars = word.chars();
+            let first = chars.next()?;
+            let sentence_case = format!("{}{}", first.to_uppercase(), chars.as_str());
+            let with_period = format!("{sentence_case}.");
+            Some([word.to_owned(), sentence_case, with_period])
+        })
+        .flatten()
+        .collect();
+    // A phrase wins over an alias that matches only its last word.
+    markers.sort_unstable_by_key(|marker| std::cmp::Reverse(marker.len()));
+    move |text| {
+        let text = text.trim_end();
+        markers
+            .iter()
+            .filter_map(|marker| text.strip_suffix(marker.as_str()))
+            .find(|prefix| prefix.is_empty() || prefix.ends_with(char::is_whitespace))
+            .map(str::trim_end)
+    }
 }
 
 const DOUBLE_CHECK_PROMPT: &str = "Double check the parent task's current position. Read its relevant transcript and identify the strongest reasonable challenge to its assumptions, reasoning, or conclusion. Be cordial but firm, specific, and fair. If the human holds a strong belief, acknowledge its importance and apologize briefly if the challenge may feel uncomfortable; then explore the disagreement thoughtfully and respectfully without dismissing the belief. Distinguish evidence from interpretation, concede sound points, and explain what would change your mind. If the parent agent can be messaged, send it one focused challenge and consider its reply. Otherwise, present the challenge here. Do not edit files or take other actions beyond reading and this discussion. If there is no clear position yet, ask the human what they want checked.";
@@ -10493,30 +10500,34 @@ fn composer_content_is_empty(
 
 #[cfg(test)]
 mod composer_content_tests {
-    use super::{composer_content_is_empty, paste_submit_text};
+    use super::{composer_content_is_empty, paste_submit_parser};
 
     #[test]
     fn only_a_standalone_final_paste_marker_submits() {
+        let parse = paste_submit_parser("bo");
         for marker in ["bo", "Bo.", "Bo"] {
-            assert_eq!(paste_submit_text(marker, "bo"), Some(""));
+            assert_eq!(parse(marker), Some(""));
             assert_eq!(
-                paste_submit_text(&format!("Review the changes.\n{marker}\r\n"), "bo"),
+                parse(&format!("Review the changes.\n{marker}\r\n")),
                 Some("Review the changes.")
             );
         }
         for text in ["", "combo", "review bo first", "review bo.", "review BO"] {
-            assert_eq!(paste_submit_text(text, "bo"), None);
+            assert_eq!(parse(text), None);
         }
-        assert_eq!(
-            paste_submit_text("Review this. Go!", "go!"),
-            Some("Review this.")
-        );
-        assert_eq!(
-            paste_submit_text("Review this. Send now.", "send now"),
-            Some("Review this.")
-        );
-        assert_eq!(paste_submit_text("Review this. Bo.", "go!"), None);
-        assert_eq!(paste_submit_text("Review this.", ""), None);
+    }
+
+    #[test]
+    fn comma_separated_paste_aliases_ignore_empty_entries_and_prefer_longer_matches() {
+        let parse = paste_submit_parser(" now, , go! , send now, bow, ");
+        assert_eq!(parse("Review this. Go!"), Some("Review this."));
+        assert_eq!(parse("Review this. send now"), Some("Review this."));
+        assert_eq!(parse("Review this. Send now."), Some("Review this."));
+        assert_eq!(parse("Review this. Bow."), Some("Review this."));
+        assert_eq!(parse("Review this. now"), Some("Review this."));
+        assert_eq!(parse("Review this. Bo."), None);
+        assert_eq!(parse("Review this."), None);
+        assert_eq!(paste_submit_parser(" , , ")("Review this."), None);
     }
 
     #[test]

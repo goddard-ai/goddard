@@ -1961,11 +1961,11 @@ settings.composer_enter_steers_description:
 settings.composer_paste_submit:
   en: Send and navigate on paste
 settings.composer_paste_submit_description:
-  en: When pasted text ends with the trigger word, send the draft without that word and run %{action}
+  en: When pasted text ends with a trigger, send the draft without the trigger and run %{action}
 settings.composer_paste_submit_word:
-  en: Paste trigger word
+  en: Paste trigger words
 settings.composer_paste_submit_word_description:
-  en: Enter the word or phrase to match at the end of a paste. Leave blank to pause the shortcut
+  en: Enter words or phrases separated by commas. Leave blank to pause the shortcut
 settings.transcript_prompt_position:
   en: Sent prompt position
 settings.transcript_prompt_position_description:
