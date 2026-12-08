@@ -15931,9 +15931,10 @@ impl Waku {
             input.set_accessibility_label(tr!("settings.search"), cx);
             input.set_placeholder(tr!("settings.search"), cx)
         });
-        self.composer_paste_submit_word_input.update(cx, |input, cx| {
-            input.set_accessibility_label(tr!("settings.composer_paste_submit_word"), cx);
-        });
+        self.composer_paste_submit_word_input
+            .update(cx, |input, cx| {
+                input.set_accessibility_label(tr!("settings.composer_paste_submit_word"), cx);
+            });
         self.archived_search.update(cx, |input, cx| {
             input.set_accessibility_label(tr!("settings.archived_search"), cx);
             input.set_placeholder(tr!("settings.archived_search"), cx)

@@ -2746,7 +2746,10 @@ impl TextInput {
         let Some(text) = clipboard.text() else {
             return;
         };
-        let submit_text = self.paste_submit_text.as_ref().and_then(|parse| parse(&text));
+        let submit_text = self
+            .paste_submit_text
+            .as_ref()
+            .and_then(|parse| parse(&text));
         if submit_text == Some("") {
             cx.emit(PasteSubmit);
             return;
