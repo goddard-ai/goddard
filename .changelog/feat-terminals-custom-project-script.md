@@ -1,0 +1,1 @@
+- Choose Custom in Run project script to enter a shell command and run it in a standalone terminal.

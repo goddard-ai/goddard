@@ -334,6 +334,8 @@ enum PaletteAction {
     WorktreeToggleArchived,
     WorktreeChangeProject,
     OpenRunScript,
+    OpenCustomScript,
+    RunCustomScript(String),
     ChooseRunScriptProject(Uuid),
     /// Script picked — advance to the where-to-run step, or run straight
     /// through when it would offer a single location.
@@ -377,6 +379,7 @@ enum CommandPaletteView {
     WorktreeSearch,
     WorktreeTasks,
     RunScriptProjects,
+    CustomScript,
     RunScripts,
     /// The run-script flow's where-to-run step: the task's workspace, the
     /// local checkout, and the repo's foreign worktrees.
@@ -1018,18 +1021,6 @@ impl Waku {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Scripts run in a desktop terminal, so only local-daemon projects
-        // qualify — refuse outright when none exist.
-        if self
-            .state
-            .projects
-            .iter()
-            .all(|project| self.is_remote_project(project.id))
-        {
-            self.show_toast(tr!("command_palette.run_script_remote"));
-            cx.notify();
-            return;
-        }
         if !self.command_palette.open {
             self.open_command_palette(window, cx);
         }
@@ -2471,6 +2462,9 @@ impl Waku {
                 self.leave_command_palette_resume_provider_view(cx)
             }
             CommandPaletteView::RunScriptProjects => self.leave_command_palette_drill_in_view(cx),
+            CommandPaletteView::CustomScript => {
+                self.open_command_palette_run_script_projects_view(cx)
+            }
             // Esc on the scripts step backs up to the project step.
             CommandPaletteView::RunScripts => {
                 self.open_command_palette_run_script_projects_view(cx)
@@ -2531,6 +2525,7 @@ impl Waku {
                     tr!("command_palette.run_script_project_placeholder")
                 }
             }
+            CommandPaletteView::CustomScript => tr!("command_palette.custom_script_placeholder"),
             CommandPaletteView::RunScripts => tr!("command_palette.run_script_placeholder"),
             CommandPaletteView::RunScriptWorktrees => {
                 tr!("command_palette.run_script_worktree_placeholder")
@@ -4833,17 +4828,29 @@ impl Waku {
         });
         let query = query.trim();
         let mut candidates = self.command_palette_run_script_project_candidates();
+        if self.qa_project_picker.is_none() {
+            candidates.insert(
+                0,
+                CommandPaletteItem::command(
+                    PaletteSection::Scripts,
+                    tr!("command_palette.custom_script"),
+                    "icons/terminal.svg",
+                    None,
+                    PaletteAction::OpenCustomScript,
+                    "custom shell command",
+                    0,
+                ),
+            );
+        }
         if !query.is_empty() {
             candidates = self.score_run_script_items(candidates, query);
         }
         self.command_palette.results = candidates;
         self.finish_drill_in_refresh(
             selected_action.flatten(),
-            Some(if self.qa_project_picker.is_some() {
-                PaletteAction::ChooseQaProject
-            } else {
-                PaletteAction::ChooseRunScriptProject
-            }),
+            self.qa_project_picker
+                .is_some()
+                .then_some(PaletteAction::ChooseQaProject),
         );
     }
 
@@ -5686,6 +5693,23 @@ impl Waku {
                 self.refresh_command_palette_run_script_project_results(query, preserve_selection);
                 return;
             }
+            CommandPaletteView::CustomScript => {
+                self.command_palette.results = if query.trim().is_empty() {
+                    Vec::new()
+                } else {
+                    vec![CommandPaletteItem::command(
+                        PaletteSection::Scripts,
+                        tr!("command_palette.run_custom_script"),
+                        "icons/terminal.svg",
+                        None,
+                        PaletteAction::RunCustomScript(query.to_owned()),
+                        "",
+                        0,
+                    )]
+                };
+                self.finish_drill_in_refresh(None, None);
+                return;
+            }
             CommandPaletteView::RunScripts => {
                 self.refresh_command_palette_run_script_results(query, preserve_selection);
                 return;
@@ -6418,6 +6442,16 @@ impl Waku {
                 self.open_command_palette_run_script_projects_view(cx);
                 return;
             }
+            PaletteAction::OpenCustomScript => {
+                self.command_palette.view = CommandPaletteView::CustomScript;
+                self.command_palette.search.update(cx, |input, cx| {
+                    input.set_placeholder(tr!("command_palette.custom_script_placeholder"), cx);
+                    input.clear(cx);
+                });
+                self.refresh_command_palette_results("", false, cx);
+                cx.notify();
+                return;
+            }
             PaletteAction::OpenRemoveProject => {
                 self.open_command_palette_remove_project_view(cx);
                 return;
@@ -6901,6 +6935,25 @@ impl Waku {
                 element_inspector::start(element_inspector::InspectorMode::Colors, window, cx);
             }
             PaletteAction::ToggleAutoRestart => self.toggle_auto_restart(cx),
+            PaletteAction::RunCustomScript(script) => {
+                let working_directory = self
+                    .selected_session()
+                    .filter(|session| !self.is_remote_project(session.project_id))
+                    .and_then(|session| self.workspace_path_for_session(session))
+                    .map(std::path::Path::to_path_buf)
+                    .or_else(|| self.home_directory.clone());
+                if let Some(working_directory) = working_directory
+                    && let Some(terminal_id) = self.create_terminal(
+                        working_directory,
+                        None,
+                        Some(CustomCommand::new(script)),
+                        cx,
+                    )
+                {
+                    self.settings_page = None;
+                    self.select_terminal(terminal_id, window, cx);
+                }
+            }
             PaletteAction::RunScript {
                 project,
                 script,
@@ -6947,6 +7000,7 @@ impl Waku {
             | PaletteAction::RetryBackup(_)
             | PaletteAction::DisableBackup(_)
             | PaletteAction::OpenRunScript
+            | PaletteAction::OpenCustomScript
             | PaletteAction::ChooseRunScriptProject(_)
             | PaletteAction::ChooseRunScriptLocation { .. }
             | PaletteAction::OpenRemoveProject
@@ -7046,6 +7100,7 @@ impl Waku {
             CommandPaletteView::EmployeeChats => self.command_palette.employee_search_pending,
             CommandPaletteView::ResumeProviders
             | CommandPaletteView::RunScriptProjects
+            | CommandPaletteView::CustomScript
             | CommandPaletteView::RemoveProject
             | CommandPaletteView::FocusProject
             | CommandPaletteView::Unarchive
@@ -7074,7 +7129,8 @@ impl Waku {
                 .flatten()
         };
         let search_status_height = if search_error.is_some() { 40.0 } else { 0.0 };
-        let show_empty_state = search_error.is_none()
+        let show_empty_state = view != CommandPaletteView::CustomScript
+            && search_error.is_none()
             && should_show_command_palette_empty_state(
                 if resume_view {
                     resume_session_count

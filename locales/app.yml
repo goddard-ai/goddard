@@ -214,6 +214,12 @@ command_palette.focus_project_placeholder:
   en: Select a project to focus…
 command_palette.run_script:
   en: Run project script…
+command_palette.custom_script:
+  en: Custom
+command_palette.custom_script_placeholder:
+  en: Enter a shell command…
+command_palette.run_custom_script:
+  en: Run in standalone terminal
 command_palette.run_script_remote:
   en: Project scripts need a local daemon
 command_palette.projects:
