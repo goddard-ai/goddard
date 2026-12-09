@@ -1,0 +1,1 @@
+- Cmd+K places transcript search matches immediately below your selected result, so Down Arrow moves to the highest-ranked match below it.

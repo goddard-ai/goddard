@@ -534,6 +534,25 @@ fn order_sections_by_best_score(scored_results: &mut [ScoredPaletteItem]) {
     });
 }
 
+fn insert_transcript_matches_after_selection(
+    results: &mut Vec<CommandPaletteItem>,
+    selected: &PaletteAction,
+) {
+    if !results.iter().any(|item| &item.action == selected)
+        || !results.iter().any(|item| item.content_match.is_some())
+    {
+        return;
+    }
+
+    let (remaining, matches): (Vec<_>, Vec<_>) = std::mem::take(results)
+        .into_iter()
+        .partition(|item| &item.action == selected || item.content_match.is_none());
+    *results = remaining;
+    if let Some(index) = results.iter().position(|item| &item.action == selected) {
+        results.splice(index + 1..index + 1, matches);
+    }
+}
+
 /// Background results may reorder rows, but never override a surviving selection.
 fn palette_selection_index(
     results: &[CommandPaletteItem],
@@ -5897,6 +5916,15 @@ impl Waku {
                 )
             });
         }
+        if tasks
+            .first()
+            .is_some_and(|task| task.item.content_match.is_some())
+            && let Some(selected) = selected_action.as_ref()
+            && let Some(index) = tasks.iter().position(|task| &task.item.action == selected)
+            && index >= MAX_TASK_RESULTS
+        {
+            tasks.swap(MAX_TASK_RESULTS - 1, index);
+        }
         tasks.truncate(MAX_TASK_RESULTS);
 
         // A filters-only query is a task search — matching every command
@@ -5974,6 +6002,9 @@ impl Waku {
                 self.command_palette.scroll.scroll_to_item(0);
             }
             return;
+        }
+        if let Some(selected) = selected_action.as_ref() {
+            insert_transcript_matches_after_selection(&mut next_results, selected);
         }
         self.command_palette.showing_previous_search_results = false;
         self.command_palette.selected = palette_selection_index(
@@ -7929,6 +7960,51 @@ mod tests {
         assert_eq!(
             palette_selection_index(&reranked[..1], Some(&selected), Some(&preferred)),
             0
+        );
+    }
+
+    #[test]
+    fn transcript_matches_follow_selection_in_rank_order() {
+        let task = |is_match| {
+            let id = Uuid::new_v4();
+            let mut item = CommandPaletteItem::command(
+                PaletteSection::Tasks,
+                "task".into(),
+                "icons/search.svg",
+                None,
+                PaletteAction::SelectTask(id),
+                "",
+                0,
+            );
+            if is_match {
+                item.content_match = Some(crate::persistence::SessionMessageMatch {
+                    session_id: id,
+                    message_id: Uuid::new_v4(),
+                    source: MessageRole::Assistant,
+                    snippet: "match".into(),
+                    relevance: None,
+                    session_updated_at: None,
+                });
+            }
+            item
+        };
+        let best = task(true);
+        let next = task(true);
+        let before = task(false);
+        let selected = task(false);
+        let after = task(false);
+        let expected = [&before, &selected, &best, &next, &after].map(|item| item.action.clone());
+        let selected_action = selected.action.clone();
+        let mut results = vec![best, next, before, selected, after];
+
+        insert_transcript_matches_after_selection(&mut results, &selected_action);
+
+        assert_eq!(
+            results
+                .into_iter()
+                .map(|item| item.action)
+                .collect::<Vec<_>>(),
+            expected
         );
     }
 
