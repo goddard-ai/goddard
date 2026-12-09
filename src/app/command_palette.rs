@@ -846,6 +846,7 @@ pub(super) struct CommandPaletteUi {
     message_matches_query: Option<String>,
     message_matches: HashMap<Uuid, crate::persistence::SessionMessageMatch>,
     message_search_pending: bool,
+    showing_previous_search_results: bool,
     message_search_error: Option<String>,
     provider_sessions: Vec<(waku_client::DaemonKey, ProviderSessionSummary)>,
     resume_provider: ProviderKind,
@@ -938,6 +939,7 @@ impl CommandPaletteUi {
             message_matches_query: None,
             message_matches: HashMap::new(),
             message_search_pending: false,
+            showing_previous_search_results: false,
             message_search_error: None,
             provider_sessions: Vec::new(),
             resume_provider: ProviderKind::default(),
@@ -5785,13 +5787,29 @@ impl Waku {
         let updater_available = cx
             .try_global::<crate::updater::UpdaterState>()
             .is_some_and(|state| state.0.is_some());
+        // Rows retained during a query edit cannot supply a selection for the new query.
+        let selected_action = (preserve_selection
+            && !self.command_palette.showing_previous_search_results)
+            .then(|| {
+                self.command_palette
+                    .results
+                    .get(self.command_palette.selected)
+                    .map(|item| item.action.clone())
+            })
+            .flatten();
         let query = query.trim();
         if query.is_empty() {
+            self.command_palette.showing_previous_search_results = false;
             self.update_command_palette_message_search(None, &[], &HashSet::new(), cx);
             self.command_palette.results =
                 self.command_palette_commands(false, updater_available, cx);
-            self.command_palette.selected = 0;
-            self.command_palette.scroll.scroll_to_item(0);
+            self.command_palette.selected = palette_selection_index(
+                &self.command_palette.results,
+                selected_action.as_ref(),
+                None,
+            );
+            let scroll_index = self.command_palette_scroll_index(self.command_palette.selected);
+            self.command_palette.scroll.scroll_to_item(scroll_index);
             return;
         }
 
@@ -5931,12 +5949,6 @@ impl Waku {
             });
         }
 
-        let selected_action = preserve_selection.then(|| {
-            self.command_palette
-                .results
-                .get(self.command_palette.selected)
-                .map(|item| item.action.clone())
-        });
         let mut scored_results = tasks;
         scored_results.extend(commands);
         order_sections_by_best_score(&mut scored_results);
@@ -5957,14 +5969,16 @@ impl Waku {
             self.command_palette.results.len(),
         ) {
             if !preserve_selection {
+                self.command_palette.showing_previous_search_results = true;
                 self.command_palette.selected = 0;
                 self.command_palette.scroll.scroll_to_item(0);
             }
             return;
         }
+        self.command_palette.showing_previous_search_results = false;
         self.command_palette.selected = palette_selection_index(
             &next_results,
-            selected_action.flatten().as_ref(),
+            selected_action.as_ref(),
             preferred_action.as_ref(),
         );
         self.command_palette.results = next_results;
@@ -7538,10 +7552,8 @@ impl Waku {
                         .when(highlighted, |row| row.bg(theme.overlay_strong))
                         .hover(|row| row.bg(theme.overlay))
                         .active(|row| row.opacity(0.82))
-                        .on_hover(cx.listener(move |this, hovering: &bool, _, cx| {
-                            if *hovering {
-                                this.set_command_palette_selection(index, cx);
-                            }
+                        .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                            this.set_command_palette_selection(index, cx);
                         }))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.execute_command_palette_selection(Some(index), window, cx);
