@@ -244,9 +244,10 @@ impl KeybindingsUi {
         }
     }
 
-    /// Rebuild `filtered` from the search field. Runs on `Edited` only —
-    /// TextInput emits it once per real content change.
-    fn refilter(&mut self, cx: &App) {
+    /// Rebuild the filtered rows after a search or binding change.
+    fn refilter(&mut self, preserve_scroll: bool, cx: &App) {
+        let mut scroll_top = self.list_state.logical_scroll_top();
+        let top_row = self.filtered.get(scroll_top.item_ix).copied();
         let query = self.search.read(cx).content().trim().to_lowercase();
         self.filtered = self
             .snapshot
@@ -257,6 +258,18 @@ impl KeybindingsUi {
             .map(|(index, _)| index)
             .collect();
         self.list_state.reset(self.filtered.len());
+        if let Some(top_row) = top_row.filter(|_| preserve_scroll && !self.filtered.is_empty()) {
+            // Keep the top visible command when rows before it enter or leave
+            // the search results. If it disappeared, use its nearest successor.
+            scroll_top.item_ix = self
+                .filtered
+                .partition_point(|&row| row < top_row)
+                .min(self.filtered.len() - 1);
+            if self.filtered[scroll_top.item_ix] != top_row {
+                scroll_top.offset_in_item = px(0.);
+            }
+            self.list_state.scroll_to(scroll_top);
+        }
         self.hovered = None;
         self.selected = None;
     }
@@ -388,7 +401,7 @@ fn highlight_codes(sequence: &str, layout: &KeyboardLayout) -> HashSet<&'static 
 impl super::Waku {
     pub(super) fn keybindings_refilter(&mut self, cx: &mut Context<Self>) {
         if let Some(ui) = self.keybindings.as_mut() {
-            ui.refilter(cx);
+            ui.refilter(false, cx);
         }
         cx.notify();
     }
@@ -657,7 +670,7 @@ impl super::Waku {
                 cx.clear_key_bindings();
                 cx.bind_keys(bindings);
                 crate::input::reapply_composer_enter_swap(cx);
-                ui.refilter(cx);
+                ui.refilter(true, cx);
             }
             Err(error) => {
                 ui.commit_error = Some(format!("{error:?}"));
@@ -679,7 +692,7 @@ impl super::Waku {
             cx.clear_key_bindings();
             cx.bind_keys(bindings);
             crate::input::reapply_composer_enter_swap(cx);
-            ui.refilter(cx);
+            ui.refilter(true, cx);
         }
         cx.notify();
     }

@@ -1,0 +1,1 @@
+- Key Bindings keeps your place in the list when you change or reset a shortcut.
