@@ -3132,10 +3132,8 @@ file_finder.no_projects: ファイルを検索するにはプロジェクトを�
 project_switcher.terminal_placeholder: ターミナルを開くプロジェクトを検索…
 experiments.boss_title: ボスと従業員
 experiments.boss_description: ボスアシスタント、従業員タスク、ペルソナ、計画を有効にします。
-experiments.voice_briefing_piper_voice: Piper の声
-experiments.voice_briefing_piper_speaker: 話者
-experiments.voice_briefing_piper_speaker_number: "話者 {number}"
-experiments.voice_briefing_piper_caption: Piper はオフラインで動作します——音声モデルは初回のみダウンロードされ、ボスの音声には認証情報は不要です。
+experiments.voice_briefing_phonon_voice: Phonon の声
+experiments.voice_briefing_phonon_caption: Phonon は初回利用時に英語モデルと選択した音声をダウンロードします。その後、読み上げはオフラインで動作します。ボスの読み上げにプロバイダーの認証情報は不要です。
 experiments.voice_briefing_volume: 音量
 experiments.voice_briefing_dnd: おやすみモード
 experiments.voice_briefing_sleep_window: 停止時間帯

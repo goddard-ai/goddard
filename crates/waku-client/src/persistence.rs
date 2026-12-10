@@ -413,10 +413,9 @@ pub enum VoiceBriefingTtsModel {
     FishAudioS1,
     FishAudioS2Pro,
     FishAudioS21ProFree,
-    /// piper-rs: a local ONNX voice model, synthesized offline — the gateway
-    /// still writes the transcript, but no speech call or voice leaves the
-    /// machine.
-    Piper,
+    /// On-device English speech.
+    #[serde(alias = "piper")]
+    Phonon,
     Custom,
 }
 
@@ -431,7 +430,7 @@ impl VoiceBriefingTtsModel {
         Self::FishAudioS1,
         Self::FishAudioS2Pro,
         Self::FishAudioS21ProFree,
-        Self::Piper,
+        Self::Phonon,
         Self::Custom,
     ];
 
@@ -448,7 +447,7 @@ impl VoiceBriefingTtsModel {
             Self::FishAudioS1 => Some("fish-audio/s1"),
             Self::FishAudioS2Pro => Some("fish-audio/s2-pro"),
             Self::FishAudioS21ProFree => Some("fish-audio/s2.1-pro-free"),
-            Self::Piper | Self::Custom => None,
+            Self::Phonon | Self::Custom => None,
         }
     }
 
@@ -479,7 +478,7 @@ impl VoiceBriefingTtsModel {
         provider: waku_protocol::inference::InferenceProvider,
     ) -> impl Iterator<Item = Self> {
         Self::ALL.into_iter().filter(move |model| {
-            model.is_custom() || model.is_piper() || model.model_id_for(provider).is_some()
+            model.is_custom() || model.is_local() || model.model_id_for(provider).is_some()
         })
     }
 
@@ -495,7 +494,7 @@ impl VoiceBriefingTtsModel {
             Self::FishAudioS1 => "Fish Audio S1",
             Self::FishAudioS2Pro => "Fish Audio S2 Pro",
             Self::FishAudioS21ProFree => "Fish Audio S2.1 Pro Free",
-            Self::Piper => "Piper (local)",
+            Self::Phonon => "Phonon (local)",
             Self::Custom => "Custom model",
         }
     }
@@ -504,8 +503,8 @@ impl VoiceBriefingTtsModel {
         matches!(self, Self::Custom)
     }
 
-    pub fn is_piper(self) -> bool {
-        matches!(self, Self::Piper)
+    pub fn is_local(self) -> bool {
+        matches!(self, Self::Phonon)
     }
 }
 
@@ -556,13 +555,6 @@ fn default_dictation_enabled() -> bool {
 /// ~45-second summary; the settings field accepts any chat slug.
 pub fn default_voice_briefing_summary_model() -> String {
     "google/gemini-3-flash".to_owned()
-}
-
-/// The default Piper voice — an id from the rhasspy/piper-voices dataset,
-/// downloaded on demand. Lessac is Piper's reference voice; the catalog
-/// only offers US English voices at the high quality tier.
-pub fn default_voice_briefing_piper_voice() -> String {
-    "en_US-lessac-high".to_owned()
 }
 
 fn default_voice_briefing_eager() -> bool {
@@ -1707,7 +1699,7 @@ pub struct AppSettings {
     /// built-in default while the user is editing it.
     #[serde(default, skip_serializing_if = "waku_protocol::model::is_false")]
     pub voice_briefing_summary_custom: bool,
-    /// Which gateway speech model voices the transcript.
+    /// Which speech model voices the transcript.
     pub voice_briefing_tts_model: VoiceBriefingTtsModel,
     /// Gateway model ID used when the TTS selector is set to Custom.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -1716,14 +1708,9 @@ pub struct AppSettings {
     /// Missing entries retain the model's default voice.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub voice_briefing_tts_voices: BTreeMap<String, String>,
-    /// Piper voice id used when the TTS selector is set to Piper — a
-    /// `rhasspy/piper-voices` model name like `en_US-lessac-medium`,
-    /// downloaded into the voices directory on first use.
-    #[serde(default = "default_voice_briefing_piper_voice")]
-    pub voice_briefing_piper_voice: String,
-    /// Speaker index within a multi-speaker Piper model; ignored by single-speaker models.
-    #[serde(default)]
-    pub voice_briefing_piper_speaker: u32,
+    /// Voice ID for the local Phonon model. An empty ID selects its default voice.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub voice_briefing_phonon_voice: String,
     /// Full system instructions used by the transcript writer.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub voice_briefing_summary_instructions: String,
@@ -1862,8 +1849,7 @@ impl Default for AppSettings {
             voice_briefing_tts_model: VoiceBriefingTtsModel::default(),
             voice_briefing_tts_custom_model: String::new(),
             voice_briefing_tts_voices: BTreeMap::new(),
-            voice_briefing_piper_voice: default_voice_briefing_piper_voice(),
-            voice_briefing_piper_speaker: 0,
+            voice_briefing_phonon_voice: String::new(),
             voice_briefing_summary_instructions: String::new(),
             voice_briefing_summary_instructions_full_prompt: false,
             voice_briefing_autoplay: false,
@@ -2622,12 +2608,8 @@ pub struct PersistedState {
     /// Missing entries retain the model's default voice.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub voice_briefing_tts_voices: BTreeMap<String, String>,
-    /// Piper voice id for the local engine — see the AppSettings twin.
-    #[serde(default = "default_voice_briefing_piper_voice")]
-    pub voice_briefing_piper_voice: String,
-    /// Speaker index within a multi-speaker Piper model; ignored by single-speaker models.
-    #[serde(default)]
-    pub voice_briefing_piper_speaker: u32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub voice_briefing_phonon_voice: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub voice_briefing_summary_instructions: String,
     #[serde(default, skip_serializing_if = "waku_protocol::model::is_false")]
@@ -3107,8 +3089,7 @@ impl PersistedState {
             voice_briefing_tts_model: VoiceBriefingTtsModel::default(),
             voice_briefing_tts_custom_model: String::new(),
             voice_briefing_tts_voices: BTreeMap::new(),
-            voice_briefing_piper_voice: default_voice_briefing_piper_voice(),
-            voice_briefing_piper_speaker: 0,
+            voice_briefing_phonon_voice: String::new(),
             voice_briefing_summary_instructions: String::new(),
             voice_briefing_summary_instructions_full_prompt: false,
             voice_briefing_autoplay: false,
@@ -3715,8 +3696,7 @@ impl PersistedState {
             voice_briefing_tts_model: self.voice_briefing_tts_model,
             voice_briefing_tts_custom_model: self.voice_briefing_tts_custom_model.clone(),
             voice_briefing_tts_voices: self.voice_briefing_tts_voices.clone(),
-            voice_briefing_piper_voice: self.voice_briefing_piper_voice.clone(),
-            voice_briefing_piper_speaker: self.voice_briefing_piper_speaker,
+            voice_briefing_phonon_voice: self.voice_briefing_phonon_voice.clone(),
             voice_briefing_summary_instructions: self.voice_briefing_summary_instructions.clone(),
             voice_briefing_summary_instructions_full_prompt: self
                 .voice_briefing_summary_instructions_full_prompt,
@@ -3928,8 +3908,7 @@ impl PersistedState {
         self.voice_briefing_tts_model = settings.voice_briefing_tts_model;
         self.voice_briefing_tts_custom_model = settings.voice_briefing_tts_custom_model;
         self.voice_briefing_tts_voices = settings.voice_briefing_tts_voices;
-        self.voice_briefing_piper_voice = settings.voice_briefing_piper_voice;
-        self.voice_briefing_piper_speaker = settings.voice_briefing_piper_speaker;
+        self.voice_briefing_phonon_voice = settings.voice_briefing_phonon_voice;
         self.voice_briefing_summary_instructions = settings.voice_briefing_summary_instructions;
         self.voice_briefing_summary_instructions_full_prompt =
             settings.voice_briefing_summary_instructions_full_prompt;
@@ -4259,14 +4238,12 @@ pub fn speech_clips_directory() -> PathBuf {
     }
 }
 
-/// Downloaded Piper voice models: `<id>.onnx` plus its `<id>.onnx.json`
-/// config, fetched on demand from the rhasspy/piper-voices dataset when the
-/// local voice engine is selected.
-pub fn piper_voices_directory() -> PathBuf {
+/// Downloaded model assets for local speech.
+pub fn phonon_model_directory() -> PathBuf {
     if uses_development_data_dir() {
-        StateStore::default_path().with_file_name("voices")
+        StateStore::default_path().with_file_name("phonon")
     } else {
-        configuration_directory().join("voices")
+        configuration_directory().join("phonon")
     }
 }
 
@@ -6493,8 +6470,7 @@ mod tests {
             VoiceBriefingTtsModel::Flash.model_id().unwrap().to_owned(),
             "Puck".to_owned(),
         );
-        state.voice_briefing_piper_voice = "en_US-libritts-high".to_owned();
-        state.voice_briefing_piper_speaker = 42;
+        state.voice_briefing_phonon_voice = "LMDIYE0Oa377Qh6Z".to_owned();
         let settings = serde_json::to_value(state.app_settings()).unwrap();
 
         let mut restored = PersistedState::empty();
@@ -6510,8 +6486,10 @@ mod tests {
             restored.voice_briefing_tts_voices,
             state.voice_briefing_tts_voices
         );
-        assert_eq!(restored.voice_briefing_piper_voice, "en_US-libritts-high");
-        assert_eq!(restored.voice_briefing_piper_speaker, 42);
+        assert_eq!(
+            restored.voice_briefing_phonon_voice,
+            state.voice_briefing_phonon_voice
+        );
 
         let legacy: AppSettings = serde_json::from_str(
             r#"{
@@ -6527,7 +6505,27 @@ mod tests {
         );
         assert!(legacy.voice_briefing_tts_custom_model.is_empty());
         assert!(legacy.voice_briefing_tts_voices.is_empty());
-        assert_eq!(legacy.voice_briefing_piper_speaker, 0);
+        assert!(legacy.voice_briefing_phonon_voice.is_empty());
+    }
+
+    #[test]
+    fn saved_piper_settings_migrate_to_phonon() {
+        let settings: AppSettings = serde_json::from_value(serde_json::json!({
+            "voice_briefing_tts_model": "piper",
+            "voice_briefing_piper_voice": "en_US-libritts-high",
+            "voice_briefing_piper_speaker": 42,
+            "voice_briefing_volume": 0.5,
+        }))
+        .unwrap();
+
+        let mut state = PersistedState::empty();
+        state.apply_app_settings(settings);
+        assert_eq!(state.voice_briefing_tts_model, VoiceBriefingTtsModel::Phonon);
+        assert!(state.voice_briefing_phonon_voice.is_empty());
+        assert_eq!(state.voice_briefing_volume, 0.5);
+
+        let saved = serde_json::to_value(state.app_settings()).unwrap();
+        assert_eq!(saved["voice_briefing_tts_model"], "phonon");
     }
 
     #[test]

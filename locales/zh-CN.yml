@@ -3083,10 +3083,8 @@ file_finder.no_projects: 添加项目后即可搜索其中的文件
 project_switcher.terminal_placeholder: 搜索要在其中打开终端的项目…
 experiments.boss_title: 老板与员工
 experiments.boss_description: 启用老板助手、员工任务、角色设定和计划。
-experiments.voice_briefing_piper_voice: Piper 声音
-experiments.voice_briefing_piper_speaker: 说话人
-experiments.voice_briefing_piper_speaker_number: "说话人 {number}"
-experiments.voice_briefing_piper_caption: Piper 离线运行——语音模型仅在首次使用时下载一次，老板语音无需任何凭证。
+experiments.voice_briefing_phonon_voice: Phonon 声音
+experiments.voice_briefing_phonon_caption: Phonon 会在首次使用时下载英语模型和所选语音。下载后即可离线朗读，老板朗读无需推理服务凭证。
 experiments.voice_briefing_volume: 音量
 experiments.voice_briefing_dnd: 免打扰
 experiments.voice_briefing_sleep_window: 睡眠时段

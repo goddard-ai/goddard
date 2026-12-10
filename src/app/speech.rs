@@ -21,7 +21,7 @@ use uuid::Uuid;
 use waku_protocol::eval::{EvalAnswer, EvalQuestion};
 use waku_protocol::inference::InferenceProvider;
 
-use super::piper::synthesize_piper;
+use super::phonon::{Voice, synthesize_phonon, voice_or_default};
 use super::voice_briefing::{inference_credential, speech_parameters, synthesize};
 use super::*;
 
@@ -246,7 +246,7 @@ fn picked_clip<'a>(
 }
 
 /// Where a fragment's audio comes from: the briefing provider's speech
-/// endpoint with its stored credential, or a local Piper voice model that
+/// endpoint with its stored credential, or a local Phonon voice model that
 /// needs neither.
 enum SpeechEngine {
     Gateway {
@@ -255,10 +255,7 @@ enum SpeechEngine {
         model_id: String,
         voice: String,
     },
-    Piper {
-        voice: String,
-        speaker: u32,
-    },
+    Phonon(&'static Voice),
 }
 
 /// Resolve each fragment to audio bytes in order: exact clip hit, Jev-picked
@@ -272,7 +269,10 @@ async fn resolve_speech_clips(
     engine: &SpeechEngine,
     parts: &[String],
 ) -> anyhow::Result<Vec<Vec<u8>>> {
-    let dir = waku_client::persistence::speech_clips_directory();
+    let mut dir = waku_client::persistence::speech_clips_directory();
+    if let SpeechEngine::Phonon(voice) = engine {
+        dir = dir.join("phonon").join(voice.id);
+    }
     let mut library = SpeechLibrary::load(&dir);
     let now = unix_time();
     let mut library_changed = library.prune(&dir, now);
@@ -359,7 +359,7 @@ async fn resolve_speech_clips(
             ..
         } => "mp3",
         SpeechEngine::Gateway { model_id, .. } => speech_parameters(model_id).1,
-        SpeechEngine::Piper { .. } => "wav",
+        SpeechEngine::Phonon(_) => "wav",
     };
     for (index, part) in parts.iter().enumerate() {
         if resolved[index].is_some() {
@@ -372,9 +372,7 @@ async fn resolve_speech_clips(
                 model_id,
                 voice,
             } => synthesize(http, executor, *provider, credential, model_id, voice, part).await?,
-            SpeechEngine::Piper { voice, speaker } => {
-                synthesize_piper(http, executor, voice, *speaker, part).await?
-            }
+            SpeechEngine::Phonon(voice) => synthesize_phonon(http, executor, voice, part).await?,
         };
         let id = Uuid::new_v4();
         let clip = SpeechClip {
@@ -692,9 +690,8 @@ impl Waku {
 
     /// Fire one utterance through the gate and then the library → eval →
     /// synthesis pipeline, queueing resolved clips behind whatever is
-    /// already playing. Runs only while the voice briefing experiment is on
-    /// and its provider has a credential — speak borrows the briefing voice
-    /// wholesale.
+    /// already playing. Runs while the voice briefing experiment is on.
+    /// Hosted speech uses the briefing provider's credential.
     fn start_speech_request(
         &mut self,
         key: waku_client::DaemonKey,
@@ -752,7 +749,7 @@ impl Waku {
         };
         // Credentials live on the daemon the speak came from — a remote
         // boss's request resolves against its host's store, not this app's
-        // mirror of the local document. Piper voices entirely offline, so
+        // mirror of the local document. Phonon voices entirely offline, so
         // only the gateway engine needs a credential at all.
         let (credential_configured, eval_ready) = {
             let settings = daemon.settings();
@@ -767,7 +764,7 @@ impl Waku {
                     .is_some_and(|eval| eval.ready(&settings.inference)),
             )
         };
-        if !tts_model.is_piper() && !credential_configured {
+        if !tts_model.is_local() && !credential_configured {
             return;
         }
         // Ambient detection runs only once macOS has granted the mic; the
@@ -795,20 +792,15 @@ impl Waku {
                 .to_owned(),
         };
         let gateway_voice = self.voice_briefing_gateway_voice().to_owned();
-        let piper_speaker = self.state.voice_briefing_piper_speaker;
-        let piper_voice =
-            super::piper::piper_voice_or_default(&self.state.voice_briefing_piper_voice).to_owned();
+        let phonon_voice = voice_or_default(&self.state.voice_briefing_phonon_voice);
         let http = cx.http_client();
         let client = daemon.client();
         let executor = cx.background_executor().clone();
         let work = executor.spawn({
             let executor = executor.clone();
             async move {
-                let engine = if tts_model.is_piper() {
-                    SpeechEngine::Piper {
-                        voice: piper_voice,
-                        speaker: piper_speaker,
-                    }
+                let engine = if tts_model.is_local() {
+                    SpeechEngine::Phonon(phonon_voice)
                 } else {
                     let credential = inference_credential(&client, provider)?;
                     SpeechEngine::Gateway {

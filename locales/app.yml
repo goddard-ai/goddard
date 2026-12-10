@@ -1131,9 +1131,9 @@ experiments.speed_reader_description:
 experiments.voice_briefing_title:
   en: Voice briefing
 experiments.voice_briefing_description:
-  en: Landing on a task whose latest reply is long speaks a ~45-second summary aloud — what the agent did, then any decision or action it needs from you. Runs on your configured inference provider with the models below.
+  en: Landing on a task whose latest reply is long speaks a ~45-second summary aloud — what the agent did, then any decision or action it needs from you.
 experiments.voice_briefing_caption:
-  en: The summary model writes the transcript and the voice model speaks it — both go through the selected inference provider unless the voice model is Piper, which runs offline. Credentials live under Inference providers on the Providers page.
+  en: The selected inference provider writes the transcript. Phonon speaks it on this device. Hosted voice models use the selected provider as well.
 experiments.voice_briefing_provider:
   en: Provider
 experiments.voice_briefing_needs_key:
@@ -1148,14 +1148,10 @@ experiments.voice_briefing_custom_model_placeholder:
   en: provider/model — e.g. openai/tts-1
 experiments.voice_briefing_tts:
   en: Voice model
-experiments.voice_briefing_piper_voice:
-  en: Piper voice
-experiments.voice_briefing_piper_speaker:
-  en: Speaker
-experiments.voice_briefing_piper_speaker_number:
-  en: "Speaker {number}"
-experiments.voice_briefing_piper_caption:
-  en: Piper runs offline — the voice model downloads once on first use, and Boss speech needs no credential at all.
+experiments.voice_briefing_phonon_voice:
+  en: Phonon voice
+experiments.voice_briefing_phonon_caption:
+  en: Phonon downloads its English model and selected voice on first use. Afterward, speech runs offline. Boss speech needs no provider credential.
 experiments.voice_briefing_instructions:
   en: Summary instructions
 experiments.voice_briefing_instructions_placeholder:

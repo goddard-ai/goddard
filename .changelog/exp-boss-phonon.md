@@ -1,0 +1,1 @@
+- Phonon replaces Piper for local voice briefings and Boss speech. Existing Piper selections switch to Phonon’s default English voice, and additional English voices are available in Voice briefing settings.
