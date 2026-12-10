@@ -477,11 +477,8 @@ fn sidebar_deliverable_unread(
 /// gone sort as unstarred. Deliverables belong to no project and the boss
 /// workspaces live outside `projects`, so both count as unstarred.
 ///
-/// Sidebar order is the importance order — pinned tasks sort to the top of
-/// the sidebar and lead automatically — and landing on a session clears its
-/// stamp, so repeated presses drain the queue top-down. The Boss rows sit
-/// first in the sidebar but scan last: a boss chat's unseen turn never
-/// outranks real work still waiting.
+/// Sidebar order is the importance order, so pinned tasks lead by default.
+/// The Boss rows sit first in the sidebar but scan last.
 pub(super) fn next_unread_completion(
     sessions: &[AgentSession],
     unseen_completions: &HashMap<Uuid, u64>,
@@ -570,10 +567,8 @@ pub(super) fn next_unread_completion(
 /// uses sidebar order across all projects for the idle rotation, unless
 /// `starred_idle_first` explicitly puts starred idle tasks before unread.
 ///
-/// `excluded` filters both scans — the ⌘⇧D chain and the session-departure
-/// fallback pass the sessions the chain has already shown. `idle_excluded`
-/// filters only the idle rotation: ⌘D's sweep tracks what it has shown,
-/// but a session carrying fresh attention must still lead.
+/// `excluded` filters both scans. `idle_excluded` filters only the idle
+/// rotation.
 pub(super) fn next_attention_target(
     sessions: &[AgentSession],
     projects: &[Project],
@@ -1084,7 +1079,7 @@ impl Waku {
                 self.right_panel_pending_chat_match = search_hit;
                 self.dismiss_project_files_panel(cx);
                 self.open_right_panel_surface(RightPanelSurface::SideChat(session_id), cx);
-                self.mark_panel_employee_seen(session_id, cx);
+                self.attach_visible_panel_employee(session_id, cx);
                 return;
             }
             self.pending_transcript_match = search_hit;
@@ -1122,7 +1117,7 @@ impl Waku {
         self.finish_session_activation(session_id, transition, cx);
     }
 
-    pub(super) fn mark_panel_employee_seen(&mut self, session_id: Uuid, cx: &mut Context<Self>) {
+    pub(super) fn attach_visible_panel_employee(&mut self, session_id: Uuid, cx: &mut Context<Self>) {
         let Some(session) = self
             .panel_employee_session(session_id)
             .filter(|session| session.detail_loaded)
@@ -1130,13 +1125,8 @@ impl Waku {
             return;
         };
         let has_started = session.has_started();
-        self.mark_employee_viewed_for_session(session_id, cx);
         if has_started {
             self.start_runtime_attachment(session_id, cx);
-        }
-        if self.state.unseen_completions.remove(&session_id).is_some() {
-            self.save();
-            cx.notify();
         }
     }
 
@@ -1191,12 +1181,6 @@ impl Waku {
             }
         }
         self.activate_session(target, cx);
-        if self
-            .selected_session()
-            .is_some_and(|session| session.detail_loaded)
-        {
-            self.mark_employee_viewed_for_session(target, cx);
-        }
         // A deep link's prompt rides the activation so it also lands on a
         // draft whose projectless workspace was still provisioning.
         self.apply_deep_link_prompt(cx);
@@ -1542,7 +1526,7 @@ impl Waku {
             && self.boss_chat_key().is_some()
             && self.active_right_panel_surface() == Some(&RightPanelSurface::SideChat(session_id))
         {
-            self.mark_panel_employee_seen(session_id, cx);
+            self.attach_visible_panel_employee(session_id, cx);
         }
         if self.state.selected_session != Some(session_id)
             || !self
@@ -1559,8 +1543,7 @@ impl Waku {
         if landing_pending {
             self.pending_session_activation = None;
             self.remember_selected_session_options();
-            attention |= self.mark_selected_session_seen(false);
-            self.mark_employee_viewed_for_session(session_id, cx);
+            attention |= self.record_selected_session_attention(false);
             self.complete_deliverable_activation(session_id, cx);
             self.apply_deep_link_prompt(cx);
         }
@@ -1626,22 +1609,81 @@ impl Waku {
         }
     }
 
-    fn mark_selected_session_seen(&mut self, session_changed: bool) -> bool {
+    fn visible_task_read_sessions(&self, window: &Window) -> [Option<Uuid>; 2] {
+        if !window.is_window_active() || self.settings_page.is_some() {
+            return [None, None];
+        }
+        if let Some(id) = self.big_picture.rush_session_id() {
+            return [Some(id), None];
+        }
+        if self.big_picture_open() {
+            return [None, None];
+        }
+        let main = (self.main_screen(self.live_deliverable_page().is_some())
+            == render::MainScreen::Session)
+            .then_some(self.state.selected_session)
+            .flatten();
+        [main, self.visible_side_chat_id()]
+    }
+
+    pub(super) fn sync_task_read_visits(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let delay = self.state.task_read_delay_seconds;
+        let handle = window.window_handle();
+        for (slot, visible) in self
+            .visible_task_read_sessions(window)
+            .into_iter()
+            .enumerate()
+        {
+            if self.task_read_visits[slot]
+                .as_ref()
+                .map(|(id, seconds, _)| (*id, *seconds))
+                == visible.map(|id| (id, delay))
+            {
+                continue;
+            }
+            let visible = visible.filter(|id| {
+                self.state
+                    .sessions
+                    .iter()
+                    .any(|session| session.id == *id && session.detail_loaded)
+            });
+            self.task_read_visits[slot] = visible.map(|id| {
+                let task = cx.spawn(async move |waku, cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_secs(delay.into()))
+                        .await;
+                    let _ = handle.update(cx, |_, window, cx| {
+                        let _ = waku.update(cx, |waku, cx| {
+                            if waku.visible_task_read_sessions(window)[slot] == Some(id)
+                                && waku.state.task_read_delay_seconds == delay
+                                && waku.state.sessions.iter().any(|session| {
+                                    session.id == id && session.detail_loaded
+                                })
+                            {
+                                waku.clear_task_unread(id, cx);
+                            }
+                        });
+                    });
+                });
+                (id, delay, task)
+            });
+        }
+    }
+
+    pub(super) fn clear_task_unread(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        self.mark_employee_viewed_for_session(id, cx);
+        if self.state.unseen_completions.remove(&id).is_some() {
+            self.save();
+            cx.notify();
+        }
+    }
+
+    fn record_selected_session_attention(&mut self, session_changed: bool) -> bool {
         let Some(session_id) = self.state.selected_session else {
             return false;
         };
-        // Selection clears the unseen stamp, so read the attention state —
-        // an unread completion or a turn waiting on the reader — first:
-        // it decides whether the transcript opens on the last turn instead
-        // of the position the reader left it at.
-        let detail_loaded = self
-            .selected_session()
-            .is_some_and(|session| session.detail_loaded);
-        let had_unseen = if detail_loaded {
-            self.state.unseen_completions.remove(&session_id).is_some()
-        } else {
-            self.state.unseen_completions.contains_key(&session_id)
-        };
+        // Unread or waiting tasks land on the last turn.
+        let had_unseen = self.state.unseen_completions.contains_key(&session_id);
         // ⌘⇧D's park signal: a chain departure re-stamps the session only
         // when it was unread on arrival or a turn settled while it was on
         // screen. A settle during the pending activation keeps its flag
@@ -1763,7 +1805,7 @@ impl Waku {
         // Session selection and terminal selection are mutually exclusive —
         // the transcript takes the main area back from the terminal.
         self.selected_terminal = None;
-        let attention = self.mark_selected_session_seen(session_changed);
+        let attention = self.record_selected_session_attention(session_changed);
         self.task_switcher.record_access(session_id);
         // Picking a task hands the main area back to the transcript; the
         // Projects, Drafts, Automations, and Inbox pages keep their state
@@ -5190,17 +5232,9 @@ impl Waku {
         }
     }
 
-    /// ⌘D: the topmost unread completion — sidebar order is
-    /// the importance order — then a drained queue cycles into the idle
-    /// rotation, and only a list with nothing navigable lands on New task.
-    /// Stamps clear on activation, so repeated presses drain top-down.
-    ///
-    /// While a sweep is live — presses within `UNREAD_SWEEP_TIMEOUT` of each
-    /// other — the idle rotation skips the sessions the sweep has already
-    /// shown, so a drained queue visits each non-busy task once instead of
-    /// re-landing on one it just showed; a sweep that has shown everything
-    /// restarts clean. Unread candidates are never skipped: fresh
-    /// attention always leads.
+    /// ⌘D visits unread tasks in sidebar order, then cycles through idle
+    /// tasks. Rapid presses show each candidate once per sweep even when a
+    /// brief visit leaves its unread marker in place.
     pub(super) fn go_to_next_unread_completion_action(
         &mut self,
         _: &GoToNextUnreadCompletion,
@@ -5294,8 +5328,8 @@ impl Waku {
             selected,
             pending,
             dormant,
-            None,
             sweep,
+            None,
             self.state.starred_idle_before_unseen,
             self.state.prefer_starred_when_nothing_unread,
         );
@@ -5387,6 +5421,7 @@ impl Waku {
         {
             return false;
         }
+        self.unread_sweep_visited.remove(&session_id);
         self.state
             .unseen_completions
             .insert(session_id, unix_time());

@@ -1373,10 +1373,18 @@ impl GitHubFeatures {
     }
 }
 
+const DEFAULT_TASK_READ_DELAY_SECONDS: u32 = 4;
+
+fn default_task_read_delay_seconds() -> u32 {
+    DEFAULT_TASK_READ_DELAY_SECONDS
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub struct AppSettings {
     pub analytics_enabled: bool,
+    #[serde(default = "default_task_read_delay_seconds")]
+    pub task_read_delay_seconds: u32,
     pub favorite_models: Vec<FavoriteModel>,
     /// Auto routing occupies this slot in the combined favorite order.
     #[serde(default)]
@@ -1749,6 +1757,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             analytics_enabled: default_analytics_enabled(),
+            task_read_delay_seconds: default_task_read_delay_seconds(),
             favorite_models: Vec::new(),
             auto_favorite_position: None,
             auto_favorite_eligible: false,
@@ -2203,6 +2212,8 @@ pub struct PersistedState {
     pub analytics_id: Uuid,
     #[serde(default = "default_analytics_enabled")]
     pub analytics_enabled: bool,
+    #[serde(default = "default_task_read_delay_seconds")]
+    pub task_read_delay_seconds: u32,
     pub projects: Vec<Project>,
     pub sessions: Vec<AgentSession>,
     pub selected_project: Option<Uuid>,
@@ -2960,6 +2971,7 @@ impl PersistedState {
             version: STATE_VERSION,
             analytics_id: Uuid::new_v4(),
             analytics_enabled: true,
+            task_read_delay_seconds: default_task_read_delay_seconds(),
             projects: Vec::new(),
             sessions: Vec::new(),
             selected_project: None,
@@ -3593,6 +3605,7 @@ impl PersistedState {
     fn app_settings(&self) -> AppSettings {
         AppSettings {
             analytics_enabled: self.analytics_enabled,
+            task_read_delay_seconds: self.task_read_delay_seconds,
             favorite_models: self.favorite_models.clone(),
             auto_favorite_position: self.auto_favorite_position,
             auto_favorite_eligible: self.auto_favorite_eligible,
@@ -3793,6 +3806,7 @@ impl PersistedState {
 
     fn apply_app_settings(&mut self, settings: AppSettings) {
         self.analytics_enabled = settings.analytics_enabled;
+        self.task_read_delay_seconds = settings.task_read_delay_seconds;
         self.favorite_models = settings.favorite_models;
         self.auto_favorite_position = settings.auto_favorite_position;
         self.auto_favorite_eligible = settings.auto_favorite_eligible;
@@ -5966,6 +5980,21 @@ mod tests {
         let mut restored = PersistedState::empty();
         restored.apply_app_settings(serde_json::from_value(settings).unwrap());
         assert!(!restored.local_workspace_accent);
+    }
+
+    #[test]
+    fn task_read_delay_defaults_to_four_and_persists_immediate_mode() {
+        let defaults: AppSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(defaults.task_read_delay_seconds, 4);
+
+        let mut state = PersistedState::empty();
+        assert_eq!(state.task_read_delay_seconds, 4);
+        state.task_read_delay_seconds = 0;
+        let settings = serde_json::to_value(state.app_settings()).unwrap();
+        assert_eq!(settings["task_read_delay_seconds"], 0);
+        let mut restored = PersistedState::empty();
+        restored.apply_app_settings(serde_json::from_value(settings).unwrap());
+        assert_eq!(restored.task_read_delay_seconds, 0);
     }
 
     #[test]

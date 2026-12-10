@@ -9320,7 +9320,7 @@ impl Waku {
                             this.right_panel_active_surface = Some(index);
                             this.reveal_right_panel_tab(index);
                             if let Some(session_id) = this.visible_side_chat_id() {
-                                this.mark_panel_employee_seen(session_id, cx);
+                                this.attach_visible_panel_employee(session_id, cx);
                             }
                             if this.right_panel_surfaces.get(index)
                                 == Some(&RightPanelSurface::Diff)

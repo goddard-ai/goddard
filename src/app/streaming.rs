@@ -961,7 +961,11 @@ impl Waku {
                                 .any(|message| message.id == *id && message.turn_id.is_some())
                         })
                 }) {
-                    take_steer_submission(runtime, submission_id, &message);
+                    if take_steer_submission(runtime, submission_id, &message).is_some()
+                        && !hidden
+                    {
+                        self.clear_task_unread(session_id, cx);
+                    }
                     if let Some(session) = self.state.session_mut(session_id) {
                         session.queued_messages.retain(|queued| queued.id != id);
                     }
@@ -1020,7 +1024,11 @@ impl Waku {
                     }
                     return true;
                 }
-                let mut submission = take_steer_submission(runtime, submission_id, &message)
+                let local_submission = take_steer_submission(runtime, submission_id, &message);
+                if local_submission.is_some() {
+                    self.clear_task_unread(session_id, cx);
+                }
+                let mut submission = local_submission
                     .or(queued_submission)
                     .unwrap_or_else(|| ComposerSubmission::plain(message.clone()));
                 if let Some(preview) = preview {

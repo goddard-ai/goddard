@@ -1878,6 +1878,14 @@ settings.sidebar_group_related_tasks:
   en: Group related tasks
 settings.sidebar_group_related_tasks_description:
   en: Keep tasks together in the sidebar when one agent creates another task.
+settings.task_read_delay:
+  en: Mark tasks as read after
+settings.task_read_delay_description:
+  en: Keep a task unread until you view it for this long or send a message.
+settings.task_read_delay_immediate:
+  en: Immediately
+settings.task_read_delay_seconds:
+  en: "%{count} seconds"
 settings.dormant_after:
   en: Dormant after
 settings.dormant_after_description:

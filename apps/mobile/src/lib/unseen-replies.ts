@@ -7,6 +7,22 @@ import {
 
 const STORAGE_KEY = 'waku.mobile.unseen-replies.v1';
 
+const READ_DELAY_KEY = 'waku.mobile.task-read-delay';
+export const DEFAULT_TASK_READ_DELAY_SECONDS = 4;
+
+export async function loadTaskReadDelay(): Promise<number> {
+  await hydratePersistentStorage();
+  const stored = persistentStorageSync()?.getItem(READ_DELAY_KEY);
+  const seconds = stored == null ? NaN : Number(stored);
+  return Number.isInteger(seconds) && seconds >= 0 && seconds <= 15
+    ? seconds
+    : DEFAULT_TASK_READ_DELAY_SECONDS;
+}
+
+export function saveTaskReadDelay(seconds: number): void {
+  persistentStorageSync()?.setItem(READ_DELAY_KEY, String(seconds));
+}
+
 /** sessionId → the newest `last_reply_at` the user has had on screen. The
  * daemon has no read state — like the desktop's `unseen_completions`, the
  * marker is per-device. */
@@ -96,9 +112,7 @@ export function sessionHasUnseenReply(
   );
 }
 
-/** Opening a session marks its newest reply seen. Called on every
- * `last_reply_at` change while it stays on screen, so a turn the user watches
- * finish never earns a dot — only activity after the visit does. */
+/** Advances the watermark through the reply that was read. */
 export function markSessionRepliesSeen(
   daemonAddress: string,
   session: AgentSession,

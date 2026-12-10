@@ -2194,9 +2194,7 @@ impl Waku {
         );
         // The badge describes where ⌘D actually lands — which may be a
         // starred project's seen-but-idle task once the unseen queue is
-        // drained. A live sweep skips its shown sessions in the idle
-        // rotation, and an exhausted sweep previews the fresh-sweep landing
-        // a press would restart onto.
+        // drained. An exhausted sweep previews where the next sweep starts.
         let sweep = self.live_unread_sweep();
         let mut target = sessions::next_attention_target(
             &self.state.sessions,
@@ -2207,8 +2205,8 @@ impl Waku {
             selected,
             pending,
             &dormant,
-            None,
             sweep,
+            None,
             self.state.starred_idle_before_unseen,
             self.state.prefer_starred_when_nothing_unread,
         );

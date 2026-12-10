@@ -2501,6 +2501,7 @@ impl Waku {
                     session_id,
                 )
             {
+                self.unread_sweep_visited.remove(&session_id);
                 self.state
                     .unseen_completions
                     .insert(session_id, unix_time());
@@ -4872,6 +4873,7 @@ impl Waku {
             self.turn_settled_while_visible = Some(session_id);
             return;
         }
+        self.unread_sweep_visited.remove(&session_id);
         self.state
             .unseen_completions
             .insert(session_id, unix_time());
@@ -10186,6 +10188,7 @@ impl Waku {
                 });
                 let sent_configuration = configuration.as_ref().ok().cloned();
                 let hidden = submission.hidden;
+                let unread_at_send = self.state.unseen_completions.get(&session_id).copied();
                 let attachments = submission.attachments.clone();
                 let presentation = (!hidden
                     && (driver_prompt != submission.prompt
@@ -10241,6 +10244,12 @@ impl Waku {
                             .is_some_and(|session| session.active_turn_id() == turn_id);
                         match delivered {
                             Ok(()) => {
+                                if !hidden
+                                    && waku.state.unseen_completions.get(&session_id).copied()
+                                        == unread_at_send
+                                {
+                                    waku.clear_task_unread(session_id, cx);
+                                }
                                 let desired = waku
                                     .state
                                     .sessions

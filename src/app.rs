@@ -2705,12 +2705,8 @@ pub struct Waku {
     /// The session ⌘⇧D is flying to — lets `activate_session` tell the
     /// chain's own landing from an outside selection change.
     sweep_target: Option<Uuid>,
-    /// Every session the current ⌘D sweep has shown — the session each
-    /// press departed plus each landing. While the sweep is live the idle
-    /// rotation skips them, so a drained unread queue walks each non-busy
-    /// task once instead of re-landing on one it just showed; unread
-    /// candidates are never filtered — fresh attention always leads. A
-    /// sweep that has shown everything restarts clean.
+    /// Sessions already shown by the current ⌘D sweep. A new completion
+    /// makes a task eligible again even if the sweep is still live.
     unread_sweep_visited: HashSet<Uuid>,
     /// The last ⌘D press as `unix_time()`. A press more than
     /// `UNREAD_SWEEP_TIMEOUT` after it retires the seen set — the next
@@ -2725,6 +2721,8 @@ pub struct Waku {
     /// keeps draining the attention queue; without the stamp, selection
     /// continues down the sidebar from the departed row's slot instead.
     attention_when_selected: Option<Uuid>,
+    /// Each visible transcript owns one countdown for its current visit.
+    task_read_visits: [Option<(Uuid, u32, gpui::Task<()>)>; 2],
     /// A turn settled while this session was on screen — selected or
     /// pending activation — the other half of that signal. Kept across the
     /// pending activation's landing, cleared when a different session is
@@ -6707,6 +6705,7 @@ impl Waku {
             .detach();
 
             cx.observe_window_activation(window, |this: &mut Self, window, cx| {
+                this.sync_task_read_visits(window, cx);
                 if window.is_window_active() {
                     this.reload_clean_right_panel_file_editors(cx);
                     // The working tree and branch may have moved while another
@@ -7671,6 +7670,7 @@ impl Waku {
                 unread_sweep_at: None,
                 unread_when_selected: None,
                 attention_when_selected: None,
+                task_read_visits: [None, None],
                 turn_settled_while_visible: None,
                 analytics,
                 state,

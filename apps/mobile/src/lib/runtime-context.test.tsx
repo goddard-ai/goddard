@@ -7,8 +7,9 @@ import { renderToStaticMarkup } from 'react-dom/server';
 
 import { daemonKeys, hydrateSession } from './daemon-api';
 import { beginTurn, createSession, queueSubmission } from './mobile-runtime';
+import { markSessionRepliesSeen, sessionHasUnseenReply, unseenReplyWatermarks } from './unseen-replies';
 
-let activeDaemon: { activeProfile: { id: string }; client: WakuClient; phase: 'connected' };
+let activeDaemon: { activeProfile: { id: string; address?: string }; client: WakuClient; phase: 'connected' };
 mock.module('./daemon-context', () => ({ useDaemon: () => activeDaemon }));
 mock.module('expo-crypto', () => ({ randomUUID: () => crypto.randomUUID() }));
 
@@ -26,7 +27,7 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-function fixture(options: { attached?: boolean; provider?: 'codex' | 'claude' } = {}) {
+function fixture(options: { attached?: boolean; provider?: 'codex' | 'claude'; address?: string } = {}) {
   let nextId = 0;
   const clock = {
     nowSeconds: () => 100,
@@ -86,6 +87,7 @@ function fixture(options: { attached?: boolean; provider?: 'codex' | 'claude' } 
             sandbox_experiment_enabled: false, sandbox_default_enabled: false,
             keep_awake: false, qa_branch: 'qa', auto_prompts: [],
             boss_experiment_enabled: false, boss_rotation_disabled: false,
+            counsel_experiment_enabled: false,
             boss_rotation_context_threshold: 0.75, employee_chat_search_days: 3,
             wireframes_experiment_enabled: false,
           } };
@@ -127,7 +129,7 @@ function fixture(options: { attached?: boolean; provider?: 'codex' | 'claude' } 
   } as unknown as WakuClient;
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
   const key = daemonKeys.session('profile', history.id);
-  activeDaemon = { activeProfile: { id: 'profile' }, client, phase: 'connected' };
+  activeDaemon = { activeProfile: { id: 'profile', address: options.address }, client, phase: 'connected' };
   let runtime!: ReturnType<typeof useRuntime>;
   function CaptureRuntime() {
     runtime = useRuntime();
@@ -157,6 +159,29 @@ function fixture(options: { attached?: boolean; provider?: 'codex' | 'claude' } 
 }
 
 describe('mobile runtime history', () => {
+  test('a queued message preserves unread until the daemon accepts a send', async () => {
+    const address = 'wss://read-after-send.example';
+    const f = fixture({ address });
+    const previous = { ...f.history, last_reply_at: 1 };
+    const isUnread = () => sessionHasUnseenReply(f.history, unseenReplyWatermarks(address));
+    await markSessionRepliesSeen(address, previous);
+    f.hydration.resolve(f.history);
+    f.queryClient.setQueryData(f.key, f.history);
+    await f.runtime.sendPrompt(f.history, 'Queued follow-up');
+    await markSessionRepliesSeen(address, previous);
+    expect(isUnread()).toBe(true);
+
+    const idle: AgentSession = {
+      ...f.history,
+      status: 'idle',
+      turns: f.history.turns.map(turn => ({ ...turn, status: 'completed' })),
+    };
+    f.queryClient.setQueryData(f.key, idle);
+    await f.runtime.sendPrompt(idle, 'Send now');
+    await markSessionRepliesSeen(address, previous);
+    expect(isUnread()).toBe(false);
+  });
+
   test('configured late mobile refusal cannot fail a replacement history turn', async () => {
     const f = fixture({ provider: 'claude' });
     const before: AgentSession = { ...f.history, status: 'idle', model: 'selected-model',

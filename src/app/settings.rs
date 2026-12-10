@@ -351,6 +351,7 @@ pub(super) const SETTINGS_SEARCH_TITLES: &[(SettingsPage, &[&str])] = &[
             "settings.update_channel",
             "settings.default_workspace",
             "settings.sidebar_group_related_tasks",
+            "settings.task_read_delay",
             "settings.dormant_after",
             "settings.starred_idle_before_unseen",
             "settings.prefer_starred_when_nothing_unread",
@@ -2210,6 +2211,51 @@ impl Waku {
                 theme,
                 search,
             ),
+            {
+                let delay = self.state.task_read_delay_seconds;
+                let label = |seconds: u32| {
+                    if seconds == 0 {
+                        tr!("settings.task_read_delay_immediate")
+                    } else {
+                        tr!("settings.task_read_delay_seconds", count = seconds)
+                    }
+                };
+                let weak = cx.entity().downgrade();
+                let handle = self.menu_handle("task-read-delay", cx);
+                let selector = dropdown_menu(
+                    MenuChip::new("task-read-delay")
+                        .label(label(delay))
+                        .outlined()
+                        .selected(handle.is_open()),
+                    "task-read-delay-menu",
+                    &handle,
+                    MenuAlign::BelowRight,
+                    move |_| {
+                        [0, 2, 4, 8, 15]
+                            .into_iter()
+                            .map(|seconds| {
+                                let weak = weak.clone();
+                                MenuItem::new(label(seconds), move |_, cx| {
+                                    let _ = weak.update(cx, |this, cx| {
+                                        this.state.task_read_delay_seconds = seconds;
+                                        this.save();
+                                        cx.notify();
+                                    });
+                                })
+                                .selected(seconds == delay)
+                            })
+                            .collect()
+                    },
+                );
+                setting_card(
+                    "icons/hourglass.svg",
+                    tr!("settings.task_read_delay"),
+                    tr!("settings.task_read_delay_description"),
+                    selector,
+                    theme,
+                    search,
+                )
+            },
             {
                 let dormant_after = self.state.dormant_after_days;
                 let weak = cx.entity().downgrade();

@@ -657,6 +657,7 @@ impl Render for Waku {
         if self.qa_window.is_some() {
             return self.render_qa_window(window, cx);
         }
+        self.sync_task_read_visits(window, cx);
         let sidebar_peek = self.settle_sidebar_peek(window, cx);
         // Before anything can early-return (the settings page below), settle
         // whether each native browser webview belongs on screen this frame —

@@ -1,3 +1,4 @@
+import { markSessionRepliesSeen } from './unseen-replies';
 import { useQueryClient } from '@tanstack/react-query';
 import type {
   AgentSession,
@@ -420,6 +421,8 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
         // here; another client's is not, and its message belongs in this
         // transcript just the same — the desktop mirrors it too.
         const pending = pendingSteers.current.get(session.id)?.shift();
+        const daemonAddress = daemon.activeProfile?.address;
+        if (pending && daemonAddress) void markSessionRepliesSeen(daemonAddress, state.current);
         const content = payload.message ?? pending?.providerPrompt;
         if (content) {
           const queuedId = pending?.queuedId ?? (state.current.boss_managed
@@ -603,7 +606,7 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
     if (entries.current.get(session.id) === entry) entry.unsubscribe = teardown;
     else teardown();
     return entry;
-  }, [cacheSession, daemon.activeProfile?.id, daemon.client, drainQueue, persistOrdered, queryClient, removeRuntime, schedulePersist]);
+  }, [cacheSession, daemon.activeProfile?.address, daemon.activeProfile?.id, daemon.client, drainQueue, persistOrdered, queryClient, removeRuntime, schedulePersist]);
 
   const attachSession = useCallback((session: AgentSession): Promise<boolean> => {
     const client = daemon.client;
@@ -727,6 +730,7 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
       startup = { binary: probe.path, cwd: sessionCwd(current, project) };
     }
 
+    const daemonAddress = daemon.activeProfile?.address;
     current = beginTurn(current, prompt, clock, attachments, providerPrompt, hidden);
     // The ids beginTurn gave the turn and its user message ride along with
     // the prompt, so every other client attached to the runtime mirrors the
@@ -791,6 +795,7 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
         current.id,
         runtime.runtimeId,
       );
+      if (!hidden && daemonAddress) void markSessionRepliesSeen(daemonAddress, current);
       setErrors((values) => removeKey(values, current.id));
       return current;
     } catch (cause) {
@@ -816,7 +821,7 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
       try { await managedGoalSettleRef.current?.(failed); } catch { /* retain the provider error */ }
       throw cause;
     }
-  }, [attachSession, cacheSession, daemon.activeProfile?.id, daemon.client, daemon.phase, loadFullSession, persistOrdered, queryClient, removeRuntime, subscribe]);
+  }, [attachSession, cacheSession, daemon.activeProfile?.address, daemon.activeProfile?.id, daemon.client, daemon.phase, loadFullSession, persistOrdered, queryClient, removeRuntime, subscribe]);
 
   useEffect(() => {
     sendPromptRef.current = sendPrompt;

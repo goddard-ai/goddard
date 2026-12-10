@@ -5,12 +5,14 @@ import { MenuView, type MenuAction } from '@expo/ui/community/menu';
 import {
   router,
   Stack,
+  useFocusEffect,
   type NativeStackHeaderItem,
   type NativeStackNavigationOptions,
 } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
+  AppState,
   Platform,
   Pressable,
   StyleSheet,
@@ -64,7 +66,7 @@ import {
   forkableTurnIds,
   rewindableTurnIds,
 } from '@/lib/session-presentation';
-import { markSessionRepliesSeen } from '@/lib/unseen-replies';
+import { loadTaskReadDelay, markSessionRepliesSeen, saveTaskReadDelay } from '@/lib/unseen-replies';
 
 const SURFACE_MENU_COMMANDS = [
   { id: 'terminal', title: 'Terminal', symbol: 'terminal' },
@@ -75,6 +77,7 @@ const SURFACE_MENU_COMMANDS = [
 ] as const;
 
 const TASK_MENU_COMMANDS = [
+  { id: 'read-delay', title: 'Task read delay', symbol: 'hourglass', destructive: false },
   { id: 'rename', title: 'Rename task', symbol: 'pencil', destructive: false },
   {
     id: 'copy-last-response',
@@ -158,15 +161,46 @@ export function SessionView({
     // started the runtime after this screen mounted).
   }, [daemon.phase, runtime.attachSession, session?.id, running]);
 
-  // The drawer's new-content dot tracks `last_reply_at` against the newest
-  // stamp the user has had on screen; keep that watermark current for as
-  // long as this transcript is showing.
   const daemonAddress = daemon.activeProfile?.address;
+  const [taskReadDelay, setTaskReadDelay] = useState<number>();
+  const visibleSessionId = session?.id === mountedTranscriptSessionId ? session?.id : undefined;
+  const readVisitReady = useRef(false);
+  useFocusEffect(useCallback(() => {
+    if (!visibleSessionId || !daemonAddress) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let stopped = false;
+    let visit = 0;
+    const updateVisit = async (state: typeof AppState.currentState) => {
+      clearTimeout(timer);
+      readVisitReady.current = false;
+      const generation = ++visit;
+      if (state !== 'active') return;
+      const seconds = taskReadDelay ?? await loadTaskReadDelay();
+      if (stopped || generation !== visit) return;
+      const markRead = () => {
+        const current = sessionRef.current;
+        if (AppState.currentState !== 'active' || current?.id !== visibleSessionId) return;
+        readVisitReady.current = true;
+        void markSessionRepliesSeen(daemonAddress, current);
+      };
+      if (seconds === 0) markRead();
+      else timer = setTimeout(markRead, seconds * 1000);
+    };
+    const subscription = AppState.addEventListener('change', updateVisit);
+    void updateVisit(AppState.currentState);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      readVisitReady.current = false;
+      subscription.remove();
+    };
+  }, [daemonAddress, taskReadDelay, visibleSessionId]));
+
   useEffect(() => {
-    if (session && daemonAddress) {
+    if (readVisitReady.current && daemonAddress && session?.id === visibleSessionId && session) {
       void markSessionRepliesSeen(daemonAddress, session);
     }
-  }, [daemonAddress, session?.id, session?.last_reply_at]);
+  }, [daemonAddress, session?.id, session?.last_reply_at, visibleSessionId]);
 
   // Transient task chrome belongs to one session. A route reuse must not show
   // the previous task's file, review, or terminal surface.
@@ -323,6 +357,19 @@ export function SessionView({
         compactSession();
       } else if (command === 'rollback') {
         confirmRollback();
+      } else if (command === 'read-delay') {
+        Alert.alert(
+          'Task read delay',
+          'Choose how long to view a task before it is marked read.',
+          [0, 4, 8].map((seconds) => ({
+            text: seconds === 0 ? 'Immediately' : `${seconds} seconds`,
+            onPress: () => {
+              void loadTaskReadDelay().then(() => saveTaskReadDelay(seconds));
+              setTaskReadDelay(seconds);
+            },
+          })),
+          { cancelable: true },
+        );
       } else if (command === 'reload') {
         void queryRef.current.refetch();
       } else if (command === 'delete') {
