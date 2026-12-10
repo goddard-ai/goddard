@@ -2167,7 +2167,7 @@ impl Waku {
             self.set_workspace_base_branch(workspace, base, cx);
         }
         if let Some(workspace) = new_chat_workspace {
-            self.create_task_in_directory(workspace, false, window, cx);
+            self.create_conflict_resolution_task(workspace, cx);
         }
         let focus = self.composer_focus(cx);
         window.focus(&focus, cx);
@@ -2191,10 +2191,8 @@ impl Waku {
         if let SyncConflict::Rebase { base, .. } = &conflict {
             self.set_workspace_base_branch(&workspace, base, cx);
         }
-        self.create_task_in_directory_unfocused(workspace, false, cx);
-        if let Some(submission) = self.submission_with_attachments(&prompt, cx)
-            && let Some(session_id) = self.state.selected_session
-        {
+        let session_id = self.create_conflict_resolution_task(workspace, cx);
+        if let Some(submission) = self.submission_with_attachments(&prompt, cx) {
             self.submit_composer_submission_to(session_id, submission, cx);
             return;
         }

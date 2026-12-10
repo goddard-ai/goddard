@@ -1,0 +1,1 @@
+- Sync branch opens conflict-resolution tasks in the checkout where Git paused, even when new tasks default to a worktree.

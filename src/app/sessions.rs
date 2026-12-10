@@ -4494,21 +4494,30 @@ impl Waku {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.create_task_in_directory_unfocused(path, incognito, cx);
+        self.settings_page = None;
+        let project_id = self.task_project_for_directory(path);
+        if incognito {
+            self.create_incognito_session_for(project_id, self.state.last_provider, cx);
+        } else {
+            self.create_session_for(project_id, self.state.last_provider, cx);
+        }
         let focus = self.composer_focus(cx);
         window.focus(&focus, cx);
     }
 
-    /// `create_task_in_directory` minus the composer focus — background
-    /// completion handlers have no window to focus through.
-    pub(super) fn create_task_in_directory_unfocused(
+    /// Start a fresh task in the checkout that owns a stopped Git operation.
+    pub(super) fn create_conflict_resolution_task(
         &mut self,
         path: PathBuf,
-        incognito: bool,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Uuid {
         self.settings_page = None;
-        let project_id = match self
+        let project_id = self.task_project_for_directory(path);
+        self.create_fresh_local_session_for(project_id, self.state.last_provider, cx)
+    }
+
+    fn task_project_for_directory(&mut self, path: PathBuf) -> Uuid {
+        match self
             .state
             .projects
             .iter()
@@ -4524,11 +4533,6 @@ impl Waku {
                 Project::resolve_display_names(&mut self.state.projects);
                 project_id
             }
-        };
-        if incognito {
-            self.create_incognito_session_for(project_id, self.state.last_provider, cx);
-        } else {
-            self.create_session_for(project_id, self.state.last_provider, cx);
         }
     }
 
