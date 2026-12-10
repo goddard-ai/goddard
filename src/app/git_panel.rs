@@ -1811,6 +1811,26 @@ impl Waku {
         .detach();
     }
 
+    pub(super) fn can_land_composer_session(&self) -> bool {
+        self.git_panel_operation.is_none()
+            && self.composer_session().is_some_and(|session| {
+                matches!(&session.workspace, SessionWorkspace::Worktree { .. })
+                    && self.workspace_path_for_session(session).is_some()
+            })
+    }
+
+    pub(super) fn land_changes_action(
+        &mut self,
+        _: &LandChanges,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.can_land_composer_session() {
+            self.settings_page = None;
+            self.land_composer_session(PullStrategy::Rebase, cx);
+        }
+    }
+
     /// `/land` in the composer: land the session the composer answers to —
     /// the big-picture target while that overlay is open. One transcript row
     /// carries progress and remains as the outcome or conflict receipt.

@@ -91,6 +91,7 @@ actions!(
         ToggleSidebar,
         ToggleRightPanel,
         ToggleGitPanel,
+        LandChanges,
         ToggleCommandPalette,
         SavePromptAsTemplate,
         DoubleCheck,

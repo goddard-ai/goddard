@@ -100,6 +100,7 @@ use crate::{
     SwitchProjectForward, SwitchTaskBackward, SwitchTaskForward, SyncBranch, ToggleAutomationsPage,
     ToggleBigPicture, ToggleBranchPicker, ToggleCommandPalette, ToggleEmployeeAttention,
     ToggleEnvironment, ToggleFileFinder, ToggleFindCaseSensitive, ToggleFindRegex,
+    LandChanges,
     ToggleFindWholeWord, ToggleFpsCounter, ToggleFullScreen, ToggleGitPanel, ToggleInboxPage,
     ToggleModelPicker, ToggleProjectsPage, ToggleRightPanel, ToggleRuntimeModePicker,
     ToggleSessionPin, ToggleSidebar, ToggleTerminalMaximize, ToggleTerminals, ToggleUsagePanel,

@@ -3234,12 +3234,7 @@ impl Waku {
         // Same gate as the composer's `/land`: the session the composer
         // answers to runs in a worktree — local checkouts have no base to
         // land on — and no panel operation is already running.
-        if self.git_panel_operation.is_none()
-            && self.composer_session().is_some_and(|session| {
-                matches!(&session.workspace, SessionWorkspace::Worktree { .. })
-                    && self.workspace_path_for_session(session).is_some()
-            })
-        {
+        if self.can_land_composer_session() {
             let mut item = CommandPaletteItem::command(
                 display_section(PaletteSection::Suggested),
                 tr!("command_palette.land_changes"),
@@ -6841,8 +6836,7 @@ impl Waku {
                 }
             }
             PaletteAction::LandChanges => {
-                self.settings_page = None;
-                self.land_composer_session(waku_client::git::PullStrategy::Rebase, cx);
+                self.land_changes_action(&crate::LandChanges, window, cx);
             }
             PaletteAction::RebaseWorktree { workspace, base } => {
                 self.settings_page = None;

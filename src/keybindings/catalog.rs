@@ -734,6 +734,15 @@ pub static COMMANDS: &[CommandDescriptor] = &[
         builtin_label: None,
     },
     CommandDescriptor {
+        id: "git.land_changes",
+        action: || Box::new(crate::LandChanges),
+        title_key: "command_palette.land_changes",
+        title_index: None,
+        category: C::Git,
+        editability: EDITABLE,
+        builtin_label: None,
+    },
+    CommandDescriptor {
         id: "git.search_commits",
         action: || Box::new(crate::app::FocusCommitSearch),
         title_key: "git_panel.search_commits",
