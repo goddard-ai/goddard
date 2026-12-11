@@ -54,7 +54,9 @@ export default function Home() {
 
     let active = true
     let latestRefresh = 0
-    const client = new WakuClient({ address: daemonConfig.address, token: daemonConfig.token })
+    // This shell currently performs RPC reads only. Enable runtime events when
+    // the task-view subscription and snapshot/replay handoff are implemented.
+    const client = new WakuClient({ address: daemonConfig.address, token: daemonConfig.token, receiveRuntimeEvents: false })
     positions.current.clear()
     setTaskState(null)
     setWorkspaceError(null)
