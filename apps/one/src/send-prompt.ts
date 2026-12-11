@@ -2,7 +2,9 @@ import {
   promptConfigurationForSession,
   reconcileSavedSession,
   sameSessionRuntimeOptions,
+  attachmentPromptToken,
   type AgentSession,
+  type MessageAttachment,
   type QueuedMessage,
   type WakuClient,
 } from '@waku/client'
@@ -17,8 +19,11 @@ export async function sendPrompt(
   observe: () => Promise<void>,
   queued?: QueuedMessage,
   prepared?: { turnId: string; messageId: string },
+  attachments: MessageAttachment[] = [],
 ) {
-  const prompt = text.trim()
+  const prompt = queued
+    ? text.trim()
+    : [text.trim(), attachments.map(attachmentPromptToken).join(' ')].filter(Boolean).join(' ')
   if (!prompt) throw new Error('Enter a message first.')
   const hydrated = await client.request({ type: 'hydrateSession', sessionId: selected.id })
   if (hydrated.type !== 'session' || !hydrated.session) throw new Error('Could not load the task.')
@@ -176,7 +181,7 @@ export async function sendPrompt(
         turnId: prepared?.turnId ?? crypto.randomUUID(),
         messageId: prepared?.messageId ?? queued?.id ?? crypto.randomUUID(),
         hidden: false,
-        attachments: queued?.attachments ?? [],
+        attachments: queued?.attachments ?? attachments,
         presentation: queued
           ? {
               content: queued.content,
@@ -184,7 +189,9 @@ export async function sendPrompt(
               atoms: queued.atoms ?? [],
               fromDurableQueue: true,
             }
-          : null,
+          : attachments.length
+            ? { content: prompt, displayContent: text.trim(), atoms: [], fromDurableQueue: false }
+            : null,
       },
       task.id,
       runtimeId,

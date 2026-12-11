@@ -1,6 +1,16 @@
-import { cva } from '../styled-system/css/index.mjs'
+import { css, cva } from '../styled-system/css/index.mjs'
 
 export default {
+  attachments: css({ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '6px' }),
+  attachment: css({
+    display: 'flex',
+    alignItems: 'center',
+    gap: '5px',
+    padding: '4px 7px',
+    border: '1px solid var(--hairline)',
+    borderRadius: '8px',
+    color: 'var(--text-secondary)',
+  }),
   copyButton: cva({
     base: {
       display: 'flex',

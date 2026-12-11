@@ -1,4 +1,10 @@
-import type { AgentSession, ProviderKind, WakuClient } from '@waku/client'
+import {
+  attachmentPromptToken,
+  type AgentSession,
+  type MessageAttachment,
+  type ProviderKind,
+  type WakuClient,
+} from '@waku/client'
 
 export function newTask(projectId: string, provider: ProviderKind = 'codex'): AgentSession {
   const now = Math.floor(Date.now() / 1000)
@@ -31,7 +37,11 @@ export function newTask(projectId: string, provider: ProviderKind = 'codex'): Ag
 }
 
 /** Persist the first turn so the daemon owns the task before provider startup. */
-export function prepareNewTask(draft: AgentSession, text: string) {
+export function prepareNewTask(
+  draft: AgentSession,
+  text: string,
+  attachments: MessageAttachment[] = [],
+) {
   const now = Math.floor(Date.now() / 1000)
   const turnId = crypto.randomUUID()
   const messageId = crypto.randomUUID()
@@ -45,9 +55,11 @@ export function prepareNewTask(draft: AgentSession, text: string) {
         id: messageId,
         turn_id: turnId,
         role: 'user',
-        content: text.trim(),
-        display_content: null,
-        attachments: [],
+        content: [text.trim(), attachments.map(attachmentPromptToken).join(' ')]
+          .filter(Boolean)
+          .join(' '),
+        display_content: attachments.length ? text.trim() : null,
+        attachments,
         created_at: now,
         streaming: false,
       },
@@ -65,7 +77,7 @@ export function prepareNewTask(draft: AgentSession, text: string) {
       },
     ],
   }
-  return { task: prepared, turnId, messageId, text: text.trim() }
+  return { task: prepared, turnId, messageId, text: text.trim(), attachments }
 }
 
 export async function activateNewTask(

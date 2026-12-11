@@ -1,8 +1,10 @@
 import {
   promptConfigurationForSession,
+  attachmentPromptToken,
   sessionAcceptsImmediateSteer,
   type AgentSession,
   type QueuedMessage,
+  type MessageAttachment,
   type WakuClient,
 } from '@waku/client'
 import { proxy, readonly } from 'onyxia/valtio'
@@ -15,7 +17,7 @@ type State = {
   setClient(client: WakuClient | null): void
   scan(tasks: readonly AgentSession[]): void
   refresh(taskId: string): Promise<void>
-  enqueue(task: AgentSession, text: string): Promise<void>
+  enqueue(task: AgentSession, text: string, attachments?: MessageAttachment[]): Promise<void>
   remove(taskId: string, id: string): Promise<void>
   steer(taskId: string, id: string): Promise<void>
   retry(taskId: string): void
@@ -133,14 +135,18 @@ export function createFollowUpStore(
     }
   }
 
-  async function enqueue(task: AgentSession, text: string) {
+  async function enqueue(task: AgentSession, text: string, attachments: MessageAttachment[] = []) {
     const current = client
     if (!current) throw new Error('The daemon is disconnected.')
     if (task.incognito || task.boss_managed)
       throw new Error('Follow-ups for this task are not available yet.')
     const message: QueuedMessage = {
       id: crypto.randomUUID(),
-      content: text.trim(),
+      content: [text.trim(), attachments.map(attachmentPromptToken).join(' ')]
+        .filter(Boolean)
+        .join(' '),
+      display_content: attachments.length ? text.trim() : null,
+      attachments,
       configuration: promptConfigurationForSession(task),
       source: 'user',
       durable: true,

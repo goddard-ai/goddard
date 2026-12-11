@@ -1,6 +1,16 @@
 import { cva, css } from '../styled-system/css/index.mjs'
 
 export default {
+  attachments: css({ display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '8px' }),
+  attachment: css({
+    display: 'flex',
+    alignItems: 'center',
+    gap: '5px',
+    padding: '4px 6px',
+    border: '1px solid var(--hairline)',
+    borderRadius: '8px',
+    color: 'var(--text-secondary)',
+  }),
   sendButton: cva({
     base: {
       border: '1px solid var(--hairline)',

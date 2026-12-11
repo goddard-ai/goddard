@@ -9,6 +9,7 @@ import {
   type PendingPermission,
   type PendingUserInput,
   type QueuedMessage,
+  type MessageAttachment,
   type ProviderKind,
   type ResponsePayload,
 } from '@waku/client'
@@ -34,6 +35,7 @@ import { addProject } from './projects'
 import { createCheckpointCoordinator } from './checkpoint-coordinator'
 import { createUnseenReplies, hasUnseenReply } from './unseen-replies'
 import { TaskStatus, taskStatusLabel } from './task-status'
+import { pickAttachments } from './attachments'
 import { ModelOptions } from './model-options'
 import { TranscriptView } from './transcript-view'
 import type { SavedTranscript } from './transcript-data'
@@ -109,6 +111,7 @@ export default function Home() {
     turnId: string
     messageId: string
     text: string
+    attachments: MessageAttachment[]
     saved: boolean
     uncertain: boolean
   } | null>(null)
@@ -785,6 +788,13 @@ export default function Home() {
             task={selectedTask}
             store={drafts$}
             draftProjectId={draftTask?.id === selectedTask.id ? draftTask.project_id : undefined}
+            pick={async () => {
+              if (!connectedClient) throw new Error('The daemon is disconnected.')
+              const attachments = await pickAttachments(connectedClient)
+              if (connectedClientRef.current !== connectedClient)
+                throw new Error('The daemon connection changed. Attach the files again.')
+              return attachments
+            }}
             stop={async (task) => {
               if (!connectedClient) throw new Error('The daemon is disconnected.')
               const attached = await connectedClient.request({ type: 'attachSession' }, task.id)
@@ -798,16 +808,25 @@ export default function Home() {
               if (response.type !== 'ack') throw new Error('The daemon did not acknowledge stop.')
               refreshWorkspace.current?.()
             }}
-            send={async (task, text) => {
+            send={async (task, text, attachments) => {
               if (!connectedClient) throw new Error('The daemon is disconnected.')
               if (draftTask?.id === task.id) {
                 let prepared = preparedDraft.current
-                if (prepared && (prepared.task.id !== task.id || prepared.text !== text.trim()))
+                if (
+                  prepared &&
+                  (prepared.task.id !== task.id ||
+                    prepared.text !== text.trim() ||
+                    JSON.stringify(prepared.attachments) !== JSON.stringify(attachments))
+                )
                   throw new Error(
                     'The task has already been started with another message; open it to continue.',
                   )
                 if (!prepared) {
-                  prepared = { ...prepareNewTask(task, text), saved: false, uncertain: false }
+                  prepared = {
+                    ...prepareNewTask(task, text, attachments),
+                    saved: false,
+                    uncertain: false,
+                  }
                   preparedDraft.current = prepared
                 }
                 if (prepared.uncertain)
@@ -829,6 +848,7 @@ export default function Home() {
                     },
                     undefined,
                     prepared,
+                    attachments,
                   )
                 } catch (cause) {
                   if (cause instanceof PromptDeliveryUncertainError) {
@@ -852,12 +872,21 @@ export default function Home() {
               if (
                 ['connecting', 'working', 'waiting', 'background'].includes(current.session.status)
               ) {
-                await followUps$.enqueue(current.session, text)
+                await followUps$.enqueue(current.session, text, attachments)
                 return
               }
-              await sendPrompt(connectedClient, task, text, async () => {
-                if (selectedTaskRef.current?.id === task.id) await live$.open(connectedClient, task)
-              })
+              await sendPrompt(
+                connectedClient,
+                task,
+                text,
+                async () => {
+                  if (selectedTaskRef.current?.id === task.id)
+                    await live$.open(connectedClient, task)
+                },
+                undefined,
+                undefined,
+                attachments,
+              )
               refreshWorkspace.current?.()
               if (selectedTaskRef.current?.id === task.id) void transcript$.retry(connectedClient)
             }}

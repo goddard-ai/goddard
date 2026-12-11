@@ -1,4 +1,4 @@
-import type { AgentSession, ComposerDraft, WakuClient } from '@waku/client'
+import type { AgentSession, ComposerDraft, ComposerDraftAttachment, WakuClient } from '@waku/client'
 import { proxy, readonly } from 'onyxia/valtio'
 import { loadTaskDrafts, saveTaskDraft } from './composer-drafts'
 
@@ -18,6 +18,7 @@ type DraftState = {
   setClient(client: WakuClient | null): void
   load(): Promise<void>
   edit(task: Task, text: string): void
+  setAttachments(task: Task, attachments: ComposerDraftAttachment[]): void
   clearSubmitted(task: Task, version: number): void
   save(task: Task): Promise<void>
 }
@@ -34,6 +35,7 @@ export function createComposerDraftStore(initialClient: WakuClient | null = null
     setClient,
     load,
     edit,
+    setAttachments,
     clearSubmitted,
     save,
   })
@@ -112,11 +114,17 @@ export function createComposerDraftStore(initialClient: WakuClient | null = null
   function clearSubmitted(task: Task, version: number) {
     const slot = state$.drafts[task.id]
     if (!slot || slot.version !== version) return
-    slot.draft = { ...slot.draft, text: '' }
+    slot.draft = { ...slot.draft, text: '', attachments: [] }
     slot.version++
     slot.dirty = true
     slot.error = null
     void save(task).catch(() => {})
+  }
+
+  function setAttachments(task: Task, attachments: ComposerDraftAttachment[]) {
+    const text = state$.drafts[task.id]?.draft.text ?? ''
+    edit(task, text)
+    state$.drafts[task.id]!.draft = { ...state$.drafts[task.id]!.draft, attachments }
   }
 
   function save(task: Task): Promise<void> {

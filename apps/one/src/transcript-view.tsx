@@ -249,6 +249,29 @@ export function TranscriptView({
           <div className="transcript-message">
             <Markdown source={content} />
           </div>
+          {!!row.message.attachments?.length && (
+            <div className={styles.attachments}>
+              {row.message.attachments.map((attachment, index) => (
+                <span className={styles.attachment} key={`${attachment.path}-${index}`}>
+                  <svg
+                    width="12"
+                    height="12"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" />
+                    <path d="M14 2v6h6" />
+                  </svg>
+                  {attachment.name}
+                </span>
+              ))}
+            </div>
+          )}
           {(canCopyMessage(row.message, row.partial) || responseCopies.has(row.message.id)) && (
             <CopyMessage content={responseCopies.get(row.message.id) ?? content} />
           )}

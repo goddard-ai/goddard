@@ -1,5 +1,5 @@
 import styles from './composer.style'
-import type { AgentSession } from '@waku/client'
+import type { AgentSession, MessageAttachment } from '@waku/client'
 import { TextArea } from 'one/ui'
 import { useSnapshot } from 'onyxia/valtio'
 import { useEffect, useRef, useState } from 'react'
@@ -16,21 +16,24 @@ export function Composer({
   send,
   stop,
   draftProjectId,
+  pick,
 }: {
   task: AgentSession
   store: Store
-  send: (task: AgentSession, text: string) => Promise<void>
+  send: (task: AgentSession, text: string, attachments: MessageAttachment[]) => Promise<void>
   stop: (task: AgentSession) => Promise<void>
+  pick: () => Promise<MessageAttachment[]>
   draftProjectId?: string
 }) {
   const state = useSnapshot(store)
   const [sending, setSending] = useState(false)
   const [sendError, setSendError] = useState<string | null>(null)
   const [stopping, setStopping] = useState(false)
+  const [picking, setPicking] = useState(false)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const draftTarget = draftProjectId ? { id: `new:${draftProjectId}`, draftProjectId } : task
   const slot = state.drafts[draftTarget.id]
-  const rich = Boolean(slot?.draft.attachments?.length || slot?.draft.annotations?.length)
+  const rich = Boolean(slot?.draft.annotations?.length)
   const editable = (state.status === 'ready' || state.status === 'disabled') && !rich
   const busy =
     task.status === 'connecting' ||
@@ -45,7 +48,7 @@ export function Composer({
     [store, task.id],
   )
   const message = rich
-    ? 'This draft contains attachments or annotations that are not available here yet.'
+    ? 'This draft contains annotations that are not available here yet.'
     : state.status === 'error'
       ? state.error
       : slot?.error
@@ -54,13 +57,21 @@ export function Composer({
           ? 'Draft synchronization is disabled.'
           : null
   async function submit() {
-    if (!slot || !slot.draft.text?.trim() || !editable || sending) return
+    if (
+      !slot ||
+      (!slot.draft.text?.trim() && !slot.draft.attachments?.length) ||
+      !editable ||
+      sending ||
+      picking
+    )
+      return
     const version = slot.version
-    const text = slot.draft.text
+    const text = slot.draft.text ?? ''
+    const attachments = [...(slot.draft.attachments ?? [])] as MessageAttachment[]
     setSending(true)
     setSendError(null)
     try {
-      await send(task, text)
+      await send(task, text, attachments)
       store.clearSubmitted(draftTarget, version)
     } catch (cause) {
       setSendError(cause instanceof Error ? cause.message : 'Could not send the message.')
@@ -71,6 +82,56 @@ export function Composer({
   return (
     <div className={styles.root}>
       <div className={styles.surface}>
+        {!!slot?.draft.attachments?.length && (
+          <div className={styles.attachments}>
+            {slot.draft.attachments.map((attachment, index) => (
+              <div className={styles.attachment} key={`${attachment.path}-${index}`}>
+                <svg
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" />
+                  <path d="M14 2v6h6" />
+                </svg>
+                <span>{attachment.name}</span>
+                <button
+                  className="retry-button"
+                  type="button"
+                  aria-label={`Remove ${attachment.name}`}
+                  disabled={!editable}
+                  onClick={() => {
+                    const current = store.drafts[draftTarget.id]?.draft.attachments ?? []
+                    store.setAttachments(
+                      draftTarget,
+                      current.filter((_, i) => i !== index),
+                    )
+                    void store.save(draftTarget).catch(() => {})
+                  }}
+                >
+                  <svg
+                    width="12"
+                    height="12"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    aria-hidden="true"
+                  >
+                    <path d="m6 6 12 12M18 6 6 18" />
+                  </svg>
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
         <TextArea
           aria-label="Message"
           value={slot?.draft.text ?? ''}
@@ -109,6 +170,40 @@ export function Composer({
           </div>
         )}
         <div className={styles.actions}>
+          <SendButton
+            type="button"
+            aria-label="Attach files"
+            disabled={!editable || picking}
+            onClick={() => {
+              setPicking(true)
+              setSendError(null)
+              void pick()
+                .then((attachments) => {
+                  if (!attachments.length) return
+                  const current = store.drafts[draftTarget.id]?.draft.attachments ?? []
+                  store.setAttachments(draftTarget, [...current, ...attachments])
+                  void store.save(draftTarget).catch(() => {})
+                })
+                .catch((cause) =>
+                  setSendError(cause instanceof Error ? cause.message : 'Could not attach files.'),
+                )
+                .finally(() => setPicking(false))
+            }}
+          >
+            <svg
+              width="15"
+              height="15"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="m16 6-8.414 8.586a2 2 0 0 0 2.829 2.829l8.414-8.586a4 4 0 1 0-5.657-5.657l-8.379 8.551a6 6 0 1 0 8.485 8.485l8.379-8.551" />
+            </svg>
+          </SendButton>
           {busy && (
             <SendButton
               type="button"
@@ -133,7 +228,12 @@ export function Composer({
           )}
           <SendButton
             type="button"
-            disabled={!editable || sending || !slot?.draft.text?.trim()}
+            disabled={
+              !editable ||
+              sending ||
+              picking ||
+              (!slot?.draft.text?.trim() && !slot?.draft.attachments?.length)
+            }
             onClick={() => {
               void submit()
             }}
