@@ -5,6 +5,7 @@ import { useSnapshot } from 'onyxia/valtio'
 import { createTranscriptStore } from '../src/transcript-store'
 import { createDaemonConnection } from '../src/daemon-connection'
 import { externalDaemonConfig } from '../src/daemon-config'
+import { sidebarTaskVisible } from '../src/sidebar-tasks'
 import { TranscriptView } from '../src/transcript-view'
 import type { SavedTranscript } from '../src/transcript-data'
 import type { TranscriptPosition } from '../src/transcript-position'
@@ -101,6 +102,7 @@ export default function Home() {
   const tasksByProject = useMemo(() => {
     const grouped = new Map<string, TaskState['sessions']>()
     for (const session of taskState?.sessions ?? []) {
+      if (!sidebarTaskVisible(session)) continue
       const tasks = grouped.get(session.project_id) ?? []
       tasks.push(session)
       grouped.set(session.project_id, tasks)
