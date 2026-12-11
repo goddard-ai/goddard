@@ -37,9 +37,10 @@ bun run --filter @waku/one build
 The macOS app is written to
 `apps/one/.one/native/macos/Goddard.app`.
 
-Onyxia's Panda recipes can be generated with `bun run --filter @waku/one styles`.
-The generated files are ignored; the existing shell has not yet been migrated
-to those recipes. The package is pinned to `1.0.0-beta.6` because the published
+Onyxia's Panda styles are generated automatically for `dev`, `check`, and
+`build`, or manually with `bun run --filter @waku/one styles`. Generated files
+are ignored. The shell is being migrated to the recipes incrementally. The
+package is pinned to `1.0.0-beta.6` because the published
 beta.5 package does not export the Panda preset present in the local checkout.
 
 For local development, run `bun run --filter @waku/one dev`. To attach it to

@@ -4,6 +4,7 @@ import { useSnapshot } from 'onyxia/valtio'
 import { createTranscriptStore } from '../src/transcript-store'
 import { TranscriptView } from '../src/transcript-view'
 import type { SavedTranscript } from '../src/transcript-data'
+import '../styled-system/styles.css'
 import './global.css'
 
 type TaskState = Extract<ResponsePayload, { type: 'taskState' }>

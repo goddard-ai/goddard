@@ -7,6 +7,18 @@ import type { SavedTranscript } from './transcript-data'
 import { transcriptRows, type TranscriptRow } from './transcript-rows'
 import { utf8Length } from './utf8'
 import { assistantCopies, canCopyMessage } from './message-copy'
+import { createButton } from 'onyxia/pandacss'
+import { cva } from '../styled-system/css/index.mjs'
+
+const CopyButton = createButton(cva({
+  base: {
+    display: 'flex', alignItems: 'center', justifyContent: 'center',
+    width: '27px', height: '27px', padding: '0', border: '0', borderRadius: '10px',
+    background: 'transparent', color: 'var(--text-ghost)', cursor: 'default',
+    _hover: { background: 'var(--selected)' },
+    _focusVisible: { outline: '2px solid var(--accent)' },
+  },
+}))
 
 function CopyMessage({ content }: { content: string }) {
   const [state, setState] = useState<'idle' | 'copied' | 'error'>('idle')
@@ -15,14 +27,14 @@ function CopyMessage({ content }: { content: string }) {
     const timer = setTimeout(() => setState('idle'), 2000)
     return () => clearTimeout(timer)
   }, [state])
-  return <button className="message-copy" type="button" aria-label={state === 'copied' ? 'Copied' : 'Copy message'} onClick={() => {
+  return <CopyButton className="message-copy" type="button" aria-label={state === 'copied' ? 'Copied' : 'Copy message'} onClick={() => {
     void One.Clipboard.setString(content).then((copied) => setState(copied ? 'copied' : 'error'), () => setState('error'))
   }}>
     {state === 'copied'
       ? <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5" /></svg>
       : <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2" ry="2" /><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" /></svg>}
     {state === 'error' && <span role="status">Could not copy message</span>}
-  </button>
+  </CopyButton>
 }
 
 export function TranscriptView({ data, onEarlier, loadingEarlier, error, onMoreMessage, onMoreActivity, loadingPayload }: {

@@ -221,7 +221,4 @@ button {
 .activity-group-items { margin-left: 6px; padding-left: 12px; border-left: 1px solid var(--hairline); }
 .activity-detail { padding: 6px 0; }
 .activity-detail pre { white-space: pre-wrap; overflow-wrap: anywhere; }
-.message-copy { display: flex; align-items: center; justify-content: center; width: 27px; height: 27px; padding: 0; border: 0; border-radius: 10px; background: transparent; color: var(--text-ghost); cursor: default; }
 .message-copy svg { width: 14px; height: 14px; }
-.message-copy:hover { background: var(--selected); }
-.message-copy:focus-visible { outline: 2px solid var(--accent); }
