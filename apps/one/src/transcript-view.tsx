@@ -1,3 +1,4 @@
+import styles from './transcript-view.style'
 import {
   activityDisclosureSections,
   activityDisplayTitle,
@@ -14,28 +15,9 @@ import type { LiveTranscript } from './live-transcript'
 import { utf8Length } from './utf8'
 import { assistantCopies, canCopyMessage } from './message-copy'
 import { createButton } from 'onyxia/pandacss'
-import { cva } from '../styled-system/css/index.mjs'
 import { capturePosition, positionIndex, type TranscriptPosition } from './transcript-position'
 
-const CopyButton = createButton(
-  cva({
-    base: {
-      display: 'flex',
-      alignItems: 'center',
-      justifyContent: 'center',
-      width: '27px',
-      height: '27px',
-      padding: '0',
-      border: '0',
-      borderRadius: '10px',
-      background: 'transparent',
-      color: 'var(--text-ghost)',
-      cursor: 'default',
-      _hover: { background: 'var(--selected)' },
-      _focusVisible: { outline: '2px solid var(--accent)' },
-    },
-  }),
-)
+const CopyButton = createButton(styles.copyButton)
 
 function CopyMessage({ content }: { content: string }) {
   const [state, setState] = useState<'idle' | 'copied' | 'error'>('idle')

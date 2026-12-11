@@ -1,6 +1,6 @@
+import styles from './follow-up-list.style'
 import type { QueuedMessage } from '@waku/client'
 import { useState } from 'react'
-import { css } from '../styled-system/css/index.mjs'
 
 export function FollowUpList({
   messages,
@@ -17,31 +17,10 @@ export function FollowUpList({
   const [localError, setLocalError] = useState<string | null>(null)
   if (!messages.length && !error && !localError) return null
   return (
-    <section
-      aria-label="Queued messages"
-      className={css({
-        width: '100%',
-        maxWidth: '800px',
-        marginInline: 'auto',
-        padding: '0 20px 8px',
-      })}
-    >
+    <section aria-label="Queued messages" className={styles.root}>
       {messages.map((message) => (
-        <div
-          key={message.id}
-          className={css({
-            display: 'flex',
-            gap: '8px',
-            alignItems: 'center',
-            padding: '8px 12px',
-            border: '1px solid var(--hairline)',
-            borderRadius: '10px',
-            background: 'var(--raised)',
-          })}
-        >
-          <div className={css({ flex: 1, whiteSpace: 'pre-wrap', overflow: 'hidden' })}>
-            {message.display_content ?? message.content}
-          </div>
+        <div key={message.id} className={styles.item}>
+          <div className={styles.content}>{message.display_content ?? message.content}</div>
           <button
             className="retry-button"
             type="button"

@@ -1,27 +1,14 @@
+import styles from './composer.style'
 import type { AgentSession } from '@waku/client'
 import { TextArea } from 'one/ui'
 import { useSnapshot } from 'onyxia/valtio'
 import { useEffect, useRef, useState } from 'react'
 import { createButton } from 'onyxia/pandacss'
-import { cva } from '../styled-system/css/index.mjs'
-import { css } from '../styled-system/css/index.mjs'
 import type { createComposerDraftStore } from './composer-draft-store'
 
 type Store = ReturnType<typeof createComposerDraftStore>
 
-const SendButton = createButton(
-  cva({
-    base: {
-      border: '1px solid var(--hairline)',
-      borderRadius: '9px',
-      padding: '5px 12px',
-      background: 'var(--raised)',
-      color: 'var(--text)',
-      cursor: 'default',
-      _focusVisible: { outline: '2px solid var(--accent)' },
-    },
-  }),
-)
+const SendButton = createButton(styles.sendButton)
 
 export function Composer({
   task,
@@ -79,22 +66,8 @@ export function Composer({
     }
   }
   return (
-    <div
-      className={css({
-        width: '100%',
-        maxWidth: '800px',
-        marginInline: 'auto',
-        padding: '0 20px 16px',
-      })}
-    >
-      <div
-        className={css({
-          borderRadius: '18px',
-          border: '1px solid var(--hairline)',
-          background: 'var(--composer)',
-          padding: '10px 14px',
-        })}
-      >
+    <div className={styles.root}>
+      <div className={styles.surface}>
         <TextArea
           aria-label="Message"
           value={slot?.draft.text ?? ''}
@@ -108,39 +81,19 @@ export function Composer({
               void store.save(task).catch(() => {})
             }, 500)
           }}
-          className={css({
-            width: '100%',
-            minHeight: '56px',
-            background: 'transparent',
-            border: '0',
-            color: 'var(--text)',
-            font: 'inherit',
-          })}
+          className={styles.input}
         />
         {message && (
-          <div
-            className={css({ color: 'var(--text-secondary)', fontSize: '12px', marginTop: '8px' })}
-            role="status"
-          >
+          <div className={styles.status} role="status">
             {message}
           </div>
         )}
         {sendError && (
-          <div
-            className={css({ color: 'var(--text-secondary)', fontSize: '12px', marginTop: '8px' })}
-            role="alert"
-          >
+          <div className={styles.error} role="alert">
             {sendError}
           </div>
         )}
-        <div
-          className={css({
-            display: 'flex',
-            justifyContent: 'flex-end',
-            gap: '8px',
-            marginTop: '8px',
-          })}
-        >
+        <div className={styles.actions}>
           {busy && (
             <SendButton
               type="button"

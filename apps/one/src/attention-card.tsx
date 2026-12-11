@@ -1,33 +1,10 @@
+import styles from './attention-card.style'
 import type { PendingPermission, PendingUserInput, UserInputAnswer } from '@waku/client'
 import { TextArea } from 'one/ui'
 import { useState } from 'react'
 import { createButton } from 'onyxia/pandacss'
-import { css, cva } from '../styled-system/css/index.mjs'
 
-const Button = createButton(
-  cva({
-    base: {
-      minHeight: '28px',
-      paddingInline: '13px',
-      borderRadius: '9px',
-      border: '1px solid var(--hairline)',
-      background: 'transparent',
-      color: 'var(--text)',
-      fontSize: '12.5px',
-      cursor: 'default',
-      _hover: { background: 'var(--selected)' },
-      _focusVisible: { outline: '2px solid var(--accent)' },
-    },
-  }),
-)
-const card = css({ width: '100%', maxWidth: '800px', marginInline: 'auto', padding: '0 20px 8px' })
-const surface = css({
-  padding: '12px',
-  borderRadius: '15px',
-  border: '1px solid var(--hairline)',
-  background: 'var(--raised)',
-})
-const actions = css({ display: 'flex', gap: '8px', marginTop: '10px', alignItems: 'center' })
+const Button = createButton(styles.button)
 
 export function PermissionCard({
   permission,
@@ -50,9 +27,9 @@ export function PermissionCard({
     }
   }
   return (
-    <div className={card}>
+    <div className={styles.card}>
       <section
-        className={surface}
+        className={styles.surface}
         onKeyDown={(event) => {
           if (event.key !== 'Escape') return
           const deny = permission.options.find((option) => !option.allow)
@@ -62,15 +39,7 @@ export function PermissionCard({
           }
         }}
       >
-        <div
-          className={css({
-            display: 'flex',
-            gap: '8px',
-            alignItems: 'center',
-            fontSize: '12.5px',
-            fontWeight: '500',
-          })}
-        >
+        <div className={styles.permissionTitle}>
           <svg
             width="13"
             height="13"
@@ -88,24 +57,8 @@ export function PermissionCard({
           </svg>
           {permission.title}
         </div>
-        {permission.detail && (
-          <div
-            className={css({
-              marginTop: '8px',
-              maxHeight: '92px',
-              overflow: 'auto',
-              padding: '8px',
-              borderRadius: '9px',
-              background: 'var(--canvas)',
-              color: 'var(--text-secondary)',
-              whiteSpace: 'pre-wrap',
-              fontFamily: 'monospace',
-            })}
-          >
-            {permission.detail}
-          </div>
-        )}
-        <div className={actions}>
+        {permission.detail && <div className={styles.permissionDetail}>{permission.detail}</div>}
+        <div className={styles.actions}>
           {permission.options.map((option) => (
             <Button
               key={option.id}
@@ -178,31 +131,14 @@ export function UserInputCard({
     }
   }
   return (
-    <div className={card}>
-      <section className={surface}>
-        <div className={css({ color: 'var(--text-tertiary)', fontWeight: '600' })}>
+    <div className={styles.card}>
+      <section className={styles.surface}>
+        <div className={styles.questionHeader}>
           {question.header}
           {input.questions.length > 1 && `  ${index + 1} / ${input.questions.length}`}
         </div>
-        <div
-          className={css({
-            marginTop: '6px',
-            fontSize: '13px',
-            fontWeight: '500',
-            whiteSpace: 'pre-wrap',
-          })}
-        >
-          {question.question}
-        </div>
-        <div
-          className={css({
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '4px',
-            marginTop: '9px',
-          })}
-          role={question.multiSelect ? 'group' : 'radiogroup'}
-        >
+        <div className={styles.question}>{question.question}</div>
+        <div className={styles.options} role={question.multiSelect ? 'group' : 'radiogroup'}>
           {question.options.map((option) => (
             <Button
               key={option.label}
@@ -228,9 +164,7 @@ export function UserInputCard({
                 </svg>
               )}
               {option.description && (
-                <span className={css({ display: 'block', color: 'var(--text-secondary)' })}>
-                  {option.description}
-                </span>
+                <span className={styles.optionDescription}>{option.description}</span>
               )}
             </Button>
           ))}
@@ -243,19 +177,9 @@ export function UserInputCard({
             setCustom((current) => ({ ...current, [question.id]: value }))
             if (value.trim()) setSelections((current) => ({ ...current, [question.id]: [] }))
           }}
-          className={css({
-            width: '100%',
-            minHeight: '34px',
-            marginTop: '4px',
-            padding: '8px',
-            borderRadius: '8px',
-            border: '1px solid var(--hairline)',
-            background: 'var(--canvas)',
-            color: 'var(--text)',
-            font: 'inherit',
-          })}
+          className={styles.answer}
         />
-        <div className={actions}>
+        <div className={styles.actions}>
           {index > 0 && (
             <Button type="button" onClick={() => setIndex(index - 1)}>
               Back
