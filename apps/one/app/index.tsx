@@ -1,0 +1,190 @@
+import { WakuClient, type ResponsePayload } from '@waku/client'
+import { useEffect, useMemo, useState } from 'react'
+import './global.css'
+
+type TaskState = Extract<ResponsePayload, { type: 'taskState' }>
+type ConnectionPhase = 'unconfigured' | 'connecting' | 'connected' | 'disconnected' | 'error'
+
+const daemonAddress = process.env.NODE_ENV === 'development'
+  ? process.env.ONE_PUBLIC_DEV_DAEMON_ADDRESS?.trim()
+  : undefined
+
+const daemonToken = process.env.NODE_ENV === 'development'
+  ? process.env.ONE_PUBLIC_DEV_DAEMON_TOKEN
+  : undefined
+
+function taskTitle(title: string, automaticTitle: string | null | undefined) {
+  const explicitTitle = title.trim()
+  if (explicitTitle && explicitTitle !== 'New task') return explicitTitle
+  return automaticTitle?.trim() || 'New Task'
+}
+
+async function readTaskState(client: WakuClient): Promise<TaskState> {
+  const response = await client.request({ type: 'loadTaskState' })
+  if (response.type !== 'taskState') {
+    throw new Error('The daemon returned an unexpected workspace response.')
+  }
+  return response
+}
+
+export default function Home() {
+  const [retryCount, setRetryCount] = useState(0)
+  const [phase, setPhase] = useState<ConnectionPhase>(
+    daemonAddress && daemonToken ? 'connecting' : 'unconfigured',
+  )
+  const [taskState, setTaskState] = useState<TaskState | null>(null)
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!daemonAddress || !daemonToken) {
+      setPhase('unconfigured')
+      return
+    }
+
+    let active = true
+    let latestRefresh = 0
+    const client = new WakuClient({ address: daemonAddress, token: daemonToken })
+    let unsubscribeTaskState = () => {}
+    let unsubscribeConnection = () => {}
+
+    const refresh = async () => {
+      const requestNumber = ++latestRefresh
+      try {
+        const next = await readTaskState(client)
+        if (!active || requestNumber !== latestRefresh) return
+        setTaskState(next)
+        setError(null)
+      } catch (cause) {
+        if (!active || requestNumber !== latestRefresh) return
+        setError(cause instanceof Error ? cause.message : 'Could not read the daemon workspace.')
+      }
+    }
+
+    const connect = async () => {
+      setPhase('connecting')
+      setError(null)
+      try {
+        await client.connect()
+        if (!active) return
+        setPhase('connected')
+        unsubscribeConnection = client.subscribeConnectionState((state) => {
+          if (!active) return
+          setPhase(state === 'connected' ? 'connected' : 'disconnected')
+          setError(state === 'connected' ? null : 'The daemon connection was closed.')
+        })
+        unsubscribeTaskState = client.subscribeTaskState(() => {
+          void refresh()
+        })
+        await refresh()
+      } catch (cause) {
+        if (!active) return
+        setPhase('error')
+        setError(cause instanceof Error ? cause.message : 'Could not connect to the daemon.')
+      }
+    }
+
+    void connect()
+    return () => {
+      active = false
+      unsubscribeTaskState()
+      unsubscribeConnection()
+      client.disconnect()
+    }
+  }, [retryCount])
+
+  const projects = taskState?.projects ?? []
+  const tasksByProject = useMemo(() => {
+    const grouped = new Map<string, TaskState['sessions']>()
+    for (const session of taskState?.sessions ?? []) {
+      const tasks = grouped.get(session.project_id) ?? []
+      tasks.push(session)
+      grouped.set(session.project_id, tasks)
+    }
+    for (const tasks of grouped.values()) {
+      tasks.sort((left, right) => right.updated_at - left.updated_at)
+    }
+    return grouped
+  }, [taskState])
+
+  const selectedTask = taskState?.sessions.find((task) => task.id === selectedTaskId)
+  const connectionLabel = {
+    unconfigured: 'Not connected',
+    connecting: 'Connecting…',
+    connected: 'Connected',
+    disconnected: 'Disconnected',
+    error: 'Connection failed',
+  }[phase]
+
+  return (
+    <main className="workspace">
+      <aside className="sidebar" aria-label="Workspace">
+        <header className="sidebar-heading">
+          <span>Goddard</span>
+          <span className="connection-state">{connectionLabel}</span>
+        </header>
+        <div className="sidebar-content">
+          <div className="section-label">Projects</div>
+          {projects.map((project) => {
+            const tasks = tasksByProject.get(project.id) ?? []
+            return (
+              <section className="project-group" key={project.id}>
+                <div className="project-name">{project.name}</div>
+                <div className="task-list">
+                  {tasks.map((task) => (
+                    <button
+                      aria-current={selectedTaskId === task.id ? 'true' : undefined}
+                      className="task-row"
+                      key={task.id}
+                      onClick={() => setSelectedTaskId(task.id)}
+                      type="button"
+                    >
+                      {taskTitle(task.title, task.auto_title)}
+                    </button>
+                  ))}
+                </div>
+              </section>
+            )
+          })}
+          {phase === 'connected' && projects.length === 0 && (
+            <div className="error-message">No projects are available in this daemon.</div>
+          )}
+        </div>
+      </aside>
+
+      <section aria-label="Task" className="main-panel">
+        <header className="task-header">
+          {selectedTask ? taskTitle(selectedTask.title, selectedTask.auto_title) : ''}
+        </header>
+        <div className="empty-state" role="status">
+          {phase === 'unconfigured' ? (
+            <>
+              <div className="empty-title">Connect a local daemon</div>
+              <div className="error-message">
+                Set ONE_PUBLIC_DEV_DAEMON_ADDRESS and ONE_PUBLIC_DEV_DAEMON_TOKEN for a local development build.
+              </div>
+            </>
+          ) : phase === 'connecting' ? (
+            <div className="empty-title">Connecting to the daemon…</div>
+          ) : error || phase === 'disconnected' || phase === 'error' ? (
+            <>
+              <div className="empty-title">The workspace could not be loaded</div>
+              <div className="error-message">{error ?? 'Reconnect to continue.'}</div>
+              <button
+                className="retry-button"
+                onClick={() => setRetryCount((count) => count + 1)}
+                type="button"
+              >
+                Retry
+              </button>
+            </>
+          ) : selectedTask ? (
+            <div className="empty-title">Task view will appear in the next port slice</div>
+          ) : (
+            <div className="empty-title">Select a task</div>
+          )}
+        </div>
+      </section>
+    </main>
+  )
+}

@@ -1,0 +1,14 @@
+{
+  "name": "@waku/one",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "one dev --target macos",
+    "check": "one check --target macos",
+    "build": "one build --target macos"
+  },
+  "dependencies": {
+    "@waku/client": "workspace:*",
+    "one": "3.2.5"
+  }
+}

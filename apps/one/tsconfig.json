@@ -1,0 +1,4 @@
+{
+  "extends": "one/tsconfig/app",
+  "include": ["app", "env.d.ts", "one.config.ts"]
+}

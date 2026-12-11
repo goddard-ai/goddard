@@ -67,6 +67,13 @@
         "typescript": "~6.0.3",
       },
     },
+    "apps/one": {
+      "name": "@waku/one",
+      "dependencies": {
+        "@waku/client": "workspace:*",
+        "one": "3.2.5",
+      },
+    },
     "apps/web": {
       "name": "@waku/web",
       "dependencies": {
@@ -900,6 +907,8 @@
     "@waku/client": ["@waku/client@workspace:packages/waku-client"],
 
     "@waku/mobile": ["@waku/mobile@workspace:apps/mobile"],
+
+    "@waku/one": ["@waku/one@workspace:apps/one"],
 
     "@waku/web": ["@waku/web@workspace:apps/web"],
 
@@ -1802,6 +1811,8 @@
     "on-headers": ["on-headers@1.1.0", "", {}, "sha512-737ZY3yNnXy37FHkQxPzt4UZ2UWPWiCZWLvFZ4fu5cueciegX0zGPnrlY6bwRg4FdQOe9YU8MkmJwGhoMybl8A=="],
 
     "once": ["once@1.4.0", "", { "dependencies": { "wrappy": "1" } }, "sha512-lNaJgI+2Q5URQBkccEKHTQOPaXdUxnZZElQTZY0MFUAuaEqe1E+Nyvgdz/aIyNi6Z9MzO5dv1H8n58/GELp3+w=="],
+
+    "one": ["one@3.2.5", "", { "peerDependencies": { "typegpu": "0.12.7" }, "optionalPeers": ["typegpu"], "bin": { "one": "bin/one" } }, "sha512-8GvsfzzP9fcnNbr8QgA5LwOyNyZTAJyJOBxnjcgu9a9UtVAlbiJwPQhxVhzsyE9qs/K14tz1Rs11lsywWfDe5w=="],
 
     "onetime": ["onetime@5.1.2", "", { "dependencies": { "mimic-fn": "^2.1.0" } }, "sha512-kbpaSSGJTWdAY5KPVeMOKXSrPtr8C8C7wodJbcsd51jRnmD+GZu8Y0VoU6Dm5Z4vWr0Ig/1NKuWRKf7j5aaYSg=="],
 
