@@ -85,6 +85,23 @@ async function connect(client: WakuClient, sockets: FakeSocket[]): Promise<FakeS
 }
 
 describe("WakuClient", () => {
+  test("negotiates transcript windows again on reconnect", async () => {
+    const { client, sockets } = fixture();
+    const first = client.connect();
+    sockets[0]!.open();
+    sockets[0]!.receive({ type: "hello", protocolVersion: PROTOCOL_VERSION, daemonVersion: "test", transcriptWindowsAvailable: true });
+    await first;
+    expect(client.transcriptWindowsAvailable).toBe(true);
+    sockets[0]!.emitClose();
+    const second = client.connect();
+    expect(client.transcriptWindowsAvailable).toBe(false);
+    sockets[1]!.open();
+    sockets[1]!.receive({ type: "hello", protocolVersion: PROTOCOL_VERSION, daemonVersion: "older" });
+    await second;
+    expect(client.transcriptWindowsAvailable).toBe(false);
+    client.disconnect();
+  });
+
   test("reports connection state changes, including remote closure", async () => {
     const { client, sockets } = fixture();
     const states: string[] = [];

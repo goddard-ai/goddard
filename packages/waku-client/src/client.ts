@@ -158,6 +158,7 @@ export class WakuClient {
   private disconnectReason: string | null = null;
   private daemonVersion: string | null = null;
   private supportsLandingQueue = false;
+  private supportsTranscriptWindows = false;
   private landingListeners = new Set<(queueId: string, revision: number) => void>();
   private daemonCommit: string | null = null;
 
@@ -194,6 +195,8 @@ export class WakuClient {
   createOperationId(): string { return this.randomUUID(); }
 
   get landingQueueAvailable(): boolean { return this.supportsLandingQueue; }
+
+  get transcriptWindowsAvailable(): boolean { return this.supportsTranscriptWindows; }
 
   subscribeLandingQueue(listener: (queueId: string, revision: number) => void): () => void {
     this.landingListeners.add(listener);
@@ -232,6 +235,7 @@ export class WakuClient {
     }
 
     this.setConnectionState("connecting");
+    this.supportsTranscriptWindows = false;
     const generation = ++this.connectionGeneration;
     let socket: WebSocketLike;
     try {
@@ -306,6 +310,7 @@ export class WakuClient {
             }
             this.daemonVersion = message.daemonVersion;
             this.supportsLandingQueue = message.landingQueueAvailable ?? false;
+            this.supportsTranscriptWindows = message.transcriptWindowsAvailable ?? false;
             this.daemonCommit = message.daemonCommit;
             handshakeSettled = true;
             established = true;
