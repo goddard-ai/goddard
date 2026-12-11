@@ -123,7 +123,7 @@ export default function Home() {
           <span>Goddard</span>
           <span className="connection-state">{connectionLabel}</span>
         </header>
-        <div className="sidebar-content">
+        <div className="sidebar-content" data-testid="sidebar-content">
           <div className="section-label">Projects</div>
           {projects.map((project) => {
             const tasks = tasksByProject.get(project.id) ?? []
@@ -135,6 +135,7 @@ export default function Home() {
                     <button
                       aria-current={selectedTaskId === task.id ? 'true' : undefined}
                       className="task-row"
+                      data-testid="task-row"
                       key={task.id}
                       onClick={() => setSelectedTaskId(task.id)}
                       type="button"

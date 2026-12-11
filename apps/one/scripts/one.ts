@@ -1,0 +1,44 @@
+import { spawnSync } from 'node:child_process'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const appDirectory = fileURLToPath(new URL('../', import.meta.url))
+const appPackage = JSON.parse(readFileSync(join(appDirectory, 'package.json'), 'utf8')) as {
+  dependencies?: { one?: string }
+}
+const requiredVersion = appPackage.dependencies?.one
+if (!requiredVersion) {
+  console.error('apps/one/package.json must declare the One framework version.')
+  process.exit(1)
+}
+
+const localPrefix = join(appDirectory, '.one-cli')
+const cliPrefix = process.env.ONE_CLI_PREFIX ?? (
+  existsSync(join(localPrefix, 'bin', 'one')) ? localPrefix : undefined
+)
+const env = cliPrefix ? { ...process.env, ONE_CLI_PREFIX: cliPrefix } : process.env
+const versionResult = spawnSync('one', ['version'], { encoding: 'utf8', env })
+const installedVersion = versionResult.stdout?.trim()
+
+if (versionResult.error || versionResult.status !== 0 || installedVersion !== `one v${requiredVersion}`) {
+  console.error(
+    `One CLI ${requiredVersion} is required; found ${installedVersion || versionResult.error?.message || 'no version output'}.`,
+  )
+  console.error('Install the pinned CLI by following apps/one/README.md.')
+  process.exit(1)
+}
+
+const [command, ...args] = process.argv.slice(2)
+if (!command) {
+  console.error('Usage: bun apps/one/scripts/one.ts <one-command> [options]')
+  process.exit(1)
+}
+
+const result = spawnSync('one', [command, ...args], { stdio: 'inherit', env })
+if (result.error) {
+  console.error(result.error.message)
+  process.exitCode = 1
+} else {
+  process.exitCode = result.status ?? 1
+}

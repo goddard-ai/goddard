@@ -1,0 +1,43 @@
+# One desktop app
+
+This app uses One v3 `3.2.6`, matching the local One source checkout at
+`3e2e8a5d4ecd3c43332caf307eb56977431ec53b`. The app package pins the same
+version, and its command wrapper refuses to run a different One CLI. One's
+native build command downloads the compiler and macOS runtime pinned by that
+CLI release.
+
+## Set up the pinned toolchain
+
+From the Goddard repository root, install the One CLI into the app's ignored
+`.one-cli/` directory:
+
+```sh
+export ONE_VERSION=3.2.6
+export ONE_CLI_PREFIX="$PWD/apps/one/.one-cli"
+export ONE_NO_MODIFY_PATH=1
+curl -fsSL https://onestack.dev/install.sh | sh
+bun install --filter @waku/one --ignore-scripts
+```
+
+The installer verifies the downloaded CLI checksum and exact version. For
+native macOS builds, use an Apple Silicon Mac with Xcode. The first build also
+downloads the native support files for this One release.
+
+## Check and build
+
+Run these from the repository root. The wrapper checks that the CLI version
+matches the package pin before invoking it.
+
+```sh
+export ONE_CLI_PREFIX="$PWD/apps/one/.one-cli"
+bun run --filter @waku/one check
+bun run --filter @waku/one build
+```
+
+The macOS app is written to
+`apps/one/.one/native/macos/Goddard.app`.
+
+For local development, run `bun run --filter @waku/one dev`. To attach it to
+an isolated development daemon, provide `ONE_PUBLIC_DEV_DAEMON_ADDRESS` and
+`ONE_PUBLIC_DEV_DAEMON_TOKEN` only to that development process. These
+development-only values are not enabled in production builds.

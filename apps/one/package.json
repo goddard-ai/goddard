@@ -3,12 +3,12 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "one dev --target macos",
-    "check": "one check --target macos",
-    "build": "one build --target macos"
+    "dev": "bun scripts/one.ts dev --target macos",
+    "check": "bun scripts/one.ts check --target macos",
+    "build": "bun scripts/one.ts build --target macos"
   },
   "dependencies": {
     "@waku/client": "workspace:*",
-    "one": "3.2.5"
+    "one": "3.2.6"
   }
 }
