@@ -1,0 +1,86 @@
+import { WakuConnectionError, type WakuClient } from '@waku/client'
+import { createMachine, interpret, state, transition } from 'onyxia/robot'
+
+const machine = createMachine({
+  idle: state(transition('start', 'connecting'), transition('stop', 'stopped')),
+  connecting: state(transition('connected', 'connected'), transition('retry', 'waiting'), transition('fail', 'failed'), transition('stop', 'stopped')),
+  connected: state(transition('retry', 'waiting'), transition('stop', 'stopped')),
+  waiting: state(transition('start', 'connecting'), transition('stop', 'stopped')),
+  failed: state(transition('stop', 'stopped')),
+  stopped: state(),
+})
+
+type Status = 'connecting' | 'connected' | 'disconnected' | 'error'
+type Options = {
+  onStatus: (status: Status, error: string | null) => void
+  onConnected: () => void
+  onDisconnected: () => void
+  retryDelay?: (attempt: number) => number
+}
+
+/** Owns one client and reconnects it in place so its replay cursors survive. */
+export function createDaemonConnection(client: WakuClient, options: Options) {
+  const service = interpret(machine, () => {})
+  let stopped = false
+  let established = false
+  let attempts = 0
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const unsubscribe = client.subscribeConnectionState((status) => {
+    if (stopped || status !== 'disconnected' || !established) return
+    established = false
+    options.onDisconnected()
+    schedule('The daemon connection was closed.')
+  })
+
+  function schedule(message: string) {
+    if (stopped) return
+    if (attempts >= 5) {
+      service.send('fail')
+      options.onStatus('error', message)
+      return
+    }
+    service.send('retry')
+    options.onStatus('disconnected', message)
+    const delay = (options.retryDelay ?? ((attempt) => Math.min(500 * 2 ** attempt, 8000)))(attempts++)
+    timer = setTimeout(() => { timer = undefined; void connect() }, delay)
+  }
+
+  async function connect() {
+    if (stopped) return
+    service.send('start')
+    options.onStatus('connecting', null)
+    try {
+      await client.connect()
+      if (stopped) return
+      if (!client.connected) {
+        schedule('The daemon connection was closed.')
+        return
+      }
+      established = true
+      attempts = 0
+      service.send('connected')
+      options.onStatus('connected', null)
+      options.onConnected()
+    } catch (cause) {
+      if (stopped) return
+      const message = cause instanceof Error ? cause.message : 'Could not connect to the daemon.'
+      if (cause instanceof WakuConnectionError && cause.retryable) schedule(message)
+      else {
+        service.send('fail')
+        options.onStatus('error', message)
+      }
+    }
+  }
+
+  return {
+    start: () => { if (service.machine.state.name === 'idle') void connect() },
+    stop: () => {
+      if (stopped) return
+      stopped = true
+      if (timer !== undefined) clearTimeout(timer)
+      unsubscribe()
+      service.send('stop')
+      client.disconnect()
+    },
+  }
+}

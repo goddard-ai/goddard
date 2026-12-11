@@ -2,6 +2,7 @@ import { WakuClient, type ResponsePayload } from '@waku/client'
 import { useEffect, useMemo, useState } from 'react'
 import { useSnapshot } from 'onyxia/valtio'
 import { createTranscriptStore } from '../src/transcript-store'
+import { createDaemonConnection } from '../src/daemon-connection'
 import { TranscriptView } from '../src/transcript-view'
 import type { SavedTranscript } from '../src/transcript-data'
 import '../styled-system/styles.css'
@@ -53,8 +54,6 @@ export default function Home() {
     let active = true
     let latestRefresh = 0
     const client = new WakuClient({ address: daemonAddress, token: daemonToken })
-    let unsubscribeTaskState = () => {}
-    let unsubscribeConnection = () => {}
 
     const refresh = async () => {
       const requestNumber = ++latestRefresh
@@ -69,37 +68,18 @@ export default function Home() {
       }
     }
 
-    const connect = async () => {
-      setPhase('connecting')
-      setError(null)
-      try {
-        await client.connect()
-        if (!active) return
-        setConnectedClient(client)
-        setPhase('connected')
-        unsubscribeConnection = client.subscribeConnectionState((state) => {
-          if (!active) return
-          setPhase(state === 'connected' ? 'connected' : 'disconnected')
-          setError(state === 'connected' ? null : 'The daemon connection was closed.')
-        })
-        unsubscribeTaskState = client.subscribeTaskState(() => {
-          void refresh()
-        })
-        await refresh()
-      } catch (cause) {
-        if (!active) return
-        setPhase('error')
-        setError(cause instanceof Error ? cause.message : 'Could not connect to the daemon.')
-      }
-    }
-
-    void connect()
+    const unsubscribeTaskState = client.subscribeTaskState(() => { void refresh() })
+    const connection = createDaemonConnection(client, {
+      onStatus: (status, message) => { if (active) { setPhase(status); setError(message) } },
+      onConnected: () => { if (active) { setConnectedClient(client); void refresh() } },
+      onDisconnected: () => { latestRefresh++; if (active) setConnectedClient(null) },
+    })
+    connection.start()
     return () => {
       active = false
       setConnectedClient(null)
       unsubscribeTaskState()
-      unsubscribeConnection()
-      client.disconnect()
+      connection.stop()
     }
   }, [retryCount])
 
