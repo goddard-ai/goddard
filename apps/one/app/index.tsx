@@ -230,7 +230,14 @@ export default function Home() {
           )}
         </div>}
         {userInput ? <UserInputCard key={userInput.requestId} input={userInput} onSubmit={live$.respondUserInput} /> : permission && <PermissionCard key={permission.requestId} permission={permission} onRespond={live$.respondPermission} />}
-        {selectedTask && <Composer key={selectedTask.id} task={selectedTask} store={drafts$} send={async (task, text) => {
+        {selectedTask && <Composer key={selectedTask.id} task={selectedTask} store={drafts$} stop={async (task) => {
+          if (!connectedClient) throw new Error('The daemon is disconnected.')
+          const attached = await connectedClient.request({ type: 'attachSession' }, task.id)
+          if (attached.type !== 'sessionRuntime' || !attached.runtimeId) throw new Error('The task has no active runtime.')
+          const response = await connectedClient.request({ type: 'cancel' }, task.id, attached.runtimeId)
+          if (response.type !== 'ack') throw new Error('The daemon did not acknowledge stop.')
+          refreshWorkspace.current?.()
+        }} send={async (task, text) => {
           if (!connectedClient) throw new Error('The daemon is disconnected.')
           await sendPrompt(connectedClient, task, text, async () => {
             if (selectedTaskRef.current?.id === task.id) await live$.open(connectedClient, task)
