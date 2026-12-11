@@ -4,21 +4,30 @@ import { utf8Length } from './utf8'
 
 export type TranscriptRow =
   | { kind: 'message'; key: string; message: Message; partial: boolean; payload?: PayloadDescriptor }
-  | { kind: 'activity'; key: string; activity: ActivityItem; payloads: PayloadDescriptor[] }
+  | { kind: 'activity-group'; key: string; items: Array<{ activity: ActivityItem; payloads: PayloadDescriptor[] }> }
   | { kind: 'reasoning'; key: string; content: string }
 
 export function transcriptRows(data: SavedTranscript): TranscriptRow[] {
   if (data.kind === 'window') {
-    return data.window.entries.flatMap((entry): TranscriptRow[] => {
-      if (entry.data.kind === 'activity') return [{ kind: 'activity', key: `activity-${entry.data.activity.id}`, activity: entry.data.activity, payloads: entry.data.payloads }]
+    const rows: TranscriptRow[] = []
+    for (const entry of data.window.entries) {
+      if (entry.data.kind === 'activity') {
+        const key = entry.blockIndex == null ? `activity-${entry.data.activity.id}` : `block-${entry.blockIndex}`
+        const previous = rows.at(-1)
+        const item = { activity: entry.data.activity, payloads: entry.data.payloads }
+        if (previous?.kind === 'activity-group' && previous.key === key) previous.items.push(item)
+        else rows.push({ kind: 'activity-group', key, items: [item] })
+        continue
+      }
       const { message, payloads } = entry.data
-      if (message.hidden) return []
+      if (message.hidden) continue
       const field = message.display_content != null ? 'displayContent' : 'content'
       const payload = payloads?.find((descriptor) => descriptor.field === field)
       const text = message.display_content ?? message.content
       const partial = Boolean(payload && utf8Length(text) < payload.bytes)
-      return [{ kind: 'message', key: `message-${message.id}`, message, partial, payload }]
-    })
+      rows.push({ kind: 'message', key: `message-${message.id}`, message, partial, payload })
+    }
+    return rows
   }
   const { messages, transcript_blocks: blocks } = data.session
   const rows: TranscriptRow[] = []
@@ -32,7 +41,7 @@ export function transcriptRows(data: SavedTranscript): TranscriptRow[] {
   for (let index = 0; index <= messages.length; index++) {
     for (const { block, blockIndex } of byAnchor.get(index) ?? []) {
       if (block.content.kind === 'reasoning') rows.push({ kind: 'reasoning', key: `reasoning-${blockIndex}`, content: block.content.data.content })
-      else for (const activity of block.content.data) rows.push({ kind: 'activity', key: `activity-${activity.id}`, activity, payloads: [] })
+      else if (block.content.data.length) rows.push({ kind: 'activity-group', key: `block-${blockIndex}`, items: block.content.data.map((activity) => ({ activity, payloads: [] })) })
     }
     const message = messages[index]
     if (message && !message.hidden) rows.push({ kind: 'message', key: `message-${message.id}`, message, partial: false })

@@ -1,4 +1,4 @@
-import { activityDisclosureSections, activityDisplayTitle, atomVisibleText } from '@waku/client'
+import { activityDisclosureSections, activityDisplayTitle, activityHeaderTitle, atomVisibleText } from '@waku/client'
 import { Markdown } from 'one/markdown'
 import { VirtualList } from 'one/ui'
 import { useCallback, useMemo, useState } from 'react'
@@ -18,30 +18,42 @@ export function TranscriptView({ data, onEarlier, loadingEarlier, error, onMoreM
   const rows = useMemo(() => transcriptRows(data), [data])
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
   const renderRow = useCallback((row: TranscriptRow) => {
-    if (row.kind === 'activity') {
-      const isOpen = expanded.has(row.activity.id)
-      const sections = activityDisclosureSections(row.activity)
+    if (row.kind === 'activity-group') {
+      const groupOpen = expanded.has(row.key)
       return <div className="transcript-activity">
-        <button type="button" className="activity-toggle" aria-expanded={isOpen} onClick={() => setExpanded((previous) => {
+        <button type="button" className="activity-toggle" aria-expanded={groupOpen} onClick={() => setExpanded((previous) => {
           const next = new Set(previous)
-          if (next.has(row.activity.id)) next.delete(row.activity.id)
-          else next.add(row.activity.id)
+          if (next.has(row.key)) next.delete(row.key)
+          else next.add(row.key)
           return next
-        })}>{activityDisplayTitle(row.activity)}</button>
-        {isOpen && <div>
+        })}>{activityHeaderTitle(row.items.map((item) => item.activity), false)}</button>
+        {groupOpen && <div className="activity-group-items">{row.items.map(({ activity, payloads }) => {
+          const itemKey = `item-${activity.id}`
+          const isOpen = expanded.has(itemKey)
+          const sections = activityDisclosureSections(activity)
+          return <div key={activity.id}>
+          <button type="button" className="activity-toggle" aria-expanded={isOpen} onClick={() => setExpanded((previous) => {
+            const next = new Set(previous)
+            if (next.has(itemKey)) next.delete(itemKey)
+            else next.add(itemKey)
+            return next
+          })}>{activityDisplayTitle(activity)}</button>
+          {isOpen && <div>
           {sections.map((section) => <div className="activity-detail" key={section.kind}>
             {section.label && <div>{section.label}</div>}
             <pre>{section.content}</pre>
           </div>)}
-          {row.payloads.filter((payload) => payload.field === 'arguments' || payload.field === 'output' || payload.field === 'detail').map((payload) => {
+          {payloads.filter((payload) => payload.field === 'arguments' || payload.field === 'output' || payload.field === 'detail').map((payload) => {
             const field = payload.field as 'arguments' | 'output' | 'detail'
-            const remaining = utf8Length(row.activity[field] ?? '') < payload.bytes
+            const remaining = utf8Length(activity[field] ?? '') < payload.bytes
             if (!remaining) return null
             return payload.available
-              ? <button className="retry-button" type="button" key={field} disabled={loadingPayload !== null} onClick={() => onMoreActivity(row.activity.id, field)}>{loadingPayload === row.activity.id ? 'Loading…' : `Load ${field}`}</button>
+              ? <button className="retry-button" type="button" key={field} disabled={loadingPayload !== null} onClick={() => onMoreActivity(activity.id, field)}>{loadingPayload === activity.id ? 'Loading…' : `Load ${field}`}</button>
               : <div key={field}>{field} is unavailable.</div>
           })}
-        </div>}
+          </div>}
+          </div>
+        })}</div>}
       </div>
     }
     if (row.kind === 'reasoning') return <div className="transcript-activity">{row.content}</div>
