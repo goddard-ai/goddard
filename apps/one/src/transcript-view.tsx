@@ -1,14 +1,15 @@
 import { activityDisclosureSections, activityDisplayTitle, activityHeaderTitle, atomVisibleText } from '@waku/client'
-import { One } from 'one'
+import { One, type VirtualListHandle } from 'one'
 import { Markdown } from 'one/markdown'
 import { VirtualList } from 'one/ui'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { SavedTranscript } from './transcript-data'
 import { transcriptRows, type TranscriptRow } from './transcript-rows'
 import { utf8Length } from './utf8'
 import { assistantCopies, canCopyMessage } from './message-copy'
 import { createButton } from 'onyxia/pandacss'
 import { cva } from '../styled-system/css/index.mjs'
+import { capturePosition, positionIndex, type TranscriptPosition } from './transcript-position'
 
 const CopyButton = createButton(cva({
   base: {
@@ -37,7 +38,7 @@ function CopyMessage({ content }: { content: string }) {
   </CopyButton>
 }
 
-export function TranscriptView({ data, onEarlier, loadingEarlier, error, onMoreMessage, onMoreActivity, loadingPayload, refreshing }: {
+export function TranscriptView({ data, onEarlier, loadingEarlier, error, onMoreMessage, onMoreActivity, loadingPayload, refreshing, initialPosition, onSavePosition }: {
   data: SavedTranscript
   onEarlier: () => void
   loadingEarlier: boolean
@@ -46,8 +47,43 @@ export function TranscriptView({ data, onEarlier, loadingEarlier, error, onMoreM
   onMoreActivity: (id: string, field: 'arguments' | 'output' | 'detail') => void
   loadingPayload: string | null
   refreshing: boolean
+  initialPosition?: TranscriptPosition
+  onSavePosition: (position: TranscriptPosition) => void
 }) {
   const rows = useMemo(() => transcriptRows(data), [data])
+  const keys = useMemo(() => rows.map((row) => row.key), [rows])
+  const revision = data.kind === 'window' ? data.window.revision : undefined
+  const initial = useRef(initialPosition)
+  const initialIndex = positionIndex(keys, initial.current, revision)
+  const list = useRef<VirtualListHandle>(null)
+  const restore = useRef<'pending' | 'scrolling' | 'done'>(initialIndex === undefined ? 'done' : 'pending')
+  const position = useRef<TranscriptPosition>(initialIndex === undefined ? { kind: 'tail' } : initial.current!)
+  const savePosition = useRef(onSavePosition)
+  savePosition.current = onSavePosition
+  const frames = useRef(new Map<string, number>())
+  const scroll = useRef({ first: 0, y: 0, followingEnd: true })
+  const previousRevision = useRef(revision)
+  useEffect(() => () => savePosition.current(position.current), [])
+  useEffect(() => {
+    if (previousRevision.current !== revision) {
+      previousRevision.current = revision
+      restore.current = 'done'
+      position.current = { kind: 'tail' }
+      list.current?.scrollToEnd({ animated: false })
+    }
+  }, [revision])
+  useEffect(() => {
+    if (restore.current === 'pending' && initial.current?.kind === 'row' && !keys.includes(initial.current.key)) {
+      restore.current = 'done'
+      position.current = { kind: 'tail' }
+    }
+  }, [keys])
+  const capture = useCallback(() => {
+    if (restore.current !== 'done') return
+    const { first, y, followingEnd } = scroll.current
+    const next = capturePosition(keys, first, frames.current.get(keys[first] ?? ''), y, followingEnd, revision)
+    if (next) position.current = next
+  }, [keys, revision])
   const responseCopies = useMemo(() => assistantCopies(data), [data])
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
   const renderRow = useCallback((row: TranscriptRow) => {
@@ -101,11 +137,30 @@ export function TranscriptView({ data, onEarlier, loadingEarlier, error, onMoreM
   }, [expanded, onMoreMessage, onMoreActivity, loadingPayload, responseCopies, refreshing])
   const hasEarlier = data.kind === 'window' && data.window.hasMoreBefore
   return <VirtualList
+    ref={list}
     items={rows}
     itemKey={(row) => row.key}
     renderItem={renderRow}
     estimatedRowHeight={80}
-    followEnd
+    initialIndex={initialIndex}
+    followEnd={initialIndex === undefined}
+    onRange={({ first }) => { scroll.current.first = first; capture() }}
+    onRowFrame={(index, frame) => {
+      const key = keys[index]
+      if (!key) return
+      frames.current.set(key, frame.y)
+      if (restore.current === 'pending' && initial.current?.kind === 'row' && key === initial.current.key && list.current) {
+        restore.current = 'scrolling'
+        list.current.scrollToIndex({ index, animated: false, viewOffset: initial.current.viewOffset })
+      } else capture()
+    }}
+    onScroll={(event) => {
+      if (event.phase !== 'scroll') return
+      if (restore.current === 'scrolling') restore.current = 'done'
+      scroll.current.y = event.offset.y
+      scroll.current.followingEnd = event.followingEnd
+      capture()
+    }}
     style={{ flex: 1, minHeight: 0 }}
     header={hasEarlier ? <button className="retry-button" type="button" onClick={onEarlier} disabled={refreshing || loadingEarlier}>{loadingEarlier ? 'Loading…' : 'Load earlier messages'}</button> : null}
     footer={error || refreshing ? <div role="status" className="error-message">{error ?? 'Refreshing task…'}</div> : null}

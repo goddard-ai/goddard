@@ -1,10 +1,11 @@
 import { WakuClient, type ResponsePayload } from '@waku/client'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSnapshot } from 'onyxia/valtio'
 import { createTranscriptStore } from '../src/transcript-store'
 import { createDaemonConnection } from '../src/daemon-connection'
 import { TranscriptView } from '../src/transcript-view'
 import type { SavedTranscript } from '../src/transcript-data'
+import type { TranscriptPosition } from '../src/transcript-position'
 import '../styled-system/styles.css'
 import './global.css'
 
@@ -44,6 +45,7 @@ export default function Home() {
   const [connectedClient, setConnectedClient] = useState<WakuClient | null>(null)
   const transcript$ = useMemo(createTranscriptStore, [])
   const transcript = useSnapshot(transcript$)
+  const positions = useRef(new Map<string, TranscriptPosition>())
 
   useEffect(() => {
     if (!daemonAddress || !daemonToken) {
@@ -54,6 +56,7 @@ export default function Home() {
     let active = true
     let latestRefresh = 0
     const client = new WakuClient({ address: daemonAddress, token: daemonToken })
+    positions.current.clear()
 
     const refresh = async () => {
       const requestNumber = ++latestRefresh
@@ -157,7 +160,7 @@ export default function Home() {
           {selectedTask ? taskTitle(selectedTask.title, selectedTask.auto_title) : ''}
         </header>
         {selectedTask && transcript.taskId === selectedTaskId && transcript.data && connectedClient && phase === 'connected' && !error ? (
-          <TranscriptView key={selectedTaskId} data={transcript.data as SavedTranscript} refreshing={transcript.loading} loadingEarlier={transcript.loadingEarlier} error={transcript.error} onEarlier={() => { void transcript$.earlier(connectedClient) }} loadingPayload={transcript.loadingPayload} onMoreMessage={(id) => { void transcript$.moreMessage(connectedClient, id) }} onMoreActivity={(id, field) => { void transcript$.moreActivity(connectedClient, id, field) }} />
+          <TranscriptView key={selectedTaskId} data={transcript.data as SavedTranscript} initialPosition={positions.current.get(selectedTaskId!)} onSavePosition={(position) => { positions.current.set(selectedTask.id, position); if (positions.current.size > 8) positions.current.delete(positions.current.keys().next().value!) }} refreshing={transcript.loading} loadingEarlier={transcript.loadingEarlier} error={transcript.error} onEarlier={() => { void transcript$.earlier(connectedClient) }} loadingPayload={transcript.loadingPayload} onMoreMessage={(id) => { void transcript$.moreMessage(connectedClient, id) }} onMoreActivity={(id, field) => { void transcript$.moreActivity(connectedClient, id, field) }} />
         ) : <div className="empty-state" role="status">
           {phase === 'unconfigured' ? (
             <>
