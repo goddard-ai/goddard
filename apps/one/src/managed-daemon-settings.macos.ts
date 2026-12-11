@@ -1,7 +1,7 @@
-import { FileManager, NSURL, ProcessInfo } from 'one/macos/Foundation'
+import { FileManager, NSUUID, NSURL, ProcessInfo } from 'one/macos/Foundation'
 import { ManagedDaemonHostError, type ManagedDaemonSettings } from './managed-daemon'
 
-/** Read the existing desktop's daemon settings without exposing its token. */
+/** Read the desktop's daemon settings, initializing a fresh installation. */
 export async function readMacDaemonSettings(): Promise<ManagedDaemonSettings> {
   const env = ProcessInfo.processInfo.environment
   const home = NSURL.initString(FileManager.default.homeDirectoryForCurrentUser)?.path
@@ -10,12 +10,49 @@ export async function readMacDaemonSettings(): Promise<ManagedDaemonSettings> {
   const files = FileManager.default
   const primary = `${directory}/app.json`
   const legacy = `${directory}/settings.json`
-  const path = files.fileExistsAtPath(primary)
+  let path = files.fileExistsAtPath(primary)
     ? primary
     : files.fileExistsAtPath(legacy)
       ? legacy
       : null
-  if (!path) throw new ManagedDaemonHostError('The existing daemon settings are unavailable.')
+  if (!path) {
+    const token = NSUUID.init().uuidString.toLowerCase()
+    const temporary = `${directory}/.app-${NSUUID.init().uuidString}.tmp`
+    const data = new TextEncoder().encode(
+      JSON.stringify({
+        daemon_exposure: {
+          enabled: false,
+          port: 34123,
+          allowed_origins: ['http://localhost:3001'],
+          token,
+        },
+      }),
+    ).buffer as ArrayBuffer
+    try {
+      files.createDirectoryAtPathWithIntermediateDirectoriesAttributes(directory, true)
+      if (!files.createFile(temporary, data, new Map([['posixPermissions', 0o600]])))
+        throw new Error('Could not create temporary settings.')
+      // A hard link publishes the complete file without replacing a concurrent writer.
+      if (!files.fileExistsAtPath(legacy)) {
+        try {
+          files.linkItemAtPathToPath(temporary, primary)
+        } catch {
+          if (!files.fileExistsAtPath(primary)) throw new Error('Could not publish settings.')
+        }
+      }
+      path = files.fileExistsAtPath(primary) ? primary : legacy
+    } catch {
+      throw new ManagedDaemonHostError('The daemon settings could not be initialized.')
+    } finally {
+      if (files.fileExistsAtPath(temporary)) {
+        try {
+          files.removeItemAtPath(temporary)
+        } catch {
+          // A private temporary file may remain if cleanup fails.
+        }
+      }
+    }
+  }
   const bytes = files.contents(path)
   if (!bytes) throw new ManagedDaemonHostError('The daemon settings could not be read.')
   let settings: unknown

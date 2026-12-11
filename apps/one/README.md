@@ -58,7 +58,8 @@ at runtime; they are not compiled into the app. A Goddard task shell can
 inherit these variables from its serving daemon, so check or clear them before
 starting a preview. Attaching does not make the app the daemon's owner.
 The packaged app attempts to launch its bundled daemon when neither variable
-is set. Fresh-install settings and native startup still need verification.
+is set. Fresh-install settings initialization and native startup still need
+verification.
 
 To verify this connection mode, use an isolated daemon and launch the packaged
 app from a process with both variables set. Confirm that the workspace loads
