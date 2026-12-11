@@ -44,10 +44,9 @@ package is pinned to `1.0.0-beta.6` because the published
 beta.5 package does not export the Panda preset present in the local checkout.
 
 For local development, run `bun run --filter @waku/one dev`. To attach it to
-an isolated development daemon, provide `ONE_PUBLIC_DEV_DAEMON_ADDRESS` and
-`ONE_PUBLIC_DEV_DAEMON_TOKEN` only to that development process. These
-development-only values are not enabled in production builds, and take
-precedence over runtime overrides when both are set.
+an isolated development daemon, set the runtime variables described below for
+the development process. Do not put a daemon token in `ONE_PUBLIC_*` build
+variables; One embeds those values in generated app code.
 
 On macOS, the app also reads `GODDARD_DAEMON_ADDRESS` and
 `GODDARD_DAEMON_TOKEN` from its process environment, matching the existing

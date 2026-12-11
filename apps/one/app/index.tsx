@@ -14,18 +14,7 @@ import './global.css'
 type TaskState = Extract<ResponsePayload, { type: 'taskState' }>
 type ConnectionPhase = 'unconfigured' | 'connecting' | 'connected' | 'disconnected' | 'error'
 
-const devDaemonAddress = process.env.NODE_ENV === 'development'
-  ? process.env.ONE_PUBLIC_DEV_DAEMON_ADDRESS?.trim()
-  : undefined
-
-const devDaemonToken = process.env.NODE_ENV === 'development'
-  ? process.env.ONE_PUBLIC_DEV_DAEMON_TOKEN
-  : undefined
-
-const externalConfig = externalDaemonConfig(ProcessInfo.processInfo.environment)
-const daemonConfig = devDaemonAddress && devDaemonToken
-  ? { kind: 'external' as const, address: devDaemonAddress, token: devDaemonToken }
-  : externalConfig
+const daemonConfig = externalDaemonConfig(ProcessInfo.processInfo.environment)
 
 function taskTitle(title: string, automaticTitle: string | null | undefined) {
   const explicitTitle = title.trim()
