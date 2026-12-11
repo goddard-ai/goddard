@@ -810,7 +810,7 @@ export default function Home() {
               if (response.type !== 'ack') throw new Error('The daemon did not acknowledge stop.')
               refreshWorkspace.current?.()
             }}
-            send={async (task, text, attachments) => {
+            send={async (task, text, attachments, steer) => {
               if (!connectedClient) throw new Error('The daemon is disconnected.')
               if (draftTask?.id === task.id) {
                 let prepared = preparedDraft.current
@@ -874,7 +874,8 @@ export default function Home() {
               if (
                 ['connecting', 'working', 'waiting', 'background'].includes(current.session.status)
               ) {
-                await followUps$.enqueue(current.session, text, attachments)
+                if (steer) await followUps$.enqueueSteer(current.session, text, attachments)
+                else await followUps$.enqueue(current.session, text, attachments)
                 return
               }
               await sendPrompt(

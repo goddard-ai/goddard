@@ -17,7 +17,8 @@ type State = {
   setClient(client: WakuClient | null): void
   scan(tasks: readonly AgentSession[]): void
   refresh(taskId: string): Promise<void>
-  enqueue(task: AgentSession, text: string, attachments?: MessageAttachment[]): Promise<void>
+  enqueue(task: AgentSession, text: string, attachments?: MessageAttachment[]): Promise<string>
+  enqueueSteer(task: AgentSession, text: string, attachments?: MessageAttachment[]): Promise<void>
   remove(taskId: string, id: string): Promise<void>
   steer(taskId: string, id: string): Promise<void>
   retry(taskId: string): void
@@ -43,6 +44,7 @@ export function createFollowUpStore(
     scan,
     refresh,
     enqueue,
+    enqueueSteer,
     remove,
     steer,
     retry,
@@ -165,9 +167,46 @@ export function createFollowUpStore(
       )
     }
     if (response.type !== 'ack') throw new Error('The daemon did not acknowledge the follow-up.')
-    if (client !== current) return
+    if (client !== current) return message.id
     await refresh(task.id)
     onChange()
+    return message.id
+  }
+
+  async function enqueueSteer(
+    task: AgentSession,
+    text: string,
+    attachments: MessageAttachment[] = [],
+  ) {
+    const current = client
+    const id = await enqueue(task, text, attachments)
+    if (client !== current) return
+    try {
+      await steer(task.id, id)
+    } catch (cause) {
+      try {
+        const latest = await current!.request({ type: 'hydrateSession', sessionId: task.id })
+        if (client !== current) return
+        if (
+          latest.type === 'session' &&
+          latest.session?.messages.some((message) => message.id === id)
+        )
+          return
+        if (
+          latest.type === 'session' &&
+          latest.session?.queued_messages.some((message) => message.id === id)
+        ) {
+          state$.errors[task.id] =
+            `${cause instanceof Error ? cause.message : 'Could not steer.'} The follow-up remains queued.`
+          return
+        }
+      } catch {
+        /* Delivery cannot be determined from this connection. */
+      }
+      if (client === current)
+        state$.errors[task.id] =
+          'The follow-up was saved, but its delivery could not be confirmed. Check the task before retrying.'
+    }
   }
 
   async function remove(taskId: string, id: string) {

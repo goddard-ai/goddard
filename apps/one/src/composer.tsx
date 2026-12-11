@@ -22,7 +22,12 @@ export function Composer({
 }: {
   task: AgentSession
   store: Store
-  send: (task: AgentSession, text: string, attachments: MessageAttachment[]) => Promise<void>
+  send: (
+    task: AgentSession,
+    text: string,
+    attachments: MessageAttachment[],
+    steer: boolean,
+  ) => Promise<void>
   stop: (task: AgentSession) => Promise<void>
   pick: () => Promise<MessageAttachment[]>
   client: WakuClient | null
@@ -59,7 +64,7 @@ export function Composer({
         : state.status === 'disabled'
           ? 'Draft synchronization is disabled.'
           : null
-  async function submit() {
+  async function submit(steer = false) {
     if (
       !slot ||
       (!slot.draft.text?.trim() && !slot.draft.attachments?.length) ||
@@ -74,7 +79,7 @@ export function Composer({
     setSending(true)
     setSendError(null)
     try {
-      await send(task, text, attachments)
+      await send(task, text, attachments, steer)
       store.clearSubmitted(draftTarget, version)
     } catch (cause) {
       setSendError(cause instanceof Error ? cause.message : 'Could not send the message.')
@@ -134,13 +139,12 @@ export function Composer({
             if (
               event.key !== 'Enter' ||
               event.shiftKey ||
-              event.metaKey ||
-              event.ctrlKey ||
+              event.altKey ||
               event.nativeEvent.isComposing
             )
               return
             event.preventDefault()
-            void submit()
+            void submit(event.metaKey || event.ctrlKey)
           }}
           onValueChange={(text) => {
             store.edit(draftTarget, text)
