@@ -18,7 +18,7 @@ export function TranscriptView({ data, onEarlier, loadingEarlier, error, onMoreM
     if (row.kind === 'activity') return <div className="transcript-activity">{activityDisplayTitle(row.activity)}</div>
     if (row.kind === 'reasoning') return <div className="transcript-activity">{row.content}</div>
     const content = atomVisibleText(row.message.display_content ?? row.message.content)
-    return <div className={`transcript-row transcript-row-${row.message.role}`}>
+    return <div data-testid="transcript-message" className={`transcript-row transcript-row-${row.message.role}`}>
       <div className="transcript-message"><Markdown source={content} /></div>
       {row.partial && (row.payload?.available
         ? <button className="retry-button" type="button" disabled={loadingPayload !== null} onClick={() => onMoreMessage(row.message.id)}>{loadingPayload === row.message.id ? 'Loading…' : 'Load more'}</button>

@@ -1,5 +1,6 @@
 import type { ActivityItem, Message, PayloadDescriptor } from '@waku/client'
 import type { SavedTranscript } from './transcript-data'
+import { utf8Length } from './utf8'
 
 export type TranscriptRow =
   | { kind: 'message'; key: string; message: Message; partial: boolean; payload?: PayloadDescriptor }
@@ -15,7 +16,7 @@ export function transcriptRows(data: SavedTranscript): TranscriptRow[] {
       const field = message.display_content != null ? 'displayContent' : 'content'
       const payload = payloads?.find((descriptor) => descriptor.field === field)
       const text = message.display_content ?? message.content
-      const partial = Boolean(payload && new TextEncoder().encode(text).length < payload.bytes)
+      const partial = Boolean(payload && utf8Length(text) < payload.bytes)
       return [{ kind: 'message', key: `message-${message.id}`, message, partial, payload }]
     })
   }

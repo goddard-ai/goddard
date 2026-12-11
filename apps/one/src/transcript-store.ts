@@ -1,6 +1,7 @@
 import type { WakuClient } from '@waku/client'
 import { proxy, readonly } from 'onyxia/valtio'
 import { readEarlierTranscript, readSavedTranscript, type SavedTranscript } from './transcript-data'
+import { utf8Length } from './utf8'
 
 type TranscriptState = {
   taskId: string | null
@@ -60,7 +61,7 @@ export function createTranscriptStore() {
     const field = message.display_content != null ? 'displayContent' : 'content'
     const descriptor = entry.data.payloads.find((item) => item.field === field)
     const initial = message.display_content ?? message.content
-    const offset = new TextEncoder().encode(initial).length
+    const offset = utf8Length(initial)
     if (!descriptor || offset >= descriptor.bytes) return
     const request = generation
     state$.loadingPayload = messageId
@@ -74,7 +75,7 @@ export function createTranscriptStore() {
       const payload = response.payload
       if (payload.entryId !== messageId || payload.field !== field || payload.stale || payload.revision !== descriptor.revision) throw new Error('The message changed. Reload the task to continue.')
       if (payload.unavailable) throw new Error(`Message content is unavailable: ${payload.unavailable}`)
-      const end = payload.offset + new TextEncoder().encode(payload.content).length
+      const end = payload.offset + utf8Length(payload.content)
       if (payload.offset !== offset || payload.totalBytes !== descriptor.bytes || !payload.content || end > payload.totalBytes || payload.complete !== (end === payload.totalBytes)) throw new Error('The daemon returned an incomplete message range.')
       const current = state$.data
       if (current?.kind !== 'window') return
