@@ -3,12 +3,22 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "styles": "panda build",
     "dev": "bun scripts/one.ts dev --target macos",
     "check": "bun scripts/one.ts check --target macos",
     "build": "bun scripts/one.ts build --target macos"
   },
   "dependencies": {
+    "@ui-sdk/core": "0.1.0-beta.24",
+    "@ui-sdk/react": "0.1.0-beta.24",
     "@waku/client": "workspace:*",
-    "one": "3.2.6"
+    "one": "3.2.6",
+    "onyxia": "1.0.0-beta.6",
+    "valtio": "^2.3.2"
+  },
+  "devDependencies": {
+    "@pandacss/dev": "^2.7.0",
+    "@pandacss/preset-base": "^2.7.0",
+    "@pandacss/preset-panda": "^2.7.0"
   }
 }
