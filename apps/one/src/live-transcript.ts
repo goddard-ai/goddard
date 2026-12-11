@@ -2,10 +2,12 @@ import {
   reduceRuntimeEvent,
   type AgentSession,
   type PayloadDescriptor,
+  type RuntimeEventResult,
   type SequencedEvent,
   type TranscriptBlock,
   type TranscriptWindow,
 } from '@waku/client'
+import { utf8Length } from './utf8'
 
 export type LiveTranscript = {
   session: AgentSession
@@ -63,7 +65,15 @@ export function materializeLiveTranscript(base: AgentSession, window: Transcript
 }
 
 /** Apply a live event to the materialized slice, leaving paging metadata intact. */
-export function applyLiveTranscriptEvent(current: LiveTranscript, event: SequencedEvent): LiveTranscript {
+export function applyLiveTranscriptEvent(current: LiveTranscript, event: SequencedEvent): { transcript: LiveTranscript; result: RuntimeEventResult } {
   if (event.sessionId !== current.session.id) throw new Error('The runtime event belongs to another task.')
-  return { ...current, session: reduceRuntimeEvent(current.session, event).session }
+  const previous = current.session.messages.at(-1)
+  if (event.event.kind === 'textDelta' && previous?.role === 'assistant' && previous.streaming) {
+    const content = current.payloads.get(previous.id)?.find((payload) => payload.field === 'content')
+    if (content && utf8Length(previous.content) < content.bytes) {
+      throw new Error('Load the complete streaming message before applying more output.')
+    }
+  }
+  const result = reduceRuntimeEvent(current.session, event)
+  return { transcript: { ...current, session: result.session }, result }
 }
