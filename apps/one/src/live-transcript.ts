@@ -89,3 +89,58 @@ export function applyLiveTranscriptEvent(
   const result = reduceRuntimeEvent(current.session, event)
   return { transcript: { ...current, session: result.session }, result }
 }
+
+/** Prepend a fetched page without replacing output received while it loaded. */
+export function prependLiveHistory(
+  current: LiveTranscript,
+  window: TranscriptWindow,
+): LiveTranscript {
+  const prefixLength = window.entries.length - current.window.entries.length
+  if (prefixLength <= 0 || window.revision !== current.window.revision)
+    throw new Error('The transcript page no longer matches the live task.')
+  const prefixWindow = { ...window, entries: window.entries.slice(0, prefixLength) }
+  const prefix = materializeLiveTranscript(current.session, prefixWindow)
+  const shift = prefix.session.messages.length
+  const blocks = current.session.transcript_blocks.map((block) => ({
+    ...block,
+    after_message: block.after_message + shift,
+  }))
+  const earlier = prefix.session.transcript_blocks.slice()
+  const lastEntry = prefixWindow.entries.at(-1)
+  const nextEntry = current.window.entries[0]
+  const lastBlock = earlier.at(-1)
+  const firstBlock = blocks[0]
+  if (
+    lastEntry?.data.kind === 'activity' &&
+    nextEntry?.data.kind === 'activity' &&
+    lastEntry.blockIndex != null &&
+    lastEntry.blockIndex === nextEntry.blockIndex &&
+    lastBlock?.content.kind === 'activities' &&
+    firstBlock?.content.kind === 'activities' &&
+    lastBlock.after_message === firstBlock.after_message
+  ) {
+    earlier[earlier.length - 1] = {
+      ...lastBlock,
+      content: {
+        kind: 'activities',
+        data: [...lastBlock.content.data, ...firstBlock.content.data],
+      },
+    }
+    blocks.shift()
+  }
+  return {
+    session: {
+      ...current.session,
+      messages: [...prefix.session.messages, ...current.session.messages],
+      transcript_blocks: [...earlier, ...blocks],
+      turns: [
+        ...new Map(
+          [...prefix.session.turns, ...current.session.turns].map((turn) => [turn.id, turn]),
+        ).values(),
+      ].sort((a, b) => a.turn_count - b.turn_count),
+    },
+    window,
+    entrySequences: new Map([...prefix.entrySequences, ...current.entrySequences]),
+    payloads: new Map([...prefix.payloads, ...current.payloads]),
+  }
+}

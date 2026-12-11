@@ -337,7 +337,6 @@ export default function Home() {
                 : (transcript.data as SavedTranscript)
             }
             live={activeLive ?? undefined}
-            disablePaging={!!activeLive}
             initialPosition={positions.current.get(selectedTaskId!)}
             onSavePosition={(position) => {
               positions.current.set(selectedTask.id, position)
@@ -345,21 +344,24 @@ export default function Home() {
                 positions.current.delete(positions.current.keys().next().value!)
             }}
             refreshing={transcript.loading}
-            loadingEarlier={transcript.loadingEarlier}
+            loadingEarlier={activeLive ? live.loadingEarlier : transcript.loadingEarlier}
             error={live.error ?? transcript.error}
             onRetry={() => {
               if (live.error) void live$.open(connectedClient, selectedTask)
               else void transcript$.retry(connectedClient)
             }}
             onEarlier={() => {
-              void transcript$.earlier(connectedClient)
+              if (activeLive) void live$.earlier(connectedClient)
+              else void transcript$.earlier(connectedClient)
             }}
-            loadingPayload={transcript.loadingPayload}
+            loadingPayload={activeLive ? live.loadingPayload : transcript.loadingPayload}
             onMoreMessage={(id) => {
-              void transcript$.moreMessage(connectedClient, id)
+              if (activeLive) void live$.moreMessage(connectedClient, id)
+              else void transcript$.moreMessage(connectedClient, id)
             }}
             onMoreActivity={(id, field) => {
-              void transcript$.moreActivity(connectedClient, id, field)
+              if (activeLive) void live$.moreActivity(connectedClient, id, field)
+              else void transcript$.moreActivity(connectedClient, id, field)
             }}
           />
         ) : (

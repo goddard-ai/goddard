@@ -10,11 +10,13 @@ import { proxy, readonly, ref } from 'onyxia/valtio'
 import {
   applyLiveTranscriptEvent,
   materializeLiveTranscript,
+  prependLiveHistory,
   type LiveTranscript,
 } from './live-transcript'
 import { createRuntimeHandoff } from './runtime-handoff'
-import { readSavedTranscript } from './transcript-data'
+import { readEarlierTranscript, readSavedTranscript } from './transcript-data'
 import { createTaskObserver } from './task-observer'
+import { utf8Length } from './utf8'
 
 type LiveState = {
   taskId: string | null
@@ -24,10 +26,19 @@ type LiveState = {
   daemonRequest: PendingPermission | null
   userInput: PendingUserInput | null
   supportsUserInputActions: boolean
+  loadingEarlier: boolean
+  loadingPayload: string | null
   respondPermission(requestId: string, optionId: string): Promise<void>
   respondUserInput(requestId: string, answers: UserInputAnswer[]): Promise<void>
   clarifyUserInput(requestId: string, content: string): Promise<void>
   dismissUserInput(requestId: string): Promise<void>
+  earlier(client: WakuClient): Promise<void>
+  moreMessage(client: WakuClient, id: string): Promise<void>
+  moreActivity(
+    client: WakuClient,
+    id: string,
+    field: 'arguments' | 'output' | 'detail',
+  ): Promise<void>
   open(client: WakuClient, task: AgentSession): Promise<void>
   clear(): void
 }
@@ -47,13 +58,187 @@ export function createLiveRuntimeStore(onSettled: () => void) {
     daemonRequest: null,
     userInput: null,
     supportsUserInputActions: false,
+    loadingEarlier: false,
+    loadingPayload: null,
     open,
     clear,
     respondPermission,
     respondUserInput,
     clarifyUserInput,
     dismissUserInput,
+    earlier,
+    moreMessage,
+    moreActivity,
   })
+
+  async function earlier(client: WakuClient) {
+    const live = state$.live
+    if (!live || state$.loadingEarlier || !live.window.hasMoreBefore) return
+    const currentVisit = visit
+    const request = snapshotGeneration
+    state$.loadingEarlier = true
+    state$.error = null
+    try {
+      const window = await readEarlierTranscript(client, live.window)
+      const current = state$.live
+      if (
+        visit !== currentVisit ||
+        snapshotGeneration !== request ||
+        !current ||
+        current.window !== live.window
+      )
+        return
+      state$.live = ref(prependLiveHistory(current, window))
+    } catch (cause) {
+      if (visit === currentVisit && snapshotGeneration === request)
+        state$.error = cause instanceof Error ? cause.message : 'Could not load earlier history.'
+    } finally {
+      if (visit === currentVisit && snapshotGeneration === request) state$.loadingEarlier = false
+    }
+  }
+
+  async function moreMessage(client: WakuClient, id: string) {
+    const message = state$.live?.session.messages.find((item) => item.id === id)
+    if (!message) return
+    const field = message.display_content != null ? 'displayContent' : 'content'
+    await morePayload(client, id, field)
+  }
+
+  async function moreActivity(
+    client: WakuClient,
+    id: string,
+    field: 'arguments' | 'output' | 'detail',
+  ) {
+    await morePayload(client, id, field)
+  }
+
+  async function morePayload(
+    client: WakuClient,
+    id: string,
+    field: 'displayContent' | 'content' | 'arguments' | 'output' | 'detail',
+  ) {
+    const live = state$.live
+    if (!live || state$.loadingPayload) return
+    const descriptor = live.payloads.get(id)?.find((item) => item.field === field)
+    const message = live.session.messages.find((item) => item.id === id)
+    const activity = live.session.transcript_blocks
+      .flatMap((block) => (block.content.kind === 'activities' ? block.content.data : []))
+      .find((item) => item.id === id)
+    const initial =
+      field === 'displayContent'
+        ? message?.display_content
+        : field === 'content'
+          ? message?.content
+          : (activity?.[field] ?? '')
+    if (initial == null || !descriptor?.available) return
+    const offset = utf8Length(initial)
+    if (offset >= descriptor.bytes) return
+    const currentVisit = visit
+    const request = snapshotGeneration
+    state$.loadingPayload = id
+    state$.error = null
+    try {
+      const response = await client.request({
+        type: 'readTranscriptPayload',
+        request: {
+          sessionId: live.session.id,
+          entryId: id,
+          field,
+          expectedRevision: descriptor.revision,
+          offset,
+          limit: 65536,
+        },
+      })
+      if (visit !== currentVisit || snapshotGeneration !== request) return
+      if (response.type !== 'transcriptPayload')
+        throw new Error('The daemon returned an invalid payload.')
+      const payload = response.payload
+      const end = payload.offset + utf8Length(payload.content)
+      if (
+        payload.entryId !== id ||
+        payload.field !== field ||
+        payload.stale ||
+        payload.revision !== descriptor.revision ||
+        payload.unavailable ||
+        payload.offset !== offset ||
+        payload.totalBytes !== descriptor.bytes ||
+        !payload.content ||
+        end > payload.totalBytes ||
+        payload.complete !== (end === payload.totalBytes)
+      )
+        throw new Error('The payload changed or is unavailable. Reload the task to continue.')
+      const current = state$.live
+      if (
+        !current ||
+        current.payloads.get(id)?.find((item) => item.field === field)?.revision !==
+          descriptor.revision
+      )
+        return
+      const session = structuredClone(current.session)
+      const targetMessage = session.messages.find((item) => item.id === id)
+      const targetActivity = session.transcript_blocks
+        .flatMap((block) => (block.content.kind === 'activities' ? block.content.data : []))
+        .find((item) => item.id === id)
+      if (field === 'displayContent' && targetMessage?.display_content === initial)
+        targetMessage.display_content += payload.content
+      else if (field === 'content' && targetMessage?.content === initial)
+        targetMessage.content += payload.content
+      else if (
+        field !== 'displayContent' &&
+        field !== 'content' &&
+        targetActivity &&
+        (targetActivity[field] ?? '') === initial
+      ) {
+        targetActivity[field] = initial + payload.content
+        if (payload.complete && descriptor.truncated) targetActivity.output_truncated = true
+      } else return
+      const entries = current.window.entries.map((entry) => {
+        if (
+          entry.data.kind === 'message' &&
+          entry.data.message.id === id &&
+          (field === 'content' || field === 'displayContent')
+        ) {
+          const stored = entry.data.message
+          const value = field === 'content' ? stored.content : stored.display_content
+          if (value !== initial) return entry
+          return {
+            ...entry,
+            data: {
+              ...entry.data,
+              message: {
+                ...stored,
+                ...(field === 'content'
+                  ? { content: initial + payload.content }
+                  : { display_content: initial + payload.content }),
+              },
+            },
+          }
+        }
+        if (
+          entry.data.kind === 'activity' &&
+          entry.data.activity.id === id &&
+          field !== 'content' &&
+          field !== 'displayContent' &&
+          (entry.data.activity[field] ?? '') === initial
+        ) {
+          return {
+            ...entry,
+            data: {
+              ...entry.data,
+              activity: { ...entry.data.activity, [field]: initial + payload.content },
+            },
+          }
+        }
+        return entry
+      })
+      state$.live = ref({ ...current, session, window: { ...current.window, entries } })
+    } catch (cause) {
+      if (visit === currentVisit && snapshotGeneration === request)
+        state$.error = cause instanceof Error ? cause.message : 'Could not load content.'
+    } finally {
+      if (visit === currentVisit && snapshotGeneration === request) state$.loadingPayload = null
+    }
+  }
 
   async function respondPermission(requestId: string, optionId: string) {
     const target = connection
@@ -126,6 +311,8 @@ export function createLiveRuntimeStore(onSettled: () => void) {
     state$.daemonRequest = null
     state$.userInput = null
     state$.supportsUserInputActions = false
+    state$.loadingEarlier = false
+    state$.loadingPayload = null
   }
 
   async function open(client: WakuClient, task: AgentSession) {
@@ -138,6 +325,8 @@ export function createLiveRuntimeStore(onSettled: () => void) {
       if (visit !== currentVisit || event.sessionId !== task.id) return
       if (event.event.kind === 'taskViewSnapshot') {
         handoff?.stop()
+        state$.loadingEarlier = false
+        state$.loadingPayload = null
         connection = { client, taskId: task.id, runtimeId: event.runtimeId }
         state$.permission = null
         state$.daemonRequest = null
