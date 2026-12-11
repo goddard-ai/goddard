@@ -4,7 +4,8 @@ import { Markdown } from 'one/markdown'
 import { VirtualList } from 'one/ui'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { SavedTranscript } from './transcript-data'
-import { transcriptRows, type TranscriptRow } from './transcript-rows'
+import { liveTranscriptRows, transcriptRows, type TranscriptRow } from './transcript-rows'
+import type { LiveTranscript } from './live-transcript'
 import { utf8Length } from './utf8'
 import { assistantCopies, canCopyMessage } from './message-copy'
 import { createButton } from 'onyxia/pandacss'
@@ -38,8 +39,9 @@ function CopyMessage({ content }: { content: string }) {
   </CopyButton>
 }
 
-export function TranscriptView({ data, onEarlier, loadingEarlier, error, onRetry, onMoreMessage, onMoreActivity, loadingPayload, refreshing, initialPosition, onSavePosition }: {
+export function TranscriptView({ data, live, onEarlier, loadingEarlier, error, onRetry, onMoreMessage, onMoreActivity, loadingPayload, refreshing, initialPosition, onSavePosition }: {
   data: SavedTranscript
+  live?: LiveTranscript
   onEarlier: () => void
   loadingEarlier: boolean
   error: string | null
@@ -51,7 +53,7 @@ export function TranscriptView({ data, onEarlier, loadingEarlier, error, onRetry
   initialPosition?: TranscriptPosition
   onSavePosition: (position: TranscriptPosition) => void
 }) {
-  const rows = useMemo(() => transcriptRows(data), [data])
+  const rows = useMemo(() => live ? liveTranscriptRows(live) : transcriptRows(data), [data, live])
   const keys = useMemo(() => rows.map((row) => row.key), [rows])
   const revision = data.kind === 'window' ? data.window.revision : undefined
   const initial = useRef(initialPosition)
