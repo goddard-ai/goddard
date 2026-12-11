@@ -7,6 +7,8 @@ import {
   type WakuClient,
 } from '@waku/client'
 
+export class PromptDeliveryUncertainError extends Error {}
+
 /** Start or attach the selected task's runtime and submit an ordinary text turn. */
 export async function sendPrompt(
   client: WakuClient,
@@ -189,7 +191,7 @@ export async function sendPrompt(
     )
   } catch (cause) {
     const reason = cause instanceof Error ? cause.message : 'Connection failed.'
-    throw new Error(
+    throw new PromptDeliveryUncertainError(
       `${reason} The message may have been accepted; check the task before sending again.`,
     )
   }

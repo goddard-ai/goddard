@@ -1,0 +1,698 @@
+import {
+  WakuClient,
+  promptConfigurationForSession,
+  browserComposerPreferenceStorage,
+  readComposerPreferences,
+  rememberComposerSession,
+  writeComposerPreferences,
+  type AgentSession,
+  type PendingPermission,
+  type PendingUserInput,
+  type QueuedMessage,
+  type ProviderKind,
+  type ResponsePayload,
+} from '@waku/client'
+import { ProcessInfo } from 'one/macos/Foundation'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useSnapshot } from 'onyxia/valtio'
+import { createTranscriptStore } from './transcript-store'
+import { createDaemonConnection } from './daemon-connection'
+import { externalDaemonConfig } from './daemon-config'
+import { sidebarTaskVisible } from './sidebar-tasks'
+import { createComposerDraftStore } from './composer-draft-store'
+import { createLiveRuntimeStore } from './live-runtime-store'
+import type { LiveTranscript } from './live-transcript'
+import { Composer } from './composer'
+import { PermissionCard, UserInputCard } from './attention-card'
+import { PromptDeliveryUncertainError, sendPrompt } from './send-prompt'
+import { createFollowUpStore } from './follow-up-store'
+import { FollowUpList } from './follow-up-list'
+import { activateNewTask, newTask, prepareNewTask } from './new-task'
+import { ModelOptions } from './model-options'
+import { TranscriptView } from './transcript-view'
+import type { SavedTranscript } from './transcript-data'
+import type { TranscriptPosition } from './transcript-position'
+import styles from './desktop-home.style'
+import '../styled-system/styles.css'
+import '../app/global.css'
+
+type TaskState = Extract<ResponsePayload, { type: 'taskState' }>
+type ConnectionPhase = 'unconfigured' | 'connecting' | 'connected' | 'disconnected' | 'error'
+
+const daemonConfig = externalDaemonConfig(ProcessInfo.processInfo.environment)
+
+function taskTitle(title: string, automaticTitle: string | null | undefined) {
+  const explicitTitle = title.trim()
+  if (explicitTitle && explicitTitle !== 'New task') return explicitTitle
+  return automaticTitle?.trim() || 'New Task'
+}
+
+async function readTaskState(client: WakuClient): Promise<TaskState> {
+  const response = await client.request({ type: 'loadTaskState' })
+  if (response.type !== 'taskState') {
+    throw new Error('The daemon returned an unexpected workspace response.')
+  }
+  return response
+}
+
+export default function Home() {
+  const [retryCount, setRetryCount] = useState(0)
+  const [phase, setPhase] = useState<ConnectionPhase>(
+    daemonConfig.kind === 'external'
+      ? 'connecting'
+      : daemonConfig.kind === 'invalid'
+        ? 'error'
+        : 'unconfigured',
+  )
+  const [taskState, setTaskState] = useState<TaskState | null>(null)
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null)
+  const [draftTask, setDraftTask] = useState<AgentSession | null>(null)
+  const preparedDraft = useRef<{
+    task: AgentSession
+    turnId: string
+    messageId: string
+    text: string
+    saved: boolean
+    uncertain: boolean
+  } | null>(null)
+  const [uncertainTaskId, setUncertainTaskId] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(
+    daemonConfig.kind === 'invalid' ? daemonConfig.message : null,
+  )
+  const [workspaceError, setWorkspaceError] = useState<string | null>(null)
+  const [connectedClient, setConnectedClient] = useState<WakuClient | null>(null)
+  const transcript$ = useMemo(createTranscriptStore, [])
+  const drafts$ = useMemo(() => createComposerDraftStore(), [])
+  const transcript = useSnapshot(transcript$)
+  const positions = useRef(new Map<string, TranscriptPosition>())
+  const refreshWorkspace = useRef<(() => void) | null>(null)
+  const selectedTaskRef = useRef<AgentSession | undefined>(undefined)
+  const connectedClientRef = useRef<WakuClient | null>(null)
+  connectedClientRef.current = connectedClient
+  const live$ = useMemo(() => createLiveRuntimeStore(() => refreshWorkspace.current?.()), [])
+  const live = useSnapshot(live$)
+  const followUps$ = useMemo(
+    () =>
+      createFollowUpStore(
+        () => refreshWorkspace.current?.(),
+        async (task) => {
+          const client = connectedClientRef.current
+          if (client && selectedTaskRef.current?.id === task.id) await live$.open(client, task)
+        },
+      ),
+    [live$],
+  )
+  const followUps = useSnapshot(followUps$)
+
+  useEffect(() => {
+    followUps$.setClient(connectedClient)
+    return () => followUps$.setClient(null)
+  }, [connectedClient, followUps$])
+
+  useEffect(() => {
+    if (connectedClient && taskState) followUps$.scan(taskState.sessions)
+  }, [connectedClient, taskState, followUps$])
+
+  useEffect(() => {
+    if (connectedClient && selectedTaskId && draftTask?.id !== selectedTaskId)
+      void followUps$.refresh(selectedTaskId)
+  }, [connectedClient, selectedTaskId, followUps$, draftTask?.id])
+
+  useEffect(() => {
+    drafts$.setClient(connectedClient)
+    if (connectedClient) void drafts$.load()
+  }, [connectedClient, drafts$])
+
+  useEffect(() => {
+    if (daemonConfig.kind !== 'external') {
+      setPhase(daemonConfig.kind === 'invalid' ? 'error' : 'unconfigured')
+      return
+    }
+
+    let active = true
+    let latestRefresh = 0
+    const client = new WakuClient({
+      address: daemonConfig.address,
+      token: daemonConfig.token,
+      bufferUnsubscribedRuntimeEvents: false,
+    })
+    positions.current.clear()
+    setTaskState(null)
+    setWorkspaceError(null)
+
+    const refresh = async () => {
+      const requestNumber = ++latestRefresh
+      try {
+        const next = await readTaskState(client)
+        if (!active || requestNumber !== latestRefresh) return
+        setTaskState(next)
+        setWorkspaceError(null)
+      } catch (cause) {
+        if (!active || requestNumber !== latestRefresh) return
+        setWorkspaceError(
+          cause instanceof Error ? cause.message : 'Could not read the daemon workspace.',
+        )
+      }
+    }
+    refreshWorkspace.current = () => {
+      void refresh()
+    }
+
+    const unsubscribeTaskState = client.subscribeTaskState(() => {
+      void refresh()
+    })
+    const connection = createDaemonConnection(client, {
+      onStatus: (status, message) => {
+        if (active) {
+          setPhase(status)
+          setError(message)
+        }
+      },
+      onConnected: () => {
+        if (active) {
+          setConnectedClient(client)
+          void refresh()
+        }
+      },
+      onDisconnected: () => {
+        latestRefresh++
+        if (active) setConnectedClient(null)
+      },
+    })
+    connection.start()
+    return () => {
+      active = false
+      refreshWorkspace.current = null
+      setConnectedClient(null)
+      unsubscribeTaskState()
+      connection.stop()
+    }
+  }, [retryCount])
+
+  useEffect(() => {
+    if (
+      !connectedClient ||
+      !selectedTaskId ||
+      phase !== 'connected' ||
+      draftTask?.id === selectedTaskId
+    ) {
+      transcript$.clear()
+      return
+    }
+    void transcript$.open(connectedClient, selectedTaskId)
+    return () => transcript$.clear()
+  }, [connectedClient, selectedTaskId, phase, transcript$, draftTask?.id])
+
+  const projects = taskState?.projects ?? []
+  const tasksByProject = useMemo(() => {
+    const grouped = new Map<string, TaskState['sessions']>()
+    for (const session of taskState?.sessions ?? []) {
+      if (!sidebarTaskVisible(session)) continue
+      const tasks = grouped.get(session.project_id) ?? []
+      tasks.push(session)
+      grouped.set(session.project_id, tasks)
+    }
+    for (const tasks of grouped.values()) {
+      tasks.sort((left, right) => right.updated_at - left.updated_at)
+    }
+    return grouped
+  }, [taskState])
+
+  const selectedTask =
+    draftTask?.id === selectedTaskId
+      ? draftTask
+      : taskState?.sessions.find((task) => task.id === selectedTaskId)
+  selectedTaskRef.current = selectedTask
+  useEffect(() => {
+    const task = selectedTaskRef.current
+    if (!connectedClient || !task || phase !== 'connected' || draftTask?.id === task.id) {
+      live$.clear()
+      return
+    }
+    void live$.open(connectedClient, task)
+    return () => live$.clear()
+  }, [connectedClient, selectedTaskId, selectedTask?.status, phase, live$, draftTask?.id])
+  const activeLive = live.taskId === selectedTaskId ? (live.live as LiveTranscript | null) : null
+  const userInput =
+    live.taskId === selectedTaskId ? (live.userInput as PendingUserInput | null) : null
+  const permission =
+    live.taskId === selectedTaskId
+      ? ((live.permission ?? live.daemonRequest) as PendingPermission | null)
+      : null
+  const connectionLabel = {
+    unconfigured: 'Not connected',
+    connecting: 'Connecting…',
+    connected: 'Connected',
+    disconnected: 'Disconnected',
+    error: 'Connection failed',
+  }[phase]
+
+  return (
+    <main className="workspace">
+      <aside className="sidebar" aria-label="Workspace">
+        <header className="sidebar-heading">
+          <span>Goddard</span>
+          <span className="connection-state">{connectionLabel}</span>
+        </header>
+        <div className="sidebar-content" data-testid="sidebar-content">
+          <div className="section-label">Projects</div>
+          {phase === 'connected' && workspaceError && (
+            <div className="error-message" role="status">
+              <div>{workspaceError}</div>
+              <button
+                className="retry-button"
+                type="button"
+                onClick={() => refreshWorkspace.current?.()}
+              >
+                Retry
+              </button>
+            </div>
+          )}
+          {projects.map((project) => {
+            const tasks = tasksByProject.get(project.id) ?? []
+            return (
+              <section className="project-group" key={project.id}>
+                <div className={`project-name ${styles.projectHeading}`}>
+                  <span>{project.name}</span>
+                  <button
+                    type="button"
+                    className={styles.newTaskButton}
+                    aria-label={`New task in ${project.name}`}
+                    onClick={() => {
+                      const preferences = readComposerPreferences(
+                        browserComposerPreferenceStorage(),
+                        daemonConfig.kind === 'external' ? daemonConfig.address : 'disconnected',
+                      )
+                      const draft = {
+                        ...newTask(project.id, preferences.lastProvider),
+                        model: preferences.lastModel,
+                        reasoning_effort: preferences.lastReasoningEffort,
+                        service_tier: preferences.lastServiceTier,
+                        context_window: preferences.lastContextWindow,
+                      }
+                      preparedDraft.current = null
+                      setUncertainTaskId(null)
+                      setDraftTask(draft)
+                      setSelectedTaskId(draft.id)
+                    }}
+                  >
+                    <svg width="12" height="12" viewBox="0 0 56 56" aria-hidden="true">
+                      <path
+                        fill="currentColor"
+                        d="M27.988 47.734c1.149 0 2.11-.914 2.11-2.039V30.11h15.14c1.125 0 2.11-.96 2.11-2.109 0-1.148-.985-2.086-2.11-2.086h-15.14v-15.61c0-1.124-.961-2.038-2.11-2.038-1.148 0-2.086.914-2.086 2.039v15.61h-15.14c-1.125 0-2.11.937-2.11 2.085s.985 2.11 2.11 2.11h15.14v15.585c0 1.125.938 2.039 2.086 2.039"
+                      />
+                    </svg>
+                  </button>
+                </div>
+                <div className="task-list">
+                  {draftTask?.project_id === project.id && (
+                    <button
+                      className="task-row"
+                      type="button"
+                      aria-current={selectedTaskId === draftTask.id ? 'true' : undefined}
+                      onClick={() => setSelectedTaskId(draftTask.id)}
+                    >
+                      New Task
+                    </button>
+                  )}
+                  {tasks
+                    .filter((task) => task.id !== draftTask?.id)
+                    .map((task) => (
+                      <button
+                        aria-current={selectedTaskId === task.id ? 'true' : undefined}
+                        className="task-row"
+                        data-testid="task-row"
+                        key={task.id}
+                        onClick={() => setSelectedTaskId(task.id)}
+                        type="button"
+                      >
+                        {taskTitle(task.title, task.auto_title)}
+                      </button>
+                    ))}
+                </div>
+              </section>
+            )
+          })}
+          {phase === 'connected' && taskState && projects.length === 0 && (
+            <div className="error-message">No projects are available in this daemon.</div>
+          )}
+        </div>
+      </aside>
+
+      <section aria-label="Task" className="main-panel">
+        <header className="task-header">
+          {selectedTask ? taskTitle(selectedTask.title, selectedTask.auto_title) : ''}
+        </header>
+        {selectedTask &&
+        transcript.taskId === selectedTaskId &&
+        transcript.data &&
+        connectedClient &&
+        phase === 'connected' &&
+        !error ? (
+          <TranscriptView
+            key={selectedTaskId}
+            data={
+              activeLive
+                ? { kind: 'window', window: activeLive.window }
+                : (transcript.data as SavedTranscript)
+            }
+            live={activeLive ?? undefined}
+            initialPosition={positions.current.get(selectedTaskId!)}
+            onSavePosition={(position) => {
+              positions.current.set(selectedTask.id, position)
+              if (positions.current.size > 8)
+                positions.current.delete(positions.current.keys().next().value!)
+            }}
+            refreshing={transcript.loading}
+            loadingEarlier={activeLive ? live.loadingEarlier : transcript.loadingEarlier}
+            error={live.error ?? transcript.error}
+            onRetry={() => {
+              if (live.error) void live$.open(connectedClient, selectedTask)
+              else void transcript$.retry(connectedClient)
+            }}
+            onEarlier={() => {
+              if (activeLive) void live$.earlier(connectedClient)
+              else void transcript$.earlier(connectedClient)
+            }}
+            loadingPayload={activeLive ? live.loadingPayload : transcript.loadingPayload}
+            onMoreMessage={(id) => {
+              if (activeLive) void live$.moreMessage(connectedClient, id)
+              else void transcript$.moreMessage(connectedClient, id)
+            }}
+            onMoreActivity={(id, field) => {
+              if (activeLive) void live$.moreActivity(connectedClient, id, field)
+              else void transcript$.moreActivity(connectedClient, id, field)
+            }}
+          />
+        ) : (
+          <div className="empty-state" role="status">
+            {phase === 'unconfigured' ? (
+              <>
+                <div className="empty-title">Connect a local daemon</div>
+                <div className="error-message">
+                  Set GODDARD_DAEMON_ADDRESS and GODDARD_DAEMON_TOKEN to connect to an existing
+                  daemon.
+                </div>
+              </>
+            ) : phase === 'connecting' ? (
+              <div className="empty-title">Connecting to the daemon…</div>
+            ) : error || phase === 'disconnected' || phase === 'error' ? (
+              <>
+                <div className="empty-title">The workspace could not be loaded</div>
+                <div className="error-message">{error ?? 'Reconnect to continue.'}</div>
+                <button
+                  className="retry-button"
+                  onClick={() => setRetryCount((count) => count + 1)}
+                  type="button"
+                >
+                  Retry
+                </button>
+              </>
+            ) : selectedTask && draftTask?.id === selectedTask.id ? (
+              <>
+                <div className="empty-title">New task</div>
+                {uncertainTaskId === selectedTask.id && (
+                  <button
+                    type="button"
+                    className="retry-button"
+                    onClick={() => {
+                      setDraftTask(null)
+                      preparedDraft.current = null
+                      setUncertainTaskId(null)
+                      refreshWorkspace.current?.()
+                    }}
+                  >
+                    Open task
+                  </button>
+                )}
+              </>
+            ) : selectedTask ? (
+              transcript.taskId === selectedTaskId && transcript.error ? (
+                <>
+                  <div className="empty-title">The task could not be loaded</div>
+                  <div className="error-message">{transcript.error}</div>
+                  {connectedClient && (
+                    <button
+                      className="retry-button"
+                      type="button"
+                      onClick={() => {
+                        void transcript$.retry(connectedClient)
+                      }}
+                    >
+                      Retry
+                    </button>
+                  )}
+                </>
+              ) : (
+                <div className="empty-title">Loading task…</div>
+              )
+            ) : (
+              <div className="empty-title">Select a task</div>
+            )}
+          </div>
+        )}
+        {userInput ? (
+          <UserInputCard
+            key={userInput.requestId}
+            input={userInput}
+            onSubmit={live$.respondUserInput}
+            supportsActions={
+              live.supportsUserInputActions || userInput.requestId.startsWith('agent-ask-')
+            }
+            onClarify={live$.clarifyUserInput}
+            onDismiss={live$.dismissUserInput}
+          />
+        ) : (
+          permission && (
+            <PermissionCard
+              key={permission.requestId}
+              permission={permission}
+              onRespond={live$.respondPermission}
+            />
+          )
+        )}
+        {selectedTask && draftTask?.id !== selectedTask.id && (
+          <FollowUpList
+            key={selectedTask.id}
+            messages={(followUps.queues[selectedTask.id] ?? []) as readonly QueuedMessage[]}
+            error={followUps.errors[selectedTask.id]}
+            remove={(id) => followUps$.remove(selectedTask.id, id)}
+            edit={async (message) => {
+              const existing = drafts$.drafts[selectedTask.id]?.draft
+              if (
+                existing?.text?.trim() ||
+                existing?.attachments?.length ||
+                existing?.annotations?.length
+              )
+                throw new Error('Clear the composer before editing a queued message.')
+              drafts$.edit(selectedTask, message.display_content ?? message.content)
+              await drafts$.save(selectedTask)
+              await followUps$.remove(selectedTask.id, message.id)
+            }}
+            steer={(id) => followUps$.steer(selectedTask.id, id)}
+            steering={followUps.steering}
+            canSteer={live.taskId === selectedTask.id && live.supportsSteer}
+            retry={() => followUps$.retry(selectedTask.id)}
+          />
+        )}
+        {selectedTask && draftTask?.id === selectedTask.id && (
+          <div className={styles.newTaskOptions}>
+            <label>
+              Provider{' '}
+              <select
+                aria-label="Provider"
+                value={draftTask.provider}
+                disabled={!!preparedDraft.current}
+                onChange={(event) =>
+                  setDraftTask({
+                    ...draftTask,
+                    provider: event.target.value as ProviderKind,
+                    model: null,
+                    reasoning_effort: null,
+                    service_tier: null,
+                    context_window: null,
+                  })
+                }
+              >
+                {(
+                  [
+                    'codex',
+                    'claude',
+                    'copilot',
+                    'cursor',
+                    'openCode',
+                    'amp',
+                    'antigravity',
+                    'deepSeek',
+                    'devin',
+                    'droid',
+                    'fx',
+                    'goose',
+                    'grok',
+                    'kimi',
+                    'muse',
+                    'ohMyPi',
+                    'pi',
+                  ] as ProviderKind[]
+                ).map((provider) => (
+                  <option key={provider} value={provider}>
+                    {provider}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Workspace{' '}
+              <select
+                aria-label="Workspace"
+                value={draftTask.workspace?.kind ?? 'local'}
+                disabled={!!preparedDraft.current}
+                onChange={(event) =>
+                  setDraftTask({
+                    ...draftTask,
+                    workspace:
+                      event.target.value === 'newWorktree'
+                        ? { kind: 'newWorktree' }
+                        : { kind: 'local' },
+                  })
+                }
+              >
+                <option value="local">Local</option>
+                <option value="newWorktree">New worktree</option>
+              </select>
+            </label>
+          </div>
+        )}
+        {selectedTask && connectedClient && (
+          <ModelOptions
+            key={selectedTask.id}
+            client={connectedClient}
+            task={selectedTask}
+            disabled={draftTask?.id === selectedTask.id && !!preparedDraft.current}
+            onChange={async (patch) => {
+              const next = { ...selectedTask, ...patch }
+              if (draftTask?.id === selectedTask.id)
+                setDraftTask((current) =>
+                  current?.id === selectedTask.id ? { ...current, ...patch } : current,
+                )
+              else {
+                const response = await connectedClient.request({
+                  type: 'updateTaskMetadata',
+                  updates: [
+                    {
+                      session_id: selectedTask.id,
+                      edit: {
+                        type: 'configuration',
+                        configuration: promptConfigurationForSession(next),
+                        auto_route: next.auto_route ?? false,
+                        route_decision: next.route_decision ?? null,
+                      },
+                    },
+                  ],
+                })
+                if (
+                  response.type !== 'taskStateSaved' ||
+                  !response.sessions.some((session) => session.id === selectedTask.id)
+                )
+                  throw new Error('The daemon did not save the model settings.')
+                refreshWorkspace.current?.()
+              }
+              const address =
+                daemonConfig.kind === 'external' ? daemonConfig.address : 'disconnected'
+              const storage = browserComposerPreferenceStorage()
+              writeComposerPreferences(
+                storage,
+                address,
+                rememberComposerSession(readComposerPreferences(storage, address), next),
+              )
+            }}
+          />
+        )}
+        {selectedTask && (
+          <Composer
+            key={selectedTask.id}
+            task={selectedTask}
+            store={drafts$}
+            draftProjectId={draftTask?.id === selectedTask.id ? draftTask.project_id : undefined}
+            stop={async (task) => {
+              if (!connectedClient) throw new Error('The daemon is disconnected.')
+              const attached = await connectedClient.request({ type: 'attachSession' }, task.id)
+              if (attached.type !== 'sessionRuntime' || !attached.runtimeId)
+                throw new Error('The task has no active runtime.')
+              const response = await connectedClient.request(
+                { type: 'cancel' },
+                task.id,
+                attached.runtimeId,
+              )
+              if (response.type !== 'ack') throw new Error('The daemon did not acknowledge stop.')
+              refreshWorkspace.current?.()
+            }}
+            send={async (task, text) => {
+              if (!connectedClient) throw new Error('The daemon is disconnected.')
+              if (draftTask?.id === task.id) {
+                let prepared = preparedDraft.current
+                if (prepared && (prepared.task.id !== task.id || prepared.text !== text.trim()))
+                  throw new Error(
+                    'The task has already been started with another message; open it to continue.',
+                  )
+                if (!prepared) {
+                  prepared = { ...prepareNewTask(task, text), saved: false, uncertain: false }
+                  preparedDraft.current = prepared
+                }
+                if (prepared.uncertain)
+                  throw new Error(
+                    'The message may have been accepted. Open the task to check before sending again.',
+                  )
+                if (!prepared.saved) {
+                  await activateNewTask(connectedClient, prepared)
+                  prepared.saved = true
+                }
+                try {
+                  await sendPrompt(
+                    connectedClient,
+                    prepared.task,
+                    text,
+                    async () => {
+                      if (selectedTaskRef.current?.id === task.id)
+                        await live$.open(connectedClient, prepared!.task)
+                    },
+                    undefined,
+                    prepared,
+                  )
+                } catch (cause) {
+                  if (cause instanceof PromptDeliveryUncertainError) {
+                    prepared.uncertain = true
+                    setUncertainTaskId(task.id)
+                    refreshWorkspace.current?.()
+                  }
+                  throw cause
+                }
+                setDraftTask((current) => (current?.id === task.id ? null : current))
+                if (preparedDraft.current?.task.id === task.id) preparedDraft.current = null
+                refreshWorkspace.current?.()
+                return
+              }
+              const current = await connectedClient.request({
+                type: 'hydrateSession',
+                sessionId: task.id,
+              })
+              if (current.type !== 'session' || !current.session)
+                throw new Error('Could not load the task.')
+              if (
+                ['connecting', 'working', 'waiting', 'background'].includes(current.session.status)
+              ) {
+                await followUps$.enqueue(current.session, text)
+                return
+              }
+              await sendPrompt(connectedClient, task, text, async () => {
+                if (selectedTaskRef.current?.id === task.id) await live$.open(connectedClient, task)
+              })
+              refreshWorkspace.current?.()
+              if (selectedTaskRef.current?.id === task.id) void transcript$.retry(connectedClient)
+            }}
+          />
+        )}
+      </section>
+    </main>
+  )
+}

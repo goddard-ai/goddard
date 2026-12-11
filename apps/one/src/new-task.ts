@@ -31,7 +31,7 @@ export function newTask(projectId: string, provider: ProviderKind = 'codex'): Ag
 }
 
 /** Persist the first turn so the daemon owns the task before provider startup. */
-export async function activateNewTask(client: WakuClient, draft: AgentSession, text: string) {
+export function prepareNewTask(draft: AgentSession, text: string) {
   const now = Math.floor(Date.now() / 1000)
   const turnId = crypto.randomUUID()
   const messageId = crypto.randomUUID()
@@ -65,17 +65,23 @@ export async function activateNewTask(client: WakuClient, draft: AgentSession, t
       },
     ],
   }
+  return { task: prepared, turnId, messageId, text: text.trim() }
+}
+
+export async function activateNewTask(
+  client: WakuClient,
+  prepared: ReturnType<typeof prepareNewTask>,
+) {
   const result = await client.request({
     type: 'saveTaskState',
     projects: [],
-    liveSessionIds: [draft.id],
-    sessions: [prepared],
+    liveSessionIds: [prepared.task.id],
+    sessions: [prepared.task],
     sessionTails: [],
   })
   if (
     result.type !== 'taskStateSaved' ||
-    !result.sessions.some((session) => session.id === draft.id)
+    !result.sessions.some((session) => session.id === prepared.task.id)
   )
     throw new Error('The daemon did not save the new task.')
-  return { task: prepared, turnId, messageId }
 }
