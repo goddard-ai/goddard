@@ -1,0 +1,171 @@
+import {
+  promptConfigurationForSession,
+  type AgentSession,
+  type QueuedMessage,
+  type WakuClient,
+} from '@waku/client'
+import { proxy, readonly } from 'onyxia/valtio'
+import { sendPrompt } from './send-prompt'
+
+type State = {
+  queues: Record<string, QueuedMessage[]>
+  errors: Record<string, string | undefined>
+  setClient(client: WakuClient | null): void
+  scan(tasks: readonly AgentSession[]): void
+  refresh(taskId: string): Promise<void>
+  enqueue(task: AgentSession, text: string): Promise<void>
+  remove(taskId: string, id: string): Promise<void>
+  retry(taskId: string): void
+}
+
+/** Persist user follow-ups and drain them when the previous turn completes. */
+export function createFollowUpStore(
+  onChange: () => void,
+  observe: (task: AgentSession) => Promise<void>,
+) {
+  let client: WakuClient | null = null
+  let generation = 0
+  const running = new Map<string, number>()
+  const pending = new Set<string>()
+  const signatures = new Map<string, string>()
+  const paused = new Set<string>()
+  const state$ = proxy<State>({
+    queues: {},
+    errors: {},
+    setClient,
+    scan,
+    refresh,
+    enqueue,
+    remove,
+    retry,
+  })
+
+  function setClient(next: WakuClient | null) {
+    if (client === next) return
+    client = next
+    generation++
+    signatures.clear()
+    paused.clear()
+    running.clear()
+    pending.clear()
+    state$.queues = {}
+    state$.errors = {}
+  }
+
+  function scan(tasks: readonly AgentSession[]) {
+    for (const task of tasks) {
+      if (task.archived_at || task.incognito || task.boss_managed) continue
+      const signature = `${task.status}:${task.updated_at}`
+      if (signatures.get(task.id) === signature) continue
+      signatures.set(task.id, signature)
+      void refresh(task.id)
+    }
+  }
+
+  async function refresh(taskId: string) {
+    const current = client
+    const request = generation
+    if (!current) return
+    if (running.has(taskId)) {
+      pending.add(taskId)
+      return
+    }
+    running.set(taskId, request)
+    try {
+      const response = await current.request({ type: 'hydrateSession', sessionId: taskId })
+      if (request !== generation) return
+      if (response.type !== 'session' || !response.session)
+        throw new Error('Could not load queued messages.')
+      const task = response.session
+      const queue = task.queued_messages.filter(
+        (entry) => entry.source === undefined || entry.source === 'user',
+      )
+      state$.queues[taskId] = queue
+      const next = queue[0]
+      if (
+        !next ||
+        !next.durable ||
+        next.hidden ||
+        paused.has(next.id) ||
+        task.archived_at ||
+        task.incognito ||
+        task.boss_managed ||
+        task.status !== 'idle' ||
+        task.turns.at(-1)?.status !== 'completed'
+      )
+        return
+      // The daemon consumes the durable row atomically with the submitted
+      // message; another client winning the same race cannot send it twice.
+      await sendPrompt(current, task, next.content, () => observe(task), next)
+      if (request !== generation) return
+      state$.errors[taskId] = undefined
+      onChange()
+    } catch (cause) {
+      if (request !== generation) return
+      const first = state$.queues[taskId]?.[0]
+      if (first) paused.add(first.id)
+      state$.errors[taskId] =
+        cause instanceof Error ? cause.message : 'Could not load queued messages.'
+    } finally {
+      if (running.get(taskId) === request) {
+        running.delete(taskId)
+        if (pending.delete(taskId)) void refresh(taskId)
+      }
+    }
+  }
+
+  async function enqueue(task: AgentSession, text: string) {
+    const current = client
+    if (!current) throw new Error('The daemon is disconnected.')
+    if (task.incognito || task.boss_managed)
+      throw new Error('Follow-ups for this task are not available yet.')
+    const message: QueuedMessage = {
+      id: crypto.randomUUID(),
+      content: text.trim(),
+      configuration: promptConfigurationForSession(task),
+      source: 'user',
+      durable: true,
+      created_at: Math.floor(Date.now() / 1000),
+    }
+    if (!message.content) throw new Error('Enter a message first.')
+    let response
+    try {
+      response = await current.request(
+        { type: 'setDesktopQueuedPrompt', queuedMessageId: message.id, message },
+        task.id,
+      )
+    } catch (cause) {
+      throw new Error(
+        `${cause instanceof Error ? cause.message : 'Connection failed.'} The follow-up may have been saved; check the queue before retrying.`,
+      )
+    }
+    if (response.type !== 'ack') throw new Error('The daemon did not acknowledge the follow-up.')
+    if (client !== current) return
+    await refresh(task.id)
+    onChange()
+  }
+
+  async function remove(taskId: string, id: string) {
+    const current = client
+    if (!current) throw new Error('The daemon is disconnected.')
+    const response = await current.request(
+      { type: 'setDesktopQueuedPrompt', queuedMessageId: id, message: null },
+      taskId,
+    )
+    if (response.type !== 'ack') throw new Error('The daemon did not remove the follow-up.')
+    paused.delete(id)
+    if (client === current) {
+      await refresh(taskId)
+      onChange()
+    }
+  }
+
+  function retry(taskId: string) {
+    const first = state$.queues[taskId]?.[0]
+    if (first) paused.delete(first.id)
+    state$.errors[taskId] = undefined
+    void refresh(taskId)
+  }
+
+  return readonly(state$)
+}

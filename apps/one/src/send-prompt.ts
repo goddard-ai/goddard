@@ -3,6 +3,7 @@ import {
   reconcileSavedSession,
   sameSessionRuntimeOptions,
   type AgentSession,
+  type QueuedMessage,
   type WakuClient,
 } from '@waku/client'
 
@@ -12,6 +13,7 @@ export async function sendPrompt(
   selected: AgentSession,
   text: string,
   observe: () => Promise<void>,
+  queued?: QueuedMessage,
 ) {
   const prompt = text.trim()
   if (!prompt) throw new Error('Enter a message first.')
@@ -29,6 +31,12 @@ export async function sendPrompt(
     task.status === 'background'
   )
     throw new Error('Queueing messages while a task is running is not available yet.')
+  if (
+    queued &&
+    (!task.queued_messages.some((item) => item.id === queued.id && item.durable) ||
+      task.turns.at(-1)?.status !== 'completed')
+  )
+    throw new Error('This follow-up is no longer ready to send.')
   const catalog = await client.request({ type: 'loadTaskState' })
   if (catalog.type !== 'taskState') throw new Error('Could not load the task project.')
   const project = catalog.projects.find((item) => item.id === task.project_id)
@@ -152,12 +160,20 @@ export async function sendPrompt(
     response = await client.request(
       {
         type: 'promptWithConfiguration',
-        configuration: promptConfigurationForSession(task),
+        configuration: queued?.configuration ?? promptConfigurationForSession(task),
         prompt,
         turnId: crypto.randomUUID(),
-        messageId: crypto.randomUUID(),
+        messageId: queued?.id ?? crypto.randomUUID(),
         hidden: false,
-        attachments: [],
+        attachments: queued?.attachments ?? [],
+        presentation: queued
+          ? {
+              content: queued.content,
+              displayContent: queued.display_content ?? null,
+              atoms: queued.atoms ?? [],
+              fromDurableQueue: true,
+            }
+          : null,
       },
       task.id,
       runtimeId,

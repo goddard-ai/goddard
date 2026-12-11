@@ -1,7 +1,9 @@
 import {
   WakuClient,
+  type AgentSession,
   type PendingPermission,
   type PendingUserInput,
+  type QueuedMessage,
   type ResponsePayload,
 } from '@waku/client'
 import { ProcessInfo } from 'one/macos/Foundation'
@@ -17,6 +19,8 @@ import type { LiveTranscript } from '../src/live-transcript'
 import { Composer } from '../src/composer'
 import { PermissionCard, UserInputCard } from '../src/attention-card'
 import { sendPrompt } from '../src/send-prompt'
+import { createFollowUpStore } from '../src/follow-up-store'
+import { FollowUpList } from '../src/follow-up-list'
 import { TranscriptView } from '../src/transcript-view'
 import type { SavedTranscript } from '../src/transcript-data'
 import type { TranscriptPosition } from '../src/transcript-position'
@@ -63,8 +67,36 @@ export default function Home() {
   const transcript = useSnapshot(transcript$)
   const positions = useRef(new Map<string, TranscriptPosition>())
   const refreshWorkspace = useRef<(() => void) | null>(null)
+  const selectedTaskRef = useRef<AgentSession | undefined>(undefined)
+  const connectedClientRef = useRef<WakuClient | null>(null)
+  connectedClientRef.current = connectedClient
   const live$ = useMemo(() => createLiveRuntimeStore(() => refreshWorkspace.current?.()), [])
   const live = useSnapshot(live$)
+  const followUps$ = useMemo(
+    () =>
+      createFollowUpStore(
+        () => refreshWorkspace.current?.(),
+        async (task) => {
+          const client = connectedClientRef.current
+          if (client && selectedTaskRef.current?.id === task.id) await live$.open(client, task)
+        },
+      ),
+    [live$],
+  )
+  const followUps = useSnapshot(followUps$)
+
+  useEffect(() => {
+    followUps$.setClient(connectedClient)
+    return () => followUps$.setClient(null)
+  }, [connectedClient, followUps$])
+
+  useEffect(() => {
+    if (connectedClient && taskState) followUps$.scan(taskState.sessions)
+  }, [connectedClient, taskState, followUps$])
+
+  useEffect(() => {
+    if (connectedClient && selectedTaskId) void followUps$.refresh(selectedTaskId)
+  }, [connectedClient, selectedTaskId, followUps$])
 
   useEffect(() => {
     drafts$.setClient(connectedClient)
@@ -162,7 +194,6 @@ export default function Home() {
   }, [taskState])
 
   const selectedTask = taskState?.sessions.find((task) => task.id === selectedTaskId)
-  const selectedTaskRef = useRef(selectedTask)
   selectedTaskRef.current = selectedTask
   useEffect(() => {
     const task = selectedTaskRef.current
@@ -345,6 +376,15 @@ export default function Home() {
           )
         )}
         {selectedTask && (
+          <FollowUpList
+            key={selectedTask.id}
+            messages={(followUps.queues[selectedTask.id] ?? []) as readonly QueuedMessage[]}
+            error={followUps.errors[selectedTask.id]}
+            remove={(id) => followUps$.remove(selectedTask.id, id)}
+            retry={() => followUps$.retry(selectedTask.id)}
+          />
+        )}
+        {selectedTask && (
           <Composer
             key={selectedTask.id}
             task={selectedTask}
@@ -364,6 +404,18 @@ export default function Home() {
             }}
             send={async (task, text) => {
               if (!connectedClient) throw new Error('The daemon is disconnected.')
+              const current = await connectedClient.request({
+                type: 'hydrateSession',
+                sessionId: task.id,
+              })
+              if (current.type !== 'session' || !current.session)
+                throw new Error('Could not load the task.')
+              if (
+                ['connecting', 'working', 'waiting', 'background'].includes(current.session.status)
+              ) {
+                await followUps$.enqueue(current.session, text)
+                return
+              }
               await sendPrompt(connectedClient, task, text, async () => {
                 if (selectedTaskRef.current?.id === task.id) await live$.open(connectedClient, task)
               })
