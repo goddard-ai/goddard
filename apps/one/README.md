@@ -46,4 +46,13 @@ beta.5 package does not export the Panda preset present in the local checkout.
 For local development, run `bun run --filter @waku/one dev`. To attach it to
 an isolated development daemon, provide `ONE_PUBLIC_DEV_DAEMON_ADDRESS` and
 `ONE_PUBLIC_DEV_DAEMON_TOKEN` only to that development process. These
-development-only values are not enabled in production builds.
+development-only values are not enabled in production builds, and take
+precedence over runtime overrides when both are set.
+
+On macOS, the app also reads `GODDARD_DAEMON_ADDRESS` and
+`GODDARD_DAEMON_TOKEN` from its process environment, matching the existing
+desktop's external-daemon mode. Set both or neither. These values are read
+at runtime; they are not compiled into the app. A Goddard task shell can
+inherit these variables from its serving daemon, so check or clear them before
+starting a preview. Attaching does not make the app the daemon's owner.
+The bundled-daemon launch path is not implemented yet.

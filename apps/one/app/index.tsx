@@ -1,8 +1,10 @@
 import { WakuClient, type ResponsePayload } from '@waku/client'
+import { ProcessInfo } from 'one/macos/Foundation'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSnapshot } from 'onyxia/valtio'
 import { createTranscriptStore } from '../src/transcript-store'
 import { createDaemonConnection } from '../src/daemon-connection'
+import { externalDaemonConfig } from '../src/daemon-config'
 import { TranscriptView } from '../src/transcript-view'
 import type { SavedTranscript } from '../src/transcript-data'
 import type { TranscriptPosition } from '../src/transcript-position'
@@ -12,13 +14,18 @@ import './global.css'
 type TaskState = Extract<ResponsePayload, { type: 'taskState' }>
 type ConnectionPhase = 'unconfigured' | 'connecting' | 'connected' | 'disconnected' | 'error'
 
-const daemonAddress = process.env.NODE_ENV === 'development'
+const devDaemonAddress = process.env.NODE_ENV === 'development'
   ? process.env.ONE_PUBLIC_DEV_DAEMON_ADDRESS?.trim()
   : undefined
 
-const daemonToken = process.env.NODE_ENV === 'development'
+const devDaemonToken = process.env.NODE_ENV === 'development'
   ? process.env.ONE_PUBLIC_DEV_DAEMON_TOKEN
   : undefined
+
+const externalConfig = externalDaemonConfig(ProcessInfo.processInfo.environment)
+const daemonConfig = devDaemonAddress && devDaemonToken
+  ? { kind: 'external' as const, address: devDaemonAddress, token: devDaemonToken }
+  : externalConfig
 
 function taskTitle(title: string, automaticTitle: string | null | undefined) {
   const explicitTitle = title.trim()
@@ -37,11 +44,11 @@ async function readTaskState(client: WakuClient): Promise<TaskState> {
 export default function Home() {
   const [retryCount, setRetryCount] = useState(0)
   const [phase, setPhase] = useState<ConnectionPhase>(
-    daemonAddress && daemonToken ? 'connecting' : 'unconfigured',
+    daemonConfig.kind === 'external' ? 'connecting' : daemonConfig.kind === 'invalid' ? 'error' : 'unconfigured',
   )
   const [taskState, setTaskState] = useState<TaskState | null>(null)
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(daemonConfig.kind === 'invalid' ? daemonConfig.message : null)
   const [workspaceError, setWorkspaceError] = useState<string | null>(null)
   const [connectedClient, setConnectedClient] = useState<WakuClient | null>(null)
   const transcript$ = useMemo(createTranscriptStore, [])
@@ -50,14 +57,14 @@ export default function Home() {
   const refreshWorkspace = useRef<(() => void) | null>(null)
 
   useEffect(() => {
-    if (!daemonAddress || !daemonToken) {
-      setPhase('unconfigured')
+    if (daemonConfig.kind !== 'external') {
+      setPhase(daemonConfig.kind === 'invalid' ? 'error' : 'unconfigured')
       return
     }
 
     let active = true
     let latestRefresh = 0
-    const client = new WakuClient({ address: daemonAddress, token: daemonToken })
+    const client = new WakuClient({ address: daemonConfig.address, token: daemonConfig.token })
     positions.current.clear()
     setTaskState(null)
     setWorkspaceError(null)
@@ -176,7 +183,7 @@ export default function Home() {
             <>
               <div className="empty-title">Connect a local daemon</div>
               <div className="error-message">
-                Set ONE_PUBLIC_DEV_DAEMON_ADDRESS and ONE_PUBLIC_DEV_DAEMON_TOKEN for a local development build.
+                Set GODDARD_DAEMON_ADDRESS and GODDARD_DAEMON_TOKEN to connect to an existing daemon.
               </div>
             </>
           ) : phase === 'connecting' ? (
