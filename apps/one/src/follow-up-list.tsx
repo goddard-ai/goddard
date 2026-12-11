@@ -6,11 +6,19 @@ export function FollowUpList({
   messages,
   error,
   remove,
+  edit,
+  steer,
+  steering,
+  canSteer,
   retry,
 }: {
   messages: readonly QueuedMessage[]
   error?: string
   remove: (id: string) => Promise<void>
+  edit: (message: QueuedMessage) => Promise<void>
+  steer: (id: string) => Promise<void>
+  steering: Readonly<Record<string, boolean | undefined>>
+  canSteer: boolean
   retry: () => void
 }) {
   const [pending, setPending] = useState<string | null>(null)
@@ -21,10 +29,48 @@ export function FollowUpList({
       {messages.map((message) => (
         <div key={message.id} className={styles.item}>
           <div className={styles.content}>{message.display_content ?? message.content}</div>
+          {!message.attachments?.length && !message.atoms?.length && (
+            <button
+              className="retry-button"
+              type="button"
+              disabled={pending !== null || !!steering[message.id]}
+              onClick={() => {
+                setPending(message.id)
+                setLocalError(null)
+                void edit(message)
+                  .catch((cause) =>
+                    setLocalError(
+                      cause instanceof Error ? cause.message : 'Could not edit follow-up.',
+                    ),
+                  )
+                  .finally(() => setPending(null))
+              }}
+            >
+              Edit
+            </button>
+          )}
+          {canSteer && (
+            <button
+              className="retry-button"
+              type="button"
+              disabled={pending !== null || !!steering[message.id]}
+              onClick={() => {
+                setPending(message.id)
+                setLocalError(null)
+                void steer(message.id)
+                  .catch((cause) =>
+                    setLocalError(cause instanceof Error ? cause.message : 'Could not steer.'),
+                  )
+                  .finally(() => setPending(null))
+              }}
+            >
+              {steering[message.id] ? 'Steering…' : 'Steer'}
+            </button>
+          )}
           <button
             className="retry-button"
             type="button"
-            disabled={pending !== null}
+            disabled={pending !== null || !!steering[message.id]}
             onClick={() => {
               setPending(message.id)
               setLocalError(null)
@@ -44,7 +90,14 @@ export function FollowUpList({
       {(error || localError) && (
         <div role="alert">
           {localError ?? error}
-          <button className="retry-button" type="button" onClick={retry}>
+          <button
+            className="retry-button"
+            type="button"
+            onClick={() => {
+              setLocalError(null)
+              retry()
+            }}
+          >
             Retry
           </button>
         </div>

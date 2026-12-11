@@ -457,6 +457,21 @@ export default function Home() {
             messages={(followUps.queues[selectedTask.id] ?? []) as readonly QueuedMessage[]}
             error={followUps.errors[selectedTask.id]}
             remove={(id) => followUps$.remove(selectedTask.id, id)}
+            edit={async (message) => {
+              const existing = drafts$.drafts[selectedTask.id]?.draft
+              if (
+                existing?.text?.trim() ||
+                existing?.attachments?.length ||
+                existing?.annotations?.length
+              )
+                throw new Error('Clear the composer before editing a queued message.')
+              drafts$.edit(selectedTask, message.display_content ?? message.content)
+              await drafts$.save(selectedTask)
+              await followUps$.remove(selectedTask.id, message.id)
+            }}
+            steer={(id) => followUps$.steer(selectedTask.id, id)}
+            steering={followUps.steering}
+            canSteer={live.taskId === selectedTask.id && live.supportsSteer}
             retry={() => followUps$.retry(selectedTask.id)}
           />
         )}

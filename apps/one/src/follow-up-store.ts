@@ -1,5 +1,6 @@
 import {
   promptConfigurationForSession,
+  sessionAcceptsImmediateSteer,
   type AgentSession,
   type QueuedMessage,
   type WakuClient,
@@ -10,11 +11,13 @@ import { sendPrompt } from './send-prompt'
 type State = {
   queues: Record<string, QueuedMessage[]>
   errors: Record<string, string | undefined>
+  steering: Record<string, boolean | undefined>
   setClient(client: WakuClient | null): void
   scan(tasks: readonly AgentSession[]): void
   refresh(taskId: string): Promise<void>
   enqueue(task: AgentSession, text: string): Promise<void>
   remove(taskId: string, id: string): Promise<void>
+  steer(taskId: string, id: string): Promise<void>
   retry(taskId: string): void
 }
 
@@ -32,11 +35,13 @@ export function createFollowUpStore(
   const state$ = proxy<State>({
     queues: {},
     errors: {},
+    steering: {},
     setClient,
     scan,
     refresh,
     enqueue,
     remove,
+    steer,
     retry,
   })
 
@@ -50,6 +55,7 @@ export function createFollowUpStore(
     pending.clear()
     state$.queues = {}
     state$.errors = {}
+    state$.steering = {}
   }
 
   function scan(tasks: readonly AgentSession[]) {
@@ -81,6 +87,16 @@ export function createFollowUpStore(
         (entry) => entry.source === undefined || entry.source === 'user',
       )
       state$.queues[taskId] = queue
+      for (const id of Object.keys(state$.steering)) {
+        if (
+          state$.steering[id] &&
+          !queue.some((item) => item.id === id) &&
+          !Object.entries(state$.queues).some(
+            ([other, items]) => other !== taskId && items.some((item) => item.id === id),
+          )
+        )
+          delete state$.steering[id]
+      }
       const next = queue[0]
       if (
         !next ||
@@ -157,6 +173,45 @@ export function createFollowUpStore(
     if (client === current) {
       await refresh(taskId)
       onChange()
+    }
+  }
+
+  async function steer(taskId: string, id: string) {
+    const current = client
+    if (!current) throw new Error('The daemon is disconnected.')
+    if (state$.steering[id]) return
+    const response = await current.request({ type: 'hydrateSession', sessionId: taskId })
+    if (response.type !== 'session' || !response.session)
+      throw new Error('Could not load the task.')
+    const task = response.session
+    const message = task.queued_messages.find(
+      (item) =>
+        item.id === id && item.durable && (item.source === undefined || item.source === 'user'),
+    )
+    if (!message) throw new Error('The follow-up is no longer queued.')
+    const attached = await current.request({ type: 'attachSession' }, taskId)
+    if (
+      attached.type !== 'sessionRuntime' ||
+      !attached.runtimeId ||
+      !attached.supportsSteer ||
+      !sessionAcceptsImmediateSteer(task)
+    )
+      throw new Error('The task cannot accept a steer yet; the follow-up remains queued.')
+    state$.steering[id] = true
+    try {
+      const result = await current.request(
+        { type: 'steer', prompt: message.content, hidden: false, queuedMessage: message },
+        taskId,
+        attached.runtimeId,
+      )
+      if (result.type !== 'ack') throw new Error('The daemon did not acknowledge the steer.')
+      if (client === current) {
+        void refresh(taskId)
+        onChange()
+      }
+    } catch (cause) {
+      delete state$.steering[id]
+      throw cause
     }
   }
 

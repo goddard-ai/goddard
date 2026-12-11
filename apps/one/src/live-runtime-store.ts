@@ -26,6 +26,7 @@ type LiveState = {
   daemonRequest: PendingPermission | null
   userInput: PendingUserInput | null
   supportsUserInputActions: boolean
+  supportsSteer: boolean
   loadingEarlier: boolean
   loadingPayload: string | null
   respondPermission(requestId: string, optionId: string): Promise<void>
@@ -58,6 +59,7 @@ export function createLiveRuntimeStore(onSettled: () => void) {
     daemonRequest: null,
     userInput: null,
     supportsUserInputActions: false,
+    supportsSteer: false,
     loadingEarlier: false,
     loadingPayload: null,
     open,
@@ -311,6 +313,7 @@ export function createLiveRuntimeStore(onSettled: () => void) {
     state$.daemonRequest = null
     state$.userInput = null
     state$.supportsUserInputActions = false
+    state$.supportsSteer = false
     state$.loadingEarlier = false
     state$.loadingPayload = null
   }
@@ -379,10 +382,12 @@ export function createLiveRuntimeStore(onSettled: () => void) {
 
     observer = createTaskObserver(client, {
       onEvent: handleEvent,
-      onRuntime: (runtimeId, supports) => {
+      onRuntime: (runtimeId, supports, supportsSteer) => {
         if (visit !== currentVisit) return
-        if (connection?.runtimeId === runtimeId || !connection)
+        if (connection?.runtimeId === runtimeId || !connection) {
           state$.supportsUserInputActions = supports
+          state$.supportsSteer = supportsSteer
+        }
       },
       onError: (error) => {
         if (visit === currentVisit) state$.error = error.message
