@@ -6,5 +6,6 @@ export default {
   },
   router: {
     root: 'app',
+    ignoredRouteFiles: ['**/*.style.ts', '**/*.style.tsx'],
   },
 } satisfies OneProjectOptions

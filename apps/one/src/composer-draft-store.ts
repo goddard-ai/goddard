@@ -2,7 +2,7 @@ import type { AgentSession, ComposerDraft, WakuClient } from '@waku/client'
 import { proxy, readonly } from 'onyxia/valtio'
 import { loadTaskDrafts, saveTaskDraft } from './composer-drafts'
 
-type Task = Pick<AgentSession, 'id' | 'incognito'>
+type Task = Pick<AgentSession, 'id' | 'incognito'> & { draftProjectId?: string }
 type Slot = {
   draft: ComposerDraft
   dirty: boolean
@@ -72,7 +72,11 @@ export function createComposerDraftStore(initialClient: WakuClient | null = null
       state$.drafts = next
       state$.status = 'ready'
       for (const [id, slot] of Object.entries(state$.drafts)) {
-        if (slot.dirty && !slot.incognito) void save({ id }).catch(() => {})
+        if (slot.dirty && !slot.incognito)
+          void save({
+            id,
+            ...(id.startsWith('new:') ? { draftProjectId: id.slice(4) } : {}),
+          }).catch(() => {})
       }
     } catch (cause) {
       if (generation !== loadGeneration) return

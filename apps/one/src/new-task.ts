@@ -1,0 +1,81 @@
+import type { AgentSession, ProviderKind, WakuClient } from '@waku/client'
+
+export function newTask(projectId: string, provider: ProviderKind = 'codex'): AgentSession {
+  const now = Math.floor(Date.now() / 1000)
+  return {
+    id: crypto.randomUUID(),
+    title: 'New task',
+    auto_title: null,
+    project_id: projectId,
+    workspace: { kind: 'local' },
+    provider,
+    model: null,
+    runtime_mode: 'autoAcceptEdits',
+    reasoning_effort: null,
+    service_tier: null,
+    context_window: null,
+    agent_preset: null,
+    status: 'idle',
+    created_at: now,
+    updated_at: now,
+    last_reply_at: null,
+    provider_cursor: null,
+    available_commands: [],
+    context_usage: null,
+    provider_session_id: null,
+    messages: [],
+    transcript_blocks: [],
+    turns: [],
+    queued_messages: [],
+  }
+}
+
+/** Persist the first turn so the daemon owns the task before provider startup. */
+export async function activateNewTask(client: WakuClient, draft: AgentSession, text: string) {
+  const now = Math.floor(Date.now() / 1000)
+  const turnId = crypto.randomUUID()
+  const messageId = crypto.randomUUID()
+  const prepared: AgentSession = {
+    ...draft,
+    status: 'connecting',
+    updated_at: now,
+    last_reply_at: now,
+    messages: [
+      {
+        id: messageId,
+        turn_id: turnId,
+        role: 'user',
+        content: text.trim(),
+        display_content: null,
+        attachments: [],
+        created_at: now,
+        streaming: false,
+      },
+    ],
+    turns: [
+      {
+        id: turnId,
+        turn_count: 1,
+        status: 'running',
+        provider_turn_started: false,
+        provider_resume_at: null,
+        started_at: now,
+        completed_at: null,
+        checkpoint: null,
+      },
+    ],
+  }
+  const result = await client.request({
+    type: 'saveTaskState',
+    projects: [],
+    liveSessionIds: [draft.id],
+    sessions: [prepared],
+    sessionTails: [],
+  })
+  if (
+    result.type !== 'taskStateSaved' ||
+    !result.sessions.some((session) => session.id === draft.id)
+  )
+    throw new Error('The daemon did not save the new task.')
+  return { task: prepared, turnId, messageId }
+}

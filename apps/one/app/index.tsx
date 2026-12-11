@@ -4,6 +4,7 @@ import {
   type PendingPermission,
   type PendingUserInput,
   type QueuedMessage,
+  type ProviderKind,
   type ResponsePayload,
 } from '@waku/client'
 import { ProcessInfo } from 'one/macos/Foundation'
@@ -21,9 +22,11 @@ import { PermissionCard, UserInputCard } from '../src/attention-card'
 import { sendPrompt } from '../src/send-prompt'
 import { createFollowUpStore } from '../src/follow-up-store'
 import { FollowUpList } from '../src/follow-up-list'
+import { activateNewTask, newTask } from '../src/new-task'
 import { TranscriptView } from '../src/transcript-view'
 import type { SavedTranscript } from '../src/transcript-data'
 import type { TranscriptPosition } from '../src/transcript-position'
+import styles from './index.style'
 import '../styled-system/styles.css'
 import './global.css'
 
@@ -57,6 +60,13 @@ export default function Home() {
   )
   const [taskState, setTaskState] = useState<TaskState | null>(null)
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null)
+  const [draftTask, setDraftTask] = useState<AgentSession | null>(null)
+  const preparedDraft = useRef<{
+    task: AgentSession
+    turnId: string
+    messageId: string
+    text: string
+  } | null>(null)
   const [error, setError] = useState<string | null>(
     daemonConfig.kind === 'invalid' ? daemonConfig.message : null,
   )
@@ -95,8 +105,9 @@ export default function Home() {
   }, [connectedClient, taskState, followUps$])
 
   useEffect(() => {
-    if (connectedClient && selectedTaskId) void followUps$.refresh(selectedTaskId)
-  }, [connectedClient, selectedTaskId, followUps$])
+    if (connectedClient && selectedTaskId && draftTask?.id !== selectedTaskId)
+      void followUps$.refresh(selectedTaskId)
+  }, [connectedClient, selectedTaskId, followUps$, draftTask?.id])
 
   useEffect(() => {
     drafts$.setClient(connectedClient)
@@ -170,13 +181,18 @@ export default function Home() {
   }, [retryCount])
 
   useEffect(() => {
-    if (!connectedClient || !selectedTaskId || phase !== 'connected') {
+    if (
+      !connectedClient ||
+      !selectedTaskId ||
+      phase !== 'connected' ||
+      draftTask?.id === selectedTaskId
+    ) {
       transcript$.clear()
       return
     }
     void transcript$.open(connectedClient, selectedTaskId)
     return () => transcript$.clear()
-  }, [connectedClient, selectedTaskId, phase, transcript$])
+  }, [connectedClient, selectedTaskId, phase, transcript$, draftTask?.id])
 
   const projects = taskState?.projects ?? []
   const tasksByProject = useMemo(() => {
@@ -193,17 +209,20 @@ export default function Home() {
     return grouped
   }, [taskState])
 
-  const selectedTask = taskState?.sessions.find((task) => task.id === selectedTaskId)
+  const selectedTask =
+    draftTask?.id === selectedTaskId
+      ? draftTask
+      : taskState?.sessions.find((task) => task.id === selectedTaskId)
   selectedTaskRef.current = selectedTask
   useEffect(() => {
     const task = selectedTaskRef.current
-    if (!connectedClient || !task || phase !== 'connected') {
+    if (!connectedClient || !task || phase !== 'connected' || draftTask?.id === task.id) {
       live$.clear()
       return
     }
     void live$.open(connectedClient, task)
     return () => live$.clear()
-  }, [connectedClient, selectedTaskId, selectedTask?.status, phase, live$])
+  }, [connectedClient, selectedTaskId, selectedTask?.status, phase, live$, draftTask?.id])
   const activeLive = live.taskId === selectedTaskId ? (live.live as LiveTranscript | null) : null
   const userInput =
     live.taskId === selectedTaskId ? (live.userInput as PendingUserInput | null) : null
@@ -244,20 +263,52 @@ export default function Home() {
             const tasks = tasksByProject.get(project.id) ?? []
             return (
               <section className="project-group" key={project.id}>
-                <div className="project-name">{project.name}</div>
+                <div className={`project-name ${styles.projectHeading}`}>
+                  <span>{project.name}</span>
+                  <button
+                    type="button"
+                    className={styles.newTaskButton}
+                    aria-label={`New task in ${project.name}`}
+                    onClick={() => {
+                      const draft = newTask(project.id)
+                      preparedDraft.current = null
+                      setDraftTask(draft)
+                      setSelectedTaskId(draft.id)
+                    }}
+                  >
+                    <svg width="12" height="12" viewBox="0 0 56 56" aria-hidden="true">
+                      <path
+                        fill="currentColor"
+                        d="M27.988 47.734c1.149 0 2.11-.914 2.11-2.039V30.11h15.14c1.125 0 2.11-.96 2.11-2.109 0-1.148-.985-2.086-2.11-2.086h-15.14v-15.61c0-1.124-.961-2.038-2.11-2.038-1.148 0-2.086.914-2.086 2.039v15.61h-15.14c-1.125 0-2.11.937-2.11 2.085s.985 2.11 2.11 2.11h15.14v15.585c0 1.125.938 2.039 2.086 2.039"
+                      />
+                    </svg>
+                  </button>
+                </div>
                 <div className="task-list">
-                  {tasks.map((task) => (
+                  {draftTask?.project_id === project.id && (
                     <button
-                      aria-current={selectedTaskId === task.id ? 'true' : undefined}
                       className="task-row"
-                      data-testid="task-row"
-                      key={task.id}
-                      onClick={() => setSelectedTaskId(task.id)}
                       type="button"
+                      aria-current={selectedTaskId === draftTask.id ? 'true' : undefined}
+                      onClick={() => setSelectedTaskId(draftTask.id)}
                     >
-                      {taskTitle(task.title, task.auto_title)}
+                      New Task
                     </button>
-                  ))}
+                  )}
+                  {tasks
+                    .filter((task) => task.id !== draftTask?.id)
+                    .map((task) => (
+                      <button
+                        aria-current={selectedTaskId === task.id ? 'true' : undefined}
+                        className="task-row"
+                        data-testid="task-row"
+                        key={task.id}
+                        onClick={() => setSelectedTaskId(task.id)}
+                        type="button"
+                      >
+                        {taskTitle(task.title, task.auto_title)}
+                      </button>
+                    ))}
                 </div>
               </section>
             )
@@ -335,6 +386,8 @@ export default function Home() {
                   Retry
                 </button>
               </>
+            ) : selectedTask && draftTask?.id === selectedTask.id ? (
+              <div className="empty-title">New task</div>
             ) : selectedTask ? (
               transcript.taskId === selectedTaskId && transcript.error ? (
                 <>
@@ -375,7 +428,7 @@ export default function Home() {
             />
           )
         )}
-        {selectedTask && (
+        {selectedTask && draftTask?.id !== selectedTask.id && (
           <FollowUpList
             key={selectedTask.id}
             messages={(followUps.queues[selectedTask.id] ?? []) as readonly QueuedMessage[]}
@@ -384,11 +437,73 @@ export default function Home() {
             retry={() => followUps$.retry(selectedTask.id)}
           />
         )}
+        {selectedTask && draftTask?.id === selectedTask.id && (
+          <div className={styles.newTaskOptions}>
+            <label>
+              Provider{' '}
+              <select
+                aria-label="Provider"
+                value={draftTask.provider}
+                disabled={!!preparedDraft.current}
+                onChange={(event) =>
+                  setDraftTask({ ...draftTask, provider: event.target.value as ProviderKind })
+                }
+              >
+                {(
+                  [
+                    'codex',
+                    'claude',
+                    'copilot',
+                    'cursor',
+                    'openCode',
+                    'amp',
+                    'antigravity',
+                    'deepSeek',
+                    'devin',
+                    'droid',
+                    'fx',
+                    'goose',
+                    'grok',
+                    'kimi',
+                    'muse',
+                    'ohMyPi',
+                    'pi',
+                  ] as ProviderKind[]
+                ).map((provider) => (
+                  <option key={provider} value={provider}>
+                    {provider}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Workspace{' '}
+              <select
+                aria-label="Workspace"
+                value={draftTask.workspace?.kind ?? 'local'}
+                disabled={!!preparedDraft.current}
+                onChange={(event) =>
+                  setDraftTask({
+                    ...draftTask,
+                    workspace:
+                      event.target.value === 'newWorktree'
+                        ? { kind: 'newWorktree' }
+                        : { kind: 'local' },
+                  })
+                }
+              >
+                <option value="local">Local</option>
+                <option value="newWorktree">New worktree</option>
+              </select>
+            </label>
+          </div>
+        )}
         {selectedTask && (
           <Composer
             key={selectedTask.id}
             task={selectedTask}
             store={drafts$}
+            draftProjectId={draftTask?.id === selectedTask.id ? draftTask.project_id : undefined}
             stop={async (task) => {
               if (!connectedClient) throw new Error('The daemon is disconnected.')
               const attached = await connectedClient.request({ type: 'attachSession' }, task.id)
@@ -404,6 +519,33 @@ export default function Home() {
             }}
             send={async (task, text) => {
               if (!connectedClient) throw new Error('The daemon is disconnected.')
+              if (draftTask?.id === task.id) {
+                let prepared = preparedDraft.current
+                if (prepared && (prepared.task.id !== task.id || prepared.text !== text.trim()))
+                  throw new Error(
+                    'The task has already been started with another message; open it to continue.',
+                  )
+                if (!prepared) {
+                  const activated = await activateNewTask(connectedClient, task, text)
+                  prepared = { ...activated, text: text.trim() }
+                  preparedDraft.current = prepared
+                }
+                await sendPrompt(
+                  connectedClient,
+                  prepared.task,
+                  text,
+                  async () => {
+                    if (selectedTaskRef.current?.id === task.id)
+                      await live$.open(connectedClient, prepared!.task)
+                  },
+                  undefined,
+                  prepared,
+                )
+                setDraftTask((current) => (current?.id === task.id ? null : current))
+                if (preparedDraft.current?.task.id === task.id) preparedDraft.current = null
+                refreshWorkspace.current?.()
+                return
+              }
               const current = await connectedClient.request({
                 type: 'hydrateSession',
                 sessionId: task.id,

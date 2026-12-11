@@ -14,6 +14,7 @@ export async function sendPrompt(
   text: string,
   observe: () => Promise<void>,
   queued?: QueuedMessage,
+  prepared?: { turnId: string; messageId: string },
 ) {
   const prompt = text.trim()
   if (!prompt) throw new Error('Enter a message first.')
@@ -25,12 +26,20 @@ export async function sendPrompt(
   if (task.archived_at || (task.workspace?.kind === 'worktree' && task.workspace.adoptedBy))
     throw new Error('This task cannot be resumed in its current workspace.')
   if (
-    task.status === 'connecting' ||
-    task.status === 'working' ||
-    task.status === 'waiting' ||
-    task.status === 'background'
+    !prepared &&
+    (task.status === 'connecting' ||
+      task.status === 'working' ||
+      task.status === 'waiting' ||
+      task.status === 'background')
   )
     throw new Error('Queueing messages while a task is running is not available yet.')
+  if (
+    prepared &&
+    (task.turns.at(-1)?.id !== prepared.turnId ||
+      task.turns.at(-1)?.status !== 'running' ||
+      !task.messages.some((message) => message.id === prepared.messageId))
+  )
+    throw new Error('The new task changed before its prompt was sent.')
   if (
     queued &&
     (!task.queued_messages.some((item) => item.id === queued.id && item.durable) ||
@@ -106,7 +115,7 @@ export async function sendPrompt(
         type: 'captureTurnStart',
         cwd,
         session_id: task.id,
-        turn_count: task.turns.length + 1,
+        turn_count: prepared ? task.turns.length : task.turns.length + 1,
         history_generation: task.history_generation ?? 0,
       },
     })
@@ -162,8 +171,8 @@ export async function sendPrompt(
         type: 'promptWithConfiguration',
         configuration: queued?.configuration ?? promptConfigurationForSession(task),
         prompt,
-        turnId: crypto.randomUUID(),
-        messageId: queued?.id ?? crypto.randomUUID(),
+        turnId: prepared?.turnId ?? crypto.randomUUID(),
+        messageId: prepared?.messageId ?? queued?.id ?? crypto.randomUUID(),
         hidden: false,
         attachments: queued?.attachments ?? [],
         presentation: queued

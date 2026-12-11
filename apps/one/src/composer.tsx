@@ -15,18 +15,21 @@ export function Composer({
   store,
   send,
   stop,
+  draftProjectId,
 }: {
   task: AgentSession
   store: Store
   send: (task: AgentSession, text: string) => Promise<void>
   stop: (task: AgentSession) => Promise<void>
+  draftProjectId?: string
 }) {
   const state = useSnapshot(store)
   const [sending, setSending] = useState(false)
   const [sendError, setSendError] = useState<string | null>(null)
   const [stopping, setStopping] = useState(false)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  const slot = state.drafts[task.id]
+  const draftTarget = draftProjectId ? { id: `new:${draftProjectId}`, draftProjectId } : task
+  const slot = state.drafts[draftTarget.id]
   const rich = Boolean(slot?.draft.attachments?.length || slot?.draft.annotations?.length)
   const editable = (state.status === 'ready' || state.status === 'disabled') && !rich
   const busy =
@@ -37,7 +40,7 @@ export function Composer({
   useEffect(
     () => () => {
       if (timer.current !== undefined) clearTimeout(timer.current)
-      void store.save(task).catch(() => {})
+      void store.save(draftTarget).catch(() => {})
     },
     [store, task.id],
   )
@@ -58,7 +61,7 @@ export function Composer({
     setSendError(null)
     try {
       await send(task, text)
-      store.clearSubmitted(task, version)
+      store.clearSubmitted(draftTarget, version)
     } catch (cause) {
       setSendError(cause instanceof Error ? cause.message : 'Could not send the message.')
     } finally {
@@ -74,11 +77,11 @@ export function Composer({
           readOnly={!editable}
           placeholder="Message…"
           onValueChange={(text) => {
-            store.edit(task, text)
+            store.edit(draftTarget, text)
             if (timer.current !== undefined) clearTimeout(timer.current)
             timer.current = setTimeout(() => {
               timer.current = undefined
-              void store.save(task).catch(() => {})
+              void store.save(draftTarget).catch(() => {})
             }, 500)
           }}
           className={styles.input}
@@ -132,7 +135,7 @@ export function Composer({
             type="button"
             onClick={() => {
               if (state.status === 'error') void store.load()
-              else void store.save(task).catch(() => {})
+              else void store.save(draftTarget).catch(() => {})
             }}
           >
             Retry
