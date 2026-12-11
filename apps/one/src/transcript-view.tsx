@@ -1,10 +1,29 @@
 import { activityDisclosureSections, activityDisplayTitle, activityHeaderTitle, atomVisibleText } from '@waku/client'
+import { One } from 'one'
 import { Markdown } from 'one/markdown'
 import { VirtualList } from 'one/ui'
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { SavedTranscript } from './transcript-data'
 import { transcriptRows, type TranscriptRow } from './transcript-rows'
 import { utf8Length } from './utf8'
+import { canCopyMessage } from './message-copy'
+
+function CopyMessage({ content }: { content: string }) {
+  const [state, setState] = useState<'idle' | 'copied' | 'error'>('idle')
+  useEffect(() => {
+    if (state === 'idle') return
+    const timer = setTimeout(() => setState('idle'), 2000)
+    return () => clearTimeout(timer)
+  }, [state])
+  return <button className="message-copy" type="button" aria-label={state === 'copied' ? 'Copied' : 'Copy message'} onClick={() => {
+    void One.Clipboard.setString(content).then((copied) => setState(copied ? 'copied' : 'error'), () => setState('error'))
+  }}>
+    {state === 'copied'
+      ? <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5" /></svg>
+      : <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2" ry="2" /><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" /></svg>}
+    {state === 'error' && <span role="status">Could not copy message</span>}
+  </button>
+}
 
 export function TranscriptView({ data, onEarlier, loadingEarlier, error, onMoreMessage, onMoreActivity, loadingPayload }: {
   data: SavedTranscript
@@ -60,6 +79,7 @@ export function TranscriptView({ data, onEarlier, loadingEarlier, error, onMoreM
     const content = atomVisibleText(row.message.display_content ?? row.message.content)
     return <div data-testid="transcript-message" className={`transcript-row transcript-row-${row.message.role}`}>
       <div className="transcript-message"><Markdown source={content} /></div>
+      {canCopyMessage(row.message, row.partial) && <CopyMessage content={content} />}
       {row.partial && (row.payload?.available
         ? <button className="retry-button" type="button" disabled={loadingPayload !== null} onClick={() => onMoreMessage(row.message.id)}>{loadingPayload === row.message.id ? 'Loading…' : 'Load more'}</button>
         : <div className="transcript-activity">More message content is unavailable.</div>)}
