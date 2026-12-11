@@ -81,9 +81,15 @@ export function PermissionCard({
 export function UserInputCard({
   input,
   onSubmit,
+  supportsActions,
+  onClarify,
+  onDismiss,
 }: {
   input: PendingUserInput
   onSubmit: (requestId: string, answers: UserInputAnswer[]) => Promise<void>
+  supportsActions: boolean
+  onClarify: (requestId: string, content: string) => Promise<void>
+  onDismiss: (requestId: string) => Promise<void>
 }) {
   const [index, setIndex] = useState(0)
   const [selections, setSelections] = useState<Record<string, string[]>>({})
@@ -127,6 +133,17 @@ export function UserInputCard({
       )
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not send answers.')
+      setBusy(false)
+    }
+  }
+  async function act(action: () => Promise<void>) {
+    if (busy) return
+    setBusy(true)
+    setError(null)
+    try {
+      await action()
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not respond to the request.')
       setBusy(false)
     }
   }
@@ -180,9 +197,31 @@ export function UserInputCard({
           className={styles.answer}
         />
         <div className={styles.actions}>
+          {supportsActions && (
+            <Button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                void act(() => onDismiss(input.requestId))
+              }}
+            >
+              Dismiss
+            </Button>
+          )}
           {index > 0 && (
             <Button type="button" onClick={() => setIndex(index - 1)}>
               Back
+            </Button>
+          )}
+          {supportsActions && (
+            <Button
+              type="button"
+              disabled={busy || !answer.trim()}
+              onClick={() => {
+                void act(() => onClarify(input.requestId, answer))
+              }}
+            >
+              Clarify
             </Button>
           )}
           <Button

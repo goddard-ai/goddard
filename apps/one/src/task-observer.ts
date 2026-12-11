@@ -3,6 +3,7 @@ import type { SequencedEvent, WakuClient } from '@waku/client'
 type ObserverOptions = {
   onEvent: (event: SequencedEvent) => void
   onError: (error: Error) => void
+  onRuntime?: (runtimeId: string, supportsUserInputActions: boolean) => void
 }
 
 const owners = new WeakMap<WakuClient, { stop: () => void }>()
@@ -73,6 +74,7 @@ export function createTaskObserver(client: WakuClient, options: ObserverOptions)
     if (!response.runtimeId) return 'idle'
     const entry = { task, runtime: response.runtimeId, unsubscribe: () => {} }
     active = entry
+    options.onRuntime?.(entry.runtime, response.supportsUserInputActions)
     entry.unsubscribe = client.subscribe(task, entry.runtime, (event) => {
       if (active !== entry || request !== selection) return
       options.onEvent(event)
@@ -104,6 +106,7 @@ export function createTaskObserver(client: WakuClient, options: ObserverOptions)
         release()
         return 'idle'
       }
+      options.onRuntime?.(entry.runtime, current.supportsUserInputActions)
       return 'attached'
     } catch (cause) {
       if (active === entry) release()

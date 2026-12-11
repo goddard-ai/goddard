@@ -23,8 +23,11 @@ type LiveState = {
   permission: PendingPermission | null
   daemonRequest: PendingPermission | null
   userInput: PendingUserInput | null
+  supportsUserInputActions: boolean
   respondPermission(requestId: string, optionId: string): Promise<void>
   respondUserInput(requestId: string, answers: UserInputAnswer[]): Promise<void>
+  clarifyUserInput(requestId: string, content: string): Promise<void>
+  dismissUserInput(requestId: string): Promise<void>
   open(client: WakuClient, task: AgentSession): Promise<void>
   clear(): void
 }
@@ -43,10 +46,13 @@ export function createLiveRuntimeStore(onSettled: () => void) {
     permission: null,
     daemonRequest: null,
     userInput: null,
+    supportsUserInputActions: false,
     open,
     clear,
     respondPermission,
     respondUserInput,
+    clarifyUserInput,
+    dismissUserInput,
   })
 
   async function respondPermission(requestId: string, optionId: string) {
@@ -81,6 +87,30 @@ export function createLiveRuntimeStore(onSettled: () => void) {
     if (connection === target && state$.userInput?.requestId === requestId) state$.userInput = null
   }
 
+  async function userInputAction(requestId: string, content?: string) {
+    const target = connection
+    if (!target || state$.userInput?.requestId !== requestId)
+      throw new Error('This input request is no longer active.')
+    if (!state$.supportsUserInputActions && !requestId.startsWith('agent-ask-'))
+      throw new Error('This provider does not support that action.')
+    const command =
+      content === undefined
+        ? { type: 'cancelUserInput' as const, requestId }
+        : { type: 'clarifyUserInput' as const, requestId, content }
+    const response = await target.client.request(command, target.taskId, target.runtimeId)
+    if (response.type !== 'ack') throw new Error('The daemon did not accept the input action.')
+    if (connection === target && state$.userInput?.requestId === requestId) state$.userInput = null
+  }
+
+  function clarifyUserInput(requestId: string, content: string) {
+    if (!content.trim()) return Promise.reject(new Error('Enter a clarification first.'))
+    return userInputAction(requestId, content)
+  }
+
+  function dismissUserInput(requestId: string) {
+    return userInputAction(requestId)
+  }
+
   function clear() {
     visit++
     snapshotGeneration++
@@ -95,6 +125,7 @@ export function createLiveRuntimeStore(onSettled: () => void) {
     state$.permission = null
     state$.daemonRequest = null
     state$.userInput = null
+    state$.supportsUserInputActions = false
   }
 
   async function open(client: WakuClient, task: AgentSession) {
@@ -159,6 +190,11 @@ export function createLiveRuntimeStore(onSettled: () => void) {
 
     observer = createTaskObserver(client, {
       onEvent: handleEvent,
+      onRuntime: (runtimeId, supports) => {
+        if (visit !== currentVisit) return
+        if (connection?.runtimeId === runtimeId || !connection)
+          state$.supportsUserInputActions = supports
+      },
       onError: (error) => {
         if (visit === currentVisit) state$.error = error.message
       },

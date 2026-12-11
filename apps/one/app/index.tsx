@@ -418,6 +418,11 @@ export default function Home() {
             key={userInput.requestId}
             input={userInput}
             onSubmit={live$.respondUserInput}
+            supportsActions={
+              live.supportsUserInputActions || userInput.requestId.startsWith('agent-ask-')
+            }
+            onClarify={live$.clarifyUserInput}
+            onDismiss={live$.dismissUserInput}
           />
         ) : (
           permission && (
