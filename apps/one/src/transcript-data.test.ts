@@ -48,3 +48,18 @@ test('hydrates saved history on an older daemon and rejects a missing task', asy
   await expect(readSavedTranscript(client, 'task')).rejects.toThrow('could not load')
   expect(commands).toEqual([{ type: 'hydrateSession', sessionId: 'task' }])
 })
+
+test('does not mistake a byte-limited empty window for complete history', async () => {
+  const current = {
+    sessionId: 'task', revision: 4, entries: [{ seq: 10 }],
+    previous: { seq: 10, entryId: 'ten' }, hasMoreBefore: true,
+  } as TranscriptWindow
+  const client = {
+    transcriptWindowsAvailable: true,
+    request: async () => ({ type: 'transcriptWindow', window: {
+      sessionId: 'task', revision: 4, entryCount: 11, entries: [], hasMoreBefore: false,
+    } }),
+  } as unknown as WakuClient
+  await expect(readSavedTranscript(client, 'task')).rejects.toThrow('history size limit')
+  await expect(readEarlierTranscript(client, current)).rejects.toThrow('history size limit')
+})

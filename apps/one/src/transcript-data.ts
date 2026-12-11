@@ -15,6 +15,9 @@ export async function readSavedTranscript(client: WakuClient, sessionId: string,
     if (response.type !== 'transcriptWindow' || response.window.sessionId !== sessionId || response.window.invalidCursor || (response.window.unchanged && (knownRevision === undefined || response.window.revision !== knownRevision))) {
       throw new Error('The daemon returned an invalid transcript window.')
     }
+    if (!response.window.unchanged && response.window.entryCount > 0 && response.window.entries.length === 0) {
+      throw new Error('The transcript could not be displayed within the history size limit.')
+    }
     return { kind: 'window', window: response.window }
   }
   const response = await client.request({ type: 'hydrateSession', sessionId })
@@ -48,6 +51,12 @@ export async function readEarlierTranscript(client: WakuClient, current: Transcr
   }
   if (page.unchanged || (page.hasMoreBefore && !page.previous)) {
     throw new Error('The daemon returned an incomplete transcript page.')
+  }
+  // A Before cursor always excludes an existing entry and points above at
+  // least one earlier entry. The daemon can return an empty page when even
+  // one compact entry exceeds the byte budget; it is not the end of history.
+  if (page.entries.length === 0) {
+    throw new Error('Earlier history could not be displayed within the history size limit.')
   }
   const firstCurrent = current.entries[0]?.seq
   if (firstCurrent !== undefined && page.entries.some((entry) => entry.seq >= firstCurrent)) {
