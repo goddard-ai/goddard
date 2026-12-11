@@ -44,11 +44,31 @@ export function createManagedDaemon(host: ManagedDaemonHost, timeoutMs = 15_000)
   let generation = 0
   let stopped = false
   let cancelStartup: (() => void) | undefined
+  let terminating: Promise<void> | undefined
+  let spawnPending = false
+
+  function terminateOwned(active: OwnedChild): Promise<void> {
+    if (terminating) return terminating
+    const operation = Promise.resolve().then(async () => {
+      try {
+        await active.terminate()
+        if (active.isAlive()) throw new Error('The daemon is still running.')
+        if (child === active) child = undefined
+      } finally {
+        terminating = undefined
+      }
+    })
+    terminating = operation
+    return operation
+  }
 
   function start(): Promise<Endpoint> {
     if (stopped) return Promise.reject(new StartupFailure('The daemon supervisor is stopped.'))
     if (child?.isAlive() && endpoint) return Promise.resolve(endpoint)
     if (starting) return starting
+    if (spawnPending || terminating || child?.isAlive())
+      return Promise.reject(new StartupFailure('The previous daemon has not stopped.'))
+    child = undefined
     endpoint = undefined
     if (service.machine.state.name === 'ready') service.send('fail')
     service.send('start')
@@ -135,22 +155,31 @@ export function createManagedDaemon(host: ManagedDaemonHost, timeoutMs = 15_000)
         if (!settings.token.trim())
           throw new StartupFailure('The daemon authentication setting is missing.')
         let abandoned = false
-        const spawning = host.spawn({
-          token: settings.token,
-          allowedOrigins: settings.allowedOrigins,
-          onStdout: stdout,
-          onExit: () => {
-            if (generation !== request) return
-            fail(new StartupFailure('The daemon exited before it was ready.'))
-            endpoint = undefined
-            service.send('fail')
-          },
-        })
+        spawnPending = true
+        const spawning = Promise.resolve().then(() =>
+          host.spawn({
+            token: settings.token,
+            allowedOrigins: settings.allowedOrigins,
+            onStdout: stdout,
+            onExit: () => {
+              if (generation !== request) return
+              fail(new StartupFailure('The daemon exited before it was ready.'))
+              endpoint = undefined
+              service.send('fail')
+            },
+          }),
+        )
         void spawning
           .then((late) => {
-            if (abandoned) void late.terminate().catch(() => {})
+            spawnPending = false
+            if (abandoned) {
+              child = late
+              void terminateOwned(late).catch(() => {})
+            }
           })
-          .catch(() => {})
+          .catch(() => {
+            spawnPending = false
+          })
         let spawned: OwnedChild
         try {
           spawned = await bounded(spawning)
@@ -159,7 +188,8 @@ export function createManagedDaemon(host: ManagedDaemonHost, timeoutMs = 15_000)
           throw cause
         }
         if (generation !== request || stopped) {
-          await spawned.terminate()
+          child = spawned
+          await terminateOwned(spawned)
           throw new StartupFailure('The daemon startup was cancelled.')
         }
         child = spawned
@@ -172,8 +202,7 @@ export function createManagedDaemon(host: ManagedDaemonHost, timeoutMs = 15_000)
       } catch (cause) {
         if (child) {
           const failed = child
-          child = undefined
-          await failed.terminate().catch(() => {})
+          await terminateOwned(failed).catch(() => {})
         }
         endpoint = undefined
         if (!stopped) service.send('fail')
@@ -191,18 +220,18 @@ export function createManagedDaemon(host: ManagedDaemonHost, timeoutMs = 15_000)
   }
 
   async function stop() {
-    if (stopped) return
-    stopped = true
-    cancelStartup?.()
-    cancelStartup = undefined
-    generation++
-    endpoint = undefined
-    service.send('stop')
+    if (!stopped) {
+      stopped = true
+      cancelStartup?.()
+      cancelStartup = undefined
+      generation++
+      endpoint = undefined
+      service.send('stop')
+    }
     const active = child
-    child = undefined
     if (active) {
       try {
-        await active.terminate()
+        await terminateOwned(active)
       } catch {
         throw new StartupFailure('Could not stop the daemon.')
       }
