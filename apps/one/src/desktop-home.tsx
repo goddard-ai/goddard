@@ -28,6 +28,7 @@ import { PromptDeliveryUncertainError, sendPrompt } from './send-prompt'
 import { createFollowUpStore } from './follow-up-store'
 import { FollowUpList } from './follow-up-list'
 import { activateNewTask, newTask, prepareNewTask } from './new-task'
+import { createProjectlessProject, isProjectlessPath } from './projectless'
 import { ModelOptions } from './model-options'
 import { TranscriptView } from './transcript-view'
 import type { SavedTranscript } from './transcript-data'
@@ -67,6 +68,8 @@ export default function Home() {
   const [taskState, setTaskState] = useState<TaskState | null>(null)
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null)
   const [draftTask, setDraftTask] = useState<AgentSession | null>(null)
+  const [projectlessPending, setProjectlessPending] = useState(false)
+  const navigationVersion = useRef(0)
   const preparedDraft = useRef<{
     task: AgentSession
     turnId: string
@@ -204,6 +207,12 @@ export default function Home() {
   }, [connectedClient, selectedTaskId, phase, transcript$, draftTask?.id])
 
   const projects = taskState?.projects ?? []
+  const projectlessProjects = projects.filter((project) =>
+    isProjectlessPath(project.path, taskState?.projectlessRoot),
+  )
+  const ordinaryProjects = projects.filter(
+    (project) => !isProjectlessPath(project.path, taskState?.projectlessRoot),
+  )
   const tasksByProject = useMemo(() => {
     const grouped = new Map<string, TaskState['sessions']>()
     for (const session of taskState?.sessions ?? []) {
@@ -217,6 +226,13 @@ export default function Home() {
     }
     return grouped
   }, [taskState])
+  const projectlessTasks = projectlessProjects
+    .flatMap((project) => tasksByProject.get(project.id) ?? [])
+    .sort((a, b) => b.updated_at - a.updated_at)
+  const projectlessDraft =
+    draftTask && projectlessProjects.some((project) => project.id === draftTask.project_id)
+      ? draftTask
+      : null
 
   const selectedTask =
     draftTask?.id === selectedTaskId
@@ -247,6 +263,46 @@ export default function Home() {
     error: 'Connection failed',
   }[phase]
 
+  function startDraft(projectId: string) {
+    navigationVersion.current++
+    const preferences = readComposerPreferences(
+      browserComposerPreferenceStorage(),
+      daemonConfig.kind === 'external' ? daemonConfig.address : 'disconnected',
+    )
+    const draft = {
+      ...newTask(projectId, preferences.lastProvider),
+      model: preferences.lastModel,
+      reasoning_effort: preferences.lastReasoningEffort,
+      service_tier: preferences.lastServiceTier,
+      context_window: preferences.lastContextWindow,
+    }
+    preparedDraft.current = null
+    setUncertainTaskId(null)
+    setDraftTask(draft)
+    setSelectedTaskId(draft.id)
+  }
+
+  async function startProjectless() {
+    if (!connectedClient || projectlessPending) return
+    const version = ++navigationVersion.current
+    setProjectlessPending(true)
+    setWorkspaceError(null)
+    try {
+      const project = await createProjectlessProject(connectedClient)
+      setTaskState((current) =>
+        current && !current.projects.some((item) => item.id === project.id)
+          ? { ...current, projects: [...current.projects, project] }
+          : current,
+      )
+      if (navigationVersion.current === version) startDraft(project.id)
+      refreshWorkspace.current?.()
+    } catch (cause) {
+      setWorkspaceError(cause instanceof Error ? cause.message : 'Could not create a workspace.')
+    } finally {
+      setProjectlessPending(false)
+    }
+  }
+
   return (
     <main className="workspace">
       <aside className="sidebar" aria-label="Workspace">
@@ -268,7 +324,7 @@ export default function Home() {
               </button>
             </div>
           )}
-          {projects.map((project) => {
+          {ordinaryProjects.map((project) => {
             const tasks = tasksByProject.get(project.id) ?? []
             return (
               <section className="project-group" key={project.id}>
@@ -278,23 +334,7 @@ export default function Home() {
                     type="button"
                     className={styles.newTaskButton}
                     aria-label={`New task in ${project.name}`}
-                    onClick={() => {
-                      const preferences = readComposerPreferences(
-                        browserComposerPreferenceStorage(),
-                        daemonConfig.kind === 'external' ? daemonConfig.address : 'disconnected',
-                      )
-                      const draft = {
-                        ...newTask(project.id, preferences.lastProvider),
-                        model: preferences.lastModel,
-                        reasoning_effort: preferences.lastReasoningEffort,
-                        service_tier: preferences.lastServiceTier,
-                        context_window: preferences.lastContextWindow,
-                      }
-                      preparedDraft.current = null
-                      setUncertainTaskId(null)
-                      setDraftTask(draft)
-                      setSelectedTaskId(draft.id)
-                    }}
+                    onClick={() => startDraft(project.id)}
                   >
                     <svg width="12" height="12" viewBox="0 0 56 56" aria-hidden="true">
                       <path
@@ -310,7 +350,10 @@ export default function Home() {
                       className="task-row"
                       type="button"
                       aria-current={selectedTaskId === draftTask.id ? 'true' : undefined}
-                      onClick={() => setSelectedTaskId(draftTask.id)}
+                      onClick={() => {
+                        navigationVersion.current++
+                        setSelectedTaskId(draftTask.id)
+                      }}
                     >
                       New Task
                     </button>
@@ -323,7 +366,10 @@ export default function Home() {
                         className="task-row"
                         data-testid="task-row"
                         key={task.id}
-                        onClick={() => setSelectedTaskId(task.id)}
+                        onClick={() => {
+                          navigationVersion.current++
+                          setSelectedTaskId(task.id)
+                        }}
                         type="button"
                       >
                         {taskTitle(task.title, task.auto_title)}
@@ -333,7 +379,62 @@ export default function Home() {
               </section>
             )
           })}
-          {phase === 'connected' && taskState && projects.length === 0 && (
+          {phase === 'connected' && (
+            <section className="project-group">
+              <div className={`project-name ${styles.projectHeading}`}>
+                <span>Chats</span>
+                <button
+                  type="button"
+                  className={styles.newTaskButton}
+                  aria-label="New chat"
+                  disabled={projectlessPending}
+                  onClick={() => {
+                    void startProjectless()
+                  }}
+                >
+                  <svg width="12" height="12" viewBox="0 0 56 56" aria-hidden="true">
+                    <path
+                      fill="currentColor"
+                      d="M27.988 47.734c1.149 0 2.11-.914 2.11-2.039V30.11h15.14c1.125 0 2.11-.96 2.11-2.109 0-1.148-.985-2.086-2.11-2.086h-15.14v-15.61c0-1.124-.961-2.038-2.11-2.038-1.148 0-2.086.914-2.086 2.039v15.61h-15.14c-1.125 0-2.11.937-2.11 2.085s.985 2.11 2.11 2.11h15.14v15.585c0 1.125.938 2.039 2.086 2.039"
+                    />
+                  </svg>
+                </button>
+              </div>
+              <div className="task-list">
+                {projectlessDraft && (
+                  <button
+                    className="task-row"
+                    type="button"
+                    aria-current={selectedTaskId === projectlessDraft.id ? 'true' : undefined}
+                    onClick={() => {
+                      navigationVersion.current++
+                      setSelectedTaskId(projectlessDraft.id)
+                    }}
+                  >
+                    New Task
+                  </button>
+                )}
+                {projectlessTasks
+                  .filter((task) => task.id !== projectlessDraft?.id)
+                  .map((task) => (
+                    <button
+                      className="task-row"
+                      data-testid="task-row"
+                      type="button"
+                      key={task.id}
+                      aria-current={selectedTaskId === task.id ? 'true' : undefined}
+                      onClick={() => {
+                        navigationVersion.current++
+                        setSelectedTaskId(task.id)
+                      }}
+                    >
+                      {taskTitle(task.title, task.auto_title)}
+                    </button>
+                  ))}
+              </div>
+            </section>
+          )}
+          {phase === 'connected' && taskState && ordinaryProjects.length === 0 && (
             <div className="error-message">No projects are available in this daemon.</div>
           )}
         </div>
