@@ -1,5 +1,6 @@
 import { WakuClient, type ResponsePayload } from '@waku/client'
 import { useEffect, useMemo, useState } from 'react'
+import { readSavedTranscript, type SavedTranscript } from '../src/transcript-data'
 import './global.css'
 
 type TaskState = Extract<ResponsePayload, { type: 'taskState' }>
@@ -35,6 +36,9 @@ export default function Home() {
   const [taskState, setTaskState] = useState<TaskState | null>(null)
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [connectedClient, setConnectedClient] = useState<WakuClient | null>(null)
+  const [transcript, setTranscript] = useState<{ taskId: string; data: SavedTranscript } | null>(null)
+  const [transcriptError, setTranscriptError] = useState<string | null>(null)
 
   useEffect(() => {
     if (!daemonAddress || !daemonToken) {
@@ -67,6 +71,7 @@ export default function Home() {
       try {
         await client.connect()
         if (!active) return
+        setConnectedClient(client)
         setPhase('connected')
         unsubscribeConnection = client.subscribeConnectionState((state) => {
           if (!active) return
@@ -87,11 +92,24 @@ export default function Home() {
     void connect()
     return () => {
       active = false
+      setConnectedClient(null)
       unsubscribeTaskState()
       unsubscribeConnection()
       client.disconnect()
     }
   }, [retryCount])
+
+  useEffect(() => {
+    setTranscript(null)
+    setTranscriptError(null)
+    if (!connectedClient || !selectedTaskId || phase !== 'connected') return
+    let active = true
+    void readSavedTranscript(connectedClient, selectedTaskId).then(
+      (data) => { if (active) setTranscript({ taskId: selectedTaskId, data }) },
+      (cause) => { if (active) setTranscriptError(cause instanceof Error ? cause.message : 'Could not load this task.') },
+    )
+    return () => { active = false }
+  }, [connectedClient, selectedTaskId, phase])
 
   const projects = taskState?.projects ?? []
   const tasksByProject = useMemo(() => {
@@ -180,7 +198,7 @@ export default function Home() {
               </button>
             </>
           ) : selectedTask ? (
-            <div className="empty-title">Task view will appear in the next port slice</div>
+            <div className="empty-title">{transcriptError ?? (transcript?.taskId === selectedTaskId ? 'Task view will appear in the next port slice' : 'Loading task…')}</div>
           ) : (
             <div className="empty-title">Select a task</div>
           )}
