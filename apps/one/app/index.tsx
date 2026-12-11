@@ -157,7 +157,7 @@ export default function Home() {
           {selectedTask ? taskTitle(selectedTask.title, selectedTask.auto_title) : ''}
         </header>
         {selectedTask && transcript.taskId === selectedTaskId && transcript.data && connectedClient && phase === 'connected' && !error ? (
-          <TranscriptView key={selectedTaskId} data={transcript.data as SavedTranscript} loadingEarlier={transcript.loadingEarlier} error={transcript.error} onEarlier={() => { void transcript$.earlier(connectedClient) }} loadingPayload={transcript.loadingPayload} onMoreMessage={(id) => { void transcript$.moreMessage(connectedClient, id) }} onMoreActivity={(id, field) => { void transcript$.moreActivity(connectedClient, id, field) }} />
+          <TranscriptView key={selectedTaskId} data={transcript.data as SavedTranscript} refreshing={transcript.loading} loadingEarlier={transcript.loadingEarlier} error={transcript.error} onEarlier={() => { void transcript$.earlier(connectedClient) }} loadingPayload={transcript.loadingPayload} onMoreMessage={(id) => { void transcript$.moreMessage(connectedClient, id) }} onMoreActivity={(id, field) => { void transcript$.moreActivity(connectedClient, id, field) }} />
         ) : <div className="empty-state" role="status">
           {phase === 'unconfigured' ? (
             <>

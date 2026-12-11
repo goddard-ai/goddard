@@ -19,6 +19,8 @@ type TranscriptState = {
 
 export function createTranscriptStore() {
   let generation = 0
+  let owner: WakuClient | null = null
+  const cache = new Map<string, SavedTranscript>()
   const state$ = proxy<TranscriptState>({
     taskId: null, data: null, error: null, loading: false, loadingEarlier: false, loadingPayload: null,
     open, earlier, moreMessage, moreActivity, clear,
@@ -26,6 +28,11 @@ export function createTranscriptStore() {
 
   function clear() {
     generation++
+    if (state$.taskId && state$.data) {
+      cache.delete(state$.taskId)
+      cache.set(state$.taskId, state$.data)
+      if (cache.size > 8) cache.delete(cache.keys().next().value!)
+    }
     state$.taskId = null
     state$.data = null
     state$.error = null
@@ -36,15 +43,29 @@ export function createTranscriptStore() {
 
   async function open(client: WakuClient, taskId: string) {
     const request = ++generation
+    if (owner !== client) {
+      cache.clear()
+      owner = client
+    }
+    const saved = cache.get(taskId) ?? null
     state$.taskId = taskId
-    state$.data = null
+    state$.data = saved
     state$.error = null
     state$.loading = true
     state$.loadingEarlier = false
     state$.loadingPayload = null
     try {
-      const data = await readSavedTranscript(client, taskId)
-      if (request === generation) state$.data = data
+      const data = await readSavedTranscript(client, taskId, saved?.kind === 'window' ? saved.window.revision : undefined)
+      if (request === generation) {
+        if (data.kind === 'window' && data.window.unchanged && saved?.kind === 'window') {
+          // Keep the cached pages and payloads; the latest response carries
+          // fresh session metadata even when the transcript revision matches.
+          saved.window.sessionHeader = data.window.sessionHeader
+          saved.window.queuedMessages = data.window.queuedMessages
+          saved.window.eventCursor = data.window.eventCursor
+          state$.data = saved
+        } else state$.data = data
+      }
     } catch (cause) {
       if (request === generation) state$.error = cause instanceof Error ? cause.message : 'Could not load this task.'
     } finally {
@@ -55,7 +76,7 @@ export function createTranscriptStore() {
   async function moreMessage(client: WakuClient, messageId: string) {
     const data = state$.data
     const taskId = state$.taskId
-    if (state$.loadingPayload || data?.kind !== 'window' || !taskId) return
+    if (state$.loading || state$.loadingPayload || data?.kind !== 'window' || !taskId) return
     const entry = data.window.entries.find((item) => item.data.kind === 'message' && item.data.message.id === messageId)
     if (!entry || entry.data.kind !== 'message') return
     const message = entry.data.message
@@ -96,7 +117,7 @@ export function createTranscriptStore() {
   async function moreActivity(client: WakuClient, activityId: string, field: 'arguments' | 'output' | 'detail') {
     const data = state$.data
     const taskId = state$.taskId
-    if (state$.loadingPayload || data?.kind !== 'window' || !taskId) return
+    if (state$.loading || state$.loadingPayload || data?.kind !== 'window' || !taskId) return
     const entry = data.window.entries.find((item) => item.data.kind === 'activity' && item.data.activity.id === activityId)
     if (!entry || entry.data.kind !== 'activity') return
     const descriptor = entry.data.payloads.find((item) => item.field === field)
@@ -132,7 +153,7 @@ export function createTranscriptStore() {
 
   async function earlier(client: WakuClient) {
     const data = state$.data
-    if (state$.loadingEarlier || data?.kind !== 'window' || !data.window.hasMoreBefore) return
+    if (state$.loading || state$.loadingEarlier || data?.kind !== 'window' || !data.window.hasMoreBefore) return
     const request = generation
     state$.loadingEarlier = true
     state$.error = null

@@ -132,3 +132,34 @@ test('applies a payload after an earlier page has been prepended', async () => {
   const data = snapshot(store).data
   expect(data?.kind === 'window' && data.window.entries[1]?.data.kind === 'activity' && data.window.entries[1].data.activity.output).toBe('abc')
 })
+
+test('restores cached pages while validating the revision and isolates clients', async () => {
+  let resolveRefresh!: (value: unknown) => void
+  const commands: any[] = []
+  const client = {
+    transcriptWindowsAvailable: true,
+    request: (command: any) => {
+      commands.push(command)
+      if (commands.length === 1) return Promise.resolve({ type: 'transcriptWindow', window: {
+        sessionId: 'task', revision: 3, entries: [{ seq: 1 }], queuedMessages: [], hasMoreBefore: false,
+      } })
+      return new Promise((resolve) => { resolveRefresh = resolve })
+    },
+  } as unknown as WakuClient
+  const store = createTranscriptStore()
+  await store.open(client, 'task')
+  store.clear()
+  const reopening = store.open(client, 'task')
+  expect(snapshot(store).loading).toBe(true)
+  expect(snapshot(store).data?.kind === 'window' && snapshot(store).data?.window.entries.length).toBe(1)
+  expect(commands[1].request.knownRevision).toBe(3)
+  resolveRefresh({ type: 'transcriptWindow', window: { sessionId: 'task', revision: 3, unchanged: true, entries: [], queuedMessages: [] } })
+  await reopening
+  const restored = snapshot(store).data
+  expect(restored?.kind === 'window' && restored.window.entries.length).toBe(1)
+  store.clear()
+  const anotherClient = { transcriptWindowsAvailable: true, request: () => new Promise(() => {}) } as unknown as WakuClient
+  void store.open(anotherClient, 'task')
+  expect(snapshot(store).data).toBeNull()
+  store.clear()
+})

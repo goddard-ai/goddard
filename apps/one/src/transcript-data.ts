@@ -6,13 +6,13 @@ export type SavedTranscript =
 
 // The daemon advertises bounded reads in its handshake. Older daemons need
 // full hydration; never interpret an RPC failure as an empty transcript.
-export async function readSavedTranscript(client: WakuClient, sessionId: string): Promise<SavedTranscript> {
+export async function readSavedTranscript(client: WakuClient, sessionId: string, knownRevision?: number): Promise<SavedTranscript> {
   if (client.transcriptWindowsAvailable) {
     const response = await client.request({
       type: 'readTranscriptWindow',
-      request: { sessionId, target: { kind: 'latest' }, maxEntries: 64, maxBytes: 262144 },
+      request: { sessionId, target: { kind: 'latest' }, maxEntries: 64, maxBytes: 262144, ...(knownRevision === undefined ? {} : { knownRevision }) },
     })
-    if (response.type !== 'transcriptWindow' || response.window.sessionId !== sessionId || response.window.invalidCursor) {
+    if (response.type !== 'transcriptWindow' || response.window.sessionId !== sessionId || response.window.invalidCursor || (response.window.unchanged && (knownRevision === undefined || response.window.revision !== knownRevision))) {
       throw new Error('The daemon returned an invalid transcript window.')
     }
     return { kind: 'window', window: response.window }
