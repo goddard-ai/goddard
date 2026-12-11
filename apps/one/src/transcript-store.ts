@@ -14,6 +14,7 @@ type TranscriptState = {
   earlier(client: WakuClient): Promise<void>
   moreMessage(client: WakuClient, messageId: string): Promise<void>
   moreActivity(client: WakuClient, activityId: string, field: 'arguments' | 'output' | 'detail'): Promise<void>
+  retry(client: WakuClient): Promise<void>
   clear(): void
 }
 
@@ -23,7 +24,7 @@ export function createTranscriptStore() {
   const cache = new Map<string, SavedTranscript>()
   const state$ = proxy<TranscriptState>({
     taskId: null, data: null, error: null, loading: false, loadingEarlier: false, loadingPayload: null,
-    open, earlier, moreMessage, moreActivity, clear,
+    open, earlier, moreMessage, moreActivity, retry, clear,
   })
 
   function clear() {
@@ -39,6 +40,13 @@ export function createTranscriptStore() {
     state$.loading = false
     state$.loadingEarlier = false
     state$.loadingPayload = null
+  }
+
+  async function retry(client: WakuClient) {
+    const taskId = state$.taskId
+    if (!taskId || state$.loading) return
+    if (state$.data && owner === client) cache.set(taskId, state$.data)
+    await open(client, taskId)
   }
 
   async function open(client: WakuClient, taskId: string) {

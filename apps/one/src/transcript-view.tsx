@@ -38,11 +38,12 @@ function CopyMessage({ content }: { content: string }) {
   </CopyButton>
 }
 
-export function TranscriptView({ data, onEarlier, loadingEarlier, error, onMoreMessage, onMoreActivity, loadingPayload, refreshing, initialPosition, onSavePosition }: {
+export function TranscriptView({ data, onEarlier, loadingEarlier, error, onRetry, onMoreMessage, onMoreActivity, loadingPayload, refreshing, initialPosition, onSavePosition }: {
   data: SavedTranscript
   onEarlier: () => void
   loadingEarlier: boolean
   error: string | null
+  onRetry: () => void
   onMoreMessage: (id: string) => void
   onMoreActivity: (id: string, field: 'arguments' | 'output' | 'detail') => void
   loadingPayload: string | null
@@ -136,7 +137,12 @@ export function TranscriptView({ data, onEarlier, loadingEarlier, error, onMoreM
     </div>
   }, [expanded, onMoreMessage, onMoreActivity, loadingPayload, responseCopies, refreshing])
   const hasEarlier = data.kind === 'window' && data.window.hasMoreBefore
-  return <VirtualList
+  return <div className="transcript-surface">
+    {(error || refreshing) && <div className="transcript-status" role="status">
+      <span>{error ?? 'Refreshing task…'}</span>
+      {error && <button className="retry-button" type="button" onClick={onRetry}>Retry</button>}
+    </div>}
+    <VirtualList
     ref={list}
     items={rows}
     itemKey={(row) => row.key}
@@ -163,7 +169,7 @@ export function TranscriptView({ data, onEarlier, loadingEarlier, error, onMoreM
     }}
     style={{ flex: 1, minHeight: 0 }}
     header={hasEarlier ? <button className="retry-button" type="button" onClick={onEarlier} disabled={refreshing || loadingEarlier}>{loadingEarlier ? 'Loading…' : 'Load earlier messages'}</button> : null}
-    footer={error || refreshing ? <div role="status" className="error-message">{error ?? 'Refreshing task…'}</div> : null}
     empty={<div className="empty-state">No messages yet</div>}
   />
+  </div>
 }

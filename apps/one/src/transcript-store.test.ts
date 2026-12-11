@@ -163,3 +163,25 @@ test('restores cached pages while validating the revision and isolates clients',
   expect(snapshot(store).data).toBeNull()
   store.clear()
 })
+
+test('retries a failed task load and preserves a current window on unchanged retry', async () => {
+  let calls = 0
+  const client = {
+    transcriptWindowsAvailable: true,
+    request: async (command: any) => {
+      calls++
+      if (calls === 1) throw new Error('temporary failure')
+      if (calls === 2) return { type: 'transcriptWindow', window: { sessionId: 'task', revision: 4, entries: [{ seq: 1 }], queuedMessages: [], hasMoreBefore: false } }
+      expect(command.request.knownRevision).toBe(4)
+      return { type: 'transcriptWindow', window: { sessionId: 'task', revision: 4, unchanged: true, entries: [], queuedMessages: [] } }
+    },
+  } as unknown as WakuClient
+  const store = createTranscriptStore()
+  await store.open(client, 'task')
+  expect(snapshot(store).error).toBe('temporary failure')
+  await store.retry(client)
+  expect(snapshot(store).error).toBeNull()
+  await store.retry(client)
+  const data = snapshot(store).data
+  expect(data?.kind === 'window' && data.window.entries.length).toBe(1)
+})

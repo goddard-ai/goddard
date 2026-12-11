@@ -160,7 +160,7 @@ export default function Home() {
           {selectedTask ? taskTitle(selectedTask.title, selectedTask.auto_title) : ''}
         </header>
         {selectedTask && transcript.taskId === selectedTaskId && transcript.data && connectedClient && phase === 'connected' && !error ? (
-          <TranscriptView key={selectedTaskId} data={transcript.data as SavedTranscript} initialPosition={positions.current.get(selectedTaskId!)} onSavePosition={(position) => { positions.current.set(selectedTask.id, position); if (positions.current.size > 8) positions.current.delete(positions.current.keys().next().value!) }} refreshing={transcript.loading} loadingEarlier={transcript.loadingEarlier} error={transcript.error} onEarlier={() => { void transcript$.earlier(connectedClient) }} loadingPayload={transcript.loadingPayload} onMoreMessage={(id) => { void transcript$.moreMessage(connectedClient, id) }} onMoreActivity={(id, field) => { void transcript$.moreActivity(connectedClient, id, field) }} />
+          <TranscriptView key={selectedTaskId} data={transcript.data as SavedTranscript} initialPosition={positions.current.get(selectedTaskId!)} onSavePosition={(position) => { positions.current.set(selectedTask.id, position); if (positions.current.size > 8) positions.current.delete(positions.current.keys().next().value!) }} refreshing={transcript.loading} loadingEarlier={transcript.loadingEarlier} error={transcript.error} onRetry={() => { void transcript$.retry(connectedClient) }} onEarlier={() => { void transcript$.earlier(connectedClient) }} loadingPayload={transcript.loadingPayload} onMoreMessage={(id) => { void transcript$.moreMessage(connectedClient, id) }} onMoreActivity={(id, field) => { void transcript$.moreActivity(connectedClient, id, field) }} />
         ) : <div className="empty-state" role="status">
           {phase === 'unconfigured' ? (
             <>
@@ -184,7 +184,11 @@ export default function Home() {
               </button>
             </>
           ) : selectedTask ? (
-            <div className="empty-title">{transcript.taskId === selectedTaskId && transcript.error ? transcript.error : (transcript.taskId === selectedTaskId && transcript.data ? 'Task view will appear in the next port slice' : 'Loading task…')}</div>
+            transcript.taskId === selectedTaskId && transcript.error ? <>
+              <div className="empty-title">The task could not be loaded</div>
+              <div className="error-message">{transcript.error}</div>
+              {connectedClient && <button className="retry-button" type="button" onClick={() => { void transcript$.retry(connectedClient) }}>Retry</button>}
+            </> : <div className="empty-title">Loading task…</div>
           ) : (
             <div className="empty-title">Select a task</div>
           )}
