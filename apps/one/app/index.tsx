@@ -7,6 +7,8 @@ import { createDaemonConnection } from '../src/daemon-connection'
 import { externalDaemonConfig } from '../src/daemon-config'
 import { sidebarTaskVisible } from '../src/sidebar-tasks'
 import { createComposerDraftStore } from '../src/composer-draft-store'
+import { createLiveRuntimeStore } from '../src/live-runtime-store'
+import type { LiveTranscript } from '../src/live-transcript'
 import { Composer } from '../src/composer'
 import { TranscriptView } from '../src/transcript-view'
 import type { SavedTranscript } from '../src/transcript-data'
@@ -48,6 +50,8 @@ export default function Home() {
   const transcript = useSnapshot(transcript$)
   const positions = useRef(new Map<string, TranscriptPosition>())
   const refreshWorkspace = useRef<(() => void) | null>(null)
+  const live$ = useMemo(() => createLiveRuntimeStore(() => refreshWorkspace.current?.()), [])
+  const live = useSnapshot(live$)
 
   useEffect(() => {
     drafts$.setClient(connectedClient)
@@ -62,9 +66,7 @@ export default function Home() {
 
     let active = true
     let latestRefresh = 0
-    // This shell currently performs RPC reads only. Enable runtime events when
-    // the task-view subscription and snapshot/replay handoff are implemented.
-    const client = new WakuClient({ address: daemonConfig.address, token: daemonConfig.token, receiveRuntimeEvents: false })
+    const client = new WakuClient({ address: daemonConfig.address, token: daemonConfig.token, bufferUnsubscribedRuntimeEvents: false })
     positions.current.clear()
     setTaskState(null)
     setWorkspaceError(null)
@@ -124,6 +126,18 @@ export default function Home() {
   }, [taskState])
 
   const selectedTask = taskState?.sessions.find((task) => task.id === selectedTaskId)
+  const selectedTaskRef = useRef(selectedTask)
+  selectedTaskRef.current = selectedTask
+  useEffect(() => {
+    const task = selectedTaskRef.current
+    if (!connectedClient || !task || phase !== 'connected') {
+      live$.clear()
+      return
+    }
+    void live$.open(connectedClient, task)
+    return () => live$.clear()
+  }, [connectedClient, selectedTaskId, selectedTask?.status, phase, live$])
+  const activeLive = live.taskId === selectedTaskId ? live.live as LiveTranscript | null : null
   const connectionLabel = {
     unconfigured: 'Not connected',
     connecting: 'Connecting…',
@@ -178,7 +192,7 @@ export default function Home() {
           {selectedTask ? taskTitle(selectedTask.title, selectedTask.auto_title) : ''}
         </header>
         {selectedTask && transcript.taskId === selectedTaskId && transcript.data && connectedClient && phase === 'connected' && !error ? (
-          <TranscriptView key={selectedTaskId} data={transcript.data as SavedTranscript} initialPosition={positions.current.get(selectedTaskId!)} onSavePosition={(position) => { positions.current.set(selectedTask.id, position); if (positions.current.size > 8) positions.current.delete(positions.current.keys().next().value!) }} refreshing={transcript.loading} loadingEarlier={transcript.loadingEarlier} error={transcript.error} onRetry={() => { void transcript$.retry(connectedClient) }} onEarlier={() => { void transcript$.earlier(connectedClient) }} loadingPayload={transcript.loadingPayload} onMoreMessage={(id) => { void transcript$.moreMessage(connectedClient, id) }} onMoreActivity={(id, field) => { void transcript$.moreActivity(connectedClient, id, field) }} />
+          <TranscriptView key={selectedTaskId} data={activeLive ? { kind: 'window', window: activeLive.window } : transcript.data as SavedTranscript} live={activeLive ?? undefined} disablePaging={!!activeLive} initialPosition={positions.current.get(selectedTaskId!)} onSavePosition={(position) => { positions.current.set(selectedTask.id, position); if (positions.current.size > 8) positions.current.delete(positions.current.keys().next().value!) }} refreshing={transcript.loading} loadingEarlier={transcript.loadingEarlier} error={live.error ?? transcript.error} onRetry={() => { if (live.error) void live$.open(connectedClient, selectedTask); else void transcript$.retry(connectedClient) }} onEarlier={() => { void transcript$.earlier(connectedClient) }} loadingPayload={transcript.loadingPayload} onMoreMessage={(id) => { void transcript$.moreMessage(connectedClient, id) }} onMoreActivity={(id, field) => { void transcript$.moreActivity(connectedClient, id, field) }} />
         ) : <div className="empty-state" role="status">
           {phase === 'unconfigured' ? (
             <>

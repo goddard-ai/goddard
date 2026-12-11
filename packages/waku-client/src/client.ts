@@ -58,6 +58,8 @@ export interface WakuClientOptions {
   connectTimeoutMs?: number;
   /** Set false for RPC-only connections to discard runtime events and replay cursors. Defaults to true. */
   receiveRuntimeEvents?: boolean;
+  /** Disable replay buffering for runtimes that have no local subscriber. */
+  bufferUnsubscribedRuntimeEvents?: boolean;
   webSocketFactory?: (url: string) => WebSocketLike;
   randomUUID?: () => string;
   now?: () => number;
@@ -137,6 +139,7 @@ export class WakuClient {
   private readonly requestTimeoutMs: number;
   private readonly connectTimeoutMs: number;
   private readonly receiveRuntimeEvents: boolean;
+  private readonly bufferUnsubscribedRuntimeEvents: boolean;
   private readonly socketFactory: (url: string) => WebSocketLike;
   private readonly randomUUID: () => string;
   private readonly now: () => number;
@@ -169,6 +172,7 @@ export class WakuClient {
     this.requestTimeoutMs = options.requestTimeoutMs ?? 120_000;
     this.connectTimeoutMs = options.connectTimeoutMs ?? 15_000;
     this.receiveRuntimeEvents = options.receiveRuntimeEvents ?? true;
+    this.bufferUnsubscribedRuntimeEvents = options.bufferUnsubscribedRuntimeEvents ?? true;
     this.socketFactory =
       options.webSocketFactory ??
       ((url) => {
@@ -438,7 +442,13 @@ export class WakuClient {
     }
     return () => {
       listeners?.delete(listener);
-      if (listeners?.size === 0) this.subscriptions.delete(key);
+      if (listeners?.size === 0) {
+        this.subscriptions.delete(key);
+        if (!this.bufferUnsubscribedRuntimeEvents) {
+          this.pendingEvents.delete(key);
+          this.sequences.delete(key);
+        }
+      }
     };
   }
 
@@ -534,6 +544,8 @@ export class WakuClient {
     if (message.type === "event") {
       if (!this.receiveRuntimeEvents) return;
       const key = subscriptionKey(message.sessionId, message.runtimeId);
+      const listeners = this.subscriptions.get(key);
+      if (!listeners?.size && !this.bufferUnsubscribedRuntimeEvents) return;
       const previous = this.sequences.get(key);
       if (
         previous?.epoch === message.epoch &&
@@ -545,7 +557,6 @@ export class WakuClient {
         epoch: message.epoch,
         sequence: message.sequence,
       });
-      const listeners = this.subscriptions.get(key);
       if (listeners?.size) {
         for (const listener of listeners) listener(message);
       } else {

@@ -39,9 +39,10 @@ function CopyMessage({ content }: { content: string }) {
   </CopyButton>
 }
 
-export function TranscriptView({ data, live, onEarlier, loadingEarlier, error, onRetry, onMoreMessage, onMoreActivity, loadingPayload, refreshing, initialPosition, onSavePosition }: {
+export function TranscriptView({ data, live, disablePaging, onEarlier, loadingEarlier, error, onRetry, onMoreMessage, onMoreActivity, loadingPayload, refreshing, initialPosition, onSavePosition }: {
   data: SavedTranscript
   live?: LiveTranscript
+  disablePaging?: boolean
   onEarlier: () => void
   loadingEarlier: boolean
   error: string | null
@@ -120,7 +121,7 @@ export function TranscriptView({ data, live, onEarlier, loadingEarlier, error, o
             const remaining = utf8Length(activity[field] ?? '') < payload.bytes
             if (!remaining) return null
             return payload.available
-              ? <button className="retry-button" type="button" key={field} disabled={refreshing || loadingPayload !== null} onClick={() => onMoreActivity(activity.id, field)}>{loadingPayload === activity.id ? 'Loading…' : `Load ${field}`}</button>
+              ? <button className="retry-button" type="button" key={field} disabled={disablePaging || refreshing || loadingPayload !== null} onClick={() => onMoreActivity(activity.id, field)}>{loadingPayload === activity.id ? 'Loading…' : `Load ${field}`}</button>
               : <div key={field}>{field} is unavailable.</div>
           })}
           </div>}
@@ -134,10 +135,10 @@ export function TranscriptView({ data, live, onEarlier, loadingEarlier, error, o
       <div className="transcript-message"><Markdown source={content} /></div>
       {(canCopyMessage(row.message, row.partial) || responseCopies.has(row.message.id)) && <CopyMessage content={responseCopies.get(row.message.id) ?? content} />}
       {row.partial && (row.payload?.available
-        ? <button className="retry-button" type="button" disabled={refreshing || loadingPayload !== null} onClick={() => onMoreMessage(row.message.id)}>{loadingPayload === row.message.id ? 'Loading…' : 'Load more'}</button>
+        ? <button className="retry-button" type="button" disabled={disablePaging || refreshing || loadingPayload !== null} onClick={() => onMoreMessage(row.message.id)}>{loadingPayload === row.message.id ? 'Loading…' : 'Load more'}</button>
         : <div className="transcript-activity">More message content is unavailable.</div>)}
     </div>
-  }, [expanded, onMoreMessage, onMoreActivity, loadingPayload, responseCopies, refreshing])
+  }, [expanded, onMoreMessage, onMoreActivity, loadingPayload, responseCopies, refreshing, disablePaging])
   const hasEarlier = data.kind === 'window' && data.window.hasMoreBefore
   return <div className="transcript-surface">
     {(error || refreshing) && <div className="transcript-status" role="status">
@@ -170,7 +171,7 @@ export function TranscriptView({ data, live, onEarlier, loadingEarlier, error, o
       capture()
     }}
     style={{ flex: 1, minHeight: 0 }}
-    header={hasEarlier ? <button className="retry-button" type="button" onClick={onEarlier} disabled={refreshing || loadingEarlier}>{loadingEarlier ? 'Loading…' : 'Load earlier messages'}</button> : null}
+    header={hasEarlier ? <button className="retry-button" type="button" onClick={onEarlier} disabled={disablePaging || refreshing || loadingEarlier}>{loadingEarlier ? 'Loading…' : 'Load earlier messages'}</button> : null}
     empty={<div className="empty-state">No messages yet</div>}
   />
   </div>
