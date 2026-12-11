@@ -1,6 +1,7 @@
 import type { MessageAttachment, WakuClient } from '@waku/client'
 import { useEffect, useState } from 'react'
 import styles from './attachment-preview.style'
+import { ImagePreviewTrigger } from './image-viewer'
 
 type Cache = { images: Map<string, string>; pending: Map<string, Promise<string>>; bytes: number }
 const caches = new WeakMap<WakuClient, Cache>()
@@ -102,12 +103,14 @@ export function AttachmentPreview({
   ])
   if (source)
     return (
-      <img
-        className={transcript ? styles.transcriptImage : styles.image}
-        src={source}
-        alt={attachment.name}
-        onError={() => setSource(null)}
-      />
+      <ImagePreviewTrigger source={source} name={attachment.name}>
+        <img
+          className={transcript ? styles.transcriptImage : styles.image}
+          src={source}
+          alt={attachment.name}
+          onError={() => setSource(null)}
+        />
+      </ImagePreviewTrigger>
     )
   if (attachment.is_dir)
     return (
