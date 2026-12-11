@@ -1975,14 +1975,24 @@ pub struct QaSessionRecord {
     pub config: waku_protocol::workspace::QaConfig,
 }
 
-/// A compact, client-local frequency counter for explicit new-task project picks.
+/// A client-local frequency counter whose score decays with time.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
-pub struct NewTaskProjectUse {
+pub struct PickerUse {
     score: f64,
     updated_at: u64,
 }
 
-impl NewTaskProjectUse {
+impl PickerUse {
+    pub fn record(&mut self, now: u64) {
+        self.score = self.score_at(now) + 1.0;
+        self.updated_at = now.max(self.updated_at);
+    }
+
+    pub fn rank_key(&self, now: u64) -> std::cmp::Reverse<u64> {
+        // Nonnegative finite floats sort in the same order as their bits.
+        std::cmp::Reverse(self.score_at(now).max(0.0).to_bits())
+    }
+
     fn score_at(&self, now: u64) -> f64 {
         const HALF_LIFE_SECONDS: f64 = 30.0 * 24.0 * 60.0 * 60.0;
         if !self.score.is_finite() || self.score < 0.0 {
@@ -2018,7 +2028,11 @@ struct AppState {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     mention_uses: HashMap<Uuid, HashMap<String, u64>>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    new_task_project_uses: HashMap<Uuid, NewTaskProjectUse>,
+    new_task_project_uses: HashMap<Uuid, PickerUse>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    sync_branch_uses: HashMap<String, HashMap<String, PickerUse>>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    slash_command_uses: HashMap<String, PickerUse>,
     /// Replies the voice briefing already played, so a restart does not
     /// re-speak them. Bounded by the runtime cap; dead ids are inert.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2238,7 +2252,13 @@ pub struct PersistedState {
     pub mention_uses_revision: u64,
     /// Explicit new-task picker choices, with a 30-day frequency half-life.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    pub new_task_project_uses: HashMap<Uuid, NewTaskProjectUse>,
+    pub new_task_project_uses: HashMap<Uuid, PickerUse>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub sync_branch_uses: HashMap<String, HashMap<String, PickerUse>>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub slash_command_uses: HashMap<String, PickerUse>,
+    #[serde(skip)]
+    pub slash_command_uses_revision: u64,
     /// Replies the voice briefing already played, so a restart does not
     /// re-speak them. Bounded by the runtime cap; dead ids are inert.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2982,6 +3002,9 @@ impl PersistedState {
             mention_uses: HashMap::new(),
             mention_uses_revision: 0,
             new_task_project_uses: HashMap::new(),
+            sync_branch_uses: HashMap::new(),
+            slash_command_uses: HashMap::new(),
+            slash_command_uses_revision: 0,
             briefed_messages: Vec::new(),
             last_provider: ProviderKind::Codex,
             last_auto_route: false,
@@ -3463,8 +3486,7 @@ impl PersistedState {
 
     pub fn record_new_task_project_pick(&mut self, project_id: Uuid, now: u64) {
         let usage = self.new_task_project_uses.entry(project_id).or_default();
-        usage.score = usage.score_at(now) + 1.0;
-        usage.updated_at = now.max(usage.updated_at);
+        usage.record(now);
     }
 
     pub fn new_task_project_score(&self, project_id: Uuid, now: u64) -> f64 {
@@ -3737,6 +3759,8 @@ impl PersistedState {
             recent_project_scripts: self.recent_project_scripts.clone(),
             mention_uses: self.mention_uses.clone(),
             new_task_project_uses: self.new_task_project_uses.clone(),
+            sync_branch_uses: self.sync_branch_uses.clone(),
+            slash_command_uses: self.slash_command_uses.clone(),
             briefed_messages: self.briefed_messages.clone(),
             last_provider: self.last_provider,
             last_auto_route: self.last_auto_route,
@@ -3957,6 +3981,9 @@ impl PersistedState {
         self.mention_uses = app_state.mention_uses;
         self.mention_uses_revision = self.mention_uses_revision.wrapping_add(1);
         self.new_task_project_uses = app_state.new_task_project_uses;
+        self.sync_branch_uses = app_state.sync_branch_uses;
+        self.slash_command_uses = app_state.slash_command_uses;
+        self.slash_command_uses_revision = self.slash_command_uses_revision.wrapping_add(1);
         self.briefed_messages = app_state.briefed_messages;
         self.last_provider = app_state.last_provider;
         self.last_auto_route = app_state.last_auto_route;
@@ -6974,6 +7001,36 @@ mod tests {
             .remove("new_task_project_uses");
         restored.apply_app_state(serde_json::from_value(app_state).unwrap());
         assert_eq!(restored.new_task_project_score(frequent, MONTH * 3), 0.0);
+    }
+
+    #[test]
+    fn picker_usage_survives_restart_and_defaults_for_older_state() {
+        let mut state = PersistedState::empty();
+        state
+            .slash_command_uses
+            .entry("review".into())
+            .or_default()
+            .record(1);
+        state
+            .sync_branch_uses
+            .entry("/repo".into())
+            .or_default()
+            .entry("main".into())
+            .or_default()
+            .record(1);
+
+        let mut encoded = serde_json::to_value(state.app_state()).unwrap();
+        let mut restored = PersistedState::empty();
+        restored.apply_app_state(serde_json::from_value(encoded.clone()).unwrap());
+        assert_eq!(restored.slash_command_uses["review"].score_at(1), 1.0);
+        assert_eq!(restored.sync_branch_uses["/repo"]["main"].score_at(1), 1.0);
+
+        let fields = encoded.as_object_mut().unwrap();
+        fields.remove("slash_command_uses");
+        fields.remove("sync_branch_uses");
+        restored.apply_app_state(serde_json::from_value(encoded).unwrap());
+        assert!(restored.slash_command_uses.is_empty());
+        assert!(restored.sync_branch_uses.is_empty());
     }
 
     #[test]

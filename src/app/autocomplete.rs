@@ -351,6 +351,7 @@ struct ResultsMemo {
     /// Whether `/incognito` was offered — the draft-only command is filtered
     /// out once the composer session has started, so it keys the memo too.
     incognito_offered: bool,
+    command_usage_revision: u64,
     /// Which composer these rows belong to — a side chat's session id, or
     /// `None` for the session column's composer. Indexes differ per surface,
     /// so rows must never carry across.
@@ -1313,6 +1314,7 @@ impl Waku {
             && self
                 .composer_session()
                 .is_none_or(|session| !session.has_started());
+        let command_usage_revision = self.state.slash_command_uses_revision;
         let Some(ui) = self.surface_ui(surface) else {
             return Rc::new(Vec::new());
         };
@@ -1327,6 +1329,7 @@ impl Waku {
                     && memo.source == source
                     && memo.commands == Rc::as_ptr(&commands) as usize
                     && memo.incognito_offered == incognito_offered
+                    && memo.command_usage_revision == command_usage_revision
                     && memo.chat == chat
             }) {
                 return memo.rows.clone();
@@ -1335,13 +1338,26 @@ impl Waku {
         let mut matcher = ui.matcher.borrow_mut();
         let rows = match trigger.kind {
             TriggerKind::Command => {
-                composer_complete::filter_commands(&commands, &trigger.query, &mut matcher)
-                    .into_iter()
-                    .filter(|scored| incognito_offered || scored.item.name != "incognito")
-                    .filter(|scored| {
+                let mut eligible = commands
+                    .iter()
+                    .filter(|command| incognito_offered || command.name != "incognito")
+                    .filter(|command| {
                         chat.is_none()
-                            || !SIDE_CHAT_HIDDEN_COMMANDS.contains(&scored.item.name.as_str())
+                            || !SIDE_CHAT_HIDDEN_COMMANDS.contains(&command.name.as_str())
                     })
+                    .cloned()
+                    .collect::<Vec<_>>();
+                // The fuzzy matcher uses input order for equal match scores.
+                let now = waku_protocol::model::unix_time();
+                eligible.sort_by_cached_key(|command| {
+                    self.state
+                        .slash_command_uses
+                        .get(&command.name)
+                        .map(|usage| usage.rank_key(now))
+                        .unwrap_or_default()
+                });
+                composer_complete::filter_commands(&eligible, &trigger.query, &mut matcher)
+                    .into_iter()
                     .map(AutocompleteRow::Command)
                     .collect::<Vec<_>>()
             }
@@ -1451,6 +1467,7 @@ impl Waku {
             source,
             commands: Rc::as_ptr(&commands) as usize,
             incognito_offered,
+            command_usage_revision,
             chat,
             rows: rows.clone(),
         });
@@ -1544,7 +1561,15 @@ impl Waku {
             AutocompleteRow::WorkItem(scored) => format!("#{} ", scored.item.number),
             AutocompleteRow::Session(_) | AutocompleteRow::Ref(_) => unreachable!(),
         };
-        if matches!(row, AutocompleteRow::Command(_)) {
+        if let AutocompleteRow::Command(scored) = row {
+            self.state
+                .slash_command_uses
+                .entry(scored.item.name.clone())
+                .or_default()
+                .record(waku_protocol::model::unix_time());
+            self.state.slash_command_uses_revision =
+                self.state.slash_command_uses_revision.wrapping_add(1);
+            self.save();
             let mut submission = composer.read(cx).content(cx).to_owned();
             submission.replace_range(trigger.range.clone(), &insert);
             if self.execute_composer_command_for(surface, &submission, cx) {
