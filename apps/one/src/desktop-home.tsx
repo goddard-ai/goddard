@@ -29,6 +29,8 @@ import { createFollowUpStore } from './follow-up-store'
 import { FollowUpList } from './follow-up-list'
 import { activateNewTask, newTask, prepareNewTask } from './new-task'
 import { createProjectlessProject, isProjectlessPath } from './projectless'
+import { ProjectPicker } from './project-picker'
+import { addProject } from './projects'
 import { ModelOptions } from './model-options'
 import { TranscriptView } from './transcript-view'
 import type { SavedTranscript } from './transcript-data'
@@ -69,6 +71,7 @@ export default function Home() {
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null)
   const [draftTask, setDraftTask] = useState<AgentSession | null>(null)
   const [projectlessPending, setProjectlessPending] = useState(false)
+  const [projectPickerOpen, setProjectPickerOpen] = useState(false)
   const navigationVersion = useRef(0)
   const preparedDraft = useRef<{
     task: AgentSession
@@ -311,7 +314,24 @@ export default function Home() {
           <span className="connection-state">{connectionLabel}</span>
         </header>
         <div className="sidebar-content" data-testid="sidebar-content">
-          <div className="section-label">Projects</div>
+          <div className={`section-label ${styles.projectHeading}`}>
+            <span>Projects</span>
+            {phase === 'connected' && (
+              <button
+                className={styles.newTaskButton}
+                type="button"
+                aria-label="Add project"
+                onClick={() => setProjectPickerOpen(true)}
+              >
+                <svg width="12" height="12" viewBox="0 0 56 56" aria-hidden="true">
+                  <path
+                    fill="currentColor"
+                    d="M27.988 47.734c1.149 0 2.11-.914 2.11-2.039V30.11h15.14c1.125 0 2.11-.96 2.11-2.109 0-1.148-.985-2.086-2.11-2.086h-15.14v-15.61c0-1.124-.961-2.038-2.11-2.038-1.148 0-2.086.914-2.086 2.039v15.61h-15.14c-1.125 0-2.11.937-2.11 2.085s.985 2.11 2.11 2.11h15.14v15.585c0 1.125.938 2.039 2.086 2.039"
+                  />
+                </svg>
+              </button>
+            )}
+          </div>
           {phase === 'connected' && workspaceError && (
             <div className="error-message" role="status">
               <div>{workspaceError}</div>
@@ -794,6 +814,25 @@ export default function Home() {
           />
         )}
       </section>
+      {projectPickerOpen && connectedClient && (
+        <ProjectPicker
+          client={connectedClient}
+          onClose={() => setProjectPickerOpen(false)}
+          onSelect={async (path) => {
+            const project = await addProject(connectedClient, path)
+            if (connectedClientRef.current !== connectedClient)
+              throw new Error('The daemon connection changed. Reopen the project picker.')
+            setTaskState((current) =>
+              current && !current.projects.some((item) => item.id === project.id)
+                ? { ...current, projects: [...current.projects, project] }
+                : current,
+            )
+            setProjectPickerOpen(false)
+            startDraft(project.id)
+            refreshWorkspace.current?.()
+          }}
+        />
+      )}
     </main>
   )
 }
