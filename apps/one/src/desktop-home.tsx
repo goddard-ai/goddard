@@ -36,6 +36,9 @@ import { createCheckpointCoordinator } from './checkpoint-coordinator'
 import { createUnseenReplies, hasUnseenReply } from './unseen-replies'
 import { TaskStatus, taskStatusLabel } from './task-status'
 import { pickAttachments } from './attachments'
+import { createManagedDaemon } from './managed-daemon'
+import { createMacDaemonHost } from './managed-daemon-host.macos'
+import { readMacDaemonSettings } from './managed-daemon-settings.macos'
 import { ModelOptions } from './model-options'
 import { TranscriptView } from './transcript-view'
 import type { SavedTranscript } from './transcript-data'
@@ -48,6 +51,7 @@ type TaskState = Extract<ResponsePayload, { type: 'taskState' }>
 type ConnectionPhase = 'unconfigured' | 'connecting' | 'connected' | 'disconnected' | 'error'
 
 const daemonConfig = externalDaemonConfig(ProcessInfo.processInfo.environment)
+const daemonIdentity = daemonConfig.kind === 'external' ? daemonConfig.address : 'local'
 
 function taskTitle(title: string, automaticTitle: string | null | undefined) {
   const explicitTitle = title.trim()
@@ -94,11 +98,7 @@ function TaskRow({
 export default function Home() {
   const [retryCount, setRetryCount] = useState(0)
   const [phase, setPhase] = useState<ConnectionPhase>(
-    daemonConfig.kind === 'external'
-      ? 'connecting'
-      : daemonConfig.kind === 'invalid'
-        ? 'error'
-        : 'unconfigured',
+    daemonConfig.kind === 'invalid' ? 'error' : 'connecting',
   )
   const [taskState, setTaskState] = useState<TaskState | null>(null)
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null)
@@ -175,74 +175,104 @@ export default function Home() {
   }, [connectedClient, drafts$])
 
   useEffect(() => {
-    if (!connectedClient || !taskState || daemonConfig.kind !== 'external') return
-    unseen$.setDaemon(daemonConfig.address)
+    if (!connectedClient || !taskState) return
+    unseen$.setDaemon(daemonIdentity)
     unseen$.seed(taskState.sessions)
   }, [connectedClient, taskState, unseen$])
 
   useEffect(() => {
-    if (daemonConfig.kind !== 'external') {
-      setPhase(daemonConfig.kind === 'invalid' ? 'error' : 'unconfigured')
+    if (daemonConfig.kind === 'invalid') {
+      setPhase('error')
       return
     }
-
     let active = true
     let latestRefresh = 0
-    const client = new WakuClient({
-      address: daemonConfig.address,
-      token: daemonConfig.token,
-      bufferUnsubscribedRuntimeEvents: false,
-    })
+    let connection: ReturnType<typeof createDaemonConnection> | undefined
+    let unsubscribeTaskState: (() => void) | undefined
+    const managed =
+      daemonConfig.kind === 'unconfigured'
+        ? createManagedDaemon(createMacDaemonHost(readMacDaemonSettings))
+        : undefined
     positions.current.clear()
     setTaskState(null)
     setWorkspaceError(null)
-
-    const refresh = async () => {
-      const requestNumber = ++latestRefresh
-      try {
-        const next = await readTaskState(client)
-        if (!active || requestNumber !== latestRefresh) return
-        setTaskState(next)
-        setWorkspaceError(null)
-      } catch (cause) {
-        if (!active || requestNumber !== latestRefresh) return
-        setWorkspaceError(
-          cause instanceof Error ? cause.message : 'Could not read the daemon workspace.',
-        )
+    setPhase('connecting')
+    setError(null)
+    void (async () => {
+      const endpoint = daemonConfig.kind === 'external' ? daemonConfig : await managed!.start()
+      if (!active) return
+      const client = new WakuClient({
+        address: endpoint.address,
+        token: endpoint.token,
+        bufferUnsubscribedRuntimeEvents: false,
+      })
+      const refresh = async () => {
+        const requestNumber = ++latestRefresh
+        try {
+          const next = await readTaskState(client)
+          if (!active || requestNumber !== latestRefresh) return
+          setTaskState(next)
+          setWorkspaceError(null)
+        } catch (cause) {
+          if (!active || requestNumber !== latestRefresh) return
+          setWorkspaceError(
+            cause instanceof Error ? cause.message : 'Could not read the daemon workspace.',
+          )
+        }
       }
-    }
-    refreshWorkspace.current = () => {
-      void refresh()
-    }
-
-    const unsubscribeTaskState = client.subscribeTaskState(() => {
-      void refresh()
+      refreshWorkspace.current = () => {
+        void refresh()
+      }
+      unsubscribeTaskState = client.subscribeTaskState(() => {
+        void refresh()
+      })
+      connection = createDaemonConnection(client, {
+        onStatus: (status, message) => {
+          if (active) {
+            setPhase(status)
+            setError(message)
+          }
+        },
+        onConnected: () => {
+          void (async () => {
+            if ('exposure' in endpoint && endpoint.exposure) {
+              const response = await client.request({
+                type: 'setDaemonExposure',
+                exposure: endpoint.exposure,
+              })
+              if (response.type !== 'exposure')
+                throw new Error('Could not apply daemon exposure settings.')
+            }
+            if (active && client.connected) {
+              setConnectedClient(client)
+              void refresh()
+            }
+          })().catch(() => {
+            if (active) {
+              setPhase('error')
+              setError('Could not apply daemon exposure settings.')
+            }
+          })
+        },
+        onDisconnected: () => {
+          latestRefresh++
+          if (active) setConnectedClient(null)
+        },
+      })
+      connection.start()
+    })().catch((cause) => {
+      if (active) {
+        setPhase('error')
+        setError(cause instanceof Error ? cause.message : 'Could not start the daemon.')
+      }
     })
-    const connection = createDaemonConnection(client, {
-      onStatus: (status, message) => {
-        if (active) {
-          setPhase(status)
-          setError(message)
-        }
-      },
-      onConnected: () => {
-        if (active) {
-          setConnectedClient(client)
-          void refresh()
-        }
-      },
-      onDisconnected: () => {
-        latestRefresh++
-        if (active) setConnectedClient(null)
-      },
-    })
-    connection.start()
     return () => {
       active = false
       refreshWorkspace.current = null
       setConnectedClient(null)
-      unsubscribeTaskState()
-      connection.stop()
+      unsubscribeTaskState?.()
+      connection?.stop()
+      void managed?.stop().catch(() => {})
     }
   }, [retryCount])
 
@@ -327,10 +357,7 @@ export default function Home() {
 
   function startDraft(projectId: string) {
     navigationVersion.current++
-    const preferences = readComposerPreferences(
-      browserComposerPreferenceStorage(),
-      daemonConfig.kind === 'external' ? daemonConfig.address : 'disconnected',
-    )
+    const preferences = readComposerPreferences(browserComposerPreferenceStorage(), daemonIdentity)
     const draft = {
       ...newTask(projectId, preferences.lastProvider),
       model: preferences.lastModel,
@@ -772,8 +799,7 @@ export default function Home() {
                   throw new Error('The daemon did not save the model settings.')
                 refreshWorkspace.current?.()
               }
-              const address =
-                daemonConfig.kind === 'external' ? daemonConfig.address : 'disconnected'
+              const address = daemonIdentity
               const storage = browserComposerPreferenceStorage()
               writeComposerPreferences(
                 storage,

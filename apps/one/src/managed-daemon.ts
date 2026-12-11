@@ -1,11 +1,15 @@
 import { PROTOCOL_VERSION } from '@waku/client'
 import { createMachine, interpret, state, transition } from 'onyxia/robot'
 
-type Settings = { token: string; allowedOrigins: string[] }
+export type ManagedDaemonSettings = {
+  token: string
+  allowedOrigins: string[]
+  exposure?: { port: number; allowedOrigins: string[]; token: string } | null
+}
 type OwnedChild = { pid: number; isAlive(): boolean; terminate(): Promise<void> }
 export type ManagedDaemonHost = {
   /** Read or create the existing desktop daemon settings, including its stable token. */
-  loadSettings(): Promise<Settings>
+  loadSettings(): Promise<ManagedDaemonSettings>
   /** Launch the bundled executable with a private environment and streamed stdout. */
   spawn(options: {
     token: string
@@ -14,8 +18,10 @@ export type ManagedDaemonHost = {
     onExit: () => void
   }): Promise<OwnedChild>
 }
-type Endpoint = { address: string; token: string }
+type Endpoint = { address: string; token: string; exposure?: ManagedDaemonSettings['exposure'] }
 class StartupFailure extends Error {}
+/** A host error whose message contains no child output or credential data. */
+export class ManagedDaemonHostError extends Error {}
 
 const machine = createMachine({
   idle: state(transition('start', 'starting'), transition('stop', 'stopped')),
@@ -160,7 +166,7 @@ export function createManagedDaemon(host: ManagedDaemonHost, timeoutMs = 15_000)
         const value = await bounded(ready)
         if (value.pid !== spawned.pid || !spawned.isAlive())
           throw new StartupFailure('The daemon exited before it was ready.')
-        endpoint = { address: value.address, token: settings.token }
+        endpoint = { address: value.address, token: settings.token, exposure: settings.exposure }
         service.send('ready')
         return endpoint
       } catch (cause) {
@@ -171,7 +177,7 @@ export function createManagedDaemon(host: ManagedDaemonHost, timeoutMs = 15_000)
         }
         endpoint = undefined
         if (!stopped) service.send('fail')
-        throw cause instanceof StartupFailure
+        throw cause instanceof StartupFailure || cause instanceof ManagedDaemonHostError
           ? cause
           : new StartupFailure('Could not start the daemon.')
       } finally {
