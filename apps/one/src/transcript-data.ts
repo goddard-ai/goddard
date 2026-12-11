@@ -75,9 +75,14 @@ export async function readEarlierTranscript(client: WakuClient, current: Transcr
   if (firstCurrent !== undefined && page.entries.some((entry) => entry.seq >= firstCurrent)) {
     throw new Error('The daemon returned overlapping transcript pages.')
   }
+  // Each page carries metadata for its own turns (and often the latest
+  // turn). Keep the current snapshot's version when the same turn appears.
+  const turns = new Map((page.turns ?? []).map((turn) => [turn.id, turn]))
+  for (const turn of current.turns ?? []) turns.set(turn.id, turn)
   return {
     ...current,
     entries: [...page.entries, ...current.entries],
+    turns: [...turns.values()],
     previous: page.previous,
     hasMoreBefore: page.hasMoreBefore,
     messageBase: page.messageBase,
