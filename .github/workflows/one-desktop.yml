@@ -1,0 +1,44 @@
+name: One desktop
+
+on:
+  push:
+    branches: [dev]
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: one-desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    name: One macOS build
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      ONE_VERSION: 3.2.6
+      ONE_NO_MODIFY_PATH: 1
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+      - name: Install Bun
+        uses: oven-sh/setup-bun@v2
+      - name: Install workspace dependencies
+        run: bun install --frozen-lockfile --filter @waku/one --ignore-scripts
+      - name: Install pinned One CLI
+        run: |
+          export ONE_CLI_PREFIX="$RUNNER_TEMP/goddard-one-cli"
+          curl -fsSL https://onestack.dev/install.sh | sh
+          echo "ONE_CLI_PREFIX=$ONE_CLI_PREFIX" >> "$GITHUB_ENV"
+          echo "$ONE_CLI_PREFIX/bin" >> "$GITHUB_PATH"
+      - name: Test One client
+        run: bun test apps/one/src
+      - name: Check One client
+        run: bun run --filter @waku/one check
+      - name: Build One macOS app
+        run: bun run --filter @waku/one build
