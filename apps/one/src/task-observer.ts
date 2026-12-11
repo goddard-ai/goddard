@@ -1,0 +1,89 @@
+import type { SequencedEvent, WakuClient } from '@waku/client'
+
+type ObserverOptions = {
+  onEvent: (event: SequencedEvent) => void
+  onError: (error: Error) => void
+}
+
+const owners = new WeakMap<WakuClient, { stop: () => void }>()
+const generations = new WeakMap<WakuClient, number>()
+
+/** Owns one interest. The consumer must reconcile the snapshot and buffered events. */
+export function createTaskObserver(client: WakuClient, options: ObserverOptions) {
+  if (!client.runtimeEventsEnabled) throw new Error('Runtime events must be enabled before observing a task.')
+  owners.get(client)?.stop()
+  let selection = 0
+  // Generation 1 is used by the connection's initial empty interest set.
+  const nextGeneration = () => {
+    const next = (generations.get(client) ?? 1) + 1
+    generations.set(client, next)
+    return next
+  }
+  let active: { task: string; runtime: string; unsubscribe: () => void } | undefined
+
+  function release() {
+    const previous = active
+    active = undefined
+    if (!previous) return
+    previous.unsubscribe()
+    if (!client.connected || !client.taskViewsAvailable) return
+    const requestGeneration = nextGeneration()
+    void client.request({ type: 'setTaskView', detail: false, generation: requestGeneration, payloads: { kind: 'compact' } }, previous.task, previous.runtime, { timeoutMs: 5000 })
+      .then((response) => { if (response.type !== 'ack') throw new Error('The daemon rejected task view release.') })
+      .catch((cause) => options.onError(cause instanceof Error ? cause : new Error('Could not release the task view.')))
+  }
+
+  async function select(task: string | null): Promise<'attached' | 'idle' | 'unsupported' | 'superseded'> {
+    const request = ++selection
+    release()
+    if (!task) return 'idle'
+    if (!client.taskViewsAvailable) return 'unsupported'
+    let response
+    try {
+      response = await client.request({ type: 'attachSession' }, task, undefined, { timeoutMs: 5000 })
+    } catch (cause) {
+      if (request !== selection) return 'superseded'
+      throw cause
+    }
+    if (request !== selection) return 'superseded'
+    if (response.type !== 'sessionRuntime') throw new Error('The daemon returned an invalid runtime attachment.')
+    if (!response.runtimeId) return 'idle'
+    const entry = { task, runtime: response.runtimeId, unsubscribe: () => {} }
+    active = entry
+    entry.unsubscribe = client.subscribe(task, entry.runtime, (event) => {
+      if (active !== entry || request !== selection) return
+      options.onEvent(event)
+    })
+    if (active !== entry || request !== selection) {
+      entry.unsubscribe()
+      return 'superseded'
+    }
+    try {
+      const payloads = client.transcriptWindowsAvailable ? { kind: 'compact' as const } : { kind: 'all' as const }
+      const result = await client.request({ type: 'setTaskView', detail: true, generation: nextGeneration(), payloads }, task, entry.runtime, { timeoutMs: 5000 })
+      if (request !== selection || active !== entry) return 'superseded'
+      if (result.type !== 'ack') throw new Error('The daemon rejected task view setup.')
+      // SetTaskView may acknowledge after the runtime has already retired.
+      const current = await client.request({ type: 'attachSession' }, task, undefined, { timeoutMs: 5000 })
+      if (request !== selection || active !== entry) return 'superseded'
+      if (current.type !== 'sessionRuntime') throw new Error('The daemon returned an invalid runtime attachment.')
+      if (current.runtimeId !== entry.runtime) {
+        release()
+        return 'idle'
+      }
+      return 'attached'
+    } catch (cause) {
+      if (active === entry) release()
+      if (request !== selection) return 'superseded'
+      throw cause
+    }
+  }
+
+  const observer = { select, stop: () => {
+    selection++
+    release()
+    if (owners.get(client) === observer) owners.delete(client)
+  } }
+  owners.set(client, observer)
+  return observer
+}

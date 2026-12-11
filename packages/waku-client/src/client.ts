@@ -201,6 +201,8 @@ export class WakuClient {
 
   get taskViewsAvailable(): boolean { return this.supportsTaskViews; }
 
+  get runtimeEventsEnabled(): boolean { return this.receiveRuntimeEvents; }
+
   subscribeLandingQueue(listener: (queueId: string, revision: number) => void): () => void {
     this.landingListeners.add(listener);
     return () => { this.landingListeners.delete(listener); };
