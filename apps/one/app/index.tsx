@@ -42,10 +42,12 @@ export default function Home() {
   const [taskState, setTaskState] = useState<TaskState | null>(null)
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [workspaceError, setWorkspaceError] = useState<string | null>(null)
   const [connectedClient, setConnectedClient] = useState<WakuClient | null>(null)
   const transcript$ = useMemo(createTranscriptStore, [])
   const transcript = useSnapshot(transcript$)
   const positions = useRef(new Map<string, TranscriptPosition>())
+  const refreshWorkspace = useRef<(() => void) | null>(null)
 
   useEffect(() => {
     if (!daemonAddress || !daemonToken) {
@@ -57,6 +59,8 @@ export default function Home() {
     let latestRefresh = 0
     const client = new WakuClient({ address: daemonAddress, token: daemonToken })
     positions.current.clear()
+    setTaskState(null)
+    setWorkspaceError(null)
 
     const refresh = async () => {
       const requestNumber = ++latestRefresh
@@ -64,12 +68,13 @@ export default function Home() {
         const next = await readTaskState(client)
         if (!active || requestNumber !== latestRefresh) return
         setTaskState(next)
-        setError(null)
+        setWorkspaceError(null)
       } catch (cause) {
         if (!active || requestNumber !== latestRefresh) return
-        setError(cause instanceof Error ? cause.message : 'Could not read the daemon workspace.')
+        setWorkspaceError(cause instanceof Error ? cause.message : 'Could not read the daemon workspace.')
       }
     }
+    refreshWorkspace.current = () => { void refresh() }
 
     const unsubscribeTaskState = client.subscribeTaskState(() => { void refresh() })
     const connection = createDaemonConnection(client, {
@@ -80,6 +85,7 @@ export default function Home() {
     connection.start()
     return () => {
       active = false
+      refreshWorkspace.current = null
       setConnectedClient(null)
       unsubscribeTaskState()
       connection.stop()
@@ -127,6 +133,10 @@ export default function Home() {
         </header>
         <div className="sidebar-content" data-testid="sidebar-content">
           <div className="section-label">Projects</div>
+          {phase === 'connected' && workspaceError && <div className="error-message" role="status">
+            <div>{workspaceError}</div>
+            <button className="retry-button" type="button" onClick={() => refreshWorkspace.current?.()}>Retry</button>
+          </div>}
           {projects.map((project) => {
             const tasks = tasksByProject.get(project.id) ?? []
             return (
@@ -149,7 +159,7 @@ export default function Home() {
               </section>
             )
           })}
-          {phase === 'connected' && projects.length === 0 && (
+          {phase === 'connected' && taskState && projects.length === 0 && (
             <div className="error-message">No projects are available in this daemon.</div>
           )}
         </div>
