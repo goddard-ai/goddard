@@ -1,5 +1,10 @@
 import {
   WakuClient,
+  promptConfigurationForSession,
+  browserComposerPreferenceStorage,
+  readComposerPreferences,
+  rememberComposerSession,
+  writeComposerPreferences,
   type AgentSession,
   type PendingPermission,
   type PendingUserInput,
@@ -23,6 +28,7 @@ import { sendPrompt } from '../src/send-prompt'
 import { createFollowUpStore } from '../src/follow-up-store'
 import { FollowUpList } from '../src/follow-up-list'
 import { activateNewTask, newTask } from '../src/new-task'
+import { ModelOptions } from '../src/model-options'
 import { TranscriptView } from '../src/transcript-view'
 import type { SavedTranscript } from '../src/transcript-data'
 import type { TranscriptPosition } from '../src/transcript-position'
@@ -270,7 +276,17 @@ export default function Home() {
                     className={styles.newTaskButton}
                     aria-label={`New task in ${project.name}`}
                     onClick={() => {
-                      const draft = newTask(project.id)
+                      const preferences = readComposerPreferences(
+                        browserComposerPreferenceStorage(),
+                        daemonConfig.kind === 'external' ? daemonConfig.address : 'disconnected',
+                      )
+                      const draft = {
+                        ...newTask(project.id, preferences.lastProvider),
+                        model: preferences.lastModel,
+                        reasoning_effort: preferences.lastReasoningEffort,
+                        service_tier: preferences.lastServiceTier,
+                        context_window: preferences.lastContextWindow,
+                      }
                       preparedDraft.current = null
                       setDraftTask(draft)
                       setSelectedTaskId(draft.id)
@@ -453,7 +469,14 @@ export default function Home() {
                 value={draftTask.provider}
                 disabled={!!preparedDraft.current}
                 onChange={(event) =>
-                  setDraftTask({ ...draftTask, provider: event.target.value as ProviderKind })
+                  setDraftTask({
+                    ...draftTask,
+                    provider: event.target.value as ProviderKind,
+                    model: null,
+                    reasoning_effort: null,
+                    service_tier: null,
+                    context_window: null,
+                  })
                 }
               >
                 {(
@@ -504,6 +527,51 @@ export default function Home() {
               </select>
             </label>
           </div>
+        )}
+        {selectedTask && connectedClient && (
+          <ModelOptions
+            key={selectedTask.id}
+            client={connectedClient}
+            task={selectedTask}
+            disabled={draftTask?.id === selectedTask.id && !!preparedDraft.current}
+            onChange={async (patch) => {
+              const next = { ...selectedTask, ...patch }
+              if (draftTask?.id === selectedTask.id)
+                setDraftTask((current) =>
+                  current?.id === selectedTask.id ? { ...current, ...patch } : current,
+                )
+              else {
+                const response = await connectedClient.request({
+                  type: 'updateTaskMetadata',
+                  updates: [
+                    {
+                      session_id: selectedTask.id,
+                      edit: {
+                        type: 'configuration',
+                        configuration: promptConfigurationForSession(next),
+                        auto_route: next.auto_route ?? false,
+                        route_decision: next.route_decision ?? null,
+                      },
+                    },
+                  ],
+                })
+                if (
+                  response.type !== 'taskStateSaved' ||
+                  !response.sessions.some((session) => session.id === selectedTask.id)
+                )
+                  throw new Error('The daemon did not save the model settings.')
+                refreshWorkspace.current?.()
+              }
+              const address =
+                daemonConfig.kind === 'external' ? daemonConfig.address : 'disconnected'
+              const storage = browserComposerPreferenceStorage()
+              writeComposerPreferences(
+                storage,
+                address,
+                rememberComposerSession(readComposerPreferences(storage, address), next),
+              )
+            }}
+          />
         )}
         {selectedTask && (
           <Composer

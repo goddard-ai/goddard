@@ -76,6 +76,18 @@ export function Composer({
           value={slot?.draft.text ?? ''}
           readOnly={!editable}
           placeholder="Message…"
+          onKeyDown={(event) => {
+            if (
+              event.key !== 'Enter' ||
+              event.shiftKey ||
+              event.metaKey ||
+              event.ctrlKey ||
+              event.nativeEvent.isComposing
+            )
+              return
+            event.preventDefault()
+            void submit()
+          }}
           onValueChange={(text) => {
             store.edit(draftTarget, text)
             if (timer.current !== undefined) clearTimeout(timer.current)
