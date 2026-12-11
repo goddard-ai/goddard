@@ -1,5 +1,10 @@
 import type { AgentSession, TranscriptWindow, WakuClient } from '@waku/client'
 
+// The daemon caps transcript windows at 512 KiB. Retry only an empty page
+// with this ceiling; ordinary reads remain at the smaller 256 KiB budget.
+const WINDOW_BYTES = 256 * 1024
+const MAX_WINDOW_BYTES = 512 * 1024
+
 export type SavedTranscript =
   | { kind: 'window'; window: TranscriptWindow }
   | { kind: 'legacy'; session: AgentSession }
@@ -8,10 +13,14 @@ export type SavedTranscript =
 // full hydration; never interpret an RPC failure as an empty transcript.
 export async function readSavedTranscript(client: WakuClient, sessionId: string, knownRevision?: number): Promise<SavedTranscript> {
   if (client.transcriptWindowsAvailable) {
-    const response = await client.request({
+    const request = {
       type: 'readTranscriptWindow',
-      request: { sessionId, target: { kind: 'latest' }, maxEntries: 64, maxBytes: 262144, ...(knownRevision === undefined ? {} : { knownRevision }) },
-    })
+      request: { sessionId, target: { kind: 'latest' }, maxEntries: 64, maxBytes: WINDOW_BYTES, ...(knownRevision === undefined ? {} : { knownRevision }) },
+    } as const
+    let response = await client.request(request)
+    if (response.type === 'transcriptWindow' && response.window.sessionId === sessionId && !response.window.invalidCursor && !response.window.unchanged && response.window.entryCount > 0 && response.window.entries.length === 0) {
+      response = await client.request({ ...request, request: { ...request.request, maxBytes: MAX_WINDOW_BYTES } })
+    }
     if (response.type !== 'transcriptWindow' || response.window.sessionId !== sessionId || response.window.invalidCursor || (response.window.unchanged && (knownRevision === undefined || response.window.revision !== knownRevision))) {
       throw new Error('The daemon returned an invalid transcript window.')
     }
@@ -33,15 +42,19 @@ export async function readEarlierTranscript(client: WakuClient, current: Transcr
   if (!current.hasMoreBefore || !current.previous) {
     throw new Error('No earlier transcript page is available.')
   }
-  const response = await client.request({
+  const request = {
     type: 'readTranscriptWindow',
     request: {
       sessionId: current.sessionId,
       target: { kind: 'before', cursor: current.previous },
       maxEntries: 64,
-      maxBytes: 262144,
+      maxBytes: WINDOW_BYTES,
     },
-  })
+  } as const
+  let response = await client.request(request)
+  if (response.type === 'transcriptWindow' && response.window.sessionId === current.sessionId && !response.window.invalidCursor && !response.window.unchanged && response.window.revision === current.revision && response.window.entries.length === 0) {
+    response = await client.request({ ...request, request: { ...request.request, maxBytes: MAX_WINDOW_BYTES } })
+  }
   if (response.type !== 'transcriptWindow' || response.window.sessionId !== current.sessionId) {
     throw new Error('The daemon returned an invalid transcript page.')
   }

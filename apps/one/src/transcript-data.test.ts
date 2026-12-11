@@ -63,3 +63,28 @@ test('does not mistake a byte-limited empty window for complete history', async 
   await expect(readSavedTranscript(client, 'task')).rejects.toThrow('history size limit')
   await expect(readEarlierTranscript(client, current)).rejects.toThrow('history size limit')
 })
+
+test('retries an empty bounded page once at the daemon limit', async () => {
+  const sizes: number[] = []
+  const current = {
+    sessionId: 'task', revision: 4, entries: [{ seq: 10 }],
+    previous: { seq: 10, entryId: 'ten' }, hasMoreBefore: true,
+  } as TranscriptWindow
+  const client = {
+    transcriptWindowsAvailable: true,
+    request: async (command: any) => {
+      sizes.push(command.request.maxBytes)
+      const before = command.request.target.kind === 'before'
+      return { type: 'transcriptWindow', window: {
+        sessionId: 'task', revision: 4, entryCount: 11,
+        entries: command.request.maxBytes === 256 * 1024 ? [] : [{ seq: before ? 9 : 10 }],
+        hasMoreBefore: false, previous: null,
+      } }
+    },
+  } as unknown as WakuClient
+  const latest = await readSavedTranscript(client, 'task')
+  expect(latest.kind === 'window' && latest.window.entries[0]?.seq).toBe(10)
+  const earlier = await readEarlierTranscript(client, current)
+  expect(earlier.entries.map((entry) => entry.seq)).toEqual([9, 10])
+  expect(sizes).toEqual([256 * 1024, 512 * 1024, 256 * 1024, 512 * 1024])
+})
