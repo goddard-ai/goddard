@@ -56,3 +56,9 @@ at runtime; they are not compiled into the app. A Goddard task shell can
 inherit these variables from its serving daemon, so check or clear them before
 starting a preview. Attaching does not make the app the daemon's owner.
 The bundled-daemon launch path is not implemented yet.
+
+To verify this connection mode, use an isolated daemon and launch the packaged
+app from a process with both variables set. Confirm that the workspace loads
+and that the daemon remains running after the app quits. Launching with only
+one variable should report the missing counterpart without displaying the
+token. The runtime connection and shutdown behavior still need native testing.
