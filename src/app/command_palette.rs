@@ -484,11 +484,11 @@ struct ScoredPaletteItem {
     item: CommandPaletteItem,
 }
 
-/// Sync priority over the "Sync branch…" project step's MRU sequence:
+/// Sync priority over the "Sync branch…" project step's usage order:
 /// checkouts ahead of their upstream lead — there is work waiting to
 /// publish — then checkouts behind, then everything else (untracked,
 /// repo-less, or still probing). Each band keeps the order it came in
-/// with, so recency still ranks within a band. `counts` holds `(ahead,
+/// with, so usage still ranks within a band. `counts` holds `(ahead,
 /// behind)` per project, probed snapshots only.
 fn sync_branch_project_order(ordered: Vec<Uuid>, counts: &HashMap<Uuid, (u64, u64)>) -> Vec<Uuid> {
     let mut ahead = Vec::new();
@@ -5268,7 +5268,15 @@ impl Waku {
                     .map(|upstream| (*id, (upstream.ahead, upstream.behind)))
             })
             .collect::<HashMap<Uuid, (u64, u64)>>();
-        let ordered = run_script::run_script_project_order(current, &recent, &projects);
+        let mut ordered = run_script::run_script_project_order(current, &recent, &projects);
+        let now = waku_protocol::model::unix_time();
+        ordered.sort_by_cached_key(|id| {
+            self.state
+                .sync_branch_project_uses
+                .get(id)
+                .map(|usage| usage.rank_key(now))
+                .unwrap_or_default()
+        });
         sync_branch_project_order(ordered, &counts)
             .into_iter()
             .enumerate()
@@ -5364,7 +5372,17 @@ impl Waku {
             .get(&project_id)
             .and_then(|snapshot| snapshot.display_branch().map(str::to_owned))
             .unwrap_or_else(|| project.display_name());
+        self.record_sync_branch_project_pick(project_id);
         self.start_sync_branch_pull(workspace, branch, cx);
+    }
+
+    fn record_sync_branch_project_pick(&mut self, project_id: Uuid) {
+        self.state
+            .sync_branch_project_uses
+            .entry(project_id)
+            .or_default()
+            .record(waku_protocol::model::unix_time());
+        self.save();
     }
 
     /// The code-block picker's projects — every local-daemon project a
@@ -6893,6 +6911,7 @@ impl Waku {
                     .find(|project| project.id == project_id)
                     .map(|project| project.path.clone())
                 {
+                    self.record_sync_branch_project_pick(project_id);
                     self.open_sync_branch_in(path, None, window, cx);
                 }
             }

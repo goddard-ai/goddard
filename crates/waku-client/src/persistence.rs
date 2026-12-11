@@ -2032,6 +2032,8 @@ struct AppState {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     sync_branch_uses: HashMap<String, HashMap<String, PickerUse>>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    sync_branch_project_uses: HashMap<Uuid, PickerUse>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     slash_command_uses: HashMap<String, PickerUse>,
     /// Replies the voice briefing already played, so a restart does not
     /// re-speak them. Bounded by the runtime cap; dead ids are inert.
@@ -2255,6 +2257,8 @@ pub struct PersistedState {
     pub new_task_project_uses: HashMap<Uuid, PickerUse>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub sync_branch_uses: HashMap<String, HashMap<String, PickerUse>>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub sync_branch_project_uses: HashMap<Uuid, PickerUse>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub slash_command_uses: HashMap<String, PickerUse>,
     #[serde(skip)]
@@ -3003,6 +3007,7 @@ impl PersistedState {
             mention_uses_revision: 0,
             new_task_project_uses: HashMap::new(),
             sync_branch_uses: HashMap::new(),
+            sync_branch_project_uses: HashMap::new(),
             slash_command_uses: HashMap::new(),
             slash_command_uses_revision: 0,
             briefed_messages: Vec::new(),
@@ -3760,6 +3765,7 @@ impl PersistedState {
             mention_uses: self.mention_uses.clone(),
             new_task_project_uses: self.new_task_project_uses.clone(),
             sync_branch_uses: self.sync_branch_uses.clone(),
+            sync_branch_project_uses: self.sync_branch_project_uses.clone(),
             slash_command_uses: self.slash_command_uses.clone(),
             briefed_messages: self.briefed_messages.clone(),
             last_provider: self.last_provider,
@@ -3982,6 +3988,7 @@ impl PersistedState {
         self.mention_uses_revision = self.mention_uses_revision.wrapping_add(1);
         self.new_task_project_uses = app_state.new_task_project_uses;
         self.sync_branch_uses = app_state.sync_branch_uses;
+        self.sync_branch_project_uses = app_state.sync_branch_project_uses;
         self.slash_command_uses = app_state.slash_command_uses;
         self.slash_command_uses_revision = self.slash_command_uses_revision.wrapping_add(1);
         self.briefed_messages = app_state.briefed_messages;
@@ -7019,18 +7026,29 @@ mod tests {
             .or_default()
             .record(1);
 
+        let project = Uuid::new_v4();
+        state
+            .sync_branch_project_uses
+            .entry(project)
+            .or_default()
+            .record(1);
+
         let mut encoded = serde_json::to_value(state.app_state()).unwrap();
         let mut restored = PersistedState::empty();
         restored.apply_app_state(serde_json::from_value(encoded.clone()).unwrap());
         assert_eq!(restored.slash_command_uses["review"].score_at(1), 1.0);
         assert_eq!(restored.sync_branch_uses["/repo"]["main"].score_at(1), 1.0);
 
+        assert_eq!(restored.sync_branch_project_uses[&project].score_at(1), 1.0);
+
         let fields = encoded.as_object_mut().unwrap();
         fields.remove("slash_command_uses");
         fields.remove("sync_branch_uses");
+        fields.remove("sync_branch_project_uses");
         restored.apply_app_state(serde_json::from_value(encoded).unwrap());
         assert!(restored.slash_command_uses.is_empty());
         assert!(restored.sync_branch_uses.is_empty());
+        assert!(restored.sync_branch_project_uses.is_empty());
     }
 
     #[test]
