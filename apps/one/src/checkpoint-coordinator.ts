@@ -1,0 +1,105 @@
+import type { AgentSession, WakuClient } from '@waku/client'
+
+/** Capture endings observed by this connection before a queued turn starts. */
+export function createCheckpointCoordinator(onError: (message: string) => void) {
+  let client: WakuClient | null = null
+  let generation = 0
+  const observed = new Map<string, number>()
+  let observation = 0
+  const pending = new Map<string, Promise<void>>()
+  const statuses = new Map<string, string>()
+
+  function setClient(next: WakuClient | null) {
+    if (client === next) return
+    client = next
+    generation++
+    observed.clear()
+    pending.clear()
+    statuses.clear()
+  }
+
+  function observe(tasks: readonly AgentSession[]) {
+    for (const task of tasks) {
+      const busy = ['connecting', 'working', 'waiting', 'background'].includes(task.status)
+      const previous = statuses.get(task.id)
+      if (
+        busy &&
+        (!previous || !['connecting', 'working', 'waiting', 'background'].includes(previous))
+      )
+        observed.set(task.id, ++observation)
+      statuses.set(task.id, task.status)
+      if (!busy && observed.has(task.id) && previous !== task.status) {
+        void ensure(task.id).catch((cause) =>
+          onError(
+            cause instanceof Error ? cause.message : 'Could not capture the turn checkpoint.',
+          ),
+        )
+      }
+    }
+  }
+
+  function ensure(taskId: string): Promise<void> {
+    if (!observed.has(taskId)) return Promise.resolve()
+    const active = pending.get(taskId)
+    if (active) return active
+    const current = client
+    const request = generation
+    const observedTurn = observed.get(taskId)
+    if (!current) return Promise.reject(new Error('The daemon is disconnected.'))
+    const operation = (async () => {
+      const response = await current.request({ type: 'hydrateSession', sessionId: taskId })
+      if (generation !== request) throw new Error('The daemon connection changed.')
+      if (response.type !== 'session' || !response.session)
+        throw new Error('Could not load the settled task.')
+      const task = response.session
+      if (['connecting', 'working', 'waiting', 'background'].includes(task.status))
+        throw new Error('The task is still running.')
+      const turn = task.turns.at(-1)
+      if (!turn || turn.status === 'running') throw new Error('The turn has not settled yet.')
+      if (!turn.checkpoint) {
+        const catalog = await current.request({ type: 'loadTaskState' })
+        if (generation !== request) throw new Error('The daemon connection changed.')
+        if (catalog.type !== 'taskState') throw new Error('Could not load the task project.')
+        const project = catalog.projects.find((item) => item.id === task.project_id)
+        if (!project) throw new Error('Could not find the task project for its checkpoint.')
+        const cwd = task.workspace?.kind === 'worktree' ? task.workspace.path : project.path
+        const untouched =
+          turn.status === 'interrupted' &&
+          !task.transcript_blocks.some(
+            (block) =>
+              block.turn_id === turn.id &&
+              block.content.kind === 'activities' &&
+              block.content.data.some(
+                (activity) =>
+                  (activity.file_changes?.length ?? 0) > 0 ||
+                  ['command', 'fileChange', 'tool'].includes(activity.kind),
+              ),
+          )
+        const captured = await current.request({
+          type: 'workspace',
+          operation: {
+            type: 'captureTurn',
+            cwd,
+            session_id: task.id,
+            turn_count: turn.turn_count,
+            untouched,
+            identity: { turn_id: turn.id, history_generation: task.history_generation ?? 0 },
+          },
+        })
+        if (generation !== request) throw new Error('The daemon connection changed.')
+        if (captured.type !== 'workspace' || captured.result.type !== 'checkpoint')
+          throw new Error('The daemon did not return the turn checkpoint.')
+      }
+      if (generation === request && observed.get(taskId) === observedTurn) observed.delete(taskId)
+    })()
+    pending.set(taskId, operation)
+    void operation
+      .finally(() => {
+        if (pending.get(taskId) === operation) pending.delete(taskId)
+      })
+      .catch(() => {})
+    return operation
+  }
+
+  return { setClient, observe, ensure }
+}

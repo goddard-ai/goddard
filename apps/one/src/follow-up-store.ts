@@ -25,6 +25,7 @@ type State = {
 export function createFollowUpStore(
   onChange: () => void,
   observe: (task: AgentSession) => Promise<void>,
+  beforeDispatch: (taskId: string) => Promise<void>,
 ) {
   let client: WakuClient | null = null
   let generation = 0
@@ -112,6 +113,8 @@ export function createFollowUpStore(
         return
       // The daemon consumes the durable row atomically with the submitted
       // message; another client winning the same race cannot send it twice.
+      await beforeDispatch(taskId)
+      if (request !== generation) return
       await sendPrompt(current, task, next.content, () => observe(task), next)
       if (request !== generation) return
       state$.errors[taskId] = undefined

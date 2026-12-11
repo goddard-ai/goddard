@@ -31,6 +31,7 @@ import { activateNewTask, newTask, prepareNewTask } from './new-task'
 import { createProjectlessProject, isProjectlessPath } from './projectless'
 import { ProjectPicker } from './project-picker'
 import { addProject } from './projects'
+import { createCheckpointCoordinator } from './checkpoint-coordinator'
 import { ModelOptions } from './model-options'
 import { TranscriptView } from './transcript-view'
 import type { SavedTranscript } from './transcript-data'
@@ -97,6 +98,7 @@ export default function Home() {
   connectedClientRef.current = connectedClient
   const live$ = useMemo(() => createLiveRuntimeStore(() => refreshWorkspace.current?.()), [])
   const live = useSnapshot(live$)
+  const checkpoints = useMemo(() => createCheckpointCoordinator(setWorkspaceError), [])
   const followUps$ = useMemo(
     () =>
       createFollowUpStore(
@@ -105,19 +107,27 @@ export default function Home() {
           const client = connectedClientRef.current
           if (client && selectedTaskRef.current?.id === task.id) await live$.open(client, task)
         },
+        (taskId) => checkpoints.ensure(taskId),
       ),
-    [live$],
+    [live$, checkpoints],
   )
   const followUps = useSnapshot(followUps$)
 
   useEffect(() => {
+    checkpoints.setClient(connectedClient)
     followUps$.setClient(connectedClient)
-    return () => followUps$.setClient(null)
-  }, [connectedClient, followUps$])
+    return () => {
+      followUps$.setClient(null)
+      checkpoints.setClient(null)
+    }
+  }, [connectedClient, followUps$, checkpoints])
 
   useEffect(() => {
-    if (connectedClient && taskState) followUps$.scan(taskState.sessions)
-  }, [connectedClient, taskState, followUps$])
+    if (connectedClient && taskState) {
+      checkpoints.observe(taskState.sessions)
+      followUps$.scan(taskState.sessions)
+    }
+  }, [connectedClient, taskState, followUps$, checkpoints])
 
   useEffect(() => {
     if (connectedClient && selectedTaskId && draftTask?.id !== selectedTaskId)
