@@ -13,6 +13,7 @@ type TranscriptState = {
   open(client: WakuClient, taskId: string): Promise<void>
   earlier(client: WakuClient): Promise<void>
   moreMessage(client: WakuClient, messageId: string): Promise<void>
+  moreActivity(client: WakuClient, activityId: string, field: 'arguments' | 'output' | 'detail'): Promise<void>
   clear(): void
 }
 
@@ -20,7 +21,7 @@ export function createTranscriptStore() {
   let generation = 0
   const state$ = proxy<TranscriptState>({
     taskId: null, data: null, error: null, loading: false, loadingEarlier: false, loadingPayload: null,
-    open, earlier, moreMessage, clear,
+    open, earlier, moreMessage, moreActivity, clear,
   })
 
   function clear() {
@@ -87,6 +88,43 @@ export function createTranscriptStore() {
       else target.data.message.content = initial + payload.content
     } catch (cause) {
       if (request === generation) state$.error = cause instanceof Error ? cause.message : 'Could not load message content.'
+    } finally {
+      if (request === generation) state$.loadingPayload = null
+    }
+  }
+
+  async function moreActivity(client: WakuClient, activityId: string, field: 'arguments' | 'output' | 'detail') {
+    const data = state$.data
+    const taskId = state$.taskId
+    if (state$.loadingPayload || data?.kind !== 'window' || !taskId) return
+    const entry = data.window.entries.find((item) => item.data.kind === 'activity' && item.data.activity.id === activityId)
+    if (!entry || entry.data.kind !== 'activity') return
+    const descriptor = entry.data.payloads.find((item) => item.field === field)
+    const initial = entry.data.activity[field] ?? ''
+    const offset = utf8Length(initial)
+    if (!descriptor?.available || offset >= descriptor.bytes) return
+    const request = generation
+    state$.loadingPayload = activityId
+    state$.error = null
+    try {
+      const response = await client.request({ type: 'readTranscriptPayload', request: {
+        sessionId: taskId, entryId: activityId, field, expectedRevision: descriptor.revision, offset, limit: 65536,
+      } })
+      if (request !== generation) return
+      if (response.type !== 'transcriptPayload') throw new Error('The daemon returned an invalid activity payload.')
+      const payload = response.payload
+      if (payload.entryId !== activityId || payload.field !== field || payload.stale || payload.revision !== descriptor.revision) throw new Error('The activity changed. Reload the task to continue.')
+      if (payload.unavailable) throw new Error(`Activity content is unavailable: ${payload.unavailable}`)
+      const end = payload.offset + utf8Length(payload.content)
+      if (payload.offset !== offset || payload.totalBytes !== descriptor.bytes || !payload.content || end > payload.totalBytes || payload.complete !== (end === payload.totalBytes)) throw new Error('The daemon returned an incomplete activity range.')
+      const current = state$.data
+      if (current?.kind !== 'window') return
+      const target = current.window.entries.find((item) => item.data.kind === 'activity' && item.data.activity.id === activityId)
+      if (!target || target.data.kind !== 'activity' || (target.data.activity[field] ?? '') !== initial) return
+      target.data.activity[field] = initial + payload.content
+      if (payload.complete && descriptor.truncated) target.data.activity.output_truncated = true
+    } catch (cause) {
+      if (request === generation) state$.error = cause instanceof Error ? cause.message : 'Could not load activity content.'
     } finally {
       if (request === generation) state$.loadingPayload = null
     }

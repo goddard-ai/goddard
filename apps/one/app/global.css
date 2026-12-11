@@ -216,3 +216,7 @@ button {
   background: var(--raised);
 }
 .transcript-activity { color: var(--text-secondary); font-size: 12.5px; }
+.activity-toggle { border: 0; padding: 0; background: transparent; text-align: left; cursor: default; }
+.activity-toggle:focus-visible { outline: 2px solid var(--accent); }
+.activity-detail { padding: 6px 0; }
+.activity-detail pre { white-space: pre-wrap; overflow-wrap: anywhere; }
