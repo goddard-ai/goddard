@@ -56,6 +56,18 @@ export function createDaemonConnection(client: WakuClient, options: Options) {
         schedule('The daemon connection was closed.')
         return
       }
+      // Register an empty interest set before loading the workspace. This
+      // filters transcript detail at the daemon for the current RPC-only
+      // shell; live views will explicitly opt their selected task back in.
+      if (client.taskViewsAvailable) {
+        const response = await client.request({ type: 'setTaskView', detail: false, generation: 1, payloads: { kind: 'compact' } }, undefined, undefined, { timeoutMs: 5000 })
+        if (stopped) return
+        if (!client.connected) {
+          schedule('The daemon connection was closed.')
+          return
+        }
+        if (response.type !== 'ack') throw new Error('The daemon rejected task view setup.')
+      }
       established = true
       attempts = 0
       service.send('connected')
@@ -64,8 +76,9 @@ export function createDaemonConnection(client: WakuClient, options: Options) {
     } catch (cause) {
       if (stopped) return
       const message = cause instanceof Error ? cause.message : 'Could not connect to the daemon.'
-      if (cause instanceof WakuConnectionError && cause.retryable) schedule(message)
+      if (cause instanceof WakuConnectionError ? cause.retryable : !client.connected) schedule(message)
       else {
+        client.disconnect()
         service.send('fail')
         options.onStatus('error', message)
       }
