@@ -11,6 +11,7 @@ import { createLiveRuntimeStore } from '../src/live-runtime-store'
 import type { LiveTranscript } from '../src/live-transcript'
 import { Composer } from '../src/composer'
 import { PermissionCard, UserInputCard } from '../src/attention-card'
+import { sendPrompt } from '../src/send-prompt'
 import { TranscriptView } from '../src/transcript-view'
 import type { SavedTranscript } from '../src/transcript-data'
 import type { TranscriptPosition } from '../src/transcript-position'
@@ -229,7 +230,14 @@ export default function Home() {
           )}
         </div>}
         {userInput ? <UserInputCard key={userInput.requestId} input={userInput} onSubmit={live$.respondUserInput} /> : permission && <PermissionCard key={permission.requestId} permission={permission} onRespond={live$.respondPermission} />}
-        {selectedTask && <Composer key={selectedTask.id} task={selectedTask} store={drafts$} />}
+        {selectedTask && <Composer key={selectedTask.id} task={selectedTask} store={drafts$} send={async (task, text) => {
+          if (!connectedClient) throw new Error('The daemon is disconnected.')
+          await sendPrompt(connectedClient, task, text, async () => {
+            if (selectedTaskRef.current?.id === task.id) await live$.open(connectedClient, task)
+          })
+          refreshWorkspace.current?.()
+          if (selectedTaskRef.current?.id === task.id) void transcript$.retry(connectedClient)
+        }} />}
       </section>
     </main>
   )

@@ -11,6 +11,7 @@ type DraftState = {
   setClient(client: WakuClient | null): void
   load(): Promise<void>
   edit(task: Task, text: string): void
+  clearSubmitted(task: Task, version: number): void
   save(task: Task): Promise<void>
 }
 
@@ -19,7 +20,7 @@ export function createComposerDraftStore(initialClient: WakuClient | null = null
   let client = initialClient
   let loadGeneration = 0
   const saving = new Map<string, Promise<void>>()
-  const state$ = proxy<DraftState>({ status: 'idle', error: null, drafts: {}, setClient, load, edit, save })
+  const state$ = proxy<DraftState>({ status: 'idle', error: null, drafts: {}, setClient, load, edit, clearSubmitted, save })
 
   function setClient(next: WakuClient | null) {
     if (client === next) return
@@ -76,6 +77,16 @@ export function createComposerDraftStore(initialClient: WakuClient | null = null
     slot.version++
     slot.dirty = true
     slot.error = null
+  }
+
+  function clearSubmitted(task: Task, version: number) {
+    const slot = state$.drafts[task.id]
+    if (!slot || slot.version !== version) return
+    slot.draft = { ...slot.draft, text: '' }
+    slot.version++
+    slot.dirty = true
+    slot.error = null
+    void save(task).catch(() => {})
   }
 
   function save(task: Task): Promise<void> {
