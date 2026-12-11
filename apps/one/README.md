@@ -35,7 +35,10 @@ bun run --filter @waku/one build
 ```
 
 The macOS app is written to
-`apps/one/.one/native/macos/Goddard.app`.
+`apps/one/.one/native/macos/Goddard.app`. The build compiles the Rust daemon,
+copies it next to the app executable, and signs both. It uses ad hoc signing by
+default; set `GODDARD_ONE_CODESIGN_IDENTITY` to use a local signing identity.
+This is a development build, not a release distribution or notarization flow.
 
 Onyxia's Panda styles are generated automatically for `dev`, `check`, and
 `build`, or manually with `bun run --filter @waku/one styles`. Generated files
@@ -54,7 +57,8 @@ desktop's external-daemon mode. Set both or neither. These values are read
 at runtime; they are not compiled into the app. A Goddard task shell can
 inherit these variables from its serving daemon, so check or clear them before
 starting a preview. Attaching does not make the app the daemon's owner.
-The bundled-daemon launch path is not implemented yet.
+The packaged app attempts to launch its bundled daemon when neither variable
+is set. Fresh-install settings and native startup still need verification.
 
 To verify this connection mode, use an isolated daemon and launch the packaged
 app from a process with both variables set. Confirm that the workspace loads

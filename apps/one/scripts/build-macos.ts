@@ -1,0 +1,49 @@
+import { spawnSync } from 'node:child_process'
+import { chmodSync, copyFileSync, existsSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const appDirectory = fileURLToPath(new URL('../', import.meta.url))
+const repository = fileURLToPath(new URL('../../../', import.meta.url))
+
+function run(command: string, args: string[], cwd = repository) {
+  const result = spawnSync(command, args, { cwd, stdio: 'inherit' })
+  if (result.error) throw result.error
+  if (result.status !== 0) throw new Error(`${command} failed (${result.status ?? 'terminated'})`)
+}
+
+if (process.platform !== 'darwin') throw new Error('The One macOS build requires macOS.')
+if (process.argv.length > 2)
+  throw new Error('The One macOS development build does not accept release or output options yet.')
+
+// Cargo metadata honors CARGO_TARGET_DIR and workspace configuration.
+const metadata = spawnSync('cargo', ['metadata', '--format-version', '1', '--no-deps'], {
+  cwd: repository,
+  encoding: 'utf8',
+})
+if (metadata.error || metadata.status !== 0)
+  throw new Error(
+    `Could not determine the Cargo target directory: ${metadata.error?.message ?? metadata.stderr}`,
+  )
+const targetDirectory = (JSON.parse(metadata.stdout) as { target_directory: string })
+  .target_directory
+const daemon = join(targetDirectory, 'debug', 'goddard-daemon')
+const cargo = Bun.which('mbx') ?? 'cargo'
+run(cargo, ['build', '--package', 'waku-daemon', '--bin', 'goddard-daemon'])
+if (!existsSync(daemon)) throw new Error(`Cargo did not produce the daemon at ${daemon}`)
+
+const identity = process.env.GODDARD_ONE_CODESIGN_IDENTITY || '-'
+run(
+  'bun',
+  ['scripts/one.ts', 'build', '--target', 'macos', '--signing-identity', identity],
+  appDirectory,
+)
+const bundle = join(appDirectory, '.one/native/macos/Goddard.app')
+const bundledDaemon = join(bundle, 'Contents/MacOS/goddard-daemon')
+copyFileSync(daemon, bundledDaemon)
+chmodSync(bundledDaemon, 0o755)
+const signingFlags = ['--force', '--sign', identity]
+if (identity !== '-') signingFlags.push('--options', 'runtime', '--timestamp')
+run('codesign', [...signingFlags, '--identifier', 'ai.goddard.desktop.daemon', bundledDaemon])
+// One supplies the app entitlements during its initial signature.
+run('codesign', [...signingFlags, '--preserve-metadata=entitlements,requirements,flags', bundle])
