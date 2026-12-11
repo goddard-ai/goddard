@@ -13,7 +13,7 @@ import type { SavedTranscript } from './transcript-data'
 import { liveTranscriptRows, transcriptRows, type TranscriptRow } from './transcript-rows'
 import type { LiveTranscript } from './live-transcript'
 import { utf8Length } from './utf8'
-import { assistantCopies, canCopyMessage } from './message-copy'
+import { assistantCopies, canCopyMessage, messageCopyText } from './message-copy'
 import { createButton } from 'onyxia/pandacss'
 import { capturePosition, positionIndex, type TranscriptPosition } from './transcript-position'
 import { AttachmentPreview } from './attachment-preview'
@@ -267,7 +267,9 @@ export function TranscriptView({
             </div>
           )}
           {(canCopyMessage(row.message, row.partial) || responseCopies.has(row.message.id)) && (
-            <CopyMessage content={responseCopies.get(row.message.id) ?? content} />
+            <CopyMessage
+              content={responseCopies.get(row.message.id) ?? messageCopyText(row.message)}
+            />
           )}
           {row.partial &&
             (row.payload?.available ? (

@@ -8,14 +8,41 @@ import type { SavedTranscript } from './transcript-data'
 import { utf8Length } from './utf8'
 
 // The footer for a turn can represent several assistant parts. Do not offer
-// a partial answer or strip structured atoms until that copy path is ported.
+// a partial answer until all of those parts are available.
 export function canCopyMessage(message: Message, partial: boolean): boolean {
   return (
     !partial &&
-    !message.atoms?.length &&
     (message.role === 'user' ||
       (message.role === 'assistant' && !message.turn_id && !message.streaming))
   )
+}
+
+/** Plain-text clipboard fallback matching the desktop's folded-paste expansion. */
+export function messageCopyText(message: Message): string {
+  let rest = message.display_content ?? message.content
+  let result = ''
+  let index = 0
+  while (true) {
+    const start = rest.indexOf('\uFFF9')
+    if (start < 0) break
+    const inner = rest.slice(start + 1)
+    const end = inner.indexOf('\uFFFA')
+    if (end < 0) break
+    result += rest.slice(0, start)
+    const span = inner.slice(0, end)
+    const atom = message.atoms?.[index++]
+    const selectors = span.match(/^[\uFE00-\uFE0F]+/)?.[0].length ?? 0
+    if (!span.startsWith('\uFFFB') && selectors !== 32 && atom) {
+      result += `\n\n> **Pasted text**\n>${atom.payload
+        .split('\n')
+        .map((line) => `\n> ${line}`)
+        .join('')}\n\n`
+    } else {
+      result += atomVisibleText(`\uFFF9${span}\uFFFA`)
+    }
+    rest = inner.slice(end + 1)
+  }
+  return result + rest
 }
 
 /** Copy the settled visible answer only when its boundaries and text are loaded. */
