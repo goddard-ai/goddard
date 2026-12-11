@@ -1,4 +1,5 @@
 {
   "extends": "one/tsconfig/app",
-  "include": ["app", "one.config.ts"]
+  "include": ["app", "src", "one.config.ts"],
+  "exclude": ["src/**/*.test.ts"]
 }

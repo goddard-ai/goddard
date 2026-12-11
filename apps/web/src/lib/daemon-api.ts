@@ -6,8 +6,6 @@ import type {
   BranchSnapshot,
   Checkpoint,
   CommitSnapshot,
-  ComposerDraftChange,
-  ComposerDrafts,
   DaemonSettings,
   FileEntry,
   LandOutcome,
@@ -93,21 +91,7 @@ export async function loadTaskState(client: WakuClient): Promise<TaskState> {
   return state
 }
 
-export async function loadComposerDrafts(client: WakuClient): Promise<ComposerDrafts> {
-  const response = expectResponse(
-    await client.request({ type: 'loadComposerDrafts' }),
-    'composerDrafts',
-  )
-  return response.drafts
-}
-
-export async function applyComposerDraftChanges(
-  client: WakuClient,
-  changes: ComposerDraftChange[],
-): Promise<void> {
-  if (!changes.length) return
-  expectResponse(await client.request({ type: 'applyComposerDraftChanges', changes }), 'ack')
-}
+export { applyComposerDraftChanges, loadComposerDrafts } from '@waku/client'
 
 export async function hydrateSession(
   client: WakuClient,

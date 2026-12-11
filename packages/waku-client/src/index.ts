@@ -22,6 +22,7 @@ export * from "./event-reducer";
 export * from "./transcript-presentation";
 export * from "./composer-annotations";
 export * from "./composer-preferences";
+export * from "./composer-drafts";
 export * from "./provider-probe-cache";
 export * from "./session-state";
 export * from './managed-goal'
