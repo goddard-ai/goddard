@@ -146,6 +146,12 @@ button {
   color: var(--text);
 }
 
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .task-row:focus-visible,
 .retry-button:focus-visible {
   outline: 2px solid var(--accent);

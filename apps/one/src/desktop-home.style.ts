@@ -1,6 +1,14 @@
 import { css } from '../styled-system/css/index.mjs'
 
 export default {
+  taskRow: css({ display: 'flex', alignItems: 'center', gap: '6px' }),
+  taskTitle: css({
+    flex: '1',
+    minWidth: '0',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  }),
   projectHeading: css({ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }),
   newTaskButton: css({
     display: 'flex',

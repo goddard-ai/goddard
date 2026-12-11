@@ -32,6 +32,8 @@ import { createProjectlessProject, isProjectlessPath } from './projectless'
 import { ProjectPicker } from './project-picker'
 import { addProject } from './projects'
 import { createCheckpointCoordinator } from './checkpoint-coordinator'
+import { createUnseenReplies, hasUnseenReply } from './unseen-replies'
+import { TaskStatus, taskStatusLabel } from './task-status'
 import { ModelOptions } from './model-options'
 import { TranscriptView } from './transcript-view'
 import type { SavedTranscript } from './transcript-data'
@@ -57,6 +59,34 @@ async function readTaskState(client: WakuClient): Promise<TaskState> {
     throw new Error('The daemon returned an unexpected workspace response.')
   }
   return response
+}
+
+function TaskRow({
+  task,
+  selected,
+  unread,
+  onSelect,
+}: {
+  task: AgentSession
+  selected: boolean
+  unread: boolean
+  onSelect: () => void
+}) {
+  const title = taskTitle(task.title, task.auto_title)
+  const status = taskStatusLabel(task.status, unread)
+  return (
+    <button
+      type="button"
+      className={`task-row ${styles.taskRow}`}
+      data-testid="task-row"
+      aria-current={selected ? 'true' : undefined}
+      aria-label={status ? `${title}, ${status}` : title}
+      onClick={onSelect}
+    >
+      <span className={styles.taskTitle}>{title}</span>
+      <TaskStatus status={task.status} unread={unread} />
+    </button>
+  )
 }
 
 export default function Home() {
@@ -98,6 +128,8 @@ export default function Home() {
   connectedClientRef.current = connectedClient
   const live$ = useMemo(() => createLiveRuntimeStore(() => refreshWorkspace.current?.()), [])
   const live = useSnapshot(live$)
+  const unseen$ = useMemo(createUnseenReplies, [])
+  const unseen = useSnapshot(unseen$)
   const checkpoints = useMemo(() => createCheckpointCoordinator(setWorkspaceError), [])
   const followUps$ = useMemo(
     () =>
@@ -138,6 +170,12 @@ export default function Home() {
     drafts$.setClient(connectedClient)
     if (connectedClient) void drafts$.load()
   }, [connectedClient, drafts$])
+
+  useEffect(() => {
+    if (!connectedClient || !taskState || daemonConfig.kind !== 'external') return
+    unseen$.setDaemon(daemonConfig.address)
+    unseen$.seed(taskState.sessions)
+  }, [connectedClient, taskState, unseen$])
 
   useEffect(() => {
     if (daemonConfig.kind !== 'external') {
@@ -251,6 +289,14 @@ export default function Home() {
     draftTask?.id === selectedTaskId
       ? draftTask
       : taskState?.sessions.find((task) => task.id === selectedTaskId)
+  useEffect(() => {
+    if (!connectedClient || !selectedTask || draftTask?.id === selectedTask.id) return
+    const timer = setTimeout(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible')
+        unseen$.markSeen(selectedTask)
+    }, 4000)
+    return () => clearTimeout(timer)
+  }, [connectedClient, selectedTask?.id, selectedTask?.last_reply_at, draftTask?.id, unseen$])
   selectedTaskRef.current = selectedTask
   useEffect(() => {
     const task = selectedTaskRef.current
@@ -391,19 +437,16 @@ export default function Home() {
                   {tasks
                     .filter((task) => task.id !== draftTask?.id)
                     .map((task) => (
-                      <button
-                        aria-current={selectedTaskId === task.id ? 'true' : undefined}
-                        className="task-row"
-                        data-testid="task-row"
+                      <TaskRow
                         key={task.id}
-                        onClick={() => {
+                        task={task}
+                        selected={selectedTaskId === task.id}
+                        unread={hasUnseenReply(task, unseen.watermarks)}
+                        onSelect={() => {
                           navigationVersion.current++
                           setSelectedTaskId(task.id)
                         }}
-                        type="button"
-                      >
-                        {taskTitle(task.title, task.auto_title)}
-                      </button>
+                      />
                     ))}
                 </div>
               </section>
@@ -447,19 +490,16 @@ export default function Home() {
                 {projectlessTasks
                   .filter((task) => task.id !== projectlessDraft?.id)
                   .map((task) => (
-                    <button
-                      className="task-row"
-                      data-testid="task-row"
-                      type="button"
+                    <TaskRow
                       key={task.id}
-                      aria-current={selectedTaskId === task.id ? 'true' : undefined}
-                      onClick={() => {
+                      task={task}
+                      selected={selectedTaskId === task.id}
+                      unread={hasUnseenReply(task, unseen.watermarks)}
+                      onSelect={() => {
                         navigationVersion.current++
                         setSelectedTaskId(task.id)
                       }}
-                    >
-                      {taskTitle(task.title, task.auto_title)}
-                    </button>
+                    />
                   ))}
               </div>
             </section>
