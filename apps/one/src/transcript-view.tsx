@@ -6,7 +6,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { SavedTranscript } from './transcript-data'
 import { transcriptRows, type TranscriptRow } from './transcript-rows'
 import { utf8Length } from './utf8'
-import { canCopyMessage } from './message-copy'
+import { assistantCopies, canCopyMessage } from './message-copy'
 
 function CopyMessage({ content }: { content: string }) {
   const [state, setState] = useState<'idle' | 'copied' | 'error'>('idle')
@@ -35,6 +35,7 @@ export function TranscriptView({ data, onEarlier, loadingEarlier, error, onMoreM
   loadingPayload: string | null
 }) {
   const rows = useMemo(() => transcriptRows(data), [data])
+  const responseCopies = useMemo(() => assistantCopies(data), [data])
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
   const renderRow = useCallback((row: TranscriptRow) => {
     if (row.kind === 'activity-group') {
@@ -79,12 +80,12 @@ export function TranscriptView({ data, onEarlier, loadingEarlier, error, onMoreM
     const content = atomVisibleText(row.message.display_content ?? row.message.content)
     return <div data-testid="transcript-message" className={`transcript-row transcript-row-${row.message.role}`}>
       <div className="transcript-message"><Markdown source={content} /></div>
-      {canCopyMessage(row.message, row.partial) && <CopyMessage content={content} />}
+      {(canCopyMessage(row.message, row.partial) || responseCopies.has(row.message.id)) && <CopyMessage content={responseCopies.get(row.message.id) ?? content} />}
       {row.partial && (row.payload?.available
         ? <button className="retry-button" type="button" disabled={loadingPayload !== null} onClick={() => onMoreMessage(row.message.id)}>{loadingPayload === row.message.id ? 'Loading…' : 'Load more'}</button>
         : <div className="transcript-activity">More message content is unavailable.</div>)}
     </div>
-  }, [expanded, onMoreMessage, onMoreActivity, loadingPayload])
+  }, [expanded, onMoreMessage, onMoreActivity, loadingPayload, responseCopies])
   const hasEarlier = data.kind === 'window' && data.window.hasMoreBefore
   return <VirtualList
     items={rows}
