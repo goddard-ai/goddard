@@ -2,6 +2,8 @@ import { WakuClient, type ResponsePayload } from '@waku/client'
 import { useEffect, useMemo, useState } from 'react'
 import { useSnapshot } from 'onyxia/valtio'
 import { createTranscriptStore } from '../src/transcript-store'
+import { TranscriptView } from '../src/transcript-view'
+import type { SavedTranscript } from '../src/transcript-data'
 import './global.css'
 
 type TaskState = Extract<ResponsePayload, { type: 'taskState' }>
@@ -173,7 +175,9 @@ export default function Home() {
         <header className="task-header">
           {selectedTask ? taskTitle(selectedTask.title, selectedTask.auto_title) : ''}
         </header>
-        <div className="empty-state" role="status">
+        {selectedTask && transcript.taskId === selectedTaskId && transcript.data && connectedClient && phase === 'connected' && !error ? (
+          <TranscriptView key={selectedTaskId} data={transcript.data as SavedTranscript} loadingEarlier={transcript.loadingEarlier} error={transcript.error} onEarlier={() => { void transcript$.earlier(connectedClient) }} />
+        ) : <div className="empty-state" role="status">
           {phase === 'unconfigured' ? (
             <>
               <div className="empty-title">Connect a local daemon</div>
@@ -200,7 +204,7 @@ export default function Home() {
           ) : (
             <div className="empty-title">Select a task</div>
           )}
-        </div>
+        </div>}
       </section>
     </main>
   )

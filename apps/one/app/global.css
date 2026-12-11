@@ -13,6 +13,7 @@
   --accent: #369bdc;
   --hairline: rgba(28, 31, 35, 0.1);
   --selected: rgba(28, 31, 35, 0.06);
+  --raised: #ececec;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -28,6 +29,7 @@
     --accent: #e2795b;
     --hairline: rgba(220, 220, 220, 0.12);
     --selected: rgba(220, 220, 220, 0.07);
+    --raised: #232323;
   }
 }
 
@@ -197,3 +199,20 @@ button {
   background: transparent;
   cursor: pointer;
 }
+
+.transcript-row, .transcript-activity {
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 8px 20px;
+}
+
+.transcript-row { font-size: 14.5px; line-height: 21px; }
+.transcript-row-user { display: flex; flex-direction: column; align-items: flex-end; }
+.transcript-row-user .transcript-message {
+  max-width: 540px;
+  padding: 7px 11px;
+  border-radius: 15px;
+  background: var(--raised);
+}
+.transcript-activity { color: var(--text-secondary); font-size: 12.5px; }
