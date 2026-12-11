@@ -1,10 +1,11 @@
 import styles from './composer.style'
-import type { AgentSession, MessageAttachment } from '@waku/client'
+import type { AgentSession, MessageAttachment, WakuClient } from '@waku/client'
 import { TextArea } from 'one/ui'
 import { useSnapshot } from 'onyxia/valtio'
 import { useEffect, useRef, useState } from 'react'
 import { createButton } from 'onyxia/pandacss'
 import type { createComposerDraftStore } from './composer-draft-store'
+import { AttachmentPreview } from './attachment-preview'
 
 type Store = ReturnType<typeof createComposerDraftStore>
 
@@ -17,12 +18,14 @@ export function Composer({
   stop,
   draftProjectId,
   pick,
+  client,
 }: {
   task: AgentSession
   store: Store
   send: (task: AgentSession, text: string, attachments: MessageAttachment[]) => Promise<void>
   stop: (task: AgentSession) => Promise<void>
   pick: () => Promise<MessageAttachment[]>
+  client: WakuClient | null
   draftProjectId?: string
 }) {
   const state = useSnapshot(store)
@@ -85,24 +88,14 @@ export function Composer({
         {!!slot?.draft.attachments?.length && (
           <div className={styles.attachments}>
             {slot.draft.attachments.map((attachment, index) => (
-              <div className={styles.attachment} key={`${attachment.path}-${index}`}>
-                <svg
-                  width="12"
-                  height="12"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" />
-                  <path d="M14 2v6h6" />
-                </svg>
-                <span>{attachment.name}</span>
+              <div
+                className={`${styles.attachment} ${attachment.is_image ? styles.imageAttachment : ''}`}
+                key={`${attachment.path}-${index}`}
+              >
+                <AttachmentPreview client={client} attachment={attachment} />
+                {!attachment.is_image && <span>{attachment.name}</span>}
                 <button
-                  className="retry-button"
+                  className={`retry-button ${attachment.is_image ? styles.removeImage : ''}`}
                   type="button"
                   aria-label={`Remove ${attachment.name}`}
                   disabled={!editable}

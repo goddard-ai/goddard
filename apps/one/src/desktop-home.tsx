@@ -524,6 +524,7 @@ export default function Home() {
         phase === 'connected' &&
         !error ? (
           <TranscriptView
+            client={connectedClient}
             key={selectedTaskId}
             data={
               activeLive
@@ -784,6 +785,7 @@ export default function Home() {
         )}
         {selectedTask && (
           <Composer
+            client={connectedClient}
             key={selectedTask.id}
             task={selectedTask}
             store={drafts$}

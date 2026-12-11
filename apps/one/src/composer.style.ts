@@ -11,6 +11,22 @@ export default {
     borderRadius: '8px',
     color: 'var(--text-secondary)',
   }),
+  imageAttachment: css({
+    position: 'relative',
+    width: '64px',
+    height: '64px',
+    padding: '0',
+    overflow: 'hidden',
+    borderRadius: '10px',
+  }),
+  removeImage: css({
+    position: 'absolute',
+    top: '3px',
+    right: '3px',
+    padding: '2px',
+    margin: '0',
+    background: 'var(--raised)',
+  }),
   sendButton: cva({
     base: {
       border: '1px solid var(--hairline)',

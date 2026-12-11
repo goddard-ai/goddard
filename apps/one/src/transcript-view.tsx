@@ -16,6 +16,8 @@ import { utf8Length } from './utf8'
 import { assistantCopies, canCopyMessage } from './message-copy'
 import { createButton } from 'onyxia/pandacss'
 import { capturePosition, positionIndex, type TranscriptPosition } from './transcript-position'
+import { AttachmentPreview } from './attachment-preview'
+import type { WakuClient } from '@waku/client'
 
 const CopyButton = createButton(styles.copyButton)
 
@@ -70,6 +72,7 @@ function CopyMessage({ content }: { content: string }) {
 }
 
 export function TranscriptView({
+  client,
   data,
   live,
   disablePaging,
@@ -84,6 +87,7 @@ export function TranscriptView({
   initialPosition,
   onSavePosition,
 }: {
+  client: WakuClient | null
   data: SavedTranscript
   live?: LiveTranscript
   disablePaging?: boolean
@@ -252,22 +256,12 @@ export function TranscriptView({
           {!!row.message.attachments?.length && (
             <div className={styles.attachments}>
               {row.message.attachments.map((attachment, index) => (
-                <span className={styles.attachment} key={`${attachment.path}-${index}`}>
-                  <svg
-                    width="12"
-                    height="12"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    aria-hidden="true"
-                  >
-                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" />
-                    <path d="M14 2v6h6" />
-                  </svg>
-                  {attachment.name}
+                <span
+                  className={`${styles.attachment} ${attachment.is_image ? styles.imageAttachment : ''}`}
+                  key={`${attachment.path}-${index}`}
+                >
+                  <AttachmentPreview client={client} attachment={attachment} transcript />
+                  {!attachment.is_image && attachment.name}
                 </span>
               ))}
             </div>
@@ -293,6 +287,7 @@ export function TranscriptView({
     },
     [
       expanded,
+      client,
       onMoreMessage,
       onMoreActivity,
       loadingPayload,

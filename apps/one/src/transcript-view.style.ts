@@ -11,6 +11,7 @@ export default {
     borderRadius: '8px',
     color: 'var(--text-secondary)',
   }),
+  imageAttachment: css({ padding: '0', overflow: 'hidden', borderRadius: '11px' }),
   copyButton: cva({
     base: {
       display: 'flex',
