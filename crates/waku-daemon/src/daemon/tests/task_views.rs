@@ -165,6 +165,85 @@ fn next(events: &crossbeam_channel::Receiver<waku_protocol::ServerMessage>) -> D
 }
 
 #[test]
+fn task_view_release_after_runtime_exit_fences_a_stale_reopen() {
+    let root = std::env::temp_dir().join(format!("task-view-release-{}", Uuid::new_v4()));
+    let (backend, session_id) = surface_test_backend(&root);
+    let runtime_id = Uuid::new_v4();
+    let sink = EventSink::detached().begin_session_runtime(session_id, runtime_id);
+    let (client, events) = sink.tapped_connection();
+    backend.sessions.lock().insert(
+        session_id,
+        runtime_generation_entry(runtime_id, Arc::new(CaptureDriver::default()), &root),
+    );
+    let view = |runtime_id, detail, generation| {
+        backend
+            .handle(
+                Request {
+                    request_id: Uuid::new_v4(),
+                    session_id,
+                    runtime_id,
+                    command: Command::SetTaskView {
+                        detail,
+                        generation,
+                        payloads: Default::default(),
+                    },
+                },
+                client.clone(),
+                None,
+            )
+            .unwrap();
+    };
+    view(runtime_id, true, 1);
+    assert!(matches!(
+        next(&events),
+        DriverEvent::TaskViewSnapshot { detail: true, .. }
+    ));
+    backend.sessions.lock().remove(&session_id);
+    sink.end_session_runtime();
+    view(runtime_id, false, 2);
+
+    let successor = Uuid::new_v4();
+    let next_sink = sink.begin_session_runtime(session_id, successor);
+    backend.sessions.lock().insert(
+        session_id,
+        runtime_generation_entry(successor, Arc::new(CaptureDriver::default()), &root),
+    );
+    // A delayed show must not undo the release after a replacement starts.
+    view(successor, true, 1);
+    next_sink
+        .send_ephemeral(waku_protocol::WireDriverEvent::new(
+            "textDelta",
+            "hidden".into(),
+        ))
+        .unwrap();
+    let unexpected = events.try_recv();
+    assert!(unexpected.is_err(), "unexpected event: {unexpected:?}");
+    let unknown = Uuid::new_v4();
+    let unknown_sink = EventSink::detached().begin_session_runtime(unknown, Uuid::new_v4());
+    let (unknown_client, _) = unknown_sink.tapped_connection();
+    backend
+        .handle(
+            Request {
+                request_id: Uuid::new_v4(),
+                session_id: unknown,
+                runtime_id: Uuid::new_v4(),
+                command: Command::SetTaskView {
+                    detail: false,
+                    generation: 1,
+                    payloads: Default::default(),
+                },
+            },
+            unknown_client.clone(),
+            None,
+        )
+        .unwrap();
+    assert!(!unknown_client.task_views_enabled());
+    backend.sessions.lock().remove(&session_id);
+    drop(backend);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn task_views_hydrate_off_the_state_lock_and_publish_before_waiting_deltas() {
     use waku_protocol::task_metadata::{TaskMetadataEdit, TaskMetadataUpdate};
     use waku_protocol::transcript::TaskViewPayloadInterest;

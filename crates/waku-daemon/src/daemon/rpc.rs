@@ -778,6 +778,19 @@ impl Backend for WakuBackend {
                     .get(&session_id)
                     .is_some_and(|entry| entry.runtime_id == runtime_id)
                 {
+                    // Releasing an interest is connection-scoped, not a
+                    // mutation of the retired runtime. Keep its generation
+                    // fence even if that runtime has already disappeared.
+                    if !detail
+                        && self
+                            .task_state
+                            .lock()
+                            .sessions
+                            .iter()
+                            .any(|session| session.id == session_id)
+                    {
+                        events.set_task_view(false, generation, payloads);
+                    }
                     return Ok(ResponsePayload::Ack);
                 }
                 let mut state = phase("taskView.stateLock", || self.task_state.lock());
