@@ -17,8 +17,14 @@ export type LiveTranscript = {
 }
 
 /** Materialize the loaded slice while retaining its absolute paging metadata. */
-export function materializeLiveTranscript(base: AgentSession, window: TranscriptWindow): LiveTranscript {
-  if (base.id !== window.sessionId || (window.sessionHeader && window.sessionHeader.id !== base.id)) {
+export function materializeLiveTranscript(
+  base: AgentSession,
+  window: TranscriptWindow,
+): LiveTranscript {
+  if (
+    base.id !== window.sessionId ||
+    (window.sessionHeader && window.sessionHeader.id !== base.id)
+  ) {
     throw new Error('The transcript belongs to another task.')
   }
   const messages: AgentSession['messages'] = []
@@ -65,11 +71,17 @@ export function materializeLiveTranscript(base: AgentSession, window: Transcript
 }
 
 /** Apply a live event to the materialized slice, leaving paging metadata intact. */
-export function applyLiveTranscriptEvent(current: LiveTranscript, event: SequencedEvent): { transcript: LiveTranscript; result: RuntimeEventResult } {
-  if (event.sessionId !== current.session.id) throw new Error('The runtime event belongs to another task.')
+export function applyLiveTranscriptEvent(
+  current: LiveTranscript,
+  event: SequencedEvent,
+): { transcript: LiveTranscript; result: RuntimeEventResult } {
+  if (event.sessionId !== current.session.id)
+    throw new Error('The runtime event belongs to another task.')
   const previous = current.session.messages.at(-1)
   if (event.event.kind === 'textDelta' && previous?.role === 'assistant' && previous.streaming) {
-    const content = current.payloads.get(previous.id)?.find((payload) => payload.field === 'content')
+    const content = current.payloads
+      .get(previous.id)
+      ?.find((payload) => payload.field === 'content')
     if (content && utf8Length(previous.content) < content.bytes) {
       throw new Error('Load the complete streaming message before applying more output.')
     }

@@ -3,7 +3,12 @@ import { createMachine, interpret, state, transition } from 'onyxia/robot'
 
 const machine = createMachine({
   idle: state(transition('start', 'connecting'), transition('stop', 'stopped')),
-  connecting: state(transition('connected', 'connected'), transition('retry', 'waiting'), transition('fail', 'failed'), transition('stop', 'stopped')),
+  connecting: state(
+    transition('connected', 'connected'),
+    transition('retry', 'waiting'),
+    transition('fail', 'failed'),
+    transition('stop', 'stopped'),
+  ),
   connected: state(transition('retry', 'waiting'), transition('stop', 'stopped')),
   waiting: state(transition('start', 'connecting'), transition('stop', 'stopped')),
   failed: state(transition('stop', 'stopped')),
@@ -41,8 +46,13 @@ export function createDaemonConnection(client: WakuClient, options: Options) {
     }
     service.send('retry')
     options.onStatus('disconnected', message)
-    const delay = (options.retryDelay ?? ((attempt) => Math.min(500 * 2 ** attempt, 8000)))(attempts++)
-    timer = setTimeout(() => { timer = undefined; void connect() }, delay)
+    const delay = (options.retryDelay ?? ((attempt) => Math.min(500 * 2 ** attempt, 8000)))(
+      attempts++,
+    )
+    timer = setTimeout(() => {
+      timer = undefined
+      void connect()
+    }, delay)
   }
 
   async function connect() {
@@ -60,7 +70,12 @@ export function createDaemonConnection(client: WakuClient, options: Options) {
       // filters transcript detail at the daemon for the current RPC-only
       // shell; live views will explicitly opt their selected task back in.
       if (client.taskViewsAvailable) {
-        const response = await client.request({ type: 'setTaskView', detail: false, generation: 1, payloads: { kind: 'compact' } }, undefined, undefined, { timeoutMs: 5000 })
+        const response = await client.request(
+          { type: 'setTaskView', detail: false, generation: 1, payloads: { kind: 'compact' } },
+          undefined,
+          undefined,
+          { timeoutMs: 5000 },
+        )
         if (stopped) return
         if (!client.connected) {
           schedule('The daemon connection was closed.')
@@ -76,7 +91,8 @@ export function createDaemonConnection(client: WakuClient, options: Options) {
     } catch (cause) {
       if (stopped) return
       const message = cause instanceof Error ? cause.message : 'Could not connect to the daemon.'
-      if (cause instanceof WakuConnectionError ? cause.retryable : !client.connected) schedule(message)
+      if (cause instanceof WakuConnectionError ? cause.retryable : !client.connected)
+        schedule(message)
       else {
         client.disconnect()
         service.send('fail')
@@ -86,7 +102,9 @@ export function createDaemonConnection(client: WakuClient, options: Options) {
   }
 
   return {
-    start: () => { if (service.machine.state.name === 'idle') void connect() },
+    start: () => {
+      if (service.machine.state.name === 'idle') void connect()
+    },
     stop: () => {
       if (stopped) return
       stopped = true

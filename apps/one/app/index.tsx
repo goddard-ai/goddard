@@ -1,4 +1,9 @@
-import { WakuClient, type PendingPermission, type PendingUserInput, type ResponsePayload } from '@waku/client'
+import {
+  WakuClient,
+  type PendingPermission,
+  type PendingUserInput,
+  type ResponsePayload,
+} from '@waku/client'
 import { ProcessInfo } from 'one/macos/Foundation'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSnapshot } from 'onyxia/valtio'
@@ -40,11 +45,17 @@ async function readTaskState(client: WakuClient): Promise<TaskState> {
 export default function Home() {
   const [retryCount, setRetryCount] = useState(0)
   const [phase, setPhase] = useState<ConnectionPhase>(
-    daemonConfig.kind === 'external' ? 'connecting' : daemonConfig.kind === 'invalid' ? 'error' : 'unconfigured',
+    daemonConfig.kind === 'external'
+      ? 'connecting'
+      : daemonConfig.kind === 'invalid'
+        ? 'error'
+        : 'unconfigured',
   )
   const [taskState, setTaskState] = useState<TaskState | null>(null)
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(daemonConfig.kind === 'invalid' ? daemonConfig.message : null)
+  const [error, setError] = useState<string | null>(
+    daemonConfig.kind === 'invalid' ? daemonConfig.message : null,
+  )
   const [workspaceError, setWorkspaceError] = useState<string | null>(null)
   const [connectedClient, setConnectedClient] = useState<WakuClient | null>(null)
   const transcript$ = useMemo(createTranscriptStore, [])
@@ -68,7 +79,11 @@ export default function Home() {
 
     let active = true
     let latestRefresh = 0
-    const client = new WakuClient({ address: daemonConfig.address, token: daemonConfig.token, bufferUnsubscribedRuntimeEvents: false })
+    const client = new WakuClient({
+      address: daemonConfig.address,
+      token: daemonConfig.token,
+      bufferUnsubscribedRuntimeEvents: false,
+    })
     positions.current.clear()
     setTaskState(null)
     setWorkspaceError(null)
@@ -82,16 +97,35 @@ export default function Home() {
         setWorkspaceError(null)
       } catch (cause) {
         if (!active || requestNumber !== latestRefresh) return
-        setWorkspaceError(cause instanceof Error ? cause.message : 'Could not read the daemon workspace.')
+        setWorkspaceError(
+          cause instanceof Error ? cause.message : 'Could not read the daemon workspace.',
+        )
       }
     }
-    refreshWorkspace.current = () => { void refresh() }
+    refreshWorkspace.current = () => {
+      void refresh()
+    }
 
-    const unsubscribeTaskState = client.subscribeTaskState(() => { void refresh() })
+    const unsubscribeTaskState = client.subscribeTaskState(() => {
+      void refresh()
+    })
     const connection = createDaemonConnection(client, {
-      onStatus: (status, message) => { if (active) { setPhase(status); setError(message) } },
-      onConnected: () => { if (active) { setConnectedClient(client); void refresh() } },
-      onDisconnected: () => { latestRefresh++; if (active) setConnectedClient(null) },
+      onStatus: (status, message) => {
+        if (active) {
+          setPhase(status)
+          setError(message)
+        }
+      },
+      onConnected: () => {
+        if (active) {
+          setConnectedClient(client)
+          void refresh()
+        }
+      },
+      onDisconnected: () => {
+        latestRefresh++
+        if (active) setConnectedClient(null)
+      },
     })
     connection.start()
     return () => {
@@ -139,9 +173,13 @@ export default function Home() {
     void live$.open(connectedClient, task)
     return () => live$.clear()
   }, [connectedClient, selectedTaskId, selectedTask?.status, phase, live$])
-  const activeLive = live.taskId === selectedTaskId ? live.live as LiveTranscript | null : null
-  const userInput = live.taskId === selectedTaskId ? live.userInput as PendingUserInput | null : null
-  const permission = live.taskId === selectedTaskId ? (live.permission ?? live.daemonRequest) as PendingPermission | null : null
+  const activeLive = live.taskId === selectedTaskId ? (live.live as LiveTranscript | null) : null
+  const userInput =
+    live.taskId === selectedTaskId ? (live.userInput as PendingUserInput | null) : null
+  const permission =
+    live.taskId === selectedTaskId
+      ? ((live.permission ?? live.daemonRequest) as PendingPermission | null)
+      : null
   const connectionLabel = {
     unconfigured: 'Not connected',
     connecting: 'Connecting…',
@@ -159,10 +197,18 @@ export default function Home() {
         </header>
         <div className="sidebar-content" data-testid="sidebar-content">
           <div className="section-label">Projects</div>
-          {phase === 'connected' && workspaceError && <div className="error-message" role="status">
-            <div>{workspaceError}</div>
-            <button className="retry-button" type="button" onClick={() => refreshWorkspace.current?.()}>Retry</button>
-          </div>}
+          {phase === 'connected' && workspaceError && (
+            <div className="error-message" role="status">
+              <div>{workspaceError}</div>
+              <button
+                className="retry-button"
+                type="button"
+                onClick={() => refreshWorkspace.current?.()}
+              >
+                Retry
+              </button>
+            </div>
+          )}
           {projects.map((project) => {
             const tasks = tasksByProject.get(project.id) ?? []
             return (
@@ -195,56 +241,137 @@ export default function Home() {
         <header className="task-header">
           {selectedTask ? taskTitle(selectedTask.title, selectedTask.auto_title) : ''}
         </header>
-        {selectedTask && transcript.taskId === selectedTaskId && transcript.data && connectedClient && phase === 'connected' && !error ? (
-          <TranscriptView key={selectedTaskId} data={activeLive ? { kind: 'window', window: activeLive.window } : transcript.data as SavedTranscript} live={activeLive ?? undefined} disablePaging={!!activeLive} initialPosition={positions.current.get(selectedTaskId!)} onSavePosition={(position) => { positions.current.set(selectedTask.id, position); if (positions.current.size > 8) positions.current.delete(positions.current.keys().next().value!) }} refreshing={transcript.loading} loadingEarlier={transcript.loadingEarlier} error={live.error ?? transcript.error} onRetry={() => { if (live.error) void live$.open(connectedClient, selectedTask); else void transcript$.retry(connectedClient) }} onEarlier={() => { void transcript$.earlier(connectedClient) }} loadingPayload={transcript.loadingPayload} onMoreMessage={(id) => { void transcript$.moreMessage(connectedClient, id) }} onMoreActivity={(id, field) => { void transcript$.moreActivity(connectedClient, id, field) }} />
-        ) : <div className="empty-state" role="status">
-          {phase === 'unconfigured' ? (
-            <>
-              <div className="empty-title">Connect a local daemon</div>
-              <div className="error-message">
-                Set GODDARD_DAEMON_ADDRESS and GODDARD_DAEMON_TOKEN to connect to an existing daemon.
-              </div>
-            </>
-          ) : phase === 'connecting' ? (
-            <div className="empty-title">Connecting to the daemon…</div>
-          ) : error || phase === 'disconnected' || phase === 'error' ? (
-            <>
-              <div className="empty-title">The workspace could not be loaded</div>
-              <div className="error-message">{error ?? 'Reconnect to continue.'}</div>
-              <button
-                className="retry-button"
-                onClick={() => setRetryCount((count) => count + 1)}
-                type="button"
-              >
-                Retry
-              </button>
-            </>
-          ) : selectedTask ? (
-            transcript.taskId === selectedTaskId && transcript.error ? <>
-              <div className="empty-title">The task could not be loaded</div>
-              <div className="error-message">{transcript.error}</div>
-              {connectedClient && <button className="retry-button" type="button" onClick={() => { void transcript$.retry(connectedClient) }}>Retry</button>}
-            </> : <div className="empty-title">Loading task…</div>
-          ) : (
-            <div className="empty-title">Select a task</div>
-          )}
-        </div>}
-        {userInput ? <UserInputCard key={userInput.requestId} input={userInput} onSubmit={live$.respondUserInput} /> : permission && <PermissionCard key={permission.requestId} permission={permission} onRespond={live$.respondPermission} />}
-        {selectedTask && <Composer key={selectedTask.id} task={selectedTask} store={drafts$} stop={async (task) => {
-          if (!connectedClient) throw new Error('The daemon is disconnected.')
-          const attached = await connectedClient.request({ type: 'attachSession' }, task.id)
-          if (attached.type !== 'sessionRuntime' || !attached.runtimeId) throw new Error('The task has no active runtime.')
-          const response = await connectedClient.request({ type: 'cancel' }, task.id, attached.runtimeId)
-          if (response.type !== 'ack') throw new Error('The daemon did not acknowledge stop.')
-          refreshWorkspace.current?.()
-        }} send={async (task, text) => {
-          if (!connectedClient) throw new Error('The daemon is disconnected.')
-          await sendPrompt(connectedClient, task, text, async () => {
-            if (selectedTaskRef.current?.id === task.id) await live$.open(connectedClient, task)
-          })
-          refreshWorkspace.current?.()
-          if (selectedTaskRef.current?.id === task.id) void transcript$.retry(connectedClient)
-        }} />}
+        {selectedTask &&
+        transcript.taskId === selectedTaskId &&
+        transcript.data &&
+        connectedClient &&
+        phase === 'connected' &&
+        !error ? (
+          <TranscriptView
+            key={selectedTaskId}
+            data={
+              activeLive
+                ? { kind: 'window', window: activeLive.window }
+                : (transcript.data as SavedTranscript)
+            }
+            live={activeLive ?? undefined}
+            disablePaging={!!activeLive}
+            initialPosition={positions.current.get(selectedTaskId!)}
+            onSavePosition={(position) => {
+              positions.current.set(selectedTask.id, position)
+              if (positions.current.size > 8)
+                positions.current.delete(positions.current.keys().next().value!)
+            }}
+            refreshing={transcript.loading}
+            loadingEarlier={transcript.loadingEarlier}
+            error={live.error ?? transcript.error}
+            onRetry={() => {
+              if (live.error) void live$.open(connectedClient, selectedTask)
+              else void transcript$.retry(connectedClient)
+            }}
+            onEarlier={() => {
+              void transcript$.earlier(connectedClient)
+            }}
+            loadingPayload={transcript.loadingPayload}
+            onMoreMessage={(id) => {
+              void transcript$.moreMessage(connectedClient, id)
+            }}
+            onMoreActivity={(id, field) => {
+              void transcript$.moreActivity(connectedClient, id, field)
+            }}
+          />
+        ) : (
+          <div className="empty-state" role="status">
+            {phase === 'unconfigured' ? (
+              <>
+                <div className="empty-title">Connect a local daemon</div>
+                <div className="error-message">
+                  Set GODDARD_DAEMON_ADDRESS and GODDARD_DAEMON_TOKEN to connect to an existing
+                  daemon.
+                </div>
+              </>
+            ) : phase === 'connecting' ? (
+              <div className="empty-title">Connecting to the daemon…</div>
+            ) : error || phase === 'disconnected' || phase === 'error' ? (
+              <>
+                <div className="empty-title">The workspace could not be loaded</div>
+                <div className="error-message">{error ?? 'Reconnect to continue.'}</div>
+                <button
+                  className="retry-button"
+                  onClick={() => setRetryCount((count) => count + 1)}
+                  type="button"
+                >
+                  Retry
+                </button>
+              </>
+            ) : selectedTask ? (
+              transcript.taskId === selectedTaskId && transcript.error ? (
+                <>
+                  <div className="empty-title">The task could not be loaded</div>
+                  <div className="error-message">{transcript.error}</div>
+                  {connectedClient && (
+                    <button
+                      className="retry-button"
+                      type="button"
+                      onClick={() => {
+                        void transcript$.retry(connectedClient)
+                      }}
+                    >
+                      Retry
+                    </button>
+                  )}
+                </>
+              ) : (
+                <div className="empty-title">Loading task…</div>
+              )
+            ) : (
+              <div className="empty-title">Select a task</div>
+            )}
+          </div>
+        )}
+        {userInput ? (
+          <UserInputCard
+            key={userInput.requestId}
+            input={userInput}
+            onSubmit={live$.respondUserInput}
+          />
+        ) : (
+          permission && (
+            <PermissionCard
+              key={permission.requestId}
+              permission={permission}
+              onRespond={live$.respondPermission}
+            />
+          )
+        )}
+        {selectedTask && (
+          <Composer
+            key={selectedTask.id}
+            task={selectedTask}
+            store={drafts$}
+            stop={async (task) => {
+              if (!connectedClient) throw new Error('The daemon is disconnected.')
+              const attached = await connectedClient.request({ type: 'attachSession' }, task.id)
+              if (attached.type !== 'sessionRuntime' || !attached.runtimeId)
+                throw new Error('The task has no active runtime.')
+              const response = await connectedClient.request(
+                { type: 'cancel' },
+                task.id,
+                attached.runtimeId,
+              )
+              if (response.type !== 'ack') throw new Error('The daemon did not acknowledge stop.')
+              refreshWorkspace.current?.()
+            }}
+            send={async (task, text) => {
+              if (!connectedClient) throw new Error('The daemon is disconnected.')
+              await sendPrompt(connectedClient, task, text, async () => {
+                if (selectedTaskRef.current?.id === task.id) await live$.open(connectedClient, task)
+              })
+              refreshWorkspace.current?.()
+              if (selectedTaskRef.current?.id === task.id) void transcript$.retry(connectedClient)
+            }}
+          />
+        )}
       </section>
     </main>
   )

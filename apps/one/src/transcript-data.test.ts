@@ -14,22 +14,34 @@ test('uses bounded history when supported and rejects a response for another tas
     },
   } as unknown as WakuClient
   await expect(readSavedTranscript(client, 'task')).rejects.toThrow('invalid transcript window')
-  expect(commands).toEqual([{
-    type: 'readTranscriptWindow',
-    request: { sessionId: 'task', target: { kind: 'latest' }, maxEntries: 64, maxBytes: 262144 },
-  }])
+  expect(commands).toEqual([
+    {
+      type: 'readTranscriptWindow',
+      request: { sessionId: 'task', target: { kind: 'latest' }, maxEntries: 64, maxBytes: 262144 },
+    },
+  ])
 })
 
 test('prepends a page and refuses a stale cursor or changed revision', async () => {
   const current = {
-    sessionId: 'task', revision: 4, entries: [{ seq: 10 }],
-    previous: { seq: 10, entryId: 'ten' }, hasMoreBefore: true, messageBase: 5,
+    sessionId: 'task',
+    revision: 4,
+    entries: [{ seq: 10 }],
+    previous: { seq: 10, entryId: 'ten' },
+    hasMoreBefore: true,
+    messageBase: 5,
   } as TranscriptWindow
   let page = {
-    sessionId: 'task', revision: 4, entries: [{ seq: 9 }],
-    previous: null, hasMoreBefore: false, messageBase: 4,
+    sessionId: 'task',
+    revision: 4,
+    entries: [{ seq: 9 }],
+    previous: null,
+    hasMoreBefore: false,
+    messageBase: 4,
   }
-  const client = { request: async () => ({ type: 'transcriptWindow', window: page }) } as unknown as WakuClient
+  const client = {
+    request: async () => ({ type: 'transcriptWindow', window: page }),
+  } as unknown as WakuClient
   const merged = await readEarlierTranscript(client, current)
   expect(merged.entries.map((entry) => entry.seq)).toEqual([9, 10])
   expect(merged.messageBase).toBe(4)
@@ -52,14 +64,24 @@ test('hydrates saved history on an older daemon and rejects a missing task', asy
 
 test('does not mistake a byte-limited empty window for complete history', async () => {
   const current = {
-    sessionId: 'task', revision: 4, entries: [{ seq: 10 }],
-    previous: { seq: 10, entryId: 'ten' }, hasMoreBefore: true,
+    sessionId: 'task',
+    revision: 4,
+    entries: [{ seq: 10 }],
+    previous: { seq: 10, entryId: 'ten' },
+    hasMoreBefore: true,
   } as TranscriptWindow
   const client = {
     transcriptWindowsAvailable: true,
-    request: async () => ({ type: 'transcriptWindow', window: {
-      sessionId: 'task', revision: 4, entryCount: 11, entries: [], hasMoreBefore: false,
-    } }),
+    request: async () => ({
+      type: 'transcriptWindow',
+      window: {
+        sessionId: 'task',
+        revision: 4,
+        entryCount: 11,
+        entries: [],
+        hasMoreBefore: false,
+      },
+    }),
   } as unknown as WakuClient
   await expect(readSavedTranscript(client, 'task')).rejects.toThrow('history size limit')
   await expect(readEarlierTranscript(client, current)).rejects.toThrow('history size limit')
@@ -68,19 +90,28 @@ test('does not mistake a byte-limited empty window for complete history', async 
 test('retries an empty bounded page once at the daemon limit', async () => {
   const sizes: number[] = []
   const current = {
-    sessionId: 'task', revision: 4, entries: [{ seq: 10 }],
-    previous: { seq: 10, entryId: 'ten' }, hasMoreBefore: true,
+    sessionId: 'task',
+    revision: 4,
+    entries: [{ seq: 10 }],
+    previous: { seq: 10, entryId: 'ten' },
+    hasMoreBefore: true,
   } as TranscriptWindow
   const client = {
     transcriptWindowsAvailable: true,
     request: async (command: any) => {
       sizes.push(command.request.maxBytes)
       const before = command.request.target.kind === 'before'
-      return { type: 'transcriptWindow', window: {
-        sessionId: 'task', revision: 4, entryCount: 11,
-        entries: command.request.maxBytes === 256 * 1024 ? [] : [{ seq: before ? 9 : 10 }],
-        hasMoreBefore: false, previous: null,
-      } }
+      return {
+        type: 'transcriptWindow',
+        window: {
+          sessionId: 'task',
+          revision: 4,
+          entryCount: 11,
+          entries: command.request.maxBytes === 256 * 1024 ? [] : [{ seq: before ? 9 : 10 }],
+          hasMoreBefore: false,
+          previous: null,
+        },
+      }
     },
   } as unknown as WakuClient
   const latest = await readSavedTranscript(client, 'task')
@@ -92,19 +123,41 @@ test('retries an empty bounded page once at the daemon limit', async () => {
 
 test('earlier pages retain turn metadata needed to copy older answers', async () => {
   const message = (seq: number, id: string, role: string, content: string, turn = 'old') => ({
-    seq, turnId: turn, data: { kind: 'message', message: { id, role, turn_id: turn, content, streaming: false }, payloads: [] },
+    seq,
+    turnId: turn,
+    data: {
+      kind: 'message',
+      message: { id, role, turn_id: turn, content, streaming: false },
+      payloads: [],
+    },
   })
   const current = {
-    sessionId: 'task', revision: 4, entries: [message(10, 'new', 'user', 'new question', 'new-turn')],
-    previous: { seq: 10, entryId: 'new' }, hasMoreBefore: true, hasMoreAfter: false,
+    sessionId: 'task',
+    revision: 4,
+    entries: [message(10, 'new', 'user', 'new question', 'new-turn')],
+    previous: { seq: 10, entryId: 'new' },
+    hasMoreBefore: true,
+    hasMoreAfter: false,
     turns: [{ id: 'new-turn', status: 'running' }],
   } as unknown as TranscriptWindow
   const page = {
-    sessionId: 'task', revision: 4, entries: [message(8, 'question', 'user', 'question'), message(9, 'answer', 'assistant', 'answer')],
-    previous: null, hasMoreBefore: false, messageBase: 0,
-    turns: [{ id: 'old', status: 'completed' }, { id: 'new-turn', status: 'completed' }],
+    sessionId: 'task',
+    revision: 4,
+    entries: [
+      message(8, 'question', 'user', 'question'),
+      message(9, 'answer', 'assistant', 'answer'),
+    ],
+    previous: null,
+    hasMoreBefore: false,
+    messageBase: 0,
+    turns: [
+      { id: 'old', status: 'completed' },
+      { id: 'new-turn', status: 'completed' },
+    ],
   }
-  const client = { request: async () => ({ type: 'transcriptWindow', window: page }) } as unknown as WakuClient
+  const client = {
+    request: async () => ({ type: 'transcriptWindow', window: page }),
+  } as unknown as WakuClient
   const merged = await readEarlierTranscript(client, current)
   expect(assistantCopies({ kind: 'window', window: merged }).get('answer')).toBe('answer')
   expect(merged.turns.find((turn) => turn.id === 'new-turn')?.status).toBe('running')

@@ -202,27 +202,69 @@ button {
   cursor: pointer;
 }
 
-.transcript-row, .transcript-activity {
+.transcript-row,
+.transcript-activity {
   width: 100%;
   max-width: 760px;
   margin: 0 auto;
   padding: 8px 20px;
 }
-.transcript-surface { display: flex; flex: 1; min-height: 0; flex-direction: column; }
-.transcript-status { display: flex; align-items: center; gap: 8px; padding: 4px 20px; color: var(--text-secondary); }
+.transcript-surface {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+}
+.transcript-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 20px;
+  color: var(--text-secondary);
+}
 
-.transcript-row { font-size: 14.5px; line-height: 21px; }
-.transcript-row-user { display: flex; flex-direction: column; align-items: flex-end; }
+.transcript-row {
+  font-size: 14.5px;
+  line-height: 21px;
+}
+.transcript-row-user {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
 .transcript-row-user .transcript-message {
   max-width: 540px;
   padding: 7px 11px;
   border-radius: 15px;
   background: var(--raised);
 }
-.transcript-activity { color: var(--text-secondary); font-size: 12.5px; }
-.activity-toggle { border: 0; padding: 0; background: transparent; text-align: left; cursor: default; }
-.activity-toggle:focus-visible { outline: 2px solid var(--accent); }
-.activity-group-items { margin-left: 6px; padding-left: 12px; border-left: 1px solid var(--hairline); }
-.activity-detail { padding: 6px 0; }
-.activity-detail pre { white-space: pre-wrap; overflow-wrap: anywhere; }
-.message-copy svg { width: 14px; height: 14px; }
+.transcript-activity {
+  color: var(--text-secondary);
+  font-size: 12.5px;
+}
+.activity-toggle {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  text-align: left;
+  cursor: default;
+}
+.activity-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+}
+.activity-group-items {
+  margin-left: 6px;
+  padding-left: 12px;
+  border-left: 1px solid var(--hairline);
+}
+.activity-detail {
+  padding: 6px 0;
+}
+.activity-detail pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.message-copy svg {
+  width: 14px;
+  height: 14px;
+}

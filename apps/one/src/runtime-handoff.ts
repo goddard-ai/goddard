@@ -37,9 +37,13 @@ export function createRuntimeHandoff(taskId: string, runtimeId: string, options:
     }
     // Attention is ephemeral and is not contained in the transcript window.
     // Replay it even when the persisted transcript cursor has advanced past it.
-    const attention = event.event.kind === 'permission' || event.event.kind === 'userInputRequested' || event.event.kind === 'requestSettled'
+    const attention =
+      event.event.kind === 'permission' ||
+      event.event.kind === 'userInputRequested' ||
+      event.event.kind === 'requestSettled'
     if (event.sequence <= cursor.sequence && !attention) return
-    if (event.sequence > cursor.sequence) cursor = { runtime_id: runtimeId, epoch: event.epoch, sequence: event.sequence }
+    if (event.sequence > cursor.sequence)
+      cursor = { runtime_id: runtimeId, epoch: event.epoch, sequence: event.sequence }
     try {
       options.onEvent(event)
     } catch {
@@ -61,7 +65,11 @@ export function createRuntimeHandoff(taskId: string, runtimeId: string, options:
 
   function install(snapshotCursor: RuntimeEventCursor | null | undefined) {
     if (phase !== 'buffering') return
-    if (!snapshotCursor || snapshotCursor.runtime_id !== runtimeId || buffered.some((event) => event.epoch !== snapshotCursor.epoch)) {
+    if (
+      !snapshotCursor ||
+      snapshotCursor.runtime_id !== runtimeId ||
+      buffered.some((event) => event.epoch !== snapshotCursor.epoch)
+    ) {
       invalidate('The transcript snapshot has no matching runtime cursor.')
       return
     }

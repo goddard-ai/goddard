@@ -1,6 +1,17 @@
-import type { AgentSession, PendingPermission, PendingUserInput, SequencedEvent, UserInputAnswer, WakuClient } from '@waku/client'
+import type {
+  AgentSession,
+  PendingPermission,
+  PendingUserInput,
+  SequencedEvent,
+  UserInputAnswer,
+  WakuClient,
+} from '@waku/client'
 import { proxy, readonly, ref } from 'onyxia/valtio'
-import { applyLiveTranscriptEvent, materializeLiveTranscript, type LiveTranscript } from './live-transcript'
+import {
+  applyLiveTranscriptEvent,
+  materializeLiveTranscript,
+  type LiveTranscript,
+} from './live-transcript'
 import { createRuntimeHandoff } from './runtime-handoff'
 import { readSavedTranscript } from './transcript-data'
 import { createTaskObserver } from './task-observer'
@@ -25,13 +36,33 @@ export function createLiveRuntimeStore(onSettled: () => void) {
   let observer: ReturnType<typeof createTaskObserver> | undefined
   let handoff: ReturnType<typeof createRuntimeHandoff> | undefined
   let connection: { client: WakuClient; taskId: string; runtimeId: string } | undefined
-  const state$ = proxy<LiveState>({ taskId: null, live: null, error: null, permission: null, daemonRequest: null, userInput: null, open, clear, respondPermission, respondUserInput })
+  const state$ = proxy<LiveState>({
+    taskId: null,
+    live: null,
+    error: null,
+    permission: null,
+    daemonRequest: null,
+    userInput: null,
+    open,
+    clear,
+    respondPermission,
+    respondUserInput,
+  })
 
   async function respondPermission(requestId: string, optionId: string) {
     const target = connection
-    if (!target || (state$.permission?.requestId !== requestId && state$.daemonRequest?.requestId !== requestId)) throw new Error('This permission request is no longer active.')
-    const response = await target.client.request({ type: 'respond', requestId, optionId }, target.taskId, target.runtimeId)
-    if (response.type !== 'ack') throw new Error('The daemon did not accept the permission response.')
+    if (
+      !target ||
+      (state$.permission?.requestId !== requestId && state$.daemonRequest?.requestId !== requestId)
+    )
+      throw new Error('This permission request is no longer active.')
+    const response = await target.client.request(
+      { type: 'respond', requestId, optionId },
+      target.taskId,
+      target.runtimeId,
+    )
+    if (response.type !== 'ack')
+      throw new Error('The daemon did not accept the permission response.')
     if (connection !== target) return
     if (state$.permission?.requestId === requestId) state$.permission = null
     if (state$.daemonRequest?.requestId === requestId) state$.daemonRequest = null
@@ -39,8 +70,13 @@ export function createLiveRuntimeStore(onSettled: () => void) {
 
   async function respondUserInput(requestId: string, answers: UserInputAnswer[]) {
     const target = connection
-    if (!target || state$.userInput?.requestId !== requestId) throw new Error('This input request is no longer active.')
-    const response = await target.client.request({ type: 'respondUserInput', requestId, answers }, target.taskId, target.runtimeId)
+    if (!target || state$.userInput?.requestId !== requestId)
+      throw new Error('This input request is no longer active.')
+    const response = await target.client.request(
+      { type: 'respondUserInput', requestId, answers },
+      target.taskId,
+      target.runtimeId,
+    )
     if (response.type !== 'ack') throw new Error('The daemon did not accept the input response.')
     if (connection === target && state$.userInput?.requestId === requestId) state$.userInput = null
   }
@@ -86,7 +122,8 @@ export function createLiveRuntimeStore(onSettled: () => void) {
             if (result.daemonRequest !== undefined) state$.daemonRequest = result.daemonRequest
             if (result.userInput !== undefined) state$.userInput = result.userInput
             if (result.settledRequestId === state$.permission?.requestId) state$.permission = null
-            if (result.settledRequestId === state$.daemonRequest?.requestId) state$.daemonRequest = null
+            if (result.settledRequestId === state$.daemonRequest?.requestId)
+              state$.daemonRequest = null
             if (result.settledRequestId === state$.userInput?.requestId) state$.userInput = null
             if (result.error) state$.error = result.error
             if (result.settled || result.removeRuntime) onSettled()
@@ -100,18 +137,21 @@ export function createLiveRuntimeStore(onSettled: () => void) {
           },
         })
         handoff = nextHandoff
-        void readSavedTranscript(client, task.id).then((data) => {
-          if (visit !== currentVisit || request !== snapshotGeneration || invalidated) return
-          if (data.kind !== 'window') throw new Error('A bounded transcript is required for live output.')
-          state$.live = ref(materializeLiveTranscript(task, data.window))
-          state$.error = null
-          nextHandoff.install(data.window.eventCursor)
-        }).catch((cause) => {
-          if (visit !== currentVisit || request !== snapshotGeneration) return
-          nextHandoff.stop()
-          state$.live = null
-          state$.error = cause instanceof Error ? cause.message : 'Could not load live output.'
-        })
+        void readSavedTranscript(client, task.id)
+          .then((data) => {
+            if (visit !== currentVisit || request !== snapshotGeneration || invalidated) return
+            if (data.kind !== 'window')
+              throw new Error('A bounded transcript is required for live output.')
+            state$.live = ref(materializeLiveTranscript(task, data.window))
+            state$.error = null
+            nextHandoff.install(data.window.eventCursor)
+          })
+          .catch((cause) => {
+            if (visit !== currentVisit || request !== snapshotGeneration) return
+            nextHandoff.stop()
+            state$.live = null
+            state$.error = cause instanceof Error ? cause.message : 'Could not load live output.'
+          })
         return
       }
       handoff?.accept(event)
@@ -119,12 +159,15 @@ export function createLiveRuntimeStore(onSettled: () => void) {
 
     observer = createTaskObserver(client, {
       onEvent: handleEvent,
-      onError: (error) => { if (visit === currentVisit) state$.error = error.message },
+      onError: (error) => {
+        if (visit === currentVisit) state$.error = error.message
+      },
     })
     try {
       await observer.select(task.id)
     } catch (cause) {
-      if (visit === currentVisit) state$.error = cause instanceof Error ? cause.message : 'Could not attach to the task.'
+      if (visit === currentVisit)
+        state$.error = cause instanceof Error ? cause.message : 'Could not attach to the task.'
     }
   }
 

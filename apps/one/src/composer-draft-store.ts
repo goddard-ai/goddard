@@ -3,7 +3,14 @@ import { proxy, readonly } from 'onyxia/valtio'
 import { loadTaskDrafts, saveTaskDraft } from './composer-drafts'
 
 type Task = Pick<AgentSession, 'id' | 'incognito'>
-type Slot = { draft: ComposerDraft; dirty: boolean; saving: boolean; error: string | null; version: number; incognito: boolean }
+type Slot = {
+  draft: ComposerDraft
+  dirty: boolean
+  saving: boolean
+  error: string | null
+  version: number
+  incognito: boolean
+}
 type DraftState = {
   status: 'idle' | 'loading' | 'ready' | 'disabled' | 'error'
   error: string | null
@@ -20,7 +27,16 @@ export function createComposerDraftStore(initialClient: WakuClient | null = null
   let client = initialClient
   let loadGeneration = 0
   const saving = new Map<string, Promise<void>>()
-  const state$ = proxy<DraftState>({ status: 'idle', error: null, drafts: {}, setClient, load, edit, clearSubmitted, save })
+  const state$ = proxy<DraftState>({
+    status: 'idle',
+    error: null,
+    drafts: {},
+    setClient,
+    load,
+    edit,
+    clearSubmitted,
+    save,
+  })
 
   function setClient(next: WakuClient | null) {
     if (client === next) return
@@ -50,7 +66,8 @@ export function createComposerDraftStore(initialClient: WakuClient | null = null
         next[id] = { draft, dirty: false, saving: false, error: null, version: 0, incognito: false }
       }
       for (const [id, slot] of Object.entries(state$.drafts)) {
-        if (slot.incognito || slot.dirty || slot.saving || versions.get(id) !== slot.version) next[id] = slot
+        if (slot.incognito || slot.dirty || slot.saving || versions.get(id) !== slot.version)
+          next[id] = slot
       }
       state$.drafts = next
       state$.status = 'ready'
@@ -65,14 +82,23 @@ export function createComposerDraftStore(initialClient: WakuClient | null = null
   }
 
   function edit(task: Task, text: string) {
-    if (state$.status !== 'ready' && state$.status !== 'disabled') throw new Error('Drafts are not ready.')
+    if (state$.status !== 'ready' && state$.status !== 'disabled')
+      throw new Error('Drafts are not ready.')
     let slot = state$.drafts[task.id]
     if (!slot) {
-      slot = { draft: {}, dirty: false, saving: false, error: null, version: 0, incognito: Boolean(task.incognito) }
+      slot = {
+        draft: {},
+        dirty: false,
+        saving: false,
+        error: null,
+        version: 0,
+        incognito: Boolean(task.incognito),
+      }
       state$.drafts[task.id] = slot
       slot = state$.drafts[task.id]!
     }
-    if (slot.incognito !== Boolean(task.incognito)) throw new Error('Task privacy changed; reload the draft.')
+    if (slot.incognito !== Boolean(task.incognito))
+      throw new Error('Task privacy changed; reload the draft.')
     slot.draft = { ...slot.draft, text }
     slot.version++
     slot.dirty = true
@@ -96,10 +122,23 @@ export function createComposerDraftStore(initialClient: WakuClient | null = null
     const operation = (async () => {
       const currentClient = saveClient
       let slot = state$.drafts[task.id]
-      if (!currentClient || !slot || !slot.dirty || slot.incognito || task.incognito || state$.status !== 'ready') return
+      if (
+        !currentClient ||
+        !slot ||
+        !slot.dirty ||
+        slot.incognito ||
+        task.incognito ||
+        state$.status !== 'ready'
+      )
+        return
       slot.saving = true
       try {
-        while ((slot = state$.drafts[task.id]) && slot.dirty && state$.status === 'ready' && client === currentClient) {
+        while (
+          (slot = state$.drafts[task.id]) &&
+          slot.dirty &&
+          state$.status === 'ready' &&
+          client === currentClient
+        ) {
           const version = slot.version
           const draft = { ...slot.draft }
           await saveTaskDraft(currentClient, task, draft)
@@ -123,13 +162,15 @@ export function createComposerDraftStore(initialClient: WakuClient | null = null
       }
     })()
     saving.set(task.id, operation)
-    void operation.finally(() => {
-      if (saving.get(task.id) !== operation) return
-      saving.delete(task.id)
-      if (client !== saveClient && state$.status === 'ready' && state$.drafts[task.id]?.dirty) {
-        void save(task).catch(() => {})
-      }
-    }).catch(() => {})
+    void operation
+      .finally(() => {
+        if (saving.get(task.id) !== operation) return
+        saving.delete(task.id)
+        if (client !== saveClient && state$.status === 'ready' && state$.drafts[task.id]?.dirty) {
+          void save(task).catch(() => {})
+        }
+      })
+      .catch(() => {})
     return operation
   }
 

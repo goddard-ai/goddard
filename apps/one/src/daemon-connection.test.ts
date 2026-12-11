@@ -8,17 +8,30 @@ test('enables daemon-side summary mode before loading on every supported connect
   const client = {
     connected: true,
     taskViewsAvailable: true,
-    subscribeConnectionState: (callback: (state: string) => void) => { listener = callback; return () => {} },
-    connect: async () => { calls.push('connect') },
+    subscribeConnectionState: (callback: (state: string) => void) => {
+      listener = callback
+      return () => {}
+    },
+    connect: async () => {
+      calls.push('connect')
+    },
     request: async (command: unknown) => {
-      expect(command).toEqual({ type: 'setTaskView', detail: false, generation: 1, payloads: { kind: 'compact' } })
+      expect(command).toEqual({
+        type: 'setTaskView',
+        detail: false,
+        generation: 1,
+        payloads: { kind: 'compact' },
+      })
       calls.push('interest')
       return { type: 'ack' }
     },
     disconnect: () => {},
   } as unknown as WakuClient
   const connection = createDaemonConnection(client, {
-    onStatus: () => {}, onConnected: () => calls.push('ready'), onDisconnected: () => {}, retryDelay: () => 0,
+    onStatus: () => {},
+    onConnected: () => calls.push('ready'),
+    onDisconnected: () => {},
+    retryDelay: () => 0,
   })
   connection.start()
   await new Promise((resolve) => setTimeout(resolve, 0))
@@ -33,18 +46,32 @@ test('retries when the connection drops during task view setup', async () => {
   let setups = 0
   let ready = 0
   const client = {
-    get connected() { return connected },
+    get connected() {
+      return connected
+    },
     taskViewsAvailable: true,
     subscribeConnectionState: () => () => {},
-    connect: async () => { connected = true },
+    connect: async () => {
+      connected = true
+    },
     request: async () => {
-      if (++setups === 1) { connected = false; throw new Error('disconnected') }
+      if (++setups === 1) {
+        connected = false
+        throw new Error('disconnected')
+      }
       return { type: 'ack' }
     },
-    disconnect: () => { connected = false },
+    disconnect: () => {
+      connected = false
+    },
   } as unknown as WakuClient
   const connection = createDaemonConnection(client, {
-    onStatus: () => {}, onConnected: () => { ready++ }, onDisconnected: () => {}, retryDelay: () => 0,
+    onStatus: () => {},
+    onConnected: () => {
+      ready++
+    },
+    onDisconnected: () => {},
+    retryDelay: () => 0,
   })
   connection.start()
   await new Promise((resolve) => setTimeout(resolve, 10))
@@ -60,13 +87,24 @@ test('reconnects the same client after a drop and stops retrying after disposal'
   const statuses: string[] = []
   const client = {
     connected: true,
-    subscribeConnectionState: (callback: (state: string) => void) => { listener = callback; return () => { listener = undefined } },
-    connect: async () => { calls++ },
+    subscribeConnectionState: (callback: (state: string) => void) => {
+      listener = callback
+      return () => {
+        listener = undefined
+      }
+    },
+    connect: async () => {
+      calls++
+    },
     disconnect: () => {},
   } as unknown as WakuClient
   const connection = createDaemonConnection(client, {
-    onStatus: (status) => statuses.push(status), onConnected: () => {},
-    onDisconnected: () => { disconnected++ }, retryDelay: () => 0,
+    onStatus: (status) => statuses.push(status),
+    onConnected: () => {},
+    onDisconnected: () => {
+      disconnected++
+    },
+    retryDelay: () => 0,
   })
   connection.start()
   await Promise.resolve()
@@ -86,11 +124,17 @@ test('does not retry an authentication failure', async () => {
   const statuses: string[] = []
   const client = {
     subscribeConnectionState: () => () => {},
-    connect: async () => { calls++; throw new WakuConnectionError('rejected', 'rejected') },
+    connect: async () => {
+      calls++
+      throw new WakuConnectionError('rejected', 'rejected')
+    },
     disconnect: () => {},
   } as unknown as WakuClient
   const connection = createDaemonConnection(client, {
-    onStatus: (status) => statuses.push(status), onConnected: () => {}, onDisconnected: () => {}, retryDelay: () => 0,
+    onStatus: (status) => statuses.push(status),
+    onConnected: () => {},
+    onDisconnected: () => {},
+    retryDelay: () => 0,
   })
   connection.start()
   await new Promise((resolve) => setTimeout(resolve, 10))
@@ -104,11 +148,17 @@ test('stops after bounded transient attempts', async () => {
   const statuses: string[] = []
   const client = {
     subscribeConnectionState: () => () => {},
-    connect: async () => { calls++; throw new WakuConnectionError('unreachable', 'offline') },
+    connect: async () => {
+      calls++
+      throw new WakuConnectionError('unreachable', 'offline')
+    },
     disconnect: () => {},
   } as unknown as WakuClient
   const connection = createDaemonConnection(client, {
-    onStatus: (status) => statuses.push(status), onConnected: () => {}, onDisconnected: () => {}, retryDelay: () => 0,
+    onStatus: (status) => statuses.push(status),
+    onConnected: () => {},
+    onDisconnected: () => {},
+    retryDelay: () => 0,
   })
   connection.start()
   await new Promise((resolve) => setTimeout(resolve, 30))

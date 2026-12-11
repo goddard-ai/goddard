@@ -1,4 +1,9 @@
-import { activityDisclosureSections, activityDisplayTitle, activityHeaderTitle, atomVisibleText } from '@waku/client'
+import {
+  activityDisclosureSections,
+  activityDisplayTitle,
+  activityHeaderTitle,
+  atomVisibleText,
+} from '@waku/client'
 import { One, type VirtualListHandle } from 'one'
 import { Markdown } from 'one/markdown'
 import { VirtualList } from 'one/ui'
@@ -12,15 +17,25 @@ import { createButton } from 'onyxia/pandacss'
 import { cva } from '../styled-system/css/index.mjs'
 import { capturePosition, positionIndex, type TranscriptPosition } from './transcript-position'
 
-const CopyButton = createButton(cva({
-  base: {
-    display: 'flex', alignItems: 'center', justifyContent: 'center',
-    width: '27px', height: '27px', padding: '0', border: '0', borderRadius: '10px',
-    background: 'transparent', color: 'var(--text-ghost)', cursor: 'default',
-    _hover: { background: 'var(--selected)' },
-    _focusVisible: { outline: '2px solid var(--accent)' },
-  },
-}))
+const CopyButton = createButton(
+  cva({
+    base: {
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+      width: '27px',
+      height: '27px',
+      padding: '0',
+      border: '0',
+      borderRadius: '10px',
+      background: 'transparent',
+      color: 'var(--text-ghost)',
+      cursor: 'default',
+      _hover: { background: 'var(--selected)' },
+      _focusVisible: { outline: '2px solid var(--accent)' },
+    },
+  }),
+)
 
 function CopyMessage({ content }: { content: string }) {
   const [state, setState] = useState<'idle' | 'copied' | 'error'>('idle')
@@ -29,17 +44,64 @@ function CopyMessage({ content }: { content: string }) {
     const timer = setTimeout(() => setState('idle'), 2000)
     return () => clearTimeout(timer)
   }, [state])
-  return <CopyButton className="message-copy" type="button" aria-label={state === 'copied' ? 'Copied' : 'Copy message'} onClick={() => {
-    void One.Clipboard.setString(content).then((copied) => setState(copied ? 'copied' : 'error'), () => setState('error'))
-  }}>
-    {state === 'copied'
-      ? <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5" /></svg>
-      : <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2" ry="2" /><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" /></svg>}
-    {state === 'error' && <span role="status">Could not copy message</span>}
-  </CopyButton>
+  return (
+    <CopyButton
+      className="message-copy"
+      type="button"
+      aria-label={state === 'copied' ? 'Copied' : 'Copy message'}
+      onClick={() => {
+        void One.Clipboard.setString(content).then(
+          (copied) => setState(copied ? 'copied' : 'error'),
+          () => setState('error'),
+        )
+      }}
+    >
+      {state === 'copied' ? (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M20 6 9 17l-5-5" />
+        </svg>
+      ) : (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+          <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+        </svg>
+      )}
+      {state === 'error' && <span role="status">Could not copy message</span>}
+    </CopyButton>
+  )
 }
 
-export function TranscriptView({ data, live, disablePaging, onEarlier, loadingEarlier, error, onRetry, onMoreMessage, onMoreActivity, loadingPayload, refreshing, initialPosition, onSavePosition }: {
+export function TranscriptView({
+  data,
+  live,
+  disablePaging,
+  onEarlier,
+  loadingEarlier,
+  error,
+  onRetry,
+  onMoreMessage,
+  onMoreActivity,
+  loadingPayload,
+  refreshing,
+  initialPosition,
+  onSavePosition,
+}: {
   data: SavedTranscript
   live?: LiveTranscript
   disablePaging?: boolean
@@ -54,14 +116,18 @@ export function TranscriptView({ data, live, disablePaging, onEarlier, loadingEa
   initialPosition?: TranscriptPosition
   onSavePosition: (position: TranscriptPosition) => void
 }) {
-  const rows = useMemo(() => live ? liveTranscriptRows(live) : transcriptRows(data), [data, live])
+  const rows = useMemo(() => (live ? liveTranscriptRows(live) : transcriptRows(data)), [data, live])
   const keys = useMemo(() => rows.map((row) => row.key), [rows])
   const revision = data.kind === 'window' ? data.window.revision : undefined
   const initial = useRef(initialPosition)
   const initialIndex = positionIndex(keys, initial.current, revision)
   const list = useRef<VirtualListHandle>(null)
-  const restore = useRef<'pending' | 'scrolling' | 'done'>(initialIndex === undefined ? 'done' : 'pending')
-  const position = useRef<TranscriptPosition>(initialIndex === undefined ? { kind: 'tail' } : initial.current!)
+  const restore = useRef<'pending' | 'scrolling' | 'done'>(
+    initialIndex === undefined ? 'done' : 'pending',
+  )
+  const position = useRef<TranscriptPosition>(
+    initialIndex === undefined ? { kind: 'tail' } : initial.current!,
+  )
   const savePosition = useRef(onSavePosition)
   savePosition.current = onSavePosition
   const frames = useRef(new Map<string, number>())
@@ -77,7 +143,11 @@ export function TranscriptView({ data, live, disablePaging, onEarlier, loadingEa
     }
   }, [revision])
   useEffect(() => {
-    if (restore.current === 'pending' && initial.current?.kind === 'row' && !keys.includes(initial.current.key)) {
+    if (
+      restore.current === 'pending' &&
+      initial.current?.kind === 'row' &&
+      !keys.includes(initial.current.key)
+    ) {
       restore.current = 'done'
       position.current = { kind: 'tail' }
     }
@@ -85,94 +155,212 @@ export function TranscriptView({ data, live, disablePaging, onEarlier, loadingEa
   const capture = useCallback(() => {
     if (restore.current !== 'done') return
     const { first, y, followingEnd } = scroll.current
-    const next = capturePosition(keys, first, frames.current.get(keys[first] ?? ''), y, followingEnd, revision)
+    const next = capturePosition(
+      keys,
+      first,
+      frames.current.get(keys[first] ?? ''),
+      y,
+      followingEnd,
+      revision,
+    )
     if (next) position.current = next
   }, [keys, revision])
   const responseCopies = useMemo(() => assistantCopies(data), [data])
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
-  const renderRow = useCallback((row: TranscriptRow) => {
-    if (row.kind === 'activity-group') {
-      const groupOpen = expanded.has(row.key)
-      return <div className="transcript-activity">
-        <button type="button" className="activity-toggle" aria-expanded={groupOpen} onClick={() => setExpanded((previous) => {
-          const next = new Set(previous)
-          if (next.has(row.key)) next.delete(row.key)
-          else next.add(row.key)
-          return next
-        })}>{activityHeaderTitle(row.items.map((item) => item.activity), false)}</button>
-        {groupOpen && <div className="activity-group-items">{row.items.map(({ activity, payloads }) => {
-          const itemKey = `item-${activity.id}`
-          const isOpen = expanded.has(itemKey)
-          const sections = activityDisclosureSections(activity)
-          return <div key={activity.id}>
-          <button type="button" className="activity-toggle" aria-expanded={isOpen} onClick={() => setExpanded((previous) => {
-            const next = new Set(previous)
-            if (next.has(itemKey)) next.delete(itemKey)
-            else next.add(itemKey)
-            return next
-          })}>{activityDisplayTitle(activity)}</button>
-          {isOpen && <div>
-          {sections.map((section) => <div className="activity-detail" key={section.kind}>
-            {section.label && <div>{section.label}</div>}
-            <pre>{section.content}</pre>
-          </div>)}
-          {payloads.filter((payload) => payload.field === 'arguments' || payload.field === 'output' || payload.field === 'detail').map((payload) => {
-            const field = payload.field as 'arguments' | 'output' | 'detail'
-            const remaining = utf8Length(activity[field] ?? '') < payload.bytes
-            if (!remaining) return null
-            return payload.available
-              ? <button className="retry-button" type="button" key={field} disabled={disablePaging || refreshing || loadingPayload !== null} onClick={() => onMoreActivity(activity.id, field)}>{loadingPayload === activity.id ? 'Loading…' : `Load ${field}`}</button>
-              : <div key={field}>{field} is unavailable.</div>
-          })}
-          </div>}
+  const renderRow = useCallback(
+    (row: TranscriptRow) => {
+      if (row.kind === 'activity-group') {
+        const groupOpen = expanded.has(row.key)
+        return (
+          <div className="transcript-activity">
+            <button
+              type="button"
+              className="activity-toggle"
+              aria-expanded={groupOpen}
+              onClick={() =>
+                setExpanded((previous) => {
+                  const next = new Set(previous)
+                  if (next.has(row.key)) next.delete(row.key)
+                  else next.add(row.key)
+                  return next
+                })
+              }
+            >
+              {activityHeaderTitle(
+                row.items.map((item) => item.activity),
+                false,
+              )}
+            </button>
+            {groupOpen && (
+              <div className="activity-group-items">
+                {row.items.map(({ activity, payloads }) => {
+                  const itemKey = `item-${activity.id}`
+                  const isOpen = expanded.has(itemKey)
+                  const sections = activityDisclosureSections(activity)
+                  return (
+                    <div key={activity.id}>
+                      <button
+                        type="button"
+                        className="activity-toggle"
+                        aria-expanded={isOpen}
+                        onClick={() =>
+                          setExpanded((previous) => {
+                            const next = new Set(previous)
+                            if (next.has(itemKey)) next.delete(itemKey)
+                            else next.add(itemKey)
+                            return next
+                          })
+                        }
+                      >
+                        {activityDisplayTitle(activity)}
+                      </button>
+                      {isOpen && (
+                        <div>
+                          {sections.map((section) => (
+                            <div className="activity-detail" key={section.kind}>
+                              {section.label && <div>{section.label}</div>}
+                              <pre>{section.content}</pre>
+                            </div>
+                          ))}
+                          {payloads
+                            .filter(
+                              (payload) =>
+                                payload.field === 'arguments' ||
+                                payload.field === 'output' ||
+                                payload.field === 'detail',
+                            )
+                            .map((payload) => {
+                              const field = payload.field as 'arguments' | 'output' | 'detail'
+                              const remaining = utf8Length(activity[field] ?? '') < payload.bytes
+                              if (!remaining) return null
+                              return payload.available ? (
+                                <button
+                                  className="retry-button"
+                                  type="button"
+                                  key={field}
+                                  disabled={disablePaging || refreshing || loadingPayload !== null}
+                                  onClick={() => onMoreActivity(activity.id, field)}
+                                >
+                                  {loadingPayload === activity.id ? 'Loading…' : `Load ${field}`}
+                                </button>
+                              ) : (
+                                <div key={field}>{field} is unavailable.</div>
+                              )
+                            })}
+                        </div>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
+            )}
           </div>
-        })}</div>}
-      </div>
-    }
-    if (row.kind === 'reasoning') return <div className="transcript-activity">{row.content}</div>
-    const content = atomVisibleText(row.message.display_content ?? row.message.content)
-    return <div data-testid="transcript-message" className={`transcript-row transcript-row-${row.message.role}`}>
-      <div className="transcript-message"><Markdown source={content} /></div>
-      {(canCopyMessage(row.message, row.partial) || responseCopies.has(row.message.id)) && <CopyMessage content={responseCopies.get(row.message.id) ?? content} />}
-      {row.partial && (row.payload?.available
-        ? <button className="retry-button" type="button" disabled={disablePaging || refreshing || loadingPayload !== null} onClick={() => onMoreMessage(row.message.id)}>{loadingPayload === row.message.id ? 'Loading…' : 'Load more'}</button>
-        : <div className="transcript-activity">More message content is unavailable.</div>)}
-    </div>
-  }, [expanded, onMoreMessage, onMoreActivity, loadingPayload, responseCopies, refreshing, disablePaging])
+        )
+      }
+      if (row.kind === 'reasoning') return <div className="transcript-activity">{row.content}</div>
+      const content = atomVisibleText(row.message.display_content ?? row.message.content)
+      return (
+        <div
+          data-testid="transcript-message"
+          className={`transcript-row transcript-row-${row.message.role}`}
+        >
+          <div className="transcript-message">
+            <Markdown source={content} />
+          </div>
+          {(canCopyMessage(row.message, row.partial) || responseCopies.has(row.message.id)) && (
+            <CopyMessage content={responseCopies.get(row.message.id) ?? content} />
+          )}
+          {row.partial &&
+            (row.payload?.available ? (
+              <button
+                className="retry-button"
+                type="button"
+                disabled={disablePaging || refreshing || loadingPayload !== null}
+                onClick={() => onMoreMessage(row.message.id)}
+              >
+                {loadingPayload === row.message.id ? 'Loading…' : 'Load more'}
+              </button>
+            ) : (
+              <div className="transcript-activity">More message content is unavailable.</div>
+            ))}
+        </div>
+      )
+    },
+    [
+      expanded,
+      onMoreMessage,
+      onMoreActivity,
+      loadingPayload,
+      responseCopies,
+      refreshing,
+      disablePaging,
+    ],
+  )
   const hasEarlier = data.kind === 'window' && data.window.hasMoreBefore
-  return <div className="transcript-surface">
-    {(error || refreshing) && <div className="transcript-status" role="status">
-      <span>{error ?? 'Refreshing task…'}</span>
-      {error && <button className="retry-button" type="button" onClick={onRetry}>Retry</button>}
-    </div>}
-    <VirtualList
-    ref={list}
-    items={rows}
-    itemKey={(row) => row.key}
-    renderItem={renderRow}
-    estimatedRowHeight={80}
-    initialIndex={initialIndex}
-    followEnd={initialIndex === undefined}
-    onRange={({ first }) => { scroll.current.first = first; capture() }}
-    onRowFrame={(index, frame) => {
-      const key = keys[index]
-      if (!key) return
-      frames.current.set(key, frame.y)
-      if (restore.current === 'pending' && initial.current?.kind === 'row' && key === initial.current.key && list.current) {
-        restore.current = 'scrolling'
-        list.current.scrollToIndex({ index, animated: false, viewOffset: initial.current.viewOffset })
-      } else capture()
-    }}
-    onScroll={(event) => {
-      if (event.phase !== 'scroll') return
-      if (restore.current === 'scrolling') restore.current = 'done'
-      scroll.current.y = event.offset.y
-      scroll.current.followingEnd = event.followingEnd
-      capture()
-    }}
-    style={{ flex: 1, minHeight: 0 }}
-    header={hasEarlier ? <button className="retry-button" type="button" onClick={onEarlier} disabled={disablePaging || refreshing || loadingEarlier}>{loadingEarlier ? 'Loading…' : 'Load earlier messages'}</button> : null}
-    empty={<div className="empty-state">No messages yet</div>}
-  />
-  </div>
+  return (
+    <div className="transcript-surface">
+      {(error || refreshing) && (
+        <div className="transcript-status" role="status">
+          <span>{error ?? 'Refreshing task…'}</span>
+          {error && (
+            <button className="retry-button" type="button" onClick={onRetry}>
+              Retry
+            </button>
+          )}
+        </div>
+      )}
+      <VirtualList
+        ref={list}
+        items={rows}
+        itemKey={(row) => row.key}
+        renderItem={renderRow}
+        estimatedRowHeight={80}
+        initialIndex={initialIndex}
+        followEnd={initialIndex === undefined}
+        onRange={({ first }) => {
+          scroll.current.first = first
+          capture()
+        }}
+        onRowFrame={(index, frame) => {
+          const key = keys[index]
+          if (!key) return
+          frames.current.set(key, frame.y)
+          if (
+            restore.current === 'pending' &&
+            initial.current?.kind === 'row' &&
+            key === initial.current.key &&
+            list.current
+          ) {
+            restore.current = 'scrolling'
+            list.current.scrollToIndex({
+              index,
+              animated: false,
+              viewOffset: initial.current.viewOffset,
+            })
+          } else capture()
+        }}
+        onScroll={(event) => {
+          if (event.phase !== 'scroll') return
+          if (restore.current === 'scrolling') restore.current = 'done'
+          scroll.current.y = event.offset.y
+          scroll.current.followingEnd = event.followingEnd
+          capture()
+        }}
+        style={{ flex: 1, minHeight: 0 }}
+        header={
+          hasEarlier ? (
+            <button
+              className="retry-button"
+              type="button"
+              onClick={onEarlier}
+              disabled={disablePaging || refreshing || loadingEarlier}
+            >
+              {loadingEarlier ? 'Loading…' : 'Load earlier messages'}
+            </button>
+          ) : null
+        }
+        empty={<div className="empty-state">No messages yet</div>}
+      />
+    </div>
+  )
 }

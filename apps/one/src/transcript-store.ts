@@ -13,7 +13,11 @@ type TranscriptState = {
   open(client: WakuClient, taskId: string): Promise<void>
   earlier(client: WakuClient): Promise<void>
   moreMessage(client: WakuClient, messageId: string): Promise<void>
-  moreActivity(client: WakuClient, activityId: string, field: 'arguments' | 'output' | 'detail'): Promise<void>
+  moreActivity(
+    client: WakuClient,
+    activityId: string,
+    field: 'arguments' | 'output' | 'detail',
+  ): Promise<void>
   retry(client: WakuClient): Promise<void>
   clear(): void
 }
@@ -23,8 +27,18 @@ export function createTranscriptStore() {
   let owner: WakuClient | null = null
   const cache = new Map<string, SavedTranscript>()
   const state$ = proxy<TranscriptState>({
-    taskId: null, data: null, error: null, loading: false, loadingEarlier: false, loadingPayload: null,
-    open, earlier, moreMessage, moreActivity, retry, clear,
+    taskId: null,
+    data: null,
+    error: null,
+    loading: false,
+    loadingEarlier: false,
+    loadingPayload: null,
+    open,
+    earlier,
+    moreMessage,
+    moreActivity,
+    retry,
+    clear,
   })
 
   function clear() {
@@ -63,7 +77,11 @@ export function createTranscriptStore() {
     state$.loadingEarlier = false
     state$.loadingPayload = null
     try {
-      const data = await readSavedTranscript(client, taskId, saved?.kind === 'window' ? saved.window.revision : undefined)
+      const data = await readSavedTranscript(
+        client,
+        taskId,
+        saved?.kind === 'window' ? saved.window.revision : undefined,
+      )
       if (request === generation) {
         if (data.kind === 'window' && data.window.unchanged && saved?.kind === 'window') {
           // Keep the cached pages and payloads; the latest response carries
@@ -75,7 +93,8 @@ export function createTranscriptStore() {
         } else state$.data = data
       }
     } catch (cause) {
-      if (request === generation) state$.error = cause instanceof Error ? cause.message : 'Could not load this task.'
+      if (request === generation)
+        state$.error = cause instanceof Error ? cause.message : 'Could not load this task.'
     } finally {
       if (request === generation) state$.loading = false
     }
@@ -85,7 +104,9 @@ export function createTranscriptStore() {
     const data = state$.data
     const taskId = state$.taskId
     if (state$.loading || state$.loadingPayload || data?.kind !== 'window' || !taskId) return
-    const entry = data.window.entries.find((item) => item.data.kind === 'message' && item.data.message.id === messageId)
+    const entry = data.window.entries.find(
+      (item) => item.data.kind === 'message' && item.data.message.id === messageId,
+    )
     if (!entry || entry.data.kind !== 'message') return
     const message = entry.data.message
     const field = message.display_content != null ? 'displayContent' : 'content'
@@ -97,36 +118,72 @@ export function createTranscriptStore() {
     state$.loadingPayload = messageId
     state$.error = null
     try {
-      const response = await client.request({ type: 'readTranscriptPayload', request: {
-        sessionId: taskId, entryId: messageId, field, expectedRevision: descriptor.revision, offset, limit: 65536,
-      } })
+      const response = await client.request({
+        type: 'readTranscriptPayload',
+        request: {
+          sessionId: taskId,
+          entryId: messageId,
+          field,
+          expectedRevision: descriptor.revision,
+          offset,
+          limit: 65536,
+        },
+      })
       if (request !== generation) return
-      if (response.type !== 'transcriptPayload') throw new Error('The daemon returned an invalid message payload.')
+      if (response.type !== 'transcriptPayload')
+        throw new Error('The daemon returned an invalid message payload.')
       const payload = response.payload
-      if (payload.entryId !== messageId || payload.field !== field || payload.stale || payload.revision !== descriptor.revision) throw new Error('The message changed. Reload the task to continue.')
-      if (payload.unavailable) throw new Error(`Message content is unavailable: ${payload.unavailable}`)
+      if (
+        payload.entryId !== messageId ||
+        payload.field !== field ||
+        payload.stale ||
+        payload.revision !== descriptor.revision
+      )
+        throw new Error('The message changed. Reload the task to continue.')
+      if (payload.unavailable)
+        throw new Error(`Message content is unavailable: ${payload.unavailable}`)
       const end = payload.offset + utf8Length(payload.content)
-      if (payload.offset !== offset || payload.totalBytes !== descriptor.bytes || !payload.content || end > payload.totalBytes || payload.complete !== (end === payload.totalBytes)) throw new Error('The daemon returned an incomplete message range.')
+      if (
+        payload.offset !== offset ||
+        payload.totalBytes !== descriptor.bytes ||
+        !payload.content ||
+        end > payload.totalBytes ||
+        payload.complete !== (end === payload.totalBytes)
+      )
+        throw new Error('The daemon returned an incomplete message range.')
       const current = state$.data
       if (current?.kind !== 'window') return
-      const target = current.window.entries.find((item) => item.data.kind === 'message' && item.data.message.id === messageId)
+      const target = current.window.entries.find(
+        (item) => item.data.kind === 'message' && item.data.message.id === messageId,
+      )
       if (!target || target.data.kind !== 'message') return
-      const currentText = field === 'displayContent' ? target.data.message.display_content : target.data.message.content
+      const currentText =
+        field === 'displayContent'
+          ? target.data.message.display_content
+          : target.data.message.content
       if (currentText !== initial) return
-      if (field === 'displayContent') target.data.message.display_content = initial + payload.content
+      if (field === 'displayContent')
+        target.data.message.display_content = initial + payload.content
       else target.data.message.content = initial + payload.content
     } catch (cause) {
-      if (request === generation) state$.error = cause instanceof Error ? cause.message : 'Could not load message content.'
+      if (request === generation)
+        state$.error = cause instanceof Error ? cause.message : 'Could not load message content.'
     } finally {
       if (request === generation) state$.loadingPayload = null
     }
   }
 
-  async function moreActivity(client: WakuClient, activityId: string, field: 'arguments' | 'output' | 'detail') {
+  async function moreActivity(
+    client: WakuClient,
+    activityId: string,
+    field: 'arguments' | 'output' | 'detail',
+  ) {
     const data = state$.data
     const taskId = state$.taskId
     if (state$.loading || state$.loadingPayload || data?.kind !== 'window' || !taskId) return
-    const entry = data.window.entries.find((item) => item.data.kind === 'activity' && item.data.activity.id === activityId)
+    const entry = data.window.entries.find(
+      (item) => item.data.kind === 'activity' && item.data.activity.id === activityId,
+    )
     if (!entry || entry.data.kind !== 'activity') return
     const descriptor = entry.data.payloads.find((item) => item.field === field)
     const initial = entry.data.activity[field] ?? ''
@@ -136,24 +193,55 @@ export function createTranscriptStore() {
     state$.loadingPayload = activityId
     state$.error = null
     try {
-      const response = await client.request({ type: 'readTranscriptPayload', request: {
-        sessionId: taskId, entryId: activityId, field, expectedRevision: descriptor.revision, offset, limit: 65536,
-      } })
+      const response = await client.request({
+        type: 'readTranscriptPayload',
+        request: {
+          sessionId: taskId,
+          entryId: activityId,
+          field,
+          expectedRevision: descriptor.revision,
+          offset,
+          limit: 65536,
+        },
+      })
       if (request !== generation) return
-      if (response.type !== 'transcriptPayload') throw new Error('The daemon returned an invalid activity payload.')
+      if (response.type !== 'transcriptPayload')
+        throw new Error('The daemon returned an invalid activity payload.')
       const payload = response.payload
-      if (payload.entryId !== activityId || payload.field !== field || payload.stale || payload.revision !== descriptor.revision) throw new Error('The activity changed. Reload the task to continue.')
-      if (payload.unavailable) throw new Error(`Activity content is unavailable: ${payload.unavailable}`)
+      if (
+        payload.entryId !== activityId ||
+        payload.field !== field ||
+        payload.stale ||
+        payload.revision !== descriptor.revision
+      )
+        throw new Error('The activity changed. Reload the task to continue.')
+      if (payload.unavailable)
+        throw new Error(`Activity content is unavailable: ${payload.unavailable}`)
       const end = payload.offset + utf8Length(payload.content)
-      if (payload.offset !== offset || payload.totalBytes !== descriptor.bytes || !payload.content || end > payload.totalBytes || payload.complete !== (end === payload.totalBytes)) throw new Error('The daemon returned an incomplete activity range.')
+      if (
+        payload.offset !== offset ||
+        payload.totalBytes !== descriptor.bytes ||
+        !payload.content ||
+        end > payload.totalBytes ||
+        payload.complete !== (end === payload.totalBytes)
+      )
+        throw new Error('The daemon returned an incomplete activity range.')
       const current = state$.data
       if (current?.kind !== 'window') return
-      const target = current.window.entries.find((item) => item.data.kind === 'activity' && item.data.activity.id === activityId)
-      if (!target || target.data.kind !== 'activity' || (target.data.activity[field] ?? '') !== initial) return
+      const target = current.window.entries.find(
+        (item) => item.data.kind === 'activity' && item.data.activity.id === activityId,
+      )
+      if (
+        !target ||
+        target.data.kind !== 'activity' ||
+        (target.data.activity[field] ?? '') !== initial
+      )
+        return
       target.data.activity[field] = initial + payload.content
       if (payload.complete && descriptor.truncated) target.data.activity.output_truncated = true
     } catch (cause) {
-      if (request === generation) state$.error = cause instanceof Error ? cause.message : 'Could not load activity content.'
+      if (request === generation)
+        state$.error = cause instanceof Error ? cause.message : 'Could not load activity content.'
     } finally {
       if (request === generation) state$.loadingPayload = null
     }
@@ -161,7 +249,13 @@ export function createTranscriptStore() {
 
   async function earlier(client: WakuClient) {
     const data = state$.data
-    if (state$.loading || state$.loadingEarlier || data?.kind !== 'window' || !data.window.hasMoreBefore) return
+    if (
+      state$.loading ||
+      state$.loadingEarlier ||
+      data?.kind !== 'window' ||
+      !data.window.hasMoreBefore
+    )
+      return
     const request = generation
     state$.loadingEarlier = true
     state$.error = null
@@ -169,7 +263,8 @@ export function createTranscriptStore() {
       const window = await readEarlierTranscript(client, data.window)
       if (request === generation) state$.data = { kind: 'window', window }
     } catch (cause) {
-      if (request === generation) state$.error = cause instanceof Error ? cause.message : 'Could not load earlier history.'
+      if (request === generation)
+        state$.error = cause instanceof Error ? cause.message : 'Could not load earlier history.'
     } finally {
       if (request === generation) state$.loadingEarlier = false
     }

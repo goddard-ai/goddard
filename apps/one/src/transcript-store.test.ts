@@ -34,10 +34,35 @@ test('loads UTF-8 message ranges and rejects a changed payload', async () => {
     transcriptWindowsAvailable: true,
     request: async (command: any) => {
       requests.push(command)
-      if (command.type === 'readTranscriptWindow') return { type: 'transcriptWindow', window: {
-        sessionId: 'task', entries: [{ data: { kind: 'message', message: { id: 'm', content: 'é' }, payloads: [{ field: 'content', revision: 2, bytes: 5, available: true }] } }],
-      } }
-      return { type: 'transcriptPayload', payload: { entryId: 'm', field: 'content', revision: 2, offset: 2, totalBytes: 5, content: 'abc', complete: true, stale } }
+      if (command.type === 'readTranscriptWindow')
+        return {
+          type: 'transcriptWindow',
+          window: {
+            sessionId: 'task',
+            entries: [
+              {
+                data: {
+                  kind: 'message',
+                  message: { id: 'm', content: 'é' },
+                  payloads: [{ field: 'content', revision: 2, bytes: 5, available: true }],
+                },
+              },
+            ],
+          },
+        }
+      return {
+        type: 'transcriptPayload',
+        payload: {
+          entryId: 'm',
+          field: 'content',
+          revision: 2,
+          offset: 2,
+          totalBytes: 5,
+          content: 'abc',
+          complete: true,
+          stale,
+        },
+      }
     },
   } as unknown as WakuClient
   const store = createTranscriptStore()
@@ -48,7 +73,11 @@ test('loads UTF-8 message ranges and rejects a changed payload', async () => {
   stale = false
   await store.moreMessage(client, 'm')
   const data = snapshot(store).data
-  expect(data?.kind === 'window' && data.window.entries[0]?.data.kind === 'message' && data.window.entries[0].data.message.content).toBe('éabc')
+  expect(
+    data?.kind === 'window' &&
+      data.window.entries[0]?.data.kind === 'message' &&
+      data.window.entries[0].data.message.content,
+  ).toBe('éabc')
   expect(requests[1].request.offset).toBe(2)
 })
 
@@ -59,26 +88,77 @@ test('loads activity output on demand and discards a late response after task sw
     transcriptWindowsAvailable: true,
     request: (command: any) => {
       requests.push(command)
-      if (command.type === 'readTranscriptWindow') return Promise.resolve({ type: 'transcriptWindow', window: {
-        sessionId: command.request.sessionId, entries: [{ data: { kind: 'activity', activity: { id: 'a', output: null }, payloads: [{ field: 'output', revision: 3, bytes: 3, available: true }] } }],
-      } })
-      return new Promise((resolve) => { resolvePayload = resolve })
+      if (command.type === 'readTranscriptWindow')
+        return Promise.resolve({
+          type: 'transcriptWindow',
+          window: {
+            sessionId: command.request.sessionId,
+            entries: [
+              {
+                data: {
+                  kind: 'activity',
+                  activity: { id: 'a', output: null },
+                  payloads: [{ field: 'output', revision: 3, bytes: 3, available: true }],
+                },
+              },
+            ],
+          },
+        })
+      return new Promise((resolve) => {
+        resolvePayload = resolve
+      })
     },
   } as unknown as WakuClient
   const store = createTranscriptStore()
   await store.open(client, 'first')
   const pending = store.moreActivity(client, 'a', 'output')
-  expect(requests[1].request).toMatchObject({ sessionId: 'first', entryId: 'a', field: 'output', offset: 0, expectedRevision: 3 })
+  expect(requests[1].request).toMatchObject({
+    sessionId: 'first',
+    entryId: 'a',
+    field: 'output',
+    offset: 0,
+    expectedRevision: 3,
+  })
   await store.open(client, 'second')
-  resolvePayload({ type: 'transcriptPayload', payload: { entryId: 'a', field: 'output', revision: 3, offset: 0, totalBytes: 3, content: 'abc', complete: true } })
+  resolvePayload({
+    type: 'transcriptPayload',
+    payload: {
+      entryId: 'a',
+      field: 'output',
+      revision: 3,
+      offset: 0,
+      totalBytes: 3,
+      content: 'abc',
+      complete: true,
+    },
+  })
   await pending
   const data = snapshot(store).data
-  expect(data?.kind === 'window' && data.window.entries[0]?.data.kind === 'activity' && data.window.entries[0].data.activity.output).toBeNull()
+  expect(
+    data?.kind === 'window' &&
+      data.window.entries[0]?.data.kind === 'activity' &&
+      data.window.entries[0].data.activity.output,
+  ).toBeNull()
   const next = store.moreActivity(client, 'a', 'output')
-  resolvePayload({ type: 'transcriptPayload', payload: { entryId: 'a', field: 'output', revision: 3, offset: 0, totalBytes: 3, content: 'abc', complete: true } })
+  resolvePayload({
+    type: 'transcriptPayload',
+    payload: {
+      entryId: 'a',
+      field: 'output',
+      revision: 3,
+      offset: 0,
+      totalBytes: 3,
+      content: 'abc',
+      complete: true,
+    },
+  })
   await next
   const loaded = snapshot(store).data
-  expect(loaded?.kind === 'window' && loaded.window.entries[0]?.data.kind === 'activity' && loaded.window.entries[0].data.activity.output).toBe('abc')
+  expect(
+    loaded?.kind === 'window' &&
+      loaded.window.entries[0]?.data.kind === 'activity' &&
+      loaded.window.entries[0].data.activity.output,
+  ).toBe('abc')
 })
 
 test('keeps a loaded payload when an earlier page completes concurrently', async () => {
@@ -87,24 +167,70 @@ test('keeps a loaded payload when an earlier page completes concurrently', async
   const client = {
     transcriptWindowsAvailable: true,
     request: (command: any) => {
-      if (command.type === 'readTranscriptPayload') return new Promise((resolve) => { resolvePayload = resolve })
-      if (command.request.target.kind === 'before') return new Promise((resolve) => { resolvePage = resolve })
-      return Promise.resolve({ type: 'transcriptWindow', window: {
-        sessionId: 'task', revision: 1, hasMoreBefore: true, previous: { seq: 10, entryId: 'a' },
-        entries: [{ seq: 10, data: { kind: 'activity', activity: { id: 'a', output: null }, payloads: [{ field: 'output', revision: 3, bytes: 3, available: true }] } }],
-      } })
+      if (command.type === 'readTranscriptPayload')
+        return new Promise((resolve) => {
+          resolvePayload = resolve
+        })
+      if (command.request.target.kind === 'before')
+        return new Promise((resolve) => {
+          resolvePage = resolve
+        })
+      return Promise.resolve({
+        type: 'transcriptWindow',
+        window: {
+          sessionId: 'task',
+          revision: 1,
+          hasMoreBefore: true,
+          previous: { seq: 10, entryId: 'a' },
+          entries: [
+            {
+              seq: 10,
+              data: {
+                kind: 'activity',
+                activity: { id: 'a', output: null },
+                payloads: [{ field: 'output', revision: 3, bytes: 3, available: true }],
+              },
+            },
+          ],
+        },
+      })
     },
   } as unknown as WakuClient
   const store = createTranscriptStore()
   await store.open(client, 'task')
   const page = store.earlier(client)
   const payload = store.moreActivity(client, 'a', 'output')
-  resolvePayload({ type: 'transcriptPayload', payload: { entryId: 'a', field: 'output', revision: 3, offset: 0, totalBytes: 3, content: 'abc', complete: true } })
+  resolvePayload({
+    type: 'transcriptPayload',
+    payload: {
+      entryId: 'a',
+      field: 'output',
+      revision: 3,
+      offset: 0,
+      totalBytes: 3,
+      content: 'abc',
+      complete: true,
+    },
+  })
   await payload
-  resolvePage({ type: 'transcriptWindow', window: { sessionId: 'task', revision: 1, hasMoreBefore: false, previous: null, messageBase: 0, entries: [{ seq: 9, data: { kind: 'message', message: { id: 'm' } } }] } })
+  resolvePage({
+    type: 'transcriptWindow',
+    window: {
+      sessionId: 'task',
+      revision: 1,
+      hasMoreBefore: false,
+      previous: null,
+      messageBase: 0,
+      entries: [{ seq: 9, data: { kind: 'message', message: { id: 'm' } } }],
+    },
+  })
   await page
   const data = snapshot(store).data
-  expect(data?.kind === 'window' && data.window.entries[1]?.data.kind === 'activity' && data.window.entries[1].data.activity.output).toBe('abc')
+  expect(
+    data?.kind === 'window' &&
+      data.window.entries[1]?.data.kind === 'activity' &&
+      data.window.entries[1].data.activity.output,
+  ).toBe('abc')
 })
 
 test('applies a payload after an earlier page has been prepended', async () => {
@@ -113,24 +239,70 @@ test('applies a payload after an earlier page has been prepended', async () => {
   const client = {
     transcriptWindowsAvailable: true,
     request: (command: any) => {
-      if (command.type === 'readTranscriptPayload') return new Promise((resolve) => { resolvePayload = resolve })
-      if (command.request.target.kind === 'before') return new Promise((resolve) => { resolvePage = resolve })
-      return Promise.resolve({ type: 'transcriptWindow', window: {
-        sessionId: 'task', revision: 1, hasMoreBefore: true, previous: { seq: 10, entryId: 'a' },
-        entries: [{ seq: 10, data: { kind: 'activity', activity: { id: 'a', output: null }, payloads: [{ field: 'output', revision: 3, bytes: 3, available: true }] } }],
-      } })
+      if (command.type === 'readTranscriptPayload')
+        return new Promise((resolve) => {
+          resolvePayload = resolve
+        })
+      if (command.request.target.kind === 'before')
+        return new Promise((resolve) => {
+          resolvePage = resolve
+        })
+      return Promise.resolve({
+        type: 'transcriptWindow',
+        window: {
+          sessionId: 'task',
+          revision: 1,
+          hasMoreBefore: true,
+          previous: { seq: 10, entryId: 'a' },
+          entries: [
+            {
+              seq: 10,
+              data: {
+                kind: 'activity',
+                activity: { id: 'a', output: null },
+                payloads: [{ field: 'output', revision: 3, bytes: 3, available: true }],
+              },
+            },
+          ],
+        },
+      })
     },
   } as unknown as WakuClient
   const store = createTranscriptStore()
   await store.open(client, 'task')
   const page = store.earlier(client)
   const payload = store.moreActivity(client, 'a', 'output')
-  resolvePage({ type: 'transcriptWindow', window: { sessionId: 'task', revision: 1, hasMoreBefore: false, previous: null, messageBase: 0, entries: [{ seq: 9, data: { kind: 'message', message: { id: 'm' } } }] } })
+  resolvePage({
+    type: 'transcriptWindow',
+    window: {
+      sessionId: 'task',
+      revision: 1,
+      hasMoreBefore: false,
+      previous: null,
+      messageBase: 0,
+      entries: [{ seq: 9, data: { kind: 'message', message: { id: 'm' } } }],
+    },
+  })
   await page
-  resolvePayload({ type: 'transcriptPayload', payload: { entryId: 'a', field: 'output', revision: 3, offset: 0, totalBytes: 3, content: 'abc', complete: true } })
+  resolvePayload({
+    type: 'transcriptPayload',
+    payload: {
+      entryId: 'a',
+      field: 'output',
+      revision: 3,
+      offset: 0,
+      totalBytes: 3,
+      content: 'abc',
+      complete: true,
+    },
+  })
   await payload
   const data = snapshot(store).data
-  expect(data?.kind === 'window' && data.window.entries[1]?.data.kind === 'activity' && data.window.entries[1].data.activity.output).toBe('abc')
+  expect(
+    data?.kind === 'window' &&
+      data.window.entries[1]?.data.kind === 'activity' &&
+      data.window.entries[1].data.activity.output,
+  ).toBe('abc')
 })
 
 test('restores cached pages while validating the revision and isolates clients', async () => {
@@ -140,10 +312,20 @@ test('restores cached pages while validating the revision and isolates clients',
     transcriptWindowsAvailable: true,
     request: (command: any) => {
       commands.push(command)
-      if (commands.length === 1) return Promise.resolve({ type: 'transcriptWindow', window: {
-        sessionId: 'task', revision: 3, entries: [{ seq: 1 }], queuedMessages: [], hasMoreBefore: false,
-      } })
-      return new Promise((resolve) => { resolveRefresh = resolve })
+      if (commands.length === 1)
+        return Promise.resolve({
+          type: 'transcriptWindow',
+          window: {
+            sessionId: 'task',
+            revision: 3,
+            entries: [{ seq: 1 }],
+            queuedMessages: [],
+            hasMoreBefore: false,
+          },
+        })
+      return new Promise((resolve) => {
+        resolveRefresh = resolve
+      })
     },
   } as unknown as WakuClient
   const store = createTranscriptStore()
@@ -151,14 +333,22 @@ test('restores cached pages while validating the revision and isolates clients',
   store.clear()
   const reopening = store.open(client, 'task')
   expect(snapshot(store).loading).toBe(true)
-  expect(snapshot(store).data?.kind === 'window' && snapshot(store).data?.window.entries.length).toBe(1)
+  expect(
+    snapshot(store).data?.kind === 'window' && snapshot(store).data?.window.entries.length,
+  ).toBe(1)
   expect(commands[1].request.knownRevision).toBe(3)
-  resolveRefresh({ type: 'transcriptWindow', window: { sessionId: 'task', revision: 3, unchanged: true, entries: [], queuedMessages: [] } })
+  resolveRefresh({
+    type: 'transcriptWindow',
+    window: { sessionId: 'task', revision: 3, unchanged: true, entries: [], queuedMessages: [] },
+  })
   await reopening
   const restored = snapshot(store).data
   expect(restored?.kind === 'window' && restored.window.entries.length).toBe(1)
   store.clear()
-  const anotherClient = { transcriptWindowsAvailable: true, request: () => new Promise(() => {}) } as unknown as WakuClient
+  const anotherClient = {
+    transcriptWindowsAvailable: true,
+    request: () => new Promise(() => {}),
+  } as unknown as WakuClient
   void store.open(anotherClient, 'task')
   expect(snapshot(store).data).toBeNull()
   store.clear()
@@ -171,9 +361,28 @@ test('retries a failed task load and preserves a current window on unchanged ret
     request: async (command: any) => {
       calls++
       if (calls === 1) throw new Error('temporary failure')
-      if (calls === 2) return { type: 'transcriptWindow', window: { sessionId: 'task', revision: 4, entries: [{ seq: 1 }], queuedMessages: [], hasMoreBefore: false } }
+      if (calls === 2)
+        return {
+          type: 'transcriptWindow',
+          window: {
+            sessionId: 'task',
+            revision: 4,
+            entries: [{ seq: 1 }],
+            queuedMessages: [],
+            hasMoreBefore: false,
+          },
+        }
       expect(command.request.knownRevision).toBe(4)
-      return { type: 'transcriptWindow', window: { sessionId: 'task', revision: 4, unchanged: true, entries: [], queuedMessages: [] } }
+      return {
+        type: 'transcriptWindow',
+        window: {
+          sessionId: 'task',
+          revision: 4,
+          unchanged: true,
+          entries: [],
+          queuedMessages: [],
+        },
+      }
     },
   } as unknown as WakuClient
   const store = createTranscriptStore()

@@ -1,7 +1,15 @@
-import { applyComposerDraftChanges, loadComposerDrafts, type AgentSession, type ComposerDraft, type WakuClient } from '@waku/client'
+import {
+  applyComposerDraftChanges,
+  loadComposerDrafts,
+  type AgentSession,
+  type ComposerDraft,
+  type WakuClient,
+} from '@waku/client'
 
 /** A connection-scoped draft snapshot. Callers must serialize edits for a target. */
-export async function loadTaskDrafts(client: WakuClient): Promise<{ enabled: false } | { enabled: true; drafts: Map<string, ComposerDraft> }> {
+export async function loadTaskDrafts(
+  client: WakuClient,
+): Promise<{ enabled: false } | { enabled: true; drafts: Map<string, ComposerDraft> }> {
   const response = await client.request({ type: 'getSettings' })
   if (response.type !== 'settings') throw new Error(`Expected settings, received ${response.type}`)
   if (!response.settings.composer_drafts_experiment_enabled) return { enabled: false }
@@ -10,11 +18,17 @@ export async function loadTaskDrafts(client: WakuClient): Promise<{ enabled: fal
 }
 
 /** Persist a full draft after checking that draft synchronization is enabled. */
-export async function saveTaskDraft(client: WakuClient, session: Pick<AgentSession, 'id' | 'incognito'>, draft: ComposerDraft): Promise<void> {
+export async function saveTaskDraft(
+  client: WakuClient,
+  session: Pick<AgentSession, 'id' | 'incognito'>,
+  draft: ComposerDraft,
+): Promise<void> {
   if (session.incognito) throw new Error('Incognito task drafts cannot be persisted.')
   const empty = !draft.text?.length && !draft.attachments?.length && !draft.annotations?.length
-  await applyComposerDraftChanges(client, [{
-    target: { type: 'session', sessionId: session.id },
-    draft: empty ? null : draft,
-  }])
+  await applyComposerDraftChanges(client, [
+    {
+      target: { type: 'session', sessionId: session.id },
+      draft: empty ? null : draft,
+    },
+  ])
 }
