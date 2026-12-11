@@ -35,8 +35,11 @@ export function createRuntimeHandoff(taskId: string, runtimeId: string, options:
       invalidate('The daemon event epoch changed.')
       return
     }
-    if (event.sequence <= cursor.sequence) return
-    cursor = { runtime_id: runtimeId, epoch: event.epoch, sequence: event.sequence }
+    // Attention is ephemeral and is not contained in the transcript window.
+    // Replay it even when the persisted transcript cursor has advanced past it.
+    const attention = event.event.kind === 'permission' || event.event.kind === 'userInputRequested' || event.event.kind === 'requestSettled'
+    if (event.sequence <= cursor.sequence && !attention) return
+    if (event.sequence > cursor.sequence) cursor = { runtime_id: runtimeId, epoch: event.epoch, sequence: event.sequence }
     try {
       options.onEvent(event)
     } catch {

@@ -1,4 +1,4 @@
-import { WakuClient, type ResponsePayload } from '@waku/client'
+import { WakuClient, type PendingPermission, type PendingUserInput, type ResponsePayload } from '@waku/client'
 import { ProcessInfo } from 'one/macos/Foundation'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSnapshot } from 'onyxia/valtio'
@@ -10,6 +10,7 @@ import { createComposerDraftStore } from '../src/composer-draft-store'
 import { createLiveRuntimeStore } from '../src/live-runtime-store'
 import type { LiveTranscript } from '../src/live-transcript'
 import { Composer } from '../src/composer'
+import { PermissionCard, UserInputCard } from '../src/attention-card'
 import { TranscriptView } from '../src/transcript-view'
 import type { SavedTranscript } from '../src/transcript-data'
 import type { TranscriptPosition } from '../src/transcript-position'
@@ -138,6 +139,8 @@ export default function Home() {
     return () => live$.clear()
   }, [connectedClient, selectedTaskId, selectedTask?.status, phase, live$])
   const activeLive = live.taskId === selectedTaskId ? live.live as LiveTranscript | null : null
+  const userInput = live.taskId === selectedTaskId ? live.userInput as PendingUserInput | null : null
+  const permission = live.taskId === selectedTaskId ? (live.permission ?? live.daemonRequest) as PendingPermission | null : null
   const connectionLabel = {
     unconfigured: 'Not connected',
     connecting: 'Connecting…',
@@ -225,6 +228,7 @@ export default function Home() {
             <div className="empty-title">Select a task</div>
           )}
         </div>}
+        {userInput ? <UserInputCard key={userInput.requestId} input={userInput} onSubmit={live$.respondUserInput} /> : permission && <PermissionCard key={permission.requestId} permission={permission} onRespond={live$.respondPermission} />}
         {selectedTask && <Composer key={selectedTask.id} task={selectedTask} store={drafts$} />}
       </section>
     </main>

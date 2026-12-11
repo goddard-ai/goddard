@@ -1,4 +1,4 @@
-import type { AgentSession, PendingPermission, PendingUserInput, SequencedEvent, WakuClient } from '@waku/client'
+import type { AgentSession, PendingPermission, PendingUserInput, SequencedEvent, UserInputAnswer, WakuClient } from '@waku/client'
 import { proxy, readonly, ref } from 'onyxia/valtio'
 import { applyLiveTranscriptEvent, materializeLiveTranscript, type LiveTranscript } from './live-transcript'
 import { createRuntimeHandoff } from './runtime-handoff'
@@ -10,7 +10,10 @@ type LiveState = {
   live: LiveTranscript | null
   error: string | null
   permission: PendingPermission | null
+  daemonRequest: PendingPermission | null
   userInput: PendingUserInput | null
+  respondPermission(requestId: string, optionId: string): Promise<void>
+  respondUserInput(requestId: string, answers: UserInputAnswer[]): Promise<void>
   open(client: WakuClient, task: AgentSession): Promise<void>
   clear(): void
 }
@@ -21,7 +24,26 @@ export function createLiveRuntimeStore(onSettled: () => void) {
   let snapshotGeneration = 0
   let observer: ReturnType<typeof createTaskObserver> | undefined
   let handoff: ReturnType<typeof createRuntimeHandoff> | undefined
-  const state$ = proxy<LiveState>({ taskId: null, live: null, error: null, permission: null, userInput: null, open, clear })
+  let connection: { client: WakuClient; taskId: string; runtimeId: string } | undefined
+  const state$ = proxy<LiveState>({ taskId: null, live: null, error: null, permission: null, daemonRequest: null, userInput: null, open, clear, respondPermission, respondUserInput })
+
+  async function respondPermission(requestId: string, optionId: string) {
+    const target = connection
+    if (!target || (state$.permission?.requestId !== requestId && state$.daemonRequest?.requestId !== requestId)) throw new Error('This permission request is no longer active.')
+    const response = await target.client.request({ type: 'respond', requestId, optionId }, target.taskId, target.runtimeId)
+    if (response.type !== 'ack') throw new Error('The daemon did not accept the permission response.')
+    if (connection !== target) return
+    if (state$.permission?.requestId === requestId) state$.permission = null
+    if (state$.daemonRequest?.requestId === requestId) state$.daemonRequest = null
+  }
+
+  async function respondUserInput(requestId: string, answers: UserInputAnswer[]) {
+    const target = connection
+    if (!target || state$.userInput?.requestId !== requestId) throw new Error('This input request is no longer active.')
+    const response = await target.client.request({ type: 'respondUserInput', requestId, answers }, target.taskId, target.runtimeId)
+    if (response.type !== 'ack') throw new Error('The daemon did not accept the input response.')
+    if (connection === target && state$.userInput?.requestId === requestId) state$.userInput = null
+  }
 
   function clear() {
     visit++
@@ -30,10 +52,12 @@ export function createLiveRuntimeStore(onSettled: () => void) {
     handoff = undefined
     observer?.stop()
     observer = undefined
+    connection = undefined
     state$.taskId = null
     state$.live = null
     state$.error = null
     state$.permission = null
+    state$.daemonRequest = null
     state$.userInput = null
   }
 
@@ -47,6 +71,10 @@ export function createLiveRuntimeStore(onSettled: () => void) {
       if (visit !== currentVisit || event.sessionId !== task.id) return
       if (event.event.kind === 'taskViewSnapshot') {
         handoff?.stop()
+        connection = { client, taskId: task.id, runtimeId: event.runtimeId }
+        state$.permission = null
+        state$.daemonRequest = null
+        state$.userInput = null
         const request = ++snapshotGeneration
         let invalidated = false
         const nextHandoff = createRuntimeHandoff(task.id, event.runtimeId, {
@@ -55,8 +83,10 @@ export function createLiveRuntimeStore(onSettled: () => void) {
             const { transcript, result } = applyLiveTranscriptEvent(state$.live, next)
             state$.live = ref(transcript)
             if (result.permission !== undefined) state$.permission = result.permission
+            if (result.daemonRequest !== undefined) state$.daemonRequest = result.daemonRequest
             if (result.userInput !== undefined) state$.userInput = result.userInput
             if (result.settledRequestId === state$.permission?.requestId) state$.permission = null
+            if (result.settledRequestId === state$.daemonRequest?.requestId) state$.daemonRequest = null
             if (result.settledRequestId === state$.userInput?.requestId) state$.userInput = null
             if (result.error) state$.error = result.error
             if (result.settled || result.removeRuntime) onSettled()
