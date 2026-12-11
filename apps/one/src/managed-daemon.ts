@@ -36,7 +36,11 @@ const machine = createMachine({
 })
 
 /** Own one managed child. Reconnects reuse its endpoint while it remains alive. */
-export function createManagedDaemon(host: ManagedDaemonHost, timeoutMs = 15_000) {
+export function createManagedDaemon(
+  host: ManagedDaemonHost,
+  timeoutMs = 15_000,
+  onUnexpectedExit?: () => void,
+) {
   const service = interpret(machine, () => {})
   let child: OwnedChild | undefined
   let endpoint: Endpoint | undefined
@@ -163,9 +167,11 @@ export function createManagedDaemon(host: ManagedDaemonHost, timeoutMs = 15_000)
             onStdout: stdout,
             onExit: () => {
               if (generation !== request) return
+              const wasReady = endpoint !== undefined
               fail(new StartupFailure('The daemon exited before it was ready.'))
               endpoint = undefined
               service.send('fail')
+              if (wasReady && !stopped) onUnexpectedExit?.()
             },
           }),
         )

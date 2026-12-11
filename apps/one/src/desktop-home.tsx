@@ -189,85 +189,122 @@ export default function Home() {
     let latestRefresh = 0
     let connection: ReturnType<typeof createDaemonConnection> | undefined
     let unsubscribeTaskState: (() => void) | undefined
+    let recoveryTimer: ReturnType<typeof setTimeout> | undefined
+    let recoveryAttempts = 0
+    let connectionGeneration = 0
+    function scheduleRecovery() {
+      if (!active || recoveryTimer !== undefined) return
+      connectionGeneration++
+      latestRefresh++
+      unsubscribeTaskState?.()
+      unsubscribeTaskState = undefined
+      connection?.stop()
+      connection = undefined
+      refreshWorkspace.current = null
+      setConnectedClient(null)
+      if (recoveryAttempts >= 5) {
+        setPhase('error')
+        setError('The daemon could not be restarted.')
+        return
+      }
+      setPhase('disconnected')
+      setError('The daemon stopped. Reconnecting…')
+      const delay = Math.min(500 * 2 ** recoveryAttempts++, 8000)
+      recoveryTimer = setTimeout(() => {
+        recoveryTimer = undefined
+        void connect()
+      }, delay)
+    }
     const managed =
       daemonConfig.kind === 'unconfigured'
-        ? createManagedDaemon(createMacDaemonHost(readMacDaemonSettings))
+        ? createManagedDaemon(createMacDaemonHost(readMacDaemonSettings), 15_000, scheduleRecovery)
         : undefined
     positions.current.clear()
     setTaskState(null)
     setWorkspaceError(null)
     setPhase('connecting')
     setError(null)
-    void (async () => {
-      const endpoint = daemonConfig.kind === 'external' ? daemonConfig : await managed!.start()
-      if (!active) return
-      const client = new WakuClient({
-        address: endpoint.address,
-        token: endpoint.token,
-        bufferUnsubscribedRuntimeEvents: false,
-      })
-      const refresh = async () => {
-        const requestNumber = ++latestRefresh
-        try {
-          const next = await readTaskState(client)
-          if (!active || requestNumber !== latestRefresh) return
-          setTaskState(next)
-          setWorkspaceError(null)
-        } catch (cause) {
-          if (!active || requestNumber !== latestRefresh) return
-          setWorkspaceError(
-            cause instanceof Error ? cause.message : 'Could not read the daemon workspace.',
-          )
+    const connect = async () => {
+      const generation = ++connectionGeneration
+      const current = () => active && generation === connectionGeneration
+      try {
+        const endpoint = daemonConfig.kind === 'external' ? daemonConfig : await managed!.start()
+        if (!current()) return
+        const client = new WakuClient({
+          address: endpoint.address,
+          token: endpoint.token,
+          bufferUnsubscribedRuntimeEvents: false,
+        })
+        const refresh = async () => {
+          const requestNumber = ++latestRefresh
+          try {
+            const next = await readTaskState(client)
+            if (!current() || requestNumber !== latestRefresh) return
+            setTaskState(next)
+            setWorkspaceError(null)
+          } catch (cause) {
+            if (!current() || requestNumber !== latestRefresh) return
+            setWorkspaceError(
+              cause instanceof Error ? cause.message : 'Could not read the daemon workspace.',
+            )
+          }
+        }
+        refreshWorkspace.current = () => {
+          void refresh()
+        }
+        unsubscribeTaskState = client.subscribeTaskState(() => {
+          void refresh()
+        })
+        connection = createDaemonConnection(client, {
+          onStatus: (status, message) => {
+            if (current()) {
+              setPhase(status)
+              setError(message)
+            }
+          },
+          onConnected: () => {
+            void (async () => {
+              if ('exposure' in endpoint && endpoint.exposure) {
+                const response = await client.request({
+                  type: 'setDaemonExposure',
+                  exposure: endpoint.exposure,
+                })
+                if (response.type !== 'exposure')
+                  throw new Error('Could not apply daemon exposure settings.')
+              }
+              if (current() && client.connected) {
+                recoveryAttempts = 0
+                setConnectedClient(client)
+                void refresh()
+              }
+            })().catch(() => {
+              if (current()) {
+                setPhase('error')
+                setError('Could not apply daemon exposure settings.')
+              }
+            })
+          },
+          onDisconnected: () => {
+            if (current()) {
+              latestRefresh++
+              setConnectedClient(null)
+            }
+          },
+        })
+        connection.start()
+      } catch (cause) {
+        if (!current()) return
+        if (managed && recoveryAttempts > 0) scheduleRecovery()
+        else {
+          setPhase('error')
+          setError(cause instanceof Error ? cause.message : 'Could not start the daemon.')
         }
       }
-      refreshWorkspace.current = () => {
-        void refresh()
-      }
-      unsubscribeTaskState = client.subscribeTaskState(() => {
-        void refresh()
-      })
-      connection = createDaemonConnection(client, {
-        onStatus: (status, message) => {
-          if (active) {
-            setPhase(status)
-            setError(message)
-          }
-        },
-        onConnected: () => {
-          void (async () => {
-            if ('exposure' in endpoint && endpoint.exposure) {
-              const response = await client.request({
-                type: 'setDaemonExposure',
-                exposure: endpoint.exposure,
-              })
-              if (response.type !== 'exposure')
-                throw new Error('Could not apply daemon exposure settings.')
-            }
-            if (active && client.connected) {
-              setConnectedClient(client)
-              void refresh()
-            }
-          })().catch(() => {
-            if (active) {
-              setPhase('error')
-              setError('Could not apply daemon exposure settings.')
-            }
-          })
-        },
-        onDisconnected: () => {
-          latestRefresh++
-          if (active) setConnectedClient(null)
-        },
-      })
-      connection.start()
-    })().catch((cause) => {
-      if (active) {
-        setPhase('error')
-        setError(cause instanceof Error ? cause.message : 'Could not start the daemon.')
-      }
-    })
+    }
+    void connect()
     return () => {
       active = false
+      if (recoveryTimer !== undefined) clearTimeout(recoveryTimer)
       refreshWorkspace.current = null
       setConnectedClient(null)
       unsubscribeTaskState?.()
