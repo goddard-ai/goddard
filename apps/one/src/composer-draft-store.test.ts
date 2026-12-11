@@ -1,0 +1,93 @@
+import { expect, test } from 'bun:test'
+import type { WakuClient } from '@waku/client'
+import { snapshot } from 'onyxia/valtio'
+import { createComposerDraftStore } from './composer-draft-store'
+
+test('serializes writes, preserves other draft fields and keeps failed edits for retry', async () => {
+  const requests: any[] = []
+  const replies: Array<(value: unknown) => void> = []
+  let fail = false
+  const client = { request: (command: any) => {
+    requests.push(command)
+    if (command.type === 'getSettings') return Promise.resolve({ type: 'settings', settings: { composer_drafts_experiment_enabled: true } })
+    if (command.type === 'loadComposerDrafts') return Promise.resolve({ type: 'composerDrafts', drafts: { sessions: { a: { text: 'old', attachments: [{ name: 'file' }] } } } })
+    if (fail) return Promise.reject(new Error('offline'))
+    return new Promise((resolve) => replies.push(resolve))
+  } } as unknown as WakuClient
+  const store = createComposerDraftStore(client)
+  const task = { id: 'a', incognito: false }
+  await store.load()
+  store.edit(task, 'first')
+  const first = store.save(task)
+  store.edit(task, 'second')
+  expect(store.save(task)).toBe(first)
+  expect(requests.at(-1).changes[0].draft).toEqual({ text: 'first', attachments: [{ name: 'file' }] })
+  replies.shift()!({ type: 'ack' })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(requests.at(-1).changes[0].draft.text).toBe('second')
+  replies.shift()!({ type: 'ack' })
+  await first
+  expect(snapshot(store).drafts.a?.dirty).toBe(false)
+  store.edit(task, 'unsaved')
+  fail = true
+  await expect(store.save(task)).rejects.toThrow('offline')
+  expect(snapshot(store).drafts.a).toMatchObject({ draft: { text: 'unsaved' }, dirty: true, error: 'offline' })
+  fail = false
+  const retry = store.save(task)
+  replies.shift()!({ type: 'ack' })
+  await retry
+  expect(snapshot(store).drafts.a?.dirty).toBe(false)
+})
+
+test('a delayed reload cannot replace a newer edit or persist an incognito draft', async () => {
+  let resolveReload!: (value: unknown) => void
+  let reads = 0
+  let writes = 0
+  const client = { request: (command: any) => {
+    if (command.type === 'getSettings') return Promise.resolve({ type: 'settings', settings: { composer_drafts_experiment_enabled: true } })
+    if (command.type === 'loadComposerDrafts') {
+      if (++reads === 1) return Promise.resolve({ type: 'composerDrafts', drafts: { sessions: { a: { text: 'old' } } } })
+      return new Promise((resolve) => { resolveReload = resolve })
+    }
+    writes++
+    return Promise.resolve({ type: 'ack' })
+  } } as unknown as WakuClient
+  const store = createComposerDraftStore(client)
+  await store.load()
+  store.edit({ id: 'a' }, 'new')
+  const loading = store.load()
+  await Promise.resolve()
+  await Promise.resolve()
+  resolveReload({ type: 'composerDrafts', drafts: { sessions: { a: { text: 'old' } } } })
+  await loading
+  expect(snapshot(store).drafts.a?.draft.text).toBe('new')
+  store.edit({ id: 'private', incognito: true }, 'secret')
+  await store.save({ id: 'private', incognito: true })
+  expect(writes).toBe(0)
+})
+
+test('a reload started during a save does not restore the pre-save draft', async () => {
+  let resolveSave!: (value: unknown) => void
+  let resolveReload!: (value: unknown) => void
+  let reads = 0
+  const client = { request: (command: any) => {
+    if (command.type === 'getSettings') return Promise.resolve({ type: 'settings', settings: { composer_drafts_experiment_enabled: true } })
+    if (command.type === 'loadComposerDrafts') {
+      if (++reads === 1) return Promise.resolve({ type: 'composerDrafts', drafts: { sessions: { a: { text: 'old' } } } })
+      return new Promise((resolve) => { resolveReload = resolve })
+    }
+    return new Promise((resolve) => { resolveSave = resolve })
+  } } as unknown as WakuClient
+  const store = createComposerDraftStore(client)
+  await store.load()
+  store.edit({ id: 'a' }, 'new')
+  const saving = store.save({ id: 'a' })
+  const loading = store.load()
+  await Promise.resolve()
+  await Promise.resolve()
+  resolveSave({ type: 'ack' })
+  await saving
+  resolveReload({ type: 'composerDrafts', drafts: { sessions: { a: { text: 'old' } } } })
+  await loading
+  expect(snapshot(store).drafts.a).toMatchObject({ draft: { text: 'new' }, dirty: false })
+})

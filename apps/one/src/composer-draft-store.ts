@@ -1,0 +1,103 @@
+import type { AgentSession, ComposerDraft, WakuClient } from '@waku/client'
+import { proxy, readonly } from 'onyxia/valtio'
+import { loadTaskDrafts, saveTaskDraft } from './composer-drafts'
+
+type Task = Pick<AgentSession, 'id' | 'incognito'>
+type Slot = { draft: ComposerDraft; dirty: boolean; saving: boolean; error: string | null; version: number; incognito: boolean }
+type DraftState = {
+  status: 'idle' | 'loading' | 'ready' | 'disabled' | 'error'
+  error: string | null
+  drafts: Record<string, Slot>
+  load(): Promise<void>
+  edit(task: Task, text: string): void
+  save(task: Task): Promise<void>
+}
+
+/** Owns drafts for one daemon connection; the caller owns the save cadence. */
+export function createComposerDraftStore(client: WakuClient) {
+  let loadGeneration = 0
+  const saving = new Map<string, Promise<void>>()
+  const state$ = proxy<DraftState>({ status: 'idle', error: null, drafts: {}, load, edit, save })
+
+  async function load() {
+    const generation = ++loadGeneration
+    const versions = new Map(Object.entries(state$.drafts).map(([id, slot]) => [id, slot.version]))
+    state$.status = 'loading'
+    state$.error = null
+    try {
+      const result = await loadTaskDrafts(client)
+      if (generation !== loadGeneration) return
+      if (!result.enabled) {
+        state$.status = 'disabled'
+        return
+      }
+      // A delayed load cannot replace an edit or a write made while it ran.
+      const next: Record<string, Slot> = {}
+      for (const [id, draft] of result.drafts) {
+        next[id] = { draft, dirty: false, saving: false, error: null, version: 0, incognito: false }
+      }
+      for (const [id, slot] of Object.entries(state$.drafts)) {
+        if (slot.incognito || slot.dirty || slot.saving || versions.get(id) !== slot.version) next[id] = slot
+      }
+      state$.drafts = next
+      state$.status = 'ready'
+    } catch (cause) {
+      if (generation !== loadGeneration) return
+      state$.status = 'error'
+      state$.error = cause instanceof Error ? cause.message : 'Could not load drafts.'
+    }
+  }
+
+  function edit(task: Task, text: string) {
+    if (state$.status !== 'ready' && state$.status !== 'disabled') throw new Error('Drafts are not ready.')
+    let slot = state$.drafts[task.id]
+    if (!slot) {
+      slot = { draft: {}, dirty: false, saving: false, error: null, version: 0, incognito: Boolean(task.incognito) }
+      state$.drafts[task.id] = slot
+      slot = state$.drafts[task.id]!
+    }
+    if (slot.incognito !== Boolean(task.incognito)) throw new Error('Task privacy changed; reload the draft.')
+    slot.draft = { ...slot.draft, text }
+    slot.version++
+    slot.dirty = true
+    slot.error = null
+  }
+
+  function save(task: Task): Promise<void> {
+    const pending = saving.get(task.id)
+    if (pending) return pending
+    const operation = (async () => {
+      let slot = state$.drafts[task.id]
+      if (!slot || !slot.dirty || slot.incognito || task.incognito || state$.status !== 'ready') return
+      slot.saving = true
+      try {
+        while ((slot = state$.drafts[task.id]) && slot.dirty && state$.status === 'ready') {
+          const version = slot.version
+          const draft = { ...slot.draft }
+          await saveTaskDraft(client, task, draft)
+          slot = state$.drafts[task.id]
+          if (!slot) return
+          if (slot.version === version) {
+            slot.dirty = false
+            // A reload started before this acknowledgment may have observed
+            // the previous value even though the slot is now clean.
+            slot.version++
+          }
+          slot.error = null
+        }
+      } catch (cause) {
+        slot = state$.drafts[task.id]
+        if (slot) slot.error = cause instanceof Error ? cause.message : 'Could not save draft.'
+        throw cause
+      } finally {
+        slot = state$.drafts[task.id]
+        if (slot) slot.saving = false
+      }
+    })()
+    saving.set(task.id, operation)
+    void operation.finally(() => { if (saving.get(task.id) === operation) saving.delete(task.id) }).catch(() => {})
+    return operation
+  }
+
+  return readonly(state$)
+}
