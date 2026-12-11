@@ -61,9 +61,10 @@ test('a delayed reload cannot replace a newer edit or persist an incognito draft
   resolveReload({ type: 'composerDrafts', drafts: { sessions: { a: { text: 'old' } } } })
   await loading
   expect(snapshot(store).drafts.a?.draft.text).toBe('new')
+  const writesBeforePrivate = writes
   store.edit({ id: 'private', incognito: true }, 'secret')
   await store.save({ id: 'private', incognito: true })
-  expect(writes).toBe(0)
+  expect(writes).toBe(writesBeforePrivate)
 })
 
 test('a reload started during a save does not restore the pre-save draft', async () => {
@@ -90,4 +91,32 @@ test('a reload started during a save does not restore the pre-save draft', async
   resolveReload({ type: 'composerDrafts', drafts: { sessions: { a: { text: 'old' } } } })
   await loading
   expect(snapshot(store).drafts.a).toMatchObject({ draft: { text: 'new' }, dirty: false })
+})
+
+test('reconnect keeps a pending edit and retries it on the new connection', async () => {
+  let rejectSave!: (error: Error) => void
+  const oldClient = { request: (command: any) => {
+    if (command.type === 'getSettings') return Promise.resolve({ type: 'settings', settings: { composer_drafts_experiment_enabled: true } })
+    if (command.type === 'loadComposerDrafts') return Promise.resolve({ type: 'composerDrafts', drafts: { sessions: {} } })
+    return new Promise((_, reject) => { rejectSave = reject })
+  } } as unknown as WakuClient
+  const writes: any[] = []
+  const newClient = { request: async (command: any) => {
+    if (command.type === 'getSettings') return { type: 'settings', settings: { composer_drafts_experiment_enabled: true } }
+    if (command.type === 'loadComposerDrafts') return { type: 'composerDrafts', drafts: { sessions: {} } }
+    writes.push(command)
+    return { type: 'ack' }
+  } } as unknown as WakuClient
+  const store = createComposerDraftStore(oldClient)
+  await store.load()
+  store.edit({ id: 'a' }, 'keep this')
+  const pending = store.save({ id: 'a' })
+  store.setClient(null)
+  store.setClient(newClient)
+  await store.load()
+  rejectSave(new Error('disconnected'))
+  await expect(pending).rejects.toThrow('disconnected')
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(writes[0]?.changes[0].draft.text).toBe('keep this')
+  expect(snapshot(store).drafts.a?.dirty).toBe(false)
 })

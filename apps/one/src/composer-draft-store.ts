@@ -8,24 +8,36 @@ type DraftState = {
   status: 'idle' | 'loading' | 'ready' | 'disabled' | 'error'
   error: string | null
   drafts: Record<string, Slot>
+  setClient(client: WakuClient | null): void
   load(): Promise<void>
   edit(task: Task, text: string): void
   save(task: Task): Promise<void>
 }
 
 /** Owns drafts for one daemon connection; the caller owns the save cadence. */
-export function createComposerDraftStore(client: WakuClient) {
+export function createComposerDraftStore(initialClient: WakuClient | null = null) {
+  let client = initialClient
   let loadGeneration = 0
   const saving = new Map<string, Promise<void>>()
-  const state$ = proxy<DraftState>({ status: 'idle', error: null, drafts: {}, load, edit, save })
+  const state$ = proxy<DraftState>({ status: 'idle', error: null, drafts: {}, setClient, load, edit, save })
+
+  function setClient(next: WakuClient | null) {
+    if (client === next) return
+    client = next
+    loadGeneration++
+    state$.status = 'idle'
+    state$.error = null
+  }
 
   async function load() {
+    const currentClient = client
+    if (!currentClient) return
     const generation = ++loadGeneration
     const versions = new Map(Object.entries(state$.drafts).map(([id, slot]) => [id, slot.version]))
     state$.status = 'loading'
     state$.error = null
     try {
-      const result = await loadTaskDrafts(client)
+      const result = await loadTaskDrafts(currentClient)
       if (generation !== loadGeneration) return
       if (!result.enabled) {
         state$.status = 'disabled'
@@ -41,6 +53,9 @@ export function createComposerDraftStore(client: WakuClient) {
       }
       state$.drafts = next
       state$.status = 'ready'
+      for (const [id, slot] of Object.entries(state$.drafts)) {
+        if (slot.dirty && !slot.incognito) void save({ id }).catch(() => {})
+      }
     } catch (cause) {
       if (generation !== loadGeneration) return
       state$.status = 'error'
@@ -66,15 +81,17 @@ export function createComposerDraftStore(client: WakuClient) {
   function save(task: Task): Promise<void> {
     const pending = saving.get(task.id)
     if (pending) return pending
+    const saveClient = client
     const operation = (async () => {
+      const currentClient = saveClient
       let slot = state$.drafts[task.id]
-      if (!slot || !slot.dirty || slot.incognito || task.incognito || state$.status !== 'ready') return
+      if (!currentClient || !slot || !slot.dirty || slot.incognito || task.incognito || state$.status !== 'ready') return
       slot.saving = true
       try {
-        while ((slot = state$.drafts[task.id]) && slot.dirty && state$.status === 'ready') {
+        while ((slot = state$.drafts[task.id]) && slot.dirty && state$.status === 'ready' && client === currentClient) {
           const version = slot.version
           const draft = { ...slot.draft }
-          await saveTaskDraft(client, task, draft)
+          await saveTaskDraft(currentClient, task, draft)
           slot = state$.drafts[task.id]
           if (!slot) return
           if (slot.version === version) {
@@ -95,7 +112,13 @@ export function createComposerDraftStore(client: WakuClient) {
       }
     })()
     saving.set(task.id, operation)
-    void operation.finally(() => { if (saving.get(task.id) === operation) saving.delete(task.id) }).catch(() => {})
+    void operation.finally(() => {
+      if (saving.get(task.id) !== operation) return
+      saving.delete(task.id)
+      if (client !== saveClient && state$.status === 'ready' && state$.drafts[task.id]?.dirty) {
+        void save(task).catch(() => {})
+      }
+    }).catch(() => {})
     return operation
   }
 

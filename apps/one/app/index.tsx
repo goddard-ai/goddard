@@ -6,6 +6,8 @@ import { createTranscriptStore } from '../src/transcript-store'
 import { createDaemonConnection } from '../src/daemon-connection'
 import { externalDaemonConfig } from '../src/daemon-config'
 import { sidebarTaskVisible } from '../src/sidebar-tasks'
+import { createComposerDraftStore } from '../src/composer-draft-store'
+import { Composer } from '../src/composer'
 import { TranscriptView } from '../src/transcript-view'
 import type { SavedTranscript } from '../src/transcript-data'
 import type { TranscriptPosition } from '../src/transcript-position'
@@ -42,9 +44,15 @@ export default function Home() {
   const [workspaceError, setWorkspaceError] = useState<string | null>(null)
   const [connectedClient, setConnectedClient] = useState<WakuClient | null>(null)
   const transcript$ = useMemo(createTranscriptStore, [])
+  const drafts$ = useMemo(() => createComposerDraftStore(), [])
   const transcript = useSnapshot(transcript$)
   const positions = useRef(new Map<string, TranscriptPosition>())
   const refreshWorkspace = useRef<(() => void) | null>(null)
+
+  useEffect(() => {
+    drafts$.setClient(connectedClient)
+    if (connectedClient) void drafts$.load()
+  }, [connectedClient, drafts$])
 
   useEffect(() => {
     if (daemonConfig.kind !== 'external') {
@@ -203,6 +211,7 @@ export default function Home() {
             <div className="empty-title">Select a task</div>
           )}
         </div>}
+        {selectedTask && <Composer key={selectedTask.id} task={selectedTask} store={drafts$} />}
       </section>
     </main>
   )
