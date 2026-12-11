@@ -1,8 +1,8 @@
-import type { ActivityItem, Message } from '@waku/client'
+import type { ActivityItem, Message, PayloadDescriptor } from '@waku/client'
 import type { SavedTranscript } from './transcript-data'
 
 export type TranscriptRow =
-  | { kind: 'message'; key: string; message: Message; partial: boolean }
+  | { kind: 'message'; key: string; message: Message; partial: boolean; payload?: PayloadDescriptor }
   | { kind: 'activity'; key: string; activity: ActivityItem }
   | { kind: 'reasoning'; key: string; content: string }
 
@@ -10,9 +10,13 @@ export function transcriptRows(data: SavedTranscript): TranscriptRow[] {
   if (data.kind === 'window') {
     return data.window.entries.flatMap((entry): TranscriptRow[] => {
       if (entry.data.kind === 'activity') return [{ kind: 'activity', key: `activity-${entry.data.activity.id}`, activity: entry.data.activity }]
-      const { message, contentWindow } = entry.data
+      const { message, payloads } = entry.data
       if (message.hidden) return []
-      return [{ kind: 'message', key: `message-${message.id}`, message, partial: Boolean(contentWindow && contentWindow.offset + contentWindow.len < contentWindow.total) }]
+      const field = message.display_content != null ? 'displayContent' : 'content'
+      const payload = payloads?.find((descriptor) => descriptor.field === field)
+      const text = message.display_content ?? message.content
+      const partial = Boolean(payload && new TextEncoder().encode(text).length < payload.bytes)
+      return [{ kind: 'message', key: `message-${message.id}`, message, partial, payload }]
     })
   }
   const { messages, transcript_blocks: blocks } = data.session

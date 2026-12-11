@@ -12,7 +12,7 @@ test('preserves legacy activity anchors and hides internal prompts', () => {
 
 test('marks a bounded message as partial', () => {
   const data = { kind: 'window', window: { entries: [{ data: {
-    kind: 'message', message: { id: 'a' }, contentWindow: { offset: 0, len: 10, total: 20 },
+    kind: 'message', message: { id: 'a', content: '1234567890' }, payloads: [{ field: 'content', bytes: 20 }],
   } }] } } as unknown as SavedTranscript
   expect(transcriptRows(data)[0]).toMatchObject({ kind: 'message', partial: true })
 })

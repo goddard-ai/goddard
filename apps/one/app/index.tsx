@@ -176,7 +176,7 @@ export default function Home() {
           {selectedTask ? taskTitle(selectedTask.title, selectedTask.auto_title) : ''}
         </header>
         {selectedTask && transcript.taskId === selectedTaskId && transcript.data && connectedClient && phase === 'connected' && !error ? (
-          <TranscriptView key={selectedTaskId} data={transcript.data as SavedTranscript} loadingEarlier={transcript.loadingEarlier} error={transcript.error} onEarlier={() => { void transcript$.earlier(connectedClient) }} />
+          <TranscriptView key={selectedTaskId} data={transcript.data as SavedTranscript} loadingEarlier={transcript.loadingEarlier} error={transcript.error} onEarlier={() => { void transcript$.earlier(connectedClient) }} loadingPayload={transcript.loadingPayload} onMoreMessage={(id) => { void transcript$.moreMessage(connectedClient, id) }} />
         ) : <div className="empty-state" role="status">
           {phase === 'unconfigured' ? (
             <>

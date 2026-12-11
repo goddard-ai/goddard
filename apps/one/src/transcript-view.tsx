@@ -5,11 +5,13 @@ import { useCallback, useMemo } from 'react'
 import type { SavedTranscript } from './transcript-data'
 import { transcriptRows, type TranscriptRow } from './transcript-rows'
 
-export function TranscriptView({ data, onEarlier, loadingEarlier, error }: {
+export function TranscriptView({ data, onEarlier, loadingEarlier, error, onMoreMessage, loadingPayload }: {
   data: SavedTranscript
   onEarlier: () => void
   loadingEarlier: boolean
   error: string | null
+  onMoreMessage: (id: string) => void
+  loadingPayload: string | null
 }) {
   const rows = useMemo(() => transcriptRows(data), [data])
   const renderRow = useCallback((row: TranscriptRow) => {
@@ -18,9 +20,11 @@ export function TranscriptView({ data, onEarlier, loadingEarlier, error }: {
     const content = atomVisibleText(row.message.display_content ?? row.message.content)
     return <div className={`transcript-row transcript-row-${row.message.role}`}>
       <div className="transcript-message"><Markdown source={content} /></div>
-      {row.partial && <div className="transcript-activity">More message content is not yet loaded.</div>}
+      {row.partial && (row.payload?.available
+        ? <button className="retry-button" type="button" disabled={loadingPayload !== null} onClick={() => onMoreMessage(row.message.id)}>{loadingPayload === row.message.id ? 'Loading…' : 'Load more'}</button>
+        : <div className="transcript-activity">More message content is unavailable.</div>)}
     </div>
-  }, [])
+  }, [onMoreMessage, loadingPayload])
   const hasEarlier = data.kind === 'window' && data.window.hasMoreBefore
   return <VirtualList
     items={rows}
