@@ -424,6 +424,10 @@ command_palette.undo_archive:
   en: Undo last archive
 command_palette.undo_archive_count:
   en: "%{count} tasks"
+command_palette.enable_automatic_voice_briefings:
+  en: Enable automatic voice briefings
+command_palette.disable_automatic_voice_briefings:
+  en: Disable automatic voice briefings
 command_palette.generate_voice_briefing:
   en: Generate voice briefing for last turn
 command_palette.cancel_voice_briefing:

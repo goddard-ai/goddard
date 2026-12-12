@@ -295,6 +295,7 @@ enum PaletteAction {
     ToggleRush(Uuid),
     GenerateVoiceBriefing,
     CancelVoiceBriefing,
+    ToggleAutomaticVoiceBriefings,
     ToggleUsage,
     CheckForUpdates,
     CollapseSidebarGroups,
@@ -3388,6 +3389,22 @@ impl Waku {
                 None,
                 PaletteAction::ToggleRush(session.id),
                 "rush current task fast priority attention stop disable",
+                next(),
+            ));
+        }
+
+        if self.state.voice_briefing_enabled {
+            commands.push(CommandPaletteItem::command(
+                PaletteSection::Commands,
+                tr!(if self.state.voice_briefing_autoplay {
+                    "command_palette.disable_automatic_voice_briefings"
+                } else {
+                    "command_palette.enable_automatic_voice_briefings"
+                }),
+                "icons/headphones.svg",
+                None,
+                PaletteAction::ToggleAutomaticVoiceBriefings,
+                "toggle enable disable automatic voice briefings autoplay audio speech",
                 next(),
             ));
         }
@@ -6925,6 +6942,9 @@ impl Waku {
                 }
             }
             PaletteAction::ToggleRush(session_id) => self.toggle_rush(session_id, cx),
+            PaletteAction::ToggleAutomaticVoiceBriefings => {
+                self.set_voice_briefing_autoplay(!self.state.voice_briefing_autoplay, cx);
+            }
             PaletteAction::GenerateVoiceBriefing => {
                 if let Some(session_id) = self.state.selected_session
                     && let Some(message_id) = self.voice_briefing_last_reply(session_id)

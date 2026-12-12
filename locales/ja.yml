@@ -220,6 +220,8 @@ command_palette.go_to_next_unread_completion: 次の未読の完了タスクへ�
 command_palette.mark_all_tasks_read: すべてのタスクを既読にする
 command_palette.undo_archive: 直前のアーカイブを元に戻す
 command_palette.undo_archive_count: "%{count} 件のタスク"
+command_palette.enable_automatic_voice_briefings: 音声ブリーフィングの自動再生を有効にする
+command_palette.disable_automatic_voice_briefings: 音声ブリーフィングの自動再生を無効にする
 command_palette.generate_voice_briefing: 前のターンの音声ブリーフィングを生成
 command_palette.cancel_voice_briefing: 音声ブリーフィングの生成をキャンセル
 command_palette.show_sidebar: サイドバーを表示

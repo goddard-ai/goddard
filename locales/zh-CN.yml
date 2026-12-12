@@ -219,6 +219,8 @@ command_palette.go_to_next_unread_completion: 前往下一个未读完成的任�
 command_palette.mark_all_tasks_read: 将所有任务标记为已读
 command_palette.undo_archive: 撤销上次归档
 command_palette.undo_archive_count: "%{count} 个任务"
+command_palette.enable_automatic_voice_briefings: 启用自动语音简报
+command_palette.disable_automatic_voice_briefings: 禁用自动语音简报
 command_palette.generate_voice_briefing: 为上一轮生成语音简报
 command_palette.cancel_voice_briefing: 取消语音简报生成
 command_palette.show_sidebar: 显示侧边栏

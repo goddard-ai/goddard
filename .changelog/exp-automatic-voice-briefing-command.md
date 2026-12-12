@@ -1,0 +1,1 @@
+- Enable or disable automatic voice briefings from the command palette.

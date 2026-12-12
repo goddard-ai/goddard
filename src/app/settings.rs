@@ -9271,7 +9271,7 @@ impl Waku {
         cx.notify();
     }
 
-    fn set_voice_briefing_autoplay(&mut self, autoplay: bool, cx: &mut Context<Self>) {
+    pub(super) fn set_voice_briefing_autoplay(&mut self, autoplay: bool, cx: &mut Context<Self>) {
         self.state.voice_briefing_autoplay = autoplay;
         if !autoplay {
             self.voice_briefing_sleep_slider.cancel();
