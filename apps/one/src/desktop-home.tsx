@@ -2501,6 +2501,30 @@ export default function Home() {
           tasks={taskState?.sessions ?? []}
           projects={allOrdinaryProjects}
           allProjects={projects}
+          sidebarTaskIds={
+            new Set(
+              [
+                ...(collapsedGroups.has('pinned') ? [] : pinnedTasks),
+                ...(sidebarGrouping === 'date'
+                  ? [
+                      ...dateGroups.flatMap((group, index) =>
+                        collapsedGroups.has(`date:${index}`) ? [] : group.tasks,
+                      ),
+                      ...(dormantCollapsed ? [] : dormantTasks),
+                    ]
+                  : [
+                      ...ordinaryProjects.flatMap((project) =>
+                        collapsedGroups.has(`project:${project.id}`)
+                          ? []
+                          : projectRows(project.id, tasksByProject.get(project.id) ?? []).tasks,
+                      ),
+                      ...(focusedProject || collapsedGroups.has('projectless')
+                        ? []
+                        : projectlessGroup.tasks),
+                    ]),
+              ].map((task) => task.id),
+            )
+          }
           client={connectedClient}
           focusedProject={focusedProject?.id ?? null}
           onClose={() => setCommandPaletteOpen(false)}

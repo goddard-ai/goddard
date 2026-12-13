@@ -12,6 +12,8 @@ type Entry = {
   detail?: string
   rank: number
   recency: number
+  exact?: boolean
+  inSidebar?: boolean
   run: () => void
 }
 
@@ -20,6 +22,7 @@ export function CommandPalette({
   tasks,
   projects,
   allProjects,
+  sidebarTaskIds,
   client,
   focusedProject,
   onClose,
@@ -30,6 +33,7 @@ export function CommandPalette({
   tasks: readonly AgentSession[]
   projects: readonly Project[]
   allProjects: readonly Project[]
+  sidebarTaskIds: ReadonlySet<string>
   client: WakuClient | null
   focusedProject: string | null
   onClose: () => void
@@ -40,6 +44,7 @@ export function CommandPalette({
   const [query, setQuery] = useState('')
   const [mode, setMode] = useState<'main' | 'focus'>('main')
   const [selected, setSelected] = useState(0)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
   const [matches, setMatches] = useState<SessionMessageMatch[]>([])
   const [matchesQuery, setMatchesQuery] = useState('')
   const [searchError, setSearchError] = useState<string | null>(null)
@@ -58,6 +63,23 @@ export function CommandPalette({
     (!focusedProject || task.project_id === focusedProject) &&
     (!parsed.projects.length || projectIds.has(task.project_id)) &&
     (!parsed.statuses.length || parsed.statuses.includes(task.status))
+  const normalizedNeedle = parsed.text.trim().toLowerCase()
+  const matchesTitle = (task: AgentSession) => {
+    const title = (
+      task.title.trim() && task.title !== 'New task'
+        ? task.title
+        : task.auto_title?.trim() || 'New Task'
+    )
+      .trim()
+      .toLowerCase()
+    return (
+      normalizedNeedle.length > 0 &&
+      (title === normalizedNeedle ||
+        ([...normalizedNeedle].filter((character) => !/\s/.test(character)).length >= 3 &&
+          title.includes(normalizedNeedle)))
+    )
+  }
+  const hasTitleMatches = tasks.some((task) => taskAllowed(task) && matchesTitle(task))
   const searchableIds = tasks
     .filter(taskAllowed)
     .map((task) => task.id)
@@ -71,7 +93,8 @@ export function CommandPalette({
     if (
       !client ||
       mode !== 'main' ||
-      parsed.text.trim().length < 2 ||
+      !normalizedNeedle ||
+      hasTitleMatches ||
       !searchableIds ||
       parsed.limit === 0
     ) {
@@ -109,7 +132,16 @@ export function CommandPalette({
       active = false
       clearTimeout(timer)
     }
-  }, [client, query, mode, searchableIds, parsed.text, parsed.limit, parsed.scope])
+  }, [
+    client,
+    query,
+    mode,
+    searchableIds,
+    normalizedNeedle,
+    hasTitleMatches,
+    parsed.limit,
+    parsed.scope,
+  ])
   const results = useMemo(() => {
     const entries: Entry[] = []
     const add = (
@@ -137,6 +169,7 @@ export function CommandPalette({
         setMode('focus')
         setQuery('')
         setSelected(0)
+        setSelectedId(null)
       })
       if (focusedProject)
         add('unfocus-project', 'Unfocus project', undefined, 0, () => {
@@ -144,7 +177,7 @@ export function CommandPalette({
           onClose()
         })
       for (const task of tasks) {
-        if (!taskAllowed(task)) continue
+        if (!taskAllowed(task) || !matchesTitle(task)) continue
         const title =
           task.title.trim() && task.title !== 'New task'
             ? task.title
@@ -159,6 +192,8 @@ export function CommandPalette({
               .filter(Boolean)
               .join(' · '),
             rank,
+            exact: title.trim().toLowerCase() === normalizedNeedle,
+            inSidebar: sidebarTaskIds.has(task.id),
             recency: sidebarTaskTimestamp(task),
             run: () => {
               onSelectTask(task.id)
@@ -167,7 +202,7 @@ export function CommandPalette({
           })
       }
     }
-    if (mode === 'main') {
+    if (mode === 'main' && !hasTitleMatches) {
       for (const match of matchesQuery === query.trim() ? matches : []) {
         const task = tasks.find((candidate) => candidate.id === match.session_id)
         if (!task || !taskAllowed(task)) continue
@@ -180,6 +215,7 @@ export function CommandPalette({
           label: title,
           detail: `${task.archived_at != null ? 'Archived · ' : ''}${match.source === 'user' ? 'You' : 'Agent'}: ${match.snippet}`,
           rank: match.relevance ?? 0,
+          inSidebar: sidebarTaskIds.has(task.id),
           recency: match.session_updated_at ?? sidebarTaskTimestamp(task),
           run: () => {
             onSelectTask(task.id, match.message_id)
@@ -188,7 +224,18 @@ export function CommandPalette({
         })
       }
     }
-    const sorted = entries.sort((a, b) => b.rank - a.rank || b.recency - a.recency)
+    const sorted = entries.sort((a, b) => {
+      const aTask = a.id.startsWith('task:') || a.id.startsWith('message:')
+      const bTask = b.id.startsWith('task:') || b.id.startsWith('message:')
+      if (aTask && bTask)
+        return (
+          Number(!!b.exact) - Number(!!a.exact) ||
+          Number(!!b.inSidebar) - Number(!!a.inSidebar) ||
+          (a.exact && b.exact ? 0 : b.rank - a.rank) ||
+          b.recency - a.recency
+        )
+      return b.rank - a.rank || b.recency - a.recency
+    })
     if (mode !== 'main' || parsed.limit == null) return sorted.slice(0, 60)
     let taskCount = 0
     return sorted
@@ -206,6 +253,9 @@ export function CommandPalette({
     tasks,
     projects,
     allProjects,
+    sidebarTaskIds,
+    hasTitleMatches,
+    normalizedNeedle,
     parsed,
     focusedProject,
     onClose,
@@ -213,7 +263,10 @@ export function CommandPalette({
     onFocusProject,
     onNewTask,
   ])
-  const index = Math.min(selected, Math.max(0, results.length - 1))
+  const matchedIndex =
+    selectedId == null ? -1 : results.findIndex((entry) => entry.id === selectedId)
+  const index =
+    matchedIndex >= 0 ? matchedIndex : selectedId ? 0 : Math.min(selected, Math.max(0, results.length - 1))
   return (
     <div className={styles.overlay} onClick={onClose}>
       <section
@@ -230,13 +283,16 @@ export function CommandPalette({
               setMode('main')
               setQuery('')
               setSelected(0)
+              setSelectedId(null)
             } else onClose()
           } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
             event.preventDefault()
-            if (results.length)
-              setSelected(
-                (index + (event.key === 'ArrowDown' ? 1 : results.length - 1)) % results.length,
-              )
+            if (results.length) {
+              const next =
+                (index + (event.key === 'ArrowDown' ? 1 : results.length - 1)) % results.length
+              setSelected(next)
+              setSelectedId(results[next]?.id ?? null)
+            }
           } else if (event.key === 'Enter') {
             event.preventDefault()
             results[index]?.run()
@@ -256,6 +312,7 @@ export function CommandPalette({
           onValueChange={(value) => {
             setQuery(value)
             setSelected(0)
+            setSelectedId(null)
           }}
         />
         <div role="listbox" aria-label="Search results" className={styles.list}>
@@ -266,7 +323,10 @@ export function CommandPalette({
               aria-selected={index === position}
               className={styles.row}
               key={entry.id}
-              onMouseEnter={() => setSelected(position)}
+              onMouseEnter={() => {
+                setSelected(position)
+                setSelectedId(entry.id)
+              }}
               onClick={entry.run}
             >
               <span>{entry.label}</span>
