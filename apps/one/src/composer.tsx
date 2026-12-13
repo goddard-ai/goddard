@@ -22,6 +22,7 @@ export function Composer({
   client,
   focusRequest,
   onFocusHandled,
+  enterSteers = false,
 }: {
   task: AgentSession
   store: Store
@@ -37,6 +38,7 @@ export function Composer({
   draftProjectId?: string
   focusRequest?: number
   onFocusHandled?: (sequence: number) => void
+  enterSteers?: boolean
 }) {
   const state = useSnapshot(store)
   const sending = Boolean(state.sending[task.id])
@@ -166,7 +168,7 @@ export function Composer({
             )
               return
             event.preventDefault()
-            void submit(event.metaKey || event.ctrlKey)
+            void submit(Boolean(event.metaKey || event.ctrlKey) !== enterSteers)
           }}
           onValueChange={(text) => {
             store.edit(draftTarget, text)

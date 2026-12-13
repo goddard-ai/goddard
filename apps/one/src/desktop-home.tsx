@@ -41,6 +41,7 @@ import { pickAttachments } from './attachments'
 import { createManagedDaemon } from './managed-daemon'
 import { createMacDaemonHost } from './managed-daemon-host.macos'
 import { readMacDaemonSettings } from './managed-daemon-settings.macos'
+import { readMacComposerEnterSteers } from './composer-preferences.macos'
 import { ModelOptions } from './model-options'
 import { TranscriptView } from './transcript-view'
 import type { SavedTranscript } from './transcript-data'
@@ -98,6 +99,7 @@ function TaskRow({
 }
 
 export default function Home() {
+  const [enterSteers, setEnterSteers] = useState(false)
   const imageViewerOpen = useImageViewerOpen()
   const [retryCount, setRetryCount] = useState(0)
   const [phase, setPhase] = useState<ConnectionPhase>(
@@ -172,6 +174,10 @@ export default function Home() {
     [live$, checkpoints],
   )
   const followUps = useSnapshot(followUps$)
+
+  useEffect(() => {
+    setEnterSteers(readMacComposerEnterSteers())
+  }, [])
 
   useEffect(() => {
     checkpoints.setClient(connectedClient)
@@ -995,6 +1001,7 @@ export default function Home() {
         {selectedTask && (
           <Composer
             client={connectedClient}
+            enterSteers={enterSteers}
             key={selectedTask.id}
             task={selectedTask}
             focusRequest={
