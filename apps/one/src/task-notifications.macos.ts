@@ -8,6 +8,26 @@ type Preferences = { notifyTurnFinished: boolean; notifyWaitingInput: boolean }
 export function createTaskNotifications(preferences: () => Preferences, daemonIdentity: string) {
   let previous: Map<string, AgentSession['status']> | undefined
   let generation = 0
+  let permissionRequest: Promise<boolean> | undefined
+  function ensurePermission(): Promise<boolean> {
+    if (permissionRequest) return permissionRequest
+    const request = (async () => {
+      const current = await One.Notifications.getPermissions()
+      if (current.granted) return true
+      if (current.status !== 'undetermined' || !current.canAskAgain) return false
+      const result = await One.Notifications.requestPermissions({
+        ios: { allowAlert: true, allowSound: true },
+      })
+      return result.granted
+    })()
+    permissionRequest = request
+    void request
+      .finally(() => {
+        if (permissionRequest === request) permissionRequest = undefined
+      })
+      .catch(() => {})
+    return request
+  }
   function reset() {
     previous = undefined
     generation++
@@ -28,10 +48,15 @@ export function createTaskNotifications(preferences: () => Preferences, daemonId
       const request = generation
       void (async () => {
         const app = await NSApplication.shared
-        if (await app.isActive) return
-        const permission = await One.Notifications.getPermissions()
         if (
-          !permission.granted ||
+          (await app.isActive) ||
+          request !== generation ||
+          previous?.get(task.id) !== task.status
+        )
+          return
+        const granted = await ensurePermission()
+        if (
+          !granted ||
           request !== generation ||
           previous?.get(task.id) !== task.status ||
           (waiting ? !preferences().notifyWaitingInput : !preferences().notifyTurnFinished) ||
