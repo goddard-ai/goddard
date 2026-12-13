@@ -1,15 +1,16 @@
 import type { PayloadDescriptor, ReasoningBlock, WakuClient } from '@waku/client'
 import { utf8Length } from './utf8'
 
-/** Read a complete reasoning record before exposing it to the transcript. */
-export async function readReasoningPayload(
+/** Read a complete structured activity record before exposing it to the transcript. */
+export async function readStructuredActivityPayload(
   client: WakuClient,
   sessionId: string,
   entryId: string,
   descriptor: PayloadDescriptor,
-): Promise<ReasoningBlock> {
-  if (descriptor.field !== 'reasoning' || !descriptor.available || descriptor.truncated)
-    throw new Error('Reasoning content is unavailable.')
+  field: 'reasoning' | 'fileChanges' | 'imageUrls',
+): Promise<unknown> {
+  if (descriptor.field !== field || !descriptor.available || descriptor.truncated)
+    throw new Error('Activity content is unavailable.')
   let content = ''
   let offset = 0
   while (offset < descriptor.bytes) {
@@ -18,18 +19,18 @@ export async function readReasoningPayload(
       request: {
         sessionId,
         entryId,
-        field: 'reasoning',
+        field,
         expectedRevision: descriptor.revision,
         offset,
         limit: 65536,
       },
     })
-    if (response.type !== 'transcriptPayload') throw new Error('Invalid reasoning payload.')
+    if (response.type !== 'transcriptPayload') throw new Error('Invalid activity payload.')
     const payload = response.payload
     const end = offset + utf8Length(payload.content)
     if (
       payload.entryId !== entryId ||
-      payload.field !== 'reasoning' ||
+      payload.field !== field ||
       payload.stale ||
       payload.unavailable ||
       payload.revision !== descriptor.revision ||
@@ -39,7 +40,7 @@ export async function readReasoningPayload(
       end > descriptor.bytes ||
       payload.complete !== (end === descriptor.bytes)
     )
-      throw new Error('Reasoning content changed or is unavailable.')
+      throw new Error('Activity content changed or is unavailable.')
     content += payload.content
     offset = end
   }
@@ -47,8 +48,24 @@ export async function readReasoningPayload(
   try {
     value = JSON.parse(content)
   } catch {
-    throw new Error('Invalid reasoning payload.')
+    throw new Error('Invalid activity payload.')
   }
+  return value
+}
+
+export async function readReasoningPayload(
+  client: WakuClient,
+  sessionId: string,
+  entryId: string,
+  descriptor: PayloadDescriptor,
+): Promise<ReasoningBlock> {
+  const value = await readStructuredActivityPayload(
+    client,
+    sessionId,
+    entryId,
+    descriptor,
+    'reasoning',
+  )
   if (!value || typeof value !== 'object') throw new Error('Invalid reasoning payload.')
   const record = value as Partial<ReasoningBlock>
   if (
