@@ -437,6 +437,22 @@ export function createLiveRuntimeStore(onSettled: () => void) {
 
     observer = createTaskObserver(client, {
       onEvent: handleEvent,
+      onRuntimeRetired: () => {
+        if (visit !== currentVisit) return
+        snapshotGeneration++
+        handoff?.stop()
+        handoff = undefined
+        connection = undefined
+        state$.runtimeId = null
+        state$.live = null
+        state$.permission = null
+        state$.daemonRequest = null
+        state$.userInput = null
+        state$.loadingEarlier = false
+        state$.loadingPayload = null
+        state$.supportsUserInputActions = false
+        state$.supportsSteer = false
+      },
       onRuntime: (runtimeId, supports, supportsSteer) => {
         if (visit !== currentVisit) return
         if (connection?.runtimeId === runtimeId || !connection) {

@@ -3,6 +3,7 @@ import type { SequencedEvent, WakuClient } from '@waku/client'
 type ObserverOptions = {
   onEvent: (event: SequencedEvent) => void
   onError: (error: Error) => void
+  onRuntimeRetired?: () => void
   onRuntime?: (runtimeId: string, supportsUserInputActions: boolean, supportsSteer: boolean) => void
 }
 
@@ -52,6 +53,7 @@ export function createTaskObserver(client: WakuClient, options: ObserverOptions)
 
   async function select(
     task: string | null,
+    replacements = 0,
   ): Promise<'attached' | 'idle' | 'unsupported' | 'superseded'> {
     const request = ++selection
     release()
@@ -102,7 +104,11 @@ export function createTaskObserver(client: WakuClient, options: ObserverOptions)
         throw new Error('The daemon returned an invalid runtime attachment.')
       if (current.runtimeId !== entry.runtime) {
         release()
-        return 'idle'
+        options.onRuntimeRetired?.()
+        if (!current.runtimeId) return 'idle'
+        if (replacements >= 3)
+          throw new Error('The task runtime changed repeatedly. Retry attachment.')
+        return select(task, replacements + 1)
       }
       options.onRuntime?.(entry.runtime, current.supportsUserInputActions, current.supportsSteer)
       return 'attached'
