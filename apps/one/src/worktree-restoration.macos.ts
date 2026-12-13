@@ -1,6 +1,10 @@
 import { FileManager } from 'one/macos/Foundation'
 import type { AgentSession, Project, WakuClient } from '@waku/client'
 
+export function localWorkspaceExists(path: string): boolean {
+  return FileManager.default.fileExistsAtPath(path)
+}
+
 /** Recreate a missing local worktree using its archive or latest turn snapshot. */
 export async function restoreMissingWorktree(
   client: WakuClient,

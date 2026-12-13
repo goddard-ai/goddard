@@ -51,8 +51,9 @@ export function CommandPalette({
       .filter((id): id is string => id != null),
   )
   const taskAllowed = (task: AgentSession) =>
-    parsed.scope !== 'archived' &&
-    sidebarTaskVisible(task) &&
+    sidebarTaskVisible({ ...task, archived_at: null }) &&
+    (parsed.scope === 'any' ||
+      (parsed.scope === 'archived' ? task.archived_at != null : task.archived_at == null)) &&
     !task.boss_managed &&
     (!focusedProject || task.project_id === focusedProject) &&
     (!parsed.projects.length || projectIds.has(task.project_id)) &&
@@ -84,7 +85,7 @@ export function CommandPalette({
           type: 'searchSessionMessages',
           query: text,
           limit: Math.min(parsed.limit ?? 40, 200),
-          scope: 'active',
+          scope: parsed.scope ?? 'active',
           sessionIds: searchableIds.split(','),
         })
         .then((response) => {
@@ -108,7 +109,7 @@ export function CommandPalette({
       active = false
       clearTimeout(timer)
     }
-  }, [client, query, mode, searchableIds, parsed.text, parsed.limit])
+  }, [client, query, mode, searchableIds, parsed.text, parsed.limit, parsed.scope])
   const results = useMemo(() => {
     const entries: Entry[] = []
     const add = (
@@ -154,7 +155,9 @@ export function CommandPalette({
           entries.push({
             id: `task:${task.id}`,
             label: title,
-            detail: project?.name,
+            detail: [task.archived_at != null ? 'Archived' : null, project?.name]
+              .filter(Boolean)
+              .join(' · '),
             rank,
             recency: sidebarTaskTimestamp(task),
             run: () => {
@@ -175,7 +178,7 @@ export function CommandPalette({
         entries.push({
           id: `message:${match.message_id}`,
           label: title,
-          detail: `${match.source === 'user' ? 'You' : 'Agent'}: ${match.snippet}`,
+          detail: `${task.archived_at != null ? 'Archived · ' : ''}${match.source === 'user' ? 'You' : 'Agent'}: ${match.snippet}`,
           rank: match.relevance ?? 0,
           recency: match.session_updated_at ?? sidebarTaskTimestamp(task),
           run: () => {
@@ -270,11 +273,6 @@ export function CommandPalette({
               {entry.detail && <span className={styles.detail}>{entry.detail}</span>}
             </button>
           ))}
-          {mode === 'main' && parsed.scope && parsed.scope !== 'active' && (
-            <div className={styles.empty} role="status">
-              Archived task search is not available yet.
-            </div>
-          )}
           {searching && (
             <div className={styles.empty} role="status">
               Searching…

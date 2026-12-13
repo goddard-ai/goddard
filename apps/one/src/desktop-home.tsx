@@ -22,7 +22,7 @@ import { useSnapshot } from 'onyxia/valtio'
 import { createTranscriptStore } from './transcript-store'
 import { createDaemonConnection } from './daemon-connection'
 import { externalDaemonConfig } from './daemon-config'
-import { restoreMissingWorktree } from './worktree-restoration.macos'
+import { localWorkspaceExists, restoreMissingWorktree } from './worktree-restoration.macos'
 import {
   sidebarDateGroup,
   sidebarOlderTasks,
@@ -1462,6 +1462,113 @@ export default function Home() {
     }
   }
 
+  async function openPaletteTask(id: string, messageId?: string) {
+    const client = connectedClientRef.current
+    const selected = taskState?.sessions.find((task) => task.id === id)
+    if (!client || !selected) return
+    const version = ++navigationVersion.current
+    if (selected.archived_at != null) {
+      try {
+        const fresh = await readTaskState(client)
+        const task = fresh.sessions.find((candidate) => candidate.id === id)
+        if (
+          !task ||
+          task.archived_at == null ||
+          task.metadata_revision !== selected.metadata_revision ||
+          task.boss_managed
+        )
+          throw new Error('The task changed elsewhere. Refresh before restoring it.')
+        const project = fresh.projects.find((candidate) => candidate.id === task.project_id)
+        if (!project) throw new Error('The task project is unavailable.')
+        if (
+          isProjectlessPath(project.path, fresh.projectlessRoot) &&
+          (daemonConfig.kind === 'external' || !localWorkspaceExists(project.path))
+        )
+          throw new Error('This archived chat needs workspace recovery before it can be restored.')
+        const workspace = await restoreMissingWorktree(
+          client,
+          task,
+          project,
+          daemonConfig.kind !== 'external',
+        )
+        if (connectedClientRef.current !== client) throw new Error('The daemon connection changed.')
+        let current = task
+        if (
+          workspace &&
+          task.workspace &&
+          JSON.stringify(workspace) !== JSON.stringify(task.workspace)
+        ) {
+          const previous = {
+            type: 'workspace' as const,
+            workspace: task.workspace,
+            moved_from: task.workspace_moved_from ?? null,
+          }
+          const changed = await client.request({
+            type: 'applySidebarIntent',
+            intent: {
+              client_id: sidebarClientId.current,
+              generation: ++sidebarGeneration.current,
+              operation_id: crypto.randomUUID(),
+              expected_revision: task.metadata_revision ?? 0,
+              expected: { type: 'task', id, edit: previous },
+              edit: { type: 'task', id, edit: { ...previous, workspace } },
+            },
+          })
+          if (changed.type !== 'sidebarIntent' || changed.result.type !== 'task')
+            throw new Error(
+              changed.type === 'sidebarIntent' && changed.result.type === 'blocked'
+                ? changed.result.reason
+                : 'Could not save the restored workspace.',
+            )
+          current = changed.result.session
+        }
+        const response = await client.request({
+          type: 'applySidebarIntent',
+          intent: {
+            client_id: sidebarClientId.current,
+            generation: ++sidebarGeneration.current,
+            operation_id: crypto.randomUUID(),
+            expected_revision: current.metadata_revision ?? 0,
+            expected: {
+              type: 'task',
+              id,
+              edit: { type: 'archive', archived_at: current.archived_at ?? null },
+            },
+            edit: { type: 'task', id, edit: { type: 'archive', archived_at: null } },
+          },
+        })
+        if (response.type !== 'sidebarIntent' || response.result.type !== 'task')
+          throw new Error(
+            response.type === 'sidebarIntent' && response.result.type === 'blocked'
+              ? response.result.reason
+              : 'Could not restore the archived task.',
+          )
+        if (connectedClientRef.current !== client) throw new Error('The daemon connection changed.')
+        const restored = response.result.session
+        setTaskState((previous) =>
+          previous
+            ? {
+                ...previous,
+                sessions: previous.sessions.map((item) => (item.id === id ? restored : item)),
+              }
+            : previous,
+        )
+        refreshWorkspace.current?.()
+      } catch (cause) {
+        if (connectedClientRef.current === client) {
+          setWorkspaceError(
+            cause instanceof Error ? cause.message : 'Could not restore the archived task.',
+          )
+          refreshWorkspace.current?.()
+        }
+        return
+      }
+    }
+    if (navigationVersion.current !== version || connectedClientRef.current !== client) return
+    setSearchLanding(messageId ? { taskId: id, messageId, key: crypto.randomUUID() } : null)
+    setSelectedTaskId(id)
+  }
+
   function copyTaskDirectory(task: AgentSession) {
     const project = projects.find((item) => item.id === task.project_id)
     const path = task.workspace?.kind === 'worktree' ? task.workspace.path : project?.path
@@ -2398,9 +2505,7 @@ export default function Home() {
           focusedProject={focusedProject?.id ?? null}
           onClose={() => setCommandPaletteOpen(false)}
           onSelectTask={(id, messageId) => {
-            navigationVersion.current++
-            setSearchLanding(messageId ? { taskId: id, messageId, key: crypto.randomUUID() } : null)
-            setSelectedTaskId(id)
+            void openPaletteTask(id, messageId)
           }}
           onFocusProject={setFocusedProjectId}
           onNewTask={() => {
