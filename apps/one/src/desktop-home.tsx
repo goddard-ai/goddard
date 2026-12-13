@@ -355,6 +355,33 @@ export default function Home() {
       ? draftTask
       : null
 
+  useEffect(() => {
+    const visibleIds = ordinaryProjects.flatMap((project) => [
+      ...(draftTask?.project_id === project.id ? [draftTask.id] : []),
+      ...(tasksByProject.get(project.id) ?? [])
+        .filter((task) => task.id !== draftTask?.id)
+        .map((task) => task.id),
+    ])
+    if (phase === 'connected') {
+      if (projectlessDraft) visibleIds.push(projectlessDraft.id)
+      visibleIds.push(
+        ...projectlessTasks.filter((task) => task.id !== projectlessDraft?.id).map((task) => task.id),
+      )
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.isComposing)
+        return
+      if (!/^[1-9]$/.test(event.key)) return
+      const id = visibleIds[Number(event.key) - 1]
+      if (!id) return
+      event.preventDefault()
+      navigationVersion.current++
+      setSelectedTaskId(id)
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [ordinaryProjects, tasksByProject, projectlessTasks, projectlessDraft, draftTask, phase])
+
   const selectedTask =
     draftTask?.id === selectedTaskId
       ? draftTask
