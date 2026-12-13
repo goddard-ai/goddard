@@ -951,16 +951,6 @@ export default function Home() {
             key={selectedTask.id}
             client={connectedClient}
             task={selectedTask}
-            focusRequest={
-              composerFocus?.taskId === selectedTask.id ? composerFocus.sequence : undefined
-            }
-            onFocusHandled={(sequence) =>
-              setComposerFocus((current) =>
-                current?.taskId === selectedTask.id && current.sequence === sequence
-                  ? null
-                  : current,
-              )
-            }
             disabled={
               draftTask?.id === selectedTask.id && preparedDrafts.current.has(selectedTask.id)
             }
@@ -1007,6 +997,16 @@ export default function Home() {
             client={connectedClient}
             key={selectedTask.id}
             task={selectedTask}
+            focusRequest={
+              composerFocus?.taskId === selectedTask.id ? composerFocus.sequence : undefined
+            }
+            onFocusHandled={(sequence) =>
+              setComposerFocus((current) =>
+                current?.taskId === selectedTask.id && current.sequence === sequence
+                  ? null
+                  : current,
+              )
+            }
             store={drafts$}
             draftProjectId={draftTask?.id === selectedTask.id ? draftTask.project_id : undefined}
             pick={async () => {
