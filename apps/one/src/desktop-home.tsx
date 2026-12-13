@@ -46,6 +46,7 @@ import { createMacDaemonHost } from './managed-daemon-host.macos'
 import { readMacDaemonSettings } from './managed-daemon-settings.macos'
 import { readMacDesktopPreferences } from './composer-preferences.macos'
 import { createTaskNotifications } from './task-notifications.macos'
+import { createAttentionNavigation } from './attention-navigation'
 import { ModelOptions } from './model-options'
 import { TranscriptView } from './transcript-view'
 import type { SavedTranscript } from './transcript-data'
@@ -256,8 +257,11 @@ export default function Home() {
     completionSound: 'gentle',
     completionSoundVolume: 1,
     starredCompletionSound: true,
+    starredIdleBeforeUnseen: false,
+    preferStarredWhenNothingUnread: true,
   })
   const imageViewerOpen = useImageViewerOpen()
+  const attentionNavigation = useMemo(createAttentionNavigation, [])
   const notificationPreferences = useRef(desktopPreferences)
   notificationPreferences.current = desktopPreferences
   const taskNotifications = useMemo(
@@ -872,6 +876,7 @@ export default function Home() {
     const onKeyDown = (raw: Event) => {
       const event = raw as unknown as KeyboardEvent
       if (
+        event.defaultPrevented ||
         !event.metaKey ||
         event.ctrlKey ||
         event.altKey ||
@@ -880,10 +885,30 @@ export default function Home() {
         phase !== 'connected' ||
         !connectedClient ||
         imageViewerOpen ||
-        projectPickerOpen
+        projectPickerOpen ||
+        document.querySelector('[role="dialog"], [role="menu"], [role="listbox"]')
       )
         return
       const key = event.key.toLowerCase()
+      if (key === 'd') {
+        const tasks = [
+          ...ordinaryProjects.flatMap((project) => tasksByProject.get(project.id) ?? []),
+          ...projectlessTasks,
+        ].filter((task) => !draftTasks[task.id])
+        const target = attentionNavigation.next(
+          tasks,
+          projects,
+          unseen.watermarks,
+          selectedTaskId,
+          desktopPreferences,
+        )
+        if (target) {
+          event.preventDefault()
+          navigationVersion.current++
+          setSelectedTaskId(target)
+        }
+        return
+      }
       if (key === 'l' && selectedTask) {
         event.preventDefault()
         setComposerFocus((current) => ({
@@ -988,7 +1013,10 @@ export default function Home() {
                         unread={hasUnseenReply(task, unseen.watermarks)}
                         onRename={(title) => renameTask(task, title)}
                         onCopyDirectory={() => copyTaskDirectory(task)}
-                        onMarkUnread={() => unseen$.markUnread(task)}
+                        onMarkUnread={() => {
+                          attentionNavigation.forget(task.id)
+                          unseen$.markUnread(task)
+                        }}
                         onSelect={() => {
                           navigationVersion.current++
                           setSelectedTaskId(task.id)
@@ -1045,7 +1073,10 @@ export default function Home() {
                       unread={hasUnseenReply(task, unseen.watermarks)}
                       onRename={(title) => renameTask(task, title)}
                       onCopyDirectory={() => copyTaskDirectory(task)}
-                      onMarkUnread={() => unseen$.markUnread(task)}
+                      onMarkUnread={() => {
+                        attentionNavigation.forget(task.id)
+                        unseen$.markUnread(task)
+                      }}
                       onSelect={() => {
                         navigationVersion.current++
                         setSelectedTaskId(task.id)

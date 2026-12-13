@@ -17,6 +17,8 @@ export function readMacDesktopPreferences(): {
   completionSound: string
   completionSoundVolume: number
   starredCompletionSound: boolean
+  starredIdleBeforeUnseen: boolean
+  preferStarredWhenNothingUnread: boolean
 } {
   const defaults = {
     enterSteers: false,
@@ -34,6 +36,8 @@ export function readMacDesktopPreferences(): {
     completionSound: 'gentle',
     completionSoundVolume: 1,
     starredCompletionSound: true,
+    starredIdleBeforeUnseen: false,
+    preferStarredWhenNothingUnread: true,
   }
   const home = NSURL.initString(FileManager.default.homeDirectoryForCurrentUser)?.path
   const directory =
@@ -64,6 +68,8 @@ export function readMacDesktopPreferences(): {
       completion_sound?: unknown
       completion_sound_volume?: unknown
       starred_completion_sound?: unknown
+      starred_idle_before_unseen?: unknown
+      prefer_starred_when_nothing_unread?: unknown
     }
     const delay = value.task_read_delay_seconds
     const fontSize = (size: unknown, fallback: number) =>
@@ -99,6 +105,8 @@ export function readMacDesktopPreferences(): {
           ? Math.min(2, Math.max(0, value.completion_sound_volume))
           : 1,
       starredCompletionSound: value.starred_completion_sound !== false,
+      starredIdleBeforeUnseen: value.starred_idle_before_unseen === true,
+      preferStarredWhenNothingUnread: value.prefer_starred_when_nothing_unread !== false,
       uiFontFamily:
         typeof value.ui_font_family === 'string' ? value.ui_font_family.trim() || null : null,
       codeFontFamily:
