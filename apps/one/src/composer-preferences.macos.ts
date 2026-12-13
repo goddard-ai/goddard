@@ -5,8 +5,16 @@ export function readMacDesktopPreferences(): {
   enterSteers: boolean
   taskReadDelaySeconds: number
   themeMode: 'system' | 'light' | 'dark'
+  lightPalette: string
+  darkPalette: string
 } {
-  const defaults = { enterSteers: false, taskReadDelaySeconds: 4, themeMode: 'system' as const }
+  const defaults = {
+    enterSteers: false,
+    taskReadDelaySeconds: 4,
+    themeMode: 'system' as const,
+    lightPalette: 'light',
+    darkPalette: 'dark',
+  }
   const home = NSURL.initString(FileManager.default.homeDirectoryForCurrentUser)?.path
   const directory =
     ProcessInfo.processInfo.environment.GODDARD_DEV_DATA_DIR?.trim() ||
@@ -38,9 +46,26 @@ export function readMacDesktopPreferences(): {
           : mode === 'gruvbox_dark' || mode === 'everforest_dark' || mode === 'zenburn_dark'
             ? 'dark'
             : 'system'
+    const namedTheme = typeof theme === 'string' ? theme : undefined
+    const slots =
+      typeof theme === 'object' && theme !== null
+        ? (theme as { light?: unknown; dark?: unknown })
+        : {}
     return {
       enterSteers: value.composer_enter_steers === true,
       themeMode,
+      lightPalette:
+        typeof slots.light === 'string'
+          ? slots.light
+          : themeMode === 'light' && namedTheme
+            ? namedTheme
+            : 'light',
+      darkPalette:
+        typeof slots.dark === 'string'
+          ? slots.dark
+          : themeMode === 'dark' && namedTheme
+            ? namedTheme
+            : 'dark',
       taskReadDelaySeconds:
         typeof delay === 'number' && Number.isInteger(delay) && delay >= 0 && delay <= 0xffffffff
           ? delay

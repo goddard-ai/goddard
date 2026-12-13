@@ -49,6 +49,7 @@ import type { TranscriptPosition } from './transcript-position'
 import styles from './desktop-home.style'
 import '../styled-system/styles.css'
 import '../app/global.css'
+import '../app/theme-palettes.css'
 
 type TaskState = Extract<ResponsePayload, { type: 'taskState' }>
 type ConnectionPhase = 'unconfigured' | 'connecting' | 'connected' | 'disconnected' | 'error'
@@ -103,6 +104,8 @@ export default function Home() {
     enterSteers: false,
     taskReadDelaySeconds: 4,
     themeMode: 'system' as 'system' | 'light' | 'dark',
+    lightPalette: 'light',
+    darkPalette: 'dark',
   })
   const imageViewerOpen = useImageViewerOpen()
   const [retryCount, setRetryCount] = useState(0)
@@ -186,7 +189,9 @@ export default function Home() {
   useEffect(() => {
     if (desktopPreferences.themeMode === 'system') delete document.documentElement.dataset.theme
     else document.documentElement.dataset.theme = desktopPreferences.themeMode
-  }, [desktopPreferences.themeMode])
+    document.documentElement.dataset.lightPalette = desktopPreferences.lightPalette
+    document.documentElement.dataset.darkPalette = desktopPreferences.darkPalette
+  }, [desktopPreferences.themeMode, desktopPreferences.lightPalette, desktopPreferences.darkPalette])
 
   useEffect(() => {
     checkpoints.setClient(connectedClient)
