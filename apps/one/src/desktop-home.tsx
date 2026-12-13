@@ -875,8 +875,14 @@ export default function Home() {
               )
                 throw new Error('Clear the composer before editing a queued message.')
               drafts$.edit(selectedTask, message.display_content ?? message.content)
+              if (message.attachments?.length)
+                drafts$.setAttachments(selectedTask, [...message.attachments])
               await drafts$.save(selectedTask)
               await followUps$.remove(selectedTask.id, message.id)
+              setComposerFocus((current) => ({
+                taskId: selectedTask.id,
+                sequence: (current?.sequence ?? 0) + 1,
+              }))
             }}
             steer={(id) => followUps$.steer(selectedTask.id, id)}
             steering={followUps.steering}
