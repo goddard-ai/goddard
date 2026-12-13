@@ -52,6 +52,7 @@ export function createLiveRuntimeStore(onSettled: () => void) {
   let snapshotGeneration = 0
   let observer: ReturnType<typeof createTaskObserver> | undefined
   let handoff: ReturnType<typeof createRuntimeHandoff> | undefined
+  let recoveryTimer: ReturnType<typeof setTimeout> | undefined
   let connection: { client: WakuClient; taskId: string; runtimeId: string } | undefined
   const state$ = proxy<LiveState>({
     taskId: null,
@@ -354,6 +355,8 @@ export function createLiveRuntimeStore(onSettled: () => void) {
   function clear() {
     visit++
     snapshotGeneration++
+    if (recoveryTimer !== undefined) clearTimeout(recoveryTimer)
+    recoveryTimer = undefined
     handoff?.stop()
     handoff = undefined
     observer?.stop()
@@ -375,8 +378,32 @@ export function createLiveRuntimeStore(onSettled: () => void) {
   async function open(client: WakuClient, task: AgentSession) {
     clear()
     const currentVisit = visit
+    let recoveryAttempts = 0
     state$.taskId = task.id
     if (!client.taskViewsAvailable || !client.transcriptWindowsAvailable) return
+
+    function recover(reason: string) {
+      if (visit !== currentVisit || recoveryTimer !== undefined) return
+      state$.error = reason
+      if (recoveryAttempts >= 3) return
+      const delay = Math.min(500 * 2 ** recoveryAttempts++, 2000)
+      recoveryTimer = setTimeout(() => {
+        recoveryTimer = undefined
+        if (visit !== currentVisit || !observer) return
+        void observer
+          .select(task.id)
+          .then((result) => {
+            if (visit === currentVisit && result === 'idle') {
+              state$.error = null
+              onSettled()
+            }
+          })
+          .catch((cause) => {
+            if (visit === currentVisit)
+              recover(cause instanceof Error ? cause.message : 'Could not reconnect to the task.')
+          })
+      }, delay)
+    }
 
     function handleEvent(event: SequencedEvent) {
       if (visit !== currentVisit || event.sessionId !== task.id) return
@@ -409,8 +436,15 @@ export function createLiveRuntimeStore(onSettled: () => void) {
           onResnapshot: (reason) => {
             if (visit === currentVisit && request === snapshotGeneration) {
               invalidated = true
+              connection = undefined
+              state$.runtimeId = null
               state$.live = null
-              state$.error = reason
+              state$.permission = null
+              state$.daemonRequest = null
+              state$.userInput = null
+              state$.loadingEarlier = false
+              state$.loadingPayload = null
+              recover(reason)
             }
           },
         })
