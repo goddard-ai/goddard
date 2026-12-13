@@ -27,6 +27,7 @@ type DraftState = {
 export function createComposerDraftStore(initialClient: WakuClient | null = null) {
   let client = initialClient
   let loadGeneration = 0
+  let clientGeneration = 0
   let hasLoaded = false
   const saving = new Map<string, Promise<void>>()
   const state$ = proxy<DraftState>({
@@ -44,6 +45,7 @@ export function createComposerDraftStore(initialClient: WakuClient | null = null
   function setClient(next: WakuClient | null) {
     if (client === next) return
     client = next
+    clientGeneration++
     loadGeneration++
     state$.status = !next && hasLoaded ? 'offline' : 'idle'
     state$.error = null
@@ -133,6 +135,7 @@ export function createComposerDraftStore(initialClient: WakuClient | null = null
     const pending = saving.get(task.id)
     if (pending) return pending
     const saveClient = client
+    const saveGeneration = clientGeneration
     const operation = (async () => {
       const currentClient = saveClient
       let slot = state$.drafts[task.id]
@@ -151,12 +154,13 @@ export function createComposerDraftStore(initialClient: WakuClient | null = null
           (slot = state$.drafts[task.id]) &&
           slot.dirty &&
           state$.status === 'ready' &&
-          client === currentClient
+          client === currentClient &&
+          clientGeneration === saveGeneration
         ) {
           const version = slot.version
           const draft = { ...slot.draft }
           await saveTaskDraft(currentClient, task, draft)
-          if (client !== currentClient) return
+          if (clientGeneration !== saveGeneration) return
           slot = state$.drafts[task.id]
           if (!slot) return
           if (slot.version === version) {
@@ -169,7 +173,7 @@ export function createComposerDraftStore(initialClient: WakuClient | null = null
         }
       } catch (cause) {
         slot = state$.drafts[task.id]
-        if (slot && client === currentClient)
+        if (slot && clientGeneration === saveGeneration)
           slot.error = cause instanceof Error ? cause.message : 'Could not save draft.'
         throw cause
       } finally {
@@ -182,7 +186,11 @@ export function createComposerDraftStore(initialClient: WakuClient | null = null
       .finally(() => {
         if (saving.get(task.id) !== operation) return
         saving.delete(task.id)
-        if (client !== saveClient && state$.status === 'ready' && state$.drafts[task.id]?.dirty) {
+        if (
+          clientGeneration !== saveGeneration &&
+          state$.status === 'ready' &&
+          state$.drafts[task.id]?.dirty
+        ) {
           void save(task).catch(() => {})
         }
       })
