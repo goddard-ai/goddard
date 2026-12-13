@@ -99,7 +99,7 @@ export function createTaskNotifications(preferences: () => Preferences, daemonId
                 ? 'Turn completed'
                 : 'Stopped',
             data: { taskId: task.id, daemonIdentity },
-            sound: false,
+            sound: true,
           },
           trigger: null,
         })
