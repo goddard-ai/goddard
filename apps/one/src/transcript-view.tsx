@@ -124,10 +124,17 @@ export function TranscriptView({
     if (previousRevision.current !== revision) {
       previousRevision.current = revision
       restore.current = 'done'
-      position.current = { kind: 'tail' }
-      list.current?.scrollToEnd({ animated: false })
+      const saved = position.current
+      const index = saved.kind === 'row' ? keys.indexOf(saved.key) : -1
+      if (saved.kind === 'row' && index >= 0) {
+        position.current = { ...saved, revision }
+        list.current?.scrollToIndex({ index, animated: false, viewOffset: saved.viewOffset })
+      } else {
+        position.current = { kind: 'tail' }
+        list.current?.scrollToEnd({ animated: false })
+      }
     }
-  }, [revision])
+  }, [keys, revision])
   useEffect(() => {
     if (
       restore.current === 'pending' &&
