@@ -19,6 +19,8 @@ export function Composer({
   draftProjectId,
   pick,
   client,
+  focusRequest,
+  onFocusHandled,
 }: {
   task: AgentSession
   store: Store
@@ -32,6 +34,8 @@ export function Composer({
   pick: () => Promise<MessageAttachment[]>
   client: WakuClient | null
   draftProjectId?: string
+  focusRequest?: number
+  onFocusHandled?: (sequence: number) => void
 }) {
   const state = useSnapshot(store)
   const [sending, setSending] = useState(false)
@@ -39,6 +43,13 @@ export function Composer({
   const [stopping, setStopping] = useState(false)
   const [picking, setPicking] = useState(false)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const input = useRef<HTMLElement | null>(null)
+  useEffect(() => {
+    if (focusRequest !== undefined) {
+      input.current?.focus()
+      onFocusHandled?.(focusRequest)
+    }
+  }, [focusRequest])
   const draftTarget = draftProjectId ? { id: `new:${draftProjectId}`, draftProjectId } : task
   const slot = state.drafts[draftTarget.id]
   const rich = Boolean(slot?.draft.annotations?.length)
@@ -131,6 +142,7 @@ export function Composer({
           </div>
         )}
         <TextArea
+          ref={input}
           aria-label="Message"
           value={slot?.draft.text ?? ''}
           readOnly={!editable}

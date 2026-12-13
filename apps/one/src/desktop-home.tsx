@@ -118,6 +118,9 @@ export default function Home() {
   }
   const [projectlessPending, setProjectlessPending] = useState(false)
   const [projectPickerOpen, setProjectPickerOpen] = useState(false)
+  const [composerFocus, setComposerFocus] = useState<{ taskId: string; sequence: number } | null>(
+    null,
+  )
   const navigationVersion = useRef(0)
   const preparedDrafts = useRef(
     new Map<
@@ -438,11 +441,16 @@ export default function Home() {
     error: 'Connection failed',
   }[phase]
 
-  function startDraft(projectId: string) {
+  function startDraft(projectId: string, focus = false) {
     navigationVersion.current++
     const existing = Object.values(draftTasks).find((draft) => draft.project_id === projectId)
     if (existing) {
       setSelectedTaskId(existing.id)
+      if (focus)
+        setComposerFocus((current) => ({
+          taskId: existing.id,
+          sequence: (current?.sequence ?? 0) + 1,
+        }))
       return
     }
     const preferences = readComposerPreferences(browserComposerPreferenceStorage(), daemonIdentity)
@@ -455,9 +463,11 @@ export default function Home() {
     }
     setDraftTask(draft)
     setSelectedTaskId(draft.id)
+    if (focus)
+      setComposerFocus((current) => ({ taskId: draft.id, sequence: (current?.sequence ?? 0) + 1 }))
   }
 
-  async function startProjectless() {
+  async function startProjectless(focus = false) {
     if (!connectedClient || projectlessPending) return
     const version = ++navigationVersion.current
     setProjectlessPending(true)
@@ -469,7 +479,7 @@ export default function Home() {
           ? { ...current, projects: [...current.projects, project] }
           : current,
       )
-      if (navigationVersion.current === version) startDraft(project.id)
+      if (navigationVersion.current === version) startDraft(project.id, focus)
       refreshWorkspace.current?.()
     } catch (cause) {
       setWorkspaceError(cause instanceof Error ? cause.message : 'Could not create a workspace.')
@@ -481,15 +491,22 @@ export default function Home() {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (
-        !event.metaKey || event.ctrlKey || event.altKey || event.shiftKey ||
-        event.isComposing || event.key.toLowerCase() !== 'n' ||
-        phase !== 'connected' || !connectedClient || projectPickerOpen
-      ) return
+        !event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.shiftKey ||
+        event.isComposing ||
+        event.key.toLowerCase() !== 'n' ||
+        phase !== 'connected' ||
+        !connectedClient ||
+        projectPickerOpen
+      )
+        return
       event.preventDefault()
       const project = projects.find((item) => item.id === selectedTask?.project_id)
       if (project && !isProjectlessPath(project.path, taskState?.projectlessRoot))
-        startDraft(project.id)
-      else void startProjectless()
+        startDraft(project.id, true)
+      else void startProjectless(true)
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
@@ -881,6 +898,16 @@ export default function Home() {
             key={selectedTask.id}
             client={connectedClient}
             task={selectedTask}
+            focusRequest={
+              composerFocus?.taskId === selectedTask.id ? composerFocus.sequence : undefined
+            }
+            onFocusHandled={(sequence) =>
+              setComposerFocus((current) =>
+                current?.taskId === selectedTask.id && current.sequence === sequence
+                  ? null
+                  : current,
+              )
+            }
             disabled={
               draftTask?.id === selectedTask.id && preparedDrafts.current.has(selectedTask.id)
             }
