@@ -266,7 +266,10 @@ export function TranscriptView({
               ))}
             </div>
           )}
-          {(canCopyMessage(row.message, row.partial) || responseCopies.has(row.message.id)) && (
+          {((canCopyMessage(row.message, row.partial) &&
+            row.payload?.available !== false &&
+            !row.payload?.truncated) ||
+            responseCopies.has(row.message.id)) && (
             <CopyMessage
               content={responseCopies.get(row.message.id) ?? messageCopyText(row.message)}
             />
