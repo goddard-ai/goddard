@@ -18,6 +18,7 @@ import { createButton } from 'onyxia/pandacss'
 import { capturePosition, positionIndex, type TranscriptPosition } from './transcript-position'
 import { AttachmentPreview } from './attachment-preview'
 import { ActivityDiff } from './activity-diff'
+import { ActivityImage } from './activity-image'
 import type { WakuClient } from '@waku/client'
 
 const CopyButton = createButton(styles.copyButton)
@@ -168,20 +169,23 @@ export function TranscriptView({
   }, [keys, revision])
   const responseCopies = useMemo(() => assistantCopies(data), [data])
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
-  const attemptedFileChanges = useRef(new Set<string>())
+  const attemptedActivityPayloads = useRef(new Set<string>())
   useEffect(() => {
     if (disablePaging || refreshing || loadingPayload !== null) return
     for (const row of rows) {
       if (row.kind !== 'activity-group' || !expanded.has(row.key)) continue
       for (const { activity, payloads } of row.items) {
-        if (!expanded.has(`item-${activity.id}`) || activity.file_changes?.length) continue
-        const descriptor = payloads.find((item) => item.field === 'fileChanges')
-        if (!descriptor?.available || descriptor.truncated) continue
-        const key = `${activity.id}:${descriptor.revision}`
-        if (attemptedFileChanges.current.has(key)) continue
-        attemptedFileChanges.current.add(key)
-        onMoreActivity(activity.id, 'fileChanges')
-        return
+        if (!expanded.has(`item-${activity.id}`)) continue
+        for (const field of ['fileChanges', 'imageUrls'] as const) {
+          if (field === 'fileChanges' && activity.file_changes?.length) continue
+          const descriptor = payloads.find((item) => item.field === field)
+          if (!descriptor?.available || descriptor.truncated) continue
+          const key = `${activity.id}:${field}:${descriptor.revision}`
+          if (attemptedActivityPayloads.current.has(key)) continue
+          attemptedActivityPayloads.current.add(key)
+          onMoreActivity(activity.id, field)
+          return
+        }
       }
     }
   }, [rows, expanded, disablePaging, refreshing, loadingPayload, onMoreActivity])
@@ -224,9 +228,12 @@ export function TranscriptView({
                         aria-expanded={isOpen}
                         onClick={() => {
                           if (isOpen) {
-                            const descriptor = payloads.find((item) => item.field === 'fileChanges')
-                            if (descriptor)
-                              attemptedFileChanges.current.delete(`${activity.id}:${descriptor.revision}`)
+                            for (const descriptor of payloads) {
+                              if (descriptor.field === 'fileChanges' || descriptor.field === 'imageUrls')
+                                attemptedActivityPayloads.current.delete(
+                                  `${activity.id}:${descriptor.field}:${descriptor.revision}`,
+                                )
+                            }
                           }
                           setExpanded((previous) => {
                             const next = new Set(previous)
@@ -265,6 +272,9 @@ export function TranscriptView({
                             </div>
                           ))}
                           {!!activity.file_changes?.length && <ActivityDiff changes={activity.file_changes} />}
+                          {activity.image_urls?.map((source, index) => (
+                            <ActivityImage key={index} client={client} source={source} />
+                          ))}
                           {payloads
                             .filter(
                               (payload) =>
