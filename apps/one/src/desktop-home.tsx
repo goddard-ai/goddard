@@ -421,6 +421,10 @@ export default function Home() {
 
   function startDraft(projectId: string) {
     navigationVersion.current++
+    if (draftTask?.project_id === projectId) {
+      setSelectedTaskId(draftTask.id)
+      return
+    }
     const preferences = readComposerPreferences(browserComposerPreferenceStorage(), daemonIdentity)
     const draft = {
       ...newTask(projectId, preferences.lastProvider),
