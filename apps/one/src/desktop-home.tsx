@@ -102,20 +102,38 @@ export default function Home() {
   )
   const [taskState, setTaskState] = useState<TaskState | null>(null)
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null)
-  const [draftTask, setDraftTask] = useState<AgentSession | null>(null)
+  const [draftTasks, setDraftTasks] = useState<Record<string, AgentSession>>({})
+  const draftTask = selectedTaskId ? (draftTasks[selectedTaskId] ?? null) : null
+  function setDraftTask(
+    next: AgentSession | null | ((current: AgentSession | null) => AgentSession | null),
+  ) {
+    setDraftTasks((current) => {
+      const previous = selectedTaskId ? (current[selectedTaskId] ?? null) : null
+      const value = typeof next === 'function' ? next(previous) : next
+      const updated = { ...current }
+      if (!value && previous) delete updated[previous.id]
+      if (value) updated[value.id] = value
+      return updated
+    })
+  }
   const [projectlessPending, setProjectlessPending] = useState(false)
   const [projectPickerOpen, setProjectPickerOpen] = useState(false)
   const navigationVersion = useRef(0)
-  const preparedDraft = useRef<{
-    task: AgentSession
-    turnId: string
-    messageId: string
-    text: string
-    attachments: MessageAttachment[]
-    saved: boolean
-    uncertain: boolean
-  } | null>(null)
-  const [uncertainTaskId, setUncertainTaskId] = useState<string | null>(null)
+  const preparedDrafts = useRef(
+    new Map<
+      string,
+      {
+        task: AgentSession
+        turnId: string
+        messageId: string
+        text: string
+        attachments: MessageAttachment[]
+        saved: boolean
+        uncertain: boolean
+      }
+    >(),
+  )
+  const [uncertainTaskIds, setUncertainTaskIds] = useState<Set<string>>(() => new Set())
   const [error, setError] = useState<string | null>(
     daemonConfig.kind === 'invalid' ? daemonConfig.message : null,
   )
@@ -350,22 +368,23 @@ export default function Home() {
   const projectlessTasks = projectlessProjects
     .flatMap((project) => tasksByProject.get(project.id) ?? [])
     .sort((a, b) => b.updated_at - a.updated_at)
-  const projectlessDraft =
-    draftTask && projectlessProjects.some((project) => project.id === draftTask.project_id)
-      ? draftTask
-      : null
+  const projectlessDrafts = Object.values(draftTasks).filter((draft) =>
+    projectlessProjects.some((project) => project.id === draft.project_id),
+  )
 
   useEffect(() => {
     const visibleIds = ordinaryProjects.flatMap((project) => [
-      ...(draftTask?.project_id === project.id ? [draftTask.id] : []),
+      ...Object.values(draftTasks)
+        .filter((draft) => draft.project_id === project.id)
+        .map((draft) => draft.id),
       ...(tasksByProject.get(project.id) ?? [])
-        .filter((task) => task.id !== draftTask?.id)
+        .filter((task) => !draftTasks[task.id])
         .map((task) => task.id),
     ])
     if (phase === 'connected') {
-      if (projectlessDraft) visibleIds.push(projectlessDraft.id)
+      visibleIds.push(...projectlessDrafts.map((draft) => draft.id))
       visibleIds.push(
-        ...projectlessTasks.filter((task) => task.id !== projectlessDraft?.id).map((task) => task.id),
+        ...projectlessTasks.filter((task) => !draftTasks[task.id]).map((task) => task.id),
       )
     }
     const onKeyDown = (event: KeyboardEvent) => {
@@ -380,7 +399,7 @@ export default function Home() {
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
-  }, [ordinaryProjects, tasksByProject, projectlessTasks, projectlessDraft, draftTask, phase])
+  }, [ordinaryProjects, tasksByProject, projectlessTasks, projectlessDrafts, draftTasks, phase])
 
   const selectedTask =
     draftTask?.id === selectedTaskId
@@ -421,8 +440,9 @@ export default function Home() {
 
   function startDraft(projectId: string) {
     navigationVersion.current++
-    if (draftTask?.project_id === projectId) {
-      setSelectedTaskId(draftTask.id)
+    const existing = Object.values(draftTasks).find((draft) => draft.project_id === projectId)
+    if (existing) {
+      setSelectedTaskId(existing.id)
       return
     }
     const preferences = readComposerPreferences(browserComposerPreferenceStorage(), daemonIdentity)
@@ -433,8 +453,6 @@ export default function Home() {
       service_tier: preferences.lastServiceTier,
       context_window: preferences.lastContextWindow,
     }
-    preparedDraft.current = null
-    setUncertainTaskId(null)
     setDraftTask(draft)
     setSelectedTaskId(draft.id)
   }
@@ -519,21 +537,24 @@ export default function Home() {
                   </button>
                 </div>
                 <div className="task-list">
-                  {draftTask?.project_id === project.id && (
-                    <button
-                      className="task-row"
-                      type="button"
-                      aria-current={selectedTaskId === draftTask.id ? 'true' : undefined}
-                      onClick={() => {
-                        navigationVersion.current++
-                        setSelectedTaskId(draftTask.id)
-                      }}
-                    >
-                      New Task
-                    </button>
-                  )}
+                  {Object.values(draftTasks)
+                    .filter((draft) => draft.project_id === project.id)
+                    .map((draft) => (
+                      <button
+                        key={draft.id}
+                        className="task-row"
+                        type="button"
+                        aria-current={selectedTaskId === draft.id ? 'true' : undefined}
+                        onClick={() => {
+                          navigationVersion.current++
+                          setSelectedTaskId(draft.id)
+                        }}
+                      >
+                        New Task
+                      </button>
+                    ))}
                   {tasks
-                    .filter((task) => task.id !== draftTask?.id)
+                    .filter((task) => !draftTasks[task.id])
                     .map((task) => (
                       <TaskRow
                         key={task.id}
@@ -572,21 +593,22 @@ export default function Home() {
                 </button>
               </div>
               <div className="task-list">
-                {projectlessDraft && (
+                {projectlessDrafts.map((draft) => (
                   <button
+                    key={draft.id}
                     className="task-row"
                     type="button"
-                    aria-current={selectedTaskId === projectlessDraft.id ? 'true' : undefined}
+                    aria-current={selectedTaskId === draft.id ? 'true' : undefined}
                     onClick={() => {
                       navigationVersion.current++
-                      setSelectedTaskId(projectlessDraft.id)
+                      setSelectedTaskId(draft.id)
                     }}
                   >
                     New Task
                   </button>
-                )}
+                ))}
                 {projectlessTasks
-                  .filter((task) => task.id !== projectlessDraft?.id)
+                  .filter((task) => !draftTasks[task.id])
                   .map((task) => (
                     <TaskRow
                       key={task.id}
@@ -681,14 +703,18 @@ export default function Home() {
             ) : selectedTask && draftTask?.id === selectedTask.id ? (
               <>
                 <div className="empty-title">New task</div>
-                {uncertainTaskId === selectedTask.id && (
+                {uncertainTaskIds.has(selectedTask.id) && (
                   <button
                     type="button"
                     className="retry-button"
                     onClick={() => {
                       setDraftTask(null)
-                      preparedDraft.current = null
-                      setUncertainTaskId(null)
+                      preparedDrafts.current.delete(selectedTask.id)
+                      setUncertainTaskIds((current) => {
+                        const next = new Set(current)
+                        next.delete(selectedTask.id)
+                        return next
+                      })
                       refreshWorkspace.current?.()
                     }}
                   >
@@ -772,7 +798,7 @@ export default function Home() {
               <select
                 aria-label="Provider"
                 value={draftTask.provider}
-                disabled={!!preparedDraft.current}
+                disabled={preparedDrafts.current.has(draftTask.id)}
                 onChange={(event) =>
                   setDraftTask({
                     ...draftTask,
@@ -816,7 +842,7 @@ export default function Home() {
               <select
                 aria-label="Workspace"
                 value={draftTask.workspace?.kind ?? 'local'}
-                disabled={!!preparedDraft.current}
+                disabled={preparedDrafts.current.has(draftTask.id)}
                 onChange={(event) =>
                   setDraftTask({
                     ...draftTask,
@@ -838,7 +864,9 @@ export default function Home() {
             key={selectedTask.id}
             client={connectedClient}
             task={selectedTask}
-            disabled={draftTask?.id === selectedTask.id && !!preparedDraft.current}
+            disabled={
+              draftTask?.id === selectedTask.id && preparedDrafts.current.has(selectedTask.id)
+            }
             onChange={async (patch) => {
               const next = { ...selectedTask, ...patch }
               if (draftTask?.id === selectedTask.id)
@@ -907,7 +935,7 @@ export default function Home() {
             send={async (task, text, attachments, steer) => {
               if (!connectedClient) throw new Error('The daemon is disconnected.')
               if (draftTask?.id === task.id) {
-                let prepared = preparedDraft.current
+                let prepared = preparedDrafts.current.get(task.id)
                 if (
                   prepared &&
                   (prepared.task.id !== task.id ||
@@ -923,7 +951,7 @@ export default function Home() {
                     saved: false,
                     uncertain: false,
                   }
-                  preparedDraft.current = prepared
+                  preparedDrafts.current.set(task.id, prepared)
                 }
                 if (prepared.uncertain)
                   throw new Error(
@@ -949,13 +977,13 @@ export default function Home() {
                 } catch (cause) {
                   if (cause instanceof PromptDeliveryUncertainError) {
                     prepared.uncertain = true
-                    setUncertainTaskId(task.id)
+                    setUncertainTaskIds((current) => new Set(current).add(task.id))
                     refreshWorkspace.current?.()
                   }
                   throw cause
                 }
                 setDraftTask((current) => (current?.id === task.id ? null : current))
-                if (preparedDraft.current?.task.id === task.id) preparedDraft.current = null
+                preparedDrafts.current.delete(task.id)
                 refreshWorkspace.current?.()
                 return
               }
