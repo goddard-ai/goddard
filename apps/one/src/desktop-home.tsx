@@ -20,6 +20,7 @@ import { createTranscriptStore } from './transcript-store'
 import { createDaemonConnection } from './daemon-connection'
 import { externalDaemonConfig } from './daemon-config'
 import { sidebarTaskVisible } from './sidebar-tasks'
+import { useImageViewerOpen } from './image-viewer'
 import { createComposerDraftStore } from './composer-draft-store'
 import { createLiveRuntimeStore } from './live-runtime-store'
 import type { LiveTranscript } from './live-transcript'
@@ -96,6 +97,7 @@ function TaskRow({
 }
 
 export default function Home() {
+  const imageViewerOpen = useImageViewerOpen()
   const [retryCount, setRetryCount] = useState(0)
   const [phase, setPhase] = useState<ConnectionPhase>(
     daemonConfig.kind === 'invalid' ? 'error' : 'connecting',
@@ -391,7 +393,15 @@ export default function Home() {
       )
     }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.isComposing)
+      if (
+        imageViewerOpen ||
+        projectPickerOpen ||
+        !event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.shiftKey ||
+        event.isComposing
+      )
         return
       if (!/^[1-9]$/.test(event.key)) return
       const id = visibleIds[Number(event.key) - 1]
@@ -402,7 +412,16 @@ export default function Home() {
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
-  }, [ordinaryProjects, tasksByProject, projectlessTasks, projectlessDrafts, draftTasks, phase])
+  }, [
+    ordinaryProjects,
+    tasksByProject,
+    projectlessTasks,
+    projectlessDrafts,
+    draftTasks,
+    phase,
+    imageViewerOpen,
+    projectPickerOpen,
+  ])
 
   const selectedTask =
     draftTask?.id === selectedTaskId
@@ -498,6 +517,7 @@ export default function Home() {
         event.isComposing ||
         phase !== 'connected' ||
         !connectedClient ||
+        imageViewerOpen ||
         projectPickerOpen
       )
         return

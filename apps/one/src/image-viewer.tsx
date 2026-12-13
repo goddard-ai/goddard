@@ -11,7 +11,9 @@ import styles from './image-viewer.style'
 
 type Image = { source: string; name: string }
 const ViewerContext = createContext<(image: Image) => void>(() => {})
+const ViewerOpenContext = createContext(false)
 export const useImageViewer = () => useContext(ViewerContext)
+export const useImageViewerOpen = () => useContext(ViewerOpenContext)
 
 export function ImageViewerProvider({ children }: { children: ReactNode }) {
   const [image, setImage] = useState<Image | null>(null)
@@ -42,53 +44,55 @@ export function ImageViewerProvider({ children }: { children: ReactNode }) {
   }, [image, close])
   return (
     <ViewerContext.Provider value={open}>
-      {children}
-      {image && (
-        <div
-          className={styles.backdrop}
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget) close()
-          }}
-        >
-          <section
-            role="dialog"
-            aria-modal="true"
-            aria-label={`Image preview: ${image.name}`}
-            className={styles.content}
-            onKeyDown={(event) => {
-              if (event.key === 'Tab') {
-                event.preventDefault()
-                closeButton.current?.focus()
-              }
+      <ViewerOpenContext.Provider value={image !== null}>
+        {children}
+        {image && (
+          <div
+            className={styles.backdrop}
+            onMouseDown={(event) => {
+              if (event.target === event.currentTarget) close()
             }}
           >
-            <div className={styles.imageArea} onMouseDown={close}>
-              <img className={styles.image} src={image.source} alt={image.name} />
-            </div>
-            <div className={styles.name}>{image.name}</div>
-            <button
-              ref={closeButton}
-              className={styles.close}
-              type="button"
-              aria-label="Close preview"
-              onClick={close}
+            <section
+              role="dialog"
+              aria-modal="true"
+              aria-label={`Image preview: ${image.name}`}
+              className={styles.content}
+              onKeyDown={(event) => {
+                if (event.key === 'Tab') {
+                  event.preventDefault()
+                  closeButton.current?.focus()
+                }
+              }}
             >
-              <svg
-                width="13"
-                height="13"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                aria-hidden="true"
+              <div className={styles.imageArea} onMouseDown={close}>
+                <img className={styles.image} src={image.source} alt={image.name} />
+              </div>
+              <div className={styles.name}>{image.name}</div>
+              <button
+                ref={closeButton}
+                className={styles.close}
+                type="button"
+                aria-label="Close preview"
+                onClick={close}
               >
-                <path d="m6 6 12 12M18 6 6 18" />
-              </svg>
-            </button>
-          </section>
-        </div>
-      )}
+                <svg
+                  width="13"
+                  height="13"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  aria-hidden="true"
+                >
+                  <path d="m6 6 12 12M18 6 6 18" />
+                </svg>
+              </button>
+            </section>
+          </div>
+        )}
+      </ViewerOpenContext.Provider>
     </ViewerContext.Provider>
   )
 }
