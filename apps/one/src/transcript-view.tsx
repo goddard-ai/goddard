@@ -17,6 +17,7 @@ import { assistantCopies, canCopyMessage, messageCopyText } from './message-copy
 import { createButton } from 'onyxia/pandacss'
 import { capturePosition, positionIndex, type TranscriptPosition } from './transcript-position'
 import { AttachmentPreview } from './attachment-preview'
+import { ActivityDiff } from './activity-diff'
 import type { WakuClient } from '@waku/client'
 
 const CopyButton = createButton(styles.copyButton)
@@ -263,6 +264,7 @@ export function TranscriptView({
                               <pre>{section.content}</pre>
                             </div>
                           ))}
+                          {!!activity.file_changes?.length && <ActivityDiff changes={activity.file_changes} />}
                           {payloads
                             .filter(
                               (payload) =>
