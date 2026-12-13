@@ -1,7 +1,7 @@
-import type { AgentSession, Project } from '@waku/client'
+import type { AgentSession, Project, SessionMessageMatch, WakuClient } from '@waku/client'
 import { fuzzyScore } from '@waku/client/fuzzy-search'
 import { Input } from 'one/ui'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { sidebarTaskTimestamp, sidebarTaskVisible } from './sidebar-tasks'
 import styles from './command-palette.style'
 
@@ -18,6 +18,7 @@ type Entry = {
 export function CommandPalette({
   tasks,
   projects,
+  client,
   focusedProject,
   onClose,
   onSelectTask,
@@ -26,15 +27,71 @@ export function CommandPalette({
 }: {
   tasks: readonly AgentSession[]
   projects: readonly Project[]
+  client: WakuClient | null
   focusedProject: string | null
   onClose: () => void
-  onSelectTask: (id: string) => void
+  onSelectTask: (id: string, messageId?: string) => void
   onFocusProject: (id: string | null) => void
   onNewTask: () => void
 }) {
   const [query, setQuery] = useState('')
   const [mode, setMode] = useState<'main' | 'focus'>('main')
   const [selected, setSelected] = useState(0)
+  const [matches, setMatches] = useState<SessionMessageMatch[]>([])
+  const [matchesQuery, setMatchesQuery] = useState('')
+  const [searchError, setSearchError] = useState<string | null>(null)
+  const [searching, setSearching] = useState(false)
+  const searchableIds = tasks
+    .filter(
+      (task) =>
+        sidebarTaskVisible(task) &&
+        !task.boss_managed &&
+        (!focusedProject || task.project_id === focusedProject),
+    )
+    .map((task) => task.id)
+    .sort()
+    .join(',')
+  useEffect(() => {
+    let active = true
+    setMatches([])
+    setSearchError(null)
+    const text = query.trim()
+    if (!client || mode !== 'main' || text.length < 2 || !searchableIds) {
+      setSearching(false)
+      return
+    }
+    setSearching(true)
+    const timer = setTimeout(() => {
+      void client
+        .request({
+          type: 'searchSessionMessages',
+          query: text,
+          limit: 40,
+          scope: 'active',
+          sessionIds: searchableIds.split(','),
+        })
+        .then((response) => {
+          if (!active) return
+          if (response.type !== 'sessionMessageMatches')
+            throw new Error('Could not search task messages.')
+          setMatches(response.matches)
+          setMatchesQuery(text)
+        })
+        .catch((cause) => {
+          if (active)
+            setSearchError(
+              cause instanceof Error ? cause.message : 'Could not search task messages.',
+            )
+        })
+        .finally(() => {
+          if (active) setSearching(false)
+        })
+    }, 90)
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
+  }, [client, query, mode, searchableIds])
   const results = useMemo(() => {
     const entries: Entry[] = []
     const add = (
@@ -86,10 +143,39 @@ export function CommandPalette({
         })
       }
     }
+    if (mode === 'main') {
+      for (const match of matchesQuery === query.trim() ? matches : []) {
+        const task = tasks.find((candidate) => candidate.id === match.session_id)
+        if (
+          !task ||
+          !sidebarTaskVisible(task) ||
+          task.boss_managed ||
+          (focusedProject && task.project_id !== focusedProject)
+        )
+          continue
+        const title =
+          task.title.trim() && task.title !== 'New task'
+            ? task.title
+            : task.auto_title?.trim() || 'New Task'
+        entries.push({
+          id: `message:${match.message_id}`,
+          label: title,
+          detail: `${match.source === 'user' ? 'You' : 'Agent'}: ${match.snippet}`,
+          rank: match.relevance ?? 0,
+          recency: match.session_updated_at ?? sidebarTaskTimestamp(task),
+          run: () => {
+            onSelectTask(task.id, match.message_id)
+            onClose()
+          },
+        })
+      }
+    }
     return entries.sort((a, b) => b.rank - a.rank || b.recency - a.recency).slice(0, 60)
   }, [
     query,
     mode,
+    matches,
+    matchesQuery,
     tasks,
     projects,
     focusedProject,
@@ -158,7 +244,19 @@ export function CommandPalette({
               {entry.detail && <span className={styles.detail}>{entry.detail}</span>}
             </button>
           ))}
-          {!results.length && <div className={styles.empty}>No matching tasks or commands</div>}
+          {searching && (
+            <div className={styles.empty} role="status">
+              Searching…
+            </div>
+          )}
+          {searchError && (
+            <div className={styles.empty} role="alert">
+              {searchError}
+            </div>
+          )}
+          {!results.length && !searching && !searchError && (
+            <div className={styles.empty}>No matching tasks or commands</div>
+          )}
         </div>
       </section>
     </div>

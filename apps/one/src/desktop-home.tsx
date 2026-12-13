@@ -376,6 +376,12 @@ export default function Home() {
     taskState?.projects.find((project) => project.id === focusedProjectId) ?? null
   const [connectedClient, setConnectedClient] = useState<WakuClient | null>(null)
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null)
+  const [searchLanding, setSearchLanding] = useState<{
+    taskId: string
+    messageId: string
+    key: string
+  } | null>(null)
+  const activeLanding = searchLanding?.taskId === selectedTaskId ? searchLanding : null
   const [notificationTarget, setNotificationTarget] = useState<{
     taskId: string
     identifier: string
@@ -770,6 +776,10 @@ export default function Home() {
   }, [retryCount])
 
   useEffect(() => {
+    if (searchLanding && selectedTaskId !== searchLanding.taskId) setSearchLanding(null)
+  }, [searchLanding, selectedTaskId])
+
+  useEffect(() => {
     if (
       !connectedClient ||
       !selectedTaskId ||
@@ -779,9 +789,9 @@ export default function Home() {
       transcript$.clear()
       return
     }
-    void transcript$.open(connectedClient, selectedTaskId)
+    void transcript$.open(connectedClient, selectedTaskId, activeLanding?.messageId)
     return () => transcript$.clear()
-  }, [connectedClient, selectedTaskId, phase, transcript$, draftTask?.id])
+  }, [connectedClient, selectedTaskId, phase, transcript$, draftTask?.id, activeLanding?.key])
 
   const projects = taskState?.projects ?? []
   const projectlessProjects = projects.filter((project) =>
@@ -1184,6 +1194,7 @@ export default function Home() {
     if (activeLive) followUps$.observeLive(activeLive.session)
   }, [activeLive, followUps$])
   const savedTranscript = transcript.taskId === selectedTaskId ? transcript.data : null
+  const visibleLive = activeLanding ? null : activeLive
   const steerPreviews = (
     selectedTaskId ? (followUps.previews[selectedTaskId] ?? []) : []
   ) as readonly QueuedMessage[]
@@ -1193,8 +1204,8 @@ export default function Home() {
       .map((message) => message.id),
   )
   const transcriptMessageIds = new Set(
-    activeLive
-      ? activeLive.session.messages.map((message) => message.id)
+    visibleLive
+      ? visibleLive.session.messages.map((message) => message.id)
       : savedTranscript?.kind === 'legacy'
         ? savedTranscript.session.messages.map((message) => message.id)
         : (savedTranscript?.window.entries.flatMap((entry) =>
@@ -1939,49 +1950,67 @@ export default function Home() {
       <section aria-label="Task" className="main-panel">
         <header className="task-header">
           {selectedTask ? taskTitle(selectedTask.title, selectedTask.auto_title) : ''}
+          {activeLanding && (
+            <button
+              type="button"
+              className="retry-button"
+              onClick={() => {
+                positions.current.set(selectedTaskId!, { kind: 'tail' })
+                setSearchLanding(null)
+              }}
+            >
+              Return to latest
+            </button>
+          )}
         </header>
         {selectedTask &&
         transcript.taskId === selectedTaskId &&
+        transcript.targetMessage === (activeLanding?.messageId ?? null) &&
         transcript.data &&
         connectedClient &&
         phase === 'connected' &&
         !error ? (
           <TranscriptView
             client={connectedClient}
-            key={selectedTaskId}
+            key={`${selectedTaskId}:${activeLanding?.key ?? 'latest'}`}
             data={
-              activeLive
-                ? { kind: 'window', window: activeLive.window }
+              visibleLive
+                ? { kind: 'window', window: visibleLive.window }
                 : (transcript.data as SavedTranscript)
             }
-            live={activeLive ?? undefined}
+            live={visibleLive ?? undefined}
             steerPreviews={steerPreviews}
             removablePreviews={queuedPreviewIds}
             onRemovePreview={(id) => followUps$.remove(selectedTask.id, id)}
-            initialPosition={positions.current.get(selectedTaskId!)}
+            initialPosition={
+              activeLanding
+                ? { kind: 'row', key: `message-${activeLanding.messageId}`, viewOffset: 0 }
+                : positions.current.get(selectedTaskId!)
+            }
             onSavePosition={(position) => {
+              if (activeLanding) return
               positions.current.set(selectedTask.id, position)
               if (positions.current.size > 8)
                 positions.current.delete(positions.current.keys().next().value!)
             }}
             refreshing={transcript.loading}
-            loadingEarlier={activeLive ? live.loadingEarlier : transcript.loadingEarlier}
-            error={live.error ?? transcript.error}
+            loadingEarlier={visibleLive ? live.loadingEarlier : transcript.loadingEarlier}
+            error={activeLanding ? transcript.error : (live.error ?? transcript.error)}
             onRetry={() => {
-              if (live.error) void live$.open(connectedClient, selectedTask)
+              if (!activeLanding && live.error) void live$.open(connectedClient, selectedTask)
               else void transcript$.retry(connectedClient)
             }}
             onEarlier={() => {
-              if (activeLive) void live$.earlier(connectedClient)
+              if (visibleLive) void live$.earlier(connectedClient)
               else void transcript$.earlier(connectedClient)
             }}
-            loadingPayload={activeLive ? live.loadingPayload : transcript.loadingPayload}
+            loadingPayload={visibleLive ? live.loadingPayload : transcript.loadingPayload}
             onMoreMessage={(id) => {
-              if (activeLive) void live$.moreMessage(connectedClient, id)
+              if (visibleLive) void live$.moreMessage(connectedClient, id)
               else void transcript$.moreMessage(connectedClient, id)
             }}
             onMoreActivity={(id, field) => {
-              if (activeLive) void live$.moreActivity(connectedClient, id, field)
+              if (visibleLive) void live$.moreActivity(connectedClient, id, field)
               else void transcript$.moreActivity(connectedClient, id, field)
             }}
           />
@@ -2364,10 +2393,12 @@ export default function Home() {
         <CommandPalette
           tasks={taskState?.sessions ?? []}
           projects={allOrdinaryProjects}
+          client={connectedClient}
           focusedProject={focusedProject?.id ?? null}
           onClose={() => setCommandPaletteOpen(false)}
-          onSelectTask={(id) => {
+          onSelectTask={(id, messageId) => {
             navigationVersion.current++
+            setSearchLanding(messageId ? { taskId: id, messageId, key: crypto.randomUUID() } : null)
             setSelectedTaskId(id)
           }}
           onFocusProject={setFocusedProjectId}

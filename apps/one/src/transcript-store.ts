@@ -1,17 +1,23 @@
 import type { WakuClient } from '@waku/client'
 import { proxy, readonly } from 'onyxia/valtio'
-import { readEarlierTranscript, readSavedTranscript, type SavedTranscript } from './transcript-data'
+import {
+  readEarlierTranscript,
+  readSavedTranscript,
+  readTranscriptAround,
+  type SavedTranscript,
+} from './transcript-data'
 import { utf8Length } from './utf8'
 import { readActivityPatch } from './reasoning-payload'
 
 type TranscriptState = {
   taskId: string | null
+  targetMessage: string | null
   data: SavedTranscript | null
   error: string | null
   loading: boolean
   loadingEarlier: boolean
   loadingPayload: string | null
-  open(client: WakuClient, taskId: string): Promise<void>
+  open(client: WakuClient, taskId: string, messageId?: string): Promise<void>
   earlier(client: WakuClient): Promise<void>
   moreMessage(client: WakuClient, messageId: string): Promise<void>
   moreActivity(
@@ -26,9 +32,11 @@ type TranscriptState = {
 export function createTranscriptStore() {
   let generation = 0
   let owner: WakuClient | null = null
+  let targetMessage: string | undefined
   const cache = new Map<string, SavedTranscript>()
   const state$ = proxy<TranscriptState>({
     taskId: null,
+    targetMessage: null,
     data: null,
     error: null,
     loading: false,
@@ -44,12 +52,14 @@ export function createTranscriptStore() {
 
   function clear() {
     generation++
-    if (state$.taskId && state$.data) {
+    if (state$.taskId && state$.data && !targetMessage) {
       cache.delete(state$.taskId)
       cache.set(state$.taskId, state$.data)
       if (cache.size > 8) cache.delete(cache.keys().next().value!)
     }
+    targetMessage = undefined
     state$.taskId = null
+    state$.targetMessage = null
     state$.data = null
     state$.error = null
     state$.loading = false
@@ -60,29 +70,33 @@ export function createTranscriptStore() {
   async function retry(client: WakuClient) {
     const taskId = state$.taskId
     if (!taskId || state$.loading) return
-    if (state$.data && owner === client) cache.set(taskId, state$.data)
-    await open(client, taskId)
+    if (state$.data && owner === client && !targetMessage) cache.set(taskId, state$.data)
+    await open(client, taskId, targetMessage)
   }
 
-  async function open(client: WakuClient, taskId: string) {
+  async function open(client: WakuClient, taskId: string, messageId?: string) {
     const request = ++generation
     if (owner !== client) {
       cache.clear()
       owner = client
     }
-    const saved = cache.get(taskId) ?? null
+    targetMessage = messageId
+    const saved = messageId ? null : (cache.get(taskId) ?? null)
     state$.taskId = taskId
+    state$.targetMessage = messageId ?? null
     state$.data = saved
     state$.error = null
     state$.loading = true
     state$.loadingEarlier = false
     state$.loadingPayload = null
     try {
-      const data = await readSavedTranscript(
-        client,
-        taskId,
-        saved?.kind === 'window' ? saved.window.revision : undefined,
-      )
+      const data = messageId
+        ? await readTranscriptAround(client, taskId, messageId)
+        : await readSavedTranscript(
+            client,
+            taskId,
+            saved?.kind === 'window' ? saved.window.revision : undefined,
+          )
       if (request === generation) {
         if (data.kind === 'window' && data.window.unchanged && saved?.kind === 'window') {
           // Keep the cached pages and payloads; the latest response carries
@@ -189,7 +203,12 @@ export function createTranscriptStore() {
     const descriptor = entry.data.payloads.find((item) => item.field === field)
     if (field === 'reasoning' || field === 'fileChanges' || field === 'imageUrls') {
       if (!descriptor?.available) return
-      const property = field === 'fileChanges' ? 'file_changes' : field === 'imageUrls' ? 'image_urls' : 'reasoning'
+      const property =
+        field === 'fileChanges'
+          ? 'file_changes'
+          : field === 'imageUrls'
+            ? 'image_urls'
+            : 'reasoning'
       const initial = JSON.stringify(entry.data.activity[property])
       const request = generation
       state$.loadingPayload = activityId

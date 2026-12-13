@@ -130,3 +130,50 @@ export async function readEarlierTranscript(
     messageBase: page.messageBase,
   }
 }
+
+/** Load a bounded page containing a search hit, or hydrate on older daemons. */
+export async function readTranscriptAround(
+  client: WakuClient,
+  sessionId: string,
+  messageId: string,
+): Promise<SavedTranscript> {
+  if (!client.transcriptWindowsAvailable) {
+    const data = await readSavedTranscript(client, sessionId)
+    if (
+      data.kind !== 'legacy' ||
+      !data.session.messages.some((message) => message.id === messageId)
+    )
+      throw new Error('The matching message is no longer available.')
+    return data
+  }
+  const request = {
+    type: 'readTranscriptWindow',
+    request: {
+      sessionId,
+      target: { kind: 'around', entryId: messageId },
+      maxEntries: 64,
+      maxBytes: WINDOW_BYTES,
+    },
+  } as const
+  let response = await client.request(request)
+  if (
+    response.type === 'transcriptWindow' &&
+    !response.window.entries.length &&
+    !response.window.invalidCursor
+  )
+    response = await client.request({
+      ...request,
+      request: { ...request.request, maxBytes: MAX_WINDOW_BYTES },
+    })
+  if (
+    response.type !== 'transcriptWindow' ||
+    response.window.sessionId !== sessionId ||
+    response.window.invalidCursor ||
+    response.window.unchanged ||
+    !response.window.entries.some(
+      (entry) => entry.data.kind === 'message' && entry.data.message.id === messageId,
+    )
+  )
+    throw new Error('The matching message is no longer available.')
+  return { kind: 'window', window: response.window }
+}
