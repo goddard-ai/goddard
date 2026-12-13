@@ -13,7 +13,12 @@ import type { SavedTranscript } from './transcript-data'
 import { liveTranscriptRows, transcriptRows, type TranscriptRow } from './transcript-rows'
 import type { LiveTranscript } from './live-transcript'
 import { utf8Length } from './utf8'
-import { assistantCopies, canCopyMessage, messageCopyText } from './message-copy'
+import {
+  assistantCopies,
+  canCopyMessage,
+  liveAssistantCopies,
+  messageCopyText,
+} from './message-copy'
 import { createButton } from 'onyxia/pandacss'
 import { capturePosition, positionIndex, type TranscriptPosition } from './transcript-position'
 import { AttachmentPreview } from './attachment-preview'
@@ -167,7 +172,10 @@ export function TranscriptView({
     )
     if (next) position.current = next
   }, [keys, revision])
-  const responseCopies = useMemo(() => assistantCopies(data), [data])
+  const responseCopies = useMemo(
+    () => (live ? liveAssistantCopies(live) : assistantCopies(data)),
+    [data, live],
+  )
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
   const attemptedActivityPayloads = useRef(new Set<string>())
   useEffect(() => {

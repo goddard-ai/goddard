@@ -5,6 +5,7 @@ import {
   type Message,
 } from '@waku/client'
 import type { SavedTranscript } from './transcript-data'
+import type { LiveTranscript } from './live-transcript'
 import { utf8Length } from './utf8'
 
 // The footer for a turn can represent several assistant parts. Do not offer
@@ -43,6 +44,44 @@ export function messageCopyText(message: Message): string {
     rest = inner.slice(end + 1)
   }
   return result + rest
+}
+
+/** Use live message content while retaining the bounded window's completeness checks. */
+export function liveAssistantCopies(live: LiveTranscript): Map<string, string> {
+  const copies = assistantCopies({ kind: 'legacy', session: live.session })
+  const prompts = new Set(
+    live.session.messages.flatMap((message) =>
+      message.role === 'user' && message.turn_id ? [message.turn_id] : [],
+    ),
+  )
+  const incompleteTurns = new Set<string>()
+  const byId = new Map(live.session.messages.map((message) => [message.id, message]))
+  for (const message of live.session.messages) {
+    if (message.role !== 'assistant' || !message.turn_id) continue
+    const field = message.display_content != null ? 'displayContent' : 'content'
+    const text = message.display_content ?? message.content
+    const descriptors = live.payloads.get(message.id) ?? []
+    const payload = descriptors.find((item) => item.field === field)
+    if (
+      message.streaming ||
+      descriptors.some((item) => item.field === 'atoms') ||
+      (payload &&
+        (payload.available === false || payload.truncated || payload.bytes > utf8Length(text)))
+    )
+      incompleteTurns.add(message.turn_id)
+  }
+  for (const [id] of copies) {
+    const message = byId.get(id)
+    const turnId = message?.turn_id
+    if (
+      !turnId ||
+      incompleteTurns.has(turnId) ||
+      live.window.hasMoreAfter ||
+      (live.window.hasMoreBefore && !prompts.has(turnId))
+    )
+      copies.delete(id)
+  }
+  return copies
 }
 
 /** Copy the settled visible answer only when its boundaries and text are loaded. */
@@ -120,20 +159,18 @@ export function assistantCopies(data: SavedTranscript): Map<string, string> {
     if (hasMoreBefore && answerStart === 0 && !group.hasPrompt) continue
     if (hasMoreAfter && group.lastIndex === entries.length - 1) continue
     if (
-      parts.some(
-        ({ message, payloads }) => {
-          const field = message.display_content != null ? 'displayContent' : 'content'
-          const text = message.display_content ?? message.content
-          const payload = payloads.find((item) => item.field === field)
-          return (
-            payloads.some((item) => item.field === 'atoms') ||
-            Boolean(
-              payload &&
-                (payload.available === false || payload.truncated || payload.bytes > utf8Length(text)),
-            )
+      parts.some(({ message, payloads }) => {
+        const field = message.display_content != null ? 'displayContent' : 'content'
+        const text = message.display_content ?? message.content
+        const payload = payloads.find((item) => item.field === field)
+        return (
+          payloads.some((item) => item.field === 'atoms') ||
+          Boolean(
+            payload &&
+            (payload.available === false || payload.truncated || payload.bytes > utf8Length(text)),
           )
-        },
-      )
+        )
+      })
     )
       continue
     result.set(
