@@ -25,6 +25,7 @@ import { externalDaemonConfig } from './daemon-config'
 import {
   sidebarDateGroup,
   sidebarOlderTasks,
+  sidebarNextUpdateDelay,
   sidebarDateLabels,
   sidebarTaskTimestamp,
   sidebarTaskDormant,
@@ -440,9 +441,34 @@ export default function Home() {
   }, [])
 
   useEffect(() => {
-    const timer = setInterval(() => setSidebarNow(Date.now()), 60_000)
-    return () => clearInterval(timer)
-  }, [])
+    setSidebarNow(Date.now())
+  }, [taskState, sidebarOrdering, desktopPreferences.sidebarDayStartHour, desktopPreferences.dormantAfterDays])
+
+  useEffect(() => {
+    const now = Date.now()
+    const delay = sidebarNextUpdateDelay(
+      taskState?.sessions ?? [],
+      now,
+      desktopPreferences.sidebarDayStartHour,
+      sidebarOrdering,
+      desktopPreferences.dormantAfterDays,
+    )
+    const refresh = () => setSidebarNow(Date.now())
+    const timer = setTimeout(refresh, delay)
+    document.addEventListener('visibilitychange', refresh)
+    window.addEventListener('focus', refresh)
+    return () => {
+      clearTimeout(timer)
+      document.removeEventListener('visibilitychange', refresh)
+      window.removeEventListener('focus', refresh)
+    }
+  }, [
+    sidebarNow,
+    taskState,
+    sidebarOrdering,
+    desktopPreferences.sidebarDayStartHour,
+    desktopPreferences.dormantAfterDays,
+  ])
 
   useEffect(() => {
     const root = document.documentElement

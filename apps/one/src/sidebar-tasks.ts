@@ -88,3 +88,36 @@ export function sidebarOlderTasks(
   })
   return { tasks: visible, hidden: tasks.length - visible.length }
 }
+
+/** Time until the next change in date grouping, dormancy, or older-task folding. */
+export function sidebarNextUpdateDelay(
+  tasks: readonly AgentSession[],
+  now: number,
+  dayStartHour: number,
+  ordering: 'last_updated' | 'last_created',
+  dormantAfterDays: number | null,
+): number {
+  const date = new Date(now)
+  const dayStart = new Date(date.getFullYear(), date.getMonth(), date.getDate(), dayStartHour)
+  if (dayStart.getTime() <= now) dayStart.setDate(dayStart.getDate() + 1)
+  let next = Math.min(
+    now + 60_000,
+    dayStart.getTime(),
+    new Date(date.getFullYear() + 1, 0, 1).getTime(),
+  )
+  const consider = (time: number) => {
+    if (Number.isFinite(time) && time > now) next = Math.min(next, time)
+  }
+  for (const task of tasks) {
+    if (!sidebarTaskVisible(task)) continue
+    const activity = sidebarTaskTimestamp(task) * 1000
+    consider(activity + 7 * 86_400_000)
+    consider(activity + 30 * 86_400_000)
+    consider((sidebarTaskTimestamp(task, ordering) + 86_400) * 1000)
+    if (dormantAfterDays != null && task.pinned_at == null)
+      consider(
+        Math.max(activity + dormantAfterDays * 86_400_000, (task.dormant_exempt_until ?? 0) * 1000),
+      )
+  }
+  return Math.max(1, next - now)
+}
