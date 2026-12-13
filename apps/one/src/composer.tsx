@@ -7,7 +7,8 @@ import { createButton } from 'onyxia/pandacss'
 import type { createComposerDraftStore } from './composer-draft-store'
 import { AttachmentPreview } from './attachment-preview'
 import { PromptDeliveryUncertainError } from './send-prompt'
-import { importPastedImages } from './attachments'
+import { importNativeClipboardImage, importPastedImages } from './attachments'
+import { clipboardHasImageWithoutText } from './clipboard.macos'
 
 type Store = ReturnType<typeof createComposerDraftStore>
 
@@ -172,6 +173,23 @@ export function Composer({
       store.endSend(task.id)
     }
   }
+  function attachPasted(load: (client: WakuClient) => Promise<MessageAttachment[]>) {
+    if (!editable || !client?.connected || picking) return
+    const currentClient = client
+    setPicking(true)
+    setSendError(null)
+    void load(currentClient)
+      .then((attachments) => {
+        if (!currentClient.connected) throw new Error('The daemon connection changed.')
+        const current = store.drafts[draftTarget.id]?.draft.attachments ?? []
+        store.setAttachments(draftTarget, [...current, ...attachments])
+        void store.save(draftTarget).catch(() => {})
+      })
+      .catch((cause) =>
+        setSendError(cause instanceof Error ? cause.message : 'Could not attach images.'),
+      )
+      .finally(() => setPicking(false))
+  }
   return (
     <div className={styles.root}>
       <div className={styles.surface}>
@@ -222,28 +240,28 @@ export function Composer({
           readOnly={!editable}
           placeholder="Message…"
           onPaste={(event) => {
+            if (event.clipboardData?.getData('text/plain')) return
             const images = Array.from(event.clipboardData?.files ?? []).filter((file) =>
               file.type.startsWith('image/'),
             )
             if (!images.length) return
             event.preventDefault()
-            if (!editable || !client?.connected || picking) return
-            const currentClient = client
-            setPicking(true)
-            setSendError(null)
-            void importPastedImages(currentClient, images)
-              .then((attachments) => {
-                if (!currentClient.connected) throw new Error('The daemon connection changed.')
-                const current = store.drafts[draftTarget.id]?.draft.attachments ?? []
-                store.setAttachments(draftTarget, [...current, ...attachments])
-                void store.save(draftTarget).catch(() => {})
-              })
-              .catch((cause) =>
-                setSendError(cause instanceof Error ? cause.message : 'Could not attach images.'),
-              )
-              .finally(() => setPicking(false))
+            attachPasted((current) => importPastedImages(current, images))
           }}
           onKeyDown={(event) => {
+            if (
+              event.key.toLowerCase() === 'v' &&
+              event.metaKey &&
+              !event.altKey &&
+              !event.ctrlKey &&
+              !event.shiftKey &&
+              !event.nativeEvent.isComposing &&
+              clipboardHasImageWithoutText()
+            ) {
+              event.preventDefault()
+              attachPasted(importNativeClipboardImage)
+              return
+            }
             if (
               event.key !== 'Enter' ||
               event.shiftKey ||

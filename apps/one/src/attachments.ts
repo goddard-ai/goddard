@@ -16,10 +16,21 @@ async function importBytes(
   let binary = ''
   for (let index = 0; index < bytes.length; index += 32768)
     binary += String.fromCharCode(...bytes.subarray(index, index + 32768))
+  return importEncoded(client, name, mimeType, btoa(binary))
+}
+
+async function importEncoded(
+  client: WakuClient,
+  name: string,
+  mimeType: string | undefined,
+  data: string,
+): Promise<MessageAttachment> {
+  if (Math.floor((data.length * 3) / 4) > maxBytes)
+    throw new Error(`${name} is too large to attach.`)
   const stored = await client.request({
     type: 'importAttachment',
     name,
-    upload: { kind: 'file', data_base64: btoa(binary) },
+    upload: { kind: 'file', data_base64: data },
   })
   if (stored.type !== 'attachmentStored') throw new Error(`Could not import ${name}.`)
   return {
@@ -32,6 +43,13 @@ async function importBytes(
       /\.(avif|gif|heic|jpe?g|png|svg|webp)$/i.test(name),
     blob_reference: stored.attachment.reference,
   }
+}
+
+export async function importNativeClipboardImage(client: WakuClient): Promise<MessageAttachment[]> {
+  const image = await One.Clipboard.getImage({ format: 'png' })
+  const match = image?.data.match(/^data:image\/png;base64,([A-Za-z0-9+/=]+)$/)
+  if (!match) throw new Error('Could not read the clipboard image.')
+  return [await importEncoded(client, 'image.png', 'image/png', match[1]!)]
 }
 
 /** Import images from an explicit clipboard paste into the daemon's attachment store. */
