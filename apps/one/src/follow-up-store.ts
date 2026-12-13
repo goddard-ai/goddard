@@ -10,8 +10,11 @@ import {
 import { proxy, readonly } from 'onyxia/valtio'
 import { sendPrompt } from './send-prompt'
 import { createSteerPreviewIndex } from './steer-preview-index'
+import { createSteerDeliveryLedger } from './steer-delivery-ledger'
 
 class SteerNotReadyError extends Error {}
+class SteerDeliveryUncertainError extends Error {}
+const uncertainMessage = 'Steer delivery could not be confirmed. Check the task before retrying.'
 
 type State = {
   queues: Record<string, QueuedMessage[]>
@@ -37,6 +40,7 @@ export function createFollowUpStore(
   daemonIdentity = 'local',
 ) {
   const previewIndex = createSteerPreviewIndex(daemonIdentity)
+  const deliveryLedger = createSteerDeliveryLedger(daemonIdentity)
   let client: WakuClient | null = null
   let generation = 0
   const running = new Map<string, number>()
@@ -138,6 +142,18 @@ export function createFollowUpStore(
         (entry) => entry.source === undefined || entry.source === 'user',
       )
       state$.queues[taskId] = queue
+      const queuedIds = new Set(queue.map((entry) => entry.id))
+      const messageIds = new Set(task.messages.map((message) => message.id))
+      for (const id of deliveryLedger.ids(taskId)) {
+        if (!queuedIds.has(id) && messageIds.has(id)) {
+          deliveryLedger.remove(taskId, id)
+          paused.delete(id)
+          if (state$.errors[taskId] === uncertainMessage) state$.errors[taskId] = undefined
+        } else if (!steeringRequests.has(id)) {
+          paused.add(id)
+          state$.errors[taskId] = uncertainMessage
+        }
+      }
       for (const id of Object.keys(state$.steering)) {
         if (
           steeringTasks.get(id) === taskId &&
@@ -178,6 +194,7 @@ export function createFollowUpStore(
         !next.durable ||
         next.hidden ||
         state$.steering[next.id] ||
+        deliveryLedger.has(taskId, next.id) ||
         paused.has(next.id) ||
         task.archived_at ||
         task.incognito ||
@@ -189,7 +206,13 @@ export function createFollowUpStore(
       // The daemon consumes the durable row atomically with the submitted
       // message; another client winning the same race cannot send it twice.
       await beforeDispatch(taskId)
-      if (request !== generation || state$.steering[next.id] || paused.has(next.id)) return
+      if (
+        request !== generation ||
+        state$.steering[next.id] ||
+        deliveryLedger.has(taskId, next.id) ||
+        paused.has(next.id)
+      )
+        return
       await sendPrompt(current, task, next.content, () => observe(task), next)
       if (request !== generation) return
       state$.errors[taskId] = undefined
@@ -272,6 +295,11 @@ export function createFollowUpStore(
     try {
       await steer(task.id, id, turnId)
     } catch (cause) {
+      if (cause instanceof SteerDeliveryUncertainError && client === current) {
+        paused.add(id)
+        state$.errors[task.id] = uncertainMessage
+        return
+      }
       if (cause instanceof SteerNotReadyError && client === current) {
         deferred.set(id, { taskId: task.id, turnId })
         liveReadiness.delete(task.id)
@@ -325,6 +353,7 @@ export function createFollowUpStore(
   async function steer(taskId: string, id: string, expectedTurnId: string | null = null) {
     const current = client
     if (!current) throw new Error('The daemon is disconnected.')
+    if (deliveryLedger.has(taskId, id)) throw new SteerDeliveryUncertainError(uncertainMessage)
     if (state$.steering[id]) return
     const request = generation
     state$.steering[id] = true
@@ -354,12 +383,19 @@ export function createFollowUpStore(
         throw new SteerNotReadyError(
           'The task cannot accept a steer yet; the follow-up remains queued.',
         )
-      const result = await current.request(
-        { type: 'steer', prompt: message.content, hidden: false, queuedMessage: message },
-        taskId,
-        attached.runtimeId,
-      )
-      if (result.type !== 'ack') throw new Error('The daemon did not acknowledge the steer.')
+      if (!deliveryLedger.add(taskId, id))
+        throw new Error('Could not save steer delivery state. The follow-up remains queued.')
+      let result
+      try {
+        result = await current.request(
+          { type: 'steer', prompt: message.content, hidden: false, queuedMessage: message },
+          taskId,
+          attached.runtimeId,
+        )
+      } catch {
+        throw new SteerDeliveryUncertainError(uncertainMessage)
+      }
+      if (result.type !== 'ack') throw new SteerDeliveryUncertainError(uncertainMessage)
       if (client === current) {
         void refresh(taskId)
         onChange()
