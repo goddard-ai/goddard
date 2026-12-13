@@ -125,7 +125,8 @@ export function TranscriptView({
       previousRevision.current = revision
       restore.current = 'done'
       const saved = position.current
-      const index = saved.kind === 'row' ? keys.indexOf(saved.key) : -1
+      const index =
+        saved.kind === 'row' && saved.key.startsWith('message-') ? keys.indexOf(saved.key) : -1
       if (saved.kind === 'row' && index >= 0) {
         position.current = { ...saved, revision }
         list.current?.scrollToIndex({ index, animated: false, viewOffset: saved.viewOffset })
