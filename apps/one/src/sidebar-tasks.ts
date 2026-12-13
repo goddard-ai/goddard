@@ -121,3 +121,19 @@ export function sidebarNextUpdateDelay(
   }
   return Math.max(1, next - now)
 }
+
+/** Keep related tasks in the order of their first member, retaining member order. */
+export function sidebarOrderRelated(
+  tasks: readonly AgentSession[],
+  enabled: boolean,
+): AgentSession[] {
+  if (!enabled) return [...tasks]
+  const groups = new Map<string, AgentSession[]>()
+  for (const task of tasks) {
+    const root = task.spawn_group_root ?? task.id
+    const group = groups.get(root) ?? []
+    group.push(task)
+    groups.set(root, group)
+  }
+  return [...groups.values()].flat()
+}
