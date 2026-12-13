@@ -19,7 +19,13 @@ export function ActivityDiff({ changes }: { changes: ActivityFileChange[] }) {
     <div className={styles.body} tabIndex={0} aria-label="File changes">
       {files.map(({ change, lines, truncated }, fileIndex) => (
         <div key={`${change.path}-${fileIndex}`}>
-          {files.length > 1 && <div className={styles.file}>{change.path}</div>}
+          {files.length > 1 && (
+            <div className={styles.file}>
+              <span className={styles.filePath}>{change.path}</span>
+              <span className={styles.additions}>+{change.additions ?? 0}</span>
+              <span className={styles.deletions}>-{change.deletions ?? 0}</span>
+            </div>
+          )}
           {lines.map((line, index) => (
             <div
               key={index}
@@ -30,7 +36,16 @@ export function ActivityDiff({ changes }: { changes: ActivityFileChange[] }) {
                   line.oldLine ??
                   (line.kind === 'add' ? '+' : line.kind === 'remove' ? '-' : '')}
               </span>
-              <span className={styles.text}>
+              <span
+                className={styles.text}
+                aria-label={
+                  line.kind === 'add'
+                    ? `Added: ${line.text}`
+                    : line.kind === 'remove'
+                      ? `Removed: ${line.text}`
+                      : undefined
+                }
+              >
                 {line.kind === 'gap' ? `${line.hiddenLines ?? 0} unmodified lines` : line.text}
               </span>
             </div>

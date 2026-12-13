@@ -15,6 +15,10 @@
   --selected: rgba(28, 31, 35, 0.06);
   --raised: #ececec;
   --composer: #ffffff;
+  --diff-add: #2f8f52;
+  --diff-remove: #c64a42;
+  --diff-add-bg: rgba(47, 143, 82, 0.1);
+  --diff-remove-bg: rgba(198, 74, 66, 0.1);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -32,6 +36,10 @@
     --selected: rgba(220, 220, 220, 0.07);
     --raised: #232323;
     --composer: #212121;
+    --diff-add: #62c987;
+    --diff-remove: #e2726a;
+    --diff-add-bg: rgba(98, 201, 135, 0.1);
+    --diff-remove-bg: rgba(226, 114, 106, 0.1);
   }
 }
 
