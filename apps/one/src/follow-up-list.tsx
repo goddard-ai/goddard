@@ -1,5 +1,5 @@
 import styles from './follow-up-list.style'
-import type { QueuedMessage } from '@waku/client'
+import { atomVisibleText, type QueuedMessage } from '@waku/client'
 import { useState } from 'react'
 
 export function FollowUpList({
@@ -23,12 +23,16 @@ export function FollowUpList({
 }) {
   const [pending, setPending] = useState<string | null>(null)
   const [localError, setLocalError] = useState<string | null>(null)
-  if (!messages.length && !error && !localError) return null
+  const visible = messages.filter((message) => !message.hidden)
+  if (!visible.length && !error && !localError) return null
   return (
     <section aria-label="Queued messages" className={styles.root}>
-      {messages.map((message) => (
+      {visible.map((message) => (
         <div key={message.id} className={styles.item}>
-          <div className={styles.content}>{message.display_content ?? message.content}</div>
+          <div className={styles.content}>
+            {atomVisibleText(message.display_content ?? message.content) ||
+              message.attachments?.map((attachment) => attachment.name).join(', ')}
+          </div>
           {!message.atoms?.length &&
             (!message.attachments?.length || message.display_content != null) && (
               <button
