@@ -154,6 +154,7 @@ export function createComposerDraftStore(initialClient: WakuClient | null = null
           const version = slot.version
           const draft = { ...slot.draft }
           await saveTaskDraft(currentClient, task, draft)
+          if (client !== currentClient) return
           slot = state$.drafts[task.id]
           if (!slot) return
           if (slot.version === version) {
@@ -166,7 +167,8 @@ export function createComposerDraftStore(initialClient: WakuClient | null = null
         }
       } catch (cause) {
         slot = state$.drafts[task.id]
-        if (slot) slot.error = cause instanceof Error ? cause.message : 'Could not save draft.'
+        if (slot && client === currentClient)
+          slot.error = cause instanceof Error ? cause.message : 'Could not save draft.'
         throw cause
       } finally {
         slot = state$.drafts[task.id]
