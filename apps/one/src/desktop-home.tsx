@@ -22,7 +22,7 @@ import { useSnapshot } from 'onyxia/valtio'
 import { createTranscriptStore } from './transcript-store'
 import { createDaemonConnection } from './daemon-connection'
 import { externalDaemonConfig } from './daemon-config'
-import { sidebarTaskVisible } from './sidebar-tasks'
+import { sidebarTaskTimestamp, sidebarTaskVisible } from './sidebar-tasks'
 import type { InputDraft } from './attention-card'
 import { useImageViewerOpen } from './image-viewer'
 import { createComposerDraftStore } from './composer-draft-store'
@@ -677,22 +677,19 @@ export default function Home() {
       grouped.set(session.project_id, tasks)
     }
     for (const tasks of grouped.values()) {
-      tasks.sort((left, right) => right.updated_at - left.updated_at)
+      tasks.sort((left, right) => sidebarTaskTimestamp(right) - sidebarTaskTimestamp(left))
     }
     return grouped
   }, [taskState])
   const projectlessTasks = projectlessProjects
     .flatMap((project) => tasksByProject.get(project.id) ?? [])
-    .sort((a, b) => b.updated_at - a.updated_at)
+    .sort((a, b) => sidebarTaskTimestamp(b) - sidebarTaskTimestamp(a))
   const projectlessDrafts = Object.values(draftTasks).filter((draft) =>
     projectlessProjects.some((project) => project.id === draft.project_id),
   )
   const pinnedTasks = [...(taskState?.sessions ?? [])]
     .filter((task) => sidebarTaskVisible(task) && task.pinned_at != null && !draftTasks[task.id])
-    .sort(
-      (left, right) =>
-        (right.last_reply_at ?? right.created_at) - (left.last_reply_at ?? left.created_at),
-    )
+    .sort((left, right) => sidebarTaskTimestamp(right) - sidebarTaskTimestamp(left))
 
   useEffect(() => {
     const visibleIds = [
