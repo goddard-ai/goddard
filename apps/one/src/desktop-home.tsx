@@ -48,6 +48,7 @@ import { FollowUpList } from './follow-up-list'
 import { activateNewTask, newTask, prepareNewTask } from './new-task'
 import { createProjectlessProject, isProjectlessPath } from './projectless'
 import { ProjectPicker } from './project-picker'
+import { CommandPalette } from './command-palette'
 import { addProject } from './projects'
 import { createCheckpointCoordinator } from './checkpoint-coordinator'
 import { createUnseenReplies, hasUnseenReply } from './unseen-replies'
@@ -396,6 +397,7 @@ export default function Home() {
   }
   const [projectlessPending, setProjectlessPending] = useState(false)
   const [projectPickerOpen, setProjectPickerOpen] = useState(false)
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false)
   const [composerFocus, setComposerFocus] = useState<{ taskId: string; sequence: number } | null>(
     null,
   )
@@ -1066,6 +1068,7 @@ export default function Home() {
       if (
         imageViewerOpen ||
         projectPickerOpen ||
+        commandPaletteOpen ||
         !event.metaKey ||
         event.ctrlKey ||
         event.altKey ||
@@ -1092,6 +1095,7 @@ export default function Home() {
     phase,
     imageViewerOpen,
     projectPickerOpen,
+    commandPaletteOpen,
     pinnedTasks,
     sidebarGrouping,
     dateGroups,
@@ -1465,6 +1469,27 @@ export default function Home() {
     const onKeyDown = (raw: Event) => {
       const event = raw as unknown as KeyboardEvent
       if (
+        event.metaKey &&
+        !event.altKey &&
+        !event.ctrlKey &&
+        !event.shiftKey &&
+        event.key.toLowerCase() === 'k' &&
+        !event.isComposing &&
+        !projectPickerOpen &&
+        !imageViewerOpen
+      ) {
+        event.preventDefault()
+        setCommandPaletteOpen((open) => !open)
+      }
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [projectPickerOpen, imageViewerOpen])
+
+  useEffect(() => {
+    const onKeyDown = (raw: Event) => {
+      const event = raw as unknown as KeyboardEvent
+      if (
         event.defaultPrevented ||
         !event.metaKey ||
         event.ctrlKey ||
@@ -1475,6 +1500,7 @@ export default function Home() {
         !connectedClient ||
         imageViewerOpen ||
         projectPickerOpen ||
+        commandPaletteOpen ||
         document.querySelector('[role="dialog"], [role="menu"], [role="listbox"]')
       )
         return
@@ -1623,6 +1649,19 @@ export default function Home() {
           <span className="connection-state">{connectionLabel}</span>
         </header>
         <div className="sidebar-content" data-testid="sidebar-content">
+          <button
+            type="button"
+            className={styles.sidebarSearch}
+            onClick={() => setCommandPaletteOpen(true)}
+            aria-label="Search tasks or run a command"
+          >
+            <svg width="16" height="16" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+              <g transform="translate(2.5 2.5)">
+                <path d="M5.93333333,-0.6 C9.5415966,-0.6 12.4666667,2.32507295 12.4666667,5.93333333 C12.4666667,7.40364824 11.9809763,8.760522 11.1612816,9.85226856 L15.0469419,13.7388445 C15.4081825,14.1000851 15.4081825,14.6857013 15.0469419,15.0469419 C14.6857013,15.4081825 14.1000851,15.4081825 13.7388445,15.0469419 L9.85226856,11.1612816 C8.760522,11.9809763 7.40364824,12.4666667 5.93333333,12.4666667 C2.32507295,12.4666667 -0.6,9.54122357 -0.6,5.93333333 C-0.6,2.32507568 2.32507568,-0.6 5.93333333,-0.6 Z M5.93333333,0.8 C3.09827432,0.8 0.8,3.09827432 0.8,5.93333333 C0.8,8.76839764 3.09827129,11.0666667 5.93333333,11.0666667 C8.76840068,11.0666667 11.0666667,8.76840068 11.0666667,5.93333333 C11.0666667,3.09827129 8.76840068,0.8 5.93333333,0.8 Z" />
+              </g>
+            </svg>
+            Search
+          </button>
           {pinnedTasks.length > 0 && (
             <section className="project-group">
               {renderGroupToggle('pinned', 'Pinned')}
@@ -2198,7 +2237,9 @@ export default function Home() {
           <Composer
             client={connectedClient}
             enterSteers={desktopPreferences.enterSteers}
-            escapeBlocked={Boolean(userInput || permission || imageViewerOpen || projectPickerOpen)}
+            escapeBlocked={Boolean(
+              userInput || permission || imageViewerOpen || projectPickerOpen || commandPaletteOpen,
+            )}
             key={selectedTask.id}
             task={selectedTask}
             focusRequest={
@@ -2319,6 +2360,26 @@ export default function Home() {
           />
         )}
       </section>
+      {commandPaletteOpen && (
+        <CommandPalette
+          tasks={taskState?.sessions ?? []}
+          projects={allOrdinaryProjects}
+          focusedProject={focusedProject?.id ?? null}
+          onClose={() => setCommandPaletteOpen(false)}
+          onSelectTask={(id) => {
+            navigationVersion.current++
+            setSelectedTaskId(id)
+          }}
+          onFocusProject={setFocusedProjectId}
+          onNewTask={() => {
+            const project =
+              focusedProject ?? projects.find((item) => item.id === selectedTask?.project_id)
+            if (project && !isProjectlessPath(project.path, taskState?.projectlessRoot))
+              startDraft(project.id, true)
+            else void startProjectless(true)
+          }}
+        />
+      )}
       {projectPickerOpen && connectedClient && (
         <ProjectPicker
           client={connectedClient}

@@ -1,7 +1,31 @@
 import { css } from '../styled-system/css/index.mjs'
 
 export default {
-  projectsMenuButton: css({ border: '0', padding: '0', background: 'transparent', color: 'inherit', font: 'inherit', textAlign: 'left', cursor: 'default', _focusVisible: { outline: '2px solid var(--accent)' } }),
+  sidebarSearch: css({
+    display: 'flex',
+    alignItems: 'center',
+    gap: '8px',
+    width: '100%',
+    border: '0',
+    borderRadius: '6px',
+    padding: '8px',
+    background: 'transparent',
+    color: 'var(--text-secondary)',
+    textAlign: 'left',
+    cursor: 'default',
+    _hover: { background: 'var(--selected)' },
+    _focusVisible: { outline: '2px solid var(--accent)' },
+  }),
+  projectsMenuButton: css({
+    border: '0',
+    padding: '0',
+    background: 'transparent',
+    color: 'inherit',
+    font: 'inherit',
+    textAlign: 'left',
+    cursor: 'default',
+    _focusVisible: { outline: '2px solid var(--accent)' },
+  }),
   focusedProject: css({
     display: 'flex',
     alignItems: 'center',
