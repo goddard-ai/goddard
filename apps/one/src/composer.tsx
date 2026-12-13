@@ -69,13 +69,15 @@ export function Composer({
   )
   const message = rich
     ? 'This draft contains annotations that are not available here yet.'
-    : state.status === 'error'
-      ? state.error
-      : slot?.error
-        ? `Could not save draft: ${slot.error}`
-        : state.status === 'disabled'
-          ? 'Draft synchronization is disabled.'
-          : null
+    : state.status === 'offline'
+      ? 'Offline. Draft changes are kept in this window until reconnecting.'
+      : state.status === 'error'
+        ? state.error
+        : slot?.error
+          ? `Could not save draft: ${slot.error}`
+          : state.status === 'disabled'
+            ? 'Draft synchronization is disabled.'
+            : null
   async function submit(steer = false) {
     if (
       !slot ||
@@ -219,7 +221,7 @@ export function Composer({
             <SendButton
               type="button"
               aria-label="Stop"
-              disabled={stopping}
+              disabled={stopping || !client}
               onClick={() => {
                 setStopping(true)
                 setSendError(null)
