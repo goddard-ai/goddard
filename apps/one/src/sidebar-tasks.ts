@@ -1,8 +1,13 @@
 import type { AgentSession } from '@waku/client'
 
 /** Metadata edits do not move a task ahead of newer conversation activity. */
-export function sidebarTaskTimestamp(session: AgentSession): number {
-  return session.last_reply_at ?? session.created_at
+export function sidebarTaskTimestamp(
+  session: AgentSession,
+  ordering: 'last_updated' | 'last_created' = 'last_updated',
+): number {
+  return ordering === 'last_created'
+    ? session.created_at
+    : (session.last_reply_at ?? session.created_at)
 }
 
 /** Match the desktop's ordinary task visibility for locally known sessions. */

@@ -23,6 +23,7 @@ import { createTranscriptStore } from './transcript-store'
 import { createDaemonConnection } from './daemon-connection'
 import { externalDaemonConfig } from './daemon-config'
 import { sidebarTaskTimestamp, sidebarTaskVisible } from './sidebar-tasks'
+import { readMacSidebarOrdering } from './sidebar-preferences.macos'
 import type { InputDraft } from './attention-card'
 import { useImageViewerOpen } from './image-viewer'
 import { createComposerDraftStore } from './composer-draft-store'
@@ -294,6 +295,9 @@ export default function Home() {
     preferStarredWhenNothingUnread: true,
   })
   const imageViewerOpen = useImageViewerOpen()
+  const [sidebarOrdering, setSidebarOrdering] = useState<'last_updated' | 'last_created'>(
+    'last_updated',
+  )
   const attentionNavigation = useMemo(createAttentionNavigation, [])
   const notificationPreferences = useRef(desktopPreferences)
   notificationPreferences.current = desktopPreferences
@@ -412,6 +416,7 @@ export default function Home() {
 
   useEffect(() => {
     setDesktopPreferences(readMacDesktopPreferences())
+    setSidebarOrdering(readMacSidebarOrdering())
   }, [])
 
   useEffect(() => {
@@ -677,19 +682,28 @@ export default function Home() {
       grouped.set(session.project_id, tasks)
     }
     for (const tasks of grouped.values()) {
-      tasks.sort((left, right) => sidebarTaskTimestamp(right) - sidebarTaskTimestamp(left))
+      tasks.sort(
+        (left, right) =>
+          sidebarTaskTimestamp(right, sidebarOrdering) -
+          sidebarTaskTimestamp(left, sidebarOrdering),
+      )
     }
     return grouped
-  }, [taskState])
+  }, [taskState, sidebarOrdering])
   const projectlessTasks = projectlessProjects
     .flatMap((project) => tasksByProject.get(project.id) ?? [])
-    .sort((a, b) => sidebarTaskTimestamp(b) - sidebarTaskTimestamp(a))
+    .sort(
+      (a, b) => sidebarTaskTimestamp(b, sidebarOrdering) - sidebarTaskTimestamp(a, sidebarOrdering),
+    )
   const projectlessDrafts = Object.values(draftTasks).filter((draft) =>
     projectlessProjects.some((project) => project.id === draft.project_id),
   )
   const pinnedTasks = [...(taskState?.sessions ?? [])]
     .filter((task) => sidebarTaskVisible(task) && task.pinned_at != null && !draftTasks[task.id])
-    .sort((left, right) => sidebarTaskTimestamp(right) - sidebarTaskTimestamp(left))
+    .sort(
+      (left, right) =>
+        sidebarTaskTimestamp(right, sidebarOrdering) - sidebarTaskTimestamp(left, sidebarOrdering),
+    )
 
   useEffect(() => {
     const visibleIds = [
