@@ -1,6 +1,30 @@
 import { css } from '../styled-system/css/index.mjs'
 
 export default {
+  projectsMenuButton: css({ border: '0', padding: '0', background: 'transparent', color: 'inherit', font: 'inherit', textAlign: 'left', cursor: 'default', _focusVisible: { outline: '2px solid var(--accent)' } }),
+  focusedProject: css({
+    display: 'flex',
+    alignItems: 'center',
+    gap: '8px',
+    width: '100%',
+    minHeight: '36px',
+    padding: '4px 8px',
+    border: '0',
+    borderRadius: '9px',
+    background: 'var(--accent)',
+    color: 'var(--on-accent, white)',
+    textAlign: 'left',
+    cursor: 'default',
+    '& span': {
+      flex: '1',
+      overflow: 'hidden',
+      textOverflow: 'ellipsis',
+      whiteSpace: 'nowrap',
+      fontSize: 'calc(14px * var(--ui-font-scale, 1))',
+      fontWeight: '600',
+    },
+    _focusVisible: { outline: '2px solid var(--accent)' },
+  }),
   olderButton: css({
     display: 'flex',
     alignItems: 'center',

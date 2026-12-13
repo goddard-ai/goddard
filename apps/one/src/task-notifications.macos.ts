@@ -21,6 +21,7 @@ export function createTaskNotifications(preferences: () => Preferences, daemonId
   let transitionSequence = 0
   let currentProjects: readonly Project[] = []
   let selected: string | null = null
+  let focusedProject: string | null = null
   const seenRequests = new Set<string>()
   const pendingRequests = new Set<string>()
   let permissionRequest: Promise<boolean> | undefined
@@ -49,6 +50,7 @@ export function createTaskNotifications(preferences: () => Preferences, daemonId
     transitions.clear()
     currentProjects = []
     selected = null
+    focusedProject = null
     pendingRequests.clear()
     generation++
   }
@@ -57,12 +59,14 @@ export function createTaskNotifications(preferences: () => Preferences, daemonId
     projects: readonly Project[],
     selectedTaskId: string | null,
     client: WakuClient,
+    focusedProjectId: string | null,
   ) {
     const before = previous
     currentTasks = new Map(tasks.map((task) => [task.id, task]))
     for (const id of transitions.keys()) if (!currentTasks.has(id)) transitions.delete(id)
     currentProjects = projects
     selected = selectedTaskId
+    focusedProject = focusedProjectId
     previous = new Map(tasks.map((task) => [task.id, task.status]))
     if (!before) return
     for (const task of tasks) {
@@ -96,6 +100,7 @@ export function createTaskNotifications(preferences: () => Preferences, daemonId
           if (
             !prefs.completionSoundEnabled ||
             latest.id === selected ||
+            (focusedProject != null && latest.project_id !== focusedProject) ||
             latest.archived_at ||
             latest.boss_managed ||
             latest.queued_messages?.length ||
@@ -193,6 +198,7 @@ export function createTaskNotifications(preferences: () => Preferences, daemonId
         !prefs.completionSoundEnabled ||
         latest.archived_at ||
         latest.id === selected ||
+        (focusedProject != null && latest.project_id !== focusedProject) ||
         latest.boss_managed ||
         latest.queued_messages?.length
       )

@@ -370,6 +370,9 @@ export default function Home() {
     daemonConfig.kind === 'invalid' ? 'error' : 'connecting',
   )
   const [taskState, setTaskState] = useState<TaskState | null>(null)
+  const [focusedProjectId, setFocusedProjectId] = useState<string | null>(null)
+  const focusedProject =
+    taskState?.projects.find((project) => project.id === focusedProjectId) ?? null
   const [connectedClient, setConnectedClient] = useState<WakuClient | null>(null)
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null)
   const [notificationTarget, setNotificationTarget] = useState<{
@@ -585,9 +588,10 @@ export default function Home() {
         taskState.projects,
         selectedTaskId,
         connectedClient,
+        focusedProject?.id ?? null,
       )
     else taskNotifications.reset()
-  }, [connectedClient, taskState, taskNotifications, selectedTaskId])
+  }, [connectedClient, taskState, taskNotifications, selectedTaskId, focusedProject?.id])
 
   useEffect(() => {
     if (connectedClient && selectedTaskId && draftTask?.id !== selectedTaskId)
@@ -781,13 +785,19 @@ export default function Home() {
   const projectlessProjects = projects.filter((project) =>
     isProjectlessPath(project.path, taskState?.projectlessRoot),
   )
-  const ordinaryProjects = projects.filter(
+  const allOrdinaryProjects = projects.filter(
     (project) => !isProjectlessPath(project.path, taskState?.projectlessRoot),
   )
+  const ordinaryProjects = focusedProject
+    ? allOrdinaryProjects.filter((project) => project.id === focusedProject.id)
+    : allOrdinaryProjects
+  const inFocusedProject = (task: AgentSession) =>
+    !focusedProject || task.project_id === focusedProject.id
+  const visibleDrafts = Object.values(draftTasks).filter(inFocusedProject)
   const tasksByProject = useMemo(() => {
     const grouped = new Map<string, TaskState['sessions']>()
     for (const session of taskState?.sessions ?? []) {
-      if (!sidebarTaskVisible(session)) continue
+      if (!sidebarTaskVisible(session) || !inFocusedProject(session)) continue
       const tasks = grouped.get(session.project_id) ?? []
       tasks.push(session)
       grouped.set(session.project_id, tasks)
@@ -800,19 +810,25 @@ export default function Home() {
       )
     }
     return grouped
-  }, [taskState, sidebarOrdering])
+  }, [taskState, sidebarOrdering, focusedProject?.id])
   const projectlessTasks = projectlessProjects
     .flatMap((project) => tasksByProject.get(project.id) ?? [])
     .sort(
       (a, b) => sidebarTaskTimestamp(b, sidebarOrdering) - sidebarTaskTimestamp(a, sidebarOrdering),
     )
-  const projectlessDrafts = Object.values(draftTasks).filter((draft) =>
+  const projectlessDrafts = visibleDrafts.filter((draft) =>
     projectlessProjects.some((project) => project.id === draft.project_id),
   )
   const isDormant = (task: AgentSession) =>
     sidebarTaskDormant(task, Math.floor(sidebarNow / 1000), desktopPreferences.dormantAfterDays)
   const allDormantTasks = [...(taskState?.sessions ?? [])]
-    .filter((task) => sidebarTaskVisible(task) && isDormant(task) && !draftTasks[task.id])
+    .filter(
+      (task) =>
+        sidebarTaskVisible(task) &&
+        inFocusedProject(task) &&
+        isDormant(task) &&
+        !draftTasks[task.id],
+    )
     .sort(
       (left, right) =>
         sidebarTaskTimestamp(right, sidebarOrdering) - sidebarTaskTimestamp(left, sidebarOrdering),
@@ -821,6 +837,7 @@ export default function Home() {
     .filter(
       (task) =>
         sidebarTaskVisible(task) &&
+        inFocusedProject(task) &&
         task.pinned_at != null &&
         !isDormant(task) &&
         !draftTasks[task.id],
@@ -848,6 +865,7 @@ export default function Home() {
     .filter(
       (task) =>
         sidebarTaskVisible(task) &&
+        inFocusedProject(task) &&
         task.pinned_at == null &&
         !isDormant(task) &&
         !draftTasks[task.id],
@@ -1013,7 +1031,7 @@ export default function Home() {
       sidebarGrouping === 'date'
         ? [
             ...(collapsedGroups.has('pinned') ? [] : pinnedTasks.map((task) => task.id)),
-            ...Object.values(draftTasks).map((task) => task.id),
+            ...visibleDrafts.map((task) => task.id),
             ...dateGroups.flatMap((group, index) =>
               collapsedGroups.has(`date:${index}`) ? [] : group.tasks.map((task) => task.id),
             ),
@@ -1025,7 +1043,7 @@ export default function Home() {
               collapsedGroups.has(`project:${project.id}`)
                 ? []
                 : [
-                    ...Object.values(draftTasks)
+                    ...visibleDrafts
                       .filter((draft) => draft.project_id === project.id)
                       .map((draft) => draft.id),
                     ...projectRows(project.id, tasksByProject.get(project.id) ?? []).tasks.map(
@@ -1037,6 +1055,7 @@ export default function Home() {
     if (
       phase === 'connected' &&
       sidebarGrouping === 'project' &&
+      !focusedProject &&
       !collapsedGroups.has('projectless')
     ) {
       visibleIds.push(...projectlessDrafts.map((draft) => draft.id))
@@ -1065,6 +1084,7 @@ export default function Home() {
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [
     ordinaryProjects,
+    visibleDrafts,
     tasksByProject,
     projectlessTasks,
     projectlessDrafts,
@@ -1499,7 +1519,8 @@ export default function Home() {
       }
       if (key !== 'n') return
       event.preventDefault()
-      const project = projects.find((item) => item.id === selectedTask?.project_id)
+      const project =
+        focusedProject ?? projects.find((item) => item.id === selectedTask?.project_id)
       if (project && !isProjectlessPath(project.path, taskState?.projectlessRoot))
         startDraft(project.id, true)
       else void startProjectless(true)
@@ -1614,7 +1635,35 @@ export default function Home() {
             </section>
           )}
           <div className={`section-label ${styles.projectHeading}`}>
-            <span>Projects</span>
+            <ContextMenu.Root>
+              <ContextMenu.Trigger>
+                <span>Projects</span>
+              </ContextMenu.Trigger>
+              <ContextMenu.Popup className={styles.taskMenu}>
+                {allOrdinaryProjects.map((project) => (
+                  <ContextMenu.Item
+                    key={project.id}
+                    className={styles.taskMenuItem}
+                    onClick={() => setFocusedProjectId(project.id)}
+                  >
+                    <svg
+                      width="14"
+                      height="14"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      aria-hidden="true"
+                    >
+                      <circle cx="12" cy="12" r="10" />
+                      <circle cx="12" cy="12" r="6" />
+                      <circle cx="12" cy="12" r="2" />
+                    </svg>
+                    Focus {project.name}
+                  </ContextMenu.Item>
+                ))}
+              </ContextMenu.Popup>
+            </ContextMenu.Root>
             {phase === 'connected' && (
               <button
                 className={styles.newTaskButton}
@@ -1631,6 +1680,41 @@ export default function Home() {
               </button>
             )}
           </div>
+          {focusedProject && (
+            <button
+              type="button"
+              className={styles.focusedProject}
+              onClick={() => setFocusedProjectId(null)}
+              aria-label={`Unfocus ${focusedProject.name}`}
+            >
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                aria-hidden="true"
+              >
+                <circle cx="12" cy="12" r="10" />
+                <circle cx="12" cy="12" r="6" />
+                <circle cx="12" cy="12" r="2" />
+              </svg>
+              <span>{focusedProject.name}</span>
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                aria-hidden="true"
+              >
+                <path d="m6 6 12 12M18 6 6 18" />
+              </svg>
+            </button>
+          )}
           {phase === 'connected' && workspaceError && (
             <div className="error-message" role="status">
               <div>{workspaceError}</div>
@@ -1650,12 +1734,16 @@ export default function Home() {
                   className="task-row"
                   type="button"
                   disabled={projectlessPending}
-                  onClick={() => void startProjectless(true)}
+                  onClick={() =>
+                    focusedProject
+                      ? startDraft(focusedProject.id, true)
+                      : void startProjectless(true)
+                  }
                 >
                   New Task
                 </button>
               )}
-              {Object.values(draftTasks).map((draft) => (
+              {visibleDrafts.map((draft) => (
                 <button
                   key={draft.id}
                   className="task-row"
@@ -1749,7 +1837,7 @@ export default function Home() {
                 </section>
               )
             })}
-          {phase === 'connected' && sidebarGrouping === 'project' && (
+          {phase === 'connected' && sidebarGrouping === 'project' && !focusedProject && (
             <section className="project-group">
               <div className={`project-name ${styles.projectHeading}`}>
                 {renderGroupToggle('projectless', 'Chats', false)}
@@ -1803,7 +1891,7 @@ export default function Home() {
               )}
             </section>
           )}
-          {phase === 'connected' && taskState && ordinaryProjects.length === 0 && (
+          {phase === 'connected' && taskState && allOrdinaryProjects.length === 0 && (
             <div className="error-message">No projects are available in this daemon.</div>
           )}
         </div>
