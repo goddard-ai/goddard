@@ -1112,7 +1112,7 @@ impl Waku {
         self.fold_terminals_group_for_navigation();
         // Dormant containers stay put — the reveal only makes the selected
         // row exist inside them.
-        self.reveal_dormant_sidebar_session(session_id, cx);
+        self.reveal_landed_or_dormant_sidebar_session(session_id, cx);
         self.pending_session_activation = None;
         self.finish_session_activation(session_id, transition, cx);
     }

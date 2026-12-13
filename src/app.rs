@@ -8538,7 +8538,7 @@ impl Waku {
             // A dormant task keeps its collapsed home on relaunch — the
             // reveal only gives the restored selection a visible row.
             if let Some(session_id) = this.state.selected_session {
-                this.reveal_dormant_sidebar_session(session_id, cx);
+                this.reveal_landed_or_dormant_sidebar_session(session_id, cx);
             }
             this.start_task_state_sync(waku_client::DaemonKey::Local, this.daemon.clone());
             this.connect_remote_hosts(cx);

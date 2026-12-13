@@ -121,6 +121,7 @@ pub(super) enum SidebarGroup {
     /// Swept and stale tasks, always the last section regardless of
     /// grouping. Starts collapsed like Terminals.
     Dormant,
+    Landed,
     /// Boss-published files and folders from the last day, in their own
     /// section directly above the Boss block in either grouping.
     Deliverables,
@@ -143,6 +144,7 @@ impl SidebarGroup {
             Self::Pinned => "pinned".into(),
             Self::Terminals => "terminals".into(),
             Self::Dormant => "dormant".into(),
+            Self::Landed => "landed".into(),
             Self::Deliverables => "deliverables".into(),
             Self::Planning => "phase-planning".into(),
             Self::Outcomes => "outcomes".into(),
@@ -163,6 +165,7 @@ impl SidebarGroup {
             Self::Pinned => PersistedSidebarGroup::Pinned,
             Self::Terminals => PersistedSidebarGroup::Terminals,
             Self::Dormant => PersistedSidebarGroup::Dormant,
+            Self::Landed => PersistedSidebarGroup::Landed,
             Self::Deliverables => PersistedSidebarGroup::Deliverables,
             Self::Planning => PersistedSidebarGroup::Planning,
             Self::Outcomes => PersistedSidebarGroup::Outcomes,
@@ -184,6 +187,7 @@ impl SidebarGroup {
             PersistedSidebarGroup::Pinned => Self::Pinned,
             PersistedSidebarGroup::Terminals => Self::Terminals,
             PersistedSidebarGroup::Dormant => Self::Dormant,
+            PersistedSidebarGroup::Landed => Self::Landed,
             PersistedSidebarGroup::Deliverables => Self::Deliverables,
             PersistedSidebarGroup::Planning => Self::Planning,
             PersistedSidebarGroup::Outcomes => Self::Outcomes,
@@ -202,6 +206,7 @@ impl SidebarGroup {
             Self::Pinned => mix(fingerprint, 0x300),
             Self::Terminals => mix(fingerprint, 0x400),
             Self::Dormant => mix(fingerprint, 0x500),
+            Self::Landed => mix(fingerprint, 0x900),
             Self::Deliverables => mix(fingerprint, 0x700),
             Self::Planning => mix(fingerprint, 0x601),
             Self::Errands => mix(fingerprint, 0x602),
@@ -962,6 +967,17 @@ pub(super) fn sidebar_draft_preview(
 /// no turns stays anchored to when it was created.
 pub(super) fn sidebar_session_timestamp(session: &AgentSession) -> u64 {
     session.last_reply_at.unwrap_or(session.created_at)
+}
+
+fn sidebar_landed_recency(session: &AgentSession) -> Option<u64> {
+    let landed_at_ms = session.last_work_landed_at_ms()?;
+    (session.status == SessionStatus::Idle).then(|| {
+        session
+            .updated_at
+            .max(session.landed_at.unwrap_or(0))
+            .saturating_mul(1_000)
+            .max(landed_at_ms)
+    })
 }
 
 /// The dormancy threshold as seconds; `None` — the "Never" setting —
@@ -4315,12 +4331,12 @@ impl Waku {
         }
     }
 
-    /// A dormant task keeps its group on selection — but the selected row
-    /// has to exist to highlight. Under Date grouping dormant sessions sit
+    /// A landed task opens its group on selection. A dormant task stays dormant
+    /// but needs a visible row to highlight. Under Date grouping dormant sessions sit
     /// in the Dormant section, so it opens and reveals older tasks if needed.
     /// Under Project grouping the session's dormant tail raises its reveal count
     /// far enough to include the row. Neither wakes the task.
-    pub(super) fn reveal_dormant_sidebar_session(
+    pub(super) fn reveal_landed_or_dormant_sidebar_session(
         &mut self,
         session_id: Uuid,
         cx: &mut Context<Self>,
@@ -4329,10 +4345,21 @@ impl Waku {
             .state
             .sessions
             .iter()
-            .find(|session| session.id == session_id && self.session_dormant_now(session))
+            .find(|session| session.id == session_id)
         else {
             return;
         };
+        if self.state.sidebar_show_landed
+            && session.pinned_at.is_none()
+            && !self.session_is_rushed(session_id)
+            && sidebar_landed_recency(session).is_some()
+        {
+            self.set_sidebar_group_collapsed(SidebarGroup::Landed, false, cx);
+            return;
+        }
+        if !self.session_dormant_now(session) {
+            return;
+        }
         match self.state.sidebar_grouping {
             SidebarGrouping::Date => {
                 let older = sidebar_older_task_boundary(session, self.state.sidebar_ordering)
@@ -4361,6 +4388,8 @@ impl Waku {
                             && !self.state.qa_session_ids.contains(&session.id)
                             && !self.friend_sessions.contains_key(&session.id)
                             && !self.session_is_boss_managed(session)
+                            && (!self.state.sidebar_show_landed
+                                || sidebar_landed_recency(session).is_none())
                     })
                     .collect::<Vec<_>>();
                 sort_sidebar_sessions(&mut sorted_sessions, self.state.sidebar_ordering);
@@ -4692,6 +4721,7 @@ impl Waku {
             .fold(0u64, |combined, id| combined.wrapping_add(mix_uuid(0, id)));
         fingerprint = mix(fingerprint, pending_archives);
         fingerprint = mix(fingerprint, u64::from(self.state.sidebar_employee_groups));
+        fingerprint = mix(fingerprint, u64::from(self.state.sidebar_show_landed));
         let group_related_tasks = self.state.sidebar_group_related_tasks;
         fingerprint = mix(fingerprint, u64::from(group_related_tasks));
         fingerprint = mix(
@@ -4760,6 +4790,9 @@ impl Waku {
             fingerprint = mix(fingerprint, sidebar_session_timestamp(session));
             if self.state.sidebar_ordering == SidebarOrdering::LastCreated {
                 fingerprint = mix(fingerprint, session.created_at);
+            }
+            if self.state.sidebar_show_landed {
+                fingerprint = mix(fingerprint, sidebar_landed_recency(session).unwrap_or(0));
             }
             let pinned = session.pinned_at.is_some();
             let busy = session.is_busy();
@@ -5368,6 +5401,18 @@ impl Waku {
             roots,
         );
         let pinned_end = rows.len();
+        let mut landed = Vec::new();
+        if self.state.sidebar_show_landed {
+            sorted_sessions.retain(|session| {
+                if let Some(recency) = sidebar_landed_recency(session) {
+                    landed.push((std::cmp::Reverse(recency), session.id));
+                    false
+                } else {
+                    true
+                }
+            });
+            landed.sort_unstable();
+        }
         let latest_unpinned = sorted_sessions.first().map(|session| session.id);
 
         match self.state.sidebar_grouping {
@@ -5492,6 +5537,20 @@ impl Waku {
                 }
             };
             rows.push(SidebarRow::Header(group));
+        }
+        let landed_ids = landed.into_iter().map(|(_, id)| id).collect::<Vec<_>>();
+        let landed_collapsed = self
+            .sidebar_collapsed_groups
+            .contains(&SidebarGroup::Landed);
+        append_sidebar_group_rows(
+            &mut rows,
+            SidebarGroup::Landed,
+            &landed_ids,
+            landed_collapsed,
+            None,
+        );
+        if landed_collapsed && !landed_ids.is_empty() {
+            collapsed_members.insert(SidebarGroup::Landed, landed_ids);
         }
         let sticky_task = if matches!(
             rows.get(pinned_start + 1..pinned_end)
@@ -6059,6 +6118,7 @@ impl Waku {
             SidebarGroup::Pinned => tr!("sidebar.pinned"),
             SidebarGroup::Terminals => tr!("sidebar.terminals"),
             SidebarGroup::Dormant => tr!("sidebar.dormant"),
+            SidebarGroup::Landed => tr!("sidebar.landed"),
             SidebarGroup::Deliverables => tr!("sidebar.recent_deliverables"),
             SidebarGroup::Planning => tr!("phase.planning"),
             SidebarGroup::Outcomes => "Building".into(),
@@ -6118,6 +6178,7 @@ impl Waku {
                 | SidebarGroup::Pinned
                 | SidebarGroup::Terminals
                 | SidebarGroup::Dormant
+                | SidebarGroup::Landed
                 | SidebarGroup::Deliverables
         )
         .then(|| {
@@ -6689,6 +6750,7 @@ impl Waku {
             | SidebarGroup::Employees
             | SidebarGroup::Date(_)
             | SidebarGroup::Dormant
+            | SidebarGroup::Landed
             | SidebarGroup::Deliverables => return,
         }
         let focus = self.composer_focus(cx);

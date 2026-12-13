@@ -1107,6 +1107,7 @@ pub enum PersistedNavigationLocation {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PersistedSidebarGroup {
+    Landed,
     Pinned,
     Terminals,
     Dormant,
@@ -1531,6 +1532,8 @@ pub struct AppSettings {
     /// Group parent tasks with the tasks they spawn in the sidebar.
     #[serde(default)]
     pub sidebar_group_related_tasks: bool,
+    #[serde(default)]
+    pub sidebar_show_landed: bool,
     /// ⌘-click (Ctrl-click on Linux and Windows) keeps opening links and
     /// file paths in the integrated terminal even while the running program
     /// reports mouse input. Off forwards those clicks to the program
@@ -1804,6 +1807,7 @@ impl Default for AppSettings {
             dormant_after_days: default_dormant_after_days(),
             sidebar_day_start_hour: DEFAULT_SIDEBAR_DAY_START_HOUR,
             sidebar_group_related_tasks: false,
+            sidebar_show_landed: false,
             terminal_open_links_in_mouse_mode: true,
             terminal_link_modifier: TerminalLinkModifier::default(),
             terminal_copy_on_select: true,
@@ -2480,6 +2484,8 @@ pub struct PersistedState {
     pub sidebar_day_start_hour: u32,
     #[serde(default)]
     pub sidebar_group_related_tasks: bool,
+    #[serde(default)]
+    pub sidebar_show_landed: bool,
     /// ⌘-click (Ctrl-click on Linux and Windows) keeps opening links and
     /// file paths in the integrated terminal even while the running program
     /// reports mouse input.
@@ -3075,6 +3081,7 @@ impl PersistedState {
             dormant_after_days: default_dormant_after_days(),
             sidebar_day_start_hour: DEFAULT_SIDEBAR_DAY_START_HOUR,
             sidebar_group_related_tasks: false,
+            sidebar_show_landed: false,
             terminal_open_links_in_mouse_mode: true,
             terminal_link_modifier: TerminalLinkModifier::default(),
             terminal_copy_on_select: true,
@@ -3679,6 +3686,7 @@ impl PersistedState {
             dormant_after_days: self.dormant_after_days,
             sidebar_day_start_hour: self.sidebar_day_start_hour.min(6),
             sidebar_group_related_tasks: self.sidebar_group_related_tasks,
+            sidebar_show_landed: self.sidebar_show_landed,
             terminal_open_links_in_mouse_mode: self.terminal_open_links_in_mouse_mode,
             terminal_link_modifier: self.terminal_link_modifier,
             terminal_copy_on_select: self.terminal_copy_on_select,
@@ -3889,6 +3897,7 @@ impl PersistedState {
         self.dormant_after_days = settings.dormant_after_days;
         self.sidebar_day_start_hour = settings.sidebar_day_start_hour.min(6);
         self.sidebar_group_related_tasks = settings.sidebar_group_related_tasks;
+        self.sidebar_show_landed = settings.sidebar_show_landed;
         self.terminal_open_links_in_mouse_mode = settings.terminal_open_links_in_mouse_mode;
         self.terminal_link_modifier = settings.terminal_link_modifier;
         self.terminal_copy_on_select = settings.terminal_copy_on_select;

@@ -351,6 +351,7 @@ pub(super) const SETTINGS_SEARCH_TITLES: &[(SettingsPage, &[&str])] = &[
             "settings.update_channel",
             "settings.default_workspace",
             "settings.sidebar_group_related_tasks",
+            "settings.sidebar_show_landed",
             "settings.task_read_delay",
             "settings.dormant_after",
             "settings.starred_idle_before_unseen",
@@ -2206,6 +2207,28 @@ impl Waku {
                     {
                         let enabled = self.state.sidebar_group_related_tasks;
                         move |this, _, cx| this.set_sidebar_group_related_tasks(!enabled, cx)
+                    },
+                ),
+                theme,
+                search,
+            ),
+            setting_card(
+                "icons/check.svg",
+                tr!("settings.sidebar_show_landed"),
+                tr!("settings.sidebar_show_landed_description"),
+                toggle_switch(
+                    "sidebar-show-landed-toggle",
+                    self.state.sidebar_show_landed,
+                    false,
+                    theme,
+                    cx,
+                    {
+                        let enabled = self.state.sidebar_show_landed;
+                        move |this, _, cx| {
+                            this.state.sidebar_show_landed = !enabled;
+                            this.save();
+                            cx.notify();
+                        }
                     },
                 ),
                 theme,

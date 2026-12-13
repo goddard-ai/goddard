@@ -602,6 +602,53 @@ fn clicking_a_task_terminal_opens_its_task_and_focuses_its_panel(cx: &mut gpui::
 }
 
 #[gpui::test]
+fn sidebar_landed_group_tracks_latest_activity(cx: &mut gpui::TestAppContext) {
+    let (fixture, cx) = open_waku_fixture(cx);
+    let first = fixture.sessions.today.id;
+    let second = fixture.sessions.yesterday.id;
+    fixture.view.update(cx, |this, cx| {
+        this.state.boss_experiment_enabled = false;
+        this.state.sidebar_ordering = SidebarOrdering::LastCreated;
+        this.state.sessions.retain(|task| [first, second].contains(&task.id));
+        for task in &mut this.state.sessions {
+            task.status = SessionStatus::Idle;
+            task.pinned_at = None;
+            task.landed_at = None;
+            task.updated_at = 1;
+            let at = if task.id == first { 3_000 } else { 2_000 };
+            task.work_activity = Some(
+                serde_json::from_value(serde_json::json!({ "at": at, "landed": true })).unwrap(),
+            );
+        }
+
+        let header = SidebarRow::Header(SidebarGroup::Landed);
+        assert!(!this.sidebar_rows_cached().contains(&header));
+        this.state.sidebar_show_landed = true;
+        let assert_order = |this: &Waku, first, second| {
+            let rows = this.sidebar_rows_cached();
+            let index = rows.iter().position(|row| row == &header).unwrap();
+            assert_eq!(
+                rows[index + 1..index + 3],
+                [SidebarRow::Session(first), SidebarRow::Session(second)]
+            );
+        };
+        assert_order(this, first, second);
+
+        let second_task = this.state.sessions.iter_mut().find(|task| task.id == second).unwrap();
+        second_task.updated_at = 4;
+        assert_order(this, second, first);
+
+        let second_task = this.state.sessions.iter_mut().find(|task| task.id == second).unwrap();
+        second_task.record_steer_accepted();
+        let rows = this.sidebar_rows_cached();
+        let index = rows.iter().position(|row| row == &header).unwrap();
+        assert_eq!(rows[index + 1], SidebarRow::Session(first));
+        assert_ne!(rows[index + 2], SidebarRow::Session(second));
+        cx.notify();
+    });
+}
+
+#[gpui::test]
 fn sidebar_related_tasks_only_group_when_enabled(cx: &mut gpui::TestAppContext) {
     let (fixture, cx) = open_waku_fixture(cx);
     let child = fixture.sessions.today.id;
@@ -1418,13 +1465,13 @@ fn dormant_older_tasks_refold_after_revealing_a_selected_task(cx: &mut gpui::Tes
     assert!(rows.contains(&SidebarRow::ShowOlderTasks(group, 1)));
 
     view.update(cx, |this, cx| {
-        this.reveal_dormant_sidebar_session(visible_older, cx)
+        this.reveal_landed_or_dormant_sidebar_session(visible_older, cx)
     });
     cx.run_until_parked();
     assert!(painted_rows(view, cx).contains(&SidebarRow::ShowOlderTasks(group, 1)));
 
     view.update(cx, |this, cx| {
-        this.reveal_dormant_sidebar_session(older, cx)
+        this.reveal_landed_or_dormant_sidebar_session(older, cx)
     });
     cx.run_until_parked();
     assert!(painted_rows(view, cx).contains(&SidebarRow::Session(older)));

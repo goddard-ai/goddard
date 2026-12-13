@@ -1882,6 +1882,10 @@ settings.sidebar_group_related_tasks:
   en: Group related tasks
 settings.sidebar_group_related_tasks_description:
   en: Keep tasks together in the sidebar when one agent creates another task.
+settings.sidebar_show_landed:
+  en: Show Landed group
+settings.sidebar_show_landed_description:
+  en: Group landed tasks in the sidebar and show the most recently updated or landed first.
 settings.task_read_delay:
   en: Mark tasks as read after
 settings.task_read_delay_description:
@@ -2523,6 +2527,8 @@ sidebar.rushed:
   en: Rushed
 sidebar.terminals:
   en: Terminals
+sidebar.landed:
+  en: Landed
 sidebar.dormant:
   en: Dormant
 sidebar.chats:

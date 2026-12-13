@@ -2578,7 +2578,14 @@ impl AgentSession {
     }
 
     pub fn last_work_landed(&self) -> bool {
-        self.work_activity.is_some_and(|activity| activity.landed)
+        self.last_work_landed_at_ms().is_some()
+    }
+
+    /// Timestamp in milliseconds when the latest work activity was a landing.
+    pub fn last_work_landed_at_ms(&self) -> Option<u64> {
+        self.work_activity
+            .filter(|activity| activity.landed)
+            .map(|activity| activity.at)
     }
 
     pub fn last_work_hit_land_conflict(&self) -> bool {

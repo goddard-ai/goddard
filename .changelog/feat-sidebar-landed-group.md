@@ -1,0 +1,1 @@
+- Turn on **Show Landed group** in General settings to see landed tasks in the sidebar, ordered by their latest update or landing.
