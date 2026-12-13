@@ -36,6 +36,8 @@ export function createFollowUpStore(
   const pending = new Set<string>()
   const signatures = new Map<string, string>()
   const paused = new Set<string>()
+  const steeringTasks = new Map<string, string>()
+  const steeringRequests = new Set<string>()
   const state$ = proxy<State>({
     queues: {},
     errors: {},
@@ -58,6 +60,8 @@ export function createFollowUpStore(
     paused.clear()
     running.clear()
     pending.clear()
+    steeringTasks.clear()
+    steeringRequests.clear()
     state$.queues = {}
     state$.errors = {}
     state$.steering = {}
@@ -94,19 +98,20 @@ export function createFollowUpStore(
       state$.queues[taskId] = queue
       for (const id of Object.keys(state$.steering)) {
         if (
-          state$.steering[id] &&
-          !queue.some((item) => item.id === id) &&
-          !Object.entries(state$.queues).some(
-            ([other, items]) => other !== taskId && items.some((item) => item.id === id),
-          )
-        )
+          steeringTasks.get(id) === taskId &&
+          !steeringRequests.has(id) &&
+          !queue.some((item) => item.id === id)
+        ) {
           delete state$.steering[id]
+          steeringTasks.delete(id)
+        }
       }
       const next = queue[0]
       if (
         !next ||
         !next.durable ||
         next.hidden ||
+        state$.steering[next.id] ||
         paused.has(next.id) ||
         task.archived_at ||
         task.incognito ||
@@ -230,6 +235,8 @@ export function createFollowUpStore(
     if (state$.steering[id]) return
     const request = generation
     state$.steering[id] = true
+    steeringTasks.set(id, taskId)
+    steeringRequests.add(id)
     try {
       const response = await current.request({ type: 'hydrateSession', sessionId: taskId })
       if (request !== generation) throw new Error('The daemon connection changed.')
@@ -261,8 +268,13 @@ export function createFollowUpStore(
         onChange()
       }
     } catch (cause) {
-      if (request === generation) delete state$.steering[id]
+      if (request === generation) {
+        delete state$.steering[id]
+        steeringTasks.delete(id)
+      }
       throw cause
+    } finally {
+      if (request === generation) steeringRequests.delete(id)
     }
   }
 
