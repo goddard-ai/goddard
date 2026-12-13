@@ -28,6 +28,7 @@ export function createDaemonConnection(client: WakuClient, options: Options) {
   const service = interpret(machine, () => {})
   let stopped = false
   let established = false
+  let everConnected = false
   let attempts = 0
   let timer: ReturnType<typeof setTimeout> | undefined
   const unsubscribe = client.subscribeConnectionState((status) => {
@@ -39,16 +40,18 @@ export function createDaemonConnection(client: WakuClient, options: Options) {
 
   function schedule(message: string) {
     if (stopped) return
-    if (attempts >= 5) {
+    if (attempts >= 5 && !everConnected) {
       service.send('fail')
       options.onStatus('error', message)
       return
     }
     service.send('retry')
-    options.onStatus('disconnected', message)
-    const delay = (options.retryDelay ?? ((attempt) => Math.min(500 * 2 ** attempt, 8000)))(
-      attempts++,
-    )
+    const slow = attempts >= 5
+    options.onStatus(slow ? 'error' : 'disconnected', message)
+    const delay = slow
+      ? 30_000
+      : (options.retryDelay ?? ((attempt) => Math.min(500 * 2 ** attempt, 8000)))(attempts)
+    attempts = Math.min(attempts + 1, 5)
     timer = setTimeout(() => {
       timer = undefined
       void connect()
@@ -84,6 +87,7 @@ export function createDaemonConnection(client: WakuClient, options: Options) {
         if (response.type !== 'ack') throw new Error('The daemon rejected task view setup.')
       }
       established = true
+      everConnected = true
       attempts = 0
       service.send('connected')
       options.onStatus('connected', null)
