@@ -1,4 +1,4 @@
-import type { PayloadDescriptor, ReasoningBlock, WakuClient } from '@waku/client'
+import type { ActivityFileChange, PayloadDescriptor, ReasoningBlock, WakuClient } from '@waku/client'
 import { utf8Length } from './utf8'
 
 /** Read a complete structured activity record before exposing it to the transcript. */
@@ -77,4 +77,40 @@ export async function readReasoningPayload(
   )
     throw new Error('Invalid reasoning payload.')
   return record as ReasoningBlock
+}
+
+export async function readFileChangesPayload(
+  client: WakuClient,
+  sessionId: string,
+  entryId: string,
+  descriptor: PayloadDescriptor,
+): Promise<ActivityFileChange[]> {
+  const value = await readStructuredActivityPayload(client, sessionId, entryId, descriptor, 'fileChanges')
+  if (!Array.isArray(value)) throw new Error('Invalid file changes payload.')
+  for (const item of value) {
+    if (!item || typeof item !== 'object' || typeof item.path !== 'string')
+      throw new Error('Invalid file changes payload.')
+    for (const field of ['additions', 'deletions'] as const) {
+      const count = item[field]
+      if (count != null && (!Number.isSafeInteger(count) || count < 0))
+        throw new Error('Invalid file changes payload.')
+    }
+    if (item.diff != null && typeof item.diff !== 'string')
+      throw new Error('Invalid file changes payload.')
+    if (item.status != null && !['added', 'modified', 'deleted'].includes(item.status))
+      throw new Error('Invalid file changes payload.')
+  }
+  return value as ActivityFileChange[]
+}
+
+export async function readImageUrlsPayload(
+  client: WakuClient,
+  sessionId: string,
+  entryId: string,
+  descriptor: PayloadDescriptor,
+): Promise<string[]> {
+  const value = await readStructuredActivityPayload(client, sessionId, entryId, descriptor, 'imageUrls')
+  if (!Array.isArray(value) || value.some((item) => typeof item !== 'string'))
+    throw new Error('Invalid image URLs payload.')
+  return value
 }
