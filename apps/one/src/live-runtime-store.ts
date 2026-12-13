@@ -418,6 +418,21 @@ export function createLiveRuntimeStore(onSettled: () => void) {
         state$.userInput = null
         const request = ++snapshotGeneration
         let invalidated = false
+        function invalidateSnapshot(reason: string) {
+          if (visit !== currentVisit || request !== snapshotGeneration || invalidated) return
+          invalidated = true
+          connection = undefined
+          state$.runtimeId = null
+          state$.live = null
+          state$.permission = null
+          state$.daemonRequest = null
+          state$.userInput = null
+          state$.loadingEarlier = false
+          state$.loadingPayload = null
+          state$.supportsUserInputActions = false
+          state$.supportsSteer = false
+          recover(reason)
+        }
         const nextHandoff = createRuntimeHandoff(task.id, event.runtimeId, {
           onEvent: (next) => {
             if (visit !== currentVisit || request !== snapshotGeneration || !state$.live) return
@@ -433,20 +448,7 @@ export function createLiveRuntimeStore(onSettled: () => void) {
             if (result.error) state$.error = result.error
             if (result.settled || result.removeRuntime) onSettled()
           },
-          onResnapshot: (reason) => {
-            if (visit === currentVisit && request === snapshotGeneration) {
-              invalidated = true
-              connection = undefined
-              state$.runtimeId = null
-              state$.live = null
-              state$.permission = null
-              state$.daemonRequest = null
-              state$.userInput = null
-              state$.loadingEarlier = false
-              state$.loadingPayload = null
-              recover(reason)
-            }
-          },
+          onResnapshot: invalidateSnapshot,
         })
         handoff = nextHandoff
         void readSavedTranscript(client, task.id)
@@ -461,8 +463,9 @@ export function createLiveRuntimeStore(onSettled: () => void) {
           .catch((cause) => {
             if (visit !== currentVisit || request !== snapshotGeneration) return
             nextHandoff.stop()
-            state$.live = null
-            state$.error = cause instanceof Error ? cause.message : 'Could not load live output.'
+            invalidateSnapshot(
+              cause instanceof Error ? cause.message : 'Could not load live output.',
+            )
           })
         return
       }
