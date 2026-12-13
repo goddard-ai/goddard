@@ -8,6 +8,7 @@ export function ActivityDiff({ changes }: { changes: ActivityFileChange[] }) {
     let remaining = 400
     return changes.flatMap((change) => {
       if (!change.diff) return []
+      if (remaining === 0) return [{ change, lines: [], truncated: true }]
       const parsed = parseUnifiedDiff(change.diff, { contextLines: 3, hidePositionedHunks: true })
       const lines = parsed.lines.slice(0, remaining)
       remaining -= lines.length

@@ -9,7 +9,21 @@ export interface DiffLine {
 }
 
 const MAX_DIFF_LINES = 400
+const MAX_PARSED_LINES = 50_000
 const DEFAULT_CONTEXT_LINES = 3
+
+function* diffLines(diff: string): Generator<string> {
+  let start = 0
+  while (start <= diff.length) {
+    const end = diff.indexOf('\n', start)
+    if (end < 0) {
+      yield diff.slice(start)
+      return
+    }
+    yield diff.slice(start, end)
+    start = end + 1
+  }
+}
 
 interface ParseUnifiedDiffOptions {
   /** Collapse unchanged runs while retaining this many rows beside changes. */
@@ -33,8 +47,14 @@ export function parseUnifiedDiff(
   let newLine: number | null = null
   let previousOldNext = 1
   let previousNewNext = 1
+  let scanned = 0
+  let capped = false
 
-  for (const raw of diff.split('\n')) {
+  for (const raw of diffLines(diff)) {
+    if (scanned++ >= MAX_PARSED_LINES) {
+      capped = true
+      break
+    }
     if (raw.startsWith('diff --git')) {
       oldLine = null
       newLine = null
@@ -125,7 +145,7 @@ export function parseUnifiedDiff(
     : parsed
   return {
     lines: presented.slice(0, MAX_DIFF_LINES),
-    truncated: presented.length > MAX_DIFF_LINES,
+    truncated: capped || presented.length > MAX_DIFF_LINES,
   }
 }
 
