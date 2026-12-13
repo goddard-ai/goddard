@@ -53,6 +53,7 @@ export function createLiveRuntimeStore(onSettled: () => void) {
   let observer: ReturnType<typeof createTaskObserver> | undefined
   let handoff: ReturnType<typeof createRuntimeHandoff> | undefined
   let recoveryTimer: ReturnType<typeof setTimeout> | undefined
+  let stabilityTimer: ReturnType<typeof setTimeout> | undefined
   let connection: { client: WakuClient; taskId: string; runtimeId: string } | undefined
   const state$ = proxy<LiveState>({
     taskId: null,
@@ -357,6 +358,8 @@ export function createLiveRuntimeStore(onSettled: () => void) {
     snapshotGeneration++
     if (recoveryTimer !== undefined) clearTimeout(recoveryTimer)
     recoveryTimer = undefined
+    if (stabilityTimer !== undefined) clearTimeout(stabilityTimer)
+    stabilityTimer = undefined
     handoff?.stop()
     handoff = undefined
     observer?.stop()
@@ -384,6 +387,8 @@ export function createLiveRuntimeStore(onSettled: () => void) {
 
     function recover(reason: string) {
       if (visit !== currentVisit || recoveryTimer !== undefined) return
+      if (stabilityTimer !== undefined) clearTimeout(stabilityTimer)
+      stabilityTimer = undefined
       state$.error = reason
       if (recoveryAttempts >= 3) return
       const delay = Math.min(500 * 2 ** recoveryAttempts++, 2000)
@@ -459,6 +464,14 @@ export function createLiveRuntimeStore(onSettled: () => void) {
             state$.live = ref(materializeLiveTranscript(task, data.window))
             state$.error = null
             nextHandoff.install(data.window.eventCursor)
+            if (!invalidated) {
+              if (stabilityTimer !== undefined) clearTimeout(stabilityTimer)
+              stabilityTimer = setTimeout(() => {
+                stabilityTimer = undefined
+                if (visit === currentVisit && request === snapshotGeneration && state$.live)
+                  recoveryAttempts = 0
+              }, 30_000)
+            }
           })
           .catch((cause) => {
             if (visit !== currentVisit || request !== snapshotGeneration) return
