@@ -229,8 +229,10 @@ export function TranscriptView({
                             .map((payload) => {
                               const field = payload.field as 'arguments' | 'output' | 'detail'
                               const remaining = utf8Length(activity[field] ?? '') < payload.bytes
+                              if (!payload.available)
+                                return <div key={field}>{field} is unavailable.</div>
                               if (!remaining) return null
-                              return payload.available ? (
+                              return (
                                 <button
                                   className="retry-button"
                                   type="button"
@@ -240,8 +242,6 @@ export function TranscriptView({
                                 >
                                   {loadingPayload === activity.id ? 'Loading…' : `Load ${field}`}
                                 </button>
-                              ) : (
-                                <div key={field}>{field} is unavailable.</div>
                               )
                             })}
                         </div>
