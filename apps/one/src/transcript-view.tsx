@@ -167,6 +167,23 @@ export function TranscriptView({
   }, [keys, revision])
   const responseCopies = useMemo(() => assistantCopies(data), [data])
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
+  const attemptedFileChanges = useRef(new Set<string>())
+  useEffect(() => {
+    if (disablePaging || refreshing || loadingPayload !== null) return
+    for (const row of rows) {
+      if (row.kind !== 'activity-group' || !expanded.has(row.key)) continue
+      for (const { activity, payloads } of row.items) {
+        if (!expanded.has(`item-${activity.id}`) || activity.file_changes?.length) continue
+        const descriptor = payloads.find((item) => item.field === 'fileChanges')
+        if (!descriptor?.available || descriptor.truncated) continue
+        const key = `${activity.id}:${descriptor.revision}`
+        if (attemptedFileChanges.current.has(key)) continue
+        attemptedFileChanges.current.add(key)
+        onMoreActivity(activity.id, 'fileChanges')
+        return
+      }
+    }
+  }, [rows, expanded, disablePaging, refreshing, loadingPayload, onMoreActivity])
   const renderRow = useCallback(
     (row: TranscriptRow) => {
       if (row.kind === 'activity-group') {
@@ -198,7 +215,6 @@ export function TranscriptView({
                   const isOpen = expanded.has(itemKey)
                   const sections = activityDisclosureSections(activity)
                   const reasoningPayload = payloads.find((item) => item.field === 'reasoning')
-                  const fileChangesPayload = payloads.find((item) => item.field === 'fileChanges')
                   return (
                     <div key={activity.id}>
                       <button
@@ -206,16 +222,11 @@ export function TranscriptView({
                         className="activity-toggle"
                         aria-expanded={isOpen}
                         onClick={() => {
-                          if (
-                            !isOpen &&
-                            !activity.file_changes?.length &&
-                            fileChangesPayload?.available &&
-                            !fileChangesPayload.truncated &&
-                            !disablePaging &&
-                            !refreshing &&
-                            loadingPayload === null
-                          )
-                            onMoreActivity(activity.id, 'fileChanges')
+                          if (isOpen) {
+                            const descriptor = payloads.find((item) => item.field === 'fileChanges')
+                            if (descriptor)
+                              attemptedFileChanges.current.delete(`${activity.id}:${descriptor.revision}`)
+                          }
                           setExpanded((previous) => {
                             const next = new Set(previous)
                             if (next.has(itemKey)) next.delete(itemKey)
