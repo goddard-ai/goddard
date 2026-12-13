@@ -215,10 +215,13 @@ export default function Home() {
     let connection: ReturnType<typeof createDaemonConnection> | undefined
     let unsubscribeTaskState: (() => void) | undefined
     let recoveryTimer: ReturnType<typeof setTimeout> | undefined
+    let stabilityTimer: ReturnType<typeof setTimeout> | undefined
     let recoveryAttempts = 0
     let connectionGeneration = 0
     function scheduleRecovery() {
       if (!active || recoveryTimer !== undefined) return
+      if (stabilityTimer !== undefined) clearTimeout(stabilityTimer)
+      stabilityTimer = undefined
       connectionGeneration++
       latestRefresh++
       unsubscribeTaskState?.()
@@ -298,7 +301,11 @@ export default function Home() {
                   throw new Error('Could not apply daemon exposure settings.')
               }
               if (current() && client.connected) {
-                recoveryAttempts = 0
+                if (stabilityTimer !== undefined) clearTimeout(stabilityTimer)
+                stabilityTimer = setTimeout(() => {
+                  stabilityTimer = undefined
+                  if (current() && client.connected) recoveryAttempts = 0
+                }, 30_000)
                 setConnectedClient(client)
                 void refresh()
               }
@@ -311,6 +318,8 @@ export default function Home() {
           },
           onDisconnected: () => {
             if (current()) {
+              if (stabilityTimer !== undefined) clearTimeout(stabilityTimer)
+              stabilityTimer = undefined
               latestRefresh++
               setConnectedClient(null)
             }
@@ -330,6 +339,7 @@ export default function Home() {
     return () => {
       active = false
       if (recoveryTimer !== undefined) clearTimeout(recoveryTimer)
+      if (stabilityTimer !== undefined) clearTimeout(stabilityTimer)
       refreshWorkspace.current = null
       setConnectedClient(null)
       unsubscribeTaskState?.()
