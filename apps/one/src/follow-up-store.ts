@@ -228,25 +228,28 @@ export function createFollowUpStore(
     const current = client
     if (!current) throw new Error('The daemon is disconnected.')
     if (state$.steering[id]) return
-    const response = await current.request({ type: 'hydrateSession', sessionId: taskId })
-    if (response.type !== 'session' || !response.session)
-      throw new Error('Could not load the task.')
-    const task = response.session
-    const message = task.queued_messages.find(
-      (item) =>
-        item.id === id && item.durable && (item.source === undefined || item.source === 'user'),
-    )
-    if (!message) throw new Error('The follow-up is no longer queued.')
-    const attached = await current.request({ type: 'attachSession' }, taskId)
-    if (
-      attached.type !== 'sessionRuntime' ||
-      !attached.runtimeId ||
-      !attached.supportsSteer ||
-      !sessionAcceptsImmediateSteer(task)
-    )
-      throw new Error('The task cannot accept a steer yet; the follow-up remains queued.')
+    const request = generation
     state$.steering[id] = true
     try {
+      const response = await current.request({ type: 'hydrateSession', sessionId: taskId })
+      if (request !== generation) throw new Error('The daemon connection changed.')
+      if (response.type !== 'session' || !response.session)
+        throw new Error('Could not load the task.')
+      const task = response.session
+      const message = task.queued_messages.find(
+        (item) =>
+          item.id === id && item.durable && (item.source === undefined || item.source === 'user'),
+      )
+      if (!message) throw new Error('The follow-up is no longer queued.')
+      const attached = await current.request({ type: 'attachSession' }, taskId)
+      if (request !== generation) throw new Error('The daemon connection changed.')
+      if (
+        attached.type !== 'sessionRuntime' ||
+        !attached.runtimeId ||
+        !attached.supportsSteer ||
+        !sessionAcceptsImmediateSteer(task)
+      )
+        throw new Error('The task cannot accept a steer yet; the follow-up remains queued.')
       const result = await current.request(
         { type: 'steer', prompt: message.content, hidden: false, queuedMessage: message },
         taskId,
@@ -258,7 +261,7 @@ export function createFollowUpStore(
         onChange()
       }
     } catch (cause) {
-      delete state$.steering[id]
+      if (request === generation) delete state$.steering[id]
       throw cause
     }
   }
