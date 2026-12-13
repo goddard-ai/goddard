@@ -38,7 +38,7 @@ export function Composer({
   onFocusHandled?: (sequence: number) => void
 }) {
   const state = useSnapshot(store)
-  const [sending, setSending] = useState(false)
+  const sending = Boolean(state.sending[task.id])
   const [sendError, setSendError] = useState<string | null>(null)
   const [stopping, setStopping] = useState(false)
   const [picking, setPicking] = useState(false)
@@ -91,7 +91,7 @@ export function Composer({
     const version = slot.version
     const text = slot.draft.text ?? ''
     const attachments = [...(slot.draft.attachments ?? [])] as MessageAttachment[]
-    setSending(true)
+    if (!store.beginSend(task.id)) return
     setSendError(null)
     try {
       await send(task, text, attachments, steer)
@@ -99,7 +99,7 @@ export function Composer({
     } catch (cause) {
       setSendError(cause instanceof Error ? cause.message : 'Could not send the message.')
     } finally {
-      setSending(false)
+      store.endSend(task.id)
     }
   }
   return (

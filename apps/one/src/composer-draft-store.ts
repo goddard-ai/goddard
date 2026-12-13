@@ -15,12 +15,15 @@ type DraftState = {
   status: 'idle' | 'loading' | 'ready' | 'disabled' | 'offline' | 'error'
   error: string | null
   drafts: Record<string, Slot>
+  sending: Record<string, boolean>
   setClient(client: WakuClient | null): void
   load(): Promise<void>
   edit(task: Task, text: string): void
   setAttachments(task: Task, attachments: ComposerDraftAttachment[]): void
   clearSubmitted(task: Task, version: number): void
   save(task: Task): Promise<void>
+  beginSend(taskId: string): boolean
+  endSend(taskId: string): void
 }
 
 /** Owns drafts for one daemon connection; the caller owns the save cadence. */
@@ -34,13 +37,26 @@ export function createComposerDraftStore(initialClient: WakuClient | null = null
     status: 'idle',
     error: null,
     drafts: {},
+    sending: {},
     setClient,
     load,
     edit,
     setAttachments,
     clearSubmitted,
     save,
+    beginSend,
+    endSend,
   })
+
+  function beginSend(taskId: string): boolean {
+    if (state$.sending[taskId]) return false
+    state$.sending[taskId] = true
+    return true
+  }
+
+  function endSend(taskId: string) {
+    delete state$.sending[taskId]
+  }
 
   function setClient(next: WakuClient | null) {
     if (client === next) return
