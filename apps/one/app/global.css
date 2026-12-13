@@ -1,6 +1,6 @@
 :root {
   color-scheme: light dark;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  font-family: var(--ui-font-family, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif);
   font-size: 12px;
   background: #f6f5f6;
   color: #242424;
@@ -84,6 +84,11 @@ body,
 button {
   color: inherit;
   font: inherit;
+}
+
+code,
+pre {
+  font-family: var(--code-font-family, monospace);
 }
 
 .workspace {

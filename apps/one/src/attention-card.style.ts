@@ -39,7 +39,7 @@ export default {
     background: 'var(--canvas)',
     color: 'var(--text-secondary)',
     whiteSpace: 'pre-wrap',
-    fontFamily: 'monospace',
+    fontFamily: 'var(--code-font-family, monospace)',
   }),
   questionHeader: css({ color: 'var(--text-tertiary)', fontWeight: '600' }),
   question: css({

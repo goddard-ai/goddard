@@ -5,7 +5,7 @@ export default {
     maxHeight: '400px',
     overflow: 'auto',
     borderTop: '1px solid var(--hairline)',
-    fontFamily: 'monospace',
+    fontFamily: 'var(--code-font-family, monospace)',
     fontSize: '12px',
   }),
   file: css({

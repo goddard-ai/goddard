@@ -7,6 +7,8 @@ export function readMacDesktopPreferences(): {
   themeMode: 'system' | 'light' | 'dark'
   lightPalette: string
   darkPalette: string
+  uiFontFamily: string | null
+  codeFontFamily: string | null
 } {
   const defaults = {
     enterSteers: false,
@@ -14,6 +16,8 @@ export function readMacDesktopPreferences(): {
     themeMode: 'system' as const,
     lightPalette: 'light',
     darkPalette: 'dark',
+    uiFontFamily: null,
+    codeFontFamily: null,
   }
   const home = NSURL.initString(FileManager.default.homeDirectoryForCurrentUser)?.path
   const directory =
@@ -34,6 +38,8 @@ export function readMacDesktopPreferences(): {
       composer_enter_steers?: unknown
       task_read_delay_seconds?: unknown
       theme?: unknown
+      ui_font_family?: unknown
+      code_font_family?: unknown
     }
     const delay = value.task_read_delay_seconds
     const theme = value.theme
@@ -54,6 +60,10 @@ export function readMacDesktopPreferences(): {
     return {
       enterSteers: value.composer_enter_steers === true,
       themeMode,
+      uiFontFamily:
+        typeof value.ui_font_family === 'string' ? value.ui_font_family.trim() || null : null,
+      codeFontFamily:
+        typeof value.code_font_family === 'string' ? value.code_font_family.trim() || null : null,
       lightPalette:
         typeof slots.light === 'string'
           ? slots.light

@@ -106,6 +106,8 @@ export default function Home() {
     themeMode: 'system' as 'system' | 'light' | 'dark',
     lightPalette: 'light',
     darkPalette: 'dark',
+    uiFontFamily: null as string | null,
+    codeFontFamily: null as string | null,
   })
   const imageViewerOpen = useImageViewerOpen()
   const [retryCount, setRetryCount] = useState(0)
@@ -192,6 +194,16 @@ export default function Home() {
     document.documentElement.dataset.lightPalette = desktopPreferences.lightPalette
     document.documentElement.dataset.darkPalette = desktopPreferences.darkPalette
   }, [desktopPreferences.themeMode, desktopPreferences.lightPalette, desktopPreferences.darkPalette])
+
+  useEffect(() => {
+    const style = document.documentElement.style
+    if (desktopPreferences.uiFontFamily)
+      style.setProperty('--ui-font-family', `${JSON.stringify(desktopPreferences.uiFontFamily)}, -apple-system, sans-serif`)
+    else style.removeProperty('--ui-font-family')
+    if (desktopPreferences.codeFontFamily)
+      style.setProperty('--code-font-family', `${JSON.stringify(desktopPreferences.codeFontFamily)}, monospace`)
+    else style.removeProperty('--code-font-family')
+  }, [desktopPreferences.uiFontFamily, desktopPreferences.codeFontFamily])
 
   useEffect(() => {
     checkpoints.setClient(connectedClient)
