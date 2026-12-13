@@ -13,6 +13,10 @@ export function readMacDesktopPreferences(): {
   codeFontSize: number
   notifyTurnFinished: boolean
   notifyWaitingInput: boolean
+  completionSoundEnabled: boolean
+  completionSound: string
+  completionSoundVolume: number
+  starredCompletionSound: boolean
 } {
   const defaults = {
     enterSteers: false,
@@ -26,6 +30,10 @@ export function readMacDesktopPreferences(): {
     codeFontSize: 13,
     notifyTurnFinished: true,
     notifyWaitingInput: true,
+    completionSoundEnabled: false,
+    completionSound: 'gentle',
+    completionSoundVolume: 1,
+    starredCompletionSound: true,
   }
   const home = NSURL.initString(FileManager.default.homeDirectoryForCurrentUser)?.path
   const directory =
@@ -52,6 +60,10 @@ export function readMacDesktopPreferences(): {
       code_font_size?: unknown
       notify_turn_finished?: unknown
       notify_waiting_input?: unknown
+      completion_sound_enabled?: unknown
+      completion_sound?: unknown
+      completion_sound_volume?: unknown
+      starred_completion_sound?: unknown
     }
     const delay = value.task_read_delay_seconds
     const fontSize = (size: unknown, fallback: number) =>
@@ -78,6 +90,15 @@ export function readMacDesktopPreferences(): {
       codeFontSize: fontSize(value.code_font_size, 13),
       notifyTurnFinished: value.notify_turn_finished !== false,
       notifyWaitingInput: value.notify_waiting_input !== false,
+      completionSoundEnabled: value.completion_sound_enabled === true,
+      completionSound:
+        typeof value.completion_sound === 'string' ? value.completion_sound : 'gentle',
+      completionSoundVolume:
+        typeof value.completion_sound_volume === 'number' &&
+        Number.isFinite(value.completion_sound_volume)
+          ? Math.min(2, Math.max(0, value.completion_sound_volume))
+          : 1,
+      starredCompletionSound: value.starred_completion_sound !== false,
       uiFontFamily:
         typeof value.ui_font_family === 'string' ? value.ui_font_family.trim() || null : null,
       codeFontFamily:

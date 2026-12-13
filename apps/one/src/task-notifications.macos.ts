@@ -1,8 +1,16 @@
 import { One } from 'one'
 import { NSApplication } from 'one/macos/AppKit'
-import type { AgentSession } from '@waku/client'
+import type { AgentSession, Project } from '@waku/client'
+import { playCompletionSound } from './completion-sound.macos'
 
-type Preferences = { notifyTurnFinished: boolean; notifyWaitingInput: boolean }
+type Preferences = {
+  notifyTurnFinished: boolean
+  notifyWaitingInput: boolean
+  completionSoundEnabled: boolean
+  completionSound: string
+  completionSoundVolume: number
+  starredCompletionSound: boolean
+}
 
 /** Notify on observed task transitions, not on the initial workspace snapshot. */
 export function createTaskNotifications(preferences: () => Preferences, daemonIdentity: string) {
@@ -32,7 +40,11 @@ export function createTaskNotifications(preferences: () => Preferences, daemonId
     previous = undefined
     generation++
   }
-  function observe(tasks: readonly AgentSession[]) {
+  function observe(
+    tasks: readonly AgentSession[],
+    projects: readonly Project[],
+    selectedTaskId: string | null,
+  ) {
     const before = previous
     previous = new Map(tasks.map((task) => [task.id, task.status]))
     if (!before) return
@@ -40,10 +52,24 @@ export function createTaskNotifications(preferences: () => Preferences, daemonId
       const old = before.get(task.id)
       if (!old || old === task.status) continue
       const waiting = task.status === 'waiting' && preferences().notifyWaitingInput
-      const finished =
+      const settled =
         ['connecting', 'working', 'waiting', 'background'].includes(old) &&
-        (task.status === 'idle' || task.status === 'failed') &&
-        preferences().notifyTurnFinished
+        (task.status === 'idle' || task.status === 'failed')
+      const finished = settled && preferences().notifyTurnFinished
+      const prefs = preferences()
+      if (
+        settled &&
+        prefs.completionSoundEnabled &&
+        task.id !== selectedTaskId &&
+        !task.boss_managed &&
+        !task.queued_messages?.length
+      ) {
+        const starred = projects.some(
+          (project) => project.id === task.project_id && project.starred,
+        )
+        const sound = starred && prefs.starredCompletionSound ? 'crystal' : prefs.completionSound
+        void playCompletionSound(sound, prefs.completionSoundVolume).catch(() => {})
+      }
       if (!waiting && !finished) continue
       const request = generation
       void (async () => {

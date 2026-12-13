@@ -115,6 +115,10 @@ export default function Home() {
     codeFontSize: 13,
     notifyTurnFinished: true,
     notifyWaitingInput: true,
+    completionSoundEnabled: false,
+    completionSound: 'gentle',
+    completionSoundVolume: 1,
+    starredCompletionSound: true,
   })
   const imageViewerOpen = useImageViewerOpen()
   const notificationPreferences = useRef(desktopPreferences)
@@ -279,9 +283,10 @@ export default function Home() {
   }, [connectedClient, taskState, followUps$, checkpoints])
 
   useEffect(() => {
-    if (connectedClient && taskState) taskNotifications.observe(taskState.sessions)
+    if (connectedClient && taskState)
+      taskNotifications.observe(taskState.sessions, taskState.projects, selectedTaskId)
     else taskNotifications.reset()
-  }, [connectedClient, taskState, taskNotifications])
+  }, [connectedClient, taskState, taskNotifications, selectedTaskId])
 
   useEffect(() => {
     if (connectedClient && selectedTaskId && draftTask?.id !== selectedTaskId)
