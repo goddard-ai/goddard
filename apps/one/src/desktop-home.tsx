@@ -580,7 +580,12 @@ export default function Home() {
 
   useEffect(() => {
     if (connectedClient && taskState)
-      taskNotifications.observe(taskState.sessions, taskState.projects, selectedTaskId)
+      taskNotifications.observe(
+        taskState.sessions,
+        taskState.projects,
+        selectedTaskId,
+        connectedClient,
+      )
     else taskNotifications.reset()
   }, [connectedClient, taskState, taskNotifications, selectedTaskId])
 

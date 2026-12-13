@@ -17,6 +17,8 @@ export function createTaskNotifications(preferences: () => Preferences, daemonId
   let previous: Map<string, AgentSession['status']> | undefined
   let generation = 0
   let currentTasks = new Map<string, AgentSession>()
+  const transitions = new Map<string, number>()
+  let transitionSequence = 0
   let currentProjects: readonly Project[] = []
   let selected: string | null = null
   const seenRequests = new Set<string>()
@@ -44,6 +46,7 @@ export function createTaskNotifications(preferences: () => Preferences, daemonId
   function reset() {
     previous = undefined
     currentTasks.clear()
+    transitions.clear()
     currentProjects = []
     selected = null
     pendingRequests.clear()
@@ -53,9 +56,11 @@ export function createTaskNotifications(preferences: () => Preferences, daemonId
     tasks: readonly AgentSession[],
     projects: readonly Project[],
     selectedTaskId: string | null,
+    client: WakuClient,
   ) {
     const before = previous
     currentTasks = new Map(tasks.map((task) => [task.id, task]))
+    for (const id of transitions.keys()) if (!currentTasks.has(id)) transitions.delete(id)
     currentProjects = projects
     selected = selectedTaskId
     previous = new Map(tasks.map((task) => [task.id, task.status]))
@@ -68,19 +73,42 @@ export function createTaskNotifications(preferences: () => Preferences, daemonId
         ['connecting', 'working', 'waiting', 'background'].includes(old) &&
         (task.status === 'idle' || task.status === 'failed')
       const finished = settled && preferences().notifyTurnFinished
-      const prefs = preferences()
+      const version = ++transitionSequence
+      transitions.set(task.id, version)
       if (
         settled &&
-        prefs.completionSoundEnabled &&
-        task.id !== selectedTaskId &&
-        !task.boss_managed &&
-        !task.queued_messages?.length
+        preferences().completionSoundEnabled &&
+        task.id !== selected &&
+        !task.boss_managed
       ) {
-        const starred = projects.some(
-          (project) => project.id === task.project_id && project.starred,
-        )
-        const sound = starred && prefs.starredCompletionSound ? 'crystal' : prefs.completionSound
-        void playCompletionSound(sound, prefs.completionSoundVolume).catch(() => {})
+        const request = generation
+        void (async () => {
+          const response = await client.request({ type: 'hydrateSession', sessionId: task.id })
+          if (
+            request !== generation ||
+            transitions.get(task.id) !== version ||
+            response.type !== 'session' ||
+            !response.session
+          )
+            return
+          const latest = response.session
+          const prefs = preferences()
+          if (
+            !prefs.completionSoundEnabled ||
+            latest.id === selected ||
+            latest.archived_at ||
+            latest.boss_managed ||
+            latest.queued_messages?.length ||
+            latest.status !== task.status ||
+            !currentTasks.has(task.id)
+          )
+            return
+          const starred = currentProjects.some(
+            (project) => project.id === latest.project_id && project.starred,
+          )
+          const sound = starred && prefs.starredCompletionSound ? 'crystal' : prefs.completionSound
+          await playCompletionSound(sound, prefs.completionSoundVolume)
+        })().catch(() => {})
       }
       if (!waiting && !finished) continue
       const request = generation
