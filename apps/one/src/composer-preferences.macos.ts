@@ -1,28 +1,33 @@
 import { FileManager, NSURL, ProcessInfo } from 'one/macos/Foundation'
 
-/** Read the existing desktop shortcut preference without changing its settings file. */
-export function readMacComposerEnterSteers(): boolean {
+/** Read existing desktop preferences without changing their settings file. */
+export function readMacDesktopPreferences(): { enterSteers: boolean; taskReadDelaySeconds: number } {
+  const defaults = { enterSteers: false, taskReadDelaySeconds: 4 }
   const home = NSURL.initString(FileManager.default.homeDirectoryForCurrentUser)?.path
   const directory =
     ProcessInfo.processInfo.environment.GODDARD_DEV_DATA_DIR?.trim() ||
     (home ? `${home}/.goddard` : null)
-  if (!directory) return false
+  if (!directory) return defaults
   const files = FileManager.default
   const primary = `${directory}/app.json`
   const legacy = `${directory}/settings.json`
   const path = files.fileExistsAtPath(primary) ? primary : legacy
   try {
-    if (!files.fileExistsAtPath(path)) return false
+    if (!files.fileExistsAtPath(path)) return defaults
     const bytes = files.contents(path)
-    if (!bytes) return false
+    if (!bytes) return defaults
     const settings: unknown = JSON.parse(new TextDecoder().decode(bytes))
-    return (
-      !!settings &&
-      typeof settings === 'object' &&
-      'composer_enter_steers' in settings &&
-      settings.composer_enter_steers === true
-    )
+    if (!settings || typeof settings !== 'object') return defaults
+    const value = settings as { composer_enter_steers?: unknown; task_read_delay_seconds?: unknown }
+    const delay = value.task_read_delay_seconds
+    return {
+      enterSteers: value.composer_enter_steers === true,
+      taskReadDelaySeconds:
+        typeof delay === 'number' && Number.isInteger(delay) && delay >= 0 && delay <= 0xffffffff
+          ? delay
+          : defaults.taskReadDelaySeconds,
+    }
   } catch {
-    return false
+    return defaults
   }
 }

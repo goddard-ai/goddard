@@ -41,7 +41,7 @@ import { pickAttachments } from './attachments'
 import { createManagedDaemon } from './managed-daemon'
 import { createMacDaemonHost } from './managed-daemon-host.macos'
 import { readMacDaemonSettings } from './managed-daemon-settings.macos'
-import { readMacComposerEnterSteers } from './composer-preferences.macos'
+import { readMacDesktopPreferences } from './composer-preferences.macos'
 import { ModelOptions } from './model-options'
 import { TranscriptView } from './transcript-view'
 import type { SavedTranscript } from './transcript-data'
@@ -99,7 +99,10 @@ function TaskRow({
 }
 
 export default function Home() {
-  const [enterSteers, setEnterSteers] = useState(false)
+  const [desktopPreferences, setDesktopPreferences] = useState({
+    enterSteers: false,
+    taskReadDelaySeconds: 4,
+  })
   const imageViewerOpen = useImageViewerOpen()
   const [retryCount, setRetryCount] = useState(0)
   const [phase, setPhase] = useState<ConnectionPhase>(
@@ -176,7 +179,7 @@ export default function Home() {
   const followUps = useSnapshot(followUps$)
 
   useEffect(() => {
-    setEnterSteers(readMacComposerEnterSteers())
+    setDesktopPreferences(readMacDesktopPreferences())
   }, [])
 
   useEffect(() => {
@@ -447,12 +450,35 @@ export default function Home() {
       : taskState?.sessions.find((task) => task.id === selectedTaskId)
   useEffect(() => {
     if (!connectedClient || !selectedTask || draftTask?.id === selectedTask.id) return
-    const timer = setTimeout(() => {
-      if (typeof document === 'undefined' || document.visibilityState === 'visible')
-        unseen$.markSeen(selectedTask)
-    }, 4000)
-    return () => clearTimeout(timer)
-  }, [connectedClient, selectedTask?.id, selectedTask?.last_reply_at, draftTask?.id, unseen$])
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const updateVisit = (event?: Event) => {
+      if (timer !== undefined) clearTimeout(timer)
+      timer = undefined
+      if (event?.type === 'blur' || document.visibilityState !== 'visible' || !document.hasFocus())
+        return
+      timer = setTimeout(() => {
+        if (document.visibilityState === 'visible' && document.hasFocus())
+          unseen$.markSeen(selectedTask)
+      }, Math.min(desktopPreferences.taskReadDelaySeconds * 1000, 2_147_483_647))
+    }
+    updateVisit()
+    document.addEventListener('visibilitychange', updateVisit)
+    window.addEventListener('focus', updateVisit)
+    window.addEventListener('blur', updateVisit)
+    return () => {
+      if (timer !== undefined) clearTimeout(timer)
+      document.removeEventListener('visibilitychange', updateVisit)
+      window.removeEventListener('focus', updateVisit)
+      window.removeEventListener('blur', updateVisit)
+    }
+  }, [
+    connectedClient,
+    selectedTask?.id,
+    selectedTask?.last_reply_at,
+    draftTask?.id,
+    unseen$,
+    desktopPreferences.taskReadDelaySeconds,
+  ])
   selectedTaskRef.current = selectedTask
   useEffect(() => {
     const task = selectedTaskRef.current
@@ -1018,7 +1044,7 @@ export default function Home() {
         {selectedTask && (
           <Composer
             client={connectedClient}
-            enterSteers={enterSteers}
+            enterSteers={desktopPreferences.enterSteers}
             key={selectedTask.id}
             task={selectedTask}
             focusRequest={
