@@ -49,16 +49,39 @@ export function messageCopyText(message: Message): string {
 export function assistantCopies(data: SavedTranscript): Map<string, string> {
   const result = new Map<string, string>()
   if (data.kind === 'legacy') {
-    const structuredTurns = new Set(
-      data.session.messages.flatMap((message) =>
-        message.turn_id && message.atoms?.length ? [message.turn_id] : [],
-      ),
-    )
+    const rowsByTurn = new Map<string, Array<Message | null>>()
+    const blocksByAnchor = new Map<number, typeof data.session.transcript_blocks>()
+    for (const block of data.session.transcript_blocks) {
+      if (!block.turn_id) continue
+      const anchor = Math.min(block.after_message, data.session.messages.length)
+      const blocks = blocksByAnchor.get(anchor) ?? []
+      blocks.push(block)
+      blocksByAnchor.set(anchor, blocks)
+    }
+    for (let index = 0; index <= data.session.messages.length; index++) {
+      for (const block of blocksByAnchor.get(index) ?? []) {
+        const rows = rowsByTurn.get(block.turn_id!) ?? []
+        rows.push(null)
+        rowsByTurn.set(block.turn_id!, rows)
+      }
+      const message = data.session.messages[index]
+      if (message?.role === 'assistant' && message.turn_id) {
+        const rows = rowsByTurn.get(message.turn_id) ?? []
+        rows.push(message)
+        rowsByTurn.set(message.turn_id, rows)
+      }
+    }
     for (const [index, footer] of assistantResponseFooters(data.session)) {
       const message = data.session.messages[index]
-      if (message?.turn_id && !structuredTurns.has(message.turn_id)) {
-        result.set(message.id, atomVisibleText(footer.content))
-      }
+      if (!message?.turn_id) continue
+      const rows = rowsByTurn.get(message.turn_id) ?? []
+      const answerStart = turnAnswerStart(rows, (row) => Boolean(row?.content.trim()))
+      const parts = rows.slice(answerStart).filter((row): row is Message => !!row?.content.trim())
+      const hasAtoms = parts.some((part) => part.atoms?.length)
+      result.set(
+        message.id,
+        hasAtoms ? parts.map(messageCopyText).join('\n\n') : atomVisibleText(footer.content),
+      )
     }
     return result
   }
@@ -98,21 +121,23 @@ export function assistantCopies(data: SavedTranscript): Map<string, string> {
     if (hasMoreAfter && group.lastIndex === entries.length - 1) continue
     if (
       parts.some(
-        ({ message, payloads }) =>
-          message.atoms?.length ||
-          (payloads.find((item) => item.field === 'content')?.bytes ?? 0) >
-            utf8Length(message.content),
+        ({ message, payloads }) => {
+          const field = message.display_content != null ? 'displayContent' : 'content'
+          const text = message.display_content ?? message.content
+          return (
+            payloads.some((item) => item.field === 'atoms') ||
+            (payloads.find((item) => item.field === field)?.bytes ?? 0) > utf8Length(text)
+          )
+        },
       )
     )
       continue
     result.set(
       last.id,
-      atomVisibleText(
-        parts
-          .map(({ message }) => message.content)
-          .filter((text) => text.trim())
-          .join('\n\n'),
-      ),
+      parts
+        .filter(({ message }) => message.content.trim())
+        .map(({ message }) => messageCopyText(message))
+        .join('\n\n'),
     )
   }
   return result
