@@ -43,6 +43,7 @@ import { createManagedDaemon } from './managed-daemon'
 import { createMacDaemonHost } from './managed-daemon-host.macos'
 import { readMacDaemonSettings } from './managed-daemon-settings.macos'
 import { readMacDesktopPreferences } from './composer-preferences.macos'
+import { createTaskNotifications } from './task-notifications.macos'
 import { ModelOptions } from './model-options'
 import { TranscriptView } from './transcript-view'
 import type { SavedTranscript } from './transcript-data'
@@ -111,8 +112,13 @@ export default function Home() {
     codeFontFamily: null as string | null,
     uiFontSize: 14,
     codeFontSize: 13,
+    notifyTurnFinished: true,
+    notifyWaitingInput: true,
   })
   const imageViewerOpen = useImageViewerOpen()
+  const notificationPreferences = useRef(desktopPreferences)
+  notificationPreferences.current = desktopPreferences
+  const taskNotifications = useMemo(() => createTaskNotifications(() => notificationPreferences.current), [])
   const [retryCount, setRetryCount] = useState(0)
   const [phase, setPhase] = useState<ConnectionPhase>(
     daemonConfig.kind === 'invalid' ? 'error' : 'connecting',
@@ -225,6 +231,11 @@ export default function Home() {
       followUps$.scan(taskState.sessions)
     }
   }, [connectedClient, taskState, followUps$, checkpoints])
+
+  useEffect(() => {
+    if (connectedClient && taskState) taskNotifications.observe(taskState.sessions)
+    else taskNotifications.reset()
+  }, [connectedClient, taskState, taskNotifications])
 
   useEffect(() => {
     if (connectedClient && selectedTaskId && draftTask?.id !== selectedTaskId)

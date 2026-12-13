@@ -11,6 +11,8 @@ export function readMacDesktopPreferences(): {
   codeFontFamily: string | null
   uiFontSize: number
   codeFontSize: number
+  notifyTurnFinished: boolean
+  notifyWaitingInput: boolean
 } {
   const defaults = {
     enterSteers: false,
@@ -22,6 +24,8 @@ export function readMacDesktopPreferences(): {
     codeFontFamily: null,
     uiFontSize: 14,
     codeFontSize: 13,
+    notifyTurnFinished: true,
+    notifyWaitingInput: true,
   }
   const home = NSURL.initString(FileManager.default.homeDirectoryForCurrentUser)?.path
   const directory =
@@ -46,6 +50,8 @@ export function readMacDesktopPreferences(): {
       code_font_family?: unknown
       ui_font_size?: unknown
       code_font_size?: unknown
+      notify_turn_finished?: unknown
+      notify_waiting_input?: unknown
     }
     const delay = value.task_read_delay_seconds
     const fontSize = (size: unknown, fallback: number) =>
@@ -70,6 +76,8 @@ export function readMacDesktopPreferences(): {
       themeMode,
       uiFontSize: fontSize(value.ui_font_size, 14),
       codeFontSize: fontSize(value.code_font_size, 13),
+      notifyTurnFinished: value.notify_turn_finished !== false,
+      notifyWaitingInput: value.notify_waiting_input !== false,
       uiFontFamily:
         typeof value.ui_font_family === 'string' ? value.ui_font_family.trim() || null : null,
       codeFontFamily:
