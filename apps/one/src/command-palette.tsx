@@ -1,5 +1,6 @@
 import type { AgentSession, Project, SessionMessageMatch, WakuClient } from '@waku/client'
 import { fuzzyScore } from '@waku/client/fuzzy-search'
+import { parseSessionMessageSearch, resolveNamedSearchProject } from '@waku/client/session-search'
 import { Input } from 'one/ui'
 import { useEffect, useMemo, useState } from 'react'
 import { sidebarTaskTimestamp, sidebarTaskVisible } from './sidebar-tasks'
@@ -18,6 +19,7 @@ type Entry = {
 export function CommandPalette({
   tasks,
   projects,
+  allProjects,
   client,
   focusedProject,
   onClose,
@@ -27,6 +29,7 @@ export function CommandPalette({
 }: {
   tasks: readonly AgentSession[]
   projects: readonly Project[]
+  allProjects: readonly Project[]
   client: WakuClient | null
   focusedProject: string | null
   onClose: () => void
@@ -41,13 +44,21 @@ export function CommandPalette({
   const [matchesQuery, setMatchesQuery] = useState('')
   const [searchError, setSearchError] = useState<string | null>(null)
   const [searching, setSearching] = useState(false)
+  const parsed = useMemo(() => parseSessionMessageSearch(query), [query])
+  const projectIds = new Set(
+    parsed.projects
+      .map((value) => resolveNamedSearchProject(allProjects, value))
+      .filter((id): id is string => id != null),
+  )
+  const taskAllowed = (task: AgentSession) =>
+    parsed.scope !== 'archived' &&
+    sidebarTaskVisible(task) &&
+    !task.boss_managed &&
+    (!focusedProject || task.project_id === focusedProject) &&
+    (!parsed.projects.length || projectIds.has(task.project_id)) &&
+    (!parsed.statuses.length || parsed.statuses.includes(task.status))
   const searchableIds = tasks
-    .filter(
-      (task) =>
-        sidebarTaskVisible(task) &&
-        !task.boss_managed &&
-        (!focusedProject || task.project_id === focusedProject),
-    )
+    .filter(taskAllowed)
     .map((task) => task.id)
     .sort()
     .join(',')
@@ -56,7 +67,13 @@ export function CommandPalette({
     setMatches([])
     setSearchError(null)
     const text = query.trim()
-    if (!client || mode !== 'main' || text.length < 2 || !searchableIds) {
+    if (
+      !client ||
+      mode !== 'main' ||
+      parsed.text.trim().length < 2 ||
+      !searchableIds ||
+      parsed.limit === 0
+    ) {
       setSearching(false)
       return
     }
@@ -66,7 +83,7 @@ export function CommandPalette({
         .request({
           type: 'searchSessionMessages',
           query: text,
-          limit: 40,
+          limit: Math.min(parsed.limit ?? 40, 200),
           scope: 'active',
           sessionIds: searchableIds.split(','),
         })
@@ -91,7 +108,7 @@ export function CommandPalette({
       active = false
       clearTimeout(timer)
     }
-  }, [client, query, mode, searchableIds])
+  }, [client, query, mode, searchableIds, parsed.text, parsed.limit])
   const results = useMemo(() => {
     const entries: Entry[] = []
     const add = (
@@ -126,33 +143,31 @@ export function CommandPalette({
           onClose()
         })
       for (const task of tasks) {
-        if (
-          !sidebarTaskVisible(task) ||
-          task.boss_managed ||
-          (focusedProject && task.project_id !== focusedProject)
-        )
-          continue
+        if (!taskAllowed(task)) continue
         const title =
           task.title.trim() && task.title !== 'New task'
             ? task.title
             : task.auto_title?.trim() || 'New Task'
         const project = projects.find((candidate) => candidate.id === task.project_id)
-        add(`task:${task.id}`, title, project?.name, sidebarTaskTimestamp(task), () => {
-          onSelectTask(task.id)
-          onClose()
-        })
+        const rank = fuzzyScore(parsed.text, title)
+        if (rank != null)
+          entries.push({
+            id: `task:${task.id}`,
+            label: title,
+            detail: project?.name,
+            rank,
+            recency: sidebarTaskTimestamp(task),
+            run: () => {
+              onSelectTask(task.id)
+              onClose()
+            },
+          })
       }
     }
     if (mode === 'main') {
       for (const match of matchesQuery === query.trim() ? matches : []) {
         const task = tasks.find((candidate) => candidate.id === match.session_id)
-        if (
-          !task ||
-          !sidebarTaskVisible(task) ||
-          task.boss_managed ||
-          (focusedProject && task.project_id !== focusedProject)
-        )
-          continue
+        if (!task || !taskAllowed(task)) continue
         const title =
           task.title.trim() && task.title !== 'New task'
             ? task.title
@@ -170,7 +185,16 @@ export function CommandPalette({
         })
       }
     }
-    return entries.sort((a, b) => b.rank - a.rank || b.recency - a.recency).slice(0, 60)
+    const sorted = entries.sort((a, b) => b.rank - a.rank || b.recency - a.recency)
+    if (mode !== 'main' || parsed.limit == null) return sorted.slice(0, 60)
+    let taskCount = 0
+    return sorted
+      .filter(
+        (entry) =>
+          (!entry.id.startsWith('task:') && !entry.id.startsWith('message:')) ||
+          taskCount++ < parsed.limit!,
+      )
+      .slice(0, 60)
   }, [
     query,
     mode,
@@ -178,6 +202,8 @@ export function CommandPalette({
     matchesQuery,
     tasks,
     projects,
+    allProjects,
+    parsed,
     focusedProject,
     onClose,
     onSelectTask,
@@ -244,6 +270,11 @@ export function CommandPalette({
               {entry.detail && <span className={styles.detail}>{entry.detail}</span>}
             </button>
           ))}
+          {mode === 'main' && parsed.scope && parsed.scope !== 'active' && (
+            <div className={styles.empty} role="status">
+              Archived task search is not available yet.
+            </div>
+          )}
           {searching && (
             <div className={styles.empty} role="status">
               Searching…

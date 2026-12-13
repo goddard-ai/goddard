@@ -2393,6 +2393,7 @@ export default function Home() {
         <CommandPalette
           tasks={taskState?.sessions ?? []}
           projects={allOrdinaryProjects}
+          allProjects={projects}
           client={connectedClient}
           focusedProject={focusedProject?.id ?? null}
           onClose={() => setCommandPaletteOpen(false)}
