@@ -496,12 +496,21 @@ export default function Home() {
         event.altKey ||
         event.shiftKey ||
         event.isComposing ||
-        event.key.toLowerCase() !== 'n' ||
         phase !== 'connected' ||
         !connectedClient ||
         projectPickerOpen
       )
         return
+      const key = event.key.toLowerCase()
+      if (key === 'l' && selectedTask) {
+        event.preventDefault()
+        setComposerFocus((current) => ({
+          taskId: selectedTask.id,
+          sequence: (current?.sequence ?? 0) + 1,
+        }))
+        return
+      }
+      if (key !== 'n') return
       event.preventDefault()
       const project = projects.find((item) => item.id === selectedTask?.project_id)
       if (project && !isProjectlessPath(project.path, taskState?.projectlessRoot))
