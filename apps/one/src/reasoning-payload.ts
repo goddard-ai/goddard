@@ -1,4 +1,4 @@
-import type { ActivityFileChange, PayloadDescriptor, ReasoningBlock, WakuClient } from '@waku/client'
+import type { ActivityFileChange, ActivityItem, PayloadDescriptor, ReasoningBlock, WakuClient } from '@waku/client'
 import { utf8Length } from './utf8'
 
 /** Read a complete structured activity record before exposing it to the transcript. */
@@ -113,4 +113,18 @@ export async function readImageUrlsPayload(
   if (!Array.isArray(value) || value.some((item) => typeof item !== 'string'))
     throw new Error('Invalid image URLs payload.')
   return value
+}
+
+export async function readActivityPatch(
+  client: WakuClient,
+  sessionId: string,
+  entryId: string,
+  descriptor: PayloadDescriptor,
+  field: 'reasoning' | 'fileChanges' | 'imageUrls',
+): Promise<Partial<ActivityItem>> {
+  if (field === 'reasoning')
+    return { reasoning: await readReasoningPayload(client, sessionId, entryId, descriptor) }
+  if (field === 'fileChanges')
+    return { file_changes: await readFileChangesPayload(client, sessionId, entryId, descriptor) }
+  return { image_urls: await readImageUrlsPayload(client, sessionId, entryId, descriptor) }
 }

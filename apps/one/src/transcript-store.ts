@@ -2,7 +2,7 @@ import type { WakuClient } from '@waku/client'
 import { proxy, readonly } from 'onyxia/valtio'
 import { readEarlierTranscript, readSavedTranscript, type SavedTranscript } from './transcript-data'
 import { utf8Length } from './utf8'
-import { readReasoningPayload } from './reasoning-payload'
+import { readActivityPatch } from './reasoning-payload'
 
 type TranscriptState = {
   taskId: string | null
@@ -17,7 +17,7 @@ type TranscriptState = {
   moreActivity(
     client: WakuClient,
     activityId: string,
-    field: 'arguments' | 'output' | 'detail' | 'reasoning',
+    field: 'arguments' | 'output' | 'detail' | 'reasoning' | 'fileChanges' | 'imageUrls',
   ): Promise<void>
   retry(client: WakuClient): Promise<void>
   clear(): void
@@ -177,7 +177,7 @@ export function createTranscriptStore() {
   async function moreActivity(
     client: WakuClient,
     activityId: string,
-    field: 'arguments' | 'output' | 'detail' | 'reasoning',
+    field: 'arguments' | 'output' | 'detail' | 'reasoning' | 'fileChanges' | 'imageUrls',
   ) {
     const data = state$.data
     const taskId = state$.taskId
@@ -187,13 +187,15 @@ export function createTranscriptStore() {
     )
     if (!entry || entry.data.kind !== 'activity') return
     const descriptor = entry.data.payloads.find((item) => item.field === field)
-    if (field === 'reasoning') {
-      if (!descriptor?.available || entry.data.activity.reasoning) return
+    if (field === 'reasoning' || field === 'fileChanges' || field === 'imageUrls') {
+      if (!descriptor?.available) return
+      const property = field === 'fileChanges' ? 'file_changes' : field === 'imageUrls' ? 'image_urls' : 'reasoning'
+      const initial = JSON.stringify(entry.data.activity[property])
       const request = generation
       state$.loadingPayload = activityId
       state$.error = null
       try {
-        const reasoning = await readReasoningPayload(client, taskId, activityId, descriptor)
+        const patch = await readActivityPatch(client, taskId, activityId, descriptor, field)
         const current = state$.data
         if (request !== generation || current?.kind !== 'window') return
         const target = current.window.entries.find(
@@ -201,14 +203,14 @@ export function createTranscriptStore() {
         )
         if (
           target?.data.kind === 'activity' &&
-          !target.data.activity.reasoning &&
-          target.data.payloads.find((item) => item.field === 'reasoning')?.revision ===
+          JSON.stringify(target.data.activity[property]) === initial &&
+          target.data.payloads.find((item) => item.field === field)?.revision ===
             descriptor.revision
         )
-          target.data.activity.reasoning = reasoning
+          Object.assign(target.data.activity, patch)
       } catch (cause) {
         if (request === generation)
-          state$.error = cause instanceof Error ? cause.message : 'Could not load reasoning.'
+          state$.error = cause instanceof Error ? cause.message : 'Could not load activity details.'
       } finally {
         if (request === generation) state$.loadingPayload = null
       }

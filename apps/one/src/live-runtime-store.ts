@@ -17,7 +17,7 @@ import { createRuntimeHandoff } from './runtime-handoff'
 import { readEarlierTranscript, readSavedTranscript } from './transcript-data'
 import { createTaskObserver } from './task-observer'
 import { utf8Length } from './utf8'
-import { readReasoningPayload } from './reasoning-payload'
+import { readActivityPatch } from './reasoning-payload'
 
 type LiveState = {
   taskId: string | null
@@ -39,7 +39,7 @@ type LiveState = {
   moreActivity(
     client: WakuClient,
     id: string,
-    field: 'arguments' | 'output' | 'detail' | 'reasoning',
+    field: 'arguments' | 'output' | 'detail' | 'reasoning' | 'fileChanges' | 'imageUrls',
   ): Promise<void>
   open(client: WakuClient, task: AgentSession): Promise<void>
   clear(): void
@@ -110,9 +110,9 @@ export function createLiveRuntimeStore(onSettled: () => void) {
   async function moreActivity(
     client: WakuClient,
     id: string,
-    field: 'arguments' | 'output' | 'detail' | 'reasoning',
+    field: 'arguments' | 'output' | 'detail' | 'reasoning' | 'fileChanges' | 'imageUrls',
   ) {
-    if (field === 'reasoning') {
+    if (field === 'reasoning' || field === 'fileChanges' || field === 'imageUrls') {
       const live = state$.live
       const descriptor = live?.payloads.get(id)?.find((item) => item.field === field)
       if (!live || !descriptor?.available || state$.loadingPayload) return
@@ -121,7 +121,13 @@ export function createLiveRuntimeStore(onSettled: () => void) {
       state$.loadingPayload = id
       state$.error = null
       try {
-        const reasoning = await readReasoningPayload(client, live.session.id, id, descriptor)
+        const initialActivity = live.session.transcript_blocks
+          .flatMap((block) => (block.content.kind === 'activities' ? block.content.data : []))
+          .find((item) => item.id === id)
+        if (!initialActivity) return
+        const property = field === 'fileChanges' ? 'file_changes' : field === 'imageUrls' ? 'image_urls' : 'reasoning'
+        const initial = JSON.stringify(initialActivity[property])
+        const patch = await readActivityPatch(client, live.session.id, id, descriptor, field)
         const current = state$.live
         if (
           visit !== currentVisit ||
@@ -135,17 +141,17 @@ export function createLiveRuntimeStore(onSettled: () => void) {
         const target = session.transcript_blocks
           .flatMap((block) => (block.content.kind === 'activities' ? block.content.data : []))
           .find((item) => item.id === id)
-        if (!target || target.reasoning) return
-        target.reasoning = reasoning
+        if (!target || JSON.stringify(target[property]) !== initial) return
+        Object.assign(target, patch)
         const entries = current.window.entries.map((entry) =>
           entry.data.kind === 'activity' && entry.data.activity.id === id
-            ? { ...entry, data: { ...entry.data, activity: { ...entry.data.activity, reasoning } } }
+            ? { ...entry, data: { ...entry.data, activity: { ...entry.data.activity, ...patch } } }
             : entry,
         )
         state$.live = ref({ ...current, session, window: { ...current.window, entries } })
       } catch (cause) {
         if (visit === currentVisit && snapshotGeneration === request)
-          state$.error = cause instanceof Error ? cause.message : 'Could not load reasoning.'
+          state$.error = cause instanceof Error ? cause.message : 'Could not load activity details.'
       } finally {
         if (visit === currentVisit && snapshotGeneration === request) state$.loadingPayload = null
       }
