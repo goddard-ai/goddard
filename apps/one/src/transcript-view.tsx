@@ -96,7 +96,10 @@ export function TranscriptView({
   error: string | null
   onRetry: () => void
   onMoreMessage: (id: string) => void
-  onMoreActivity: (id: string, field: 'arguments' | 'output' | 'detail' | 'reasoning') => void
+  onMoreActivity: (
+    id: string,
+    field: 'arguments' | 'output' | 'detail' | 'reasoning' | 'fileChanges' | 'imageUrls',
+  ) => void
   loadingPayload: string | null
   refreshing: boolean
   initialPosition?: TranscriptPosition
@@ -195,20 +198,31 @@ export function TranscriptView({
                   const isOpen = expanded.has(itemKey)
                   const sections = activityDisclosureSections(activity)
                   const reasoningPayload = payloads.find((item) => item.field === 'reasoning')
+                  const fileChangesPayload = payloads.find((item) => item.field === 'fileChanges')
                   return (
                     <div key={activity.id}>
                       <button
                         type="button"
                         className="activity-toggle"
                         aria-expanded={isOpen}
-                        onClick={() =>
+                        onClick={() => {
+                          if (
+                            !isOpen &&
+                            !activity.file_changes?.length &&
+                            fileChangesPayload?.available &&
+                            !fileChangesPayload.truncated &&
+                            !disablePaging &&
+                            !refreshing &&
+                            loadingPayload === null
+                          )
+                            onMoreActivity(activity.id, 'fileChanges')
                           setExpanded((previous) => {
                             const next = new Set(previous)
                             if (next.has(itemKey)) next.delete(itemKey)
                             else next.add(itemKey)
                             return next
                           })
-                        }
+                        }}
                       >
                         {activityDisplayTitle(activity)}
                       </button>
