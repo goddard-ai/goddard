@@ -83,7 +83,7 @@ export function Composer({
       !slot ||
       (!slot.draft.text?.trim() && !slot.draft.attachments?.length) ||
       !editable ||
-      !client ||
+      !client?.connected ||
       sending ||
       picking
     )
@@ -186,8 +186,9 @@ export function Composer({
           <SendButton
             type="button"
             aria-label="Attach files"
-            disabled={!editable || !client || picking}
+            disabled={!editable || !client?.connected || picking}
             onClick={() => {
+              if (!client?.connected) return
               setPicking(true)
               setSendError(null)
               void pick()
@@ -221,8 +222,9 @@ export function Composer({
             <SendButton
               type="button"
               aria-label="Stop"
-              disabled={stopping || !client}
+              disabled={stopping || !client?.connected}
               onClick={() => {
+                if (!client?.connected) return
                 setStopping(true)
                 setSendError(null)
                 void stop(task)
@@ -243,7 +245,7 @@ export function Composer({
             type="button"
             disabled={
               !editable ||
-              !client ||
+              !client?.connected ||
               sending ||
               picking ||
               (!slot?.draft.text?.trim() && !slot?.draft.attachments?.length)
