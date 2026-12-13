@@ -12,7 +12,7 @@ type Slot = {
   incognito: boolean
 }
 type DraftState = {
-  status: 'idle' | 'loading' | 'ready' | 'disabled' | 'error'
+  status: 'idle' | 'loading' | 'ready' | 'disabled' | 'offline' | 'error'
   error: string | null
   drafts: Record<string, Slot>
   setClient(client: WakuClient | null): void
@@ -27,6 +27,7 @@ type DraftState = {
 export function createComposerDraftStore(initialClient: WakuClient | null = null) {
   let client = initialClient
   let loadGeneration = 0
+  let hasLoaded = false
   const saving = new Map<string, Promise<void>>()
   const state$ = proxy<DraftState>({
     status: 'idle',
@@ -44,7 +45,7 @@ export function createComposerDraftStore(initialClient: WakuClient | null = null
     if (client === next) return
     client = next
     loadGeneration++
-    state$.status = 'idle'
+    state$.status = !next && hasLoaded ? 'offline' : 'idle'
     state$.error = null
   }
 
@@ -58,6 +59,7 @@ export function createComposerDraftStore(initialClient: WakuClient | null = null
     try {
       const result = await loadTaskDrafts(currentClient)
       if (generation !== loadGeneration) return
+      hasLoaded = true
       if (!result.enabled) {
         state$.status = 'disabled'
         return
@@ -88,7 +90,7 @@ export function createComposerDraftStore(initialClient: WakuClient | null = null
   }
 
   function edit(task: Task, text: string) {
-    if (state$.status !== 'ready' && state$.status !== 'disabled')
+    if (state$.status !== 'ready' && state$.status !== 'disabled' && state$.status !== 'offline')
       throw new Error('Drafts are not ready.')
     let slot = state$.drafts[task.id]
     if (!slot) {

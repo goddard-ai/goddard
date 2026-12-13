@@ -53,7 +53,8 @@ export function Composer({
   const draftTarget = draftProjectId ? { id: `new:${draftProjectId}`, draftProjectId } : task
   const slot = state.drafts[draftTarget.id]
   const rich = Boolean(slot?.draft.annotations?.length)
-  const editable = (state.status === 'ready' || state.status === 'disabled') && !rich
+  const editable =
+    (state.status === 'ready' || state.status === 'disabled' || state.status === 'offline') && !rich
   const busy =
     task.status === 'connecting' ||
     task.status === 'working' ||
@@ -80,6 +81,7 @@ export function Composer({
       !slot ||
       (!slot.draft.text?.trim() && !slot.draft.attachments?.length) ||
       !editable ||
+      !client ||
       sending ||
       picking
     )
@@ -182,7 +184,7 @@ export function Composer({
           <SendButton
             type="button"
             aria-label="Attach files"
-            disabled={!editable || picking}
+            disabled={!editable || !client || picking}
             onClick={() => {
               setPicking(true)
               setSendError(null)
@@ -239,6 +241,7 @@ export function Composer({
             type="button"
             disabled={
               !editable ||
+              !client ||
               sending ||
               picking ||
               (!slot?.draft.text?.trim() && !slot?.draft.attachments?.length)
