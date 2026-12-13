@@ -147,6 +147,7 @@ export class WakuClient {
   private state: WakuConnectionState = "disconnected";
   private pending = new Map<string, PendingRequest>();
   private subscriptions = new Map<string, Set<EventListener>>();
+  private runtimeControlListeners = new Set<EventListener>();
   private pendingEvents = new Map<string, SequencedEvent[]>();
   private taskStateListeners = new Set<(revision: number) => void>();
   private settingsListeners = new Set<(settings: DaemonSettings) => void>();
@@ -452,6 +453,12 @@ export class WakuClient {
     };
   }
 
+  /** Observe lightweight control events even when no transcript is subscribed. */
+  subscribeRuntimeControls(listener: EventListener): () => void {
+    this.runtimeControlListeners.add(listener);
+    return () => { this.runtimeControlListeners.delete(listener); };
+  }
+
   subscribeTaskState(listener: (revision: number) => void): () => void {
     this.taskStateListeners.add(listener);
     return () => this.taskStateListeners.delete(listener);
@@ -543,6 +550,9 @@ export class WakuClient {
     }
     if (message.type === "event") {
       if (!this.receiveRuntimeEvents) return;
+      if (["permission", "requestSettled", "processExited"].includes(message.event.kind)) {
+        for (const listener of this.runtimeControlListeners) listener(message);
+      }
       const key = subscriptionKey(message.sessionId, message.runtimeId);
       const listeners = this.subscriptions.get(key);
       if (!listeners?.size && !this.bufferUnsubscribedRuntimeEvents) return;

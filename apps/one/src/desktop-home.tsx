@@ -572,6 +572,13 @@ export default function Home() {
   }, [connectedClient, taskState, followUps$, checkpoints])
 
   useEffect(() => {
+    if (!connectedClient) return
+    return connectedClient.subscribeRuntimeControls((event) =>
+      taskNotifications.observeControl(event, connectedClient),
+    )
+  }, [connectedClient, taskNotifications])
+
+  useEffect(() => {
     if (connectedClient && taskState)
       taskNotifications.observe(taskState.sessions, taskState.projects, selectedTaskId)
     else taskNotifications.reset()

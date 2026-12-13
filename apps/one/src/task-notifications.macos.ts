@@ -1,6 +1,6 @@
 import { One } from 'one'
 import { NSApplication } from 'one/macos/AppKit'
-import type { AgentSession, Project } from '@waku/client'
+import type { AgentSession, Project, SequencedEvent, WakuClient } from '@waku/client'
 import { playCompletionSound } from './completion-sound.macos'
 
 type Preferences = {
@@ -16,6 +16,11 @@ type Preferences = {
 export function createTaskNotifications(preferences: () => Preferences, daemonIdentity: string) {
   let previous: Map<string, AgentSession['status']> | undefined
   let generation = 0
+  let currentTasks = new Map<string, AgentSession>()
+  let currentProjects: readonly Project[] = []
+  let selected: string | null = null
+  const seenRequests = new Set<string>()
+  const pendingRequests = new Set<string>()
   let permissionRequest: Promise<boolean> | undefined
   function ensurePermission(): Promise<boolean> {
     if (permissionRequest) return permissionRequest
@@ -38,6 +43,10 @@ export function createTaskNotifications(preferences: () => Preferences, daemonId
   }
   function reset() {
     previous = undefined
+    currentTasks.clear()
+    currentProjects = []
+    selected = null
+    pendingRequests.clear()
     generation++
   }
   function observe(
@@ -46,6 +55,9 @@ export function createTaskNotifications(preferences: () => Preferences, daemonId
     selectedTaskId: string | null,
   ) {
     const before = previous
+    currentTasks = new Map(tasks.map((task) => [task.id, task]))
+    currentProjects = projects
+    selected = selectedTaskId
     previous = new Map(tasks.map((task) => [task.id, task.status]))
     if (!before) return
     for (const task of tasks) {
@@ -106,5 +118,63 @@ export function createTaskNotifications(preferences: () => Preferences, daemonId
       })().catch(() => {})
     }
   }
-  return { observe, reset }
+  function observeControl(event: SequencedEvent, client: WakuClient) {
+    const prefix = `${event.epoch}:${event.runtimeId}:`
+    if (event.event.kind === 'processExited') {
+      for (const key of pendingRequests) if (key.startsWith(prefix)) pendingRequests.delete(key)
+      return
+    }
+    const payload = event.event.payload
+    if (
+      !payload ||
+      typeof payload !== 'object' ||
+      Array.isArray(payload) ||
+      typeof payload.requestId !== 'string'
+    )
+      return
+    const key = `${prefix}${payload.requestId}`
+    if (event.event.kind === 'requestSettled') {
+      pendingRequests.delete(key)
+      return
+    }
+    if (event.event.kind !== 'permission' || seenRequests.has(key)) return
+    seenRequests.add(key)
+    pendingRequests.add(key)
+    if (seenRequests.size > 1000) {
+      const oldest = seenRequests.values().next().value!
+      seenRequests.delete(oldest)
+      pendingRequests.delete(oldest)
+    }
+    const task = currentTasks.get(event.sessionId)
+    if (!task || task.id === selected || task.boss_managed) return
+    const request = generation
+    void (async () => {
+      // Catalog projections omit queued messages. Re-read detail before deciding
+      // whether the desktop's attention sound is eligible.
+      const response = await client.request({ type: 'hydrateSession', sessionId: task.id })
+      if (
+        request !== generation ||
+        !pendingRequests.has(key) ||
+        response.type !== 'session' ||
+        !response.session
+      )
+        return
+      const latest = response.session
+      const prefs = preferences()
+      if (
+        !prefs.completionSoundEnabled ||
+        latest.archived_at ||
+        latest.id === selected ||
+        latest.boss_managed ||
+        latest.queued_messages?.length
+      )
+        return
+      const starred = currentProjects.some(
+        (project) => project.id === latest.project_id && project.starred,
+      )
+      const sound = starred && prefs.starredCompletionSound ? 'crystal' : prefs.completionSound
+      await playCompletionSound(sound, prefs.completionSoundVolume)
+    })().catch(() => {})
+  }
+  return { observe, observeControl, reset }
 }
