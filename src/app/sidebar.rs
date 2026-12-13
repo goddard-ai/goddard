@@ -5436,6 +5436,18 @@ impl Waku {
             });
             landed.sort_unstable_by_key(|(recency, session)| (*recency, session.id));
         }
+        let landed = landed
+            .into_iter()
+            .map(|(_, session)| session)
+            .collect::<Vec<_>>();
+        self.append_sidebar_older_tasks_group(
+            &mut rows,
+            &mut collapsed_members,
+            SidebarGroup::Landed,
+            &landed,
+            now,
+            roots,
+        );
         let latest_unpinned = sorted_sessions.first().map(|session| session.id);
 
         match self.state.sidebar_grouping {
@@ -5531,7 +5543,7 @@ impl Waku {
         }
 
         let has_session_header = rows.iter().any(|row| {
-            matches!(row, SidebarRow::Header(group) if !matches!(group, SidebarGroup::Terminals | SidebarGroup::Deliverables | SidebarGroup::Planning | SidebarGroup::Errands | SidebarGroup::Outcomes | SidebarGroup::Waiting | SidebarGroup::Employees))
+            matches!(row, SidebarRow::Header(group) if !matches!(group, SidebarGroup::Landed | SidebarGroup::Terminals | SidebarGroup::Deliverables | SidebarGroup::Planning | SidebarGroup::Errands | SidebarGroup::Outcomes | SidebarGroup::Waiting | SidebarGroup::Employees))
         });
         if !has_session_header {
             // Keep the header actions visible while there is no history.
@@ -5561,18 +5573,6 @@ impl Waku {
             };
             rows.push(SidebarRow::Header(group));
         }
-        let landed = landed
-            .into_iter()
-            .map(|(_, session)| session)
-            .collect::<Vec<_>>();
-        self.append_sidebar_older_tasks_group(
-            &mut rows,
-            &mut collapsed_members,
-            SidebarGroup::Landed,
-            &landed,
-            now,
-            roots,
-        );
         let sticky_task = if matches!(
             rows.get(pinned_start + 1..pinned_end)
                 .and_then(|rows| rows.first()),

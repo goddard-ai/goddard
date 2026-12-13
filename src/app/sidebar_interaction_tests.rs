@@ -621,6 +621,15 @@ fn sidebar_landed_group_tracks_latest_activity(cx: &mut gpui::TestAppContext) {
             );
         }
 
+        this.state.sidebar_grouping = SidebarGrouping::Date;
+        let project_id = fixture.sessions.project.id;
+        let mut pinned = fixture_session(project_id, "Pinned task", unix_time());
+        pinned.pinned_at = Some(unix_time());
+        this.state.sessions.push(pinned);
+        let regular = fixture_session(project_id, "Regular task", unix_time());
+        let regular_id = regular.id;
+        this.state.sessions.push(regular);
+
         let header = SidebarRow::Header(SidebarGroup::Landed);
         assert!(!this.sidebar_rows_cached().contains(&header));
         this.state.sidebar_show_landed = true;
@@ -633,6 +642,19 @@ fn sidebar_landed_group_tracks_latest_activity(cx: &mut gpui::TestAppContext) {
             );
         };
         assert_order(this, first, second);
+        let rows = this.sidebar_rows_cached();
+        let pinned = rows
+            .iter()
+            .position(|row| *row == SidebarRow::Header(SidebarGroup::Pinned))
+            .unwrap();
+        let landed = rows.iter().position(|row| row == &header).unwrap();
+        let regular = rows
+            .iter()
+            .position(|row| *row == SidebarRow::Session(regular_id))
+            .unwrap();
+        assert_eq!(landed, pinned + 3);
+        assert!(landed < regular);
+
 
         let second_task = this.state.sessions.iter_mut().find(|task| task.id == second).unwrap();
         second_task.updated_at = 4;
@@ -645,7 +667,6 @@ fn sidebar_landed_group_tracks_latest_activity(cx: &mut gpui::TestAppContext) {
         assert_eq!(rows[index + 1], SidebarRow::Session(first));
         assert_ne!(rows[index + 2], SidebarRow::Session(second));
 
-        let project_id = fixture.sessions.project.id;
         let mut older = (0..5)
             .map(|offset| {
                 let mut task = fixture_session(project_id, "Older landed task", 1);
