@@ -9,6 +9,7 @@ import {
 } from '@waku/client'
 import { proxy, readonly } from 'onyxia/valtio'
 import { sendPrompt } from './send-prompt'
+import { createSteerPreviewIndex } from './steer-preview-index'
 
 class SteerNotReadyError extends Error {}
 
@@ -33,7 +34,9 @@ export function createFollowUpStore(
   onChange: () => void,
   observe: (task: AgentSession) => Promise<void>,
   beforeDispatch: (taskId: string) => Promise<void>,
+  daemonIdentity = 'local',
 ) {
+  const previewIndex = createSteerPreviewIndex(daemonIdentity)
   let client: WakuClient | null = null
   let generation = 0
   const running = new Map<string, number>()
@@ -73,7 +76,6 @@ export function createFollowUpStore(
     deferred.clear()
     liveReadiness.clear()
     state$.queues = {}
-    state$.previews = {}
     state$.errors = {}
     state$.steering = {}
   }
@@ -89,7 +91,6 @@ export function createFollowUpStore(
   }
 
   function observeLive(task: AgentSession) {
-    clearAcceptedPreviews(task)
     if (![...deferred.values()].some((entry) => entry.taskId === task.id)) {
       liveReadiness.delete(task.id)
       return
@@ -100,12 +101,21 @@ export function createFollowUpStore(
     if (sessionAcceptsImmediateSteer(task)) void refresh(task.id)
   }
 
-  function clearAcceptedPreviews(task: AgentSession) {
-    const previews = state$.previews[task.id]
-    if (!previews?.length) return
+  function reconcilePreviews(task: AgentSession) {
+    const queued = (task.queued_messages ?? []).filter((message) => !message.hidden)
+    const queuedIds = new Set(queued.map((message) => message.id))
+    const index = previewIndex.ids(task.id)
+    const previous = state$.previews[task.id] ?? []
+    const inMemory = new Set(previous.map((message) => message.id))
+    const recovered = queued.filter((message) => index.has(message.id) || inMemory.has(message.id))
     const accepted = new Set(task.messages.map((message) => message.id))
-    if (previews.some((message) => accepted.has(message.id)))
-      state$.previews[task.id] = previews.filter((message) => !accepted.has(message.id))
+    for (const id of index) {
+      if (!queuedIds.has(id) && !steeringRequests.has(id)) previewIndex.remove(task.id, id)
+    }
+    const awaiting = previous.filter(
+      (message) => !queuedIds.has(message.id) && !accepted.has(message.id),
+    )
+    state$.previews[task.id] = [...recovered, ...awaiting]
   }
 
   async function refresh(taskId: string) {
@@ -123,7 +133,7 @@ export function createFollowUpStore(
       if (response.type !== 'session' || !response.session)
         throw new Error('Could not load queued messages.')
       const task = response.session
-      clearAcceptedPreviews(task)
+      reconcilePreviews(task)
       const queue = (task.queued_messages ?? []).filter(
         (entry) => entry.source === undefined || entry.source === 'user',
       )
@@ -198,7 +208,12 @@ export function createFollowUpStore(
     }
   }
 
-  async function enqueue(task: AgentSession, text: string, attachments: MessageAttachment[] = [], asSteer = false) {
+  async function enqueue(
+    task: AgentSession,
+    text: string,
+    attachments: MessageAttachment[] = [],
+    asSteer = false,
+  ) {
     const current = client
     if (!current) throw new Error('The daemon is disconnected.')
     if (task.incognito || task.boss_managed)
@@ -229,8 +244,13 @@ export function createFollowUpStore(
     }
     if (response.type !== 'ack') throw new Error('The daemon did not acknowledge the follow-up.')
     if (client !== current) return message.id
-    if (asSteer && !message.hidden)
+    if (asSteer && !message.hidden) {
+      previewIndex.add(task.id, message.id)
       state$.previews[task.id] = [...(state$.previews[task.id] ?? []), message]
+      state$.steering[message.id] = true
+      steeringTasks.set(message.id, task.id)
+      steeringRequests.add(message.id)
+    }
     await refresh(task.id)
     onChange()
     return message.id
@@ -244,6 +264,9 @@ export function createFollowUpStore(
     const current = client
     const id = await enqueue(task, text, attachments, true)
     if (client !== current) return
+    delete state$.steering[id]
+    steeringTasks.delete(id)
+    steeringRequests.delete(id)
     const turn = task.turns.at(-1)
     const turnId = turn?.status === 'running' ? turn.id : null
     try {
@@ -291,6 +314,7 @@ export function createFollowUpStore(
     if (response.type !== 'ack') throw new Error('The daemon did not remove the follow-up.')
     paused.delete(id)
     deferred.delete(id)
+    previewIndex.remove(taskId, id)
     state$.previews[taskId] = (state$.previews[taskId] ?? []).filter((message) => message.id !== id)
     if (client === current) {
       await refresh(taskId)

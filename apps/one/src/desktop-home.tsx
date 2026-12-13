@@ -469,6 +469,7 @@ export default function Home() {
           if (client && selectedTaskRef.current?.id === task.id) await live$.open(client, task)
         },
         (taskId) => checkpoints.ensure(taskId),
+        daemonIdentity,
       ),
     [live$, checkpoints],
   )
@@ -1164,7 +1165,13 @@ export default function Home() {
             entry.data.kind === 'message' ? [entry.data.message.id] : [],
           ) ?? []),
   )
-  if (transcript.taskId === selectedTaskId && transcript.data && connectedClient && phase === 'connected' && !error)
+  if (
+    transcript.taskId === selectedTaskId &&
+    transcript.data &&
+    connectedClient &&
+    phase === 'connected' &&
+    !error
+  )
     for (const preview of steerPreviews) transcriptMessageIds.add(preview.id)
   const userInput =
     live.taskId === selectedTaskId ? (live.userInput as PendingUserInput | null) : null
