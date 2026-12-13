@@ -19,6 +19,7 @@ export function readMacDesktopPreferences(): {
   starredCompletionSound: boolean
   starredIdleBeforeUnseen: boolean
   preferStarredWhenNothingUnread: boolean
+  sidebarDayStartHour: number
 } {
   const defaults = {
     enterSteers: false,
@@ -38,6 +39,7 @@ export function readMacDesktopPreferences(): {
     starredCompletionSound: true,
     starredIdleBeforeUnseen: false,
     preferStarredWhenNothingUnread: true,
+    sidebarDayStartHour: 4,
   }
   const home = NSURL.initString(FileManager.default.homeDirectoryForCurrentUser)?.path
   const directory =
@@ -70,6 +72,7 @@ export function readMacDesktopPreferences(): {
       starred_completion_sound?: unknown
       starred_idle_before_unseen?: unknown
       prefer_starred_when_nothing_unread?: unknown
+      sidebar_day_start_hour?: unknown
     }
     const delay = value.task_read_delay_seconds
     const fontSize = (size: unknown, fallback: number) =>
@@ -107,6 +110,11 @@ export function readMacDesktopPreferences(): {
       starredCompletionSound: value.starred_completion_sound !== false,
       starredIdleBeforeUnseen: value.starred_idle_before_unseen === true,
       preferStarredWhenNothingUnread: value.prefer_starred_when_nothing_unread !== false,
+      sidebarDayStartHour:
+        typeof value.sidebar_day_start_hour === 'number' &&
+        Number.isInteger(value.sidebar_day_start_hour)
+          ? Math.min(6, Math.max(0, value.sidebar_day_start_hour))
+          : 4,
       uiFontFamily:
         typeof value.ui_font_family === 'string' ? value.ui_font_family.trim() || null : null,
       codeFontFamily:

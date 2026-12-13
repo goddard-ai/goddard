@@ -22,8 +22,13 @@ import { useSnapshot } from 'onyxia/valtio'
 import { createTranscriptStore } from './transcript-store'
 import { createDaemonConnection } from './daemon-connection'
 import { externalDaemonConfig } from './daemon-config'
-import { sidebarTaskTimestamp, sidebarTaskVisible } from './sidebar-tasks'
-import { readMacSidebarOrdering } from './sidebar-preferences.macos'
+import {
+  sidebarDateGroup,
+  sidebarDateLabels,
+  sidebarTaskTimestamp,
+  sidebarTaskVisible,
+} from './sidebar-tasks'
+import { readMacSidebarPreferences } from './sidebar-preferences.macos'
 import type { InputDraft } from './attention-card'
 import { useImageViewerOpen } from './image-viewer'
 import { createComposerDraftStore } from './composer-draft-store'
@@ -293,11 +298,14 @@ export default function Home() {
     starredCompletionSound: true,
     starredIdleBeforeUnseen: false,
     preferStarredWhenNothingUnread: true,
+    sidebarDayStartHour: 4,
   })
   const imageViewerOpen = useImageViewerOpen()
   const [sidebarOrdering, setSidebarOrdering] = useState<'last_updated' | 'last_created'>(
     'last_updated',
   )
+  const [sidebarGrouping, setSidebarGrouping] = useState<'date' | 'project'>('date')
+  const [sidebarNow, setSidebarNow] = useState(() => Date.now())
   const attentionNavigation = useMemo(createAttentionNavigation, [])
   const notificationPreferences = useRef(desktopPreferences)
   notificationPreferences.current = desktopPreferences
@@ -416,7 +424,14 @@ export default function Home() {
 
   useEffect(() => {
     setDesktopPreferences(readMacDesktopPreferences())
-    setSidebarOrdering(readMacSidebarOrdering())
+    const sidebar = readMacSidebarPreferences()
+    setSidebarOrdering(sidebar.ordering)
+    setSidebarGrouping(sidebar.grouping)
+  }, [])
+
+  useEffect(() => {
+    const timer = setInterval(() => setSidebarNow(Date.now()), 60_000)
+    return () => clearInterval(timer)
   }, [])
 
   useEffect(() => {
@@ -704,20 +719,41 @@ export default function Home() {
       (left, right) =>
         sidebarTaskTimestamp(right, sidebarOrdering) - sidebarTaskTimestamp(left, sidebarOrdering),
     )
+  const dateTasks = [...(taskState?.sessions ?? [])]
+    .filter((task) => sidebarTaskVisible(task) && task.pinned_at == null && !draftTasks[task.id])
+    .sort(
+      (left, right) =>
+        sidebarTaskTimestamp(right, sidebarOrdering) - sidebarTaskTimestamp(left, sidebarOrdering),
+    )
+  const dateGroups = sidebarDateLabels.map((label, index) => ({
+    label,
+    tasks: dateTasks.filter(
+      (task) =>
+        sidebarDateGroup(task, new Date(sidebarNow), desktopPreferences.sidebarDayStartHour) ===
+        index,
+    ),
+  }))
 
   useEffect(() => {
-    const visibleIds = [
-      ...pinnedTasks.map((task) => task.id),
-      ...ordinaryProjects.flatMap((project) => [
-        ...Object.values(draftTasks)
-          .filter((draft) => draft.project_id === project.id)
-          .map((draft) => draft.id),
-        ...(tasksByProject.get(project.id) ?? [])
-          .filter((task) => !draftTasks[task.id] && task.pinned_at == null)
-          .map((task) => task.id),
-      ]),
-    ]
-    if (phase === 'connected') {
+    const visibleIds =
+      sidebarGrouping === 'date'
+        ? [
+            ...pinnedTasks.map((task) => task.id),
+            ...Object.values(draftTasks).map((task) => task.id),
+            ...dateGroups.flatMap((group) => group.tasks.map((task) => task.id)),
+          ]
+        : [
+            ...pinnedTasks.map((task) => task.id),
+            ...ordinaryProjects.flatMap((project) => [
+              ...Object.values(draftTasks)
+                .filter((draft) => draft.project_id === project.id)
+                .map((draft) => draft.id),
+              ...(tasksByProject.get(project.id) ?? [])
+                .filter((task) => !draftTasks[task.id] && task.pinned_at == null)
+                .map((task) => task.id),
+            ]),
+          ]
+    if (phase === 'connected' && sidebarGrouping === 'project') {
       visibleIds.push(...projectlessDrafts.map((draft) => draft.id))
       visibleIds.push(
         ...projectlessTasks
@@ -756,6 +792,8 @@ export default function Home() {
     imageViewerOpen,
     projectPickerOpen,
     pinnedTasks,
+    sidebarGrouping,
+    dateGroups,
   ])
 
   const selectedTask =
@@ -1005,10 +1043,14 @@ export default function Home() {
       if (key === 'd') {
         const tasks = [
           ...pinnedTasks,
-          ...ordinaryProjects.flatMap((project) =>
-            (tasksByProject.get(project.id) ?? []).filter((task) => task.pinned_at == null),
-          ),
-          ...projectlessTasks.filter((task) => task.pinned_at == null),
+          ...(sidebarGrouping === 'date'
+            ? dateGroups.flatMap((group) => group.tasks)
+            : [
+                ...ordinaryProjects.flatMap((project) =>
+                  (tasksByProject.get(project.id) ?? []).filter((task) => task.pinned_at == null),
+                ),
+                ...projectlessTasks.filter((task) => task.pinned_at == null),
+              ]),
         ].filter((task) => !draftTasks[task.id])
         const target = attentionNavigation.next(
           tasks,
@@ -1108,70 +1150,128 @@ export default function Home() {
               </button>
             </div>
           )}
-          {ordinaryProjects.map((project) => {
-            const tasks = tasksByProject.get(project.id) ?? []
-            return (
-              <section className="project-group" key={project.id}>
-                <div className={`project-name ${styles.projectHeading}`}>
-                  <span>{project.name}</span>
-                  <button
-                    type="button"
-                    className={styles.newTaskButton}
-                    aria-label={`New task in ${project.name}`}
-                    onClick={() => startDraft(project.id)}
-                  >
-                    <svg width="12" height="12" viewBox="0 0 56 56" aria-hidden="true">
-                      <path
-                        fill="currentColor"
-                        d="M27.988 47.734c1.149 0 2.11-.914 2.11-2.039V30.11h15.14c1.125 0 2.11-.96 2.11-2.109 0-1.148-.985-2.086-2.11-2.086h-15.14v-15.61c0-1.124-.961-2.038-2.11-2.038-1.148 0-2.086.914-2.086 2.039v15.61h-15.14c-1.125 0-2.11.937-2.11 2.085s.985 2.11 2.11 2.11h15.14v15.585c0 1.125.938 2.039 2.086 2.039"
-                      />
-                    </svg>
-                  </button>
-                </div>
-                <div className="task-list">
-                  {Object.values(draftTasks)
-                    .filter((draft) => draft.project_id === project.id)
-                    .map((draft) => (
-                      <button
-                        key={draft.id}
-                        className="task-row"
-                        type="button"
-                        aria-current={selectedTaskId === draft.id ? 'true' : undefined}
-                        onClick={() => {
-                          navigationVersion.current++
-                          setSelectedTaskId(draft.id)
-                        }}
-                      >
-                        New Task
-                      </button>
-                    ))}
-                  {tasks
-                    .filter((task) => !draftTasks[task.id] && task.pinned_at == null)
-                    .map((task) => (
-                      <TaskRow
-                        key={task.id}
-                        task={task}
-                        selected={selectedTaskId === task.id}
-                        unread={hasUnseenReply(task, unseen.watermarks)}
-                        onRename={(title) => renameTask(task, title)}
-                        onCopyDirectory={() => copyTaskDirectory(task)}
-                        onTogglePin={() => void toggleTaskPin(task)}
-                        pinPending={pendingPins.has(task.id)}
-                        onMarkUnread={() => {
-                          attentionNavigation.forget(task.id)
-                          unseen$.markUnread(task)
-                        }}
-                        onSelect={() => {
-                          navigationVersion.current++
-                          setSelectedTaskId(task.id)
-                        }}
-                      />
-                    ))}
-                </div>
-              </section>
-            )
-          })}
-          {phase === 'connected' && (
+          {sidebarGrouping === 'date' && (
+            <>
+              {phase === 'connected' && (
+                <button
+                  className="task-row"
+                  type="button"
+                  disabled={projectlessPending}
+                  onClick={() => void startProjectless(true)}
+                >
+                  New Task
+                </button>
+              )}
+              {Object.values(draftTasks).map((draft) => (
+                <button
+                  key={draft.id}
+                  className="task-row"
+                  type="button"
+                  aria-current={selectedTaskId === draft.id ? 'true' : undefined}
+                  onClick={() => {
+                    navigationVersion.current++
+                    setSelectedTaskId(draft.id)
+                  }}
+                >
+                  New Task
+                </button>
+              ))}
+              {dateGroups
+                .filter((group) => group.tasks.length > 0)
+                .map((group) => (
+                  <section className="project-group" key={group.label}>
+                    <div className="project-name">{group.label}</div>
+                    <div className="task-list">
+                      {group.tasks.map((task) => (
+                        <TaskRow
+                          key={task.id}
+                          task={task}
+                          selected={selectedTaskId === task.id}
+                          unread={hasUnseenReply(task, unseen.watermarks)}
+                          onRename={(title) => renameTask(task, title)}
+                          onCopyDirectory={() => copyTaskDirectory(task)}
+                          onMarkUnread={() => {
+                            attentionNavigation.forget(task.id)
+                            unseen$.markUnread(task)
+                          }}
+                          onTogglePin={() => void toggleTaskPin(task)}
+                          pinPending={pendingPins.has(task.id)}
+                          onSelect={() => {
+                            navigationVersion.current++
+                            setSelectedTaskId(task.id)
+                          }}
+                        />
+                      ))}
+                    </div>
+                  </section>
+                ))}
+            </>
+          )}
+          {sidebarGrouping === 'project' &&
+            ordinaryProjects.map((project) => {
+              const tasks = tasksByProject.get(project.id) ?? []
+              return (
+                <section className="project-group" key={project.id}>
+                  <div className={`project-name ${styles.projectHeading}`}>
+                    <span>{project.name}</span>
+                    <button
+                      type="button"
+                      className={styles.newTaskButton}
+                      aria-label={`New task in ${project.name}`}
+                      onClick={() => startDraft(project.id)}
+                    >
+                      <svg width="12" height="12" viewBox="0 0 56 56" aria-hidden="true">
+                        <path
+                          fill="currentColor"
+                          d="M27.988 47.734c1.149 0 2.11-.914 2.11-2.039V30.11h15.14c1.125 0 2.11-.96 2.11-2.109 0-1.148-.985-2.086-2.11-2.086h-15.14v-15.61c0-1.124-.961-2.038-2.11-2.038-1.148 0-2.086.914-2.086 2.039v15.61h-15.14c-1.125 0-2.11.937-2.11 2.085s.985 2.11 2.11 2.11h15.14v15.585c0 1.125.938 2.039 2.086 2.039"
+                        />
+                      </svg>
+                    </button>
+                  </div>
+                  <div className="task-list">
+                    {Object.values(draftTasks)
+                      .filter((draft) => draft.project_id === project.id)
+                      .map((draft) => (
+                        <button
+                          key={draft.id}
+                          className="task-row"
+                          type="button"
+                          aria-current={selectedTaskId === draft.id ? 'true' : undefined}
+                          onClick={() => {
+                            navigationVersion.current++
+                            setSelectedTaskId(draft.id)
+                          }}
+                        >
+                          New Task
+                        </button>
+                      ))}
+                    {tasks
+                      .filter((task) => !draftTasks[task.id] && task.pinned_at == null)
+                      .map((task) => (
+                        <TaskRow
+                          key={task.id}
+                          task={task}
+                          selected={selectedTaskId === task.id}
+                          unread={hasUnseenReply(task, unseen.watermarks)}
+                          onRename={(title) => renameTask(task, title)}
+                          onCopyDirectory={() => copyTaskDirectory(task)}
+                          onTogglePin={() => void toggleTaskPin(task)}
+                          pinPending={pendingPins.has(task.id)}
+                          onMarkUnread={() => {
+                            attentionNavigation.forget(task.id)
+                            unseen$.markUnread(task)
+                          }}
+                          onSelect={() => {
+                            navigationVersion.current++
+                            setSelectedTaskId(task.id)
+                          }}
+                        />
+                      ))}
+                  </div>
+                </section>
+              )
+            })}
+          {phase === 'connected' && sidebarGrouping === 'project' && (
             <section className="project-group">
               <div className={`project-name ${styles.projectHeading}`}>
                 <span>Chats</span>

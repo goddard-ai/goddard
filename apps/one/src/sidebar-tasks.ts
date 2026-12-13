@@ -10,6 +10,36 @@ export function sidebarTaskTimestamp(
     : (session.last_reply_at ?? session.created_at)
 }
 
+export const sidebarDateLabels = [
+  'Today',
+  'Yesterday',
+  'Last 7 days',
+  'Last 30 days',
+  'This year',
+  'More',
+] as const
+
+/** Busy tasks stay in Today; settled tasks use the desktop's local day boundary. */
+export function sidebarDateGroup(session: AgentSession, now: Date, dayStartHour: number): number {
+  if (['connecting', 'working', 'waiting', 'background'].includes(session.status)) return 0
+  const timestamp = sidebarTaskTimestamp(session)
+  const date = new Date(timestamp * 1000)
+  if (Number.isNaN(date.getTime())) return 0
+  const workDate = (value: Date) =>
+    Date.UTC(
+      value.getFullYear(),
+      value.getMonth(),
+      value.getDate() - (value.getHours() < dayStartHour ? 1 : 0),
+    )
+  const difference = Math.round((workDate(now) - workDate(date)) / 86_400_000)
+  if (difference <= 0) return 0
+  if (difference === 1) return 1
+  const age = Math.max(0, Math.floor((now.getTime() / 1000 - timestamp) / 86400))
+  if (age <= 6) return 2
+  if (age <= 29) return 3
+  return date.getFullYear() === now.getFullYear() ? 4 : 5
+}
+
 /** Match the desktop's ordinary task visibility for locally known sessions. */
 export function sidebarTaskVisible(session: AgentSession): boolean {
   const started =

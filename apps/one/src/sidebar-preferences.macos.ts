@@ -1,21 +1,30 @@
 import { FileManager, NSURL, ProcessInfo } from 'one/macos/Foundation'
 
 /** Read the existing desktop's app-state ordering without modifying it. */
-export function readMacSidebarOrdering(): 'last_updated' | 'last_created' {
+export function readMacSidebarPreferences(): {
+  ordering: 'last_updated' | 'last_created'
+  grouping: 'date' | 'project'
+} {
+  const defaults = { ordering: 'last_updated' as const, grouping: 'date' as const }
   const home = NSURL.initString(FileManager.default.homeDirectoryForCurrentUser)?.path
   const directory =
     ProcessInfo.processInfo.environment.GODDARD_DEV_DATA_DIR?.trim() ||
     (home ? `${home}/Library/Application Support/Goddard` : null)
-  if (!directory) return 'last_updated'
+  if (!directory) return defaults
   try {
     const bytes = FileManager.default.contents(`${directory}/state.json`)
-    if (!bytes) return 'last_updated'
+    if (!bytes) return defaults
     const value: unknown = JSON.parse(new TextDecoder().decode(bytes))
-    if (!value || typeof value !== 'object' || !('sidebar_ordering' in value)) return 'last_updated'
-    return value.sidebar_ordering === 'last_created' || value.sidebar_ordering === 'oldest'
-      ? 'last_created'
-      : 'last_updated'
+    if (!value || typeof value !== 'object') return defaults
+    const state = value as { sidebar_ordering?: unknown; sidebar_grouping?: unknown }
+    return {
+      ordering:
+        state.sidebar_ordering === 'last_created' || state.sidebar_ordering === 'oldest'
+          ? 'last_created'
+          : 'last_updated',
+      grouping: state.sidebar_grouping === 'project' ? 'project' : 'date',
+    }
   } catch {
-    return 'last_updated'
+    return defaults
   }
 }
