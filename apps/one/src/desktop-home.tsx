@@ -22,6 +22,7 @@ import { useSnapshot } from 'onyxia/valtio'
 import { createTranscriptStore } from './transcript-store'
 import { createDaemonConnection } from './daemon-connection'
 import { externalDaemonConfig } from './daemon-config'
+import { restoreMissingWorktree } from './worktree-restoration.macos'
 import {
   sidebarDateGroup,
   sidebarOlderTasks,
@@ -96,6 +97,8 @@ function TaskRow({
   onMarkUnread,
   onTogglePin,
   pinPending,
+  dormant,
+  onRestore,
   relatedAbove = false,
   relatedBelow = false,
 }: {
@@ -108,6 +111,8 @@ function TaskRow({
   onMarkUnread: () => void
   onTogglePin: () => void
   pinPending: boolean
+  dormant: boolean
+  onRestore: () => void
   relatedAbove?: boolean
   relatedBelow?: boolean
 }) {
@@ -254,6 +259,29 @@ function TaskRow({
           </svg>
           {task.pinned_at != null ? 'Unpin' : 'Pin'}
         </ContextMenu.Item>
+        {dormant && (
+          <ContextMenu.Item
+            className={styles.taskMenuItem}
+            onClick={onRestore}
+            disabled={pinPending}
+          >
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
+              <path d="M21 3v5h-5" />
+            </svg>
+            Restore
+          </ContextMenu.Item>
+        )}
         <ContextMenu.Item className={styles.taskMenuItem} onClick={onMarkUnread}>
           <svg
             width="14"
@@ -1219,6 +1247,112 @@ export default function Home() {
     }
   }
 
+  async function restoreDormantTask(task: AgentSession) {
+    const client = connectedClientRef.current
+    if (!client?.connected || pinRequests.current.has(task.id) || !isDormant(task)) return
+    pinRequests.current.add(task.id)
+    setPendingPins((current) => new Set(current).add(task.id))
+    try {
+      const fresh = await readTaskState(client)
+      const latest = fresh.sessions.find((session) => session.id === task.id)
+      if (
+        !latest ||
+        latest.metadata_revision !== task.metadata_revision ||
+        !sidebarTaskDormant(
+          latest,
+          Math.floor(Date.now() / 1000),
+          desktopPreferences.dormantAfterDays,
+        )
+      )
+        throw new Error('The task changed elsewhere. Refresh before restoring it.')
+      const workspace = await restoreMissingWorktree(
+        client,
+        latest,
+        fresh.projects.find((project) => project.id === latest.project_id),
+        daemonConfig.kind !== 'external',
+      )
+      if (connectedClientRef.current !== client) throw new Error('The daemon connection changed.')
+      let current = latest
+      if (
+        workspace &&
+        latest.workspace &&
+        JSON.stringify(workspace) !== JSON.stringify(latest.workspace)
+      ) {
+        const previous = {
+          type: 'workspace' as const,
+          workspace: latest.workspace,
+          moved_from: latest.workspace_moved_from ?? null,
+        }
+        const changed = await client.request({
+          type: 'applySidebarIntent',
+          intent: {
+            client_id: sidebarClientId.current,
+            generation: ++sidebarGeneration.current,
+            operation_id: crypto.randomUUID(),
+            expected_revision: latest.metadata_revision ?? 0,
+            expected: { type: 'task', id: task.id, edit: previous },
+            edit: { type: 'task', id: task.id, edit: { ...previous, workspace } },
+          },
+        })
+        if (changed.type !== 'sidebarIntent' || changed.result.type !== 'task')
+          throw new Error(
+            changed.type === 'sidebarIntent' && changed.result.type === 'blocked'
+              ? changed.result.reason
+              : 'Could not save the restored worktree.',
+          )
+        current = changed.result.session
+      }
+      const placement = {
+        type: 'placement' as const,
+        dormant_at: current.dormant_at ?? null,
+        dormant_exempt_until: current.dormant_exempt_until ?? null,
+        pinned_at: current.pinned_at ?? null,
+      }
+      const now = Math.floor(Date.now() / 1000)
+      const response = await client.request({
+        type: 'applySidebarIntent',
+        intent: {
+          client_id: sidebarClientId.current,
+          generation: ++sidebarGeneration.current,
+          operation_id: crypto.randomUUID(),
+          expected_revision: current.metadata_revision ?? 0,
+          expected: { type: 'task', id: task.id, edit: placement },
+          edit: {
+            type: 'task',
+            id: task.id,
+            edit: {
+              ...placement,
+              dormant_at: null,
+              dormant_exempt_until:
+                desktopPreferences.dormantAfterDays == null
+                  ? null
+                  : now + desktopPreferences.dormantAfterDays * 86400,
+            },
+          },
+        },
+      })
+      if (response.type !== 'sidebarIntent' || response.result.type !== 'task')
+        throw new Error(
+          response.type === 'sidebarIntent' && response.result.type === 'blocked'
+            ? response.result.reason
+            : 'Could not restore the task.',
+        )
+      if (connectedClientRef.current === client) refreshWorkspace.current?.()
+    } catch (cause) {
+      if (connectedClientRef.current === client) {
+        setWorkspaceError(cause instanceof Error ? cause.message : 'Could not restore the task.')
+        refreshWorkspace.current?.()
+      }
+    } finally {
+      pinRequests.current.delete(task.id)
+      setPendingPins((current) => {
+        const next = new Set(current)
+        next.delete(task.id)
+        return next
+      })
+    }
+  }
+
   function copyTaskDirectory(task: AgentSession) {
     const project = projects.find((item) => item.id === task.project_id)
     const path = task.workspace?.kind === 'worktree' ? task.workspace.path : project?.path
@@ -1345,6 +1479,8 @@ export default function Home() {
         }}
         onTogglePin={() => void toggleTaskPin(task)}
         pinPending={pendingPins.has(task.id)}
+        dormant={isDormant(task)}
+        onRestore={() => void restoreDormantTask(task)}
         onSelect={() => {
           navigationVersion.current++
           setSelectedTaskId(task.id)
