@@ -102,6 +102,7 @@ export default function Home() {
   const [desktopPreferences, setDesktopPreferences] = useState({
     enterSteers: false,
     taskReadDelaySeconds: 4,
+    themeMode: 'system' as 'system' | 'light' | 'dark',
   })
   const imageViewerOpen = useImageViewerOpen()
   const [retryCount, setRetryCount] = useState(0)
@@ -181,6 +182,11 @@ export default function Home() {
   useEffect(() => {
     setDesktopPreferences(readMacDesktopPreferences())
   }, [])
+
+  useEffect(() => {
+    if (desktopPreferences.themeMode === 'system') delete document.documentElement.dataset.theme
+    else document.documentElement.dataset.theme = desktopPreferences.themeMode
+  }, [desktopPreferences.themeMode])
 
   useEffect(() => {
     checkpoints.setClient(connectedClient)

@@ -22,7 +22,7 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme='light']) {
     background: #1a1a1a;
     color: #e2e2e2;
     --canvas: #1a1a1a;
@@ -41,6 +41,31 @@
     --diff-add-bg: rgba(98, 201, 135, 0.1);
     --diff-remove-bg: rgba(226, 114, 106, 0.1);
   }
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  background: #1a1a1a;
+  color: #e2e2e2;
+  --canvas: #1a1a1a;
+  --sidebar: #181818;
+  --text: #e2e2e2;
+  --text-secondary: #a3a3a3;
+  --text-tertiary: #7d7d7d;
+  --text-ghost: #575757;
+  --accent: #e2795b;
+  --hairline: rgba(220, 220, 220, 0.12);
+  --selected: rgba(220, 220, 220, 0.07);
+  --raised: #232323;
+  --composer: #212121;
+  --diff-add: #62c987;
+  --diff-remove: #e2726a;
+  --diff-add-bg: rgba(98, 201, 135, 0.1);
+  --diff-remove-bg: rgba(226, 114, 106, 0.1);
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
 }
 
 * {

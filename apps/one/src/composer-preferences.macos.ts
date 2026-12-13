@@ -1,8 +1,12 @@
 import { FileManager, NSURL, ProcessInfo } from 'one/macos/Foundation'
 
 /** Read existing desktop preferences without changing their settings file. */
-export function readMacDesktopPreferences(): { enterSteers: boolean; taskReadDelaySeconds: number } {
-  const defaults = { enterSteers: false, taskReadDelaySeconds: 4 }
+export function readMacDesktopPreferences(): {
+  enterSteers: boolean
+  taskReadDelaySeconds: number
+  themeMode: 'system' | 'light' | 'dark'
+} {
+  const defaults = { enterSteers: false, taskReadDelaySeconds: 4, themeMode: 'system' as const }
   const home = NSURL.initString(FileManager.default.homeDirectoryForCurrentUser)?.path
   const directory =
     ProcessInfo.processInfo.environment.GODDARD_DEV_DATA_DIR?.trim() ||
@@ -18,10 +22,25 @@ export function readMacDesktopPreferences(): { enterSteers: boolean; taskReadDel
     if (!bytes) return defaults
     const settings: unknown = JSON.parse(new TextDecoder().decode(bytes))
     if (!settings || typeof settings !== 'object') return defaults
-    const value = settings as { composer_enter_steers?: unknown; task_read_delay_seconds?: unknown }
+    const value = settings as {
+      composer_enter_steers?: unknown
+      task_read_delay_seconds?: unknown
+      theme?: unknown
+    }
     const delay = value.task_read_delay_seconds
+    const theme = value.theme
+    const mode = typeof theme === 'object' && theme !== null && 'mode' in theme ? theme.mode : theme
+    const themeMode =
+      mode === 'light' || mode === 'dark'
+        ? mode
+        : mode === 'gruvbox_light_hard' || mode === 'everforest_light' || mode === 'kanagawa_light'
+          ? 'light'
+          : mode === 'gruvbox_dark' || mode === 'everforest_dark' || mode === 'zenburn_dark'
+            ? 'dark'
+            : 'system'
     return {
       enterSteers: value.composer_enter_steers === true,
+      themeMode,
       taskReadDelaySeconds:
         typeof delay === 'number' && Number.isInteger(delay) && delay >= 0 && delay <= 0xffffffff
           ? delay
