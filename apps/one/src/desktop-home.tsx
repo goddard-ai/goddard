@@ -37,7 +37,7 @@ import { addProject } from './projects'
 import { createCheckpointCoordinator } from './checkpoint-coordinator'
 import { createUnseenReplies, hasUnseenReply } from './unseen-replies'
 import { TaskStatus, taskStatusLabel } from './task-status'
-import { pickAttachments } from './attachments'
+import { pickMacAttachments } from './attachment-picker.macos'
 import { createManagedDaemon } from './managed-daemon'
 import { createMacDaemonHost } from './managed-daemon-host.macos'
 import { readMacDaemonSettings } from './managed-daemon-settings.macos'
@@ -1093,7 +1093,7 @@ export default function Home() {
             draftProjectId={draftTask?.id === selectedTask.id ? draftTask.project_id : undefined}
             pick={async () => {
               if (!connectedClient) throw new Error('The daemon is disconnected.')
-              const attachments = await pickAttachments(connectedClient)
+              const attachments = await pickMacAttachments(connectedClient)
               if (connectedClientRef.current !== connectedClient)
                 throw new Error('The daemon connection changed. Attach the files again.')
               return attachments
