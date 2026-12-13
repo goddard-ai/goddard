@@ -1,7 +1,7 @@
 :root {
   color-scheme: light dark;
   font-family: var(--ui-font-family, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif);
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
   background: #f6f5f6;
   color: #242424;
   --canvas: #f6f5f6;
@@ -89,6 +89,7 @@ button {
 code,
 pre {
   font-family: var(--code-font-family, monospace);
+  font-size: var(--code-font-size, 13px);
 }
 
 .workspace {
@@ -115,13 +116,13 @@ pre {
   justify-content: space-between;
   padding: 0 14px;
   border-bottom: 1px solid var(--hairline);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
   font-weight: 600;
 }
 
 .connection-state {
   color: var(--text-tertiary);
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-font-scale, 1));
   font-weight: 400;
 }
 
@@ -135,7 +136,7 @@ pre {
 .section-label {
   padding: 8px 8px 6px;
   color: var(--text-tertiary);
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-font-scale, 1));
   font-weight: 500;
 }
 
@@ -147,7 +148,7 @@ pre {
   overflow: hidden;
   padding: 7px 8px;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
   font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -209,7 +210,7 @@ pre {
   align-items: center;
   padding: 0 18px;
   border-bottom: 1px solid var(--hairline);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
   font-weight: 500;
 }
 
@@ -226,7 +227,7 @@ pre {
 
 .empty-title {
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: calc(13px * var(--ui-font-scale, 1));
   font-weight: 500;
 }
 
@@ -268,7 +269,7 @@ pre {
 }
 
 .transcript-row {
-  font-size: 14.5px;
+  font-size: calc(14.5px * var(--ui-font-scale, 1));
   line-height: 21px;
 }
 .transcript-row-user {
@@ -284,7 +285,7 @@ pre {
 }
 .transcript-activity {
   color: var(--text-secondary);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
 }
 .activity-toggle {
   border: 0;

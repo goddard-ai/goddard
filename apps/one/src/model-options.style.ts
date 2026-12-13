@@ -12,5 +12,5 @@ export default {
     padding: '0 20px 8px',
     color: 'var(--text-secondary)',
   }),
-  error: css({ color: 'var(--text-secondary)', fontSize: '12px' }),
+  error: css({ color: 'var(--text-secondary)', fontSize: 'calc(12px * var(--ui-font-scale, 1))' }),
 }

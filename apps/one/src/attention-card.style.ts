@@ -9,7 +9,7 @@ export default {
       border: '1px solid var(--hairline)',
       background: 'transparent',
       color: 'var(--text)',
-      fontSize: '12.5px',
+      fontSize: 'calc(12.5px * var(--ui-font-scale, 1))',
       cursor: 'default',
       _hover: { background: 'var(--selected)' },
       _focusVisible: { outline: '2px solid var(--accent)' },
@@ -27,7 +27,7 @@ export default {
     display: 'flex',
     gap: '8px',
     alignItems: 'center',
-    fontSize: '12.5px',
+    fontSize: 'calc(12.5px * var(--ui-font-scale, 1))',
     fontWeight: '500',
   }),
   permissionDetail: css({
@@ -44,7 +44,7 @@ export default {
   questionHeader: css({ color: 'var(--text-tertiary)', fontWeight: '600' }),
   question: css({
     marginTop: '6px',
-    fontSize: '13px',
+    fontSize: 'calc(13px * var(--ui-font-scale, 1))',
     fontWeight: '500',
     whiteSpace: 'pre-wrap',
   }),

@@ -58,8 +58,8 @@ export default {
     color: 'var(--text)',
     font: 'inherit',
   }),
-  status: css({ color: 'var(--text-secondary)', fontSize: '12px', marginTop: '8px' }),
-  error: css({ color: 'var(--text-secondary)', fontSize: '12px', marginTop: '8px' }),
+  status: css({ color: 'var(--text-secondary)', fontSize: 'calc(12px * var(--ui-font-scale, 1))', marginTop: '8px' }),
+  error: css({ color: 'var(--text-secondary)', fontSize: 'calc(12px * var(--ui-font-scale, 1))', marginTop: '8px' }),
   actions: css({
     display: 'flex',
     justifyContent: 'flex-end',

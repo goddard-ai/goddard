@@ -6,7 +6,7 @@ export default {
     overflow: 'auto',
     borderTop: '1px solid var(--hairline)',
     fontFamily: 'var(--code-font-family, monospace)',
-    fontSize: '12px',
+    fontSize: 'calc(var(--code-font-size, 13px) * 0.923076923)',
   }),
   file: css({
     height: '24px',

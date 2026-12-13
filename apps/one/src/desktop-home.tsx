@@ -108,6 +108,8 @@ export default function Home() {
     darkPalette: 'dark',
     uiFontFamily: null as string | null,
     codeFontFamily: null as string | null,
+    uiFontSize: 14,
+    codeFontSize: 13,
   })
   const imageViewerOpen = useImageViewerOpen()
   const [retryCount, setRetryCount] = useState(0)
@@ -204,6 +206,12 @@ export default function Home() {
       style.setProperty('--code-font-family', `${JSON.stringify(desktopPreferences.codeFontFamily)}, monospace`)
     else style.removeProperty('--code-font-family')
   }, [desktopPreferences.uiFontFamily, desktopPreferences.codeFontFamily])
+
+  useEffect(() => {
+    const style = document.documentElement.style
+    style.setProperty('--ui-font-scale', String(desktopPreferences.uiFontSize / 14))
+    style.setProperty('--code-font-size', `${desktopPreferences.codeFontSize}px`)
+  }, [desktopPreferences.uiFontSize, desktopPreferences.codeFontSize])
 
   useEffect(() => {
     checkpoints.setClient(connectedClient)

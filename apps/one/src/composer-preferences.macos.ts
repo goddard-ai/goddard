@@ -9,6 +9,8 @@ export function readMacDesktopPreferences(): {
   darkPalette: string
   uiFontFamily: string | null
   codeFontFamily: string | null
+  uiFontSize: number
+  codeFontSize: number
 } {
   const defaults = {
     enterSteers: false,
@@ -18,6 +20,8 @@ export function readMacDesktopPreferences(): {
     darkPalette: 'dark',
     uiFontFamily: null,
     codeFontFamily: null,
+    uiFontSize: 14,
+    codeFontSize: 13,
   }
   const home = NSURL.initString(FileManager.default.homeDirectoryForCurrentUser)?.path
   const directory =
@@ -40,8 +44,12 @@ export function readMacDesktopPreferences(): {
       theme?: unknown
       ui_font_family?: unknown
       code_font_family?: unknown
+      ui_font_size?: unknown
+      code_font_size?: unknown
     }
     const delay = value.task_read_delay_seconds
+    const fontSize = (size: unknown, fallback: number) =>
+      typeof size === 'number' && Number.isFinite(size) ? Math.min(24, Math.max(9, size)) : fallback
     const theme = value.theme
     const mode = typeof theme === 'object' && theme !== null && 'mode' in theme ? theme.mode : theme
     const themeMode =
@@ -60,6 +68,8 @@ export function readMacDesktopPreferences(): {
     return {
       enterSteers: value.composer_enter_steers === true,
       themeMode,
+      uiFontSize: fontSize(value.ui_font_size, 14),
+      codeFontSize: fontSize(value.code_font_size, 13),
       uiFontFamily:
         typeof value.ui_font_family === 'string' ? value.ui_font_family.trim() || null : null,
       codeFontFamily:

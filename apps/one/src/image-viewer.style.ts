@@ -39,7 +39,7 @@ export default {
     overflow: 'hidden',
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
-    fontSize: '12.5px',
+    fontSize: 'calc(12.5px * var(--ui-font-scale, 1))',
   }),
   close: css({
     position: 'absolute',
