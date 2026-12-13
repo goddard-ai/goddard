@@ -213,6 +213,11 @@ export function TranscriptView({
                       </button>
                       {isOpen && (
                         <div>
+                          {activity.reasoning?.content && (
+                            <div className="activity-detail">
+                              <pre>{activity.reasoning.content}</pre>
+                            </div>
+                          )}
                           {sections.map((section) => (
                             <div className="activity-detail" key={section.kind}>
                               {section.label && <div>{section.label}</div>}
