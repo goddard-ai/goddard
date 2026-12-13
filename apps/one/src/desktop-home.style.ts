@@ -2,6 +2,17 @@ import { css } from '../styled-system/css/index.mjs'
 
 export default {
   taskRow: css({ display: 'flex', alignItems: 'center', gap: '6px' }),
+  renameInput: css({
+    flex: '1',
+    minWidth: '0',
+    height: '18px',
+    padding: '0 4px',
+    border: '1px solid var(--accent)',
+    borderRadius: '4px',
+    background: 'var(--raised)',
+    color: 'var(--text)',
+    fontSize: 'calc(13.5px * var(--ui-font-scale, 1))',
+  }),
   taskTitle: css({
     flex: '1',
     minWidth: '0',

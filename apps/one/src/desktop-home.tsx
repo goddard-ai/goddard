@@ -16,6 +16,7 @@ import {
 import { ProcessInfo } from 'one/macos/Foundation'
 import { NSApplication } from 'one/macos/AppKit'
 import { One } from 'one'
+import { Input } from 'one/ui'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSnapshot } from 'onyxia/valtio'
 import { createTranscriptStore } from './transcript-store'
@@ -79,14 +80,75 @@ function TaskRow({
   selected,
   unread,
   onSelect,
+  onRename,
 }: {
   task: AgentSession
   selected: boolean
   unread: boolean
   onSelect: () => void
+  onRename: (title: string) => Promise<void>
 }) {
   const title = taskTitle(task.title, task.auto_title)
   const status = taskStatusLabel(task.status, unread)
+  const [editing, setEditing] = useState(false)
+  const [value, setValue] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [renameError, setRenameError] = useState<string | null>(null)
+  const savingRef = useRef(false)
+  const cancelledRef = useRef(false)
+  function beginRename() {
+    if (task.boss_managed) return
+    cancelledRef.current = false
+    setValue(title)
+    setRenameError(null)
+    setEditing(true)
+  }
+  async function commitRename() {
+    if (savingRef.current || cancelledRef.current) return
+    const next = value.trim()
+    if (!next || next === task.title) {
+      setEditing(false)
+      return
+    }
+    savingRef.current = true
+    setSaving(true)
+    setRenameError(null)
+    try {
+      await onRename(next)
+      setEditing(false)
+    } catch (cause) {
+      setRenameError(cause instanceof Error ? cause.message : 'Could not rename the task.')
+    } finally {
+      savingRef.current = false
+      setSaving(false)
+    }
+  }
+  if (editing)
+    return (
+      <div className={`task-row ${styles.taskRow}`}>
+        <Input
+          className={styles.renameInput}
+          aria-label="Task title"
+          autoFocus
+          value={value}
+          disabled={saving}
+          onValueChange={setValue}
+          onBlur={() => void commitRename()}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              event.stopPropagation()
+              cancelledRef.current = true
+              setEditing(false)
+            } else if (event.key === 'Enter') {
+              event.preventDefault()
+              void commitRename()
+            }
+          }}
+        />
+        <TaskStatus status={task.status} unread={unread} />
+        {renameError && <span role="alert">{renameError}</span>}
+      </div>
+    )
   return (
     <button
       type="button"
@@ -94,7 +156,16 @@ function TaskRow({
       data-testid="task-row"
       aria-current={selected ? 'true' : undefined}
       aria-label={status ? `${title}, ${status}` : title}
-      onClick={onSelect}
+      onClick={(event) => {
+        onSelect()
+        if (event.detail === 2) beginRename()
+      }}
+      onKeyDown={(event) => {
+        if (event.key === 'F2') {
+          event.preventDefault()
+          beginRename()
+        }
+      }}
     >
       <span className={styles.taskTitle}>{title}</span>
       <TaskStatus status={task.status} unread={unread} />
@@ -687,6 +758,19 @@ export default function Home() {
     }
   }
 
+  async function renameTask(task: AgentSession, title: string) {
+    const client = connectedClientRef.current
+    if (!client?.connected) throw new Error('The daemon is disconnected.')
+    const response = await client.request({
+      type: 'updateTaskMetadata',
+      updates: [{ session_id: task.id, edit: { type: 'rename', title } }],
+    })
+    if (response.type !== 'taskStateSaved' || !response.sessions.some((item) => item.id === task.id))
+      throw new Error('The daemon did not save the task title.')
+    if (connectedClientRef.current !== client) throw new Error('The daemon connection changed.')
+    refreshWorkspace.current?.()
+  }
+
   useEffect(() => {
     const onKeyDown = (raw: Event) => {
       const event = raw as unknown as KeyboardEvent
@@ -805,6 +889,7 @@ export default function Home() {
                         task={task}
                         selected={selectedTaskId === task.id}
                         unread={hasUnseenReply(task, unseen.watermarks)}
+                        onRename={(title) => renameTask(task, title)}
                         onSelect={() => {
                           navigationVersion.current++
                           setSelectedTaskId(task.id)
@@ -859,6 +944,7 @@ export default function Home() {
                       task={task}
                       selected={selectedTaskId === task.id}
                       unread={hasUnseenReply(task, unseen.watermarks)}
+                      onRename={(title) => renameTask(task, title)}
                       onSelect={() => {
                         navigationVersion.current++
                         setSelectedTaskId(task.id)
