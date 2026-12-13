@@ -15,6 +15,7 @@ import {
 } from '@waku/client'
 import { ProcessInfo } from 'one/macos/Foundation'
 import { NSApplication } from 'one/macos/AppKit'
+import { One } from 'one'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSnapshot } from 'onyxia/valtio'
 import { createTranscriptStore } from './transcript-store'
@@ -118,13 +119,22 @@ export default function Home() {
   const imageViewerOpen = useImageViewerOpen()
   const notificationPreferences = useRef(desktopPreferences)
   notificationPreferences.current = desktopPreferences
-  const taskNotifications = useMemo(() => createTaskNotifications(() => notificationPreferences.current), [])
+  const taskNotifications = useMemo(
+    () => createTaskNotifications(() => notificationPreferences.current, daemonIdentity),
+    [],
+  )
   const [retryCount, setRetryCount] = useState(0)
   const [phase, setPhase] = useState<ConnectionPhase>(
     daemonConfig.kind === 'invalid' ? 'error' : 'connecting',
   )
   const [taskState, setTaskState] = useState<TaskState | null>(null)
+  const [connectedClient, setConnectedClient] = useState<WakuClient | null>(null)
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null)
+  const [notificationTarget, setNotificationTarget] = useState<{
+    taskId: string
+    identifier: string
+    navigationVersion: number
+  } | null>(null)
   const [draftTasks, setDraftTasks] = useState<Record<string, AgentSession>>({})
   const draftTask = selectedTaskId ? (draftTasks[selectedTaskId] ?? null) : null
   function setDraftTask(
@@ -145,6 +155,43 @@ export default function Home() {
     null,
   )
   const navigationVersion = useRef(0)
+
+  useEffect(() => {
+    const handle = (response: ReturnType<typeof One.Notifications.getPendingResponses>[number]) => {
+      const request = response.notification.request
+      const taskId = request.content.data.taskId
+      const identity = request.content.data.daemonIdentity
+      if (
+        typeof taskId !== 'string' ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(taskId) ||
+        request.identifier !== `task-${taskId}` ||
+        identity !== daemonIdentity
+      )
+        return
+      setNotificationTarget({
+        taskId,
+        identifier: request.identifier,
+        navigationVersion: navigationVersion.current,
+      })
+    }
+    const subscription = One.Notifications.addResponseReceivedListener(handle)
+    for (const response of One.Notifications.getPendingResponses()) handle(response)
+    return () => subscription.remove()
+  }, [])
+
+  useEffect(() => {
+    if (!notificationTarget || !connectedClient || !taskState) return
+    if (notificationTarget.navigationVersion !== navigationVersion.current) {
+      One.Notifications.acknowledgeResponse(notificationTarget.identifier)
+      setNotificationTarget(null)
+      return
+    }
+    if (!taskState.sessions.some((task) => task.id === notificationTarget.taskId)) return
+    navigationVersion.current++
+    setSelectedTaskId(notificationTarget.taskId)
+    One.Notifications.acknowledgeResponse(notificationTarget.identifier)
+    setNotificationTarget(null)
+  }, [notificationTarget, connectedClient, taskState])
   const inputDrafts = useRef(new Map<string, InputDraft>())
   const preparedDrafts = useRef(
     new Map<
@@ -157,7 +204,6 @@ export default function Home() {
     daemonConfig.kind === 'invalid' ? daemonConfig.message : null,
   )
   const [workspaceError, setWorkspaceError] = useState<string | null>(null)
-  const [connectedClient, setConnectedClient] = useState<WakuClient | null>(null)
   const transcript$ = useMemo(createTranscriptStore, [])
   const drafts$ = useMemo(() => createComposerDraftStore(), [])
   const transcript = useSnapshot(transcript$)

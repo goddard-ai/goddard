@@ -5,7 +5,7 @@ import type { AgentSession } from '@waku/client'
 type Preferences = { notifyTurnFinished: boolean; notifyWaitingInput: boolean }
 
 /** Notify on observed task transitions, not on the initial workspace snapshot. */
-export function createTaskNotifications(preferences: () => Preferences) {
+export function createTaskNotifications(preferences: () => Preferences, daemonIdentity: string) {
   let previous: Map<string, AgentSession['status']> | undefined
   let generation = 0
   function reset() {
@@ -47,7 +47,7 @@ export function createTaskNotifications(preferences: () => Preferences) {
               : task.status === 'idle'
                 ? 'Turn completed'
                 : 'Stopped',
-            data: { taskId: task.id },
+            data: { taskId: task.id, daemonIdentity },
             sound: false,
           },
           trigger: null,
