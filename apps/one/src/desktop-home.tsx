@@ -20,6 +20,7 @@ import { createTranscriptStore } from './transcript-store'
 import { createDaemonConnection } from './daemon-connection'
 import { externalDaemonConfig } from './daemon-config'
 import { sidebarTaskVisible } from './sidebar-tasks'
+import type { InputDraft } from './attention-card'
 import { useImageViewerOpen } from './image-viewer'
 import { createComposerDraftStore } from './composer-draft-store'
 import { createLiveRuntimeStore } from './live-runtime-store'
@@ -124,6 +125,7 @@ export default function Home() {
     null,
   )
   const navigationVersion = useRef(0)
+  const inputDrafts = useRef(new Map<string, InputDraft>())
   const preparedDrafts = useRef(
     new Map<
       string,
@@ -812,8 +814,10 @@ export default function Home() {
         )}
         {userInput ? (
           <UserInputCard
-            key={userInput.requestId}
+            key={`${selectedTaskId}:${userInput.requestId}`}
             input={userInput}
+            draftKey={`${selectedTaskId}:${userInput.requestId}`}
+            drafts={inputDrafts.current}
             onSubmit={live$.respondUserInput}
             supportsActions={
               live.supportsUserInputActions || userInput.requestId.startsWith('agent-ask-')

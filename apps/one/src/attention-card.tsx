@@ -1,10 +1,16 @@
 import styles from './attention-card.style'
 import type { PendingPermission, PendingUserInput, UserInputAnswer } from '@waku/client'
 import { TextArea } from 'one/ui'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createButton } from 'onyxia/pandacss'
 
 const Button = createButton(styles.button)
+
+export type InputDraft = {
+  index: number
+  selections: Record<string, string[]>
+  custom: Record<string, string>
+}
 
 export function PermissionCard({
   permission,
@@ -84,16 +90,38 @@ export function UserInputCard({
   supportsActions,
   onClarify,
   onDismiss,
+  draftKey,
+  drafts,
 }: {
   input: PendingUserInput
   onSubmit: (requestId: string, answers: UserInputAnswer[]) => Promise<void>
   supportsActions: boolean
   onClarify: (requestId: string, content: string) => Promise<void>
   onDismiss: (requestId: string) => Promise<void>
+  draftKey: string
+  drafts: Map<string, InputDraft>
 }) {
-  const [index, setIndex] = useState(0)
-  const [selections, setSelections] = useState<Record<string, string[]>>({})
-  const [custom, setCustom] = useState<Record<string, string>>({})
+  const [index, setIndex] = useState(() =>
+    Math.min(drafts.get(draftKey)?.index ?? 0, Math.max(0, input.questions.length - 1)),
+  )
+  const [selections, setSelections] = useState<Record<string, string[]>>(
+    () => drafts.get(draftKey)?.selections ?? {},
+  )
+  const [custom, setCustom] = useState<Record<string, string>>(
+    () => drafts.get(draftKey)?.custom ?? {},
+  )
+  const latest = useRef<InputDraft>({ index, selections, custom })
+  const settled = useRef(false)
+  latest.current = { index, selections, custom }
+  useEffect(
+    () => () => {
+      if (settled.current) return
+      drafts.delete(draftKey)
+      drafts.set(draftKey, latest.current)
+      if (drafts.size > 32) drafts.delete(drafts.keys().next().value!)
+    },
+    [draftKey, drafts],
+  )
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const question = input.questions[index]
@@ -131,6 +159,8 @@ export function UserInputCard({
             : (selections[item.id] ?? []),
         })),
       )
+      settled.current = true
+      drafts.delete(draftKey)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not send answers.')
       setBusy(false)
@@ -142,6 +172,8 @@ export function UserInputCard({
     setError(null)
     try {
       await action()
+      settled.current = true
+      drafts.delete(draftKey)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not respond to the request.')
       setBusy(false)
