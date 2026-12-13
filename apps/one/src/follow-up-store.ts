@@ -10,12 +10,15 @@ import {
 import { proxy, readonly } from 'onyxia/valtio'
 import { sendPrompt } from './send-prompt'
 
+class SteerNotReadyError extends Error {}
+
 type State = {
   queues: Record<string, QueuedMessage[]>
   errors: Record<string, string | undefined>
   steering: Record<string, boolean | undefined>
   setClient(client: WakuClient | null): void
   scan(tasks: readonly AgentSession[]): void
+  observeLive(task: AgentSession): void
   refresh(taskId: string): Promise<void>
   enqueue(task: AgentSession, text: string, attachments?: MessageAttachment[]): Promise<string>
   enqueueSteer(task: AgentSession, text: string, attachments?: MessageAttachment[]): Promise<void>
@@ -38,12 +41,15 @@ export function createFollowUpStore(
   const paused = new Set<string>()
   const steeringTasks = new Map<string, string>()
   const steeringRequests = new Set<string>()
+  const deferred = new Map<string, { taskId: string; turnId: string | null }>()
+  const liveReadiness = new Map<string, string>()
   const state$ = proxy<State>({
     queues: {},
     errors: {},
     steering: {},
     setClient,
     scan,
+    observeLive,
     refresh,
     enqueue,
     enqueueSteer,
@@ -62,6 +68,8 @@ export function createFollowUpStore(
     pending.clear()
     steeringTasks.clear()
     steeringRequests.clear()
+    deferred.clear()
+    liveReadiness.clear()
     state$.queues = {}
     state$.errors = {}
     state$.steering = {}
@@ -75,6 +83,17 @@ export function createFollowUpStore(
       signatures.set(task.id, signature)
       void refresh(task.id)
     }
+  }
+
+  function observeLive(task: AgentSession) {
+    if (![...deferred.values()].some((entry) => entry.taskId === task.id)) {
+      liveReadiness.delete(task.id)
+      return
+    }
+    const signature = `${task.turns.at(-1)?.id ?? ''}:${sessionAcceptsImmediateSteer(task)}`
+    if (liveReadiness.get(task.id) === signature) return
+    liveReadiness.set(task.id, signature)
+    if (sessionAcceptsImmediateSteer(task)) void refresh(task.id)
   }
 
   async function refresh(taskId: string) {
@@ -105,6 +124,30 @@ export function createFollowUpStore(
           delete state$.steering[id]
           steeringTasks.delete(id)
         }
+      }
+      const turn = task.turns.at(-1)
+      const busy = ['connecting', 'working', 'waiting', 'background'].includes(task.status)
+      for (const [id, entry] of deferred) {
+        if (entry.taskId !== taskId) continue
+        if (!busy || task.archived_at || !queue.some((item) => item.id === id)) {
+          deferred.delete(id)
+          continue
+        }
+        const turnId = turn?.status === 'running' ? turn.id : null
+        if (entry.turnId && turnId && entry.turnId !== turnId) {
+          deferred.delete(id)
+          continue
+        }
+        if (!entry.turnId && turnId) entry.turnId = turnId
+        if (!entry.turnId || !sessionAcceptsImmediateSteer(task) || state$.steering[id]) continue
+        deferred.delete(id)
+        void steer(taskId, id, entry.turnId).catch((cause) => {
+          if (request !== generation) return
+          if (cause instanceof SteerNotReadyError) deferred.set(id, entry)
+          else
+            state$.errors[taskId] =
+              'The steer could not be confirmed. Check the task before retrying.'
+        })
       }
       const next = queue[0]
       if (
@@ -186,9 +229,18 @@ export function createFollowUpStore(
     const current = client
     const id = await enqueue(task, text, attachments)
     if (client !== current) return
+    const turn = task.turns.at(-1)
+    const turnId = turn?.status === 'running' ? turn.id : null
     try {
-      await steer(task.id, id)
+      await steer(task.id, id, turnId)
     } catch (cause) {
+      if (cause instanceof SteerNotReadyError && client === current) {
+        deferred.set(id, { taskId: task.id, turnId })
+        liveReadiness.delete(task.id)
+        state$.errors[task.id] = undefined
+        void refresh(task.id)
+        return
+      }
       try {
         const latest = await current!.request({ type: 'hydrateSession', sessionId: task.id })
         if (client !== current) return
@@ -223,13 +275,14 @@ export function createFollowUpStore(
     )
     if (response.type !== 'ack') throw new Error('The daemon did not remove the follow-up.')
     paused.delete(id)
+    deferred.delete(id)
     if (client === current) {
       await refresh(taskId)
       onChange()
     }
   }
 
-  async function steer(taskId: string, id: string) {
+  async function steer(taskId: string, id: string, expectedTurnId: string | null = null) {
     const current = client
     if (!current) throw new Error('The daemon is disconnected.')
     if (state$.steering[id]) return
@@ -243,6 +296,8 @@ export function createFollowUpStore(
       if (response.type !== 'session' || !response.session)
         throw new Error('Could not load the task.')
       const task = response.session
+      if (expectedTurnId && task.turns.at(-1)?.id !== expectedTurnId)
+        throw new Error('The original turn ended; the follow-up remains queued.')
       const message = task.queued_messages?.find(
         (item) =>
           item.id === id && item.durable && (item.source === undefined || item.source === 'user'),
@@ -256,7 +311,9 @@ export function createFollowUpStore(
         !attached.supportsSteer ||
         !sessionAcceptsImmediateSteer(task)
       )
-        throw new Error('The task cannot accept a steer yet; the follow-up remains queued.')
+        throw new SteerNotReadyError(
+          'The task cannot accept a steer yet; the follow-up remains queued.',
+        )
       const result = await current.request(
         { type: 'steer', prompt: message.content, hidden: false, queuedMessage: message },
         taskId,

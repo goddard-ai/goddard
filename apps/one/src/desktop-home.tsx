@@ -1143,6 +1143,9 @@ export default function Home() {
     return () => live$.clear()
   }, [connectedClient, selectedTaskId, selectedTask?.status, phase, live$, draftTask?.id])
   const activeLive = live.taskId === selectedTaskId ? (live.live as LiveTranscript | null) : null
+  useEffect(() => {
+    if (activeLive) followUps$.observeLive(activeLive.session)
+  }, [activeLive, followUps$])
   const savedTranscript = transcript.taskId === selectedTaskId ? transcript.data : null
   const transcriptMessageIds = new Set(
     activeLive
@@ -1169,7 +1172,12 @@ export default function Home() {
 
   function startDraft(projectId: string, focus = false) {
     if (sidebarGrouping === 'project')
-      setGroupCollapsed(projectlessProjects.some((project) => project.id === projectId) ? 'projectless' : `project:${projectId}`, false)
+      setGroupCollapsed(
+        projectlessProjects.some((project) => project.id === projectId)
+          ? 'projectless'
+          : `project:${projectId}`,
+        false,
+      )
     navigationVersion.current++
     const existing = Object.values(draftTasks).find((draft) => draft.project_id === projectId)
     if (existing) {
