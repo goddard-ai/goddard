@@ -11,6 +11,7 @@ export function FollowUpList({
   steering,
   canSteer,
   retry,
+  transcriptMessageIds,
 }: {
   messages: readonly QueuedMessage[]
   error?: string
@@ -20,10 +21,13 @@ export function FollowUpList({
   steering: Readonly<Record<string, boolean | undefined>>
   canSteer: boolean
   retry: () => void
+  transcriptMessageIds: ReadonlySet<string>
 }) {
   const [pending, setPending] = useState<string | null>(null)
   const [localError, setLocalError] = useState<string | null>(null)
-  const visible = messages.filter((message) => !message.hidden)
+  const visible = messages.filter(
+    (message) => !message.hidden && !transcriptMessageIds.has(message.id),
+  )
   if (!visible.length && !error && !localError) return null
   return (
     <section aria-label="Queued messages" className={styles.root}>

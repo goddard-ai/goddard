@@ -464,6 +464,16 @@ export default function Home() {
     return () => live$.clear()
   }, [connectedClient, selectedTaskId, selectedTask?.status, phase, live$, draftTask?.id])
   const activeLive = live.taskId === selectedTaskId ? (live.live as LiveTranscript | null) : null
+  const savedTranscript = transcript.taskId === selectedTaskId ? transcript.data : null
+  const transcriptMessageIds = new Set(
+    activeLive
+      ? activeLive.session.messages.map((message) => message.id)
+      : savedTranscript?.kind === 'legacy'
+        ? savedTranscript.session.messages.map((message) => message.id)
+        : (savedTranscript?.window.entries.flatMap((entry) =>
+            entry.data.kind === 'message' ? [entry.data.message.id] : [],
+          ) ?? []),
+  )
   const userInput =
     live.taskId === selectedTaskId ? (live.userInput as PendingUserInput | null) : null
   const permission =
@@ -864,6 +874,7 @@ export default function Home() {
           <FollowUpList
             key={selectedTask.id}
             messages={(followUps.queues[selectedTask.id] ?? []) as readonly QueuedMessage[]}
+            transcriptMessageIds={transcriptMessageIds}
             error={followUps.errors[selectedTask.id]}
             remove={(id) => followUps$.remove(selectedTask.id, id)}
             edit={async (message) => {
