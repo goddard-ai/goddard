@@ -84,6 +84,8 @@ function TaskRow({
   onRename,
   onCopyDirectory,
   onMarkUnread,
+  onTogglePin,
+  pinPending,
 }: {
   task: AgentSession
   selected: boolean
@@ -92,6 +94,8 @@ function TaskRow({
   onRename: (title: string) => Promise<void>
   onCopyDirectory: () => void
   onMarkUnread: () => void
+  onTogglePin: () => void
+  pinPending: boolean
 }) {
   const title = taskTitle(task.title, task.auto_title)
   const status = taskStatusLabel(task.status, unread)
@@ -201,6 +205,35 @@ function TaskRow({
           </svg>
           Rename
         </ContextMenu.Item>
+        <ContextMenu.Item
+          className={styles.taskMenuItem}
+          onClick={onTogglePin}
+          disabled={pinPending}
+        >
+          <svg
+            width="14"
+            height="14"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M12 17v5" />
+            {task.pinned_at != null ? (
+              <>
+                <path d="M15 9.34V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H7.89" />
+                <path d="m2 2 20 20" />
+                <path d="M9 9v1.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h11" />
+              </>
+            ) : (
+              <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" />
+            )}
+          </svg>
+          {task.pinned_at != null ? 'Unpin' : 'Pin'}
+        </ContextMenu.Item>
         <ContextMenu.Item className={styles.taskMenuItem} onClick={onMarkUnread}>
           <svg
             width="14"
@@ -300,6 +333,10 @@ export default function Home() {
     null,
   )
   const navigationVersion = useRef(0)
+  const sidebarClientId = useRef(crypto.randomUUID())
+  const sidebarGeneration = useRef(0)
+  const pinRequests = useRef(new Set<string>())
+  const [pendingPins, setPendingPins] = useState<Set<string>>(() => new Set())
 
   useEffect(() => {
     const handle = (response: ReturnType<typeof One.Notifications.getPendingResponses>[number]) => {
@@ -650,20 +687,31 @@ export default function Home() {
   const projectlessDrafts = Object.values(draftTasks).filter((draft) =>
     projectlessProjects.some((project) => project.id === draft.project_id),
   )
+  const pinnedTasks = [...(taskState?.sessions ?? [])]
+    .filter((task) => sidebarTaskVisible(task) && task.pinned_at != null && !draftTasks[task.id])
+    .sort(
+      (left, right) =>
+        (right.last_reply_at ?? right.created_at) - (left.last_reply_at ?? left.created_at),
+    )
 
   useEffect(() => {
-    const visibleIds = ordinaryProjects.flatMap((project) => [
-      ...Object.values(draftTasks)
-        .filter((draft) => draft.project_id === project.id)
-        .map((draft) => draft.id),
-      ...(tasksByProject.get(project.id) ?? [])
-        .filter((task) => !draftTasks[task.id])
-        .map((task) => task.id),
-    ])
+    const visibleIds = [
+      ...pinnedTasks.map((task) => task.id),
+      ...ordinaryProjects.flatMap((project) => [
+        ...Object.values(draftTasks)
+          .filter((draft) => draft.project_id === project.id)
+          .map((draft) => draft.id),
+        ...(tasksByProject.get(project.id) ?? [])
+          .filter((task) => !draftTasks[task.id] && task.pinned_at == null)
+          .map((task) => task.id),
+      ]),
+    ]
     if (phase === 'connected') {
       visibleIds.push(...projectlessDrafts.map((draft) => draft.id))
       visibleIds.push(
-        ...projectlessTasks.filter((task) => !draftTasks[task.id]).map((task) => task.id),
+        ...projectlessTasks
+          .filter((task) => !draftTasks[task.id] && task.pinned_at == null)
+          .map((task) => task.id),
       )
     }
     const onKeyDown = (raw: Event) => {
@@ -696,6 +744,7 @@ export default function Home() {
     phase,
     imageViewerOpen,
     projectPickerOpen,
+    pinnedTasks,
   ])
 
   const selectedTask =
@@ -858,6 +907,58 @@ export default function Home() {
     refreshWorkspace.current?.()
   }
 
+  async function toggleTaskPin(task: AgentSession) {
+    const client = connectedClientRef.current
+    if (!client?.connected || pinRequests.current.has(task.id)) return
+    pinRequests.current.add(task.id)
+    setPendingPins((current) => new Set(current).add(task.id))
+    const placement = {
+      type: 'placement' as const,
+      dormant_at: task.dormant_at ?? null,
+      dormant_exempt_until: task.dormant_exempt_until ?? null,
+      pinned_at: task.pinned_at ?? null,
+    }
+    try {
+      const response = await client.request({
+        type: 'applySidebarIntent',
+        intent: {
+          client_id: sidebarClientId.current,
+          generation: ++sidebarGeneration.current,
+          operation_id: crypto.randomUUID(),
+          expected_revision: task.metadata_revision ?? 0,
+          expected: { type: 'task', id: task.id, edit: placement },
+          edit: {
+            type: 'task',
+            id: task.id,
+            edit: {
+              ...placement,
+              pinned_at: task.pinned_at == null ? Math.floor(Date.now() / 1000) : null,
+            },
+          },
+        },
+      })
+      if (response.type !== 'sidebarIntent' || response.result.type !== 'task')
+        throw new Error(
+          response.type === 'sidebarIntent' && response.result.type === 'blocked'
+            ? response.result.reason
+            : 'Could not update the task pin.',
+        )
+      if (connectedClientRef.current === client) refreshWorkspace.current?.()
+    } catch (cause) {
+      if (connectedClientRef.current === client) {
+        setWorkspaceError(cause instanceof Error ? cause.message : 'Could not update the task pin.')
+        refreshWorkspace.current?.()
+      }
+    } finally {
+      pinRequests.current.delete(task.id)
+      setPendingPins((current) => {
+        const next = new Set(current)
+        next.delete(task.id)
+        return next
+      })
+    }
+  }
+
   function copyTaskDirectory(task: AgentSession) {
     const project = projects.find((item) => item.id === task.project_id)
     const path = task.workspace?.kind === 'worktree' ? task.workspace.path : project?.path
@@ -892,8 +993,11 @@ export default function Home() {
       const key = event.key.toLowerCase()
       if (key === 'd') {
         const tasks = [
-          ...ordinaryProjects.flatMap((project) => tasksByProject.get(project.id) ?? []),
-          ...projectlessTasks,
+          ...pinnedTasks,
+          ...ordinaryProjects.flatMap((project) =>
+            (tasksByProject.get(project.id) ?? []).filter((task) => task.pinned_at == null),
+          ),
+          ...projectlessTasks.filter((task) => task.pinned_at == null),
         ].filter((task) => !draftTasks[task.id])
         const target = attentionNavigation.next(
           tasks,
@@ -936,6 +1040,33 @@ export default function Home() {
           <span className="connection-state">{connectionLabel}</span>
         </header>
         <div className="sidebar-content" data-testid="sidebar-content">
+          {pinnedTasks.length > 0 && (
+            <section className="project-group">
+              <div className="project-name">Pinned</div>
+              <div className="task-list">
+                {pinnedTasks.map((task) => (
+                  <TaskRow
+                    key={task.id}
+                    task={task}
+                    selected={selectedTaskId === task.id}
+                    unread={hasUnseenReply(task, unseen.watermarks)}
+                    onRename={(title) => renameTask(task, title)}
+                    onCopyDirectory={() => copyTaskDirectory(task)}
+                    onMarkUnread={() => {
+                      attentionNavigation.forget(task.id)
+                      unseen$.markUnread(task)
+                    }}
+                    onTogglePin={() => void toggleTaskPin(task)}
+                    pinPending={pendingPins.has(task.id)}
+                    onSelect={() => {
+                      navigationVersion.current++
+                      setSelectedTaskId(task.id)
+                    }}
+                  />
+                ))}
+              </div>
+            </section>
+          )}
           <div className={`section-label ${styles.projectHeading}`}>
             <span>Projects</span>
             {phase === 'connected' && (
@@ -1004,7 +1135,7 @@ export default function Home() {
                       </button>
                     ))}
                   {tasks
-                    .filter((task) => !draftTasks[task.id])
+                    .filter((task) => !draftTasks[task.id] && task.pinned_at == null)
                     .map((task) => (
                       <TaskRow
                         key={task.id}
@@ -1013,6 +1144,8 @@ export default function Home() {
                         unread={hasUnseenReply(task, unseen.watermarks)}
                         onRename={(title) => renameTask(task, title)}
                         onCopyDirectory={() => copyTaskDirectory(task)}
+                        onTogglePin={() => void toggleTaskPin(task)}
+                        pinPending={pendingPins.has(task.id)}
                         onMarkUnread={() => {
                           attentionNavigation.forget(task.id)
                           unseen$.markUnread(task)
@@ -1064,7 +1197,7 @@ export default function Home() {
                   </button>
                 ))}
                 {projectlessTasks
-                  .filter((task) => !draftTasks[task.id])
+                  .filter((task) => !draftTasks[task.id] && task.pinned_at == null)
                   .map((task) => (
                     <TaskRow
                       key={task.id}
@@ -1073,6 +1206,8 @@ export default function Home() {
                       unread={hasUnseenReply(task, unseen.watermarks)}
                       onRename={(title) => renameTask(task, title)}
                       onCopyDirectory={() => copyTaskDirectory(task)}
+                      onTogglePin={() => void toggleTaskPin(task)}
+                      pinPending={pendingPins.has(task.id)}
                       onMarkUnread={() => {
                         attentionNavigation.forget(task.id)
                         unseen$.markUnread(task)
