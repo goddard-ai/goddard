@@ -24,6 +24,7 @@ import { createDaemonConnection } from './daemon-connection'
 import { externalDaemonConfig } from './daemon-config'
 import {
   sidebarDateGroup,
+  sidebarOlderTasks,
   sidebarDateLabels,
   sidebarTaskTimestamp,
   sidebarTaskDormant,
@@ -308,6 +309,7 @@ export default function Home() {
   )
   const [sidebarGrouping, setSidebarGrouping] = useState<'date' | 'project'>('date')
   const [dormantCollapsed, setDormantCollapsed] = useState(true)
+  const [olderExpanded, setOlderExpanded] = useState({ pinned: false, dormant: false })
   const revealedSelection = useRef<string | null>(null)
   const [projectReveals, setProjectReveals] = useState<
     Record<string, { live: number; dormant: number }>
@@ -723,13 +725,13 @@ export default function Home() {
   )
   const isDormant = (task: AgentSession) =>
     sidebarTaskDormant(task, Math.floor(sidebarNow / 1000), desktopPreferences.dormantAfterDays)
-  const dormantTasks = [...(taskState?.sessions ?? [])]
+  const allDormantTasks = [...(taskState?.sessions ?? [])]
     .filter((task) => sidebarTaskVisible(task) && isDormant(task) && !draftTasks[task.id])
     .sort(
       (left, right) =>
         sidebarTaskTimestamp(right, sidebarOrdering) - sidebarTaskTimestamp(left, sidebarOrdering),
     )
-  const pinnedTasks = [...(taskState?.sessions ?? [])]
+  const allPinnedTasks = [...(taskState?.sessions ?? [])]
     .filter(
       (task) =>
         sidebarTaskVisible(task) &&
@@ -737,10 +739,23 @@ export default function Home() {
         !isDormant(task) &&
         !draftTasks[task.id],
     )
-    .sort(
-      (left, right) =>
-        sidebarTaskTimestamp(right, sidebarOrdering) - sidebarTaskTimestamp(left, sidebarOrdering),
-    )
+    .sort((left, right) => sidebarTaskTimestamp(right) - sidebarTaskTimestamp(left))
+  const pinnedFold = sidebarOlderTasks(
+    allPinnedTasks,
+    sidebarOrdering,
+    Math.floor(sidebarNow / 1000),
+    olderExpanded.pinned,
+    5,
+  )
+  const dormantFold = sidebarOlderTasks(
+    allDormantTasks,
+    sidebarOrdering,
+    Math.floor(sidebarNow / 1000),
+    olderExpanded.dormant,
+    20,
+  )
+  const pinnedTasks = pinnedFold.tasks
+  const dormantTasks = dormantFold.tasks
   const dateTasks = [...(taskState?.sessions ?? [])]
     .filter(
       (task) =>
@@ -792,6 +807,22 @@ export default function Home() {
   }
 
   useEffect(() => {
+    if (!olderExpanded.pinned && !olderExpanded.dormant) return
+    let timer: ReturnType<typeof setTimeout>
+    const reset = () => {
+      clearTimeout(timer)
+      timer = setTimeout(() => setOlderExpanded({ pinned: false, dormant: false }), 15 * 60 * 1000)
+    }
+    reset()
+    const events = ['pointerdown', 'pointermove', 'wheel', 'keydown'] as const
+    for (const event of events) document.addEventListener(event, reset, { passive: true })
+    return () => {
+      clearTimeout(timer)
+      for (const event of events) document.removeEventListener(event, reset)
+    }
+  }, [olderExpanded])
+
+  useEffect(() => {
     if (!selectedTaskId) {
       revealedSelection.current = null
       return
@@ -804,7 +835,11 @@ export default function Home() {
     if (!selected || !sidebarTaskVisible(selected)) return
     if (sidebarGrouping === 'date') {
       revealedSelection.current = selection
-      if (isDormant(selected)) setDormantCollapsed(false)
+      if (isDormant(selected)) {
+        setDormantCollapsed(false)
+        if (!dormantTasks.some((task) => task.id === selected.id))
+          setOlderExpanded((current) => ({ ...current, dormant: true }))
+      }
       return
     }
     const projectless = projectlessProjects.some((project) => project.id === selected.project_id)
@@ -1196,6 +1231,33 @@ export default function Home() {
     return () => document.removeEventListener('keydown', onKeyDown)
   })
 
+  function renderOlderButton(group: 'pinned' | 'dormant', hidden: number) {
+    if (!hidden) return null
+    return (
+      <button
+        type="button"
+        className={styles.olderButton}
+        onClick={() => setOlderExpanded((current) => ({ ...current, [group]: true }))}
+      >
+        <svg
+          width="12"
+          height="12"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0" />
+          <circle cx="12" cy="12" r="3" />
+        </svg>
+        {hidden === 1 ? 'See 1 older task' : `See ${hidden} older tasks`}
+      </button>
+    )
+  }
+
   function renderSidebarTask(task: AgentSession) {
     return (
       <TaskRow
@@ -1251,6 +1313,7 @@ export default function Home() {
                     }}
                   />
                 ))}
+                {renderOlderButton('pinned', pinnedFold.hidden)}
               </div>
             </section>
           )}
@@ -1345,7 +1408,11 @@ export default function Home() {
                     type="button"
                     className={`project-name ${styles.dormantHeader}`}
                     aria-expanded={!dormantCollapsed}
-                    onClick={() => setDormantCollapsed((value) => !value)}
+                    onClick={() => {
+                      if (!dormantCollapsed)
+                        setOlderExpanded((current) => ({ ...current, dormant: false }))
+                      setDormantCollapsed((value) => !value)
+                    }}
                   >
                     <svg
                       width="12"
@@ -1365,6 +1432,7 @@ export default function Home() {
                   {!dormantCollapsed && (
                     <div className="task-list">
                       {dormantTasks.map((task) => renderSidebarTask(task))}
+                      {renderOlderButton('dormant', dormantFold.hidden)}
                     </div>
                   )}
                 </section>

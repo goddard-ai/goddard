@@ -67,3 +67,24 @@ export function sidebarTaskDormant(
   if (session.dormant_exempt_until != null && session.dormant_exempt_until > now) return false
   return Math.max(0, now - sidebarTaskTimestamp(session)) >= afterDays * 86400
 }
+
+/** Keep recent or busy tasks and fill the minimum with older tasks in display order. */
+export function sidebarOlderTasks(
+  tasks: readonly AgentSession[],
+  ordering: 'last_updated' | 'last_created',
+  now: number,
+  expanded: boolean,
+  minimum: number,
+): { tasks: AgentSession[]; hidden: number } {
+  const alwaysVisible = (task: AgentSession) =>
+    ['connecting', 'working', 'waiting', 'background'].includes(task.status) ||
+    sidebarTaskTimestamp(task, ordering) + 86400 > now
+  let olderSlots = Math.max(0, minimum - tasks.filter(alwaysVisible).length)
+  const visible = tasks.filter((task) => {
+    if (expanded || alwaysVisible(task)) return true
+    if (olderSlots === 0) return false
+    olderSlots--
+    return true
+  })
+  return { tasks: visible, hidden: tasks.length - visible.length }
+}
