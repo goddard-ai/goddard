@@ -123,7 +123,7 @@ export function createFollowUpStore(
       // The daemon consumes the durable row atomically with the submitted
       // message; another client winning the same race cannot send it twice.
       await beforeDispatch(taskId)
-      if (request !== generation) return
+      if (request !== generation || state$.steering[next.id] || paused.has(next.id)) return
       await sendPrompt(current, task, next.content, () => observe(task), next)
       if (request !== generation) return
       state$.errors[taskId] = undefined
