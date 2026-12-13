@@ -4,8 +4,13 @@ import { FileManager, NSURL, ProcessInfo } from 'one/macos/Foundation'
 export function readMacSidebarPreferences(): {
   ordering: 'last_updated' | 'last_created'
   grouping: 'date' | 'project'
+  dormantCollapsed: boolean
 } {
-  const defaults = { ordering: 'last_updated' as const, grouping: 'date' as const }
+  const defaults = {
+    ordering: 'last_updated' as const,
+    grouping: 'date' as const,
+    dormantCollapsed: true,
+  }
   const home = NSURL.initString(FileManager.default.homeDirectoryForCurrentUser)?.path
   const directory =
     ProcessInfo.processInfo.environment.GODDARD_DEV_DATA_DIR?.trim() ||
@@ -16,13 +21,20 @@ export function readMacSidebarPreferences(): {
     if (!bytes) return defaults
     const value: unknown = JSON.parse(new TextDecoder().decode(bytes))
     if (!value || typeof value !== 'object') return defaults
-    const state = value as { sidebar_ordering?: unknown; sidebar_grouping?: unknown }
+    const state = value as {
+      sidebar_ordering?: unknown
+      sidebar_grouping?: unknown
+      sidebar_collapsed_groups?: unknown
+    }
     return {
       ordering:
         state.sidebar_ordering === 'last_created' || state.sidebar_ordering === 'oldest'
           ? 'last_created'
           : 'last_updated',
       grouping: state.sidebar_grouping === 'project' ? 'project' : 'date',
+      dormantCollapsed: Array.isArray(state.sidebar_collapsed_groups)
+        ? state.sidebar_collapsed_groups.includes('dormant')
+        : true,
     }
   } catch {
     return defaults

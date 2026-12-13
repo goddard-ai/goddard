@@ -1,6 +1,28 @@
 import { css } from '../styled-system/css/index.mjs'
 
 export default {
+  dormantHeader: css({
+    display: 'flex',
+    alignItems: 'center',
+    gap: '4px',
+    width: '100%',
+    border: '0',
+    background: 'transparent',
+    textAlign: 'left',
+    cursor: 'default',
+    _focusVisible: { outline: '2px solid var(--accent)' },
+  }),
+  foldButton: css({
+    border: '0',
+    background: 'transparent',
+    color: 'var(--text-secondary)',
+    padding: '6px 8px 6px 22px',
+    textAlign: 'left',
+    fontSize: 'calc(12px * var(--ui-font-scale, 1))',
+    cursor: 'default',
+    _hover: { background: 'var(--selected)' },
+    _focusVisible: { outline: '2px solid var(--accent)' },
+  }),
   taskRow: css({ display: 'flex', alignItems: 'center', gap: '6px' }),
   renameInput: css({
     flex: '1',
