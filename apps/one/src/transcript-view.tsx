@@ -229,7 +229,10 @@ export function TranscriptView({
                         onClick={() => {
                           if (isOpen) {
                             for (const descriptor of payloads) {
-                              if (descriptor.field === 'fileChanges' || descriptor.field === 'imageUrls')
+                              if (
+                                descriptor.field === 'fileChanges' ||
+                                descriptor.field === 'imageUrls'
+                              )
                                 attemptedActivityPayloads.current.delete(
                                   `${activity.id}:${descriptor.field}:${descriptor.revision}`,
                                 )
@@ -252,7 +255,8 @@ export function TranscriptView({
                               <pre>{activity.reasoning.content}</pre>
                             </div>
                           )}
-                          {!activity.reasoning && reasoningPayload &&
+                          {!activity.reasoning &&
+                            reasoningPayload &&
                             (reasoningPayload.available && !reasoningPayload.truncated ? (
                               <button
                                 className="retry-button"
@@ -271,7 +275,9 @@ export function TranscriptView({
                               <pre>{section.content}</pre>
                             </div>
                           ))}
-                          {!!activity.file_changes?.length && <ActivityDiff changes={activity.file_changes} />}
+                          {!!activity.file_changes?.length && (
+                            <ActivityDiff changes={activity.file_changes} />
+                          )}
                           {activity.image_urls?.map((source, index) => (
                             <ActivityImage key={index} client={client} source={source} />
                           ))}
@@ -333,14 +339,15 @@ export function TranscriptView({
               ))}
             </div>
           )}
-          {((canCopyMessage(row.message, row.partial) &&
-            row.payload?.available !== false &&
-            !row.payload?.truncated) ||
-            responseCopies.has(row.message.id)) && (
-            <CopyMessage
-              content={responseCopies.get(row.message.id) ?? messageCopyText(row.message)}
-            />
-          )}
+          {!row.message.streaming &&
+            ((canCopyMessage(row.message, row.partial) &&
+              row.payload?.available !== false &&
+              !row.payload?.truncated) ||
+              responseCopies.has(row.message.id)) && (
+              <CopyMessage
+                content={responseCopies.get(row.message.id) ?? messageCopyText(row.message)}
+              />
+            )}
           {row.partial &&
             (row.payload?.available ? (
               <button
