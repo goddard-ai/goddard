@@ -45,11 +45,9 @@ export function createTaskObserver(client: WakuClient, options: ObserverOptions)
       .then((response) => {
         if (response.type !== 'ack') throw new Error('The daemon rejected task view release.')
       })
-      .catch((cause) =>
-        options.onError(
-          cause instanceof Error ? cause : new Error('Could not release the task view.'),
-        ),
-      )
+      // The owner has already moved on; a late release failure belongs to
+      // the previous selection and must not replace the new task's state.
+      .catch(() => {})
   }
 
   async function select(
