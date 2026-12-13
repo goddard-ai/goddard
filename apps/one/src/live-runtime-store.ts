@@ -17,6 +17,7 @@ import { createRuntimeHandoff } from './runtime-handoff'
 import { readEarlierTranscript, readSavedTranscript } from './transcript-data'
 import { createTaskObserver } from './task-observer'
 import { utf8Length } from './utf8'
+import { readReasoningPayload } from './reasoning-payload'
 
 type LiveState = {
   taskId: string | null
@@ -38,7 +39,7 @@ type LiveState = {
   moreActivity(
     client: WakuClient,
     id: string,
-    field: 'arguments' | 'output' | 'detail',
+    field: 'arguments' | 'output' | 'detail' | 'reasoning',
   ): Promise<void>
   open(client: WakuClient, task: AgentSession): Promise<void>
   clear(): void
@@ -109,8 +110,43 @@ export function createLiveRuntimeStore(onSettled: () => void) {
   async function moreActivity(
     client: WakuClient,
     id: string,
-    field: 'arguments' | 'output' | 'detail',
+    field: 'arguments' | 'output' | 'detail' | 'reasoning',
   ) {
+    if (field === 'reasoning') {
+      const live = state$.live
+      const descriptor = live?.payloads.get(id)?.find((item) => item.field === field)
+      if (!live || !descriptor?.available || state$.loadingPayload) return
+      const currentVisit = visit
+      const request = snapshotGeneration
+      state$.loadingPayload = id
+      state$.error = null
+      try {
+        const reasoning = await readReasoningPayload(client, live.session.id, id, descriptor)
+        const current = state$.live
+        if (
+          visit !== currentVisit || snapshotGeneration !== request || !current ||
+          current.payloads.get(id)?.find((item) => item.field === field)?.revision !== descriptor.revision
+        ) return
+        const session = structuredClone(current.session)
+        const target = session.transcript_blocks
+          .flatMap((block) => (block.content.kind === 'activities' ? block.content.data : []))
+          .find((item) => item.id === id)
+        if (!target || target.reasoning) return
+        target.reasoning = reasoning
+        const entries = current.window.entries.map((entry) =>
+          entry.data.kind === 'activity' && entry.data.activity.id === id
+            ? { ...entry, data: { ...entry.data, activity: { ...entry.data.activity, reasoning } } }
+            : entry,
+        )
+        state$.live = ref({ ...current, session, window: { ...current.window, entries } })
+      } catch (cause) {
+        if (visit === currentVisit && snapshotGeneration === request)
+          state$.error = cause instanceof Error ? cause.message : 'Could not load reasoning.'
+      } finally {
+        if (visit === currentVisit && snapshotGeneration === request) state$.loadingPayload = null
+      }
+      return
+    }
     await morePayload(client, id, field)
   }
 

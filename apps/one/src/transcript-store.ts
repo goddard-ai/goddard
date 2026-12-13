@@ -2,6 +2,7 @@ import type { WakuClient } from '@waku/client'
 import { proxy, readonly } from 'onyxia/valtio'
 import { readEarlierTranscript, readSavedTranscript, type SavedTranscript } from './transcript-data'
 import { utf8Length } from './utf8'
+import { readReasoningPayload } from './reasoning-payload'
 
 type TranscriptState = {
   taskId: string | null
@@ -16,7 +17,7 @@ type TranscriptState = {
   moreActivity(
     client: WakuClient,
     activityId: string,
-    field: 'arguments' | 'output' | 'detail',
+    field: 'arguments' | 'output' | 'detail' | 'reasoning',
   ): Promise<void>
   retry(client: WakuClient): Promise<void>
   clear(): void
@@ -176,7 +177,7 @@ export function createTranscriptStore() {
   async function moreActivity(
     client: WakuClient,
     activityId: string,
-    field: 'arguments' | 'output' | 'detail',
+    field: 'arguments' | 'output' | 'detail' | 'reasoning',
   ) {
     const data = state$.data
     const taskId = state$.taskId
@@ -186,6 +187,31 @@ export function createTranscriptStore() {
     )
     if (!entry || entry.data.kind !== 'activity') return
     const descriptor = entry.data.payloads.find((item) => item.field === field)
+    if (field === 'reasoning') {
+      if (!descriptor?.available || entry.data.activity.reasoning) return
+      const request = generation
+      state$.loadingPayload = activityId
+      state$.error = null
+      try {
+        const reasoning = await readReasoningPayload(client, taskId, activityId, descriptor)
+        const current = state$.data
+        if (request !== generation || current?.kind !== 'window') return
+        const target = current.window.entries.find(
+          (item) => item.data.kind === 'activity' && item.data.activity.id === activityId,
+        )
+        if (
+          target?.data.kind === 'activity' &&
+          !target.data.activity.reasoning &&
+          target.data.payloads.find((item) => item.field === 'reasoning')?.revision === descriptor.revision
+        ) target.data.activity.reasoning = reasoning
+      } catch (cause) {
+        if (request === generation)
+          state$.error = cause instanceof Error ? cause.message : 'Could not load reasoning.'
+      } finally {
+        if (request === generation) state$.loadingPayload = null
+      }
+      return
+    }
     const initial = entry.data.activity[field] ?? ''
     const offset = utf8Length(initial)
     if (!descriptor?.available || offset >= descriptor.bytes) return

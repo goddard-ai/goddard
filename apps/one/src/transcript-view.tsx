@@ -96,7 +96,7 @@ export function TranscriptView({
   error: string | null
   onRetry: () => void
   onMoreMessage: (id: string) => void
-  onMoreActivity: (id: string, field: 'arguments' | 'output' | 'detail') => void
+  onMoreActivity: (id: string, field: 'arguments' | 'output' | 'detail' | 'reasoning') => void
   loadingPayload: string | null
   refreshing: boolean
   initialPosition?: TranscriptPosition
@@ -218,6 +218,17 @@ export function TranscriptView({
                               <pre>{activity.reasoning.content}</pre>
                             </div>
                           )}
+                          {!activity.reasoning && payloads.some((item) => item.field === 'reasoning') &&
+                            (payloads.some((item) => item.field === 'reasoning' && item.available && !item.truncated) ? (
+                              <button
+                                className="retry-button"
+                                type="button"
+                                disabled={disablePaging || refreshing || loadingPayload !== null}
+                                onClick={() => onMoreActivity(activity.id, 'reasoning')}
+                              >
+                                {loadingPayload === activity.id ? 'Loading…' : 'Load reasoning'}
+                              </button>
+                            ) : <div>Reasoning is unavailable.</div>)}
                           {sections.map((section) => (
                             <div className="activity-detail" key={section.kind}>
                               {section.label && <div>{section.label}</div>}
