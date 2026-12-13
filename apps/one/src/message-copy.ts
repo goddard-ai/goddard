@@ -116,7 +116,7 @@ export function assistantCopies(data: SavedTranscript): Map<string, string> {
     const answer = turnEntries.slice(answerStart)
     const parts = answer.flatMap((entry) => (entry.data.kind === 'message' ? [entry.data] : []))
     const last = parts.at(-1)?.message
-    if (!last || last.streaming || !parts.length) continue
+    if (!last || parts.some(({ message }) => message.streaming)) continue
     if (hasMoreBefore && answerStart === 0 && !group.hasPrompt) continue
     if (hasMoreAfter && group.lastIndex === entries.length - 1) continue
     if (
@@ -124,9 +124,13 @@ export function assistantCopies(data: SavedTranscript): Map<string, string> {
         ({ message, payloads }) => {
           const field = message.display_content != null ? 'displayContent' : 'content'
           const text = message.display_content ?? message.content
+          const payload = payloads.find((item) => item.field === field)
           return (
             payloads.some((item) => item.field === 'atoms') ||
-            (payloads.find((item) => item.field === field)?.bytes ?? 0) > utf8Length(text)
+            Boolean(
+              payload &&
+                (payload.available === false || payload.truncated || payload.bytes > utf8Length(text)),
+            )
           )
         },
       )
