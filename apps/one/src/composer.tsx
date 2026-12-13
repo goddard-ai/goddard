@@ -7,6 +7,7 @@ import { createButton } from 'onyxia/pandacss'
 import type { createComposerDraftStore } from './composer-draft-store'
 import { AttachmentPreview } from './attachment-preview'
 import { PromptDeliveryUncertainError } from './send-prompt'
+import { importPastedImages } from './attachments'
 
 type Store = ReturnType<typeof createComposerDraftStore>
 
@@ -220,6 +221,28 @@ export function Composer({
           value={slot?.draft.text ?? ''}
           readOnly={!editable}
           placeholder="Message…"
+          onPaste={(event) => {
+            const images = Array.from(event.clipboardData?.files ?? []).filter((file) =>
+              file.type.startsWith('image/'),
+            )
+            if (!images.length) return
+            event.preventDefault()
+            if (!editable || !client?.connected || picking) return
+            const currentClient = client
+            setPicking(true)
+            setSendError(null)
+            void importPastedImages(currentClient, images)
+              .then((attachments) => {
+                if (!currentClient.connected) throw new Error('The daemon connection changed.')
+                const current = store.drafts[draftTarget.id]?.draft.attachments ?? []
+                store.setAttachments(draftTarget, [...current, ...attachments])
+                void store.save(draftTarget).catch(() => {})
+              })
+              .catch((cause) =>
+                setSendError(cause instanceof Error ? cause.message : 'Could not attach images.'),
+              )
+              .finally(() => setPicking(false))
+          }}
           onKeyDown={(event) => {
             if (
               event.key !== 'Enter' ||
