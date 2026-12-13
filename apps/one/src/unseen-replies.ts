@@ -4,9 +4,11 @@ import { proxy, readonly } from 'onyxia/valtio'
 const key = 'goddard.one.unseen-replies.v1'
 type State = {
   watermarks: Record<string, number>
+  manualVersions: Record<string, number>
   setDaemon(address: string): void
   seed(sessions: readonly AgentSession[]): void
   markSeen(session: AgentSession): void
+  markUnread(session: AgentSession): void
 }
 
 /** Per-daemon reply watermarks; history present on first connection is read. */
@@ -20,7 +22,14 @@ export function createUnseenReplies() {
   } catch {
     /* Disposable local preferences may be malformed. */
   }
-  const state$ = proxy<State>({ watermarks: {}, setDaemon, seed, markSeen })
+  const state$ = proxy<State>({
+    watermarks: {},
+    manualVersions: {},
+    setDaemon,
+    seed,
+    markSeen,
+    markUnread,
+  })
   function persist() {
     try {
       globalThis.localStorage?.setItem(key, JSON.stringify(all))
@@ -31,6 +40,7 @@ export function createUnseenReplies() {
   function setDaemon(next: string) {
     if (address === next) return
     address = next
+    state$.manualVersions = {}
     firstContact = !Object.prototype.hasOwnProperty.call(all, next)
     const stored = all[next]
     state$.watermarks =
@@ -58,6 +68,13 @@ export function createUnseenReplies() {
     all[address] = { ...state$.watermarks }
     persist()
   }
+  function markUnread(session: AgentSession) {
+    if (!address) return
+    state$.watermarks[session.id] = -1
+    state$.manualVersions[session.id] = (state$.manualVersions[session.id] ?? 0) + 1
+    all[address] = { ...state$.watermarks }
+    persist()
+  }
   return readonly(state$)
 }
 
@@ -66,5 +83,8 @@ export function hasUnseenReply(
   watermarks: Readonly<Record<string, number>>,
 ) {
   const seen = watermarks[session.id]
-  return seen !== undefined && session.last_reply_at != null && session.last_reply_at > seen
+  return (
+    seen === -1 ||
+    (seen !== undefined && session.last_reply_at != null && session.last_reply_at > seen)
+  )
 }

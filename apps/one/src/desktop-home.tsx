@@ -82,6 +82,7 @@ function TaskRow({
   onSelect,
   onRename,
   onCopyDirectory,
+  onMarkUnread,
 }: {
   task: AgentSession
   selected: boolean
@@ -89,6 +90,7 @@ function TaskRow({
   onSelect: () => void
   onRename: (title: string) => Promise<void>
   onCopyDirectory: () => void
+  onMarkUnread: () => void
 }) {
   const title = taskTitle(task.title, task.auto_title)
   const status = taskStatusLabel(task.status, unread)
@@ -197,6 +199,25 @@ function TaskRow({
             </g>
           </svg>
           Rename
+        </ContextMenu.Item>
+        <ContextMenu.Item className={styles.taskMenuItem} onClick={onMarkUnread}>
+          <svg
+            width="14"
+            height="14"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="m2 2 20 20" />
+            <path d="M6.71 6.71C4.83 7.85 3.34 9.67 2.5 12c1.73 4.39 5.42 7 9.5 7 1.66 0 3.24-.43 4.62-1.21" />
+            <path d="M10.73 5.08A9.72 9.72 0 0 1 12 5c4.08 0 7.77 2.61 9.5 7a11.2 11.2 0 0 1-1.8 3.06" />
+            <path d="M14.12 14.12a3 3 0 1 1-4.24-4.24" />
+          </svg>
+          Mark as unread
         </ContextMenu.Item>
         <ContextMenu.Item className={styles.taskMenuItem} onClick={onCopyDirectory}>
           <svg
@@ -694,9 +715,15 @@ export default function Home() {
       if (timer !== undefined) clearTimeout(timer)
       timer = undefined
       if (!active || document.visibilityState !== 'visible') return
+      const manualVersion = unseen$.manualVersions[selectedTask.id] ?? 0
       timer = setTimeout(
         () => {
-          if (active && document.visibilityState === 'visible') unseen$.markSeen(selectedTask)
+          if (
+            active &&
+            document.visibilityState === 'visible' &&
+            (unseen$.manualVersions[selectedTask.id] ?? 0) === manualVersion
+          )
+            unseen$.markSeen(selectedTask)
         },
         Math.min(desktopPreferences.taskReadDelaySeconds * 1000, 2_147_483_647),
       )
@@ -961,6 +988,7 @@ export default function Home() {
                         unread={hasUnseenReply(task, unseen.watermarks)}
                         onRename={(title) => renameTask(task, title)}
                         onCopyDirectory={() => copyTaskDirectory(task)}
+                        onMarkUnread={() => unseen$.markUnread(task)}
                         onSelect={() => {
                           navigationVersion.current++
                           setSelectedTaskId(task.id)
@@ -1017,6 +1045,7 @@ export default function Home() {
                       unread={hasUnseenReply(task, unseen.watermarks)}
                       onRename={(title) => renameTask(task, title)}
                       onCopyDirectory={() => copyTaskDirectory(task)}
+                      onMarkUnread={() => unseen$.markUnread(task)}
                       onSelect={() => {
                         navigationVersion.current++
                         setSelectedTaskId(task.id)
