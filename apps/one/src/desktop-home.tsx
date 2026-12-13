@@ -478,6 +478,23 @@ export default function Home() {
     }
   }
 
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        !event.metaKey || event.ctrlKey || event.altKey || event.shiftKey ||
+        event.isComposing || event.key.toLowerCase() !== 'n' ||
+        phase !== 'connected' || !connectedClient || projectPickerOpen
+      ) return
+      event.preventDefault()
+      const project = projects.find((item) => item.id === selectedTask?.project_id)
+      if (project && !isProjectlessPath(project.path, taskState?.projectlessRoot))
+        startDraft(project.id)
+      else void startProjectless()
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  })
+
   return (
     <main className="workspace">
       <aside className="sidebar" aria-label="Workspace">
