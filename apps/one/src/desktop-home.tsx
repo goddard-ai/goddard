@@ -814,9 +814,19 @@ export default function Home() {
         )}
         {userInput ? (
           <UserInputCard
-            key={`${selectedTaskId}:${userInput.requestId}`}
+            key={JSON.stringify([
+              daemonIdentity,
+              selectedTaskId,
+              live.runtimeId,
+              userInput.requestId,
+            ])}
             input={userInput}
-            draftKey={`${selectedTaskId}:${userInput.requestId}`}
+            draftKey={JSON.stringify([
+              daemonIdentity,
+              selectedTaskId,
+              live.runtimeId,
+              userInput.requestId,
+            ])}
             drafts={inputDrafts.current}
             onSubmit={live$.respondUserInput}
             supportsActions={

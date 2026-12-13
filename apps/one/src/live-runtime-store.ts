@@ -21,6 +21,7 @@ import { readActivityPatch } from './reasoning-payload'
 
 type LiveState = {
   taskId: string | null
+  runtimeId: string | null
   live: LiveTranscript | null
   error: string | null
   permission: PendingPermission | null
@@ -54,6 +55,7 @@ export function createLiveRuntimeStore(onSettled: () => void) {
   let connection: { client: WakuClient; taskId: string; runtimeId: string } | undefined
   const state$ = proxy<LiveState>({
     taskId: null,
+    runtimeId: null,
     live: null,
     error: null,
     permission: null,
@@ -125,7 +127,12 @@ export function createLiveRuntimeStore(onSettled: () => void) {
           .flatMap((block) => (block.content.kind === 'activities' ? block.content.data : []))
           .find((item) => item.id === id)
         if (!initialActivity) return
-        const property = field === 'fileChanges' ? 'file_changes' : field === 'imageUrls' ? 'image_urls' : 'reasoning'
+        const property =
+          field === 'fileChanges'
+            ? 'file_changes'
+            : field === 'imageUrls'
+              ? 'image_urls'
+              : 'reasoning'
         const initial = JSON.stringify(initialActivity[property])
         const patch = await readActivityPatch(client, live.session.id, id, descriptor, field)
         const current = state$.live
@@ -353,6 +360,7 @@ export function createLiveRuntimeStore(onSettled: () => void) {
     observer = undefined
     connection = undefined
     state$.taskId = null
+    state$.runtimeId = null
     state$.live = null
     state$.error = null
     state$.permission = null
@@ -377,6 +385,7 @@ export function createLiveRuntimeStore(onSettled: () => void) {
         state$.loadingEarlier = false
         state$.loadingPayload = null
         connection = { client, taskId: task.id, runtimeId: event.runtimeId }
+        state$.runtimeId = event.runtimeId
         state$.permission = null
         state$.daemonRequest = null
         state$.userInput = null
