@@ -9,7 +9,14 @@ import {
   type WakuClient,
 } from '@waku/client'
 
-export class PromptDeliveryUncertainError extends Error {}
+export class PromptDeliveryUncertainError extends Error {
+  constructor(
+    message: string,
+    readonly messageId: string,
+  ) {
+    super(message)
+  }
+}
 
 /** Start or attach the selected task's runtime and submit an ordinary text turn. */
 export async function sendPrompt(
@@ -172,6 +179,7 @@ export async function sendPrompt(
   // clients recognize the same message and turn when its event is delivered.
   await observe()
   let response
+  const messageId = prepared?.messageId ?? queued?.id ?? crypto.randomUUID()
   try {
     response = await client.request(
       {
@@ -179,7 +187,7 @@ export async function sendPrompt(
         configuration: queued?.configuration ?? promptConfigurationForSession(task),
         prompt,
         turnId: prepared?.turnId ?? crypto.randomUUID(),
-        messageId: prepared?.messageId ?? queued?.id ?? crypto.randomUUID(),
+        messageId,
         hidden: false,
         attachments: queued?.attachments ?? attachments,
         presentation: queued
@@ -200,6 +208,7 @@ export async function sendPrompt(
     const reason = cause instanceof Error ? cause.message : 'Connection failed.'
     throw new PromptDeliveryUncertainError(
       `${reason} The message may have been accepted; check the task before sending again.`,
+      messageId,
     )
   }
   if (response.type !== 'ack') throw new Error('The daemon did not acknowledge the message.')

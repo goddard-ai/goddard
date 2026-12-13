@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from 'react'
 import { createButton } from 'onyxia/pandacss'
 import type { createComposerDraftStore } from './composer-draft-store'
 import { AttachmentPreview } from './attachment-preview'
+import { PromptDeliveryUncertainError } from './send-prompt'
 
 type Store = ReturnType<typeof createComposerDraftStore>
 
@@ -42,6 +43,7 @@ export function Composer({
   const [sendError, setSendError] = useState<string | null>(null)
   const [stopping, setStopping] = useState(false)
   const [picking, setPicking] = useState(false)
+  const [checkingDelivery, setCheckingDelivery] = useState(false)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const input = useRef<HTMLElement | null>(null)
   useEffect(() => {
@@ -52,6 +54,7 @@ export function Composer({
   }, [focusRequest])
   const draftTarget = draftProjectId ? { id: `new:${draftProjectId}`, draftProjectId } : task
   const slot = state.drafts[draftTarget.id]
+  const uncertain = state.uncertain[task.id]
   const rich = Boolean(slot?.draft.annotations?.length)
   const editable =
     (state.status === 'ready' || state.status === 'disabled' || state.status === 'offline') && !rich
@@ -84,6 +87,7 @@ export function Composer({
       (!slot.draft.text?.trim() && !slot.draft.attachments?.length) ||
       !editable ||
       !client?.connected ||
+      uncertain ||
       sending ||
       picking
     )
@@ -97,6 +101,8 @@ export function Composer({
       await send(task, text, attachments, steer)
       store.clearSubmitted(draftTarget, version)
     } catch (cause) {
+      if (cause instanceof PromptDeliveryUncertainError && !draftProjectId)
+        store.markUncertain(task.id, cause.messageId, version)
       setSendError(cause instanceof Error ? cause.message : 'Could not send the message.')
     } finally {
       store.endSend(task.id)
@@ -182,6 +188,38 @@ export function Composer({
             {sendError}
           </div>
         )}
+        {uncertain && (
+          <div className={styles.status} role="status">
+            The message may have been accepted. Check the task before sending again.{' '}
+            <button
+              className="retry-button"
+              type="button"
+              disabled={!client?.connected || checkingDelivery}
+              onClick={() => {
+                if (!client?.connected || checkingDelivery) return
+                setCheckingDelivery(true)
+                void client
+                  .request({ type: 'hydrateSession', sessionId: task.id })
+                  .then((response) => {
+                    if (response.type !== 'session' || response.session?.id !== task.id)
+                      throw new Error('Could not check the task.')
+                    if (!response.session.messages.some((item) => item.id === uncertain.messageId))
+                      throw new Error('Delivery is still uncertain. Check again later.')
+                    store.resolveUncertain(draftTarget)
+                    setSendError(null)
+                  })
+                  .catch((cause) =>
+                    setSendError(
+                      cause instanceof Error ? cause.message : 'Could not check the task.',
+                    ),
+                  )
+                  .finally(() => setCheckingDelivery(false))
+              }}
+            >
+              {checkingDelivery ? 'Checking…' : 'Check task'}
+            </button>
+          </div>
+        )}
         <div className={styles.actions}>
           <SendButton
             type="button"
@@ -246,6 +284,7 @@ export function Composer({
             disabled={
               !editable ||
               !client?.connected ||
+              !!uncertain ||
               sending ||
               picking ||
               (!slot?.draft.text?.trim() && !slot?.draft.attachments?.length)

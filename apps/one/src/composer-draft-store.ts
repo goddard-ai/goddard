@@ -16,6 +16,7 @@ type DraftState = {
   error: string | null
   drafts: Record<string, Slot>
   sending: Record<string, boolean>
+  uncertain: Record<string, { messageId: string; draftVersion: number }>
   setClient(client: WakuClient | null): void
   load(): Promise<void>
   edit(task: Task, text: string): void
@@ -24,6 +25,8 @@ type DraftState = {
   save(task: Task): Promise<void>
   beginSend(taskId: string): boolean
   endSend(taskId: string): void
+  markUncertain(taskId: string, messageId: string, draftVersion: number): void
+  resolveUncertain(task: Task): void
 }
 
 /** Owns drafts for one daemon connection; the caller owns the save cadence. */
@@ -38,6 +41,7 @@ export function createComposerDraftStore(initialClient: WakuClient | null = null
     error: null,
     drafts: {},
     sending: {},
+    uncertain: {},
     setClient,
     load,
     edit,
@@ -46,6 +50,8 @@ export function createComposerDraftStore(initialClient: WakuClient | null = null
     save,
     beginSend,
     endSend,
+    markUncertain,
+    resolveUncertain,
   })
 
   function beginSend(taskId: string): boolean {
@@ -56,6 +62,17 @@ export function createComposerDraftStore(initialClient: WakuClient | null = null
 
   function endSend(taskId: string) {
     delete state$.sending[taskId]
+  }
+
+  function markUncertain(taskId: string, messageId: string, draftVersion: number) {
+    state$.uncertain[taskId] = { messageId, draftVersion }
+  }
+
+  function resolveUncertain(task: Task) {
+    const pending = state$.uncertain[task.id]
+    if (!pending) return
+    delete state$.uncertain[task.id]
+    clearSubmitted(task, pending.draftVersion)
   }
 
   function setClient(next: WakuClient | null) {
