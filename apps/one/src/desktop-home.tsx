@@ -16,7 +16,7 @@ import {
 import { ProcessInfo } from 'one/macos/Foundation'
 import { NSApplication } from 'one/macos/AppKit'
 import { One } from 'one'
-import { Input } from 'one/ui'
+import { ContextMenu, Input } from 'one/ui'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSnapshot } from 'onyxia/valtio'
 import { createTranscriptStore } from './transcript-store'
@@ -81,12 +81,14 @@ function TaskRow({
   unread,
   onSelect,
   onRename,
+  onCopyDirectory,
 }: {
   task: AgentSession
   selected: boolean
   unread: boolean
   onSelect: () => void
   onRename: (title: string) => Promise<void>
+  onCopyDirectory: () => void
 }) {
   const title = taskTitle(task.title, task.auto_title)
   const status = taskStatusLabel(task.status, unread)
@@ -150,26 +152,69 @@ function TaskRow({
       </div>
     )
   return (
-    <button
-      type="button"
-      className={`task-row ${styles.taskRow}`}
-      data-testid="task-row"
-      aria-current={selected ? 'true' : undefined}
-      aria-label={status ? `${title}, ${status}` : title}
-      onClick={(event) => {
-        onSelect()
-        if (event.detail === 2) beginRename()
-      }}
-      onKeyDown={(event) => {
-        if (event.key === 'F2') {
-          event.preventDefault()
-          beginRename()
-        }
-      }}
-    >
-      <span className={styles.taskTitle}>{title}</span>
-      <TaskStatus status={task.status} unread={unread} />
-    </button>
+    <ContextMenu.Root>
+      <ContextMenu.Trigger>
+        <button
+          type="button"
+          className={`task-row ${styles.taskRow}`}
+          data-testid="task-row"
+          aria-current={selected ? 'true' : undefined}
+          aria-label={status ? `${title}, ${status}` : title}
+          onClick={(event) => {
+            onSelect()
+            if (event.detail === 2) beginRename()
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'F2') {
+              event.preventDefault()
+              beginRename()
+            }
+          }}
+        >
+          <span className={styles.taskTitle}>{title}</span>
+          <TaskStatus status={task.status} unread={unread} />
+        </button>
+      </ContextMenu.Trigger>
+      <ContextMenu.Popup className={styles.taskMenu}>
+        <ContextMenu.Item
+          className={styles.taskMenuItem}
+          onClick={beginRename}
+          disabled={!!task.boss_managed}
+        >
+          <svg
+            width="14"
+            height="14"
+            viewBox="0 0 14 14"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.2"
+            strokeLinecap="round"
+            aria-hidden="true"
+          >
+            <g transform="translate(1.7999 1.7996)">
+              <path d="M9.97067244,2.50249341 C10.5431945,1.93011496 10.5433109,1.00198974 9.97093243,0.4294677 C9.39855399,-0.14305434 8.47042877,-0.143170755 7.89790672,0.429207679 L0.957833635,7.3708408 C0.837097052,7.49122357 0.747808099,7.63944323 0.6978279,7.80245032 L0.010892747,10.0655402 C-0.0164882603,10.1571638 0.00863515559,10.2564227 0.0763082152,10.3239872 C0.143981275,10.3915516 0.243280439,10.4165155 0.334859893,10.3889874 L2.59846982,9.70257223 C2.76132138,9.65304179 2.90952676,9.56429712 3.03007935,9.44412653 L9.97067244,2.50249341 Z" />
+              <line x1="6.76012162" y1="1.56023263" x2="8.84016751" y2="3.64027851" />
+            </g>
+          </svg>
+          Rename
+        </ContextMenu.Item>
+        <ContextMenu.Item className={styles.taskMenuItem} onClick={onCopyDirectory}>
+          <svg
+            width="14"
+            height="14"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            aria-hidden="true"
+          >
+            <rect width="14" height="14" x="8" y="8" rx="2" />
+            <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+          </svg>
+          Copy working directory
+        </ContextMenu.Item>
+      </ContextMenu.Popup>
+    </ContextMenu.Root>
   )
 }
 
@@ -269,10 +314,7 @@ export default function Home() {
   }, [notificationTarget, connectedClient, taskState])
   const inputDrafts = useRef(new Map<string, InputDraft>())
   const preparedDrafts = useRef(
-    new Map<
-      string,
-      ReturnType<typeof prepareNewTask> & { saved: boolean; uncertain: boolean }
-    >(),
+    new Map<string, ReturnType<typeof prepareNewTask> & { saved: boolean; uncertain: boolean }>(),
   )
   const [uncertainTaskIds, setUncertainTaskIds] = useState<Set<string>>(() => new Set())
   const [error, setError] = useState<string | null>(
@@ -317,16 +359,26 @@ export default function Home() {
     else root.dataset.theme = desktopPreferences.themeMode
     root.dataset.lightPalette = desktopPreferences.lightPalette
     root.dataset.darkPalette = desktopPreferences.darkPalette
-  }, [desktopPreferences.themeMode, desktopPreferences.lightPalette, desktopPreferences.darkPalette])
+  }, [
+    desktopPreferences.themeMode,
+    desktopPreferences.lightPalette,
+    desktopPreferences.darkPalette,
+  ])
 
   useEffect(() => {
     const style = document.documentElement?.style
     if (!style) return
     if (desktopPreferences.uiFontFamily)
-      style.setProperty('--ui-font-family', `${JSON.stringify(desktopPreferences.uiFontFamily)}, -apple-system, sans-serif`)
+      style.setProperty(
+        '--ui-font-family',
+        `${JSON.stringify(desktopPreferences.uiFontFamily)}, -apple-system, sans-serif`,
+      )
     else style.removeProperty('--ui-font-family')
     if (desktopPreferences.codeFontFamily)
-      style.setProperty('--code-font-family', `${JSON.stringify(desktopPreferences.codeFontFamily)}, monospace`)
+      style.setProperty(
+        '--code-font-family',
+        `${JSON.stringify(desktopPreferences.codeFontFamily)}, monospace`,
+      )
     else style.removeProperty('--code-font-family')
   }, [desktopPreferences.uiFontFamily, desktopPreferences.codeFontFamily])
 
@@ -641,12 +693,13 @@ export default function Home() {
       }
       if (timer !== undefined) clearTimeout(timer)
       timer = undefined
-      if (!active || document.visibilityState !== 'visible')
-        return
-      timer = setTimeout(() => {
-        if (active && document.visibilityState === 'visible')
-          unseen$.markSeen(selectedTask)
-      }, Math.min(desktopPreferences.taskReadDelaySeconds * 1000, 2_147_483_647))
+      if (!active || document.visibilityState !== 'visible') return
+      timer = setTimeout(
+        () => {
+          if (active && document.visibilityState === 'visible') unseen$.markSeen(selectedTask)
+        },
+        Math.min(desktopPreferences.taskReadDelaySeconds * 1000, 2_147_483_647),
+      )
     }
     updateVisit()
     document.addEventListener('visibilitychange', updateVisit)
@@ -765,10 +818,27 @@ export default function Home() {
       type: 'updateTaskMetadata',
       updates: [{ session_id: task.id, edit: { type: 'rename', title } }],
     })
-    if (response.type !== 'taskStateSaved' || !response.sessions.some((item) => item.id === task.id))
+    if (
+      response.type !== 'taskStateSaved' ||
+      !response.sessions.some((item) => item.id === task.id)
+    )
       throw new Error('The daemon did not save the task title.')
     if (connectedClientRef.current !== client) throw new Error('The daemon connection changed.')
     refreshWorkspace.current?.()
+  }
+
+  function copyTaskDirectory(task: AgentSession) {
+    const project = projects.find((item) => item.id === task.project_id)
+    const path = task.workspace?.kind === 'worktree' ? task.workspace.path : project?.path
+    if (!path) {
+      setWorkspaceError('The task working directory is unavailable.')
+      return
+    }
+    void One.Clipboard.setString(path)
+      .then((copied) => {
+        if (!copied) setWorkspaceError('Could not copy the task working directory.')
+      })
+      .catch(() => setWorkspaceError('Could not copy the task working directory.'))
   }
 
   useEffect(() => {
@@ -890,6 +960,7 @@ export default function Home() {
                         selected={selectedTaskId === task.id}
                         unread={hasUnseenReply(task, unseen.watermarks)}
                         onRename={(title) => renameTask(task, title)}
+                        onCopyDirectory={() => copyTaskDirectory(task)}
                         onSelect={() => {
                           navigationVersion.current++
                           setSelectedTaskId(task.id)
@@ -945,6 +1016,7 @@ export default function Home() {
                       selected={selectedTaskId === task.id}
                       unread={hasUnseenReply(task, unseen.watermarks)}
                       onRename={(title) => renameTask(task, title)}
+                      onCopyDirectory={() => copyTaskDirectory(task)}
                       onSelect={() => {
                         navigationVersion.current++
                         setSelectedTaskId(task.id)
