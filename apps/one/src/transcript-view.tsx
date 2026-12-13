@@ -107,6 +107,7 @@ export function TranscriptView({
   const revision = data.kind === 'window' ? data.window.revision : undefined
   const initial = useRef(initialPosition)
   const initialIndex = positionIndex(keys, initial.current, revision)
+  const [followTail, setFollowTail] = useState(initialIndex === undefined)
   const list = useRef<VirtualListHandle>(null)
   const restore = useRef<'pending' | 'scrolling' | 'done'>(
     initialIndex === undefined ? 'done' : 'pending',
@@ -124,6 +125,7 @@ export function TranscriptView({
     if (previousRevision.current !== revision) {
       previousRevision.current = revision
       restore.current = 'done'
+      setFollowTail(true)
       const saved = position.current
       const index =
         saved.kind === 'row' && saved.key.startsWith('message-') ? keys.indexOf(saved.key) : -1
@@ -144,6 +146,7 @@ export function TranscriptView({
     ) {
       restore.current = 'done'
       position.current = { kind: 'tail' }
+      setFollowTail(true)
     }
   }, [keys])
   const capture = useCallback(() => {
@@ -329,7 +332,7 @@ export function TranscriptView({
         renderItem={renderRow}
         estimatedRowHeight={80}
         initialIndex={initialIndex}
-        followEnd={initialIndex === undefined}
+        followEnd={followTail}
         onRange={({ first }) => {
           scroll.current.first = first
           capture()
@@ -354,7 +357,10 @@ export function TranscriptView({
         }}
         onScroll={(event) => {
           if (event.phase !== 'scroll') return
-          if (restore.current === 'scrolling') restore.current = 'done'
+          if (restore.current === 'scrolling') {
+            restore.current = 'done'
+            setFollowTail(true)
+          }
           scroll.current.y = event.offset.y
           scroll.current.followingEnd = event.followingEnd
           capture()
