@@ -1147,6 +1147,14 @@ export default function Home() {
     if (activeLive) followUps$.observeLive(activeLive.session)
   }, [activeLive, followUps$])
   const savedTranscript = transcript.taskId === selectedTaskId ? transcript.data : null
+  const steerPreviews = (
+    selectedTaskId ? (followUps.previews[selectedTaskId] ?? []) : []
+  ) as readonly QueuedMessage[]
+  const queuedPreviewIds = new Set(
+    (selectedTaskId ? (followUps.queues[selectedTaskId] ?? []) : [])
+      .filter((message) => steerPreviews.some((preview) => preview.id === message.id))
+      .map((message) => message.id),
+  )
   const transcriptMessageIds = new Set(
     activeLive
       ? activeLive.session.messages.map((message) => message.id)
@@ -1156,6 +1164,8 @@ export default function Home() {
             entry.data.kind === 'message' ? [entry.data.message.id] : [],
           ) ?? []),
   )
+  if (transcript.taskId === selectedTaskId && transcript.data && connectedClient && phase === 'connected' && !error)
+    for (const preview of steerPreviews) transcriptMessageIds.add(preview.id)
   const userInput =
     live.taskId === selectedTaskId ? (live.userInput as PendingUserInput | null) : null
   const permission =
@@ -1799,6 +1809,9 @@ export default function Home() {
                 : (transcript.data as SavedTranscript)
             }
             live={activeLive ?? undefined}
+            steerPreviews={steerPreviews}
+            removablePreviews={queuedPreviewIds}
+            onRemovePreview={(id) => followUps$.remove(selectedTask.id, id)}
             initialPosition={positions.current.get(selectedTaskId!)}
             onSavePosition={(position) => {
               positions.current.set(selectedTask.id, position)

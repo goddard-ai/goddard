@@ -12,6 +12,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { SavedTranscript } from './transcript-data'
 import { liveTranscriptRows, transcriptRows, type TranscriptRow } from './transcript-rows'
 import type { LiveTranscript } from './live-transcript'
+import type { QueuedMessage } from '@waku/client'
 import { utf8Length } from './utf8'
 import {
   assistantCopies,
@@ -93,6 +94,9 @@ export function TranscriptView({
   refreshing,
   initialPosition,
   onSavePosition,
+  steerPreviews = [],
+  removablePreviews,
+  onRemovePreview,
 }: {
   client: WakuClient | null
   data: SavedTranscript
@@ -111,8 +115,37 @@ export function TranscriptView({
   refreshing: boolean
   initialPosition?: TranscriptPosition
   onSavePosition: (position: TranscriptPosition) => void
+  steerPreviews?: readonly QueuedMessage[]
+  removablePreviews?: ReadonlySet<string>
+  onRemovePreview?: (id: string) => Promise<void>
 }) {
-  const rows = useMemo(() => (live ? liveTranscriptRows(live) : transcriptRows(data)), [data, live])
+  const [previewError, setPreviewError] = useState<string | null>(null)
+  const rows = useMemo(() => {
+    const result = live ? liveTranscriptRows(live) : transcriptRows(data)
+    const ids = new Set(result.map((row) => row.key))
+    for (const preview of steerPreviews) {
+      const key = `message-${preview.id}`
+      if (preview.hidden || ids.has(key)) continue
+      ids.add(key)
+      result.push({
+        kind: 'message',
+        key,
+        partial: false,
+        message: {
+          id: preview.id,
+          turn_id: null,
+          role: 'user',
+          content: preview.content,
+          display_content: preview.display_content,
+          atoms: preview.atoms,
+          attachments: preview.attachments,
+          created_at: preview.created_at,
+          streaming: false,
+        },
+      })
+    }
+    return result
+  }, [data, live, steerPreviews])
   const keys = useMemo(() => rows.map((row) => row.key), [rows])
   const revision = data.kind === 'window' ? data.window.revision : undefined
   const initial = useRef(initialPosition)
@@ -347,6 +380,25 @@ export function TranscriptView({
               ))}
             </div>
           )}
+          {removablePreviews?.has(row.message.id) && onRemovePreview && (
+            <button
+              type="button"
+              className="retry-button"
+              onClick={() => {
+                setPreviewError(null)
+                void onRemovePreview(row.message.id).catch((cause) =>
+                  setPreviewError(
+                    cause instanceof Error ? cause.message : 'Could not remove follow-up.',
+                  ),
+                )
+              }}
+            >
+              Remove
+            </button>
+          )}
+          {removablePreviews?.has(row.message.id) && previewError && (
+            <div role="alert">{previewError}</div>
+          )}
           {!row.message.streaming &&
             ((canCopyMessage(row.message, row.partial) &&
               row.payload?.available !== false &&
@@ -381,6 +433,9 @@ export function TranscriptView({
       responseCopies,
       refreshing,
       disablePaging,
+      removablePreviews,
+      onRemovePreview,
+      previewError,
     ],
   )
   const hasEarlier = data.kind === 'window' && data.window.hasMoreBefore
