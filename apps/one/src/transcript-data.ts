@@ -141,9 +141,14 @@ export async function readTranscriptAround(
     const data = await readSavedTranscript(client, sessionId)
     if (
       data.kind !== 'legacy' ||
-      !data.session.messages.some((message) => message.id === messageId)
+      (!data.session.messages.some((message) => message.id === messageId) &&
+        !data.session.transcript_blocks.some(
+          (block) =>
+            block.content.kind === 'activities' &&
+            block.content.data.some((activity) => activity.id === messageId),
+        ))
     )
-      throw new Error('The matching message is no longer available.')
+      throw new Error('The matching transcript entry is no longer available.')
     return data
   }
   const request = {
@@ -170,10 +175,12 @@ export async function readTranscriptAround(
     response.window.sessionId !== sessionId ||
     response.window.invalidCursor ||
     response.window.unchanged ||
-    !response.window.entries.some(
-      (entry) => entry.data.kind === 'message' && entry.data.message.id === messageId,
+    !response.window.entries.some((entry) =>
+      entry.data.kind === 'message'
+        ? entry.data.message.id === messageId
+        : entry.data.activity.id === messageId,
     )
   )
-    throw new Error('The matching message is no longer available.')
+    throw new Error('The matching transcript entry is no longer available.')
   return { kind: 'window', window: response.window }
 }

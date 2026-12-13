@@ -1,6 +1,7 @@
 import { css } from '../styled-system/css/index.mjs'
 
 export default {
+  mainPanel: css({ position: 'relative' }),
   sidebarSearch: css({
     display: 'flex',
     alignItems: 'center',

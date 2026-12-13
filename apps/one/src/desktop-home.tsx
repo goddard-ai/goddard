@@ -49,6 +49,7 @@ import { activateNewTask, newTask, prepareNewTask } from './new-task'
 import { createProjectlessProject, isProjectlessPath } from './projectless'
 import { ProjectPicker } from './project-picker'
 import { CommandPalette } from './command-palette'
+import { TranscriptFind } from './transcript-find'
 import { addProject } from './projects'
 import { createCheckpointCoordinator } from './checkpoint-coordinator'
 import { createUnseenReplies, hasUnseenReply } from './unseen-replies'
@@ -404,6 +405,7 @@ export default function Home() {
   const [projectlessPending, setProjectlessPending] = useState(false)
   const [projectPickerOpen, setProjectPickerOpen] = useState(false)
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false)
+  const [transcriptFindOpen, setTranscriptFindOpen] = useState(false)
   const [composerFocus, setComposerFocus] = useState<{ taskId: string; sequence: number } | null>(
     null,
   )
@@ -1195,6 +1197,24 @@ export default function Home() {
   }, [activeLive, followUps$])
   const savedTranscript = transcript.taskId === selectedTaskId ? transcript.data : null
   const visibleLive = activeLanding ? null : activeLive
+  const landingEntry =
+    activeLanding && savedTranscript?.kind === 'window'
+      ? savedTranscript.window.entries.find((entry) =>
+          entry.data.kind === 'message'
+            ? entry.data.message.id === activeLanding.messageId
+            : entry.data.activity.id === activeLanding.messageId,
+        )
+      : undefined
+  const landingActivityId =
+    landingEntry?.data.kind === 'activity' ? landingEntry.data.activity.id : undefined
+  const landingRowKey = activeLanding
+    ? landingActivityId
+      ? landingEntry?.blockIndex == null
+        ? `activity-${landingActivityId}`
+        : `block-${landingEntry.blockIndex}`
+      : `message-${activeLanding.messageId}`
+    : undefined
+
   const steerPreviews = (
     selectedTaskId ? (followUps.previews[selectedTaskId] ?? []) : []
   ) as readonly QueuedMessage[]
@@ -1582,6 +1602,34 @@ export default function Home() {
       })
       .catch(() => setWorkspaceError('Could not copy the task working directory.'))
   }
+
+  useEffect(() => {
+    setTranscriptFindOpen(false)
+  }, [selectedTaskId])
+
+  useEffect(() => {
+    const onKeyDown = (raw: Event) => {
+      const event = raw as unknown as KeyboardEvent
+      if (
+        event.metaKey &&
+        !event.altKey &&
+        !event.ctrlKey &&
+        !event.shiftKey &&
+        event.key.toLowerCase() === 'f' &&
+        !event.isComposing &&
+        selectedTaskId &&
+        connectedClient &&
+        !commandPaletteOpen &&
+        !projectPickerOpen &&
+        !imageViewerOpen
+      ) {
+        event.preventDefault()
+        setTranscriptFindOpen(true)
+      }
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [selectedTaskId, connectedClient, commandPaletteOpen, projectPickerOpen, imageViewerOpen])
 
   useEffect(() => {
     const onKeyDown = (raw: Event) => {
@@ -2054,7 +2102,7 @@ export default function Home() {
         </div>
       </aside>
 
-      <section aria-label="Task" className="main-panel">
+      <section aria-label="Task" className={`main-panel ${styles.mainPanel}`}>
         <header className="task-header">
           {selectedTask ? taskTitle(selectedTask.title, selectedTask.auto_title) : ''}
           {activeLanding && (
@@ -2070,6 +2118,21 @@ export default function Home() {
             </button>
           )}
         </header>
+        {transcriptFindOpen && selectedTask && connectedClient && (
+          <TranscriptFind
+            key={selectedTask.id}
+            client={connectedClient}
+            taskId={selectedTask.id}
+            onClose={() => setTranscriptFindOpen(false)}
+            onFind={(match) =>
+              setSearchLanding({
+                taskId: selectedTask.id,
+                messageId: match.entryId,
+                key: crypto.randomUUID(),
+              })
+            }
+          />
+        )}
         {selectedTask &&
         transcript.taskId === selectedTaskId &&
         transcript.targetMessage === (activeLanding?.messageId ?? null) &&
@@ -2086,12 +2149,22 @@ export default function Home() {
                 : (transcript.data as SavedTranscript)
             }
             live={visibleLive ?? undefined}
+            revealActivityId={landingActivityId}
+            revealActivityRow={landingActivityId ? landingRowKey : undefined}
             steerPreviews={steerPreviews}
             removablePreviews={queuedPreviewIds}
             onRemovePreview={(id) => followUps$.remove(selectedTask.id, id)}
             initialPosition={
               activeLanding
-                ? { kind: 'row', key: `message-${activeLanding.messageId}`, viewOffset: 0 }
+                ? {
+                    kind: 'row',
+                    key: landingRowKey!,
+                    viewOffset: 0,
+                    revision:
+                      savedTranscript?.kind === 'window'
+                        ? savedTranscript.window.revision
+                        : undefined,
+                  }
                 : positions.current.get(selectedTaskId!)
             }
             onSavePosition={(position) => {
@@ -2374,7 +2447,12 @@ export default function Home() {
             client={connectedClient}
             enterSteers={desktopPreferences.enterSteers}
             escapeBlocked={Boolean(
-              userInput || permission || imageViewerOpen || projectPickerOpen || commandPaletteOpen,
+              userInput ||
+              permission ||
+              imageViewerOpen ||
+              projectPickerOpen ||
+              commandPaletteOpen ||
+              transcriptFindOpen,
             )}
             key={selectedTask.id}
             task={selectedTask}

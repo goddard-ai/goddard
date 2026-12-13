@@ -97,6 +97,8 @@ export function TranscriptView({
   steerPreviews = [],
   removablePreviews,
   onRemovePreview,
+  revealActivityId,
+  revealActivityRow,
 }: {
   client: WakuClient | null
   data: SavedTranscript
@@ -118,6 +120,8 @@ export function TranscriptView({
   steerPreviews?: readonly QueuedMessage[]
   removablePreviews?: ReadonlySet<string>
   onRemovePreview?: (id: string) => Promise<void>
+  revealActivityId?: string
+  revealActivityRow?: string
 }) {
   const [previewError, setPreviewError] = useState<string | null>(null)
   const rows = useMemo(() => {
@@ -209,7 +213,14 @@ export function TranscriptView({
     () => (live ? liveAssistantCopies(live) : assistantCopies(data)),
     [data, live],
   )
-  const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
+  const [expanded, setExpanded] = useState<Set<string>>(
+    () =>
+      new Set(
+        revealActivityId && revealActivityRow
+          ? [revealActivityRow, `item-${revealActivityId}`]
+          : [],
+      ),
+  )
   const attemptedActivityPayloads = useRef(new Set<string>())
   useEffect(() => {
     if (disablePaging || refreshing || loadingPayload !== null) return
