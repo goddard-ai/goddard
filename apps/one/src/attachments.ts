@@ -52,15 +52,15 @@ export async function importNativeClipboardImage(client: WakuClient): Promise<Me
   return [await importEncoded(client, 'image.png', 'image/png', match[1]!)]
 }
 
-/** Import images from an explicit clipboard paste into the daemon's attachment store. */
-export async function importPastedImages(
+/** Import files from an explicit clipboard paste into the daemon's attachment store. */
+export async function importPastedFiles(
   client: WakuClient,
   files: readonly File[],
 ): Promise<MessageAttachment[]> {
   const attachments: MessageAttachment[] = []
   for (const file of files) {
-    const extension = file.type === 'image/jpeg' ? 'jpg' : file.type.split('/')[1] || 'png'
-    const name = file.name || `image.${extension.replace(/[^a-z0-9]/gi, '') || 'png'}`
+    const extension = file.type === 'image/jpeg' ? 'jpg' : file.type.split('/')[1] || 'bin'
+    const name = file.name || `attachment.${extension.replace(/[^a-z0-9]/gi, '') || 'bin'}`
     if (file.size > maxBytes) throw new Error(`${name} is too large to attach.`)
     attachments.push(
       await importBytes(client, name, file.type, new Uint8Array(await file.arrayBuffer())),

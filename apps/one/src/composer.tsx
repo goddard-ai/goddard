@@ -7,7 +7,7 @@ import { createButton } from 'onyxia/pandacss'
 import type { createComposerDraftStore } from './composer-draft-store'
 import { AttachmentPreview } from './attachment-preview'
 import { PromptDeliveryUncertainError } from './send-prompt'
-import { importNativeClipboardImage, importPastedImages } from './attachments'
+import { importNativeClipboardImage, importPastedFiles } from './attachments'
 import { clipboardHasImageWithoutText } from './clipboard.macos'
 
 type Store = ReturnType<typeof createComposerDraftStore>
@@ -186,7 +186,7 @@ export function Composer({
         void store.save(draftTarget).catch(() => {})
       })
       .catch((cause) =>
-        setSendError(cause instanceof Error ? cause.message : 'Could not attach images.'),
+        setSendError(cause instanceof Error ? cause.message : 'Could not attach files.'),
       )
       .finally(() => setPicking(false))
   }
@@ -241,12 +241,10 @@ export function Composer({
           placeholder="Message…"
           onPaste={(event) => {
             if (event.clipboardData?.getData('text/plain')) return
-            const images = Array.from(event.clipboardData?.files ?? []).filter((file) =>
-              file.type.startsWith('image/'),
-            )
-            if (!images.length) return
+            const files = Array.from(event.clipboardData?.files ?? [])
+            if (!files.length) return
             event.preventDefault()
-            attachPasted((current) => importPastedImages(current, images))
+            attachPasted((current) => importPastedFiles(current, files))
           }}
           onKeyDown={(event) => {
             if (
