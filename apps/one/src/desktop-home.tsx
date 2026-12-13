@@ -33,6 +33,7 @@ import {
   sidebarTaskDormant,
   sidebarTaskVisible,
 } from './sidebar-tasks'
+import { readSidebarFolds, writeSidebarFolds } from './sidebar-folds'
 import { readMacSidebarPreferences } from './sidebar-preferences.macos'
 import type { InputDraft } from './attention-card'
 import { useImageViewerOpen } from './image-viewer'
@@ -349,7 +350,8 @@ export default function Home() {
     'last_updated',
   )
   const [sidebarGrouping, setSidebarGrouping] = useState<'date' | 'project'>('date')
-  const [dormantCollapsed, setDormantCollapsed] = useState(true)
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set(['dormant']))
+  const dormantCollapsed = collapsedGroups.has('dormant')
   const [olderExpanded, setOlderExpanded] = useState({ pinned: false, dormant: false })
   const revealedSelection = useRef<string | null>(null)
   const [projectReveals, setProjectReveals] = useState<
@@ -477,7 +479,7 @@ export default function Home() {
     const sidebar = readMacSidebarPreferences()
     setSidebarOrdering(sidebar.ordering)
     setSidebarGrouping(sidebar.grouping)
-    setDormantCollapsed(sidebar.dormantCollapsed)
+    setCollapsedGroups(new Set(readSidebarFolds(daemonIdentity, sidebar.collapsedGroups)))
   }, [])
 
   useEffect(() => {
@@ -868,6 +870,28 @@ export default function Home() {
     ),
   }))
 
+  function setGroupCollapsed(group: string, collapsed: boolean) {
+    setCollapsedGroups((current) => {
+      if (current.has(group) === collapsed) return current
+      const next = new Set(current)
+      if (collapsed) next.add(group)
+      else next.delete(group)
+      writeSidebarFolds(daemonIdentity, [...next])
+      return next
+    })
+    if (collapsed) {
+      if (group === 'pinned' || group === 'dormant')
+        setOlderExpanded((current) => ({ ...current, [group]: false }))
+      const key = group.startsWith('project:') ? group.slice(8) : group
+      if (group.startsWith('project:') || group === 'projectless')
+        setProjectReveals((current) => {
+          const next = { ...current }
+          delete next[key]
+          return next
+        })
+    }
+  }
+
   function projectRows(key: string, tasks: readonly AgentSession[]) {
     const candidates = tasks.filter(
       (task) => !draftTasks[task.id] && (task.pinned_at == null || isDormant(task)),
@@ -927,7 +951,7 @@ export default function Home() {
     if (sidebarGrouping === 'date') {
       revealedSelection.current = selection
       if (isDormant(selected)) {
-        setDormantCollapsed(false)
+        setGroupCollapsed('dormant', false)
         if (!dormantTasks.some((task) => task.id === selected.id))
           setOlderExpanded((current) => ({ ...current, dormant: true }))
       }
@@ -975,23 +999,33 @@ export default function Home() {
     const visibleIds =
       sidebarGrouping === 'date'
         ? [
-            ...pinnedTasks.map((task) => task.id),
+            ...(collapsedGroups.has('pinned') ? [] : pinnedTasks.map((task) => task.id)),
             ...Object.values(draftTasks).map((task) => task.id),
-            ...dateGroups.flatMap((group) => group.tasks.map((task) => task.id)),
+            ...dateGroups.flatMap((group, index) =>
+              collapsedGroups.has(`date:${index}`) ? [] : group.tasks.map((task) => task.id),
+            ),
             ...(!dormantCollapsed ? dormantTasks.map((task) => task.id) : []),
           ]
         : [
-            ...pinnedTasks.map((task) => task.id),
-            ...ordinaryProjects.flatMap((project) => [
-              ...Object.values(draftTasks)
-                .filter((draft) => draft.project_id === project.id)
-                .map((draft) => draft.id),
-              ...projectRows(project.id, tasksByProject.get(project.id) ?? []).tasks.map(
-                (task) => task.id,
-              ),
-            ]),
+            ...(collapsedGroups.has('pinned') ? [] : pinnedTasks.map((task) => task.id)),
+            ...ordinaryProjects.flatMap((project) =>
+              collapsedGroups.has(`project:${project.id}`)
+                ? []
+                : [
+                    ...Object.values(draftTasks)
+                      .filter((draft) => draft.project_id === project.id)
+                      .map((draft) => draft.id),
+                    ...projectRows(project.id, tasksByProject.get(project.id) ?? []).tasks.map(
+                      (task) => task.id,
+                    ),
+                  ],
+            ),
           ]
-    if (phase === 'connected' && sidebarGrouping === 'project') {
+    if (
+      phase === 'connected' &&
+      sidebarGrouping === 'project' &&
+      !collapsedGroups.has('projectless')
+    ) {
       visibleIds.push(...projectlessDrafts.map((draft) => draft.id))
       visibleIds.push(...projectlessGroup.tasks.map((task) => task.id))
     }
@@ -1030,6 +1064,7 @@ export default function Home() {
     dateGroups,
     dormantTasks,
     dormantCollapsed,
+    collapsedGroups,
     projectReveals,
     sidebarNow,
     desktopPreferences.dormantAfterDays,
@@ -1133,6 +1168,8 @@ export default function Home() {
   }[phase]
 
   function startDraft(projectId: string, focus = false) {
+    if (sidebarGrouping === 'project')
+      setGroupCollapsed(projectlessProjects.some((project) => project.id === projectId) ? 'projectless' : `project:${projectId}`, false)
     navigationVersion.current++
     const existing = Object.values(draftTasks).find((draft) => draft.project_id === projectId)
     if (existing) {
@@ -1387,14 +1424,18 @@ export default function Home() {
       const key = event.key.toLowerCase()
       if (key === 'd') {
         const tasks = [
-          ...pinnedTasks,
+          ...(collapsedGroups.has('pinned') ? [] : pinnedTasks),
           ...(sidebarGrouping === 'date'
-            ? dateGroups.flatMap((group) => group.tasks)
+            ? dateGroups.flatMap((group, index) =>
+                collapsedGroups.has(`date:${index}`) ? [] : group.tasks,
+              )
             : [
-                ...ordinaryProjects.flatMap(
-                  (project) => projectRows(project.id, tasksByProject.get(project.id) ?? []).tasks,
+                ...ordinaryProjects.flatMap((project) =>
+                  collapsedGroups.has(`project:${project.id}`)
+                    ? []
+                    : projectRows(project.id, tasksByProject.get(project.id) ?? []).tasks,
                 ),
-                ...projectlessGroup.tasks,
+                ...(collapsedGroups.has('projectless') ? [] : projectlessGroup.tasks),
               ]),
         ].filter((task) => !draftTasks[task.id])
         const target = attentionNavigation.next(
@@ -1429,6 +1470,33 @@ export default function Home() {
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
   })
+
+  function renderGroupToggle(group: string, label: string, heading = true) {
+    const collapsed = collapsedGroups.has(group)
+    return (
+      <button
+        type="button"
+        className={`${heading ? 'project-name' : ''} ${styles.dormantHeader}`}
+        aria-expanded={!collapsed}
+        onClick={() => setGroupCollapsed(group, !collapsed)}
+      >
+        <svg
+          width="12"
+          height="12"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d={collapsed ? 'm9 6 6 6-6 6' : 'm6 9 6 6 6-6'} />
+        </svg>
+        {label}
+      </button>
+    )
+  }
 
   function renderOlderButton(group: 'pinned' | 'dormant', hidden: number) {
     if (!hidden) return null
@@ -1499,11 +1567,13 @@ export default function Home() {
         <div className="sidebar-content" data-testid="sidebar-content">
           {pinnedTasks.length > 0 && (
             <section className="project-group">
-              <div className="project-name">Pinned</div>
-              <div className="task-list">
-                {pinnedTasks.map(renderSidebarTask)}
-                {renderOlderButton('pinned', pinnedFold.hidden)}
-              </div>
+              {renderGroupToggle('pinned', 'Pinned')}
+              {!collapsedGroups.has('pinned') && (
+                <div className="task-list">
+                  {pinnedTasks.map(renderSidebarTask)}
+                  {renderOlderButton('pinned', pinnedFold.hidden)}
+                </div>
+              )}
             </section>
           )}
           <div className={`section-label ${styles.projectHeading}`}>
@@ -1566,37 +1636,18 @@ export default function Home() {
                 .filter((group) => group.tasks.length > 0)
                 .map((group) => (
                   <section className="project-group" key={group.label}>
-                    <div className="project-name">{group.label}</div>
-                    <div className="task-list">{group.tasks.map(renderSidebarTask)}</div>
+                    {renderGroupToggle(
+                      `date:${sidebarDateLabels.indexOf(group.label)}`,
+                      group.label,
+                    )}
+                    {!collapsedGroups.has(`date:${sidebarDateLabels.indexOf(group.label)}`) && (
+                      <div className="task-list">{group.tasks.map(renderSidebarTask)}</div>
+                    )}
                   </section>
                 ))}
               {dormantTasks.length > 0 && (
                 <section className="project-group">
-                  <button
-                    type="button"
-                    className={`project-name ${styles.dormantHeader}`}
-                    aria-expanded={!dormantCollapsed}
-                    onClick={() => {
-                      if (!dormantCollapsed)
-                        setOlderExpanded((current) => ({ ...current, dormant: false }))
-                      setDormantCollapsed((value) => !value)
-                    }}
-                  >
-                    <svg
-                      width="12"
-                      height="12"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      aria-hidden="true"
-                    >
-                      <path d={dormantCollapsed ? 'm9 6 6 6-6 6' : 'm6 9 6 6 6-6'} />
-                    </svg>
-                    Dormant
-                  </button>
+                  {renderGroupToggle('dormant', 'Dormant')}
                   {!dormantCollapsed && (
                     <div className="task-list">
                       {dormantTasks.map(renderSidebarTask)}
@@ -1613,7 +1664,7 @@ export default function Home() {
               return (
                 <section className="project-group" key={project.id}>
                   <div className={`project-name ${styles.projectHeading}`}>
-                    <span>{project.name}</span>
+                    {renderGroupToggle(`project:${project.id}`, project.name, false)}
                     <button
                       type="button"
                       className={styles.newTaskButton}
@@ -1628,41 +1679,43 @@ export default function Home() {
                       </svg>
                     </button>
                   </div>
-                  <div className="task-list">
-                    {Object.values(draftTasks)
-                      .filter((draft) => draft.project_id === project.id)
-                      .map((draft) => (
+                  {!collapsedGroups.has(`project:${project.id}`) && (
+                    <div className="task-list">
+                      {Object.values(draftTasks)
+                        .filter((draft) => draft.project_id === project.id)
+                        .map((draft) => (
+                          <button
+                            key={draft.id}
+                            className="task-row"
+                            type="button"
+                            aria-current={selectedTaskId === draft.id ? 'true' : undefined}
+                            onClick={() => {
+                              navigationVersion.current++
+                              setSelectedTaskId(draft.id)
+                            }}
+                          >
+                            New Task
+                          </button>
+                        ))}
+                      {group.tasks.map(renderSidebarTask)}
+                      {group.next && (
                         <button
-                          key={draft.id}
-                          className="task-row"
                           type="button"
-                          aria-current={selectedTaskId === draft.id ? 'true' : undefined}
-                          onClick={() => {
-                            navigationVersion.current++
-                            setSelectedTaskId(draft.id)
-                          }}
+                          className={styles.foldButton}
+                          onClick={() => revealProjectTasks(project.id, group.next!)}
                         >
-                          New Task
+                          {group.next === 'live' ? 'Show more' : 'Show dormant'}
                         </button>
-                      ))}
-                    {group.tasks.map(renderSidebarTask)}
-                    {group.next && (
-                      <button
-                        type="button"
-                        className={styles.foldButton}
-                        onClick={() => revealProjectTasks(project.id, group.next!)}
-                      >
-                        {group.next === 'live' ? 'Show more' : 'Show dormant'}
-                      </button>
-                    )}
-                  </div>
+                      )}
+                    </div>
+                  )}
                 </section>
               )
             })}
           {phase === 'connected' && sidebarGrouping === 'project' && (
             <section className="project-group">
               <div className={`project-name ${styles.projectHeading}`}>
-                <span>Chats</span>
+                {renderGroupToggle('projectless', 'Chats', false)}
                 <button
                   type="button"
                   className={styles.newTaskButton}
@@ -1680,35 +1733,37 @@ export default function Home() {
                   </svg>
                 </button>
               </div>
-              <div className="task-list">
-                {projectlessDrafts.map((draft) => (
-                  <button
-                    key={draft.id}
-                    className="task-row"
-                    type="button"
-                    aria-current={selectedTaskId === draft.id ? 'true' : undefined}
-                    onClick={() => {
-                      navigationVersion.current++
-                      setSelectedTaskId(draft.id)
-                    }}
-                  >
-                    New Task
-                  </button>
-                ))}
-                {projectlessGroup.tasks.map(renderSidebarTask)}
-                {projectlessGroup.next && (
-                  <button
-                    type="button"
-                    className={styles.foldButton}
-                    onClick={() => {
-                      const next = projectlessGroup.next
-                      if (next) revealProjectTasks('projectless', next)
-                    }}
-                  >
-                    {projectlessGroup.next === 'live' ? 'Show more' : 'Show dormant'}
-                  </button>
-                )}
-              </div>
+              {!collapsedGroups.has('projectless') && (
+                <div className="task-list">
+                  {projectlessDrafts.map((draft) => (
+                    <button
+                      key={draft.id}
+                      className="task-row"
+                      type="button"
+                      aria-current={selectedTaskId === draft.id ? 'true' : undefined}
+                      onClick={() => {
+                        navigationVersion.current++
+                        setSelectedTaskId(draft.id)
+                      }}
+                    >
+                      New Task
+                    </button>
+                  ))}
+                  {projectlessGroup.tasks.map(renderSidebarTask)}
+                  {projectlessGroup.next && (
+                    <button
+                      type="button"
+                      className={styles.foldButton}
+                      onClick={() => {
+                        const next = projectlessGroup.next
+                        if (next) revealProjectTasks('projectless', next)
+                      }}
+                    >
+                      {projectlessGroup.next === 'live' ? 'Show more' : 'Show dormant'}
+                    </button>
+                  )}
+                </div>
+              )}
             </section>
           )}
           {phase === 'connected' && taskState && ordinaryProjects.length === 0 && (

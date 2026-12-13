@@ -4,12 +4,12 @@ import { FileManager, NSURL, ProcessInfo } from 'one/macos/Foundation'
 export function readMacSidebarPreferences(): {
   ordering: 'last_updated' | 'last_created'
   grouping: 'date' | 'project'
-  dormantCollapsed: boolean
+  collapsedGroups: string[]
 } {
   const defaults = {
     ordering: 'last_updated' as const,
     grouping: 'date' as const,
-    dormantCollapsed: true,
+    collapsedGroups: ['dormant'],
   }
   const home = NSURL.initString(FileManager.default.homeDirectoryForCurrentUser)?.path
   const directory =
@@ -32,9 +32,17 @@ export function readMacSidebarPreferences(): {
           ? 'last_created'
           : 'last_updated',
       grouping: state.sidebar_grouping === 'project' ? 'project' : 'date',
-      dormantCollapsed: Array.isArray(state.sidebar_collapsed_groups)
-        ? state.sidebar_collapsed_groups.includes('dormant')
-        : true,
+      collapsedGroups: Array.isArray(state.sidebar_collapsed_groups)
+        ? state.sidebar_collapsed_groups.flatMap((group: unknown) => {
+            if (typeof group === 'string') return [group]
+            if (group && typeof group === 'object') {
+              if ('date' in group && typeof group.date === 'number') return [`date:${group.date}`]
+              if ('project' in group && typeof group.project === 'string')
+                return [`project:${group.project}`]
+            }
+            return []
+          })
+        : defaults.collapsedGroups,
     }
   } catch {
     return defaults
