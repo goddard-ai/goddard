@@ -29,7 +29,11 @@ function mimeType(name: string, bytes: string) {
   return 'application/octet-stream'
 }
 
-async function loadImage(client: WakuClient, attachment: MessageAttachment): Promise<string> {
+async function loadImage(
+  client: WakuClient,
+  attachment: MessageAttachment,
+  refresh = false,
+): Promise<string> {
   const reference = attachment.blob_reference
   if (!reference) throw new Error('No image reference is available.')
   let cache = caches.get(client)
@@ -38,6 +42,13 @@ async function loadImage(client: WakuClient, attachment: MessageAttachment): Pro
     caches.set(client, cache)
   }
   const key = `${reference}\u0000${attachment.path}\u0000${attachment.name}`
+  if (refresh) {
+    const previous = cache.images.get(key)
+    if (previous) {
+      cache.bytes -= previous.length
+      cache.images.delete(key)
+    }
+  }
   const cached = cache.images.get(key)
   if (cached) return cached
   const existing = cache.pending.get(key)
@@ -74,21 +85,28 @@ export function AttachmentPreview({
   client,
   attachment,
   transcript = false,
+  showImageErrors = false,
 }: {
   client: WakuClient | null
   attachment: MessageAttachment
   transcript?: boolean
+  showImageErrors?: boolean
 }) {
   const [source, setSource] = useState<string | null>(null)
+  const [failed, setFailed] = useState(false)
+  const [attempt, setAttempt] = useState(0)
   useEffect(() => {
     let active = true
     setSource(null)
+    setFailed(false)
     if (client && attachment.is_image && !attachment.is_dir && attachment.blob_reference) {
-      void loadImage(client, attachment)
+      void loadImage(client, attachment, attempt > 0)
         .then((uri) => {
           if (active) setSource(uri)
         })
-        .catch(() => {})
+        .catch(() => {
+          if (active) setFailed(true)
+        })
     }
     return () => {
       active = false
@@ -100,6 +118,7 @@ export function AttachmentPreview({
     attachment.blob_reference,
     attachment.is_image,
     attachment.is_dir,
+    attempt,
   ])
   if (source)
     return (
@@ -108,9 +127,25 @@ export function AttachmentPreview({
           className={transcript ? styles.transcriptImage : styles.image}
           src={source}
           alt={attachment.name}
-          onError={() => setSource(null)}
+          onError={() => {
+            setSource(null)
+            setFailed(true)
+          }}
         />
       </ImagePreviewTrigger>
+    )
+  if (showImageErrors && failed)
+    return (
+      <div role="status">
+        Image is unavailable.{' '}
+        <button
+          type="button"
+          className="retry-button"
+          onClick={() => setAttempt((value) => value + 1)}
+        >
+          Retry
+        </button>
+      </div>
     )
   if (attachment.is_dir)
     return (

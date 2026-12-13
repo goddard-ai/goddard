@@ -13,6 +13,7 @@ export function ActivityImage({ client, source }: { client: WakuClient | null; s
       <AttachmentPreview
         client={client}
         transcript
+        showImageErrors
         attachment={{
           path: '',
           mention: '',
