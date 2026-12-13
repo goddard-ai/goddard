@@ -7,7 +7,7 @@ import { createButton } from 'onyxia/pandacss'
 import type { createComposerDraftStore } from './composer-draft-store'
 import { AttachmentPreview } from './attachment-preview'
 import { PromptDeliveryUncertainError } from './send-prompt'
-import { importNativeClipboardImage, importPastedFiles } from './attachments'
+import { importNativeClipboardImage } from './attachments'
 import {
   clipboardFilePaths,
   clipboardHasImageWithoutText,
@@ -101,7 +101,8 @@ export function Composer({
       return
     }
     let timer: ReturnType<typeof setTimeout> | undefined
-    const onEscape = (event: KeyboardEvent) => {
+    const onEscape = (raw: Event) => {
+      const event = raw as unknown as KeyboardEvent
       if (
         event.key !== 'Escape' ||
         event.repeat ||
@@ -243,13 +244,6 @@ export function Composer({
           value={slot?.draft.text ?? ''}
           readOnly={!editable}
           placeholder="Message…"
-          onPaste={(event) => {
-            if (event.clipboardData?.getData('text/plain')) return
-            const files = Array.from(event.clipboardData?.files ?? [])
-            if (!files.length) return
-            event.preventDefault()
-            attachPasted((current) => importPastedFiles(current, files))
-          }}
           onKeyDown={(event) => {
             if (
               event.key.toLowerCase() === 'v' &&

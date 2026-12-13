@@ -33,7 +33,8 @@ export function ImageViewerProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!image) return
     closeButton.current?.focus()
-    const onKeyDown = (event: KeyboardEvent) => {
+    const onKeyDown = (raw: Event) => {
+      const event = raw as unknown as KeyboardEvent
       if (event.key === 'Escape') {
         event.preventDefault()
         close()

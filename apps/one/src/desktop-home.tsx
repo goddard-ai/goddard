@@ -14,6 +14,7 @@ import {
   type ResponsePayload,
 } from '@waku/client'
 import { ProcessInfo } from 'one/macos/Foundation'
+import { NSApplication } from 'one/macos/AppKit'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSnapshot } from 'onyxia/valtio'
 import { createTranscriptStore } from './transcript-store'
@@ -142,15 +143,7 @@ export default function Home() {
   const preparedDrafts = useRef(
     new Map<
       string,
-      {
-        task: AgentSession
-        turnId: string
-        messageId: string
-        text: string
-        attachments: MessageAttachment[]
-        saved: boolean
-        uncertain: boolean
-      }
+      ReturnType<typeof prepareNewTask> & { saved: boolean; uncertain: boolean }
     >(),
   )
   const [uncertainTaskIds, setUncertainTaskIds] = useState<Set<string>>(() => new Set())
@@ -191,14 +184,17 @@ export default function Home() {
   }, [])
 
   useEffect(() => {
-    if (desktopPreferences.themeMode === 'system') delete document.documentElement.dataset.theme
-    else document.documentElement.dataset.theme = desktopPreferences.themeMode
-    document.documentElement.dataset.lightPalette = desktopPreferences.lightPalette
-    document.documentElement.dataset.darkPalette = desktopPreferences.darkPalette
+    const root = document.documentElement
+    if (!root) return
+    if (desktopPreferences.themeMode === 'system') delete root.dataset.theme
+    else root.dataset.theme = desktopPreferences.themeMode
+    root.dataset.lightPalette = desktopPreferences.lightPalette
+    root.dataset.darkPalette = desktopPreferences.darkPalette
   }, [desktopPreferences.themeMode, desktopPreferences.lightPalette, desktopPreferences.darkPalette])
 
   useEffect(() => {
-    const style = document.documentElement.style
+    const style = document.documentElement?.style
+    if (!style) return
     if (desktopPreferences.uiFontFamily)
       style.setProperty('--ui-font-family', `${JSON.stringify(desktopPreferences.uiFontFamily)}, -apple-system, sans-serif`)
     else style.removeProperty('--ui-font-family')
@@ -208,7 +204,8 @@ export default function Home() {
   }, [desktopPreferences.uiFontFamily, desktopPreferences.codeFontFamily])
 
   useEffect(() => {
-    const style = document.documentElement.style
+    const style = document.documentElement?.style
+    if (!style) return
     style.setProperty('--ui-font-scale', String(desktopPreferences.uiFontSize / 14))
     style.setProperty('--code-font-size', `${desktopPreferences.codeFontSize}px`)
   }, [desktopPreferences.uiFontSize, desktopPreferences.codeFontSize])
@@ -444,7 +441,8 @@ export default function Home() {
         ...projectlessTasks.filter((task) => !draftTasks[task.id]).map((task) => task.id),
       )
     }
-    const onKeyDown = (event: KeyboardEvent) => {
+    const onKeyDown = (raw: Event) => {
+      const event = raw as unknown as KeyboardEvent
       if (
         imageViewerOpen ||
         projectPickerOpen ||
@@ -482,13 +480,23 @@ export default function Home() {
   useEffect(() => {
     if (!connectedClient || !selectedTask || draftTask?.id === selectedTask.id) return
     let timer: ReturnType<typeof setTimeout> | undefined
+    let active = false
+    let focusGeneration = 0
+    let disposed = false
     const updateVisit = (event?: Event) => {
+      if (event?.type === 'focus') {
+        focusGeneration++
+        active = true
+      } else if (event?.type === 'blur') {
+        focusGeneration++
+        active = false
+      }
       if (timer !== undefined) clearTimeout(timer)
       timer = undefined
-      if (event?.type === 'blur' || document.visibilityState !== 'visible' || !document.hasFocus())
+      if (!active || document.visibilityState !== 'visible')
         return
       timer = setTimeout(() => {
-        if (document.visibilityState === 'visible' && document.hasFocus())
+        if (active && document.visibilityState === 'visible')
           unseen$.markSeen(selectedTask)
       }, Math.min(desktopPreferences.taskReadDelaySeconds * 1000, 2_147_483_647))
     }
@@ -496,7 +504,17 @@ export default function Home() {
     document.addEventListener('visibilitychange', updateVisit)
     window.addEventListener('focus', updateVisit)
     window.addEventListener('blur', updateVisit)
+    const request = focusGeneration
+    void NSApplication.shared
+      .then((application) => application.isActive)
+      .then((isActive) => {
+        if (disposed || request !== focusGeneration) return
+        active = isActive
+        updateVisit()
+      })
+      .catch(() => {})
     return () => {
+      disposed = true
       if (timer !== undefined) clearTimeout(timer)
       document.removeEventListener('visibilitychange', updateVisit)
       window.removeEventListener('focus', updateVisit)
@@ -593,7 +611,8 @@ export default function Home() {
   }
 
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
+    const onKeyDown = (raw: Event) => {
+      const event = raw as unknown as KeyboardEvent
       if (
         !event.metaKey ||
         event.ctrlKey ||

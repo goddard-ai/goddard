@@ -56,7 +56,7 @@ export async function sendPrompt(
     throw new Error('The new task changed before its prompt was sent.')
   if (
     queued &&
-    (!task.queued_messages.some((item) => item.id === queued.id && item.durable) ||
+    (!task.queued_messages?.some((item) => item.id === queued.id && item.durable) ||
       task.turns.at(-1)?.status !== 'completed')
   )
     throw new Error('This follow-up is no longer ready to send.')

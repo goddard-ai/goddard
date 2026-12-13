@@ -92,7 +92,7 @@ export function createFollowUpStore(
       if (response.type !== 'session' || !response.session)
         throw new Error('Could not load queued messages.')
       const task = response.session
-      const queue = task.queued_messages.filter(
+      const queue = (task.queued_messages ?? []).filter(
         (entry) => entry.source === undefined || entry.source === 'user',
       )
       state$.queues[taskId] = queue
@@ -199,7 +199,7 @@ export function createFollowUpStore(
           return
         if (
           latest.type === 'session' &&
-          latest.session?.queued_messages.some((message) => message.id === id)
+          latest.session?.queued_messages?.some((message) => message.id === id)
         ) {
           state$.errors[task.id] =
             `${cause instanceof Error ? cause.message : 'Could not steer.'} The follow-up remains queued.`
@@ -243,7 +243,7 @@ export function createFollowUpStore(
       if (response.type !== 'session' || !response.session)
         throw new Error('Could not load the task.')
       const task = response.session
-      const message = task.queued_messages.find(
+      const message = task.queued_messages?.find(
         (item) =>
           item.id === id && item.durable && (item.source === undefined || item.source === 'user'),
       )

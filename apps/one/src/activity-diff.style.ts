@@ -33,7 +33,6 @@ export default {
     paddingRight: '8px',
     textAlign: 'right',
     color: 'var(--text-tertiary)',
-    userSelect: 'none',
   }),
   text: css({ paddingRight: '12px' }),
   added: css({ background: 'var(--diff-add-bg)' }),

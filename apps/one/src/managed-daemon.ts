@@ -147,7 +147,8 @@ export function createManagedDaemon(
         )
       }
     }
-    const operation = (async () => {
+    let operation!: Promise<Endpoint>
+    operation = (async () => {
       timer = setTimeout(
         () => fail(new StartupFailure('Timed out waiting for the daemon to start.')),
         timeoutMs,

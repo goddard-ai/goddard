@@ -78,7 +78,7 @@ export function createMacDaemonHost(loadSettings: () => Promise<Settings>): Mana
           process.terminate()
           const deadline = Date.now() + 1000
           while (process.isRunning && Date.now() < deadline)
-            await new Promise((resolve) => setTimeout(resolve, 25))
+            await new Promise<void>((resolve) => setTimeout(() => resolve(), 25))
           if (process.isRunning) throw new Error('The daemon did not stop.')
           cleanup()
         },
