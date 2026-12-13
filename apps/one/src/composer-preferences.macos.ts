@@ -20,6 +20,7 @@ export function readMacDesktopPreferences(): {
   starredIdleBeforeUnseen: boolean
   preferStarredWhenNothingUnread: boolean
   sidebarDayStartHour: number
+  dormantAfterDays: number | null
 } {
   const defaults = {
     enterSteers: false,
@@ -40,6 +41,7 @@ export function readMacDesktopPreferences(): {
     starredIdleBeforeUnseen: false,
     preferStarredWhenNothingUnread: true,
     sidebarDayStartHour: 4,
+    dormantAfterDays: 7 as number | null,
   }
   const home = NSURL.initString(FileManager.default.homeDirectoryForCurrentUser)?.path
   const directory =
@@ -72,6 +74,7 @@ export function readMacDesktopPreferences(): {
       starred_completion_sound?: unknown
       starred_idle_before_unseen?: unknown
       prefer_starred_when_nothing_unread?: unknown
+      dormant_after_days?: unknown
       sidebar_day_start_hour?: unknown
     }
     const delay = value.task_read_delay_seconds
@@ -110,6 +113,15 @@ export function readMacDesktopPreferences(): {
       starredCompletionSound: value.starred_completion_sound !== false,
       starredIdleBeforeUnseen: value.starred_idle_before_unseen === true,
       preferStarredWhenNothingUnread: value.prefer_starred_when_nothing_unread !== false,
+      dormantAfterDays:
+        value.dormant_after_days === null
+          ? null
+          : typeof value.dormant_after_days === 'number' &&
+              Number.isInteger(value.dormant_after_days) &&
+              value.dormant_after_days >= 0 &&
+              value.dormant_after_days <= 0xffffffff
+            ? value.dormant_after_days
+            : defaults.dormantAfterDays,
       sidebarDayStartHour:
         typeof value.sidebar_day_start_hour === 'number' &&
         Number.isInteger(value.sidebar_day_start_hour)

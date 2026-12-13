@@ -54,3 +54,16 @@ export function sidebarTaskVisible(session: AgentSession): boolean {
     session.planning?.finalizedAt == null
   )
 }
+
+/** Match the desktop's explicit sweep and inactivity rules. */
+export function sidebarTaskDormant(
+  session: AgentSession,
+  now: number,
+  afterDays: number | null,
+): boolean {
+  if (session.dormant_at != null && session.dormant_at >= session.updated_at) return true
+  if (afterDays == null || session.pinned_at != null) return false
+  if (['connecting', 'working', 'waiting', 'background'].includes(session.status)) return false
+  if (session.dormant_exempt_until != null && session.dormant_exempt_until > now) return false
+  return Math.max(0, now - sidebarTaskTimestamp(session)) >= afterDays * 86400
+}

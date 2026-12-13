@@ -1,7 +1,12 @@
 import type { AgentSession, Project } from '@waku/client'
+import { sidebarTaskDormant } from './sidebar-tasks'
 import { hasUnseenReply } from './unseen-replies'
 
-type Preferences = { starredIdleBeforeUnseen: boolean; preferStarredWhenNothingUnread: boolean }
+type Preferences = {
+  starredIdleBeforeUnseen: boolean
+  preferStarredWhenNothingUnread: boolean
+  dormantAfterDays: number | null
+}
 
 /** Cycle the currently visible task rows using the desktop's attention tiers. */
 export function createAttentionNavigation() {
@@ -54,7 +59,7 @@ export function createAttentionNavigation() {
             task.id === selected ||
             excluded.has(task.id) ||
             task.archived_at ||
-            task.dormant_at ||
+            sidebarTaskDormant(task, Math.floor(now / 1000), preferences.dormantAfterDays) ||
             (star !== null && starred.has(task.project_id) !== star)
           )
             return false

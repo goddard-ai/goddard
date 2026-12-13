@@ -299,6 +299,7 @@ export default function Home() {
     starredIdleBeforeUnseen: false,
     preferStarredWhenNothingUnread: true,
     sidebarDayStartHour: 4,
+    dormantAfterDays: 7 as number | null,
   })
   const imageViewerOpen = useImageViewerOpen()
   const [sidebarOrdering, setSidebarOrdering] = useState<'last_updated' | 'last_created'>(
