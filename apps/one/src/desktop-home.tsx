@@ -308,6 +308,7 @@ export default function Home() {
   )
   const [sidebarGrouping, setSidebarGrouping] = useState<'date' | 'project'>('date')
   const [dormantCollapsed, setDormantCollapsed] = useState(true)
+  const revealedSelection = useRef<string | null>(null)
   const [projectReveals, setProjectReveals] = useState<
     Record<string, { live: number; dormant: number }>
   >({})
@@ -789,6 +790,58 @@ export default function Home() {
       return { ...current, [key]: { ...previous, [kind]: previous[kind] + 30 } }
     })
   }
+
+  useEffect(() => {
+    if (!selectedTaskId) {
+      revealedSelection.current = null
+      return
+    }
+    const selection = `${sidebarGrouping}:${selectedTaskId}`
+    if (revealedSelection.current === selection) return
+    revealedSelection.current = null
+    if (draftTasks[selectedTaskId]) return
+    const selected = taskState?.sessions.find((task) => task.id === selectedTaskId)
+    if (!selected || !sidebarTaskVisible(selected)) return
+    if (sidebarGrouping === 'date') {
+      revealedSelection.current = selection
+      if (isDormant(selected)) setDormantCollapsed(false)
+      return
+    }
+    const projectless = projectlessProjects.some((project) => project.id === selected.project_id)
+    if (!projectless && !ordinaryProjects.some((project) => project.id === selected.project_id))
+      return
+    revealedSelection.current = selection
+    if (selected.pinned_at != null && !isDormant(selected)) return
+    const key = projectless ? 'projectless' : selected.project_id
+    const sessions = projectless ? projectlessTasks : (tasksByProject.get(key) ?? [])
+    const dormant = isDormant(selected)
+    const matching = sessions.filter(
+      (task) =>
+        !draftTasks[task.id] &&
+        (task.pinned_at == null || isDormant(task)) &&
+        isDormant(task) === dormant,
+    )
+    const position = matching.findIndex((task) => task.id === selectedTaskId)
+    if (position < 0) return
+    setProjectReveals((current) => {
+      const previous = current[key] ?? { live: 0, dormant: 0 }
+      const needed = dormant ? position + 1 : Math.max(0, position + 1 - 16)
+      const field = dormant ? 'dormant' : 'live'
+      if (previous[field] >= needed) return current
+      return { ...current, [key]: { ...previous, [field]: needed } }
+    })
+  }, [
+    selectedTaskId,
+    sidebarGrouping,
+    taskState,
+    draftTasks,
+    projectlessProjects,
+    ordinaryProjects,
+    projectlessTasks,
+    tasksByProject,
+    sidebarNow,
+    desktopPreferences.dormantAfterDays,
+  ])
 
   useEffect(() => {
     const visibleIds =
@@ -1454,9 +1507,7 @@ export default function Home() {
                       if (next) revealProjectTasks('projectless', next)
                     }}
                   >
-                    {projectlessGroup.next === 'live'
-                      ? 'Show more'
-                      : 'Show dormant'}
+                    {projectlessGroup.next === 'live' ? 'Show more' : 'Show dormant'}
                   </button>
                 )}
               </div>
