@@ -300,18 +300,33 @@ export default function Home() {
           token: endpoint.token,
           bufferUnsubscribedRuntimeEvents: false,
         })
+        let refreshing = false
+        let refreshPending = false
         const refresh = async () => {
-          const requestNumber = ++latestRefresh
+          if (refreshing) {
+            refreshPending = true
+            return
+          }
+          refreshing = true
           try {
-            const next = await readTaskState(client)
-            if (!current() || requestNumber !== latestRefresh) return
-            setTaskState(next)
-            setWorkspaceError(null)
-          } catch (cause) {
-            if (!current() || requestNumber !== latestRefresh) return
-            setWorkspaceError(
-              cause instanceof Error ? cause.message : 'Could not read the daemon workspace.',
-            )
+            do {
+              refreshPending = false
+              const requestNumber = ++latestRefresh
+              try {
+                const next = await readTaskState(client)
+                if (current() && requestNumber === latestRefresh) {
+                  setTaskState(next)
+                  setWorkspaceError(null)
+                }
+              } catch (cause) {
+                if (current() && requestNumber === latestRefresh)
+                  setWorkspaceError(
+                    cause instanceof Error ? cause.message : 'Could not read the daemon workspace.',
+                  )
+              }
+            } while (refreshPending && current() && client.connected)
+          } finally {
+            refreshing = false
           }
         }
         refreshWorkspace.current = () => {
