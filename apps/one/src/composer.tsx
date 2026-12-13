@@ -23,6 +23,7 @@ export function Composer({
   focusRequest,
   onFocusHandled,
   enterSteers = false,
+  escapeBlocked = false,
 }: {
   task: AgentSession
   store: Store
@@ -39,11 +40,15 @@ export function Composer({
   focusRequest?: number
   onFocusHandled?: (sequence: number) => void
   enterSteers?: boolean
+  escapeBlocked?: boolean
 }) {
   const state = useSnapshot(store)
   const sending = Boolean(state.sending[task.id])
   const [sendError, setSendError] = useState<string | null>(null)
   const [stopping, setStopping] = useState(false)
+  const [escapeArmed, setEscapeArmed] = useState(false)
+  const escapeDeadline = useRef(0)
+  const stopPending = useRef(false)
   const [picking, setPicking] = useState(false)
   const [checkingDelivery, setCheckingDelivery] = useState(false)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -65,6 +70,62 @@ export function Composer({
     task.status === 'working' ||
     task.status === 'waiting' ||
     task.status === 'background'
+  async function stopCurrent() {
+    if (!client?.connected || stopPending.current) return
+    stopPending.current = true
+    setStopping(true)
+    setEscapeArmed(false)
+    escapeDeadline.current = 0
+    setSendError(null)
+    try {
+      await stop(task)
+    } catch (cause) {
+      setSendError(cause instanceof Error ? cause.message : 'Could not stop the task.')
+    } finally {
+      stopPending.current = false
+      setStopping(false)
+    }
+  }
+  const stopAction = useRef(stopCurrent)
+  stopAction.current = stopCurrent
+  useEffect(() => {
+    if (!busy || !client?.connected || escapeBlocked) {
+      escapeDeadline.current = 0
+      setEscapeArmed(false)
+      return
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const onEscape = (event: KeyboardEvent) => {
+      if (
+        event.key !== 'Escape' ||
+        event.repeat ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.shiftKey ||
+        document.querySelector('[role="dialog"], [role="menu"], [role="listbox"]')
+      )
+        return
+      event.preventDefault()
+      if (event.altKey || Date.now() < escapeDeadline.current) {
+        void stopAction.current()
+        return
+      }
+      escapeDeadline.current = Date.now() + 3000
+      setEscapeArmed(true)
+      if (timer !== undefined) clearTimeout(timer)
+      timer = setTimeout(() => {
+        escapeDeadline.current = 0
+        setEscapeArmed(false)
+      }, 3000)
+    }
+    document.addEventListener('keydown', onEscape)
+    return () => {
+      document.removeEventListener('keydown', onEscape)
+      if (timer !== undefined) clearTimeout(timer)
+    }
+  }, [busy, client?.connected, escapeBlocked, task.id])
   useEffect(
     () => () => {
       if (timer.current !== undefined) clearTimeout(timer.current)
@@ -263,22 +324,15 @@ export function Composer({
               type="button"
               aria-label="Stop"
               disabled={stopping || !client?.connected}
-              onClick={() => {
-                if (!client?.connected) return
-                setStopping(true)
-                setSendError(null)
-                void stop(task)
-                  .catch((cause) =>
-                    setSendError(
-                      cause instanceof Error ? cause.message : 'Could not stop the task.',
-                    ),
-                  )
-                  .finally(() => setStopping(false))
-              }}
+              onClick={() => void stopCurrent()}
             >
-              <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
-                <rect x="6" y="6" width="12" height="12" rx="2.5" fill="currentColor" />
-              </svg>
+              {escapeArmed ? (
+                'Esc'
+              ) : (
+                <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+                  <rect x="6" y="6" width="12" height="12" rx="2.5" fill="currentColor" />
+                </svg>
+              )}
             </SendButton>
           )}
           <SendButton

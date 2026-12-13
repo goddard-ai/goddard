@@ -1045,6 +1045,7 @@ export default function Home() {
           <Composer
             client={connectedClient}
             enterSteers={desktopPreferences.enterSteers}
+            escapeBlocked={Boolean(userInput || permission || imageViewerOpen || projectPickerOpen)}
             key={selectedTask.id}
             task={selectedTask}
             focusRequest={
