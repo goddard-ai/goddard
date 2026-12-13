@@ -194,6 +194,7 @@ export function TranscriptView({
                   const itemKey = `item-${activity.id}`
                   const isOpen = expanded.has(itemKey)
                   const sections = activityDisclosureSections(activity)
+                  const reasoningPayload = payloads.find((item) => item.field === 'reasoning')
                   return (
                     <div key={activity.id}>
                       <button
@@ -218,8 +219,8 @@ export function TranscriptView({
                               <pre>{activity.reasoning.content}</pre>
                             </div>
                           )}
-                          {!activity.reasoning && payloads.some((item) => item.field === 'reasoning') &&
-                            (payloads.some((item) => item.field === 'reasoning' && item.available && !item.truncated) ? (
+                          {!activity.reasoning && reasoningPayload &&
+                            (reasoningPayload.available && !reasoningPayload.truncated ? (
                               <button
                                 className="retry-button"
                                 type="button"
@@ -228,7 +229,9 @@ export function TranscriptView({
                               >
                                 {loadingPayload === activity.id ? 'Loading…' : 'Load reasoning'}
                               </button>
-                            ) : <div>Reasoning is unavailable.</div>)}
+                            ) : (
+                              <div>Reasoning is unavailable.</div>
+                            ))}
                           {sections.map((section) => (
                             <div className="activity-detail" key={section.kind}>
                               {section.label && <div>{section.label}</div>}

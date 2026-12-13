@@ -202,8 +202,10 @@ export function createTranscriptStore() {
         if (
           target?.data.kind === 'activity' &&
           !target.data.activity.reasoning &&
-          target.data.payloads.find((item) => item.field === 'reasoning')?.revision === descriptor.revision
-        ) target.data.activity.reasoning = reasoning
+          target.data.payloads.find((item) => item.field === 'reasoning')?.revision ===
+            descriptor.revision
+        )
+          target.data.activity.reasoning = reasoning
       } catch (cause) {
         if (request === generation)
           state$.error = cause instanceof Error ? cause.message : 'Could not load reasoning.'

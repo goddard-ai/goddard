@@ -124,9 +124,13 @@ export function createLiveRuntimeStore(onSettled: () => void) {
         const reasoning = await readReasoningPayload(client, live.session.id, id, descriptor)
         const current = state$.live
         if (
-          visit !== currentVisit || snapshotGeneration !== request || !current ||
-          current.payloads.get(id)?.find((item) => item.field === field)?.revision !== descriptor.revision
-        ) return
+          visit !== currentVisit ||
+          snapshotGeneration !== request ||
+          !current ||
+          current.payloads.get(id)?.find((item) => item.field === field)?.revision !==
+            descriptor.revision
+        )
+          return
         const session = structuredClone(current.session)
         const target = session.transcript_blocks
           .flatMap((block) => (block.content.kind === 'activities' ? block.content.data : []))
