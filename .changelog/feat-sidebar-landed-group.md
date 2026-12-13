@@ -1,1 +1,1 @@
-- Turn on **Show Landed group** in General settings to see landed tasks in the sidebar, ordered by their latest update or landing.
+- Turn on **Show Landed group** in General settings to see landed tasks ordered by their latest update or landing. Like Pinned, Landed tucks tasks older than a day behind **Show older tasks** while keeping at least five visible when available.

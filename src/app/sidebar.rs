@@ -1053,9 +1053,15 @@ fn sidebar_older_task_boundary(session: &AgentSession, ordering: SidebarOrdering
     sidebar_ordering_timestamp(session, ordering).saturating_add(SIDEBAR_OLDER_TASKS_AGE)
 }
 
+fn sidebar_landed_older_task_boundary(recency_ms: u64) -> u64 {
+    recency_ms
+        .div_ceil(1_000)
+        .saturating_add(SIDEBAR_OLDER_TASKS_AGE)
+}
+
 fn sidebar_older_task_rows(
     sessions: &[&AgentSession],
-    ordering: SidebarOrdering,
+    boundary: impl Fn(&AgentSession) -> u64,
     now: u64,
     expanded: bool,
     min_visible: usize,
@@ -1063,7 +1069,7 @@ fn sidebar_older_task_rows(
     // Pinned tasks are displayed in activity order even when the age cutoff
     // uses creation time, so tasks that always show may be interspersed.
     let always_visible = |session: &AgentSession| {
-        session.is_busy() || sidebar_older_task_boundary(session, ordering) > now
+        session.is_busy() || boundary(session) > now
     };
     let mut older_slots = if expanded {
         0
@@ -4355,6 +4361,14 @@ impl Waku {
             && sidebar_landed_recency(session).is_some()
         {
             self.set_sidebar_group_collapsed(SidebarGroup::Landed, false, cx);
+            let rows = self.sidebar_rows_cached();
+            if !rows.contains(&SidebarRow::Session(session_id))
+                && rows.iter().any(|row| {
+                    matches!(row, SidebarRow::ShowOlderTasks(SidebarGroup::Landed, _))
+                })
+            {
+                self.expand_sidebar_older_tasks(SidebarGroup::Landed, cx);
+            }
             return;
         }
         if !self.session_dormant_now(session) {
@@ -4765,6 +4779,8 @@ impl Waku {
         // not the clock it is measured against, so the snapshot only rebuilds
         // on real transitions.
         let dormant_threshold = dormant_threshold_secs(self.state.dormant_after_days);
+        let landed_folded = self.state.sidebar_show_landed
+            && self.sidebar_older_tasks_folded(SidebarGroup::Landed);
         let pinned_folded = self.sidebar_older_tasks_folded(SidebarGroup::Pinned);
         let dormant_folded = self.state.sidebar_grouping == SidebarGrouping::Date
             && self.sidebar_older_tasks_folded(SidebarGroup::Dormant);
@@ -4792,7 +4808,14 @@ impl Waku {
                 fingerprint = mix(fingerprint, session.created_at);
             }
             if self.state.sidebar_show_landed {
-                fingerprint = mix(fingerprint, sidebar_landed_recency(session).unwrap_or(0));
+                let recency = sidebar_landed_recency(session);
+                fingerprint = mix(fingerprint, recency.unwrap_or(0));
+                if landed_folded && let Some(recency) = recency {
+                    fingerprint = mix(
+                        fingerprint,
+                        u64::from(sidebar_landed_older_task_boundary(recency) > now),
+                    );
+                }
             }
             let pinned = session.pinned_at.is_some();
             let busy = session.is_busy();
@@ -5403,15 +5426,15 @@ impl Waku {
         let pinned_end = rows.len();
         let mut landed = Vec::new();
         if self.state.sidebar_show_landed {
-            sorted_sessions.retain(|session| {
+            sorted_sessions.retain(|&session| {
                 if let Some(recency) = sidebar_landed_recency(session) {
-                    landed.push((std::cmp::Reverse(recency), session.id));
+                    landed.push((std::cmp::Reverse(recency), session));
                     false
                 } else {
                     true
                 }
             });
-            landed.sort_unstable();
+            landed.sort_unstable_by_key(|(recency, session)| (*recency, session.id));
         }
         let latest_unpinned = sorted_sessions.first().map(|session| session.id);
 
@@ -5538,20 +5561,18 @@ impl Waku {
             };
             rows.push(SidebarRow::Header(group));
         }
-        let landed_ids = landed.into_iter().map(|(_, id)| id).collect::<Vec<_>>();
-        let landed_collapsed = self
-            .sidebar_collapsed_groups
-            .contains(&SidebarGroup::Landed);
-        append_sidebar_group_rows(
+        let landed = landed
+            .into_iter()
+            .map(|(_, session)| session)
+            .collect::<Vec<_>>();
+        self.append_sidebar_older_tasks_group(
             &mut rows,
+            &mut collapsed_members,
             SidebarGroup::Landed,
-            &landed_ids,
-            landed_collapsed,
-            None,
+            &landed,
+            now,
+            roots,
         );
-        if landed_collapsed && !landed_ids.is_empty() {
-            collapsed_members.insert(SidebarGroup::Landed, landed_ids);
-        }
         let sticky_task = if matches!(
             rows.get(pinned_start + 1..pinned_end)
                 .and_then(|rows| rows.first()),
@@ -6971,17 +6992,26 @@ impl Waku {
         let expanded = self.sidebar_older_tasks.expanded.contains(&group);
         let min_visible = match group {
             SidebarGroup::Dormant => SIDEBAR_DORMANT_MIN_VISIBLE,
-            SidebarGroup::Pinned => SIDEBAR_PINNED_MIN_VISIBLE,
+            SidebarGroup::Pinned | SidebarGroup::Landed => SIDEBAR_PINNED_MIN_VISIBLE,
             _ => 0,
         };
         let (mut visible, fold) = sidebar_older_task_rows(
             sessions,
-            self.state.sidebar_ordering,
+            |session| {
+                if group == SidebarGroup::Landed
+                    && let Some(recency) = sidebar_landed_recency(session)
+                {
+                    return sidebar_landed_older_task_boundary(recency);
+                }
+                sidebar_older_task_boundary(session, self.state.sidebar_ordering)
+            },
             now,
             collapsed || expanded,
             min_visible,
         );
-        order_sidebar_task_groups(&mut visible, roots);
+        if group != SidebarGroup::Landed {
+            order_sidebar_task_groups(&mut visible, roots);
+        }
         append_sidebar_group_rows(rows, group, &visible, collapsed, fold);
         if collapsed && !visible.is_empty() {
             collapsed_members.insert(group, visible);
@@ -6997,7 +7027,9 @@ impl Waku {
         let pinned_folded = self.sidebar_older_tasks_folded(SidebarGroup::Pinned);
         let dormant_folded = self.state.sidebar_grouping == SidebarGrouping::Date
             && self.sidebar_older_tasks_folded(SidebarGroup::Dormant);
-        if !pinned_folded && !dormant_folded {
+        let group_landed = self.state.sidebar_show_landed;
+        let landed_folded = group_landed && self.sidebar_older_tasks_folded(SidebarGroup::Landed);
+        if !pinned_folded && !dormant_folded && !landed_folded {
             return None;
         }
         let threshold = dormant_threshold_secs(self.state.dormant_after_days);
@@ -7008,16 +7040,23 @@ impl Waku {
                 session.has_started() && session.archived_at.is_none() && !session.is_busy()
             })
             .filter_map(|session| {
-                let boundary = sidebar_older_task_boundary(session, self.state.sidebar_ordering);
-                if boundary <= now {
-                    return None;
-                }
-                let folded = if session.pinned_at.is_some() {
-                    pinned_folded
+                let (folded, boundary) = if session.pinned_at.is_some() {
+                    (
+                        pinned_folded,
+                        sidebar_older_task_boundary(session, self.state.sidebar_ordering),
+                    )
+                } else if group_landed
+                    && !self.session_is_rushed(session.id)
+                    && let Some(recency) = sidebar_landed_recency(session)
+                {
+                    (landed_folded, sidebar_landed_older_task_boundary(recency))
                 } else {
-                    dormant_folded && session_dormant(session, now, threshold)
+                    (
+                        dormant_folded && session_dormant(session, now, threshold),
+                        sidebar_older_task_boundary(session, self.state.sidebar_ordering),
+                    )
                 };
-                folded.then_some(boundary)
+                (folded && boundary > now).then_some(boundary)
             })
             .min()
     }

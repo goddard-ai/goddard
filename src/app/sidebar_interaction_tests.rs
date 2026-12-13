@@ -644,6 +644,32 @@ fn sidebar_landed_group_tracks_latest_activity(cx: &mut gpui::TestAppContext) {
         let index = rows.iter().position(|row| row == &header).unwrap();
         assert_eq!(rows[index + 1], SidebarRow::Session(first));
         assert_ne!(rows[index + 2], SidebarRow::Session(second));
+
+        let project_id = fixture.sessions.project.id;
+        let mut older = (0..5)
+            .map(|offset| {
+                let mut task = fixture_session(project_id, "Older landed task", 1);
+                task.status = SessionStatus::Idle;
+                task.updated_at = 1;
+                task.work_activity = Some(
+                    serde_json::from_value(serde_json::json!({
+                        "at": 2_000 + offset, "landed": true
+                    })).unwrap(),
+                );
+                task
+            })
+            .collect::<Vec<_>>();
+        let oldest = older[0].id;
+        this.state.sessions.append(&mut older);
+        let fold = SidebarRow::ShowOlderTasks(SidebarGroup::Landed, 1);
+        let rows = this.sidebar_rows_cached();
+        assert!(rows.contains(&fold));
+        assert!(!rows.contains(&SidebarRow::Session(oldest)));
+
+        this.reveal_landed_or_dormant_sidebar_session(oldest, cx);
+        let rows = this.sidebar_rows_cached();
+        assert!(!rows.contains(&fold));
+        assert!(rows.contains(&SidebarRow::Session(oldest)));
         cx.notify();
     });
 }
