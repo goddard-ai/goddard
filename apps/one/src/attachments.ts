@@ -6,7 +6,7 @@ const maxBytes = Math.min(
   Math.floor((MAX_WIRE_MESSAGE_BYTES * 3) / 4) - 1024 * 1024,
 )
 
-async function importBytes(
+export async function importAttachmentBytes(
   client: WakuClient,
   name: string,
   mimeType: string | undefined,
@@ -63,7 +63,12 @@ export async function importPastedFiles(
     const name = file.name || `attachment.${extension.replace(/[^a-z0-9]/gi, '') || 'bin'}`
     if (file.size > maxBytes) throw new Error(`${name} is too large to attach.`)
     attachments.push(
-      await importBytes(client, name, file.type, new Uint8Array(await file.arrayBuffer())),
+      await importAttachmentBytes(
+        client,
+        name,
+        file.type,
+        new Uint8Array(await file.arrayBuffer()),
+      ),
     )
   }
   return attachments
@@ -80,7 +85,7 @@ export async function pickAttachments(client: WakuClient): Promise<MessageAttach
     const response = await fetch(file.uri)
     if (!response.ok) throw new Error(`Could not read ${file.name}.`)
     const bytes = new Uint8Array(await response.arrayBuffer())
-    attachments.push(await importBytes(client, file.name, file.mimeType, bytes))
+    attachments.push(await importAttachmentBytes(client, file.name, file.mimeType, bytes))
   }
   return attachments
 }

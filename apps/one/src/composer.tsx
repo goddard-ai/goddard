@@ -8,7 +8,11 @@ import type { createComposerDraftStore } from './composer-draft-store'
 import { AttachmentPreview } from './attachment-preview'
 import { PromptDeliveryUncertainError } from './send-prompt'
 import { importNativeClipboardImage, importPastedFiles } from './attachments'
-import { clipboardHasImageWithoutText } from './clipboard.macos'
+import {
+  clipboardFilePaths,
+  clipboardHasImageWithoutText,
+  importClipboardFiles,
+} from './clipboard.macos'
 
 type Store = ReturnType<typeof createComposerDraftStore>
 
@@ -247,6 +251,21 @@ export function Composer({
             attachPasted((current) => importPastedFiles(current, files))
           }}
           onKeyDown={(event) => {
+            if (
+              event.key.toLowerCase() === 'v' &&
+              event.metaKey &&
+              !event.altKey &&
+              !event.ctrlKey &&
+              !event.shiftKey &&
+              !event.nativeEvent.isComposing
+            ) {
+              const paths = clipboardFilePaths()
+              if (paths.length) {
+                event.preventDefault()
+                attachPasted((current) => importClipboardFiles(current, paths))
+                return
+              }
+            }
             if (
               event.key.toLowerCase() === 'v' &&
               event.metaKey &&
