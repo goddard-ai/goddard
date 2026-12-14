@@ -3802,6 +3802,12 @@ composer.prompt_placeholder:
   en: Ask Goddard to build something…
 composer.attach_daemon:
   en: Attach a file or folder from the daemon host
+composer.attach:
+  en: Attach files or a folder
+composer.attach_files:
+  en: Attach files…
+composer.attach_folder:
+  en: Attach folder…
 composer.attach_daemon_title:
   en: Attach from daemon host
 composer.stop:

@@ -1,0 +1,1 @@
+- Attach files or a folder from the paperclip menu in the prompt composer.

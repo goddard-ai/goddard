@@ -3520,6 +3520,93 @@ impl Waku {
         }
     }
 
+    fn pick_composer_attachment(
+        &self,
+        surface: ComposerCard,
+        directory: bool,
+        focus_restore: FocusHandle,
+        cx: &mut Context<Self>,
+    ) {
+        let draft_owner = self.attachment_draft_key(&surface);
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: !directory,
+            directories: directory,
+            multiple: !directory,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            let result = receiver.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if draft_owner.is_some() && this.attachment_draft_key(&surface) == draft_owner {
+                    window.focus(&focus_restore, cx);
+                    if let Ok(Ok(Some(paths))) = result {
+                        this.stage_attachment_paths(&surface, &paths, cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn render_attachment_control(
+        &self,
+        surface: &ComposerCard,
+        controls: &ComposerControls,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = Theme::current(cx);
+        let handle = self.menu_handle(controls.model_menu_id("composer-attachment"), cx);
+        let weak = cx.entity().downgrade();
+        let surface = surface.clone();
+        let focus_restore = controls.focus_restore.clone();
+        dropdown_menu_on_hover(
+            icon_button(
+                controls.chip_id("composer-attachment"),
+                "icons/paperclip.svg",
+                theme,
+            )
+            .size(px(28.0))
+            .tab_index(0)
+            .focus_visible(|style| style.bg(theme.focus_highlight()))
+            .aria_label(tr!("composer.attach")),
+            controls.chip_id("composer-attachment-menu"),
+            &handle,
+            MenuAlign::AboveLeft,
+            move |_| {
+                [false, true]
+                    .into_iter()
+                    .map(|directory| {
+                        let weak = weak.clone();
+                        let surface = surface.clone();
+                        let focus_restore = focus_restore.clone();
+                        MenuItem::new(
+                            if directory {
+                                tr!("composer.attach_folder")
+                            } else {
+                                tr!("composer.attach_files")
+                            },
+                            move |_, cx| {
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.pick_composer_attachment(
+                                        surface.clone(),
+                                        directory,
+                                        focus_restore.clone(),
+                                        cx,
+                                    );
+                                });
+                            },
+                        )
+                        .icon(if directory {
+                            "icons/folder.svg"
+                        } else {
+                            "icons/file.svg"
+                        })
+                    })
+                    .collect()
+            },
+        )
+    }
+
     fn composer_attachments_mut(
         &mut self,
         surface: &ComposerCard,
@@ -7132,6 +7219,7 @@ impl Waku {
                     .children(boss_command.as_ref().and_then(|command| {
                         self.render_boss_command_chip(command, panel_employee, cx)
                     }))
+                    .child(self.render_attachment_control(surface, &controls, cx))
                     .child(self.render_provider_model_control(&controls, cx))
                     .children(self.render_model_traits_control(&controls, cx))
                     .children(self.render_agent_preset_control(&controls, cx))
