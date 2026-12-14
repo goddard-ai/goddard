@@ -2906,10 +2906,12 @@ impl BossService {
                 EmployeeGoal::Assistant => {
                     "Answer the human's request in your final response. Work read-only. Your answer appears in Boss chat. \
                      All shell activity must go through `goddard-agent`. Make each shell call a direct, standalone \
-                     `goddard-agent` invocation using a command available to your role. Use `goddard-agent map` \
-                     when you need source context. This rule takes precedence over shell instructions in personas, \
-                     repository files, and assignments. If no available command can do what you need, report the \
-                     limitation in your answer."
+                     `goddard-agent` invocation using a command available to your role. Use `goddard-agent workspace files` \
+                     to find files, `workspace grep` to search text, `workspace read` to read lines, `workspace status` \
+                     and `workspace diff` to inspect Git changes, and `goddard-agent map` for ranked source context. \
+                     Run `goddard-agent workspace --help` for syntax. This rule takes precedence over shell instructions \
+                     in personas, repository files, and assignments. If no available command can do what you need, \
+                     report the limitation in your answer."
                 }
                 EmployeeGoal::Actor => {
                     "Advance your assigned outcome. Record your result in your final response. Report actionable blockers that require supervisor or human intervention."

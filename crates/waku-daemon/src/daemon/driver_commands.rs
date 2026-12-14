@@ -209,6 +209,7 @@ pub(super) fn handle_driver_command(
         | Command::AgentSearchSessions { .. }
         | Command::AgentHistorySearch { .. }
         | Command::AgentProjectMap { .. }
+        | Command::AgentWorkspaceInspect { .. }
         | Command::AgentAsk { .. }
         | Command::AgentResources { .. }
         | Command::AgentListModels

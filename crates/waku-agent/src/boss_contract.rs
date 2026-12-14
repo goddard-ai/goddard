@@ -39,6 +39,9 @@ pub(super) fn availability(path: &str) -> Value {
         "boss assist" => {
             json!({"roles":["boss"],"conditions":["Boss experiment enabled","Requires an active user prompt in Boss chat","Runs in a read-only Codex workspace"]})
         }
+        path if path.starts_with("workspace ") => {
+            json!({"roles":["employee","planning","task"],"scopedAgentCallable":true,"conditions":["Requires a local assigned checkout","Ordinary tasks require agent tools enabled","Paths are relative to the calling session's workspace"]})
+        }
         "boss act" => {
             json!({"roles":["boss","planning","human","employee"],"conditions":["Boss experiment enabled","Employee requires summonEmployees grant and active supervisor","Employee permissions are clamped to its grants","--boss-authority grants Boss-level operation authority for the admission — boss or human callers only, fixed at summon, ends with the assignment"]})
         }
@@ -93,6 +96,11 @@ pub(super) fn enrich_leaf(path: &str, mut leaf: Value) -> Value {
     if path == "search" {
         leaf["inputConventions"]["content"] =
             json!("Supply one positional query, --text, or --file; --file - reads UTF-8 stdin");
+    }
+    if path.starts_with("workspace ") {
+        leaf["inputConventions"]["content"] = json!(
+            "Use the documented positionals and flags. Put -- before a positional beginning with --."
+        );
     }
     if path == "boss chain" {
         leaf["definitions"] = inputs()["definitions"].clone();

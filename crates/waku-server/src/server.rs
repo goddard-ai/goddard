@@ -4297,6 +4297,7 @@ fn is_agent_command(command: &Command) -> bool {
             | Command::AgentSearchSessions { .. }
             | Command::AgentHistorySearch { .. }
             | Command::AgentProjectMap { .. }
+            | Command::AgentWorkspaceInspect { .. }
             | Command::AgentAsk { .. }
             | Command::AgentResources { .. }
             | Command::AgentListModels
@@ -4381,6 +4382,7 @@ fn is_subprocess_heavy(command: &Command) -> bool {
             | Command::RetryMergeSubmitBackup { .. }
             | Command::ListSubmittedCommits
             | Command::AgentProjectMap { .. }
+            | Command::AgentWorkspaceInspect { .. }
             | Command::AgentWireframe { .. }
             | Command::WireframeComments { .. }
             | Command::StartIntegrationAuth { .. }
@@ -4892,6 +4894,7 @@ fn command_kind(command: &Command) -> &'static str {
         Command::AgentSearchSessions { .. } => "agentSearchSessions",
         Command::AgentHistorySearch { .. } => "agentHistorySearch",
         Command::AgentProjectMap { .. } => "agentProjectMap",
+        Command::AgentWorkspaceInspect { .. } => "agentWorkspaceInspect",
         Command::AgentAsk { .. } => "agentAsk",
         Command::AgentResources { .. } => "agentResources",
         Command::AgentListModels => "agentListModels",

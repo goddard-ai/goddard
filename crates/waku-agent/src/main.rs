@@ -25,6 +25,7 @@ mod instruction_pins;
 mod resources;
 mod transport;
 mod wireframe;
+mod workspace;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -67,6 +68,7 @@ gate for ordinary task/settings writes; role grants and human-review requirement
 still apply. Employees report actionable blockers with boss report-blocker and
 results at turn end; task prompts and steer-supervisor are unavailable to them.
 Find code context with goddard-agent map --text QUESTION.
+Inspect workspace files and Git changes with goddard-agent workspace --help.
 Run goddard-agent boss --help for usage, authority, outcomes and recovery.";
 
 const VALUE_OPTIONS: &[&str] = &[
@@ -103,6 +105,8 @@ const VALUE_OPTIONS: &[&str] = &[
     "--name",
     "--id",
     "--path",
+    "--glob",
+    "--lines",
     "--reason",
     "--url",
     "--permissions-json",
@@ -904,6 +908,7 @@ fn leaf_schema(path: &str) -> serde_json::Value {
             json!({"text":"Ranked source context followed by a compact map status footer (default, including pipes)","json":"AgentProjectMapResult with ranked source locations and map status; select with --output json"}),
             "goddard-agent map --text 'What controls session expiry?'".to_owned(),
         ),
+        path if path.starts_with("workspace ") => workspace::contract(path),
         _ => unreachable!("missing input schema for executable leaf `{path}`"),
     };
     let mut help = format!(
@@ -938,6 +943,11 @@ fn schema() -> serde_json::Value {
         "search",
         "history search",
         "map",
+        "workspace files",
+        "workspace grep",
+        "workspace read",
+        "workspace status",
+        "workspace diff",
         "wireframe",
         "wireframe comment add",
         "wireframe comment list",
@@ -1355,6 +1365,7 @@ fn run() -> anyhow::Result<()> {
         "prompt" | "read" | "steer-supervisor" => task_everyday(&subcommand, arguments.collect()),
         "create" => task_create(arguments.collect()),
         "map" => task_map(arguments.collect()),
+        "workspace" => workspace::run(arguments.collect()),
         "search" => task_search(arguments.collect()),
         "history" => {
             let action = arguments.next().unwrap_or_default();
@@ -1521,7 +1532,10 @@ fn run() -> anyhow::Result<()> {
 }
 
 fn reject_retired_payloads(args: &[String]) -> anyhow::Result<()> {
-    if args.first().is_some_and(|arg| arg == "__resource_exec") {
+    if args
+        .first()
+        .is_some_and(|arg| matches!(arg.as_str(), "__resource_exec" | "workspace"))
+    {
         return Ok(());
     }
     let mut content = false;

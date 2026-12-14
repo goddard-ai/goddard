@@ -81,6 +81,7 @@ pub mod wireframe_html;
 pub mod workspace;
 
 mod protocol;
+pub use protocol::WorkspaceInspection;
 
 pub use driver_wire::{decode_enum, encode_enum, event_from_wire, event_to_wire};
 pub use exposure::{DaemonExposure, parse_allowed_origins};

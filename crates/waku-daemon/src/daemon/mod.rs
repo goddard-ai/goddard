@@ -750,6 +750,7 @@ mod sidebar_intents;
 mod summon;
 mod task_creation;
 mod transfer;
+mod workspace_inspection;
 mod workspace_recovery;
 
 use driver_commands::*;

@@ -119,6 +119,9 @@ fn authority(path: &str) -> &str {
             "Any scoped task, including planning sessions; Wireframes experiment must be enabled"
         }
         "create" => "Active Boss chat, ordinary tasks and human clients; explicit human request",
+        p if p.starts_with("workspace ") => {
+            "Scoped agent with a local assigned checkout; Boss and Counsel delegate codebase research"
+        }
         "rename" => {
             "Ordinary-task-only; Boss credentials are rejected; rename may wait for human approval"
         }
@@ -204,6 +207,13 @@ fn purpose(path: &str) -> &str {
         "search" => "Search task transcripts in the credential's project scope.",
         "history search" => "Search retained tasks, employees and Boss chats, including archives.",
         "map" => "Retrieve ranked code context; read returned source before editing.",
+        "workspace files" => "List files in the assigned workspace, optionally filtered by a glob.",
+        "workspace grep" => {
+            "Search workspace text and return matching file paths and line numbers."
+        }
+        "workspace read" => "Read numbered lines from a workspace file.",
+        "workspace status" => "List staged, unstaged, untracked, and conflicted paths.",
+        "workspace diff" => "Show staged and unstaged patches in the assigned checkout.",
         "models" => "Discover supported provider/model combinations and efforts.",
         "merge submit" => "Submit this employee's committed worktree to the project's QA branch.",
         "steer-supervisor" => {

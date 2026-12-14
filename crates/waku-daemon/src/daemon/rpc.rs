@@ -557,6 +557,7 @@ impl Backend for WakuBackend {
                         | Command::AgentSearchSessions { .. }
                         | Command::AgentHistorySearch { .. }
                         | Command::AgentProjectMap { .. }
+                        | Command::AgentWorkspaceInspect { .. }
                         | Command::Boss {
                             operation: BossOperation::ReadFile { .. }
                                 | BossOperation::Transcript { .. }
@@ -3086,6 +3087,9 @@ impl Backend for WakuBackend {
                     &anchors,
                     &known_paths,
                 )
+            }
+            Command::AgentWorkspaceInspect { operation } => {
+                self.agent_workspace_inspect(agent, operation)
             }
             Command::AgentAsk { questions } => {
                 self.agent_ask(session_id, agent, questions, &events)

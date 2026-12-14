@@ -174,6 +174,27 @@ pub struct SessionDetailTail {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+pub enum WorkspaceInspection {
+    Files {
+        glob: Option<String>,
+        path: Option<String>,
+    },
+    Grep {
+        pattern: String,
+        path: Option<String>,
+    },
+    Read {
+        path: String,
+        lines: Option<[u32; 2]>,
+    },
+    Status,
+    Diff {
+        path: Option<String>,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, TS)]
 #[serde(
     tag = "type",
     rename_all = "camelCase",
@@ -1017,6 +1038,10 @@ pub enum Command {
         #[serde(default)]
         #[ts(type = "string[]")]
         known_paths: Vec<PathBuf>,
+    },
+    /// Inspect the checkout assigned to the authenticated agent session.
+    AgentWorkspaceInspect {
+        operation: WorkspaceInspection,
     },
     /// Scoped agent credential only: ask the session's user a structured
     /// question mid-turn. The daemon emits the session's ordinary
@@ -1998,6 +2023,10 @@ pub enum ResponsePayload {
     /// The source-backed result an agent requested from its own workspace.
     AgentProjectMap {
         result: AgentProjectMapResult,
+    },
+    AgentWorkspaceInspection {
+        text: String,
+        truncated: bool,
     },
     /// The resolution of a parked `agentAsk` — the user's answers, their
     /// free-form clarification, or a cancellation.

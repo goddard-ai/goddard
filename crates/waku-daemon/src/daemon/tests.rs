@@ -1603,6 +1603,81 @@ fn an_agent_can_request_a_project_map_and_get_an_explicit_local_fallback() {
 }
 
 #[test]
+fn workspace_inspection_uses_the_assistant_credential_instead_of_the_request_target() {
+    use waku_protocol::WorkspaceInspection;
+    use waku_protocol::boss::EmployeeGoal;
+
+    let root = std::env::temp_dir().join(format!("workspace-rpc-{}", Uuid::new_v4()));
+    let (backend, boss) = surface_test_backend(&root);
+    assert!(!backend.settings.get().agent_tools_enabled);
+    backend.boss.set_session_id(boss).unwrap();
+    let assistant = backend
+        .boss
+        .prepare_employee(
+            boss,
+            None,
+            "Inspect checkout".into(),
+            None,
+            false,
+            EmployeeGoal::Assistant,
+            None,
+        )
+        .unwrap();
+    let caller = assistant.session_id;
+    backend.boss.add_employee(assistant).unwrap();
+    let checkout = root.join("repo");
+    std::fs::write(checkout.join("answer.txt"), "workspace evidence\n").unwrap();
+    std::fs::write(root.join("answer.txt"), "outside\n").unwrap();
+    backend.agent.note_surface(
+        caller,
+        crate::agent::AgentSurfaceScope {
+            task_tools: true,
+            settings_writes: false,
+            parent_task_id: None,
+            boss: false,
+            memory: false,
+        },
+    );
+    backend.sessions.lock().insert(
+        caller,
+        runtime_generation_entry(Uuid::new_v4(), Arc::new(CaptureDriver::default()), &checkout),
+    );
+    // A provider can index a private launch directory instead of the checkout.
+    backend
+        .repo_maps
+        .0
+        .lock()
+        .sessions
+        .insert(caller, root.clone());
+
+    let read = |agent, path: &str| {
+        backend.handle(
+            Request {
+                request_id: Uuid::new_v4(),
+                session_id: boss,
+                runtime_id: Uuid::nil(),
+                command: Command::AgentWorkspaceInspect {
+                    operation: WorkspaceInspection::Read {
+                        path: path.into(),
+                        lines: None,
+                    },
+                },
+            },
+            EventSink::detached(),
+            agent,
+        )
+    };
+    assert!(matches!(read(Some(caller), "answer.txt").unwrap(),
+        ResponsePayload::AgentWorkspaceInspection { text, truncated: false } if text == "1\tworkspace evidence\n"
+    ));
+    assert!(read(Some(caller), "../answer.txt").is_err());
+    assert!(read(Some(boss), "answer.txt").is_err());
+    assert!(read(None, "answer.txt").is_err());
+    drop(backend);
+    remove_tree(root);
+}
+
+#[test]
 fn project_map_ranking_uses_jev_confidence_and_keeps_overflow_paths() {
     let candidates = crate::repo_map::CandidateSet {
         candidates: vec![
