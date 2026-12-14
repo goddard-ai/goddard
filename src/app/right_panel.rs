@@ -7166,23 +7166,6 @@ impl Waku {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if matches!(
-            self.right_panel_live_owner,
-            RightPanelOwner::ProjectFiles(_)
-        ) && self.right_panel_focus.contains_focused(window, cx)
-            && let Some(active) = self.right_panel_active_surface
-        {
-            self.close_right_panel_surface(active, cx);
-            if self.settings_page.is_some()
-                && !matches!(
-                    self.right_panel_live_owner,
-                    RightPanelOwner::ProjectFiles(_)
-                )
-            {
-                window.focus(&self.settings_focus, cx);
-            }
-            return;
-        }
         // The floating terminal card is the lightest layer over the
         // column. ⌘W with a pane focused closes that pane's shell —
         // asking first while a command runs, like the standalone page;
@@ -7215,33 +7198,16 @@ impl Waku {
             self.close_main_terminal(terminal_id, window, cx);
             return;
         }
-        if let Some(active) = self.right_panel_active_surface {
-            // The same running-command guard the main terminal gets: a
-            // busy tab's shell dies with the surface, so it asks first.
-            if let Some(terminal_id) = self
-                .right_panel_surfaces
-                .get(active)
-                .and_then(|surface| surface.terminal_id())
-                && self
-                    .terminal_group_panes(terminal_id)
-                    .iter()
-                    .any(|pane_id| {
-                        self.right_panel_terminals
-                            .get(pane_id)
-                            .is_some_and(|terminal| terminal.read(cx).command_running())
-                    })
-            {
-                let focus = self.open_terminal_close_dialog(terminal_id, cx);
-                // The deferred dialog must draw before it can receive key actions.
-                window.on_next_frame(move |window, _| {
-                    window.on_next_frame(move |window, cx| window.focus(&focus, cx));
-                });
-                return;
-            }
-            self.close_right_panel_surface(active, cx);
-            if self.right_panel_surfaces.is_empty() {
-                let focus_handle = self.composer_focus(cx);
-                window.focus(&focus_handle, cx);
+        if self.right_panel_content_visible() {
+            let panel_had_focus = self.right_panel_focus.contains_focused(window, cx);
+            self.set_right_panel_visible(false, cx);
+            if panel_had_focus {
+                let focus = if self.settings_page.is_some() {
+                    self.settings_focus.clone()
+                } else {
+                    self.composer_focus(cx)
+                };
+                window.focus(&focus, cx);
             }
         } else {
             self.request_window_close(window, cx);

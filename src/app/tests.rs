@@ -9912,6 +9912,43 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
+    fn close_shortcut_hides_right_panel_without_closing_its_tab(cx: &mut gpui::TestAppContext) {
+        use super::super::RightPanelSurface;
+
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.clone());
+        let session = AgentSession::new(project.id, ProviderKind::Codex);
+        let daemon = FakeDaemon::start(
+            dir,
+            project.clone(),
+            vec![session.clone()],
+            boss_state(None, Vec::new()),
+        );
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        vcx.update(|_, cx| crate::bind_keys(cx));
+        update_app(vcx, &view, |waku, window, cx| {
+            waku.state.selected_project = Some(project.id);
+            waku.state.selected_session = Some(session.id);
+            waku.state.projects = vec![project];
+            waku.state.sessions = vec![session];
+            waku.sync_right_panel_owner(cx);
+            waku.open_right_panel_surface(RightPanelSurface::Files, cx);
+            waku.refocus_composer(window, cx);
+        });
+        vcx.run_until_parked();
+        vcx.simulate_keystrokes("secondary-w");
+        vcx.run_until_parked();
+        read_app(vcx, &view, |waku| {
+            assert!(!waku.right_panel_visible);
+            assert_eq!(
+                waku.active_right_panel_surface(),
+                Some(&RightPanelSurface::Files)
+            );
+        });
+    }
+
+    #[gpui::test]
     fn floating_terminal_close_shortcut_keeps_the_other_pane(cx: &mut gpui::TestAppContext) {
         let (_env, dir) = isolated_env();
         let project = Project::from_path(dir.clone());

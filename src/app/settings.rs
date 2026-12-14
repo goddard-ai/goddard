@@ -1127,7 +1127,14 @@ impl Waku {
             .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
             .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))
             .on_action(cx.listener(|this, _: &CloseWindow, window, cx| {
-                this.request_window_close(window, cx)
+                if this.right_panel_content_visible() {
+                    this.set_right_panel_visible(false, cx);
+                    window.focus(&this.settings_focus, cx);
+                } else if this.git_panel_visible {
+                    this.set_git_panel_visible(false, window, cx);
+                } else {
+                    this.request_window_close(window, cx);
+                }
             }))
             .on_action(cx.listener(Self::new_session_action))
             .on_action(cx.listener(Self::new_project_action))
