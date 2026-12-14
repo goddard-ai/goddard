@@ -1,1 +1,1 @@
-- Use `boss assist` for read-only answers and `boss act` for outcome work. Existing errands and goals can still finish or resume.
+- Use `boss assist` for read-only answers and `boss act` for outcome work. Assistants are instructed to use `goddard-agent` for all shell activity. Existing errands and goals can still finish or resume.

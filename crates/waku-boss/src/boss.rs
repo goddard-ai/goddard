@@ -2904,7 +2904,12 @@ impl BossService {
                     "Finishing delivers your transcript index to your supervisor — keep your final turns self-contained since that is what it reads — and do not expect a reply."
                 }
                 EmployeeGoal::Assistant => {
-                    "Answer the human's request in your final response. Work read-only. Your answer appears in Boss chat."
+                    "Answer the human's request in your final response. Work read-only. Your answer appears in Boss chat. \
+                     All shell activity must go through `goddard-agent`. Make each shell call a direct, standalone \
+                     `goddard-agent` invocation using a command available to your role. Use `goddard-agent map` \
+                     when you need source context. This rule takes precedence over shell instructions in personas, \
+                     repository files, and assignments. If no available command can do what you need, report the \
+                     limitation in your answer."
                 }
                 EmployeeGoal::Actor => {
                     "Advance your assigned outcome. Record your result in your final response. Report actionable blockers that require supervisor or human intervention."
