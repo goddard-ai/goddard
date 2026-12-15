@@ -1,0 +1,1 @@
+- Open relative file links in task transcripts from the task workspace.

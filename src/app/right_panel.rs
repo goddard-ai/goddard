@@ -255,8 +255,7 @@ fn markdown_preview_file_link(
 }
 
 /// Provider references may name a file relative to their captured workspace.
-/// Keep this permissive parser scoped to those references; ordinary Markdown
-/// links still require an absolute file path before they enter the file route.
+/// Ordinary Markdown links resolve relative paths using the active workspace.
 fn reference_file_link_path(target: &str) -> Option<PathBuf> {
     markdown_file_link_path_inner(target)
 }
@@ -284,7 +283,7 @@ fn markdown_file_link_heading(target: &str) -> Option<String> {
     if fragment.is_empty() || line_fragment(fragment) {
         return None;
     }
-    let path = markdown_file_link_path(path_target)?;
+    let path = markdown_file_link_path_inner(path_target)?;
     (file_highlighter_language(&path.to_string_lossy()) == "markdown")
         .then(|| percent_decode_file_path(fragment))
 }
@@ -384,8 +383,24 @@ fn transcript_link_route(target: &str, workspace: Option<&Path>) -> TranscriptLi
             .and_then(|value| Uuid::parse_str(value).ok());
         return TranscriptLinkRoute::Task(Uuid::parse_str(id.trim_end_matches('/')).ok(), message);
     }
-    let Some(path) = markdown_file_link_path(target) else {
-        return TranscriptLinkRoute::External;
+    let path = if let Some(path) = markdown_file_link_path(target) {
+        path
+    } else {
+        let raw = target.trim();
+        if raw.is_empty()
+            || raw.starts_with('#')
+            || raw.starts_with("//")
+            || url::Url::parse(strip_file_location(raw)).is_ok()
+        {
+            return TranscriptLinkRoute::External;
+        }
+        let Some(workspace) = workspace else {
+            return TranscriptLinkRoute::External;
+        };
+        let Some(path) = markdown_file_link_path_inner(raw) else {
+            return TranscriptLinkRoute::External;
+        };
+        workspace.join(path)
     };
     let heading = markdown_file_link_heading(target);
     let path = normalized_path(&path);
@@ -3801,8 +3816,20 @@ mod tests {
             Some(PathBuf::from("src/main.rs"))
         );
         assert_eq!(file_link_location(&target), Some((12, Some(4))));
-        // Plain relative Markdown links keep their existing external behavior.
+        // Without a workspace, relative links remain external.
         assert_eq!(markdown_file_link_path("src/main.rs"), None);
+        assert_eq!(
+            transcript_link_route("src/main.rs:12:4", Some(Path::new("/work/project"))),
+            TranscriptLinkRoute::PanelFile("src/main.rs".into(), None)
+        );
+        assert_eq!(
+            transcript_link_route("docs/guide.md#Setup", Some(Path::new("/work/project"))),
+            TranscriptLinkRoute::PanelFile("docs/guide.md".into(), Some("Setup".into()))
+        );
+        assert_eq!(
+            transcript_link_route("https://example.com/a", Some(Path::new("/work/project"))),
+            TranscriptLinkRoute::External
+        );
         assert_eq!(
             transcript_link_route("src/main.rs", None),
             TranscriptLinkRoute::External

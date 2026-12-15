@@ -16,7 +16,14 @@ export function transcriptLinkRoute(target: string, workspace?: string): Transcr
     return { kind: 'session', sessionId: TASK_LINK_ID.test(rest) ? rest : null }
   }
   const heading = markdownHeadingFragment(target)
-  const path = markdownFilePath(target)
+  let path = markdownFilePath(target)
+  if (!path && workspace && target.trim() && !/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(stripFileLocation(target.trim()))) {
+    const relative = stripFileLocation(target.trim())
+    const withoutHeading = markdownHeadingFragment(relative)
+      ? relative.slice(0, relative.lastIndexOf('#')) : relative
+    try { path = `${workspace}/${decodeURIComponent(withoutHeading)}` }
+    catch { path = `${workspace}/${withoutHeading}` }
+  }
   if (!path) return { kind: 'external' }
   const normalizedPath = normalizePath(path)
   const normalizedWorkspace = workspace ? normalizePath(workspace) : null
