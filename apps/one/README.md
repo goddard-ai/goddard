@@ -1,7 +1,6 @@
 # One desktop app
 
-This app uses One v3 `3.2.6`, matching the local One source checkout at
-`3e2e8a5d4ecd3c43332caf307eb56977431ec53b`. The app package pins the same
+This app uses One v3 `3.10.0`. The app package pins the same
 version, and its command wrapper refuses to run a different One CLI. One's
 native build command downloads the compiler and macOS runtime pinned by that
 CLI release.
@@ -12,7 +11,7 @@ From the Goddard repository root, install the One CLI into the app's ignored
 `.one-cli/` directory:
 
 ```sh
-export ONE_VERSION=3.2.6
+export ONE_VERSION=3.10.0
 export ONE_CLI_PREFIX="$PWD/apps/one/.one-cli"
 export ONE_NO_MODIFY_PATH=1
 curl -fsSL https://onestack.dev/install.sh | sh

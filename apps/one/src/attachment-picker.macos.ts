@@ -11,10 +11,7 @@ export async function pickMacAttachments(client: WakuClient): Promise<MessageAtt
   await panel.setAllowsMultipleSelection(true)
   const window = await (await NSApplication.shared).keyWindow
   const okay = await NSApplication_ModalResponse.OK
-  const response = await new Promise<Awaited<typeof okay>>((resolve, reject) => {
-    const pending = window ? panel.beginSheetModal(window, resolve) : panel.begin(resolve)
-    void pending.catch(reject)
-  })
+  const response = await (window ? panel.beginSheetModal(window) : panel.begin())
   if (response !== okay) return []
   const attachments: MessageAttachment[] = []
   for (const uri of await panel.urls) {

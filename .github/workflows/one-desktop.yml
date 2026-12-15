@@ -21,7 +21,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 60
     env:
-      ONE_VERSION: 3.2.6
+      ONE_VERSION: 3.10.0
       ONE_NO_MODIFY_PATH: 1
     steps:
       - name: Check out repository
