@@ -7,12 +7,8 @@ import { createButton } from 'onyxia/pandacss'
 import type { createComposerDraftStore } from './composer-draft-store'
 import { AttachmentPreview } from './attachment-preview'
 import { PromptDeliveryUncertainError } from './send-prompt'
-import { importNativeClipboardImage } from './attachments'
-import {
-  clipboardFilePaths,
-  clipboardHasImageWithoutText,
-  importClipboardFiles,
-} from './clipboard.macos'
+import { importPastedFiles } from './attachments'
+import { clipboardFilePaths, importClipboardFiles } from './clipboard.macos'
 
 type Store = ReturnType<typeof createComposerDraftStore>
 
@@ -244,35 +240,19 @@ export function Composer({
           value={slot?.draft.text ?? ''}
           readOnly={!editable}
           placeholder="Message…"
-          onKeyDown={(event) => {
-            if (
-              event.key.toLowerCase() === 'v' &&
-              event.metaKey &&
-              !event.altKey &&
-              !event.ctrlKey &&
-              !event.shiftKey &&
-              !event.nativeEvent.isComposing
-            ) {
-              const paths = clipboardFilePaths()
-              if (paths.length) {
-                event.preventDefault()
-                attachPasted((current) => importClipboardFiles(current, paths))
-                return
-              }
-            }
-            if (
-              event.key.toLowerCase() === 'v' &&
-              event.metaKey &&
-              !event.altKey &&
-              !event.ctrlKey &&
-              !event.shiftKey &&
-              !event.nativeEvent.isComposing &&
-              clipboardHasImageWithoutText()
-            ) {
+          onPaste={(event) => {
+            const paths = clipboardFilePaths()
+            if (paths.length) {
               event.preventDefault()
-              attachPasted(importNativeClipboardImage)
+              attachPasted((current) => importClipboardFiles(current, paths))
               return
             }
+            const files = Array.from(event.clipboardData.files)
+            if (!files.length) return
+            if (!event.clipboardData.getData('text/plain')) event.preventDefault()
+            attachPasted((current) => importPastedFiles(current, files))
+          }}
+          onKeyDown={(event) => {
             if (
               event.key !== 'Enter' ||
               event.shiftKey ||

@@ -45,13 +45,6 @@ async function importEncoded(
   }
 }
 
-export async function importNativeClipboardImage(client: WakuClient): Promise<MessageAttachment[]> {
-  const image = await One.Clipboard.getImage({ format: 'png' })
-  const match = image?.data.match(/^data:image\/png;base64,([A-Za-z0-9+/=]+)$/)
-  if (!match) throw new Error('Could not read the clipboard image.')
-  return [await importEncoded(client, 'image.png', 'image/png', match[1]!)]
-}
-
 /** Import files from an explicit clipboard paste into the daemon's attachment store. */
 export async function importPastedFiles(
   client: WakuClient,
