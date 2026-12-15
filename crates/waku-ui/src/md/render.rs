@@ -4727,12 +4727,10 @@ mod tests {
 
     #[test]
     fn local_markdown_images_use_file_sources() {
-        let path = "/Users/alec/dev/reports/thread screenshot.png";
-        assert_eq!(local_image_path(path), Some(PathBuf::from(path)));
-        assert_eq!(
-            local_image_path("file:///Users/alec/dev/reports/thread%20screenshot.png"),
-            Some(PathBuf::from(path))
-        );
+        let path = std::env::temp_dir().join("thread screenshot.png");
+        let file_url = url::Url::from_file_path(&path).unwrap();
+        assert_eq!(local_image_path(path.to_str().unwrap()), Some(path.clone()));
+        assert_eq!(local_image_path(file_url.as_str()), Some(path));
         assert_eq!(local_image_path("https://example.com/image.png"), None);
         assert_eq!(local_image_path("data:image/png;base64,aGVsbG8="), None);
     }
