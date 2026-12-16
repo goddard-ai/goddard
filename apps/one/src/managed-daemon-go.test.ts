@@ -8,12 +8,13 @@ import { WakuClient } from '@waku/client'
 import { createDaemonConnection } from './daemon-connection'
 import { createManagedDaemon, type ManagedDaemonHost } from './managed-daemon'
 import { addProject } from './projects'
+import { activateNewTask, newTask, prepareNewTask } from './new-task'
 
 const executable = process.env.GODDARD_GO_FIXTURE_BINARY
 const migrations = resolve(import.meta.dir, '../../../db/migrations')
 const token = 'desktop-fixture-token'
 
-test.skipIf(!executable)('desktop supervisor and client reconnect to the isolated Go fixture', async () => {
+test.skipIf(!executable)('desktop client persists a project and prepared task across Go fixture reconnect and restart', async () => {
   const root = await mkdtemp(join(tmpdir(), 'goddard-one-go-'))
   await writeFile(join(root, '.goddard-go-fixture'), 'fixture', { mode: 0o600 })
   let launches = 0
@@ -86,6 +87,14 @@ test.skipIf(!executable)('desktop supervisor and client reconnect to the isolate
     expect(first.type).toBe('taskState')
     if (first.type === 'taskState') expect(first.sessions).toEqual([])
     const project = await addProject(client, root)
+    const prepared = prepareNewTask(newTask(project.id), 'A persisted desktop prompt')
+    await activateNewTask(client, prepared)
+    const hydrated = await client.request({ type: 'hydrateSession', sessionId: prepared.task.id })
+    expect(hydrated.type).toBe('session')
+    if (hydrated.type === 'session') {
+      expect(hydrated.session?.messages[0]?.content).toBe('A persisted desktop prompt')
+      expect(hydrated.session?.turns[0]?.id).toBe(prepared.turnId)
+    }
     const reconnected = waitConnected()
     client.disconnect()
     await reconnected
@@ -94,6 +103,7 @@ test.skipIf(!executable)('desktop supervisor and client reconnect to the isolate
     const afterReconnect = await client.request({ type: 'loadTaskState' })
     expect(afterReconnect.type).toBe('taskState')
     if (afterReconnect.type === 'taskState') expect(afterReconnect.projects.map((item) => item.id)).toContain(project.id)
+    if (afterReconnect.type === 'taskState') expect(afterReconnect.sessions.map((item) => item.id)).toContain(prepared.task.id)
     connection.stop()
     connection = undefined
     await managed.stop()
@@ -105,6 +115,13 @@ test.skipIf(!executable)('desktop supervisor and client reconnect to the isolate
     const afterRestart = await restartedClient.request({ type: 'loadTaskState' })
     expect(afterRestart.type).toBe('taskState')
     if (afterRestart.type === 'taskState') expect(afterRestart.projects.map((item) => item.id)).toContain(project.id)
+    if (afterRestart.type === 'taskState') expect(afterRestart.sessions.map((item) => item.id)).toContain(prepared.task.id)
+    const restored = await restartedClient.request({ type: 'hydrateSession', sessionId: prepared.task.id })
+    expect(restored.type).toBe('session')
+    if (restored.type === 'session') {
+      expect(restored.session?.messages[0]?.content).toBe('A persisted desktop prompt')
+      expect(restored.session?.turns[0]?.id).toBe(prepared.turnId)
+    }
   } finally {
     restartedClient?.disconnect()
     connection?.stop()
