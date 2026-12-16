@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/resourcebroker"
+	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
@@ -17,14 +18,17 @@ import (
 // return the owner for the authenticated task and selected runtime, after its
 // resource lifecycle has been reconciled. Its release callback must hold the
 // same authority gate until the operation and event publication complete.
-// The daemon owns the resolver, Boss identity and runtime retirement.
+// The daemon owns the resolver, Boss identity and runtime retirement. Managed
+// ingress acquisitions also require IngressManager to name that same manager.
 type ResourcesBackend struct {
 	// Resolve returns a gate-held owner and a preparation function bound to
 	// that same lease. The caller releases the gate after the operation.
-	Resolve  func(context.Context, string, string) (*resourcebroker.TurnOwner, uint32, func(context.Context, string) (string, error), func(), error)
-	IsBoss   func(string) bool
-	Hub      *transport.Hub
-	Fallback transport.RequestBackend
+	Resolve func(context.Context, string, string) (*resourcebroker.TurnOwner, uint32, func(context.Context, string) (string, error), func(), error)
+	// IngressManager identifies the manager whose preflight leases are trusted.
+	IngressManager *storage.StableRuntimeManager
+	IsBoss         func(string) bool
+	Hub            *transport.Hub
+	Fallback       transport.RequestBackend
 }
 
 func (b *ResourcesBackend) Handle(ctx context.Context, request transport.Request, agent string) (json.RawMessage, error) {
@@ -63,7 +67,13 @@ func (b *ResourcesBackend) Handle(ctx context.Context, request transport.Request
 	if b.IsBoss(task) && op.Action == "acquire" {
 		return nil, errors.New("the boss stays available to the human — summon an employee to run workloads that reserve host resources")
 	}
-	owner, anchor, prepare, release, err := b.Resolve(ctx, task, request.RuntimeID)
+	owner, anchor, prepare, held := storage.IngressResourceLease(ctx, b.IngressManager, task, request.RuntimeID, request.RequestID, op.Action)
+	var release func()
+	if !held {
+		owner, anchor, prepare, release, err = b.Resolve(ctx, task, request.RuntimeID)
+	} else {
+		release = func() {}
+	}
 	if release != nil {
 		defer release()
 	}

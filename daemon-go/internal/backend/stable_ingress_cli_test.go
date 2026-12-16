@@ -179,7 +179,7 @@ func TestStableIngressCLIThroughGoScratch(t *testing.T) {
 	}
 	scratchRoot := t.TempDir()
 	scratchBackend := &countedIngressBackend{next: &ScratchBackend{Store: storage.NewScratchStore(scratchRoot, live)}}
-	backend := &ResourcesBackend{Resolve: manager.LeaseResourceOwner, IsBoss: func(string) bool { return false }, Fallback: scratchBackend}
+	backend := &ResourcesBackend{Resolve: manager.LeaseResourceOwner, IngressManager: manager, IsBoss: func(string) bool { return false }, Fallback: scratchBackend}
 	execute := func(ctx context.Context, task, runtime string, forwarded runtimeipc.ForwardedRequest) json.RawMessage {
 		return transport.ExecuteAgentIngress(ctx, backend, task, runtime, forwarded.RequestID, forwarded.Subject)
 	}
@@ -297,7 +297,7 @@ func TestStableIngressCLIThroughGoScratch(t *testing.T) {
 		t.Fatalf("ingress worker did not stop on detach: %v", err)
 	}
 	route := manager.IngressRoute(owner, execute)
-	if _, _, execute, _ := route(runtimeipc.ForwardedRequest{Session: session}); execute != nil {
+	if _, _, execute, _ := route(ctx, runtimeipc.ForwardedRequest{Session: session}); execute != nil {
 		t.Fatal("detached runtime still accepts agent ingress")
 	}
 	if _, err := manager.Reattach(ctx, fixtureID, root, identity.Controller, runtimeipc.CurrentHello()); err == nil {
@@ -373,6 +373,7 @@ func TestStableIngressCLIThroughGoScratch(t *testing.T) {
 		t.Fatalf("resource owner reattachment: %v", err)
 	}
 	backend.Resolve = manager2.LeaseResourceOwner
+	backend.IngressManager = manager2
 	after, err := os.ReadFile(descriptorPath)
 	if err != nil || string(after) != string(original) {
 		t.Fatal("reattachment changed the original grant")

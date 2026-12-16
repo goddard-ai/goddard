@@ -27,7 +27,7 @@ func TestIngressRouteRequiresCurrentControllerAndGeneration(t *testing.T) {
 	}
 	route := manager.IngressRoute(controller, execute)
 	request := runtimeipc.ForwardedRequest{Session: ref}
-	gotTask, gotRef, run, release := route(request)
+	gotTask, gotRef, run, release := route(context.Background(), request)
 	if gotTask != task || gotRef != ref || run == nil || release == nil {
 		t.Fatal("matching attachment was not routed")
 	}
@@ -38,26 +38,24 @@ func TestIngressRouteRequiresCurrentControllerAndGeneration(t *testing.T) {
 	a.attachment.gate.active = turn
 	acquire := request
 	acquire.Subject = json.RawMessage(`{"type":"agentResources","operation":{"action":"acquire"}}`)
-	if _, _, run, _ := route(acquire); run != nil {
+	if _, _, run, _ := route(context.Background(), acquire); run != nil {
 		t.Fatal("resource acquisition routed before turn observation")
 	}
-	if _, _, run, release := route(request); run == nil || release == nil {
+	if _, _, run, release := route(context.Background(), request); run == nil || release == nil {
 		t.Fatal("unrelated ingress waited for resource turn observation")
 	} else {
 		release()
 	}
 	a.resourceObservedTurn = turn
-	if _, _, run, release := route(acquire); run == nil || release == nil {
-		t.Fatal("observed turn did not release resource acquisition")
-	} else {
-		release()
+	if _, _, run, _ := route(context.Background(), acquire); run != nil {
+		t.Fatal("unusable resource owner was routed")
 	}
 	a.attachment.gate.active = ""
 	a.resourceOwner = nil
 	// A busy attachment must not block a service page or let an ambiguous
 	// duplicate session route to the other task.
 	a.mu.Lock()
-	if _, _, run, _ := route(request); run != nil {
+	if _, _, run, _ := route(context.Background(), request); run != nil {
 		a.mu.Unlock()
 		t.Fatal("busy attachment was routed")
 	}
@@ -68,7 +66,7 @@ func TestIngressRouteRequiresCurrentControllerAndGeneration(t *testing.T) {
 	manager.attachments[otherTask] = busy
 	manager.indexIngressLocked(busy)
 	busy.mu.Lock()
-	if _, _, run, release := route(request); run == nil || release == nil {
+	if _, _, run, release := route(context.Background(), request); run == nil || release == nil {
 		busy.mu.Unlock()
 		t.Fatal("unrelated busy attachment blocked ingress")
 	} else {
@@ -80,7 +78,7 @@ func TestIngressRouteRequiresCurrentControllerAndGeneration(t *testing.T) {
 	busy.attachment.row.RuntimeSessionID = ref.SessionID
 	manager.indexIngressLocked(busy)
 	busy.mu.Lock()
-	if _, _, run, _ := route(request); run != nil {
+	if _, _, run, _ := route(context.Background(), request); run != nil {
 		busy.mu.Unlock()
 		t.Fatal("ambiguous busy attachment was routed")
 	}
@@ -88,20 +86,20 @@ func TestIngressRouteRequiresCurrentControllerAndGeneration(t *testing.T) {
 	manager.unindexIngressLocked(busy)
 	delete(manager.attachments, otherTask)
 	request.Session.Generation++
-	if _, _, run, _ := route(request); run != nil {
+	if _, _, run, _ := route(context.Background(), request); run != nil {
 		t.Fatal("wrong generation routed")
 	}
 	request.Session = ref
-	if _, _, run, _ := manager.IngressRoute(other, execute)(request); run != nil {
+	if _, _, run, _ := manager.IngressRoute(other, execute)(context.Background(), request); run != nil {
 		t.Fatal("foreign controller routed")
 	}
 	a.attachment.stopped = true
-	if _, _, run, _ := route(request); run != nil {
+	if _, _, run, _ := route(context.Background(), request); run != nil {
 		t.Fatal("stopped attachment routed")
 	}
 	a.attachment.stopped = false
 	delete(manager.attachments, task)
-	if _, _, run, _ := route(request); run != nil {
+	if _, _, run, _ := route(context.Background(), request); run != nil {
 		t.Fatal("detached attachment routed")
 	}
 }

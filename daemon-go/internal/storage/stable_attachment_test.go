@@ -79,7 +79,7 @@ func testStableIngressServiceAgainstHost(t *testing.T, ctx context.Context, root
 	}
 	calls := 0
 	routed := false
-	route := func(request runtimeipc.ForwardedRequest) (string, runtimeipc.SessionRef, func(context.Context, runtimeipc.ForwardedRequest) json.RawMessage, func()) {
+	route := func(_ context.Context, request runtimeipc.ForwardedRequest) (string, runtimeipc.SessionRef, func(context.Context, runtimeipc.ForwardedRequest) json.RawMessage, func()) {
 		if !routed {
 			return "", runtimeipc.SessionRef{}, nil, nil
 		}
@@ -107,7 +107,7 @@ func testStableIngressServiceAgainstHost(t *testing.T, ctx context.Context, root
 	loopCtx, stopLoop := context.WithCancel(ctx)
 	done := make(chan error, 1)
 	executed := make(chan struct{}, 1)
-	loopRoute := func(runtimeipc.ForwardedRequest) (string, runtimeipc.SessionRef, func(context.Context, runtimeipc.ForwardedRequest) json.RawMessage, func()) {
+	loopRoute := func(context.Context, runtimeipc.ForwardedRequest) (string, runtimeipc.SessionRef, func(context.Context, runtimeipc.ForwardedRequest) json.RawMessage, func()) {
 		return "10000000-0000-4000-8000-000000000092", session, func(context.Context, runtimeipc.ForwardedRequest) json.RawMessage {
 			executed <- struct{}{}
 			return json.RawMessage(`{"outcome":"completed","result":{"ok":true}}`)
@@ -1158,7 +1158,7 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 	if _, err = (&runtimeipc.ControllerRegistry{}).Get(ctx, root, identity.Controller, runtimeipc.CurrentHello()); err != nil {
 		t.Fatal(err)
 	}
-	neverRoute := func(runtimeipc.ForwardedRequest) (string, runtimeipc.SessionRef, func(context.Context, runtimeipc.ForwardedRequest) json.RawMessage, func()) {
+	neverRoute := func(context.Context, runtimeipc.ForwardedRequest) (string, runtimeipc.SessionRef, func(context.Context, runtimeipc.ForwardedRequest) json.RawMessage, func()) {
 		t.Error("stale service attempted to route a request")
 		return "", runtimeipc.SessionRef{}, nil, nil
 	}

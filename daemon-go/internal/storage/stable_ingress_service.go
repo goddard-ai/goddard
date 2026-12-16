@@ -19,7 +19,7 @@ import (
 // an effect already selected can finish while the attachment is retiring.
 // Unknown, busy, or not-yet-attached sessions return nil and are left for a
 // later drain. execute must enforce agent command scope and return a host outcome.
-type StableIngressRoute func(runtimeipc.ForwardedRequest) (taskID string, session runtimeipc.SessionRef, execute func(context.Context, runtimeipc.ForwardedRequest) json.RawMessage, release func())
+type StableIngressRoute func(context.Context, runtimeipc.ForwardedRequest) (taskID string, session runtimeipc.SessionRef, execute func(context.Context, runtimeipc.ForwardedRequest) json.RawMessage, release func())
 
 type stableIngressWorker struct {
 	cancel  context.CancelFunc
@@ -122,7 +122,7 @@ func (a *ManagedStableAttachment) StartIngressService(ctx context.Context, runti
 // mirrors Rust's retained link: detachment prevents later routing but does not
 // invalidate an effect already selected for execution.
 func (m *StableRuntimeManager) IngressRoute(controller *runtimeipc.SharedController, execute func(context.Context, string, string, runtimeipc.ForwardedRequest) json.RawMessage) StableIngressRoute {
-	return func(request runtimeipc.ForwardedRequest) (string, runtimeipc.SessionRef, func(context.Context, runtimeipc.ForwardedRequest) json.RawMessage, func()) {
+	return func(ctx context.Context, request runtimeipc.ForwardedRequest) (string, runtimeipc.SessionRef, func(context.Context, runtimeipc.ForwardedRequest) json.RawMessage, func()) {
 		if m == nil || controller == nil || execute == nil {
 			return "", runtimeipc.SessionRef{}, nil, nil
 		}
@@ -135,6 +135,7 @@ func (m *StableRuntimeManager) IngressRoute(controller *runtimeipc.SharedControl
 		var selected *ManagedStableAttachment
 		var selectedRef runtimeipc.SessionRef
 		var selectedRuntime string
+		var resourceAcquire bool
 		var subject struct {
 			Type      string `json:"type"`
 			Operation struct {
@@ -166,6 +167,7 @@ func (m *StableRuntimeManager) IngressRoute(controller *runtimeipc.SharedControl
 				return "", runtimeipc.SessionRef{}, nil, nil
 			}
 			runtime := candidate.ingressRuntime
+			managedResource := candidate.resourceOwner != nil
 			candidate.mu.Unlock()
 			ref := runtimeipc.SessionRef{SessionID: row.RuntimeSessionID, Generation: row.Generation}
 			if current && live && runtime != "" && ref == request.Session {
@@ -173,15 +175,24 @@ func (m *StableRuntimeManager) IngressRoute(controller *runtimeipc.SharedControl
 					return "", runtimeipc.SessionRef{}, nil, nil
 				}
 				selected, selectedRef, selectedRuntime = candidate, ref, runtime
+				resourceAcquire = managedResource && subjectErr == nil && subject.Type == "agentResources" && subject.Operation.Action == "acquire"
 			}
 		}
 		if selected == nil {
 			return "", runtimeipc.SessionRef{}, nil, nil
 		}
 		task := selected.taskID
-		return task, selectedRef, func(ctx context.Context, forwarded runtimeipc.ForwardedRequest) json.RawMessage {
+		run := func(ctx context.Context, forwarded runtimeipc.ForwardedRequest) json.RawMessage {
 			return execute(ctx, task, selectedRuntime, forwarded)
-		}, func() { _ = selected }
+		}
+		if resourceAcquire {
+			wrapped, release, ok := m.holdIngressResource(ctx, controller, task, selectedRuntime, request.RequestID, selectedRef, run)
+			if !ok {
+				return "", runtimeipc.SessionRef{}, nil, nil
+			}
+			return task, selectedRef, wrapped, release
+		}
+		return task, selectedRef, run, func() { _ = selected }
 	}
 }
 
@@ -200,7 +211,7 @@ func ServiceStableIngress(ctx context.Context, controller *runtimeipc.SharedCont
 	}
 	for _, request := range requests {
 		err = controller.WithIngressControl(ctx, func() error {
-			task, session, execute, release := route(request)
+			task, session, execute, release := route(ctx, request)
 			if release != nil {
 				defer release()
 			}

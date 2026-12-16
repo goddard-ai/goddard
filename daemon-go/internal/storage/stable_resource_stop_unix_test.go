@@ -4,6 +4,7 @@ package storage
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/resourcebroker"
+	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
 )
 
 func TestResourceStopRetriesCleanupAndFencesLateStart(t *testing.T) {
@@ -195,6 +197,11 @@ func TestManagedResourceLifecycleRecoversStopBeforeServing(t *testing.T) {
 	}
 	runtimeID := "70000000-0000-4000-8000-000000000001"
 	managed.ingressRuntime = runtimeID
+	managed.ingress = &stableIngressWorker{cancel: func() {}}
+	if err = managed.BindResourceOwner(broker, 0); err == nil {
+		t.Fatal("resource owner was bound after ingress started")
+	}
+	managed.ingress = nil
 	if err = managed.BindResourceOwner(broker, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -263,6 +270,70 @@ func TestManagedResourceLifecycleRecoversStopBeforeServing(t *testing.T) {
 	if processed, err := ProcessNextStableResourceLifecycle(ctx, conn, row, broker.CancelScope, broker.CancelPrepared); err != nil || !processed {
 		t.Fatalf("start next turn: %v", err)
 	}
+	controller := &runtimeipc.SharedController{}
+	ref := runtimeipc.SessionRef{SessionID: row.RuntimeSessionID, Generation: row.Generation}
+	requestID := "80000000-0000-4000-8000-000000000001"
+	managed.mu.Lock()
+	managed.owner = controller
+	managed.ingress = &stableIngressWorker{cancel: func() {}, session: ref}
+	managed.attachment.gate.active = next
+	if err = managed.drainResourceLifecycleLocked(ctx); err != nil {
+		managed.mu.Unlock()
+		t.Fatal(err)
+	}
+	manager.mu.Lock()
+	manager.indexIngressLocked(managed)
+	manager.mu.Unlock()
+	managed.mu.Unlock()
+	route := manager.IngressRoute(controller, func(ctx context.Context, task, runtime string, _ runtimeipc.ForwardedRequest) json.RawMessage {
+		owner, _, prepare, held := IngressResourceLease(ctx, manager, task, runtime, requestID, "acquire")
+		if !held || owner == nil || prepare == nil {
+			t.Error("missing ingress resource lease")
+			return nil
+		}
+		if other, _, _, present := IngressResourceLease(ctx, manager, task, runtime, "80000000-0000-4000-8000-000000000002", "acquire"); !present || other != nil {
+			t.Error("lease accepted another request")
+		}
+		if other, _, _, present := IngressResourceLease(ctx, nil, task, runtime, requestID, "acquire"); !present || other != nil {
+			t.Error("lease accepted an unconfigured manager")
+		}
+		if scope, e := owner.AcquisitionScope(); e != nil || scope != next {
+			t.Errorf("wrong ingress scope: %q %v", scope, e)
+		}
+		return json.RawMessage(`{"outcome":"completed","result":null}`)
+	})
+	request := runtimeipc.ForwardedRequest{RequestID: requestID, Session: ref, Subject: json.RawMessage(`{"type":"agentResources","operation":{"action":"acquire"}}`)}
+	if _, done, ok := manager.holdIngressResource(ctx, &runtimeipc.SharedController{}, row.SessionID, runtimeID, requestID, ref, func(context.Context, runtimeipc.ForwardedRequest) json.RawMessage { return nil }); ok {
+		done()
+		t.Fatal("foreign controller acquired ingress resource lease")
+	}
+	_, _, run, releaseRoute := route(ctx, request)
+	if run == nil || releaseRoute == nil {
+		t.Fatal("observed turn did not acquire ingress lease")
+	}
+	_ = run(ctx, request)
+	blocked := make(chan error, 1)
+	injectedRemoval := errors.New("injected removal")
+	go func() {
+		blocked <- manager.WithTaskResourceRemoval([]string{row.SessionID}, func() error { return injectedRemoval })
+	}()
+	select {
+	case e := <-blocked:
+		releaseRoute()
+		t.Fatalf("removal passed ingress lease: %v", e)
+	case <-time.After(30 * time.Millisecond):
+	}
+	releaseRoute()
+	if e := <-blocked; !errors.Is(e, injectedRemoval) {
+		t.Fatalf("failed removal: %v", e)
+	}
+	managed.mu.Lock()
+	manager.mu.Lock()
+	manager.unindexIngressLocked(managed)
+	manager.mu.Unlock()
+	managed.ingress = nil
+	managed.attachment.gate.active = ""
+	managed.mu.Unlock()
 	nextID, err := resourcebroker.NewReservationID()
 	if err != nil {
 		t.Fatal(err)
@@ -300,6 +371,10 @@ func TestManagedResourceLifecycleRecoversStopBeforeServing(t *testing.T) {
 		t.Fatal(err)
 	}
 	managed.attachment.gate.active = "50000000-0000-4000-8000-000000000003"
+	if _, release, ok := manager.holdIngressResource(ctx, controller, row.SessionID, runtimeID, "80000000-0000-4000-8000-000000000003", ref, func(context.Context, runtimeipc.ForwardedRequest) json.RawMessage { return nil }); ok {
+		release()
+		t.Fatal("preflight accepted an unobserved active turn")
+	}
 	_, _, earlyPrepare, earlyRelease, err := manager.LeaseResourceOwner(ctx, row.SessionID, runtimeID)
 	if err != nil {
 		t.Fatal(err)

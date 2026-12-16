@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/resourcebroker"
+	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
@@ -62,7 +63,8 @@ func (a *ManagedStableAttachment) EnableFreshResourceOwner(ctx context.Context, 
 // BindResourceOwner creates an owner only after lifecycle cleanup has been
 // enabled and pre-watch history reconciled. The caller supplies the surviving
 // runtime host PID for best-effort unscoped lease anchoring, and must use the
-// same broker that supplies both enabled cleanup callbacks.
+// same broker that supplies both enabled cleanup callbacks. Binding must happen
+// before ingress starts so its routing policy cannot change under a request.
 func (a *ManagedStableAttachment) BindResourceOwner(broker *resourcebroker.Broker, anchor uint32) error {
 	owner, err := resourcebroker.NewTurnOwner(a.taskID, broker)
 	if err != nil {
@@ -70,7 +72,7 @@ func (a *ManagedStableAttachment) BindResourceOwner(broker *resourcebroker.Broke
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.closed || a.resourceRetired || a.manager == nil || a.attachment == nil || a.resourceCleanup == nil || a.resourceCandidateCleanup == nil {
+	if a.closed || a.resourceRetired || a.manager == nil || a.attachment == nil || a.ingress != nil || a.resourceCleanup == nil || a.resourceCandidateCleanup == nil {
 		return errors.New("resource lifecycle is unavailable")
 	}
 	a.manager.mu.Lock()
@@ -88,6 +90,10 @@ func (a *ManagedStableAttachment) BindResourceOwner(broker *resourcebroker.Broke
 // operation and its activity publication finish. This method does not start an
 // ingress worker or make an unqualified runtime safe to attach.
 func (m *StableRuntimeManager) LeaseResourceOwner(ctx context.Context, taskID, runtimeID string) (*resourcebroker.TurnOwner, uint32, func(context.Context, string) (string, error), func(), error) {
+	return m.leaseResourceOwner(ctx, taskID, runtimeID, nil, nil, false)
+}
+
+func (m *StableRuntimeManager) leaseResourceOwner(ctx context.Context, taskID, runtimeID string, session *runtimeipc.SessionRef, controller *runtimeipc.SharedController, try bool) (*resourcebroker.TurnOwner, uint32, func(context.Context, string) (string, error), func(), error) {
 	task, err := wireuuid.Normalize(taskID)
 	if err != nil {
 		return nil, 0, nil, nil, err
@@ -102,7 +108,13 @@ func (m *StableRuntimeManager) LeaseResourceOwner(ctx context.Context, taskID, r
 	if a == nil {
 		return nil, 0, nil, nil, errors.New("resource owner is unavailable")
 	}
-	a.mu.Lock()
+	if try {
+		if !a.mu.TryLock() {
+			return nil, 0, nil, nil, errors.New("resource owner is busy")
+		}
+	} else {
+		a.mu.Lock()
+	}
 	fail := func(err error) (*resourcebroker.TurnOwner, uint32, func(context.Context, string) (string, error), func(), error) {
 		a.mu.Unlock()
 		return nil, 0, nil, nil, err
@@ -112,6 +124,9 @@ func (m *StableRuntimeManager) LeaseResourceOwner(ctx context.Context, taskID, r
 	}
 	if a.closed || a.resourceRetired || a.manager != m || a.attachment == nil || a.ingressRuntime != runtime || a.resourceCleanup == nil || a.resourceCandidateCleanup == nil {
 		return fail(errors.New("resource owner is unavailable"))
+	}
+	if controller != nil && a.owner != controller {
+		return fail(errors.New("resource controller changed"))
 	}
 	m.mu.Lock()
 	current := m.attachments[task] == a
@@ -129,6 +144,9 @@ func (m *StableRuntimeManager) LeaseResourceOwner(ctx context.Context, taskID, r
 	if stopped {
 		return fail(errors.New("stable runtime attachment is stopped"))
 	}
+	if session != nil && *session != (runtimeipc.SessionRef{SessionID: row.RuntimeSessionID, Generation: row.Generation}) {
+		return fail(errors.New("resource session changed"))
+	}
 	conn, err := a.attachment.live.db.Conn(ctx)
 	if err != nil {
 		return fail(err)
@@ -142,6 +160,10 @@ func (m *StableRuntimeManager) LeaseResourceOwner(ctx context.Context, taskID, r
 	if state.Pending.Sequence != 0 || state.StopCleanupPending {
 		_ = conn.Close()
 		return fail(errors.New("resource lifecycle requires reconciliation"))
+	}
+	if try && active != "" && (state.Phase != "open" || state.TurnID != active) {
+		_ = conn.Close()
+		return fail(errors.New("resource turn requires reconciliation"))
 	}
 	if state.StopTurnID != "" {
 		if phase == "idle" {
