@@ -53,6 +53,11 @@ func (a *ManagedStableAttachment) StopProviderSessionForSwitch(ctx context.Conte
 		attachment.stopped = true
 		return empty, errors.New("stable runtime attachment owner changed")
 	}
+	// Rust rollback and a future provider generation must not lose the only
+	// evidence needed to reconcile an earlier Go command after link removal.
+	if err := ensureSwitchCanRetireIntents(ctx, conn, a.taskID); err != nil {
+		return empty, err
+	}
 	ref := &runtimeipc.SessionRef{SessionID: row.RuntimeSessionID, Generation: row.Generation}
 	receipt, err := a.owner.Execute(ctx, commandID, ref, json.RawMessage(`{"op":"stopSession"}`))
 	if err != nil {

@@ -196,6 +196,6 @@ func (s *LiveSessions) CommitProviderSwitch(ctx context.Context, change LiveSess
 		if link != nil {
 			return errors.New("the provider runtime did not confirm it stopped")
 		}
-		return nil
+		return ensureSwitchCanRetireIntents(ctx, conn, id)
 	})
 }

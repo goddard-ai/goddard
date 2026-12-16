@@ -103,6 +103,16 @@ func TestProviderSwitchCommitsHandoffAtomicallyAndFencesRuntime(t *testing.T) {
 	if _, err = conn.ExecContext(ctx, `DELETE FROM stable_runtime_links WHERE session_id=?`, columns.ID); err != nil {
 		t.Fatal(err)
 	}
+	orphan := StableSubmission{MessageID: "00000000-0000-4000-8000-000000000012", ProductTurnID: "00000000-0000-4000-8000-000000000013", DeliveryID: "00000000-0000-4000-8000-000000000014", RuntimeTurnID: "00000000-0000-4000-8000-000000000015", PermitCommandID: "00000000-0000-4000-8000-000000000016", SubmitCommandID: "00000000-0000-4000-8000-000000000017"}
+	if err = insertStableSubmissionIntent(ctx, conn, link, orphan); err != nil {
+		t.Fatal(err)
+	}
+	if err = live.CommitProviderSwitch(ctx, change); err == nil {
+		t.Fatal("committed with an unresolved orphaned delivery")
+	}
+	if _, err = conn.ExecContext(ctx, `UPDATE go_stable_submission_intents SET phase='cancelled' WHERE submit_command_id=?`, orphan.SubmitCommandID); err != nil {
+		t.Fatal(err)
+	}
 	if _, err = conn.ExecContext(ctx, `CREATE TRIGGER reject_switch BEFORE INSERT ON messages BEGIN SELECT RAISE(ABORT,'injected'); END`); err != nil {
 		t.Fatal(err)
 	}

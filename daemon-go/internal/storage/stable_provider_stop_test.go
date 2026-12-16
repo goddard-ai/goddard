@@ -133,3 +133,85 @@ func TestStopProviderSessionRequiresConfirmedTermination(t *testing.T) {
 		})
 	}
 }
+
+func TestProviderSwitchKeepsLinkWhileGoDeliveryNeedsReconciliation(t *testing.T) {
+	for _, tc := range []struct {
+		name, disposition string
+		blocked           bool
+	}{
+		{"accepted", `{"state":"providerAccepted"}`, true},
+		{"terminal event needs link", `{"state":"terminal","outcome":{"kind":"completed"},"eventSequence":5}`, true},
+		{"rejected", `{"state":"rejected","code":"invalidAction","detail":"no"}`, false},
+		{"terminal without event", `{"state":"terminal","outcome":{"kind":"refused"}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			db, conn := sqliteConn(t, filepath.Join(t.TempDir(), "app.db"))
+			defer db.Close()
+			defer conn.Close()
+			if _, err := ApplyMigrations(ctx, conn, repositoryMigrations(t)); err != nil {
+				t.Fatal(err)
+			}
+			row := StableLink{SessionID: "00000000-0000-4000-8000-000000000001", RuntimeSessionID: "00000000-0000-4000-8000-000000000002", RuntimeInstance: "00000000-0000-4000-8000-000000000003", Namespace: "test", Generation: 1, AppliedSeq: 5, Status: "live"}
+			if err := SaveStableLink(ctx, conn, row); err != nil {
+				t.Fatal(err)
+			}
+			submission := StableSubmission{MessageID: "00000000-0000-4000-8000-000000000005", ProductTurnID: "00000000-0000-4000-8000-000000000006", DeliveryID: "00000000-0000-4000-8000-000000000007", RuntimeTurnID: "00000000-0000-4000-8000-000000000008", PermitCommandID: "00000000-0000-4000-8000-000000000009", SubmitCommandID: "00000000-0000-4000-8000-000000000010"}
+			if err := insertStableSubmissionIntent(ctx, conn, row, submission); err != nil {
+				t.Fatal(err)
+			}
+			if err := recordStableSubmissionReceipt(ctx, conn, row.SessionID, submission.SubmitCommandID, runtimeipc.CommandReceipt{CommandID: submission.SubmitCommandID, Disposition: json.RawMessage(tc.disposition)}); err != nil {
+				t.Fatal(err)
+			}
+			live := NewLiveSessions(db)
+			manager := NewStableRuntimeManager(live, nil)
+			fixture := &providerStopFixture{disposition: `{"state":"terminal","outcome":{"kind":"completed"}}`}
+			attachment := &StableAttachment{live: live, row: row}
+			owner := &ManagedStableAttachment{manager: manager, taskID: row.SessionID, attachment: attachment, owner: fixture}
+			manager.attachments[row.SessionID] = owner
+			_, err := owner.StopProviderSessionForSwitch(ctx, "00000000-0000-4000-8000-000000000004")
+			if (err != nil) != tc.blocked {
+				t.Fatalf("stop result: %v", err)
+			}
+			link, err := LoadStableLink(ctx, conn, row.SessionID)
+			if err != nil || (link != nil) != tc.blocked || (fixture.calls == 0) != tc.blocked || attachment.stopped == tc.blocked {
+				t.Fatalf("link=%+v calls=%d stopped=%v err=%v", link, fixture.calls, attachment.stopped, err)
+			}
+			intent, err := LoadStableSubmissionIntent(ctx, conn, row.SessionID, submission.SubmitCommandID)
+			if err != nil || intent == nil || intent.Receipt == nil || string(intent.Receipt.Disposition) != tc.disposition {
+				t.Fatal("switch changed recorded delivery evidence")
+			}
+		})
+	}
+}
+
+func TestProviderSwitchFencesUnverifiedConfiguration(t *testing.T) {
+	ctx := context.Background()
+	db, conn := sqliteConn(t, filepath.Join(t.TempDir(), "app.db"))
+	defer db.Close()
+	defer conn.Close()
+	if _, err := ApplyMigrations(ctx, conn, repositoryMigrations(t)); err != nil {
+		t.Fatal(err)
+	}
+	row := StableLink{SessionID: "00000000-0000-4000-8000-000000000001", RuntimeSessionID: "00000000-0000-4000-8000-000000000002", RuntimeInstance: "00000000-0000-4000-8000-000000000003", Namespace: "test", Generation: 1, Status: "live"}
+	const command = "00000000-0000-4000-8000-000000000004"
+	if err := insertStableConfigIntent(ctx, conn, row, command, 1, json.RawMessage(`{"op":"reconfigure","revision":1,"target":{"provider":"devin"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureSwitchCanRetireIntents(ctx, conn, row.SessionID); err == nil {
+		t.Fatal("accepted unresolved configuration")
+	}
+	receipt, _ := json.Marshal(runtimeipc.CommandReceipt{CommandID: command, Disposition: json.RawMessage(`{"state":"terminal","outcome":{"kind":"completed"},"eventSequence":5}`)})
+	if _, err := conn.ExecContext(ctx, `UPDATE go_stable_config_intents SET resolved=1,receipt_json=? WHERE command_id=?`, string(receipt), command); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureSwitchCanRetireIntents(ctx, conn, row.SessionID); err == nil {
+		t.Fatal("accepted unverified activation")
+	}
+	if _, err := conn.ExecContext(ctx, `UPDATE go_stable_config_intents SET activation_verified=1 WHERE command_id=?`, command); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureSwitchCanRetireIntents(ctx, conn, row.SessionID); err != nil {
+		t.Fatalf("verified activation rejected: %v", err)
+	}
+}
