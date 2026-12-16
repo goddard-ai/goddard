@@ -14,6 +14,10 @@ import (
 // validate and normalize both inputs before using the result as live state.
 func mergeSessionDetail(skeleton, detail map[string]json.RawMessage, messages []map[string]any) (map[string]json.RawMessage, error) {
 	var err error
+	detail, err = normalizeSessionTurns(detail)
+	if err != nil {
+		return nil, err
+	}
 	detail, err = normalizeProviderCursors(detail)
 	if err != nil {
 		return nil, err

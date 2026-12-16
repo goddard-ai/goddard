@@ -102,6 +102,8 @@ func TestSessionColumnsAgreeWithRustList(t *testing.T) {
 	detail["config_activation"] = map[string]any{"generation": 2, "revision": 10}
 	detail["planning"] = map[string]any{"planFile": "other.md", "idea": "other", "label": map[string]any{"key": "other"}, "finalizedAt": 456}
 	detail["sandboxed"] = true
+	detail["turns"] = []any{map[string]any{"id": "00000000000040008000000000000018", "turn_count": 1, "status": "completed", "started_at": 12, "checkpoint": map[string]any{"turn_count": 1, "git_ref": "refs/waku/test", "status": "ready", "created_at": 13, "files": []any{map[string]any{"path": "a", "additions": 2, "deletions": 1}}}}}
+
 	detail["provider_cursor"] = map[string]any{"provider": "openCode2", "sessionId": "session-old", "directory": "/work/tree"}
 	detail["suspended_provider_sessions"] = []any{map[string]any{"provider": "amp", "cursor": map[string]any{"provider": "amp", "threadId": "thread-old", "forkContext": "context"}, "boundary": map[string]any{"messages": 2, "blocks": 1}}}
 
@@ -291,7 +293,7 @@ func TestSessionColumnsAgreeWithRustList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"provider", "model", "runtime_mode", "reasoning_effort", "service_tier", "context_window", "auto_route", "route_decision", "history_generation", "metadata_revision", "workspace", "side_chat_of", "auto_title_is_prompt", "boss_managed", "config_activation", "planning", "environment", "provider_cursor", "suspended_provider_sessions", "messages", "queued_messages"} {
+	for _, key := range []string{"provider", "model", "runtime_mode", "reasoning_effort", "service_tier", "context_window", "auto_route", "route_decision", "history_generation", "metadata_revision", "workspace", "side_chat_of", "auto_title_is_prompt", "boss_managed", "config_activation", "planning", "environment", "provider_cursor", "suspended_provider_sessions", "turns", "messages", "queued_messages"} {
 		var a, b any
 		if value, exists := rustFields[key]; exists {
 			if err := json.Unmarshal(value, &a); err != nil {
