@@ -1557,6 +1557,28 @@ mod tests {
         assert_eq!(actual, expected);
     }
 
+    #[test]
+    fn go_broker_android_inventory_compatibility_fixtures() {
+        #[derive(Deserialize)]
+        struct Fixture {
+            name: String,
+            input: String,
+            expected: Vec<String>,
+        }
+        let fixtures: Vec<Fixture> = serde_json::from_str(include_str!(
+            "../../../daemon-go/internal/resourcebroker/testdata/android_processes.json"
+        ))
+        .unwrap();
+        for fixture in fixtures {
+            assert_eq!(
+                android_devices(&fixture.input),
+                fixture.expected,
+                "{}",
+                fixture.name
+            );
+        }
+    }
+
     struct Harness {
         broker: Broker,
     }

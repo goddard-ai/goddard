@@ -36,6 +36,7 @@ type reservation struct {
 type observation struct {
 	Devices []string `json:"devices"`
 	Blind   []string `json:"blind"`
+	Errors  []string `json:"errors"`
 }
 
 func contains(values []string, value string) bool {

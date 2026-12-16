@@ -1,0 +1,7 @@
+[
+  {"name":"AVD and qemu","input":"/sdk/emulator/emulator emulator -avd alpha\n/qemu/qemu-system-aarch64 qemu @beta\n", "expected":["android:alpha","android:beta"]},
+  {"name":"unknown and unrelated","input":"/qemu/qemu-system-x86_64 qemu -foo x\n/bin/python emulator -avd ignored\n", "expected":["android:unknown"]},
+  {"name":"avd flag wins","input":"emulator @first -avd second\n", "expected":["android:second"]},
+  {"name":"duplicates and empty marker","input":"emulator @\nemulator @\n", "expected":["android:","android:"]},
+  {"name":"not substring","input":"/bin/not-emulator -avd no\nemulator-wrapper -avd no\n", "expected":[]}
+]
