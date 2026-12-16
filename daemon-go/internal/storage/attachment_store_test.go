@@ -1,0 +1,118 @@
+package storage
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+func TestAttachmentSnapshotsPreserveOriginalAndLegacyReads(t *testing.T) {
+	root := t.TempDir()
+	store := NewAttachmentStore(root)
+	file, err := store.Import("notes.txt", false, []AttachmentEntry{{Data: []byte("original")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if file.IsDir || !strings.HasPrefix(file.Reference, "waku-attachment:v2:") {
+		t.Fatalf("file metadata: %+v", file)
+	}
+	if err = os.WriteFile(file.Path, []byte("provider edit"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	data, err := store.Read(file.Reference, file.Path)
+	if err != nil || string(data) != "original" {
+		t.Fatalf("archive changed: %q %v", data, err)
+	}
+	id := strings.TrimPrefix(file.Reference, "waku-attachment:v2:")
+	archive := filepath.Join(root, "attachments", id, "archive", "notes.txt")
+	info, err := os.Stat(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0222 != 0 {
+		t.Fatal("archive remains writable")
+	}
+	if err = os.Remove(file.Path); err != nil {
+		t.Fatal(err)
+	}
+	data, err = store.Read(file.Reference, file.Path)
+	if err != nil || string(data) != "original" {
+		t.Fatalf("missing working file: %q %v", data, err)
+	}
+	dir, err := store.Import("folder", true, []AttachmentEntry{{RelativePath: "nested/a.txt", Data: []byte("first")}, {RelativePath: "nested/b.txt", Data: []byte("second")}})
+	if err != nil || !dir.IsDir {
+		t.Fatalf("directory: %+v %v", dir, err)
+	}
+	working := filepath.Join(dir.Path, "nested", "a.txt")
+	if err = os.WriteFile(working, []byte("changed"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	data, err = NewAttachmentStore(root).Read(dir.Reference, working)
+	if err != nil || string(data) != "first" {
+		t.Fatalf("directory archive: %q %v", data, err)
+	}
+	legacyID := "00000000-0000-4000-8000-000000000111"
+	legacy := filepath.Join(root, "attachments", legacyID, "working")
+	if err = os.MkdirAll(filepath.Dir(legacy), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(legacy, []byte("legacy"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	data, err = store.Read("waku-attachment:"+legacyID, legacy)
+	if err != nil || string(data) != "legacy" {
+		t.Fatalf("legacy: %q %v", data, err)
+	}
+	if _, err = store.Read(file.Reference, legacy); err == nil {
+		t.Fatal("cross-reference read allowed")
+	}
+	if _, err = store.Read(dir.Reference, dir.Path+string(filepath.Separator)+".."+string(filepath.Separator)+"archive"+string(filepath.Separator)+"a.txt"); err == nil {
+		t.Fatal("parent traversal allowed")
+	}
+}
+
+func TestAttachmentImportValidatesAndFollowsTopLevelSymlink(t *testing.T) {
+	root := t.TempDir()
+	store := NewAttachmentStore(root)
+	for _, name := range []string{"", ".", "..", "../secret", "folder/file"} {
+		if _, err := store.Import(name, false, []AttachmentEntry{{Data: []byte("x")}}); err == nil {
+			t.Fatalf("accepted name %q", name)
+		}
+	}
+	for _, path := range []string{"", ".", "../secret", "/absolute", "a/../b"} {
+		if _, err := store.Import("dir", true, []AttachmentEntry{{RelativePath: path, Data: []byte("x")}}); err == nil {
+			t.Fatalf("accepted relative path %q", path)
+		}
+	}
+	if _, err := store.Import("large", false, []AttachmentEntry{{Data: bytes.Repeat([]byte{'x'}, maxAttachmentBytes+1)}}); err == nil {
+		t.Fatal("accepted oversized file")
+	}
+	if _, err := store.ImportPath("relative"); err == nil {
+		t.Fatal("accepted relative import path")
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	source := filepath.Join(t.TempDir(), "source.txt")
+	if err := os.WriteFile(source, []byte("before"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(filepath.Dir(source), "link")
+	if err := os.Symlink(source, link); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := store.ImportPath(link)
+	if err != nil || stored.Name != "source.txt" {
+		t.Fatalf("top-level link: %+v %v", stored, err)
+	}
+	if err = os.WriteFile(source, []byte("after"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	data, err := store.Read(stored.Reference, stored.Path)
+	if err != nil || string(data) != "before" {
+		t.Fatalf("source edit changed archive: %q %v", data, err)
+	}
+}

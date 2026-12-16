@@ -1,0 +1,167 @@
+package backend
+
+import (
+	"bufio"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
+	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
+	"github.com/gorilla/websocket"
+)
+
+func TestAttachmentWireAndDiskMatchRust(t *testing.T) {
+	binary := os.Getenv("GODDARD_COMPAT_DAEMON")
+	if binary == "" {
+		t.Skip("set GODDARD_COMPAT_DAEMON to the Rust daemon")
+	}
+	goRoot, rustRoot := t.TempDir(), t.TempDir()
+	backend := &AttachmentBackend{Store: storage.NewAttachmentStore(goRoot)}
+	hub, err := transport.NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dispatch := &transport.Dispatcher{Hub: hub, Cache: &transport.ResponseCache{}, Backend: backend}
+	connection := &transport.ExperimentalConnection{Dispatcher: dispatch, Runtime: transport.NewRuntimeQueues(dispatch)}
+	server := httptest.NewServer(&transport.Server{ProtocolVersion: 21, PrimaryToken: "fixture-token", Pair: func(context.Context, string) transport.PairDecision { return transport.PairDecision{} }, Handle: connection.Handle})
+	defer server.Close()
+	candidate := openFixtureClient(t, strings.TrimPrefix(server.URL, "http://"))
+	defer candidate.Close()
+	cmd := exec.Command(binary, "--bind", "127.0.0.1:0", "--parent-pid", fmt.Sprint(os.Getpid()))
+	cmd.Env = []string{"HOME=" + rustRoot, "GODDARD_DATA_DIR=" + rustRoot, "GODDARD_DEV_DATA_DIR=" + rustRoot, "GODDARD_DAEMON_TOKEN=fixture-token", "PATH=" + os.Getenv("PATH")}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	ready := make(chan string, 1)
+	go func() {
+		var v struct {
+			Address string `json:"address"`
+		}
+		_ = json.NewDecoder(bufio.NewReader(stdout)).Decode(&v)
+		ready <- v.Address
+	}()
+	var address string
+	select {
+	case address = <-ready:
+		if address == "" {
+			t.Fatal("Rust daemon failed to start")
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("Rust daemon startup timed out")
+	}
+	rust := openFixtureClient(t, address)
+	defer rust.Close()
+	send := func(c *websocket.Conn, id string, command any) map[string]any {
+		t.Helper()
+		if err := c.WriteJSON(map[string]any{"type": "request", "requestId": id, "sessionId": fixtureID, "runtimeId": fixtureID, "command": command}); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			var msg map[string]any
+			if err := c.ReadJSON(&msg); err != nil {
+				t.Fatal(err)
+			}
+			if msg["type"] == "response" && msg["requestId"] == id {
+				return msg["outcome"].(map[string]any)
+			}
+		}
+	}
+	commands := []map[string]any{
+		{"type": "importAttachment", "name": "notes.txt", "upload": map[string]any{"kind": "file", "data_base64": base64.StdEncoding.EncodeToString([]byte("original"))}},
+		{"type": "importAttachment", "name": "folder", "upload": map[string]any{"kind": "directory", "entries": []any{map[string]any{"relativePath": "nested/notes.txt", "dataBase64": base64.StdEncoding.EncodeToString([]byte("original"))}}}},
+	}
+	source := filepath.Join(t.TempDir(), "source.txt")
+	if err := os.WriteFile(source, []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	commands = append(commands, map[string]any{"type": "importPathAttachment", "path": source})
+	for i, command := range commands {
+		id := fmt.Sprintf("00000000-0000-4000-8000-%012d", 400+i)
+		want, got := send(rust, id, command), send(candidate, id, command)
+		if want["status"] != "ok" || got["status"] != "ok" {
+			t.Fatalf("import Rust=%+v Go=%+v", want, got)
+		}
+		wa := want["payload"].(map[string]any)["attachment"].(map[string]any)
+		ga := got["payload"].(map[string]any)["attachment"].(map[string]any)
+		if want["payload"].(map[string]any)["type"] != got["payload"].(map[string]any)["type"] || wa["name"] != ga["name"] || wa["isDir"] != ga["isDir"] {
+			t.Fatalf("metadata Rust=%+v Go=%+v", wa, ga)
+		}
+		for _, item := range []struct {
+			from, to string
+			a        map[string]any
+			c        *websocket.Conn
+		}{{rustRoot, goRoot, wa, candidate}, {goRoot, rustRoot, ga, rust}} {
+			ref := item.a["reference"].(string)
+			if !strings.HasPrefix(ref, "waku-attachment:v2:") {
+				t.Fatalf("bad reference %q", ref)
+			}
+			relative, err := filepath.Rel(item.from, item.a["path"].(string))
+			if err != nil {
+				t.Fatal(err)
+			}
+			sourcePath := filepath.Join(item.from, "attachments", strings.TrimPrefix(ref, "waku-attachment:v2:"))
+			destPath := filepath.Join(item.to, "attachments", strings.TrimPrefix(ref, "waku-attachment:v2:"))
+			err = filepath.Walk(sourcePath, func(path string, info os.FileInfo, err error) error {
+				if err != nil {
+					return err
+				}
+				rel, err := filepath.Rel(sourcePath, path)
+				if err != nil {
+					return err
+				}
+				target := filepath.Join(destPath, rel)
+				if info.IsDir() {
+					return os.MkdirAll(target, 0755)
+				}
+				data, err := os.ReadFile(path)
+				if err != nil {
+					return err
+				}
+				return os.WriteFile(target, data, 0600)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(item.to, relative)
+			if item.a["isDir"] == true {
+				path = filepath.Join(path, "nested", "notes.txt")
+			}
+			if err := os.WriteFile(path, []byte("provider edit"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			out := send(item.c, fmt.Sprintf("00000000-0000-4000-8000-%012d", 500+i), map[string]any{"type": "readAttachment", "reference": ref, "path": path})
+			if out["status"] != "ok" || out["payload"].(map[string]any)["bytes"] != base64.StdEncoding.EncodeToString([]byte("original")) {
+				t.Fatalf("cross-read: %+v", out)
+			}
+		}
+	}
+	invalid := []map[string]any{
+		{"type": "importAttachment", "name": "../secret", "upload": map[string]any{"kind": "file", "data_base64": "eA=="}},
+		{"type": "importAttachment", "name": "folder", "upload": map[string]any{"kind": "directory", "entries": []any{map[string]any{"relativePath": "../secret", "dataBase64": "eA=="}}}},
+		{"type": "importAttachment", "name": "file", "upload": map[string]any{"kind": "file", "data_base64": "%%%"}},
+		{"type": "importPathAttachment", "path": "relative"},
+	}
+	for i, command := range invalid {
+		id := fmt.Sprintf("00000000-0000-4000-8000-%012d", 600+i)
+		for _, out := range []map[string]any{send(rust, id, command), send(candidate, id, command)} {
+			if out["status"] != "error" {
+				t.Fatalf("invalid command accepted: %+v", out)
+			}
+		}
+	}
+
+}

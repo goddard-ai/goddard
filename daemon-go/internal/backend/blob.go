@@ -52,8 +52,8 @@ func (b *BlobBackend) Handle(ctx context.Context, request transport.Request, age
 		if json.Unmarshal(fields["mimeType"], &mime) != nil || mime == nil || json.Unmarshal(fields["bytes"], &encoded) != nil || encoded == nil {
 			return nil, errors.New("invalid blob payload")
 		}
-		data, err := base64.StdEncoding.Strict().DecodeString(*encoded)
-		if err != nil || base64.StdEncoding.EncodeToString(data) != *encoded {
+		data, err := decodeWireBase64(*encoded)
+		if err != nil {
 			return nil, errors.New("invalid blob payload")
 		}
 		ref, path, err := b.Store.Store(*mime, data)
@@ -71,4 +71,12 @@ func (b *BlobBackend) Handle(ctx context.Context, request transport.Request, age
 		return nil, err
 	}
 	return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "blobData", "bytes": base64.StdEncoding.EncodeToString(data)}})
+}
+
+func decodeWireBase64(encoded string) ([]byte, error) {
+	data, err := base64.StdEncoding.Strict().DecodeString(encoded)
+	if err != nil || base64.StdEncoding.EncodeToString(data) != encoded {
+		return nil, errors.New("invalid base64 payload")
+	}
+	return data, nil
 }

@@ -281,6 +281,38 @@ func TestFixtureProcessServesCatalogAndHydration(t *testing.T) {
 		}
 	}
 
+	var attachment map[string]any
+	for i := 0; i < 2; i++ {
+		requestID := "00000000-0000-4000-8000-00000000007" + string(rune('4'+i))
+		command := map[string]any{"type": "importAttachment", "name": "fixture.txt", "upload": map[string]any{"kind": "file", "data_base64": "Zml4dHVyZQ=="}}
+		if i == 1 {
+			command = map[string]any{"type": "readAttachment", "reference": attachment["reference"], "path": attachment["path"]}
+		}
+		if err := ws.WriteJSON(map[string]any{"type": "request", "requestId": requestID, "sessionId": fixtureSession, "runtimeId": fixtureSession, "command": command}); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			var response map[string]any
+			if err := ws.ReadJSON(&response); err != nil {
+				t.Fatal(err)
+			}
+			if response["type"] != "response" || response["requestId"] != requestID {
+				continue
+			}
+			outcome := response["outcome"].(map[string]any)
+			if outcome["status"] != "ok" {
+				t.Fatalf("attachment request: %+v", outcome)
+			}
+			payload := outcome["payload"].(map[string]any)
+			if i == 0 {
+				attachment = payload["attachment"].(map[string]any)
+			} else if payload["bytes"] != "Zml4dHVyZQ==" {
+				t.Fatalf("attachment response: %+v", payload)
+			}
+			break
+		}
+	}
+
 	if err := ws.WriteJSON(map[string]any{"type": "request", "requestId": "00000000-0000-4000-8000-000000000008", "sessionId": fixtureSession, "runtimeId": fixtureSession, "command": map[string]any{"type": "readTranscriptWindow", "request": map[string]any{"sessionId": fixtureSession, "target": map[string]any{"kind": "latest"}}}}); err != nil {
 		t.Fatal(err)
 	}
