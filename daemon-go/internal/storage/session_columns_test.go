@@ -106,6 +106,19 @@ func TestSessionColumnsAgreeWithRustList(t *testing.T) {
 	if _, err := dbConn.ExecContext(ctx, `INSERT INTO transcript_payloads(session_id,entry_id,field,revision,fingerprint,bytes,content) VALUES(?,?,?,?,?,?,?)`, id, activityID, "output", 1, 0, 6, []byte("result")); err != nil {
 		t.Fatal(err)
 	}
+	for _, message := range []struct {
+		id, role, attachments, atoms, notice, trigger, reference string
+		position                                                 int
+	}{
+		{"00000000000040008000000000000011", "user", `[{"path":"/tmp/a","mention":"a","name":"a","is_dir":false,"is_image":true,"session_id":"00000000000040008000000000000012"}]`, `[{"label":"chip","payload":"body","session_id":"00000000000040008000000000000012"}]`, `{"type":"status","kind":"goal"}`, `{"eventId":"00000000000040008000000000000013","employee":"00000000000040008000000000000012","employeeName":"A","jobTitle":"B","kind":"finished","boundary":"opening","referenceContext":{"projectRoot":"/work"}}`, `{"projectRoot":"/work","worktree":"/tree"}`, 1},
+		{"00000000-0000-4000-8000-000000000014", "assistant", `[{"path":"bad"}]`, `[{"label":"missing payload"}]`, `{"type":"status","kind":"future"}`, `{"kind":"future"}`, `{"projectRoot":5}`, 2},
+		{"00000000-0000-4000-8000-000000000015", "system", `[]`, `[]`, `{"type":"transferReceived","peerName":"P","title":"T","path":"/a","isDir":true,"isImage":false,"sizeBytes":9}`, `null`, `null`, 3},
+		{"00000000-0000-4000-8000-000000000016", "unknown", `[]`, `[]`, `null`, `null`, `null`, 4},
+	} {
+		if _, err := dbConn.ExecContext(ctx, `INSERT INTO messages(id,session_id,position,role,content,created_at,streaming,attachments,atoms,notice,report_trigger,reference_context) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, message.id, id, message.position, message.role, "content", 42, 0, message.attachments, message.atoms, message.notice, message.trigger, message.reference); err != nil {
+			t.Fatal(err)
+		}
+	}
 	dbConn.Close()
 	db.Close()
 	cmd := exec.Command(binary, "--bind", "127.0.0.1:0", "--parent-pid", fmt.Sprint(os.Getpid()))
@@ -210,6 +223,7 @@ func TestSessionColumnsAgreeWithRustList(t *testing.T) {
 			Status  string `json:"status"`
 			Payload struct {
 				Session struct {
+					Messages         []json.RawMessage `json:"messages"`
 					TranscriptBlocks []struct {
 						Content struct {
 							Data []struct {
@@ -228,6 +242,19 @@ func TestSessionColumnsAgreeWithRustList(t *testing.T) {
 		if hydration.Type == "response" {
 			break
 		}
+	}
+	decodedMessages := DecodeStoredMessages(stored.Messages)
+	encodedMessages, err := json.Marshal(decodedMessages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rustMessages, goMessages any
+	rustJSON, err := json.Marshal(hydration.Outcome.Payload.Session.Messages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if json.Unmarshal(rustJSON, &rustMessages) != nil || json.Unmarshal(encodedMessages, &goMessages) != nil || !reflect.DeepEqual(rustMessages, goMessages) {
+		t.Fatalf("message mismatch: Rust %s Go %s", rustJSON, encodedMessages)
 	}
 	var goDetail struct {
 		TranscriptBlocks []struct {
