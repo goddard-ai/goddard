@@ -29,6 +29,7 @@ type controllerEntry struct {
 // It does not create provider sessions or enforce task-level lifecycle policy.
 type SharedController struct {
 	mu                                    sync.Mutex
+	commandMu                             sync.Mutex
 	serviceMu                             sync.Mutex
 	root, credential, namespace, instance string
 	hello                                 ClientHello
@@ -174,19 +175,24 @@ func (c *SharedController) open(ctx context.Context) (*Client, error) {
 // exact command ID. The caller must coordinate task ownership and durable
 // intent before sending and reconcile unknown outcomes before another action.
 func (c *SharedController) Execute(ctx context.Context, commandID string, session *SessionRef, action json.RawMessage) (CommandReceipt, error) {
+	c.commandMu.Lock()
+	defer c.commandMu.Unlock()
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.stopped {
+		c.mu.Unlock()
 		return CommandReceipt{}, errors.New("runtime controller is stopped")
 	}
 	command, err := wireuuid.Normalize(commandID)
 	if err != nil {
+		c.mu.Unlock()
 		return CommandReceipt{}, err
 	}
 	if !json.Valid(action) {
+		c.mu.Unlock()
 		return CommandReceipt{}, errors.New("invalid runtime command action")
 	}
 	client, err := c.open(ctx)
+	c.mu.Unlock()
 	if err != nil {
 		return CommandReceipt{}, err
 	}
@@ -198,10 +204,18 @@ func (c *SharedController) Execute(ctx context.Context, commandID string, sessio
 	}, envelope)
 	var host *HostError
 	if errors.As(err, &host) && (host.Code == "staleEpoch" || host.Code == "noControl" || host.Code == "unknownWindow" || host.Code == "expiredWindow") {
+		c.mu.Lock()
 		c.stopped = true
+		c.mu.Unlock()
 	}
 	return receipt, err
 }
 
 // Stop releases local authority only; it does not stop the host or sessions.
-func (c *SharedController) Stop() { c.mu.Lock(); defer c.mu.Unlock(); c.stopped = true }
+func (c *SharedController) Stop() {
+	c.commandMu.Lock()
+	defer c.commandMu.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.stopped = true
+}
