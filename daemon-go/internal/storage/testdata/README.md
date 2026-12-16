@@ -8,6 +8,9 @@ current debug build of `waku-protocol` at commit `0724731cc`:
   are invented for the test and are not credentials.
 - `rust-settings-routing.json`: a synthetic routing document including legacy
   class and provider aliases and omitted optional targets.
+- `rust-settings-custom-commands.json`: synthetic command definitions with
+  omitted defaults, explicit options, attribution and multiline text.
+- `rust-custom-command-icons.json`: the serialized Rust icon enum values.
 
 The Rust defaults for experiment flags depend on `debug_assertions`. No daemon,
 user settings, or Keychain data was read to produce these fixtures. Regenerate

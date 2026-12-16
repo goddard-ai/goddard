@@ -67,7 +67,7 @@ func TestInferenceSettingsAbsorbBeforePublication(t *testing.T) {
 func TestInferenceSettingsValidateBeforeCredentialEffects(t *testing.T) {
 	codec := PartialDaemonSettingsCodec{}
 	for _, raw := range []string{
-		`{"inference":{"typeSafe":{"apiKey":"synthetic"}},"custom_commands":[{}]}`,
+		`{"inference":{"typeSafe":{"apiKey":"synthetic"}},"integrations":[{}]}`,
 		`{"inference":{"typeSafe":{"apiKey":"synthetic"}},"qa_branch":false}`,
 		`{"inference":{"typeSafe":{"apiKey":"synthetic"}},"eval":{"provider":"cloudflare","backend":"typeSafe"}}`,
 		`{"inference":{"unknown":{"apiKey":"synthetic"}}}`,

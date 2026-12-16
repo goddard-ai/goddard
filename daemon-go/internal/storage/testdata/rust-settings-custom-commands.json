@@ -1,0 +1,42 @@
+{
+  "computer_use_enabled": false,
+  "computer_use_experiment_enabled": true,
+  "computer_use_allowed_apps": [],
+  "agent_tools_enabled": false,
+  "agent_settings_enabled": true,
+  "custom_commands": [
+    {
+      "id": "161bb5c7-f758-410c-9d39-a93483d1ad38",
+      "icon": "terminal",
+      "script": "printf synthetic\n",
+      "close_on_success": false
+    },
+    {
+      "id": "07cb3e33-a1f5-4c8c-a4d7-a2d3dac7ac6f",
+      "name": "Fixture",
+      "icon": "git_hub",
+      "shell": "/bin/sh",
+      "script": "printf another",
+      "close_on_success": true,
+      "created_by_task": "68fc32f8-9c2c-416f-a37f-f94cdd135148"
+    }
+  ],
+  "disabled_providers": [],
+  "subagents_enabled": true,
+  "auto_prompts": [],
+  "boss_experiment_enabled": true,
+  "counsel_experiment_enabled": false,
+  "boss_rotation_disabled": false,
+  "boss_rotation_context_threshold": 0.75,
+  "employee_chat_search_days": 3,
+  "composer_drafts_experiment_enabled": true,
+  "integrations_enabled": true,
+  "sandbox_experiment_enabled": true,
+  "sandbox_default_enabled": false,
+  "wireframes_experiment_enabled": true,
+  "qa_branch": "",
+  "keep_awake": false,
+  "future_setting": {
+    "keep": true
+  }
+}

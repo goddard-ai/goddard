@@ -117,7 +117,7 @@ func TestPartialSettingsOwnerFencesUnsupportedAndFailedWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := owner.Get()
-	unsupported := []byte(`{"inference":{"typeSafe":{"apiKey":"fixture-unsupported"}},"custom_commands":[{}]}`)
+	unsupported := []byte(`{"inference":{"typeSafe":{"apiKey":"fixture-unsupported"}},"integrations":[{}]}`)
 	notified := false
 	if err = owner.Replace(ctx, unsupported, func([]byte) { notified = true }); !errors.Is(err, ErrSettingsUnsupported) || notified {
 		t.Fatalf("unsupported update: %v", err)
@@ -143,7 +143,7 @@ func TestPartialSettingsOwnerOpenDoesNotTouchUnsupportedCredentials(t *testing.T
 	ctx := context.Background()
 	root := t.TempDir()
 	path := filepath.Join(root, "settings.json")
-	source := []byte(`{"inference":{"typeSafe":{"apiKey":"fixture-not-stored"}},"custom_commands":[{}]}`)
+	source := []byte(`{"inference":{"typeSafe":{"apiKey":"fixture-not-stored"}},"integrations":[{}]}`)
 	if err := os.WriteFile(path, source, 0600); err != nil {
 		t.Fatal(err)
 	}
