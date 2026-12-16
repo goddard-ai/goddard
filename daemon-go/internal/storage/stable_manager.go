@@ -43,8 +43,16 @@ type ManagedStableAttachment struct {
 	submissions            map[string]struct{}
 	closed                 bool
 	switchStopConfirmed    bool
+	switchRecoveryVerified bool
 	switchStopCommand      string
 	waiters                map[*StableEventWaiter]struct{}
+}
+
+// SwitchRecoveryPending means this attachment is only usable for replay and retirement.
+func (a *ManagedStableAttachment) SwitchRecoveryPending() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return !a.closed && a.switchRecoveryVerified && a.switchStopConfirmed
 }
 
 // Reattach opens an already-recorded runtime under the shared controller
@@ -98,23 +106,25 @@ func (m *StableRuntimeManager) reattachLocked(ctx context.Context, id, root, cre
 	if err != nil {
 		return nil, err
 	}
+	stopCompleted := false
 	if stopIntent != nil {
 		receipt, e := stream.Command(ctx, stopIntent.Command)
 		if e != nil {
 			_ = stream.Close()
 			return nil, e
 		}
-		if !switchStopDefinitivelyRefused(receipt, stopIntent.Command) {
+		stopCompleted = switchStopCompleted(receipt, stopIntent.Command)
+		if !stopCompleted && !switchStopDefinitivelyRefused(receipt, stopIntent.Command) {
 			_ = stream.Close()
 			return nil, errors.New("provider stop requires reconciliation")
 		}
 	}
-	attachment, err := m.live.reattachStableRuntime(ctx, stream, owner.Grant().Epoch, *row, true, opts)
+	attachment, err := m.live.reattachStableRuntimeForRecovery(ctx, stream, owner.Grant().Epoch, *row, !stopCompleted, opts, stopCompleted)
 	if err != nil {
 		_ = stream.Close()
 		return nil, err
 	}
-	if stopIntent != nil {
+	if stopIntent != nil && !stopCompleted {
 		m.live.writeMu.Lock()
 		conn, e := m.live.db.Conn(ctx)
 		if e == nil {
@@ -132,6 +142,12 @@ func (m *StableRuntimeManager) reattachLocked(ctx context.Context, id, root, cre
 		return nil, err
 	}
 	handle := &ManagedStableAttachment{manager: m, taskID: id, stream: stream, attachment: attachment, owner: owner}
+	if stopCompleted {
+		attachment.stopped = true
+		handle.switchStopConfirmed = true
+		handle.switchRecoveryVerified = true
+		handle.switchStopCommand = stopIntent.Command
+	}
 	if opts != nil && attachment.initialConfigurationConfirmed {
 		initial := cloneStableSessionOptions(StableSessionOptions{Provider: opts.Provider, Mode: opts.Mode, Model: opts.Model, ReasoningEffort: opts.ReasoningEffort})
 		handle.appliedOptions = &initial

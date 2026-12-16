@@ -141,6 +141,9 @@ func (b *StableRuntimeBackend) handleStart(ctx context.Context, request transpor
 	if err != nil {
 		return nil, err
 	}
+	if owner.SwitchRecoveryPending() {
+		return nil, b.recoverStoppedStart(ctx, task, runtime, owner)
+	}
 	if err = b.bindFresh(task, runtime, owner); err != nil {
 		_ = owner.Close()
 		return nil, errors.New("runtime is live but ownership requires reconciliation: " + err.Error())
@@ -153,4 +156,59 @@ func (b *StableRuntimeBackend) handleStart(ctx context.Context, request transpor
 	}
 	go func() { exit := <-pump; cfg.OnExit(task, runtime, exit) }()
 	return json.RawMessage(`{"status":"ok","payload":{"type":"started","supportsSteer":false,"supportsUserInputActions":false}}`), nil
+}
+
+type stoppedRecoveryOwner interface {
+	stableStopper
+	Close() error
+	ReplayStoppedProviderSwitch(context.Context, uint64, uint64, func() (string, error), func([]storage.StableDriverEvent)) error
+}
+
+// recoverStoppedStart reserves the route before publishing replay. Other route
+// users wait until replay and retirement finish and cannot command this owner.
+func (b *StableRuntimeBackend) recoverStoppedStart(ctx context.Context, task, runtime string, owner stoppedRecoveryOwner) error {
+	route := &stableStopRoute{runtime: runtime, owner: owner, settingsGate: make(chan struct{}, 1), retired: make(chan struct{})}
+	route.mu.Lock()
+	defer route.mu.Unlock()
+	b.mu.Lock()
+	if b.routes[task] != nil {
+		b.mu.Unlock()
+		_ = owner.Close()
+		return errors.New("daemon session already has a runtime")
+	}
+	if b.routes == nil {
+		b.routes = make(map[string]*stableStopRoute)
+	}
+	b.routes[task] = route
+	b.Hub.BeginRuntime(task, runtime)
+	b.mu.Unlock()
+	newID := b.NewID
+	if newID == nil {
+		newID = runtimeUUID
+	}
+	now := time.Now()
+	seconds, millis := uint64(now.Unix()), uint64(now.UnixMilli())
+	if b.Now != nil {
+		seconds = b.Now()
+		millis = seconds * 1000
+	}
+	err := owner.ReplayStoppedProviderSwitch(ctx, seconds, millis, newID, func(events []storage.StableDriverEvent) {
+		for _, event := range events {
+			if event.Kind != "processExited" {
+				b.Hub.Emit(task, runtime, transport.DriverEvent{Kind: event.Kind, Payload: event.Payload}, event.Replayable)
+			}
+		}
+	})
+	b.mu.Lock()
+	if b.routes[task] == route {
+		delete(b.routes, task)
+		close(route.retired)
+		if errors.Is(err, storage.ErrSwitchReplayChanged) {
+			b.Hub.Emit(task, runtime, transport.DriverEvent{Kind: "processExited", Payload: json.RawMessage("null")}, false)
+		}
+		b.Hub.EndRuntime(task, &runtime)
+	}
+	b.mu.Unlock()
+	_ = owner.Close()
+	return err
 }

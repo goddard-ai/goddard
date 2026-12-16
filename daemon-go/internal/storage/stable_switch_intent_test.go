@@ -54,6 +54,30 @@ func TestPendingSwitchStopFencesReplacementAndKeepsOriginalIdentity(t *testing.T
 	}
 }
 
+func TestCompletedStopRequiresMatchingValidReceipt(t *testing.T) {
+	const id = "00000000-0000-4000-8000-000000000004"
+	for _, tc := range []struct {
+		body  string
+		valid bool
+	}{
+		{`{"state":"terminal","outcome":{"kind":"completed"}}`, true},
+		{`{"state":"terminal","outcome":{"kind":"completed"},"eventSequence":3}`, true},
+		{`{"state":"terminal","outcome":{"kind":"completed"},"eventSequence":false}`, false},
+		{`{"state":"terminal","outcome":{"kind":"refused"}}`, false},
+		{`{"state":"uncertain","outcome":{"kind":"completed"}}`, false},
+		{`{"state":"terminal","state":"rejected","outcome":{"kind":"completed"}}`, false},
+	} {
+		r := &runtimeipc.CommandReceipt{CommandID: id, Disposition: json.RawMessage(tc.body)}
+		if switchStopCompleted(r, id) != tc.valid {
+			t.Fatalf("receipt %s", tc.body)
+		}
+		r.CommandID = "00000000-0000-4000-8000-000000000005"
+		if switchStopCompleted(r, id) {
+			t.Fatal("accepted foreign command")
+		}
+	}
+}
+
 func TestSwitchStopRecoveryRequiresDefinitiveRefusalAndOriginalOwner(t *testing.T) {
 	const command = "00000000-0000-4000-8000-000000000004"
 	for _, tc := range []struct {

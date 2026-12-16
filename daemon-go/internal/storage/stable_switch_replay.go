@@ -45,7 +45,11 @@ func (a *ManagedStableAttachment) ReplayStoppedProviderSwitch(ctx context.Contex
 			attachment.mu.Lock()
 			attachment.stopped = true
 			attachment.mu.Unlock()
-			return errors.New("stopped runtime replay did not reach termination")
+			// A verified terminated inventory can have its final event already checkpointed.
+			if !a.switchRecoveryVerified || attachment.row.AppliedSeq == 0 {
+				return errors.New("stopped runtime replay did not reach termination")
+			}
+			break
 		}
 		if result.Terminated {
 			break

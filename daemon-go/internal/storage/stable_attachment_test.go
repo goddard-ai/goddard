@@ -84,6 +84,25 @@ func TestStableAttachmentRejectsUnreconciledInventory(t *testing.T) {
 	}
 }
 
+func TestStoppedRecoveryRequiresTerminatedInventory(t *testing.T) {
+	host := &replayHost{}
+	raw, err := host.Reconcile(context.Background(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := StableLink{RuntimeInstance: "00000000-0000-4000-8000-000000000006", RuntimeSessionID: "00000000-0000-4000-8000-000000000005", Generation: 1}
+	if err = reconcileStableInventoryState(raw, 1, row, "devin", nil, nil, false, nil, true); err == nil {
+		t.Fatal("live session accepted as stopped")
+	}
+	stopped := json.RawMessage(strings.Replace(string(raw), `"state":"live"`, `"state":"terminated"`, 1))
+	if err = reconcileStableInventoryState(stopped, 1, row, "devin", nil, nil, false, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if err = reconcileStableInventoryState(stopped, 1, row, "devin", nil, nil, false, nil, false); err == nil {
+		t.Fatal("stopped session accepted as live")
+	}
+}
+
 func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 	binary := os.Getenv("GODDARD_RUNTIME_FIXTURE_BINARY")
 	if binary == "" {
@@ -902,6 +921,108 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 	}
 	if err := stopping.Close(); err != nil {
 		t.Fatal(err)
+	}
+	// Simulate daemon death after the host confirmed its original stop, both
+	// before replay and after its final event was committed and acknowledged.
+	for i, checkpointed := range []bool{false, true} {
+		columns.ID = fmt.Sprintf("30000000-0000-4000-8000-%012d", i*10+1)
+		value["id"] = columns.ID
+		value["messages"] = []any{map[string]any{"id": fmt.Sprintf("30000000-0000-4000-8000-%012d", i*10+4), "role": "user", "content": "stop recovery", "created_at": 1, "streaming": false}}
+		encoded, _ = json.Marshal(value)
+		fields = nil
+		_ = json.Unmarshal(encoded, &fields)
+		initial, err = PrepareIndexedNewSessionWrite(columns, fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+			t.Fatal(err)
+		}
+		if err = initial.Write(ctx, conn); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = conn.ExecContext(ctx, "COMMIT"); err != nil {
+			t.Fatal(err)
+		}
+		projection, _ = ProjectSession(columns)
+		encoded, _ = json.Marshal(projection)
+		skeleton = nil
+		_ = json.Unmarshal(encoded, &skeleton)
+		if err = live.Put(skeleton); err != nil {
+			t.Fatal(err)
+		}
+		runtimeID := fmt.Sprintf("30000000-0000-4000-8000-%012d", i*10+2)
+		commandID := fmt.Sprintf("30000000-0000-4000-8000-%012d", i*10+3)
+		active, err := manager.Admit(ctx, columns.ID, runtimeID, root, identity.Controller, runtimeipc.CurrentHello(), StableAdmissionOptions{Provider: "devin", Mode: "ask", CWD: t.TempDir()}, 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stopRow, err := LoadStableLink(ctx, conn, columns.ID)
+		if err != nil || stopRow == nil {
+			t.Fatalf("link: %+v %v", stopRow, err)
+		}
+		if err = insertSwitchStop(ctx, conn, *stopRow, commandID); err != nil {
+			t.Fatal(err)
+		}
+		receipt, err := owner.Execute(ctx, commandID, &runtimeipc.SessionRef{SessionID: runtimeID, Generation: stopRow.Generation}, json.RawMessage(`{"op":"stopSession"}`))
+		if err != nil || !switchStopCompleted(&receipt, commandID) {
+			t.Fatalf("stop: %+v %v", receipt, err)
+		}
+		if err = active.Close(); err != nil {
+			t.Fatal(err)
+		}
+		// Recreate daemon-local session state and acquire a new controller epoch.
+		live, err = LoadLiveSessions(ctx, db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		registry = &runtimeipc.ControllerRegistry{}
+		manager = NewStableRuntimeManager(live, registry)
+		owner, err = registry.Get(ctx, root, identity.Controller, runtimeipc.CurrentHello())
+		if err != nil {
+			t.Fatal(err)
+		}
+		recovered, reattached, err := manager.StartOrReattach(ctx, columns.ID, "30000000-0000-4000-8000-000000000090", root, identity.Controller, runtimeipc.CurrentHello(), StableAdmissionOptions{Provider: "devin", Mode: "ask", CWD: t.TempDir()}, 5)
+		if err != nil || !reattached || !recovered.SwitchRecoveryPending() {
+			t.Fatalf("recovery: %+v %v", recovered, err)
+		}
+		if checkpointed {
+			recovered.attachment.stopped = false
+			result, err := recovered.attachment.poll(ctx, 0, 5, 5000, func() (string, error) { return "30000000-0000-4000-8000-000000000099", nil }, nil, nil, nil)
+			if err != nil || !result.Terminated || result.AckErr != nil {
+				t.Fatalf("checkpoint: %+v %v", result, err)
+			}
+			if err = recovered.Close(); err != nil {
+				t.Fatal(err)
+			}
+			live, err = LoadLiveSessions(ctx, db)
+			if err != nil {
+				t.Fatal(err)
+			}
+			registry = &runtimeipc.ControllerRegistry{}
+			manager = NewStableRuntimeManager(live, registry)
+			owner, err = registry.Get(ctx, root, identity.Controller, runtimeipc.CurrentHello())
+			if err != nil {
+				t.Fatal(err)
+			}
+			recovered, err = manager.Reattach(ctx, columns.ID, root, identity.Controller, runtimeipc.CurrentHello())
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		err = recovered.ReplayStoppedProviderSwitch(ctx, 5, 5000, func() (string, error) { return "30000000-0000-4000-8000-000000000098", nil }, func([]StableDriverEvent) {})
+		if !errors.Is(err, ErrSwitchReplayChanged) {
+			t.Fatalf("replay checkpointed=%v: %v", checkpointed, err)
+		}
+		if link, err := LoadStableLink(ctx, conn, columns.ID); err != nil || link != nil {
+			t.Fatalf("retirement: %+v %v", link, err)
+		}
+		if err = ensureNoPendingSwitchStop(ctx, conn, columns.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err = recovered.Close(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

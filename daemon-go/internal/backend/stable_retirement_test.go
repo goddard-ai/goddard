@@ -86,6 +86,43 @@ func TestSwitchReplayRetiresRouteAndReportsStaleHandoff(t *testing.T) {
 	}
 }
 
+func TestRecoveredStoppedStartPublishesAndRetiresRoute(t *testing.T) {
+	const runtime = "00000000-0000-4000-8000-000000000002"
+	hub, err := transport.NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub, err := hub.Subscribe(transport.Admission{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hub.Unsubscribe(sub)
+	b := &StableRuntimeBackend{Hub: hub, Now: func() uint64 { return 5 }}
+	owner := &lateReplayOwner{retirementOwner: retirementOwner{stopFixture: stopFixture{task: fixtureID}}}
+	err = b.recoverStoppedStart(context.Background(), fixtureID, runtime, owner)
+	if !errors.Is(err, storage.ErrSwitchReplayChanged) || owner.closed.Load() != 1 {
+		t.Fatalf("recovery=%v closed=%d", err, owner.closed.Load())
+	}
+	if b.routes[fixtureID] != nil {
+		t.Fatal("recovery left a route")
+	}
+	for _, kind := range []string{"textDelta", "processExited"} {
+		select {
+		case msg := <-sub.Messages:
+			if msg.Event.Kind != kind {
+				t.Fatalf("event=%s, want %s", msg.Event.Kind, kind)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("missing %s", kind)
+		}
+	}
+	select {
+	case msg := <-sub.Messages:
+		t.Fatalf("duplicate exit: %+v", msg)
+	default:
+	}
+}
+
 func TestTaskStateSaveGateFencesRuntimeAndRetiresAfterCommit(t *testing.T) {
 	const task = "00000000-0000-4000-8000-000000000031"
 	const runtime = "00000000-0000-4000-8000-000000000032"

@@ -45,6 +45,10 @@ func (s *LiveSessions) ReattachStableRuntime(ctx context.Context, host StableRun
 }
 
 func (s *LiveSessions) reattachStableRuntime(ctx context.Context, host StableRuntimeReader, epoch uint64, expected StableLink, allowHeld bool, opts *StableAdmissionOptions) (*StableAttachment, error) {
+	return s.reattachStableRuntimeForRecovery(ctx, host, epoch, expected, allowHeld, opts, false)
+}
+
+func (s *LiveSessions) reattachStableRuntimeForRecovery(ctx context.Context, host StableRuntimeReader, epoch uint64, expected StableLink, allowHeld bool, opts *StableAdmissionOptions, terminated bool) (*StableAttachment, error) {
 	if host == nil || s.db == nil {
 		return nil, errors.New("stable runtime attachment is not initialized")
 	}
@@ -107,7 +111,7 @@ func (s *LiveSessions) reattachStableRuntime(ctx context.Context, host StableRun
 	var acknowledged uint64
 	var gate stableDispatchGate
 	var details stableInventoryRequests
-	if err = reconcileStableInventory(inventory, epoch, row, columns.Provider, &acknowledged, &gate, allowHeld, &details); err != nil {
+	if err = reconcileStableInventoryState(inventory, epoch, row, columns.Provider, &acknowledged, &gate, allowHeld, &details, terminated); err != nil {
 		return nil, err
 	}
 	if err = validateStableLaunch(inventory, row, columns.Provider, jsonString(snapshot["runtime_mode"])); err != nil {
@@ -235,6 +239,10 @@ type stableInventoryRequests struct {
 }
 
 func reconcileStableInventory(raw json.RawMessage, epoch uint64, row StableLink, provider string, ackOut *uint64, gateOut *stableDispatchGate, allowHeld bool, details *stableInventoryRequests) error {
+	return reconcileStableInventoryState(raw, epoch, row, provider, ackOut, gateOut, allowHeld, details, false)
+}
+
+func reconcileStableInventoryState(raw json.RawMessage, epoch uint64, row StableLink, provider string, ackOut *uint64, gateOut *stableDispatchGate, allowHeld bool, details *stableInventoryRequests, terminated bool) error {
 	fields, err := strictFields(raw, "runtimeInstance", "epoch", "sessions")
 	if err != nil {
 		return errors.New("invalid runtime inventory")
@@ -279,7 +287,11 @@ func reconcileStableInventory(raw json.RawMessage, epoch uint64, row StableLink,
 		var high, acknowledged, held *uint64
 		var ingress, claims, pendingRaw []json.RawMessage
 		var open, pending []string
-		if e != nil || jsonString(status["state"]) != "live" || *generation != row.Generation || jsonString(entry["adapter"]) != provider || json.Unmarshal(entry["highWater"], &high) != nil || high == nil || json.Unmarshal(entry["acknowledged"], &acknowledged) != nil || acknowledged == nil || json.Unmarshal(entry["heldCommands"], &held) != nil || held == nil || json.Unmarshal(entry["pendingRequests"], &pendingRaw) != nil || pendingRaw == nil || json.Unmarshal(entry["pendingIngress"], &ingress) != nil || ingress == nil || json.Unmarshal(entry["claims"], &claims) != nil || claims == nil || json.Unmarshal(entry["openTurns"], &open) != nil || open == nil {
+		expectedState := "live"
+		if terminated {
+			expectedState = "terminated"
+		}
+		if e != nil || jsonString(status["state"]) != expectedState || *generation != row.Generation || jsonString(entry["adapter"]) != provider || json.Unmarshal(entry["highWater"], &high) != nil || high == nil || json.Unmarshal(entry["acknowledged"], &acknowledged) != nil || acknowledged == nil || json.Unmarshal(entry["heldCommands"], &held) != nil || held == nil || json.Unmarshal(entry["pendingRequests"], &pendingRaw) != nil || pendingRaw == nil || json.Unmarshal(entry["pendingIngress"], &ingress) != nil || ingress == nil || json.Unmarshal(entry["claims"], &claims) != nil || claims == nil || json.Unmarshal(entry["openTurns"], &open) != nil || open == nil {
 			return errors.New("runtime session requires reconciliation")
 		}
 		for _, raw := range pendingRaw {

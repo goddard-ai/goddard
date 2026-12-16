@@ -125,6 +125,23 @@ func TestStoppedSwitchReplaysLateOutputBeforeRetirement(t *testing.T) {
 			if !failAck && host.acknowledged != 2 {
 				t.Fatalf("acknowledged %d", host.acknowledged)
 			}
+			if failAck {
+				// The next owner has independently verified the terminated
+				// inventory and retries the already committed cursor first.
+				host.failAck = false
+				attachment = &StableAttachment{live: live, host: host, row: *link, epoch: 1, needsAck: true, stopped: true}
+				owner.attachment = attachment
+				owner.switchStopConfirmed = true
+				owner.switchRecoveryVerified = true
+				var replayed []StableDriverEvent
+				err = owner.ReplayStoppedProviderSwitch(ctx, 5, 5000, func() (string, error) { return "00000000-0000-4000-8000-000000000008", nil }, func(events []StableDriverEvent) { replayed = append(replayed, events...) })
+				if !errors.Is(err, ErrSwitchReplayChanged) || host.acknowledged != 2 || len(replayed) != 0 {
+					t.Fatalf("ack recovery: %v ack=%d replayed=%d", err, host.acknowledged, len(replayed))
+				}
+				if link, err = LoadStableLink(ctx, conn, row.SessionID); err != nil || link != nil {
+					t.Fatalf("recovery link=%+v err=%v", link, err)
+				}
+			}
 		})
 	}
 }

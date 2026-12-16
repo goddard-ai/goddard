@@ -55,6 +55,28 @@ func switchStopDefinitivelyRefused(receipt *runtimeipc.CommandReceipt, command s
 	}
 }
 
+// A completed receipt and a terminated inventory establish the original stop.
+func switchStopCompleted(receipt *runtimeipc.CommandReceipt, command string) bool {
+	if receipt == nil || receipt.CommandID != command {
+		return false
+	}
+	fields, err := strictFields(receipt.Disposition, "state", "outcome", "eventSequence")
+	if err != nil || jsonString(fields["state"]) != "terminal" {
+		return false
+	}
+	outcome, err := strictFields(fields["outcome"], "kind")
+	if err != nil || jsonString(outcome["kind"]) != "completed" {
+		return false
+	}
+	if saveNonNull(fields["eventSequence"]) {
+		var seq uint64
+		if json.Unmarshal(fields["eventSequence"], &seq) != nil {
+			return false
+		}
+	}
+	return true
+}
+
 func clearRefusedSwitchStop(ctx context.Context, conn *sql.Conn, row StableLink, intent switchStopIntent) error {
 	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		return err
