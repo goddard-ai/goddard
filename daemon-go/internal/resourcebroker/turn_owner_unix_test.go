@@ -75,6 +75,40 @@ func TestTurnOwnerReusesAndReleasesResources(t *testing.T) {
 	}
 }
 
+func TestTurnOwnerRestoresCommittedScope(t *testing.T) {
+	b, err := New(filepath.Join(t.TempDir(), "broker"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := NewTurnOwner("20000000-0000-4000-8000-000000000001", b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const turn = "30000000-0000-4000-8000-000000000001"
+	if err = owner.StartScope(turn); err != nil {
+		t.Fatal(err)
+	}
+	if err = owner.StartScope(turn); err != nil {
+		t.Fatal(err)
+	}
+	if err = owner.StartScope("30000000-0000-4000-8000-000000000002"); err == nil {
+		t.Fatal("overlapping turn was accepted")
+	}
+	status, err := owner.Operate(Operation{Action: "acquire", Resources: ResourceSet{NativeBuilds: 1}, Purpose: "test", HolderPID: uint32(os.Getpid()), WaitSeconds: 60})
+	if err != nil || len(status.Reservations) != 1 || status.Reservations[0].TurnID == nil || *status.Reservations[0].TurnID != turn {
+		t.Fatalf("wrong durable scope: %+v %v", status, err)
+	}
+	waitCleanup(t, owner.Settle(false))
+	if err = owner.StartScope(turn); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = owner.Operate(Operation{Action: "acquire"}); err == nil {
+		t.Fatal("cancelled turn reopened")
+	}
+	waitCleanup(t, owner.Settle(true))
+	waitCleanup(t, owner.Revoke())
+}
+
 func TestTurnOwnerCancelsAcquisitionThatFinishesAfterSettlement(t *testing.T) {
 	b, err := New(filepath.Join(t.TempDir(), "broker"))
 	if err != nil {

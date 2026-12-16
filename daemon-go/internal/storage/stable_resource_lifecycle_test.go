@@ -125,11 +125,27 @@ func TestResourceLifecycleCommitsWithCheckpointAndSurvivesLostAck(t *testing.T) 
 	if err != nil || len(events) != 3 || events[0].Kind != "turnStarted" || events[1].Kind != "turnCancelled" || events[1].TurnID != turn || events[2].Kind != "terminated" {
 		t.Fatalf("lost lifecycle evidence: %+v %v", events, err)
 	}
-	if err = AckStableResourceLifecycle(ctx, recovered, link, events[1]); err == nil {
-		t.Fatal("out-of-order lifecycle acknowledgement succeeded")
+	if _, err = BeginStableResourceLifecycle(ctx, recovered, link, events[1]); err == nil {
+		t.Fatal("out-of-order lifecycle processing succeeded")
 	}
 	for _, event := range events {
-		if err = AckStableResourceLifecycle(ctx, recovered, link, event); err != nil {
+		pending, err := BeginStableResourceLifecycle(ctx, recovered, link, event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if event.Kind == "turnCancelled" {
+			if pending.Phase != "closing" || pending.CleanupScope != turn {
+				t.Fatalf("missing cleanup fence: %+v", pending)
+			}
+			if err = CompleteStableResourceLifecycle(ctx, recovered, link, event, false); err == nil {
+				t.Fatal("unconfirmed cleanup was acknowledged")
+			}
+			restarted, err := BeginStableResourceLifecycle(ctx, recovered, link, event)
+			if err != nil || restarted != pending {
+				t.Fatalf("pending transition changed on recovery: %+v %v", restarted, err)
+			}
+		}
+		if err = CompleteStableResourceLifecycle(ctx, recovered, link, event, true); err != nil {
 			t.Fatal(err)
 		}
 	}

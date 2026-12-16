@@ -55,7 +55,13 @@ func WatchStableResourceLifecycle(ctx context.Context, conn *sql.Conn, expected 
 	if _, err = conn.ExecContext(ctx, stableResourceEventSchema); err != nil {
 		return err
 	}
+	if _, err = conn.ExecContext(ctx, stableResourceTurnSchema); err != nil {
+		return err
+	}
 	if _, err = conn.ExecContext(ctx, `INSERT INTO go_stable_resource_watches(task_id,runtime_instance,runtime_session_id,generation,start_seq) VALUES(?,?,?,?,?) ON CONFLICT(task_id,runtime_instance,runtime_session_id,generation) DO NOTHING`, row.SessionID, row.RuntimeInstance, row.RuntimeSessionID, int64(row.Generation), int64(row.AppliedSeq)); err != nil {
+		return err
+	}
+	if _, err = conn.ExecContext(ctx, `INSERT INTO go_stable_resource_turns(task_id,runtime_instance,runtime_session_id,generation,phase,turn_id,pending_seq,pending_kind,pending_turn,target_phase,cleanup_scope) VALUES(?,?,?,?,'idle','',0,'','','','') ON CONFLICT(task_id,runtime_instance,runtime_session_id,generation) DO NOTHING`, row.SessionID, row.RuntimeInstance, row.RuntimeSessionID, int64(row.Generation)); err != nil {
 		return err
 	}
 	_, err = conn.ExecContext(ctx, "COMMIT")
@@ -155,9 +161,9 @@ func LoadStableResourceLifecycle(ctx context.Context, conn *sql.Conn, owner Stab
 	return result, rows.Err()
 }
 
-// AckStableResourceLifecycle removes exactly one processed event. Callers
-// must finish or durably reconcile the corresponding resource effect first.
-func AckStableResourceLifecycle(ctx context.Context, conn *sql.Conn, owner StableLink, event StableResourceLifecycleEvent) error {
+// ackStableResourceLifecycle removes exactly the oldest matching event. It is
+// called only in the same transaction that completes the resource transition.
+func ackStableResourceLifecycle(ctx context.Context, conn *sql.Conn, owner StableLink, event StableResourceLifecycleEvent) error {
 	row, err := owner.normalized()
 	if err != nil {
 		return err

@@ -20,6 +20,7 @@ type TurnOwner struct {
 	open    bool
 	working bool
 	scope   string
+	turnID  string
 	ids     []string
 	seen    map[string]struct{}
 }
@@ -49,6 +50,32 @@ func (o *TurnOwner) Start() error {
 			return err
 		}
 		o.scope = id
+		o.turnID = id
+	}
+	o.open = true
+	o.working = true
+	return nil
+}
+
+// StartScope restores or opens a scope derived from committed runtime turn
+// evidence. Replaying the same start is idempotent; a different open turn
+// requires reconciliation and a cancelled turn remains fenced.
+func (o *TurnOwner) StartScope(turnID string) error {
+	id, err := wireuuid.Normalize(turnID)
+	if err != nil {
+		return err
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if !o.active {
+		return errors.New("agent resource authority is revoked")
+	}
+	if o.open && o.turnID != id {
+		return errors.New("overlapping resource turns require reconciliation")
+	}
+	if !o.open {
+		o.scope = id
+		o.turnID = id
 	}
 	o.open = true
 	o.working = true
@@ -117,6 +144,7 @@ func (o *TurnOwner) Settle(closeTurn bool) <-chan error {
 	if closeTurn {
 		o.open = false
 		o.working = false
+		o.turnID = ""
 	}
 	o.scope = ""
 	ids := o.takeIDs()
