@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -22,6 +23,18 @@ func TestScratchWireMatchesRust(t *testing.T) {
 	}
 	goRoot, migrations := prepareFixture(t)
 	rustRoot, _ := prepareFixture(t)
+	rustProjectPath := filepath.Join(rustRoot, ".goddard", "projects", "parity-task")
+	createdAt := time.Now().Unix()
+	db, err := sql.Open("sqlite3", filepath.Join(rustRoot, "app.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec(`UPDATE projects SET path=?,created_at=? WHERE id=?`, rustProjectPath, createdAt, fixtureProject); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
 	const stalePool = "00000000-0000-4000-8000-000000000088"
 	const stagedPool = "00000000000040008000000000000089"
 	for _, root := range []string{goRoot, rustRoot} {
@@ -288,5 +301,22 @@ func TestScratchWireMatchesRust(t *testing.T) {
 				t.Fatalf("task-owned data remains at %s: %v", path, err)
 			}
 		}
+	}
+	// Removing the last task removes the projectless row, but unlike explicit
+	// removeProject it does not tombstone the project ID against a later save.
+	before := request(rustClient, "00000000-0000-4000-8000-000000000955", map[string]any{"type": "loadTaskState"})
+	if projects := before["payload"].(map[string]any)["projects"].([]any); len(projects) != 0 {
+		t.Fatalf("Rust retained projectless project after removal: %+v", before)
+	}
+	reviveID := "00000000-0000-4000-8000-000000000953"
+	project := map[string]any{"id": fixtureProject, "name": "Fixture", "path": rustProjectPath, "created_at": createdAt}
+	revived := request(rustClient, reviveID, map[string]any{"type": "saveTaskState", "projects": []any{project}, "liveSessionIds": []any{}, "sessions": []any{}})
+	if revived["status"] != "ok" {
+		t.Fatalf("Rust project save failed: %+v", revived)
+	}
+	catalog := request(rustClient, "00000000-0000-4000-8000-000000000954", map[string]any{"type": "loadTaskState"})
+	projects := catalog["payload"].(map[string]any)["projects"].([]any)
+	if len(projects) != 1 || projects[0].(map[string]any)["id"] != fixtureProject {
+		t.Fatalf("Rust did not restore projectless project: %+v", catalog)
 	}
 }

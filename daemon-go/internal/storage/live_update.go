@@ -685,7 +685,6 @@ func (s *LiveSessions) applySessionChangesWithTree(ctx context.Context, changes 
 	}
 	s.mu.Lock()
 	if projectRemoval != nil && projectRemoval.project.ID != "" {
-		s.removedProjects[projectRemoval.project.ID] = struct{}{}
 		for i, project := range s.projects {
 			if project.ID == projectRemoval.project.ID {
 				s.projects = append(s.projects[:i], s.projects[i+1:]...)

@@ -285,8 +285,12 @@ func TestProjectlessProjectRemovalIsAtomicAndKeepsSharedProjects(t *testing.T) {
 	if len(projects) != 0 {
 		t.Fatal("project still in live catalog")
 	}
-	stale := sessionFields{"id": json.RawMessage(`"00000000-0000-4000-8000-000000000013"`), "project_id": json.RawMessage(`"` + projectID + `"`)}
-	if err := live.Put(stale); !errors.Is(err, ErrSessionWriteConflict) {
-		t.Fatalf("task admitted into removed project: %v", err)
+	batch, err := prepareProjectSave(projects, []Project{{ID: projectID, Name: "No project", Path: path}}, live.removedProjects)
+	if err != nil || len(batch.projects) != 1 || batch.projects[0].ID != projectID {
+		t.Fatalf("projectless project rejected by later save: %+v %v", batch, err)
+	}
+	newTask := sessionFields{"id": json.RawMessage(`"00000000-0000-4000-8000-000000000013"`), "project_id": json.RawMessage(`"` + projectID + `"`)}
+	if err := live.Put(newTask); err != nil {
+		t.Fatalf("new task rejected after projectless removal: %v", err)
 	}
 }
