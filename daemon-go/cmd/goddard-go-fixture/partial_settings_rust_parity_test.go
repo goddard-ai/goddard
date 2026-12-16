@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
@@ -16,6 +17,11 @@ func TestFixtureSettingsMatchRustOverWebSocket(t *testing.T) {
 	for _, kind := range []string{"go", "rust"} {
 		t.Run(kind, func(t *testing.T) {
 			root, migrations := prepareFixture(t)
+			initial := `{"mcp_servers":[{"id":"synthetic-stdio","transport":"stdio","command":"fixture-command","args":["hello"],"env":{"EXAMPLE":"synthetic"},"providers":["openCode2"]},{"id":"synthetic-http","name":"Remote","transport":"http","url":"https://example.invalid/mcp","headers":{"Authorization":"synthetic"}}]}`
+			if err := os.WriteFile(filepath.Join(root, "settings.json"), []byte(initial), 0600); err != nil {
+				t.Fatal(err)
+			}
+
 			var cmd *exec.Cmd
 			if kind == "go" {
 				args := []string{"--fixture-dir", root, "--migration-dir", migrations, "--default-cwd", root, "--partial-settings"}
@@ -106,6 +112,14 @@ func TestFixtureSettingsMatchRustOverWebSocket(t *testing.T) {
 				t.Fatal("enabled composer drafts unavailable")
 			}
 			doc := settings(send(1, map[string]any{"type": "getSettings"}))
+			expectedServers := []any{
+				map[string]any{"id": "synthetic-stdio", "transport": "stdio", "command": "fixture-command", "args": []any{"hello"}, "env": map[string]any{"EXAMPLE": "synthetic"}, "providers": []any{"openCode"}},
+				map[string]any{"id": "synthetic-http", "name": "Remote", "transport": "http", "url": "https://example.invalid/mcp", "headers": map[string]any{"Authorization": "synthetic"}},
+			}
+			if !reflect.DeepEqual(doc["mcp_servers"], expectedServers) {
+				t.Fatal("MCP settings did not match expected Rust representation")
+			}
+
 			doc["agent_settings_enabled"] = false
 			doc["composer_drafts_experiment_enabled"] = false
 			doc["qa_branch"] = "fixture-settings"

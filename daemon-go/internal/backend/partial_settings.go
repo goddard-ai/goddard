@@ -60,7 +60,14 @@ func (b *PartialSettingsBackend) Handle(ctx context.Context, request transport.R
 
 // The fixture has no host-wake, agent admission, sandbox or auto-prompt owner.
 // Reject activating them before any credential write or settings publication.
-func checkFixtureSettingsEffects(_, proposed []byte) error {
+func checkFixtureSettingsEffects(current, proposed []byte) error {
+	var oldFields, newFields map[string]json.RawMessage
+	if json.Unmarshal(current, &oldFields) != nil || json.Unmarshal(proposed, &newFields) != nil {
+		return errors.New("invalid settings document")
+	}
+	if !bytes.Equal(oldFields["mcp_servers"], newFields["mcp_servers"]) {
+		return errors.New("fixture does not support requested settings effects")
+	}
 	var settings struct {
 		KeepAwake      bool    `json:"keep_awake"`
 		ComputerUse    bool    `json:"computer_use_enabled"`
