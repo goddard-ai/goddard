@@ -1,6 +1,7 @@
 package boss
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -107,7 +108,7 @@ func TestSnapshotMatchesRustBossView(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	raw, _, err := ReadSnapshot(context.Background(), db)
+	raw, revision, err := ReadSnapshot(context.Background(), db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,4 +120,88 @@ func TestSnapshotMatchesRustBossView(t *testing.T) {
 		want, _ := json.Marshal(state)
 		t.Fatalf("snapshot differs from Rust view\nGo: %s\nRust: %s", raw, want)
 	}
+	// Stop the single Rust owner, change a valid persisted pin in Go, then
+	// reopen the same isolated data with Rust and read it over the protocol.
+	_ = conn.Close()
+	_ = cmd.Process.Kill()
+	_ = cmd.Wait()
+	_ = db.Close()
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var edited map[string]any
+	if err = decoder.Decode(&edited); err != nil {
+		t.Fatal(err)
+	}
+	pins := edited["instructionPins"].([]any)
+	pins[0].(map[string]any)["instruction"] = "Changed by Go; preserved by Rust."
+	changed, err := json.Marshal(edited)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err = sql.Open("sqlite3", filepath.Join(root, "app.db")+"?_busy_timeout=5000&_journal_mode=WAL&_synchronous=FULL")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unchangedRevision, err := SaveSnapshot(context.Background(), db, &revision, raw)
+	if err != nil || unchangedRevision != revision {
+		t.Fatalf("unchanged Rust snapshot bumped revision: %d, %v", unchangedRevision, err)
+	}
+	newRevision, err := SaveSnapshot(context.Background(), db, &revision, changed)
+	if err != nil || newRevision != revision+1 {
+		t.Fatalf("Go write: revision %d, %v", newRevision, err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cmd = osexec.Command(binary, "--bind", "127.0.0.1:0", "--parent-pid", fmt.Sprint(os.Getpid()))
+	cmd.Env = []string{"HOME=" + root, "GODDARD_DATA_DIR=" + root, "GODDARD_DEV_DATA_DIR=" + root, "GODDARD_DAEMON_TOKEN=fixture-token", "PATH=" + os.Getenv("PATH")}
+	stdout, err = cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		var message struct {
+			Address string `json:"address"`
+		}
+		if json.NewDecoder(stdout).Decode(&message) != nil {
+			ready <- ""
+			return
+		}
+		ready <- message.Address
+	}()
+	select {
+	case address = <-ready:
+		if address == "" {
+			t.Fatal("Rust restart failed")
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("Rust restart timed out")
+	}
+	conn, _, err = websocket.DefaultDialer.Dial("ws://"+address+"/v1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	if err = conn.WriteJSON(map[string]any{"type": "hello", "protocolVersion": 21, "token": "fixture-token", "clientId": id}); err != nil {
+		t.Fatal(err)
+	}
+	if err = conn.ReadJSON(&hello); err != nil || hello["type"] != "hello" {
+		t.Fatalf("restart hello: %v %v", hello, err)
+	}
+	view = request(map[string]any{"type": "view"}, "00000000-0000-4000-8000-000000000004")
+	result, ok = view["result"].(map[string]any)
+	if !ok {
+		t.Fatalf("unexpected restarted Boss view: %v", view)
+	}
+	state, ok = result["state"].(map[string]any)
+	want, _ := json.Marshal(edited)
+	got, _ := json.Marshal(state)
+	if !ok || !bytes.Equal(got, want) {
+		t.Fatalf("Rust restart differs after Go write\nRust: %s\nGo: %s", got, want)
+	}
+
 }
