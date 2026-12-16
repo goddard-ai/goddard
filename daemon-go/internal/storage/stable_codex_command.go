@@ -1,0 +1,139 @@
+package storage
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+	"unicode"
+)
+
+// codexCommandActivity handles ordinary command execution. Command actions,
+// patch extraction, and structured output need their own metadata projectors.
+func codexCommandActivity(raw json.RawMessage, complete bool, nowMillis uint64) (map[string]any, map[string]any, error) {
+	var item map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if decoder.Decode(&item) != nil || item == nil {
+		return nil, nil, errors.New("invalid Codex command activity")
+	}
+	id, hasID := item["id"].(string)
+	command, hasCommand := item["command"].(string)
+	if !hasCommand || !hasID || strings.TrimSpace(command) == "" || strings.Contains(command, "apply_patch") || item["tool"] != nil || item["server"] != nil || item["description"] != nil {
+		return nil, nil, errors.New("unsupported Codex command activity shape")
+	}
+	if actions, ok := item["commandActions"].([]any); ok && len(actions) == 1 {
+		if action, ok := actions[0].(map[string]any); ok {
+			if kind, ok := action["type"].(string); ok && oneOf(kind, "read", "listFiles", "search") {
+				return nil, nil, errors.New("classified Codex command action is not yet supported")
+			}
+		}
+	}
+	arguments := map[string]any{"command": command}
+	if cwd, ok := item["cwd"]; ok {
+		arguments["cwd"] = cwd
+	}
+	if formatted := codexActivityJSON(arguments); strings.HasSuffix(formatted, "\n\n… output truncated") {
+		return nil, nil, errors.New("truncated Codex command arguments are not yet supported")
+	}
+	output, _ := item["aggregatedOutput"].(string)
+	var exit *int64
+	if number, ok := item["exitCode"].(json.Number); ok {
+		if value, err := number.Int64(); err == nil {
+			exit = &value
+		}
+	}
+	text := strings.TrimRightFunc(output, unicode.IsSpace)
+	if strings.TrimSpace(output) == "" {
+		text = ""
+	}
+	if exit != nil {
+		if text != "" {
+			text += "\n\n"
+		}
+		text += fmt.Sprintf("Exit code: %d", *exit)
+	}
+	text = codexActivityText(text)
+	// Rust unwraps structured tool-result envelopes in command output. Do
+	// not checkpoint those shapes until that normalization is implemented.
+	if text != "" {
+		var value any
+		if json.Unmarshal([]byte(text), &value) == nil {
+			if obj, ok := value.(map[string]any); ok {
+				for _, key := range []string{"aggregatedOutput", "structuredContent", "stdout", "stderr", "toolCallId", "tool_call_id", "type", "isError", "is_error"} {
+					if _, found := obj[key]; found {
+						return nil, nil, errors.New("structured command output is not yet supported")
+					}
+				}
+			}
+		}
+	}
+	status, _ := item["status"].(string)
+	success, hasSuccess := item["success"].(bool)
+	failed := status == "failed" || (hasSuccess && !success) || item["error"] != nil || (exit != nil && *exit != 0)
+	var detail any
+	if failed && text != "" {
+		for _, line := range strings.Split(text, "\n") {
+			if s := strings.TrimSpace(line); s != "" {
+				detail = s
+				break
+			}
+		}
+	}
+	if detail == nil {
+		if s, ok := firstString(item, "cwd", "path", "status"); ok {
+			detail = s
+		}
+	}
+	activity := map[string]any{"source_id": id, "kind": "command", "title": command, "detail": detail, "failed": failed, "complete": complete, "arguments": strings.TrimSpace(command)}
+	compact := []rune(strings.Join(strings.Fields(command), " "))
+	if len(compact) > 240 {
+		compact = append(compact[:239], '…')
+	}
+	activity["display_target"] = string(compact)
+	if text != "" {
+		activity["output"] = text
+	}
+	workStatus := "running"
+	if complete {
+		if failed {
+			workStatus = "failed"
+		} else {
+			workStatus = "completed"
+		}
+	}
+	var cwd, workOutput, duration, exitCode, control any
+	if s, ok := item["cwd"].(string); ok {
+		cwd = s
+	}
+	if output != "" {
+		workOutput = output
+	}
+	if v, ok := item["durationMs"]; ok {
+		duration = codexUnsigned(v)
+	} else {
+		duration = codexUnsigned(item["duration_ms"])
+	}
+	if exit != nil && *exit >= math.MinInt32 && *exit <= math.MaxInt32 {
+		exitCode = *exit
+	}
+	switch v := item["processId"].(type) {
+	case string:
+		control = v
+	case json.Number:
+		control = v.String()
+	}
+	work := map[string]any{"type": "upsert", "key": map[string]any{"kind": "process", "providerId": id}, "title": command, "detail": nil, "command": command, "cwd": cwd, "output": workOutput, "outputTruncated": false, "startedAtMs": nowMillis, "updatedAtMs": nowMillis, "durationMs": duration, "exitCode": exitCode, "background": false, "canStop": false, "controlId": control, "originActivityId": id, "role": nil, "model": nil, "parentId": nil, "status": workStatus}
+	return activity, work, nil
+}
+func codexUnsigned(value any) any {
+	if number, ok := value.(json.Number); ok {
+		if n, err := strconv.ParseUint(number.String(), 10, 64); err == nil {
+			return n
+		}
+	}
+	return nil
+}

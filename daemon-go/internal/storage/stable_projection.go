@@ -118,6 +118,18 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 			if codex.kind == "ignore" {
 				continue
 			}
+			if codex.kind == "background" {
+				emit("backgroundWork", codex.background, false)
+				continue
+			}
+			if codex.kind == "command" {
+				codex.activity, codex.background, err = codexCommandActivity(codex.command, codex.complete, nowMillis)
+				if err != nil {
+					return columns, nil, err
+				}
+				emit("backgroundWork", codex.background, true)
+				codex.kind = "activity"
+			}
 			if codex.kind == "activity" {
 				projection.PendingReasoningNewlines = 0
 				if stopped {

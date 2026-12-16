@@ -323,6 +323,11 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 		native("item/started", map[string]any{"turnId": "native-turn", "item": tool})
 		tool["result"] = map[string]any{"content": []any{map[string]any{"type": "text", "text": "one app"}}}
 		native("item/completed", map[string]any{"turnId": "native-turn", "item": tool})
+		command := map[string]any{"id": "command-1", "type": "commandExecution", "command": "pwd", "cwd": "/tmp", "status": "inProgress", "commandActions": []any{}}
+		native("item/started", map[string]any{"turnId": "native-turn", "item": command})
+		native("item/commandExecution/outputDelta", map[string]any{"turnId": "native-turn", "itemId": "command-1", "delta": "/tmp\n"})
+		command["status"], command["aggregatedOutput"], command["exitCode"] = "completed", "/tmp\n", 0
+		native("item/completed", map[string]any{"turnId": "native-turn", "item": command})
 		native("item/agentMessage/delta", map[string]any{"turnId": "native-turn", "itemId": "a", "delta": "alpha"})
 		native("item/agentMessage/delta", map[string]any{"turnId": "native-turn", "itemId": "b", "delta": "beta"})
 		native("item/reasoning/textDelta", map[string]any{"turnId": "native-turn", "itemId": "r", "contentIndex": 0, "delta": "first"})
@@ -332,6 +337,7 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 		starts := 0
 		usages := 0
 		activities := 0
+		commands, background := 0, 0
 		for {
 			var event map[string]any
 			if err = client.ReadJSON(&event); err != nil {
@@ -351,18 +357,36 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 					t.Fatalf("usage update: %+v", wire)
 				}
 			case "richActivity":
-				activities++
 				payload := wire["payload"].(map[string]any)
-				if payload["source_id"] != "mcp-1" || payload["title"] != "List apps" || payload["tool_name"] != "js" || payload["mcp_server"] != "desktop" || payload["complete"] != (activities == 2) || (activities == 2 && payload["output"] != "one app") {
-					t.Fatalf("MCP activity: %+v", wire)
+				if payload["source_id"] == "mcp-1" {
+					activities++
+					if payload["title"] != "List apps" || payload["tool_name"] != "js" || payload["mcp_server"] != "desktop" || payload["complete"] != (activities == 2) || (activities == 2 && payload["output"] != "one app") {
+						t.Fatalf("MCP activity: %+v", wire)
+					}
+				} else if payload["source_id"] == "command-1" {
+					commands++
+					if payload["kind"] != "command" || payload["title"] != "pwd" || payload["arguments"] != "pwd" || payload["complete"] != (commands == 2) || (commands == 2 && payload["output"] != "/tmp\n\nExit code: 0") {
+						t.Fatalf("command activity: %+v", wire)
+					}
+				} else {
+					t.Fatalf("unexpected activity: %+v", wire)
+				}
+			case "backgroundWork":
+				payload := wire["payload"].(map[string]any)
+				background++
+				if background == 2 && (payload["type"] != "outputDelta" || payload["delta"] != "/tmp\n") {
+					t.Fatalf("command output: %+v", wire)
+				}
+				if background != 2 && payload["type"] != "upsert" {
+					t.Fatalf("command work: %+v", wire)
 				}
 			case "textDelta":
 				textParts = append(textParts, wire["payload"].(string))
 			case "reasoningDelta":
 				reasoningParts = append(reasoningParts, wire["payload"].(string))
 			case "turnFinished":
-				if starts != 1 || usages != 2 || activities != 2 || strings.Join(textParts, "") != "alpha\n\nbeta" || strings.Join(reasoningParts, "") != "first\n\nsecond" {
-					t.Fatalf("native stream: starts=%d usages=%d activities=%d text=%q reasoning=%q", starts, usages, activities, textParts, reasoningParts)
+				if starts != 1 || usages != 2 || activities != 2 || commands != 2 || background != 3 || strings.Join(textParts, "") != "alpha\n\nbeta" || strings.Join(reasoningParts, "") != "first\n\nsecond" {
+					t.Fatalf("native stream: starts=%d usages=%d activities=%d commands=%d background=%d text=%q reasoning=%q", starts, usages, activities, commands, background, textParts, reasoningParts)
 				}
 				var count int
 				if err = db.QueryRowContext(ctx, `SELECT count(*) FROM messages WHERE session_id=? AND content=?`, fixtureID, "alpha\n\nbeta").Scan(&count); err != nil || count != 1 {
@@ -375,6 +399,9 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 				var detail string
 				if err = db.QueryRowContext(ctx, `SELECT data FROM session_details WHERE session_id=?`, fixtureID).Scan(&detail); err != nil || strings.Count(detail, `"source_id":"mcp-1"`) != 1 || !strings.Contains(detail, `"output":"one app"`) {
 					t.Fatalf("persisted MCP activity: %s err=%v", detail, err)
+				}
+				if strings.Count(detail, `"source_id":"command-1"`) != 1 || !strings.Contains(detail, `"output":"/tmp\n\nExit code: 0"`) {
+					t.Fatalf("persisted command activity: %s", detail)
 				}
 				goto codexFinished
 			}

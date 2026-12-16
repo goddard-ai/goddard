@@ -13,6 +13,9 @@ type codexDelta struct {
 	tokens     *uint64
 	window     *uint64
 	activity   map[string]any
+	command    json.RawMessage
+	complete   bool
+	background map[string]any
 }
 
 // projectCodexText handles the native stream shapes whose full transcript
@@ -117,10 +120,22 @@ func projectCodexText(raw json.RawMessage, state *StableProjectionState) (codexD
 			out.kind = "activity"
 			return out, nil
 		}
+		if jsonString(item["type"]) == "commandExecution" {
+			out.kind, out.command, out.complete = "command", params["item"], method == "item/completed"
+			return out, nil
+		}
 		if !oneOf(jsonString(item["type"]), "agentMessage", "reasoning", "userMessage") {
 			return out, errors.New("unsupported Codex native item")
 		}
 		out.kind = "ignore"
+	case "item/commandExecution/outputDelta":
+		var id, delta *string
+		if json.Unmarshal(params["itemId"], &id) != nil || id == nil || json.Unmarshal(params["delta"], &delta) != nil || delta == nil || *delta == "" {
+			out.kind = "ignore"
+			return out, nil
+		}
+		out.kind = "background"
+		out.background = map[string]any{"type": "outputDelta", "key": map[string]any{"kind": "process", "providerId": *id}, "delta": *delta}
 	case "item/agentMessage/delta":
 		var text *string
 		if json.Unmarshal(params["delta"], &text) != nil || text == nil {
