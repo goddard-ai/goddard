@@ -60,7 +60,7 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 	if err := os.Mkdir(root, 0700); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(binary, "--root", root, "--namespace", "go-attach-fixture", "--enable-fake-adapter")
+	cmd := exec.Command(binary, "--root", root, "--namespace", "go-attach-fixture", "--enable-fake-adapter", "--enable-fake-devin")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -151,6 +151,97 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 	repeated, err := client.Execute(ctx, envelope)
 	if err != nil || string(repeated.Disposition) != string(receipt.Disposition) {
 		t.Fatalf("resolution command deduplication: %s %v", repeated.Disposition, err)
+	}
+	// Exercise the managed Go reattachment against the same surviving host.
+	registry := &runtimeipc.ControllerRegistry{}
+	owner, err := registry.Get(ctx, root, identity.Controller, runtimeipc.CurrentHello())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const runtimeSession = "10000000-0000-4000-8000-000000000010"
+	admit := json.RawMessage(`{"op":"admitSession","sessionId":"` + runtimeSession + `","adapter":"devin","launch":null,"requested":{"options":null}}`)
+	admission, err := owner.Execute(ctx, "10000000-0000-4000-8000-000000000011", nil, admit)
+	if err != nil || !strings.Contains(string(admission.Disposition), `"state":"terminal"`) {
+		t.Fatalf("devin fixture admission: %s %v", admission.Disposition, err)
+	}
+	db, conn := sqliteConn(t, filepath.Join(t.TempDir(), "app.db"))
+	if _, err = ApplyMigrations(ctx, conn, repositoryMigrations(t)); err != nil {
+		t.Fatal(err)
+	}
+	columns := SessionColumns{ID: "10000000-0000-4000-8000-000000000012", ProjectID: "10000000-0000-4000-8000-000000000013", Provider: "devin", Status: "working", Title: "task", CreatedAt: 1, UpdatedAt: 1}
+	value, err := ProjectSession(columns)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(value, "detail_loaded")
+	value["messages"] = []any{map[string]any{"id": "10000000-0000-4000-8000-000000000014", "role": "user", "content": "prompt", "created_at": 1, "streaming": false}}
+	value["turns"] = []any{map[string]any{"id": "10000000-0000-4000-8000-000000000015", "turn_count": 1, "status": "running", "started_at": 1}}
+	encoded, _ := json.Marshal(value)
+	var fields map[string]json.RawMessage
+	_ = json.Unmarshal(encoded, &fields)
+	initial, err := PrepareIndexedNewSessionWrite(columns, fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	if err = initial.Write(ctx, conn); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.ExecContext(ctx, "COMMIT"); err != nil {
+		t.Fatal(err)
+	}
+	projection, _ := ProjectSession(columns)
+	encoded, _ = json.Marshal(projection)
+	var skeleton map[string]json.RawMessage
+	_ = json.Unmarshal(encoded, &skeleton)
+	live := NewLiveSessions(db)
+	if err = live.Put(skeleton); err != nil {
+		t.Fatal(err)
+	}
+	link := StableLink{SessionID: columns.ID, Namespace: hello.Namespace, RuntimeInstance: hello.RuntimeInstance, RuntimeSessionID: runtimeSession, Generation: 1, Status: "live", UpdatedAt: 1}
+	if err = SaveStableLink(ctx, conn, link); err != nil {
+		t.Fatal(err)
+	}
+	manager := NewStableRuntimeManager(live, registry)
+	first, err := manager.Reattach(ctx, columns.ID, root, identity.Controller, runtimeipc.CurrentHello())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = manager.Reattach(ctx, columns.ID, root, identity.Controller, runtimeipc.CurrentHello()); err == nil {
+		t.Fatal("duplicate attachment accepted")
+	}
+	if err = first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	second, err := manager.Reattach(ctx, columns.ID, root, identity.Controller, runtimeipc.CurrentHello())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = manager.Reattach(ctx, columns.ID, root, identity.Controller, runtimeipc.CurrentHello()); err == nil {
+		t.Fatal("stale close removed replacement")
+	}
+	_, err = owner.Execute(ctx, "10000000-0000-4000-8000-000000000016", &runtimeipc.SessionRef{SessionID: runtimeSession, Generation: 1}, json.RawMessage(`{"op":"stopSession"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := second.Poll(ctx, 0, 2, 2000, func() (string, error) { return "10000000-0000-4000-8000-000000000017", nil })
+	if err != nil || !result.Committed || result.AckErr != nil {
+		t.Fatalf("managed replay: %+v %v", result, err)
+	}
+	visible, err := live.Get(columns.ID)
+	if err != nil || !strings.Contains(string(visible["turns"]), `"interruption":"provider"`) {
+		t.Fatalf("managed exit was not applied: %s %v", visible["turns"], err)
+	}
+	if _, err = second.Poll(ctx, 0, 2, 2000, func() (string, error) { return "", nil }); err == nil {
+		t.Fatal("terminated attachment kept polling")
+	}
+	if err = second.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 

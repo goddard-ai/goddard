@@ -20,6 +20,7 @@ fn run() -> ExitCode {
     let mut namespace = "default".to_string();
     let mut pump_ms = 10u64;
     let mut fake = false;
+    let mut fake_devin = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -29,10 +30,11 @@ fn run() -> ExitCode {
             // Deterministic-harness seam: real provider adapters register
             // here as their stages land; the fake is explicit opt-in only.
             "--enable-fake-adapter" => fake = true,
+            "--enable-fake-devin" => fake_devin = true,
             other => {
                 eprintln!("waku-runtime-host: unknown argument {other}");
                 eprintln!(
-                    "usage: waku-runtime-host --root PATH [--namespace NAME] [--pump-ms N] [--enable-fake-adapter]"
+                    "usage: waku-runtime-host --root PATH [--namespace NAME] [--pump-ms N] [--enable-fake-adapter] [--enable-fake-devin]"
                 );
                 return ExitCode::from(2);
             }
@@ -46,6 +48,14 @@ fn run() -> ExitCode {
     if fake {
         registry.register(
             "fake",
+            Arc::new(FakeFactory::new()) as Arc<dyn AdapterFactory>,
+        );
+    }
+    // Test-only alias for qualifying a product controller without launching
+    // a real provider. This binary is not the production host.
+    if fake_devin {
+        registry.register(
+            "devin",
             Arc::new(FakeFactory::new()) as Arc<dyn AdapterFactory>,
         );
     }
