@@ -148,7 +148,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		}
 		*runtimeRoot, runtimeCredential = host.Root, host.Controller
 	}
-	drafts := &backend.ComposerDraftBackend{Store: storage.NewComposerDraftStore(root), Enabled: func(context.Context) bool { return *draftsEnabled }, Fallback: catalog}
+	blobs := &backend.BlobBackend{Store: storage.NewBlobStore(root), Fallback: catalog}
+	drafts := &backend.ComposerDraftBackend{Store: storage.NewComposerDraftStore(root), Enabled: func(context.Context) bool { return *draftsEnabled }, Fallback: blobs}
 	var requestBackend transport.RequestBackend = drafts
 	runtimeCtx, cancelRuntime := context.WithCancel(ctx)
 	defer cancelRuntime()
