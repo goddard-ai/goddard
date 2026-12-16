@@ -24,6 +24,7 @@ const stableIntentSchema = `CREATE TABLE IF NOT EXISTS go_stable_submission_inte
  submission_json TEXT NOT NULL,
  state TEXT NOT NULL CHECK(state IN ('attempting','recorded')),
  receipt_json TEXT,
+ phase TEXT NOT NULL DEFAULT 'attempting' CHECK(phase IN ('prepared','attempting','cancelled')),
  UNIQUE(task_id, message_id)
 )`
 
@@ -31,12 +32,54 @@ type StableSubmissionIntent struct {
 	Submission                        StableSubmission
 	RuntimeInstance, RuntimeSessionID string
 	Generation                        uint64
-	State                             string
+	State, Phase                      string
 	Receipt                           *runtimeipc.CommandReceipt
 }
 
 func insertStableSubmissionIntent(ctx context.Context, conn *sql.Conn, row StableLink, submission StableSubmission) error {
+	return insertStableSubmissionIntentPhase(ctx, conn, row, submission, "attempting")
+}
+
+func stableIntentHasPhase(ctx context.Context, conn *sql.Conn) (bool, error) {
+	rows, err := conn.QueryContext(ctx, `PRAGMA table_info(go_stable_submission_intents)`)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	found := false
+	for rows.Next() {
+		var cid, notnull, pk int
+		var name, kind string
+		var defaultValue sql.NullString
+		if err := rows.Scan(&cid, &name, &kind, &notnull, &defaultValue, &pk); err != nil {
+			return false, err
+		}
+		if name == "phase" {
+			found = true
+		}
+	}
+	return found, rows.Err()
+}
+
+func ensureStableIntentSchema(ctx context.Context, conn *sql.Conn) error {
 	if _, err := conn.ExecContext(ctx, stableIntentSchema); err != nil {
+		return err
+	}
+	found, err := stableIntentHasPhase(ctx, conn)
+	if err != nil {
+		return err
+	}
+	if !found {
+		_, err = conn.ExecContext(ctx, `ALTER TABLE go_stable_submission_intents ADD COLUMN phase TEXT NOT NULL DEFAULT 'attempting' CHECK(phase IN ('prepared','attempting','cancelled'))`)
+	}
+	return err
+}
+
+func insertStableSubmissionIntentPhase(ctx context.Context, conn *sql.Conn, row StableLink, submission StableSubmission, phase string) error {
+	if !oneOf(phase, "prepared", "attempting") {
+		return errors.New("invalid runtime submission phase")
+	}
+	if err := ensureStableIntentSchema(ctx, conn); err != nil {
 		return err
 	}
 	var collision int
@@ -50,16 +93,19 @@ func insertStableSubmissionIntent(ctx context.Context, conn *sql.Conn, row Stabl
 	if err != nil {
 		return err
 	}
-	_, err = conn.ExecContext(ctx, `INSERT INTO go_stable_submission_intents(submit_command_id,permit_command_id,task_id,runtime_instance,runtime_session_id,generation,message_id,submission_json,state) VALUES(?,?,?,?,?,?,?,?, 'attempting')`, submission.SubmitCommandID, submission.PermitCommandID, row.SessionID, row.RuntimeInstance, row.RuntimeSessionID, row.Generation, submission.MessageID, string(encoded))
+	_, err = conn.ExecContext(ctx, `INSERT INTO go_stable_submission_intents(submit_command_id,permit_command_id,task_id,runtime_instance,runtime_session_id,generation,message_id,submission_json,state,phase) VALUES(?,?,?,?,?,?,?,?, 'attempting',?)`, submission.SubmitCommandID, submission.PermitCommandID, row.SessionID, row.RuntimeInstance, row.RuntimeSessionID, row.Generation, submission.MessageID, string(encoded), phase)
 	return err
 }
 
 func recordStableSubmissionReceipt(ctx context.Context, conn *sql.Conn, taskID, commandID string, receipt runtimeipc.CommandReceipt) error {
+	if err := ensureStableIntentSchema(ctx, conn); err != nil {
+		return err
+	}
 	data, err := json.Marshal(receipt)
 	if err != nil {
 		return err
 	}
-	result, err := conn.ExecContext(ctx, `UPDATE go_stable_submission_intents SET state='recorded',receipt_json=? WHERE task_id=? AND submit_command_id=?`, string(data), taskID, commandID)
+	result, err := conn.ExecContext(ctx, `UPDATE go_stable_submission_intents SET state='recorded',receipt_json=? WHERE task_id=? AND submit_command_id=? AND phase='attempting'`, string(data), taskID, commandID)
 	if err != nil {
 		return err
 	}
@@ -91,17 +137,25 @@ func LoadStableSubmissionIntent(ctx context.Context, conn *sql.Conn, taskID, com
 	if !present {
 		return nil, nil
 	}
+	hasPhase, err := stableIntentHasPhase(ctx, conn)
+	if err != nil {
+		return nil, err
+	}
+	phaseColumn := "'attempting'"
+	if hasPhase {
+		phaseColumn = "phase"
+	}
 	var encoded string
 	var receipt sql.NullString
 	var item StableSubmissionIntent
-	err = conn.QueryRowContext(ctx, `SELECT submission_json,runtime_instance,runtime_session_id,generation,state,receipt_json FROM go_stable_submission_intents WHERE task_id=? AND submit_command_id=?`, task, command).Scan(&encoded, &item.RuntimeInstance, &item.RuntimeSessionID, &item.Generation, &item.State, &receipt)
+	err = conn.QueryRowContext(ctx, `SELECT submission_json,runtime_instance,runtime_session_id,generation,state,receipt_json,`+phaseColumn+` FROM go_stable_submission_intents WHERE task_id=? AND submit_command_id=?`, task, command).Scan(&encoded, &item.RuntimeInstance, &item.RuntimeSessionID, &item.Generation, &item.State, &receipt, &item.Phase)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	if json.Unmarshal([]byte(encoded), &item.Submission) != nil || item.Submission.SubmitCommandID != command || !oneOf(item.State, "attempting", "recorded") {
+	if json.Unmarshal([]byte(encoded), &item.Submission) != nil || item.Submission.SubmitCommandID != command || !oneOf(item.State, "attempting", "recorded") || !oneOf(item.Phase, "prepared", "attempting", "cancelled") {
 		return nil, errors.New("invalid runtime submission intent")
 	}
 	if receipt.Valid {
@@ -111,7 +165,7 @@ func LoadStableSubmissionIntent(ctx context.Context, conn *sql.Conn, taskID, com
 		}
 		item.Receipt = &value
 	}
-	if (item.State == "recorded") != (item.Receipt != nil) {
+	if (item.State == "recorded") != (item.Receipt != nil) || (item.Phase != "attempting" && item.Receipt != nil) {
 		return nil, errors.New("inconsistent runtime submission intent")
 	}
 	return &item, nil
@@ -165,6 +219,9 @@ func (a *ManagedStableAttachment) ReconcileSubmission(ctx context.Context, comma
 	}
 	if intent.RuntimeInstance != row.RuntimeInstance || intent.RuntimeSessionID != row.RuntimeSessionID || intent.Generation != row.Generation {
 		return nil, errors.New("runtime submission belongs to another owner")
+	}
+	if intent.Phase != "attempting" {
+		return intent, nil
 	}
 	receipt, err := a.stream.Command(ctx, command)
 	if err != nil {
@@ -232,6 +289,9 @@ func ListStableSubmissionIntents(ctx context.Context, conn *sql.Conn, taskID str
 // A host-confirmed held delivery is safe to queue behind; an absent,
 // dispatch-attempted or uncertain receipt is not evidence of acceptance.
 func stableIntentAmbiguous(intent StableSubmissionIntent) bool {
+	if intent.Phase == "cancelled" {
+		return false
+	}
 	if intent.Receipt == nil {
 		return true
 	}
@@ -263,7 +323,7 @@ func ensureNoAmbiguousStableIntentsExcept(ctx context.Context, conn *sql.Conn, t
 		return err
 	}
 	for _, intent := range intents {
-		if intent.Submission.SubmitCommandID == except {
+		if intent.Submission.SubmitCommandID == except || intent.Phase == "cancelled" {
 			continue
 		}
 		if stableIntentAmbiguous(intent) {
@@ -301,6 +361,9 @@ func (m *StableRuntimeManager) reconcileStableIntents(ctx context.Context, strea
 		return err
 	}
 	for _, intent := range intents {
+		if intent.Phase != "attempting" {
+			continue
+		}
 		if intent.Receipt != nil {
 			fields, err := strictFields(intent.Receipt.Disposition, "state")
 			if err == nil && !stableIntentAmbiguous(intent) && oneOf(jsonString(fields["state"]), "rejected", "terminal") {

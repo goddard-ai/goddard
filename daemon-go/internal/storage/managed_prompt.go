@@ -76,6 +76,7 @@ func (a *ManagedStableAttachment) SubmitPromptAndNotify(ctx context.Context, pro
 	if runtimeMode != "" && runtimeMode != jsonString(snapshot["runtime_mode"]) {
 		return empty, errors.New("runtime permission mode changed")
 	}
+	delivery.RuntimeMode = jsonString(snapshot["runtime_mode"])
 	if metadataBool(snapshot, "boss_managed") {
 		return empty, errors.New("Boss prompt coordination is not yet supported")
 	}
@@ -111,11 +112,119 @@ func (a *ManagedStableAttachment) SubmitPromptAndNotify(ctx context.Context, pro
 		if err = ensureNoAmbiguousStableIntents(ctx, conn, a.taskID, &row); err != nil {
 			return err
 		}
-		return insertStableSubmissionIntent(ctx, conn, row, delivery)
+		return insertStableSubmissionIntentPhase(ctx, conn, row, delivery, "prepared")
 	})
 	if err != nil {
 		return empty, err
 	}
 	notify()
 	return a.submitSavedPromptLocked(ctx, delivery, true)
+}
+
+// ResumePreparedPrompt republishes a saved prompt event and dispatches its
+// exact prepared intent. Prepared means no host command was attempted; once
+// dispatch starts, a missing receipt is ambiguous and this method refuses it.
+// A repeated event is safe only for clients that deduplicate message identity.
+func (a *ManagedStableAttachment) ResumePreparedPrompt(ctx context.Context, commandID string, notify func(SubmittedPrompt)) (runtimeipc.CommandReceipt, error) {
+	var empty runtimeipc.CommandReceipt
+	command, err := wireuuid.Normalize(commandID)
+	if err != nil {
+		return empty, err
+	}
+	if notify == nil {
+		return empty, errors.New("prompt notification is unavailable")
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closed || a.manager == nil || a.attachment == nil || a.owner == nil {
+		return empty, errors.New("stable runtime attachment is closed")
+	}
+	a.manager.mu.Lock()
+	current := a.manager.attachments[a.taskID] == a
+	a.manager.mu.Unlock()
+	if !current {
+		return empty, errors.New("stable runtime attachment was replaced")
+	}
+	attachment := a.attachment
+	attachment.mu.Lock()
+	if attachment.stopped || attachment.gate.terminated {
+		attachment.mu.Unlock()
+		return empty, errors.New("stable runtime attachment is stopped")
+	}
+	row := attachment.row
+	attachment.mu.Unlock()
+	live := attachment.live
+	snapshot, _, err := live.BeginSessionUpdate(ctx, a.taskID)
+	if err != nil {
+		return empty, err
+	}
+	live.mu.Lock()
+	track := live.updates[a.taskID]
+	clean := track != nil && !track.dirty && !track.reserved && !track.cold && !track.missingDetail && !track.ephemeral
+	live.mu.Unlock()
+	if !clean {
+		return empty, ErrSessionWriteConflict
+	}
+	live.writeMu.Lock()
+	conn, err := live.db.Conn(ctx)
+	if err != nil {
+		live.writeMu.Unlock()
+		return empty, err
+	}
+	stored, err := LoadStableLink(ctx, conn, a.taskID)
+	if err == nil && (stored == nil || *stored != row) {
+		err = errors.New("stable runtime attachment owner changed")
+	}
+	var intent *StableSubmissionIntent
+	if err == nil {
+		intent, err = LoadStableSubmissionIntent(ctx, conn, a.taskID, command)
+	}
+	if err == nil && (intent == nil || intent.Phase != "prepared" || intent.Receipt != nil || intent.RuntimeInstance != row.RuntimeInstance || intent.RuntimeSessionID != row.RuntimeSessionID || intent.Generation != row.Generation) {
+		err = errors.New("prepared runtime submission is unavailable")
+	}
+	if err == nil {
+		err = ensureNoAmbiguousStableIntentsExcept(ctx, conn, a.taskID, &row, command)
+	}
+	_ = conn.Close()
+	live.writeMu.Unlock()
+	if err != nil {
+		return empty, err
+	}
+	if intent.Submission.RuntimeMode == "" || intent.Submission.RuntimeMode != jsonString(snapshot["runtime_mode"]) {
+		return empty, errors.New("runtime permission mode changed")
+	}
+	if metadataBool(snapshot, "boss_managed") {
+		return empty, errors.New("Boss prompt coordination is not yet supported")
+	}
+	var turns, messages []map[string]json.RawMessage
+	if json.Unmarshal(snapshot["turns"], &turns) != nil || json.Unmarshal(snapshot["messages"], &messages) != nil {
+		return empty, errors.New("invalid saved prompt transcript")
+	}
+	if len(turns) == 0 || jsonString(turns[len(turns)-1]["id"]) != intent.Submission.ProductTurnID || jsonString(turns[len(turns)-1]["status"]) != "running" {
+		return empty, errors.New("prepared prompt turn is no longer active")
+	}
+	var submitted *SubmittedPrompt
+	for _, message := range messages {
+		if jsonString(message["id"]) != intent.Submission.MessageID || jsonString(message["turn_id"]) != intent.Submission.ProductTurnID || jsonString(message["role"]) != "user" {
+			continue
+		}
+		value := SubmittedPrompt{Message: jsonString(message["content"]), TurnID: intent.Submission.ProductTurnID, MessageID: intent.Submission.MessageID, ReportTrigger: append(json.RawMessage(nil), message["report_trigger"]...), ReferenceContext: append(json.RawMessage(nil), message["reference_context"]...)}
+		if raw := message["hidden"]; len(raw) > 0 && json.Unmarshal(raw, &value.Hidden) != nil {
+			return empty, errors.New("invalid saved prompt visibility")
+		}
+		if sender := jsonString(message["sent_by_task"]); sender != "" {
+			id, err := wireuuid.Normalize(sender)
+			if err != nil {
+				return empty, err
+			}
+			value.SentByTask = &id
+		}
+		submitted = &value
+		break
+	}
+	if submitted == nil {
+		return empty, errors.New("prepared prompt transcript is unavailable")
+	}
+	notify(*submitted)
+	return a.submitSavedPromptLocked(ctx, intent.Submission, true)
 }

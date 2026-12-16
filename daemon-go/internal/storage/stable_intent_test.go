@@ -72,3 +72,39 @@ func TestStableIntentsFenceUnknownAndAllowKnownDelivery(t *testing.T) {
 		t.Fatal("cross-command identity reuse accepted")
 	}
 }
+
+func TestStableIntentPhaseUpgradeKeepsLegacyAttemptsAmbiguous(t *testing.T) {
+	ctx := context.Background()
+	db, conn := sqliteConn(t, filepath.Join(t.TempDir(), "app.db"))
+	defer db.Close()
+	defer conn.Close()
+	_, err := conn.ExecContext(ctx, `CREATE TABLE go_stable_submission_intents (submit_command_id TEXT PRIMARY KEY, permit_command_id TEXT NOT NULL UNIQUE, task_id TEXT NOT NULL, runtime_instance TEXT NOT NULL, runtime_session_id TEXT NOT NULL, generation INTEGER NOT NULL, message_id TEXT NOT NULL, submission_json TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('attempting','recorded')), receipt_json TEXT, UNIQUE(task_id,message_id))`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const task = "00000000-0000-4000-8000-000000000001"
+	const command = "00000000-0000-4000-8000-000000000002"
+	old := StableSubmission{MessageID: "00000000-0000-4000-8000-000000000003", ProductTurnID: "00000000-0000-4000-8000-000000000004", DeliveryID: "00000000-0000-4000-8000-000000000005", RuntimeTurnID: "00000000-0000-4000-8000-000000000006", PermitCommandID: "00000000-0000-4000-8000-000000000007", SubmitCommandID: command, Input: "legacy"}
+	raw, _ := json.Marshal(old)
+	_, err = conn.ExecContext(ctx, `INSERT INTO go_stable_submission_intents VALUES(?,?,?,?,?,?,?,?,'attempting',NULL)`, command, old.PermitCommandID, task, "00000000-0000-4000-8000-000000000008", "00000000-0000-4000-8000-000000000009", 1, old.MessageID, string(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := LoadStableSubmissionIntent(ctx, conn, task, command)
+	if err != nil || item == nil || item.Phase != "attempting" || !stableIntentAmbiguous(*item) {
+		t.Fatalf("legacy read: %+v %v", item, err)
+	}
+	if _, err = conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	if err = ensureStableIntentSchema(ctx, conn); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.ExecContext(ctx, "COMMIT"); err != nil {
+		t.Fatal(err)
+	}
+	item, err = LoadStableSubmissionIntent(ctx, conn, task, command)
+	if err != nil || item == nil || item.Submission != old || item.Phase != "attempting" || !stableIntentAmbiguous(*item) {
+		t.Fatalf("legacy upgrade: %+v %v", item, err)
+	}
+}

@@ -3,6 +3,7 @@ package storage
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 
@@ -17,6 +18,11 @@ type StopLabels struct{ Stopped, BeforeStart string }
 // TurnCancelled event. Its caller must hold the task lifecycle owner and
 // publish the corresponding client event separately.
 func (s *LiveSessions) RecordUserStop(ctx context.Context, taskID string, now uint64, labels StopLabels, newID func() (string, error)) error {
+	var err error
+	taskID, err = wireuuid.Normalize(taskID)
+	if err != nil {
+		return err
+	}
 	snapshot, columns, err := s.BeginSessionUpdate(ctx, taskID)
 	if err != nil {
 		return err
@@ -25,7 +31,17 @@ func (s *LiveSessions) RecordUserStop(ctx context.Context, taskID string, now ui
 	if err != nil {
 		return err
 	}
-	return s.ApplySessionUpdates(ctx, []LiveSessionChange{{Expected: snapshot, Candidate: candidate, Columns: updated}})
+	return s.applySessionChanges(ctx, []LiveSessionChange{{Expected: snapshot, Candidate: candidate, Columns: updated}}, nil, func(ctx context.Context, conn *sql.Conn) error {
+		var present bool
+		if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='go_stable_submission_intents')`).Scan(&present); err != nil || !present {
+			return err
+		}
+		if err := ensureStableIntentSchema(ctx, conn); err != nil {
+			return err
+		}
+		_, err := conn.ExecContext(ctx, `UPDATE go_stable_submission_intents SET phase='cancelled' WHERE task_id=? AND phase='prepared' AND state='attempting' AND receipt_json IS NULL`, taskID)
+		return err
+	})
 }
 
 func projectUserStop(columns SessionColumns, session map[string]json.RawMessage, now uint64, labels StopLabels, newID func() (string, error)) (SessionColumns, map[string]json.RawMessage, error) {

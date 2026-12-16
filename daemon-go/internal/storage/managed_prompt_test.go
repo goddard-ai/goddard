@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
@@ -13,6 +14,7 @@ import (
 type orderedPromptOwner struct {
 	notified *bool
 	actions  []string
+	fail     bool
 }
 
 func (c *orderedPromptOwner) Execute(_ context.Context, id string, _ *runtimeipc.SessionRef, action json.RawMessage) (runtimeipc.CommandReceipt, error) {
@@ -26,6 +28,9 @@ func (c *orderedPromptOwner) Execute(_ context.Context, id string, _ *runtimeipc
 		return runtimeipc.CommandReceipt{}, errors.New("bad action")
 	}
 	c.actions = append(c.actions, v.Op)
+	if c.fail {
+		return runtimeipc.CommandReceipt{}, errors.New("lost host response")
+	}
 	if v.Op == "permitDispatch" {
 		return runtimeipc.CommandReceipt{CommandID: id, Disposition: json.RawMessage(`{"state":"terminal","outcome":{"kind":"completed"}}`)}, nil
 	}
@@ -33,16 +38,12 @@ func (c *orderedPromptOwner) Execute(_ context.Context, id string, _ *runtimeipc
 }
 
 func TestManagedPromptPersistsAndNotifiesBeforeHost(t *testing.T) {
-	for _, cancelled := range []bool{false, true} {
-		name := "delivered"
-		if cancelled {
-			name = "cancelled after commit"
-		}
-		t.Run(name, func(t *testing.T) { runManagedPromptTransaction(t, cancelled) })
+	for _, scenario := range []string{"delivered", "resume", "stop", "stop during notification", "mode changed", "uncertain"} {
+		t.Run(scenario, func(t *testing.T) { runManagedPromptTransaction(t, scenario) })
 	}
 }
 
-func runManagedPromptTransaction(t *testing.T, cancelled bool) {
+func runManagedPromptTransaction(t *testing.T, scenario string) {
 	t.Helper()
 	ctx := context.Background()
 	db, conn := sqliteConn(t, filepath.Join(t.TempDir(), "app.db"))
@@ -93,14 +94,14 @@ func runManagedPromptTransaction(t *testing.T, cancelled bool) {
 	managed := &ManagedStableAttachment{manager: manager, taskID: cols.ID, attachment: attachment, owner: owner}
 	manager.attachments[cols.ID] = managed
 	prompt := SubmittedPrompt{Message: "new prompt", TurnID: "00000000-0000-4000-8000-000000000006", MessageID: "00000000-0000-4000-8000-000000000007"}
-	delivery := StableSubmission{MessageID: prompt.MessageID, ProductTurnID: prompt.TurnID, DeliveryID: "00000000-0000-4000-8000-000000000008", RuntimeTurnID: "00000000-0000-4000-8000-000000000009", PermitCommandID: "00000000-0000-4000-8000-000000000010", SubmitCommandID: "00000000-0000-4000-8000-000000000011", Input: "provider input"}
+	delivery := StableSubmission{MessageID: prompt.MessageID, ProductTurnID: prompt.TurnID, DeliveryID: "00000000-0000-4000-8000-000000000008", RuntimeTurnID: "00000000-0000-4000-8000-000000000009", PermitCommandID: "00000000-0000-4000-8000-000000000010", SubmitCommandID: "00000000-0000-4000-8000-000000000011", Input: "provider input", RuntimeMode: "autoAcceptEdits"}
 	notify := func() {
 		var content string
 		if err := conn.QueryRowContext(ctx, `SELECT content FROM messages WHERE session_id=? AND id=?`, cols.ID, prompt.MessageID).Scan(&content); err != nil || content != "new prompt" {
 			t.Fatalf("notification before persistence: %q %v", content, err)
 		}
 		intent, err := LoadStableSubmissionIntent(ctx, conn, cols.ID, delivery.SubmitCommandID)
-		if err != nil || intent == nil || intent.State != "attempting" || intent.Receipt != nil || intent.Submission != delivery {
+		if err != nil || intent == nil || intent.State != "attempting" || intent.Phase != "prepared" || intent.Receipt != nil || intent.Submission != delivery {
 			t.Fatalf("notification before durable intent: %+v %v", intent, err)
 		}
 		if len(owner.actions) != 0 {
@@ -139,7 +140,7 @@ func runManagedPromptTransaction(t *testing.T, cancelled bool) {
 	if _, err = conn.ExecContext(ctx, `DROP TRIGGER reject_prompt`); err != nil {
 		t.Fatal(err)
 	}
-	if cancelled {
+	if scenario != "delivered" {
 		attemptCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		_, err = managed.SubmitPromptAndNotify(attemptCtx, prompt, delivery, "autoAcceptEdits", 5, 5000, func() { notify(); cancel() })
@@ -147,7 +148,7 @@ func runManagedPromptTransaction(t *testing.T, cancelled bool) {
 			t.Fatalf("cancelled attempt: notified=%v calls=%v err=%v", notified, owner.actions, err)
 		}
 		intent, err := LoadStableSubmissionIntent(ctx, conn, cols.ID, delivery.SubmitCommandID)
-		if err != nil || intent == nil || intent.State != "attempting" || intent.Receipt != nil {
+		if err != nil || intent == nil || intent.State != "attempting" || intent.Phase != "prepared" || intent.Receipt != nil {
 			t.Fatalf("lost prepared intent: %+v %v", intent, err)
 		}
 		restoredColumns, err := querySessionColumns(ctx, conn, cols.ID)
@@ -173,6 +174,94 @@ func runManagedPromptTransaction(t *testing.T, cancelled bool) {
 		replacementManager.attachments[cols.ID] = replacement
 		if _, err = replacement.SubmitSavedPrompt(ctx, delivery); err == nil || len(owner.actions) != 0 {
 			t.Fatal("unconfirmed prepared prompt was resent")
+		}
+		if scenario == "stop" {
+			if _, err = conn.ExecContext(ctx, `CREATE TRIGGER reject_prepared_stop BEFORE UPDATE ON go_stable_submission_intents WHEN NEW.phase='cancelled' BEGIN SELECT RAISE(ABORT,'stop failure'); END`); err != nil {
+				t.Fatal(err)
+			}
+			_, err = replacement.Stop(ctx, "", "", 6, StopLabels{Stopped: "stopped", BeforeStart: "not started"}, func() (string, error) { return "00000000-0000-4000-8000-000000000012", nil })
+			if err == nil {
+				t.Fatal("expected intent cancellation failure")
+			}
+			visible, getErr := replacementLive.Get(cols.ID)
+			intent, loadErr := LoadStableSubmissionIntent(ctx, conn, cols.ID, delivery.SubmitCommandID)
+			if getErr != nil || loadErr != nil || intent == nil || intent.Phase != "prepared" || !strings.Contains(string(visible["turns"]), `"status":"running"`) {
+				t.Fatalf("failed stop did not roll back: intent=%+v err=%v load=%v", intent, getErr, loadErr)
+			}
+			if _, err = conn.ExecContext(ctx, `DROP TRIGGER reject_prepared_stop`); err != nil {
+				t.Fatal(err)
+			}
+			_, err = replacement.Stop(ctx, "", "", 6, StopLabels{Stopped: "stopped", BeforeStart: "not started"}, func() (string, error) { return "00000000-0000-4000-8000-000000000012", nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			intent, err = LoadStableSubmissionIntent(ctx, conn, cols.ID, delivery.SubmitCommandID)
+			if err != nil || intent == nil || intent.Phase != "cancelled" || stableIntentAmbiguous(*intent) {
+				t.Fatalf("prepared stop: %+v %v", intent, err)
+			}
+			if _, err = replacement.ResumePreparedPrompt(ctx, delivery.SubmitCommandID, func(SubmittedPrompt) { t.Fatal("cancelled prompt republished") }); err == nil || len(owner.actions) != 0 {
+				t.Fatal("cancelled prompt dispatched")
+			}
+			return
+		}
+		if scenario == "mode changed" {
+			snapshot, oldColumns, err := replacementLive.BeginSessionUpdate(ctx, cols.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			changed := cloneSession(snapshot)
+			changed["runtime_mode"] = json.RawMessage(`"ask"`)
+			newColumns, err := TaskMetadataColumns(oldColumns, changed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = replacementLive.ApplySessionUpdates(ctx, []LiveSessionChange{{Expected: snapshot, Candidate: changed, Columns: newColumns}}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = replacement.ResumePreparedPrompt(ctx, delivery.SubmitCommandID, func(SubmittedPrompt) { t.Fatal("mode-changed prompt republished") }); err == nil || len(owner.actions) != 0 {
+				t.Fatal("mode-changed prompt dispatched")
+			}
+			return
+		}
+		if scenario == "uncertain" {
+			owner.fail = true
+		}
+		republished := false
+		receipt, err := replacement.ResumePreparedPrompt(ctx, delivery.SubmitCommandID, func(saved SubmittedPrompt) {
+			if scenario == "stop during notification" {
+				if err := replacementLive.RecordUserStop(ctx, cols.ID, 6, StopLabels{Stopped: "stopped", BeforeStart: "not started"}, func() (string, error) { return "00000000-0000-4000-8000-000000000012", nil }); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if saved.Message != prompt.Message || saved.MessageID != prompt.MessageID || saved.TurnID != prompt.TurnID {
+				t.Fatalf("wrong recovered event: %+v", saved)
+			}
+			republished = true
+		})
+		if !republished {
+			t.Fatal("prepared prompt not republished")
+		}
+		intent, loadErr := LoadStableSubmissionIntent(ctx, conn, cols.ID, delivery.SubmitCommandID)
+		if scenario == "stop during notification" {
+			if err == nil || loadErr != nil || intent == nil || intent.Phase != "cancelled" || len(owner.actions) != 0 {
+				t.Fatalf("concurrent stop dispatched: intent=%+v calls=%v err=%v load=%v", intent, owner.actions, err, loadErr)
+			}
+			return
+		}
+		if loadErr != nil || intent == nil || intent.Phase != "attempting" {
+			t.Fatalf("attempt was not fenced: %+v %v", intent, loadErr)
+		}
+		if scenario == "uncertain" {
+			if err == nil || len(owner.actions) != 1 || !stableIntentAmbiguous(*intent) {
+				t.Fatalf("uncertain resume: actions=%v err=%v", owner.actions, err)
+			}
+			return
+		}
+		if err != nil || len(owner.actions) != 2 || string(receipt.Disposition) != `{"state":"providerAccepted"}` {
+			t.Fatalf("prepared resume: actions=%v err=%v", owner.actions, err)
+		}
+		if _, err = replacement.ResumePreparedPrompt(ctx, delivery.SubmitCommandID, func(SubmittedPrompt) { t.Fatal("delivered prompt republished") }); err == nil {
+			t.Fatal("delivered prompt resumed twice")
 		}
 		return
 	}

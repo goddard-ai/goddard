@@ -16,7 +16,7 @@ type StableSubmission struct {
 	MessageID, ProductTurnID         string
 	DeliveryID, RuntimeTurnID        string
 	PermitCommandID, SubmitCommandID string
-	Input                            string
+	Input, RuntimeMode               string
 }
 
 // SubmitSavedPrompt sends a prompt already committed to the task transcript.
@@ -74,6 +74,14 @@ func (a *ManagedStableAttachment) submitSavedPromptLocked(ctx context.Context, s
 		live.mu.Unlock()
 		return empty, ErrSessionWriteConflict
 	}
+	if precommitted {
+		snapshot := live.sessions[a.taskID]
+		var turns []map[string]json.RawMessage
+		if track.columns.ArchivedAt != nil || metadataBool(snapshot, "boss_managed") || submission.RuntimeMode == "" || jsonString(snapshot["runtime_mode"]) != submission.RuntimeMode || json.Unmarshal(snapshot["turns"], &turns) != nil || len(turns) == 0 || jsonString(turns[len(turns)-1]["id"]) != submission.ProductTurnID || jsonString(turns[len(turns)-1]["status"]) != "running" {
+			live.mu.Unlock()
+			return empty, errors.New("prepared prompt is no longer eligible for dispatch")
+		}
+	}
 	var messages []map[string]json.RawMessage
 	if json.Unmarshal(live.sessions[a.taskID]["messages"], &messages) != nil {
 		live.mu.Unlock()
@@ -128,11 +136,22 @@ func (a *ManagedStableAttachment) submitSavedPromptLocked(ctx context.Context, s
 		if err != nil {
 			return empty, err
 		}
-		if intent == nil || intent.State != "attempting" || intent.Receipt != nil || intent.Submission != submission || intent.RuntimeInstance != attachment.row.RuntimeInstance || intent.RuntimeSessionID != attachment.row.RuntimeSessionID || intent.Generation != attachment.row.Generation {
+		if intent == nil || intent.State != "attempting" || intent.Phase != "prepared" || intent.Receipt != nil || intent.Submission != submission || intent.RuntimeInstance != attachment.row.RuntimeInstance || intent.RuntimeSessionID != attachment.row.RuntimeSessionID || intent.Generation != attachment.row.Generation {
 			return empty, errors.New("prepared runtime submission changed")
 		}
 		if err = ensureNoAmbiguousStableIntentsExcept(ctx, conn, a.taskID, &attachment.row, submission.SubmitCommandID); err != nil {
 			return empty, err
+		}
+		result, err := conn.ExecContext(ctx, `UPDATE go_stable_submission_intents SET phase='attempting' WHERE task_id=? AND submit_command_id=? AND phase='prepared' AND state='attempting' AND receipt_json IS NULL`, a.taskID, submission.SubmitCommandID)
+		if err != nil {
+			return empty, err
+		}
+		count, err := result.RowsAffected()
+		if err != nil {
+			return empty, err
+		}
+		if count != 1 {
+			return empty, errors.New("prepared runtime submission changed")
 		}
 	} else {
 		if err = ensureNoAmbiguousStableIntents(ctx, conn, a.taskID, &attachment.row); err != nil {
