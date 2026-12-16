@@ -410,16 +410,16 @@ func (s *LiveSessions) ApplySessionChanges(ctx context.Context, changes []LiveSe
 // applySessionChanges runs an optional transaction participant before commit;
 // it must not mutate session rows, publish effects or acquire the live-session locks.
 func (s *LiveSessions) applySessionChanges(ctx context.Context, changes []LiveSessionChange, removals []map[string]json.RawMessage, beforeCommit func(context.Context, *sql.Conn) error) error {
-	return s.applySessionChangesWithTree(ctx, changes, removals, beforeCommit, "", false, nil)
+	return s.applySessionChangesWithTree(ctx, changes, removals, beforeCommit, "", false, nil, nil)
 }
 
 // ApplyTaskMetadataChanges also fences the full archive cascade against
 // concurrent additions and metadata changes before committing its snapshot.
 func (s *LiveSessions) ApplyTaskMetadataChanges(ctx context.Context, changes []LiveSessionChange, removals []map[string]json.RawMessage) error {
-	return s.applySessionChangesWithTree(ctx, changes, removals, nil, "", true, nil)
+	return s.applySessionChangesWithTree(ctx, changes, removals, nil, "", true, nil, nil)
 }
 
-func (s *LiveSessions) applySessionChangesWithTree(ctx context.Context, changes []LiveSessionChange, removals []map[string]json.RawMessage, beforeCommit func(context.Context, *sql.Conn) error, removalRoot string, archiveCascade bool, projectRemoval *projectlessRemoval) error {
+func (s *LiveSessions) applySessionChangesWithTree(ctx context.Context, changes []LiveSessionChange, removals []map[string]json.RawMessage, beforeCommit func(context.Context, *sql.Conn) error, removalRoot string, archiveCascade bool, projectRemoval *projectlessRemoval, stateCommit *taskStateCommit) error {
 	type item struct {
 		id       string
 		change   LiveSessionChange
@@ -461,12 +461,42 @@ func (s *LiveSessions) applySessionChangesWithTree(ctx context.Context, changes 
 		seen[id] = true
 		items = append(items, item{id: id, remove: true, change: LiveSessionChange{Expected: cloneSession(snapshot)}})
 	}
-	if len(items) == 0 {
+	if len(items) == 0 && stateCommit == nil {
 		return nil
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	s.mu.Lock()
+	if stateCommit != nil {
+		if stateCommit.projects == nil {
+			s.mu.Unlock()
+			return errors.New("task-state project batch is required")
+		}
+		if !reflect.DeepEqual(s.projects, stateCommit.expectedProjects) {
+			s.mu.Unlock()
+			return ErrSessionWriteConflict
+		}
+		for _, created := range stateCommit.created {
+			if created == nil {
+				s.mu.Unlock()
+				return errors.New("invalid new session")
+			}
+			id, err := sessionID(created.session)
+			if err != nil || id != created.columns.ID || seen[id] || s.sessions[id] != nil {
+				s.mu.Unlock()
+				return ErrSessionWriteConflict
+			}
+			if _, removed := s.removed[id]; removed {
+				s.mu.Unlock()
+				return ErrSessionWriteConflict
+			}
+			if _, removed := s.removedProjects[created.columns.ProjectID]; removed {
+				s.mu.Unlock()
+				return ErrSessionWriteConflict
+			}
+			seen[id] = true
+		}
+	}
 	if removalRoot != "" {
 		current := s.sessionTreeLocked(removalRoot)
 		if len(current) != len(removals) {
@@ -503,6 +533,11 @@ func (s *LiveSessions) applySessionChangesWithTree(ctx context.Context, changes 
 		effective := make(map[string]sessionFields, len(s.sessions))
 		for id, session := range s.sessions {
 			effective[id] = session
+		}
+		if stateCommit != nil {
+			for _, created := range stateCommit.created {
+				effective[created.columns.ID] = created.session
+			}
 		}
 		removedSet := make(map[string]bool, len(removals))
 		for _, item := range items {
@@ -542,14 +577,14 @@ func (s *LiveSessions) applySessionChangesWithTree(ctx context.Context, changes 
 	for _, v := range items {
 		v.track.reserved = true
 	}
-	if removalRoot != "" || archiveCascade {
+	if removalRoot != "" || archiveCascade || stateCommit != nil {
 		s.removalInProgress = true
 	}
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if removalRoot != "" || archiveCascade {
+		if removalRoot != "" || archiveCascade || stateCommit != nil {
 			s.removalInProgress = false
 		}
 		for _, v := range items {
@@ -564,7 +599,14 @@ func (s *LiveSessions) applySessionChangesWithTree(ctx context.Context, changes 
 		if v.remove {
 			continue
 		}
-		if v.track.missingDetail || v.track.ephemeral {
+		if v.track.ephemeral {
+			private := metadataBool(v.change.Candidate, "incognito")
+			if !sessionDetailLoaded(v.change.Candidate) || (metadataBool(v.change.Expected, "incognito") && !private) || (!private && (sessionStarted(v.change.Candidate) || metadataBool(v.change.Candidate, "boss_managed"))) {
+				return errors.New("unpersisted session requires a private or draft save path")
+			}
+			continue
+		}
+		if v.track.missingDetail {
 			if !sessionDetailLoaded(v.change.Candidate) || sessionStarted(v.change.Candidate) || metadataBool(v.change.Candidate, "boss_managed") {
 				return errors.New("unpersisted session requires a draft save path")
 			}
@@ -668,6 +710,11 @@ func (s *LiveSessions) applySessionChangesWithTree(ctx context.Context, changes 
 			return err
 		}
 	}
+	if stateCommit != nil {
+		if err := stateCommit.write(ctx, conn); err != nil {
+			return err
+		}
+	}
 	if projectRemoval != nil && projectRemoval.project.ID != "" {
 		project := projectRemoval.project
 		result, err := conn.ExecContext(ctx, `DELETE FROM projects WHERE id=? AND path=? AND NOT EXISTS (SELECT 1 FROM sessions WHERE project_id=?)`, project.ID, project.Path, project.ID)
@@ -684,6 +731,19 @@ func (s *LiveSessions) applySessionChangesWithTree(ctx context.Context, changes 
 		return err
 	}
 	s.mu.Lock()
+	if stateCommit != nil {
+		s.projects = make([]Project, len(stateCommit.projects.projects))
+		for i, project := range stateCommit.projects.projects {
+			s.projects[i] = cloneProject(project)
+		}
+		for i, created := range stateCommit.created {
+			id := created.columns.ID
+			s.order = append(s.order, id)
+			s.sessions[id] = cloneSession(created.session)
+			baseline := stateCommit.baselines[i]
+			s.updates[id] = &liveUpdate{baseline: baseline, columns: cloneColumns(created.columns), ephemeral: created.write == nil}
+		}
+	}
 	if projectRemoval != nil && projectRemoval.project.ID != "" {
 		for i, project := range s.projects {
 			if project.ID == projectRemoval.project.ID {

@@ -115,7 +115,7 @@ func (s *LiveSessions) CommitSessionRemoval(ctx context.Context, plan *SessionRe
 		s.removed[plan.root] = struct{}{}
 		return nil
 	}
-	return s.applySessionChangesWithTree(ctx, nil, plan.snapshots, nil, plan.root, false, nil)
+	return s.applySessionChangesWithTree(ctx, nil, plan.snapshots, nil, plan.root, false, nil, nil)
 }
 
 // CommitSessionRemovalWithProjectless also removes an unreferenced projectless
@@ -129,7 +129,7 @@ func (s *LiveSessions) CommitSessionRemovalWithProjectless(ctx context.Context, 
 		return "", s.CommitSessionRemoval(ctx, plan)
 	}
 	removal := &projectlessRemoval{store: store}
-	if err := s.applySessionChangesWithTree(ctx, nil, plan.snapshots, nil, plan.root, false, removal); err != nil {
+	if err := s.applySessionChangesWithTree(ctx, nil, plan.snapshots, nil, plan.root, false, removal, nil); err != nil {
 		return "", err
 	}
 	return removal.project.Path, nil
