@@ -1,0 +1,106 @@
+package storage
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
+	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
+)
+
+// StopProviderSessionForSwitch fences the attached host generation before a
+// provider switch. Only a terminal completed receipt permits link removal.
+// The caller owns the task lifecycle gate and must finish the switch and route
+// retirement; this method does not alter the task or silently retry a new ID.
+// The current Go attachment path rejects ingress/resource claims, so it does
+// not yet retire Rust's agent-ingress claim or descriptor.
+func (a *ManagedStableAttachment) StopProviderSessionForSwitch(ctx context.Context, commandID string) (runtimeipc.CommandReceipt, error) {
+	var empty runtimeipc.CommandReceipt
+	commandID, err := wireuuid.Normalize(commandID)
+	if err != nil {
+		return empty, err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closed || a.manager == nil || a.attachment == nil || a.owner == nil {
+		return empty, errors.New("stable runtime attachment is closed")
+	}
+	a.manager.mu.Lock()
+	current := a.manager.attachments[a.taskID] == a
+	a.manager.mu.Unlock()
+	if !current {
+		return empty, errors.New("stable runtime attachment was replaced")
+	}
+	attachment := a.attachment
+	attachment.mu.Lock()
+	defer attachment.mu.Unlock()
+	if attachment.stopped || attachment.live == nil || attachment.live.db == nil {
+		return empty, errors.New("stable runtime attachment is stopped")
+	}
+	attachment.live.writeMu.Lock()
+	defer attachment.live.writeMu.Unlock()
+	conn, err := attachment.live.db.Conn(ctx)
+	if err != nil {
+		return empty, err
+	}
+	defer conn.Close()
+	row, err := LoadStableLink(ctx, conn, a.taskID)
+	if err != nil {
+		return empty, err
+	}
+	if row == nil || *row != attachment.row {
+		attachment.stopped = true
+		return empty, errors.New("stable runtime attachment owner changed")
+	}
+	ref := &runtimeipc.SessionRef{SessionID: row.RuntimeSessionID, Generation: row.Generation}
+	receipt, err := a.owner.Execute(ctx, commandID, ref, json.RawMessage(`{"op":"stopSession"}`))
+	if err != nil {
+		var hostError *runtimeipc.HostError
+		if !errors.As(err, &hostError) {
+			attachment.stopped = true
+		}
+		return empty, err
+	}
+	actual, idErr := wireuuid.Normalize(receipt.CommandID)
+	fields, parseErr := strictFields(receipt.Disposition, "state", "outcome", "eventSequence", "code", "detail")
+	var outcome map[string]json.RawMessage
+	if parseErr == nil && len(fields["outcome"]) > 0 {
+		outcome, parseErr = strictFields(fields["outcome"], "kind")
+	}
+	state, kind := jsonString(fields["state"]), jsonString(outcome["kind"])
+	validTerminal := state == "terminal" && oneOf(kind, "completed", "cancelled", "interrupted", "refused")
+	if validTerminal && saveNonNull(fields["eventSequence"]) {
+		var sequence uint64
+		if json.Unmarshal(fields["eventSequence"], &sequence) != nil {
+			validTerminal = false
+		}
+	}
+	validRejection := false
+	if state == "rejected" {
+		var detail string
+		code := jsonString(fields["code"])
+		validRejection = saveNonNull(fields["detail"]) && json.Unmarshal(fields["detail"], &detail) == nil && oneOf(code, "unknownSession", "generationMismatch", "fenced", "held", "providerRefused", "spawnFailed", "invalidAction", "requiresReplacement", "alreadyResolved", "unknownRequest", "interrupted", "capacity", "stale")
+	}
+	if idErr != nil || actual != commandID || parseErr != nil || !validTerminal || kind != "completed" {
+		if idErr != nil || actual != commandID || parseErr != nil || (!validRejection && !validTerminal) {
+			attachment.stopped = true
+		}
+		return receipt, errors.New("provider termination is not confirmed")
+	}
+	// Once termination is confirmed, no command may reuse this attachment even
+	// if a storage error leaves the durable link requiring reconciliation.
+	attachment.stopped = true
+	result, err := conn.ExecContext(context.WithoutCancel(ctx), `DELETE FROM stable_runtime_links WHERE session_id=? AND runtime_instance=? AND runtime_session_id=? AND generation=?`, row.SessionID, row.RuntimeInstance, row.RuntimeSessionID, int64(row.Generation))
+	if err != nil {
+		return receipt, err
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return receipt, err
+	}
+	if count != 1 {
+		return receipt, ErrSessionWriteConflict
+	}
+	return receipt, nil
+}

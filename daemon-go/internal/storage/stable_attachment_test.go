@@ -777,6 +777,80 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 	if err != nil || !strings.Contains(string(inventory), failedAttempt) {
 		t.Fatalf("admitted provider missing after promotion failure: %v", err)
 	}
+	if _, err := conn.ExecContext(ctx, `DROP TRIGGER reject_admission_promotion`); err != nil {
+		t.Fatal(err)
+	}
+	columns.ID = "10000000-0000-4000-8000-000000000060"
+	value["id"] = columns.ID
+	value["messages"] = []any{map[string]any{"id": "10000000-0000-4000-8000-000000000061", "role": "user", "content": "stop test", "created_at": 1, "streaming": false}}
+	value["turns"] = []any{}
+	encoded, _ = json.Marshal(value)
+	_ = json.Unmarshal(encoded, &fields)
+	initial, err = PrepareIndexedNewSessionWrite(columns, fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	if err := initial.Write(ctx, conn); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+		t.Fatal(err)
+	}
+	projection, _ = ProjectSession(columns)
+	encoded, _ = json.Marshal(projection)
+	_ = json.Unmarshal(encoded, &skeleton)
+	if err := live.Put(skeleton); err != nil {
+		t.Fatal(err)
+	}
+	const stopRuntime = "10000000-0000-4000-8000-000000000062"
+	stopping, err := manager.Admit(ctx, columns.ID, stopRuntime, root, identity.Controller, runtimeipc.CurrentHello(), StableAdmissionOptions{Provider: "devin", Mode: "ask", CWD: t.TempDir()}, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopReceipt, err := stopping.StopProviderSessionForSwitch(ctx, "10000000-0000-4000-8000-000000000063")
+	if err != nil || !strings.Contains(string(stopReceipt.Disposition), `"kind":"completed"`) {
+		t.Fatalf("confirmed provider stop: %s %v", stopReceipt.Disposition, err)
+	}
+	if link, err := LoadStableLink(ctx, conn, columns.ID); err != nil || link != nil {
+		t.Fatalf("confirmed stop retained link: %+v %v", link, err)
+	}
+	stream, err = owner.OpenStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inventory, err = stream.Reconcile(ctx, owner.Grant().Epoch)
+	_ = stream.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stoppedInventory struct {
+		Sessions []struct {
+			Session struct {
+				SessionID string `json:"sessionId"`
+			} `json:"session"`
+			Status struct {
+				State string `json:"state"`
+			} `json:"status"`
+		} `json:"sessions"`
+	}
+	if err := json.Unmarshal(inventory, &stoppedInventory); err != nil {
+		t.Fatal(err)
+	}
+	foundStopped := false
+	for _, session := range stoppedInventory.Sessions {
+		if session.Session.SessionID == stopRuntime && session.Status.State == "terminated" {
+			foundStopped = true
+		}
+	}
+	if !foundStopped {
+		t.Fatal("host did not report terminated provider generation")
+	}
+	if err := stopping.Close(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestStableRecoveredAckFencesReplacedOwner(t *testing.T) {
