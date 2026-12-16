@@ -1524,6 +1524,39 @@ mod tests {
         }
     }
 
+    #[test]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[ignore = "requires Go toolchain"]
+    fn go_broker_process_identity_matches_rust() {
+        let pid = std::process::id();
+        let expected = crate::process_identity::start_time(pid as i32).unwrap();
+        let output = Command::new("go")
+            .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../daemon-go"))
+            .args([
+                "test",
+                "-run",
+                "^TestProcessIdentityOracle$",
+                "-v",
+                "./internal/resourcebroker",
+            ])
+            .env("GODDARD_BROKER_IDENTITY_PID", pid.to_string())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let actual: u64 = stdout
+            .lines()
+            .find_map(|line| line.strip_prefix("BROKER_STAMP:"))
+            .expect("Go process identity missing")
+            .parse()
+            .unwrap();
+        assert_eq!(actual, expected);
+    }
+
     struct Harness {
         broker: Broker,
     }
