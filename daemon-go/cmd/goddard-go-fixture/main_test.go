@@ -218,6 +218,37 @@ func TestFixtureProcessServesCatalogAndHydration(t *testing.T) {
 			t.Fatalf("response %+v", response)
 		}
 	}
+	for i, command := range []map[string]any{
+		{"type": "applyComposerDraftChanges", "changes": []any{map[string]any{"target": map[string]any{"type": "session", "sessionId": fixtureSession}, "draft": map[string]any{"text": "unsent draft"}}}},
+		{"type": "loadComposerDrafts"},
+	} {
+		requestID := "00000000-0000-4000-8000-00000000007" + string(rune('0'+i))
+		if err := ws.WriteJSON(map[string]any{"type": "request", "requestId": requestID, "sessionId": fixtureSession, "runtimeId": fixtureSession, "command": command}); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			var response map[string]any
+			if err := ws.ReadJSON(&response); err != nil {
+				t.Fatal(err)
+			}
+			if response["type"] != "response" || response["requestId"] != requestID {
+				continue
+			}
+			outcome := response["outcome"].(map[string]any)
+			if outcome["status"] != "ok" {
+				t.Fatalf("draft request: %+v", outcome)
+			}
+			if i == 1 {
+				payload := outcome["payload"].(map[string]any)
+				drafts := payload["drafts"].(map[string]any)
+				sessions := drafts["sessions"].(map[string]any)
+				if sessions[fixtureSession].(map[string]any)["text"] != "unsent draft" {
+					t.Fatalf("draft response: %+v", payload)
+				}
+			}
+			break
+		}
+	}
 
 	if err := ws.WriteJSON(map[string]any{"type": "request", "requestId": "00000000-0000-4000-8000-000000000008", "sessionId": fixtureSession, "runtimeId": fixtureSession, "command": map[string]any{"type": "readTranscriptWindow", "request": map[string]any{"sessionId": fixtureSession, "target": map[string]any{"kind": "latest"}}}}); err != nil {
 		t.Fatal(err)

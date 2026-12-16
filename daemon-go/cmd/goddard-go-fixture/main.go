@@ -47,6 +47,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	runtimeDiscover := flags.Bool("runtime-discover", false, "discover or launch the isolated fixture runtime host")
 	runtimeNamespace := flags.String("runtime-namespace", "goddard", "fixture runtime namespace")
 	runtimeBinary := flags.String("runtime-host-bin", "", "optional fixture runtime host binary")
+	draftsEnabled := flags.Bool("composer-drafts-enabled", true, "enable the fixture composer drafts experiment")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -147,14 +148,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		}
 		*runtimeRoot, runtimeCredential = host.Root, host.Controller
 	}
-	var requestBackend transport.RequestBackend = catalog
+	drafts := &backend.ComposerDraftBackend{Store: storage.NewComposerDraftStore(root), Enabled: func(context.Context) bool { return *draftsEnabled }, Fallback: catalog}
+	var requestBackend transport.RequestBackend = drafts
 	runtimeCtx, cancelRuntime := context.WithCancel(ctx)
 	defer cancelRuntime()
 	runtimeErrors := make(chan error, 1)
 	if *runtimeRoot != "" {
 		manager := storage.NewStableRuntimeManager(live, &runtimeipc.ControllerRegistry{})
 		requestBackend = &backend.StableRuntimeBackend{
-			Hub: hub, Sessions: live, Fallback: catalog,
+			Hub: hub, Sessions: live, Fallback: drafts,
 			Start: &backend.StableStartConfig{
 				Manager: manager, Root: *runtimeRoot, Credential: runtimeCredential,
 				Hello: runtimeipc.CurrentHello(), Context: runtimeCtx,
