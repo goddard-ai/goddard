@@ -562,7 +562,76 @@ func testHydrationBackendOverWebSocketMatchesRust(t *testing.T, goIndex, updated
 	if !reflect.DeepEqual(rustAfter, goAfter) {
 		t.Fatalf("Rust catalog after hydration %+v Go %+v", rustAfter, goAfter)
 	}
+	if goIndex && !updated && !long && !checkpointChanged {
+		compareMetadataEditsWithRust(t, rust, rustSession)
+	}
+}
 
+func compareMetadataEditsWithRust(t *testing.T, client *websocket.Conn, session map[string]any) {
+	t.Helper()
+	cases := []struct {
+		edit   string
+		fields []string
+	}{
+		{`{"type":"rename","title":"  Renamed task  "}`, []string{"title", "agent_rename_allowed"}},
+		{`{"type":"archive","archived_at":42}`, []string{"archived_at"}},
+		{`{"type":"archive","archived_at":null}`, []string{"archived_at"}},
+		{`{"type":"placement","pinned_at":7,"dormant_at":null,"dormant_exempt_until":9}`, []string{"pinned_at", "dormant_at", "dormant_exempt_until"}},
+		{`{"type":"configuration","configuration":{"provider":"codex","options":{"mode":"auto","model":"new-model","reasoningEffort":"high"}},"auto_route":false,"route_decision":null}`, []string{"provider", "runtime_mode", "model", "reasoning_effort", "service_tier", "context_window", "auto_route", "route_decision"}},
+		{`{"type":"workspace","workspace":{"kind":"worktree","path":"/fixture-worktree"},"moved_from":"/fixture"}`, []string{"workspace"}},
+	}
+	encoded, _ := json.Marshal(session)
+	var expected map[string]json.RawMessage
+	if err := json.Unmarshal(encoded, &expected); err != nil {
+		t.Fatal(err)
+	}
+	for i, tc := range cases {
+		edit, err := storage.DecodeTaskMetadataEdit(json.RawMessage(tc.edit))
+		if err != nil {
+			t.Fatal(err)
+		}
+		expected, err = storage.ApplyTaskMetadataEdit(expected, edit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := fmt.Sprintf("00000000-0000-4000-8005-%012d", i)
+		request := map[string]any{"type": "request", "requestId": id, "sessionId": fixtureID, "runtimeId": fixtureID, "command": map[string]any{"type": "updateTaskMetadata", "updates": []any{map[string]any{"session_id": fixtureID, "edit": json.RawMessage(tc.edit)}}}}
+		if err := client.WriteJSON(request); err != nil {
+			t.Fatal(err)
+		}
+		var outcome map[string]any
+		for {
+			var message map[string]any
+			if err := client.ReadJSON(&message); err != nil {
+				t.Fatal(err)
+			}
+			if message["type"] == "response" && message["requestId"] == id {
+				outcome = message["outcome"].(map[string]any)
+				break
+			}
+		}
+		if outcome["status"] != "ok" {
+			t.Fatalf("edit %s: %+v", tc.edit, outcome)
+		}
+		payload := outcome["payload"].(map[string]any)
+		sessions := payload["sessions"].([]any)
+		if len(sessions) != 1 {
+			t.Fatalf("edit %s: %+v", tc.edit, outcome)
+		}
+		got := sessions[0].(map[string]any)
+		for _, key := range tc.fields {
+			var value any
+			if err := json.Unmarshal(expected[key], &value); err != nil {
+				t.Fatalf("expected %s: %v", key, err)
+			}
+			if (key == "agent_rename_allowed" || key == "auto_route") && got[key] == nil && value == false {
+				continue // AgentSession omits false values in its list projection.
+			}
+			if !reflect.DeepEqual(value, got[key]) {
+				t.Fatalf("edit %s field %s: Rust=%v Go=%v", tc.edit, key, got[key], value)
+			}
+		}
+	}
 }
 
 type fallbackBackend struct{ called bool }
