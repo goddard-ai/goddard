@@ -36,3 +36,5 @@ func renameTrashDirectory(source, destination string) error {
 		}
 	}
 }
+
+func isCrossDeviceTrashError(err error) bool { return errors.Is(err, syscall.EXDEV) }

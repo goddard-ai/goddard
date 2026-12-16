@@ -135,9 +135,22 @@ func moveToFreedesktopTrash(source, trash string, now time.Time) error {
 			return err
 		}
 		if err = renameTrashDirectory(source, destination); err != nil {
-			_ = os.Remove(destination)
-			_ = os.Remove(infoPath)
-			return err
+			if !isCrossDeviceTrashError(err) {
+				_ = os.Remove(destination)
+				_ = os.Remove(infoPath)
+				return err
+			}
+			if err = copyTrashWorkspace(source, destination); err != nil {
+				if cleanupErr := os.RemoveAll(destination); cleanupErr == nil {
+					_ = os.Remove(infoPath)
+				}
+				return err
+			}
+			// Keep the completed copy and metadata if removing the original
+			// fails: the partially removed workspace is still recoverable.
+			if err = os.RemoveAll(source); err != nil {
+				return fmt.Errorf("workspace was copied to Trash but its original could not be removed: %w", err)
+			}
 		}
 		return nil
 	}
