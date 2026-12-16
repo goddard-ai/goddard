@@ -39,7 +39,16 @@ func main() {
 	}
 }
 
+type fixtureDependencies struct {
+	OAuthOpen   func(string) error
+	OAuthTarget func([]byte, string) (string, *string, error)
+}
+
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	return runWithDependencies(ctx, args, stdout, stderr, fixtureDependencies{})
+}
+
+func runWithDependencies(ctx context.Context, args []string, stdout, stderr io.Writer, deps fixtureDependencies) error {
 	flags := flag.NewFlagSet("goddard-go-fixture", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	fixtureDir := flags.String("fixture-dir", "", "marked fixture data directory")
@@ -242,9 +251,17 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			}
 			settingsBackend.OnProviderSyncError = func(error) { fmt.Fprintln(stderr, "fixture provider synchronization failed") }
 			if *integrationOAuth {
-				authorizer := &integrations.OAuthAuthorizer{OpenURL: openIntegrationBrowser}
+				opener := deps.OAuthOpen
+				if opener == nil {
+					opener = openIntegrationBrowser
+				}
+				targetResolver := deps.OAuthTarget
+				if targetResolver == nil {
+					targetResolver = integrations.CatalogAuthorizationTarget
+				}
+				authorizer := &integrations.OAuthAuthorizer{OpenURL: opener}
 				coordinator, err := integrations.NewOAuthCoordinator(runtimeCtx, func(ctx context.Context, id string) ([]byte, error) {
-					target, scope, err := integrations.CatalogAuthorizationTarget(settingsOwner.Get(), id)
+					target, scope, err := targetResolver(settingsOwner.Get(), id)
 					if err != nil {
 						return nil, err
 					}
