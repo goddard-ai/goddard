@@ -37,6 +37,8 @@ func codexMCPActivity(raw json.RawMessage, complete bool) (map[string]any, error
 	leaf = strings.ReplaceAll(leaf, "_", "")
 	kind := "tool"
 	switch {
+	case oneOf(leaf, "bash", "command", "execute", "executecommand", "commandexecution", "runcommand", "runterminalcommand", "shell", "shellcommand", "terminal"):
+		kind = "command"
 	case oneOf(leaf, "todo", "todowrite", "updateplan", "plan"):
 		kind = "plan"
 	case oneOf(leaf, "search", "searchtool", "webfetch", "websearch"):
@@ -94,6 +96,8 @@ func codexMCPActivity(raw json.RawMessage, complete bool) (map[string]any, error
 	switch kind {
 	case "tool":
 		targetKeys = []string{"title"}
+	case "command":
+		targetKeys = []string{"command", "cmd"}
 	case "fileRead":
 		targetKeys = []string{"filePath", "file_path", "path", "targetFile", "target_file", "notebookPath", "notebook_path"}
 	case "fileSearch":
@@ -104,8 +108,30 @@ func codexMCPActivity(raw json.RawMessage, complete bool) (map[string]any, error
 		targetKeys = []string{"query", "queries"}
 	}
 	var target string
+	if kind == "command" {
+		if formatted, ok := activity["arguments"].(string); ok {
+			command := normalizeCodexMCPCommand(formatted)
+			if command == "" {
+				delete(activity, "arguments")
+			} else {
+				if len(codexShellPatch(command)) > 0 {
+					return nil, errors.New("classified Codex MCP patch is not yet supported")
+				}
+				activity["arguments"] = command
+				target = command
+			}
+		}
+		if desc := codexFindActivityString(item["arguments"], []string{"description"}, 0); desc != "" {
+			activity["display_description"] = compactCodexTarget(desc)
+		}
+		if desc := codexFindActivityString(item, []string{"description"}, 0); desc != "" {
+			activity["display_description"] = compactCodexTarget(desc)
+		}
+	}
 	if len(targetKeys) > 0 {
-		target = codexFindActivityString(item["arguments"], targetKeys, 0)
+		if kind != "command" {
+			target = codexFindActivityString(item["arguments"], targetKeys, 0)
+		}
 		if fromItem := codexFindActivityString(item, targetKeys, 0); fromItem != "" {
 			target = fromItem
 		}
@@ -192,11 +218,19 @@ func codexMCPActivity(raw json.RawMessage, complete bool) (map[string]any, error
 		}
 	}
 	output = codexActivityText(output)
+	detailOutput := output
+	if kind == "command" {
+		var err error
+		output, err = normalizeCodexMCPOutput(output)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if output != "" {
 		activity["output"] = output
 	}
-	if failed && output != "" {
-		for _, line := range strings.Split(output, "\n") {
+	if failed && detailOutput != "" {
+		for _, line := range strings.Split(detailOutput, "\n") {
 			if s := strings.TrimSpace(line); s != "" {
 				activity["detail"] = s
 				break
@@ -209,6 +243,59 @@ func codexMCPActivity(raw json.RawMessage, complete bool) (map[string]any, error
 		}
 	}
 	return activity, nil
+}
+
+// Preserve the order of structured command output before unwrapping it.
+// Less direct object envelopes stay fenced while their order-aware path is
+// unported; text output continues through the shared command normalizer.
+func normalizeCodexMCPOutput(output string) (string, error) {
+	var object map[string]json.RawMessage
+	if json.Unmarshal([]byte(output), &object) == nil && object != nil {
+		var outputType string
+		_ = json.Unmarshal(object["type"], &outputType)
+		if raw, ok := object["structuredContent"]; outputType != "text" && ok && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+			return codexOrderedJSON(raw)
+		}
+	}
+	normalized := normalizeStableCommandOutput(output)
+	var result any
+	if normalized != strings.TrimSpace(output) && json.Unmarshal([]byte(normalized), &result) == nil {
+		switch result.(type) {
+		case map[string]any, []any:
+			return "", errors.New("structured Codex MCP command output is not yet supported")
+		}
+	}
+	return normalized, nil
+}
+
+// Rust unwraps command-shaped arguments before persisting activity metadata.
+func normalizeCodexMCPCommand(formatted string) string {
+	formatted = strings.TrimSpace(formatted)
+	if formatted == "" {
+		return ""
+	}
+	var value any
+	if json.Unmarshal([]byte(formatted), &value) != nil {
+		return formatted
+	}
+	switch v := value.(type) {
+	case string:
+		return strings.TrimSpace(v)
+	case []any:
+		parts := make([]string, 0, len(v))
+		for _, part := range v {
+			s, ok := part.(string)
+			if !ok {
+				return formatted
+			}
+			parts = append(parts, s)
+		}
+		return strings.TrimSpace(strings.Join(parts, " "))
+	case map[string]any:
+		return strings.TrimSpace(codexFindActivityString(v, []string{"command", "cmd", "script"}, 0))
+	default:
+		return formatted
+	}
 }
 
 func firstString(m map[string]any, keys ...string) (string, bool) {

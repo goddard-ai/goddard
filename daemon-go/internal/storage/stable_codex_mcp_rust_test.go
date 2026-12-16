@@ -15,6 +15,14 @@ func TestCodexMCPActivityMatchesRustProjection(t *testing.T) {
 		t.Skip("set GODDARD_PROJECTION_ORACLE to the Rust projection oracle")
 	}
 	for _, tc := range []struct{ name, item string }{
+		{"command without arguments", `{"id":"cmd","type":"mcpToolCall","tool":"shell","description":"run"}`},
+		{"command mixed array", `{"id":"cmd","type":"mcpToolCall","tool":"shell","arguments":["echo",42]}`},
+		{"command object", `{"id":"cmd","type":"mcpToolCall","tool":"shell","arguments":{"command":"echo hello","description":"say hello"},"result":{"structuredContent":{"stdout":"hello"}}}`},
+		{"command nested structured output", `{"id":"cmd","type":"mcpToolCall","tool":"shell","arguments":{"command":"echo hello"},"result":{"structuredContent":{"structuredContent":{"z":1,"a":2}}}}`},
+		{"command text takes precedence", `{"id":"cmd","type":"mcpToolCall","tool":"shell","arguments":{"command":"echo hello"},"result":{"structuredContent":{"type":"text","text":"hello","structuredContent":{"z":1,"a":2}}}}`},
+		{"command failure", `{"id":"cmd","type":"mcpToolCall","tool":"shell","arguments":{"command":"false"},"status":"failed","result":{"structuredContent":{"stdout":"failed"}}}`},
+		{"command array", `{"id":"cmd","type":"mcpToolCall","tool":"bash","arguments":["echo","hello"],"result":{"content":[{"type":"text","text":"hello"}]}}`},
+		{"command source override", `{"id":"cmd","type":"mcpToolCall","tool":"shell","command":"outer","arguments":{"cmd":"inner","description":"inside"},"description":"outside"}`},
 		{"plan", `{"id":"plan","type":"mcpToolCall","tool":"todo_write","arguments":"outline steps"}`},
 		{"web search", `{"id":"search","type":"mcpToolCall","tool":"web_search","arguments":{"query":"needle"}}`},
 		{"query title", `{"id":"search","type":"mcpToolCall","tool":"web_search","query":"needle","arguments":{"query":"different"}}`},
@@ -60,7 +68,7 @@ func TestCodexMCPActivityMatchesRustProjection(t *testing.T) {
 			raw, _ := json.Marshal(activity)
 			var goActivity map[string]any
 			_ = json.Unmarshal(raw, &goActivity)
-			for _, key := range []string{"kind", "title", "complete", "failed", "source_id", "arguments", "output", "display_target", "tool_name", "mcp_server", "detail", "title_i18n"} {
+			for _, key := range []string{"kind", "title", "complete", "failed", "source_id", "arguments", "output", "display_target", "tool_name", "mcp_server", "detail", "title_i18n", "display_description"} {
 				if !reflect.DeepEqual(rust[key], goActivity[key]) {
 					t.Errorf("activity field %s differs: Rust %#v, Go %#v", key, rust[key], goActivity[key])
 				}
