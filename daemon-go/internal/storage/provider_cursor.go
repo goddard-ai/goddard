@@ -1,0 +1,107 @@
+package storage
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+)
+
+// decodeProviderCursor validates the tagged provider cursor stored in a
+// session. It returns the canonical wire representation, including aliases.
+func decodeProviderCursor(raw []byte) (map[string]any, bool) {
+	tag, err := strictFields(raw, "provider")
+	if err != nil {
+		return nil, false
+	}
+	var provider string
+	if json.Unmarshal(tag["provider"], &provider) != nil {
+		return nil, false
+	}
+	canonical, ok := canonicalProvider(provider)
+	if !ok {
+		return nil, false
+	}
+	var idField, optional string
+	switch canonical {
+	case "antigravity":
+		idField = "conversationId"
+	case "amp":
+		idField, optional = "threadId", "forkContext"
+	case "codex":
+		idField = "threadId"
+	case "claude":
+		idField, optional = "sessionId", "resumeAt"
+	case "cursor":
+		idField, optional = "sessionId", "forkContext"
+	case "openCode":
+		idField, optional = "sessionId", "directory"
+	case "muse":
+		idField, optional = "sessionId", "viewCursor"
+	case "ohMyPi", "pi":
+		idField, optional = "sessionId", "sessionFile"
+	default:
+		idField = "sessionId"
+	}
+	specs := []fieldSpec{{"provider", "string", false}, {idField, "string", false}}
+	if optional != "" {
+		specs = append(specs, fieldSpec{optional, "string", true})
+	}
+	value, ok := decodeObject(raw, specs...)
+	if !ok {
+		return nil, false
+	}
+	value["provider"] = canonical
+	return value, true
+}
+
+func decodeSuspendedProvider(raw []byte) (map[string]any, bool) {
+	fields, err := strictFields(raw, "provider", "cursor", "boundary")
+	if err != nil {
+		return nil, false
+	}
+	var provider string
+	if json.Unmarshal(fields["provider"], &provider) != nil {
+		return nil, false
+	}
+	provider, ok := canonicalProvider(provider)
+	if !ok {
+		return nil, false
+	}
+	cursor, ok := decodeProviderCursor(fields["cursor"])
+	if !ok {
+		return nil, false
+	}
+	boundary, ok := decodeObject(fields["boundary"], fieldSpec{"messages", "uint", false}, fieldSpec{"blocks", "uint", false})
+	if !ok {
+		return nil, false
+	}
+	return map[string]any{"provider": provider, "cursor": cursor, "boundary": boundary}, true
+}
+
+// normalizeProviderCursors enforces the cursor portion of the AgentSession
+// schema. Other session fields still require their own validation.
+func normalizeProviderCursors(detail map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+	result := make(map[string]json.RawMessage, len(detail))
+	for key, value := range detail {
+		result[key] = value
+	}
+	if raw, ok := detail["provider_cursor"]; ok && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		cursor, ok := decodeProviderCursor(raw)
+		if !ok {
+			return nil, errors.New("invalid provider cursor")
+		}
+		result["provider_cursor"], _ = json.Marshal(cursor)
+	}
+	if raw, ok := detail["suspended_provider_sessions"]; ok {
+		values, ok := decodeArray(string(raw), decodeSuspendedProvider)
+		if !ok {
+			return nil, errors.New("invalid suspended provider sessions")
+		}
+		if len(values) == 0 {
+			delete(result, "suspended_provider_sessions")
+		} else {
+			result["suspended_provider_sessions"], _ = json.Marshal(values)
+		}
+	}
+	return result, nil
+}

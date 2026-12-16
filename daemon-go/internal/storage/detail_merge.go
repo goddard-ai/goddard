@@ -13,6 +13,11 @@ import (
 // canonical AgentSession JSON. It is not a session decoder: callers must
 // validate and normalize both inputs before using the result as live state.
 func mergeSessionDetail(skeleton, detail map[string]json.RawMessage, messages []map[string]any) (map[string]json.RawMessage, error) {
+	var err error
+	detail, err = normalizeProviderCursors(detail)
+	if err != nil {
+		return nil, err
+	}
 	result := make(map[string]json.RawMessage, len(skeleton))
 	for key, value := range skeleton {
 		result[key] = append(json.RawMessage(nil), value...)

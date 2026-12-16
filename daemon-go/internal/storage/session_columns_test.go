@@ -102,6 +102,9 @@ func TestSessionColumnsAgreeWithRustList(t *testing.T) {
 	detail["config_activation"] = map[string]any{"generation": 2, "revision": 10}
 	detail["planning"] = map[string]any{"planFile": "other.md", "idea": "other", "label": map[string]any{"key": "other"}, "finalizedAt": 456}
 	detail["sandboxed"] = true
+	detail["provider_cursor"] = map[string]any{"provider": "openCode2", "sessionId": "session-old", "directory": "/work/tree"}
+	detail["suspended_provider_sessions"] = []any{map[string]any{"provider": "amp", "cursor": map[string]any{"provider": "amp", "threadId": "thread-old", "forkContext": "context"}, "boundary": map[string]any{"messages": 2, "blocks": 1}}}
+
 	detail["queued_messages"] = []any{map[string]any{"id": "00000000-0000-4000-8000-000000000011", "content": "already delivered", "created_at": 1}, map[string]any{"id": "00000000-0000-4000-8000-000000000017", "content": "pending", "created_at": 2}}
 	detail["transcript_blocks"] = []any{map[string]any{"after_message": 0, "turn_id": nil, "content": map[string]any{"kind": "activities", "data": []any{map[string]any{"id": activityID, "kind": "command", "title": "test", "complete": true}}}}}
 	encodedDetail, err := json.Marshal(detail)
@@ -112,6 +115,14 @@ func TestSessionColumnsAgreeWithRustList(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := dbConn.ExecContext(ctx, `INSERT INTO transcript_payloads(session_id,entry_id,field,revision,fingerprint,bytes,content) VALUES(?,?,?,?,?,?,?)`, id, activityID, "output", 1, 0, 6, []byte("result")); err != nil {
+		t.Fatal(err)
+	}
+	invalidDetail := map[string]any{"id": invalidID, "project_id": project, "title": "Malformed", "provider": "codex", "status": "idle", "runtime_mode": "autoAcceptEdits", "created_at": 11, "updated_at": 21, "provider_cursor": map[string]any{"provider": "codex", "threadId": 123}}
+	badDetail, err := json.Marshal(invalidDetail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dbConn.ExecContext(ctx, `INSERT INTO session_details(session_id,data) VALUES(?,?)`, invalidID, string(badDetail)); err != nil {
 		t.Fatal(err)
 	}
 	for _, message := range []struct {
@@ -280,7 +291,7 @@ func TestSessionColumnsAgreeWithRustList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"provider", "model", "runtime_mode", "reasoning_effort", "service_tier", "context_window", "auto_route", "route_decision", "history_generation", "metadata_revision", "workspace", "side_chat_of", "auto_title_is_prompt", "boss_managed", "config_activation", "planning", "environment", "messages", "queued_messages"} {
+	for _, key := range []string{"provider", "model", "runtime_mode", "reasoning_effort", "service_tier", "context_window", "auto_route", "route_decision", "history_generation", "metadata_revision", "workspace", "side_chat_of", "auto_title_is_prompt", "boss_managed", "config_activation", "planning", "environment", "provider_cursor", "suspended_provider_sessions", "messages", "queued_messages"} {
 		var a, b any
 		if value, exists := rustFields[key]; exists {
 			if err := json.Unmarshal(value, &a); err != nil {
@@ -310,6 +321,38 @@ func TestSessionColumnsAgreeWithRustList(t *testing.T) {
 	}
 	if hydration.Outcome.Status != "ok" || len(rustSession.TranscriptBlocks) != 1 || len(rustSession.TranscriptBlocks[0].Content.Data) != 1 || len(goDetail.TranscriptBlocks) != 1 || len(goDetail.TranscriptBlocks[0].Content.Data) != 1 || rustSession.TranscriptBlocks[0].Content.Data[0].Output != "result" || goDetail.TranscriptBlocks[0].Content.Data[0].Output != "result" {
 		t.Fatalf("Rust hydration %+v Go %s", hydration, restored)
+	}
+
+	invalidRows, err := LoadDetailRows(ctx, goConn, invalidID)
+	if err != nil || invalidRows == nil {
+		t.Fatalf("invalid detail rows: %+v %v", invalidRows, err)
+	}
+	var invalidFields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(invalidRows.Data), &invalidFields); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := normalizeProviderCursors(invalidFields); err == nil {
+		t.Fatal("invalid provider cursor accepted")
+	}
+	if err := ws.WriteJSON(map[string]any{"type": "request", "requestId": "00000000-0000-4000-8000-000000000099", "sessionId": invalidID, "runtimeId": id, "command": map[string]any{"type": "hydrateSession", "sessionId": invalidID}}); err != nil {
+		t.Fatal(err)
+	}
+	var invalidHydration struct {
+		Type    string `json:"type"`
+		Outcome struct {
+			Status string `json:"status"`
+		} `json:"outcome"`
+	}
+	for {
+		if err := ws.ReadJSON(&invalidHydration); err != nil {
+			t.Fatal(err)
+		}
+		if invalidHydration.Type == "response" {
+			break
+		}
+	}
+	if invalidHydration.Outcome.Status != "error" {
+		t.Fatalf("Rust accepted invalid cursor: %+v", invalidHydration)
 	}
 
 }
