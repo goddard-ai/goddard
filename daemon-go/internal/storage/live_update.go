@@ -116,68 +116,140 @@ func (s *LiveSessions) TrackSessionForUpdate(snapshot map[string]json.RawMessage
 	return nil
 }
 
-// StageSessionUpdate replaces a tracked live snapshot if it has not changed
-// since expected was read. The host supplies the corresponding validated
-// columns and coordinates all other session and checkpoint mutations.
+// LiveSessionChange carries one previously read live session and its replacement.
+// Each session may appear only once in a staged batch.
+type LiveSessionChange struct {
+	Expected, Candidate map[string]json.RawMessage
+	Columns             SessionColumns
+}
+
+// StageSessionUpdate stages a single tracked session change.
 func (s *LiveSessions) StageSessionUpdate(expected, candidate map[string]json.RawMessage, columns SessionColumns) error {
-	id, err := sessionID(expected)
-	if err != nil {
-		return err
+	return s.StageSessionUpdates([]LiveSessionChange{{Expected: expected, Candidate: candidate, Columns: columns}})
+}
+
+// StageSessionUpdates validates every candidate before publishing any of them.
+// The host supplies validated columns and coordinates other session owners.
+// Staging and flushing are separate operations: a host requiring a single
+// command-level transaction must exclude intervening flushes across both.
+func (s *LiveSessions) StageSessionUpdates(changes []LiveSessionChange) error {
+	type pending struct {
+		id       string
+		change   LiveSessionChange
+		track    *liveUpdate
+		baseline SessionWriteBaseline
+		version  uint64
 	}
-	candidateID, err := sessionID(candidate)
-	if err != nil || candidateID != id {
-		return errors.New("session identity mismatch")
+	items := make([]pending, 0, len(changes))
+	seen := make(map[string]bool, len(changes))
+	for _, change := range changes {
+		id, err := sessionID(change.Expected)
+		if err != nil {
+			return err
+		}
+		candidateID, err := sessionID(change.Candidate)
+		if err != nil || candidateID != id {
+			return errors.New("session identity mismatch")
+		}
+		if seen[id] {
+			return errors.New("duplicate session in update batch")
+		}
+		seen[id] = true
+		change.Expected = cloneSession(change.Expected)
+		change.Candidate = cloneSession(change.Candidate)
+		change.Columns = cloneColumns(change.Columns)
+		items = append(items, pending{id: id, change: change})
 	}
 	s.mu.Lock()
-	track := s.updates[id]
-	if track == nil || !reflect.DeepEqual(s.sessions[id], expected) {
-		s.mu.Unlock()
-		return ErrSessionWriteConflict
+	for i := range items {
+		item := &items[i]
+		item.track = s.updates[item.id]
+		if item.track == nil || !reflect.DeepEqual(s.sessions[item.id], item.change.Expected) {
+			s.mu.Unlock()
+			return ErrSessionWriteConflict
+		}
+		item.baseline, item.version = *item.track.baseline, item.track.version
 	}
-	admitted, baseline, version := track, *track.baseline, track.version
 	s.mu.Unlock()
-	if _, err = PrepareExistingSessionWrite(columns, candidate, &baseline); err != nil {
-		return err
+	for _, item := range items {
+		if _, err := PrepareExistingSessionWrite(item.change.Columns, item.change.Candidate, &item.baseline); err != nil {
+			return err
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	track = s.updates[id]
-	if track != admitted || track.version != version || track.baseline.digest != baseline.digest || !reflect.DeepEqual(s.sessions[id], expected) {
-		return ErrSessionWriteConflict
+	for _, item := range items {
+		track := s.updates[item.id]
+		if track != item.track || track.version != item.version || track.baseline.digest != item.baseline.digest || !reflect.DeepEqual(s.sessions[item.id], item.change.Expected) {
+			return ErrSessionWriteConflict
+		}
 	}
-	s.sessions[id] = cloneSession(candidate)
-	track.columns = cloneColumns(columns)
-	track.version++
-	track.dirty = true
+	for _, item := range items {
+		track := s.updates[item.id]
+		s.sessions[item.id] = item.change.Candidate
+		track.columns = item.change.Columns
+		track.version++
+		track.dirty = true
+	}
 	return nil
 }
 
-// FlushSession persists a tracked dirty snapshot and its transcript index.
-// It serializes writes and removal outside the state lock. Edits made during
-// the transaction remain dirty; a failed or conflicting write leaves the
-// original dirty snapshot available for retry. This does not implement Rust's
-// batch scheduler, new-session saves, or generation-changing rewinds.
+// FlushSession persists the requested tracked session if dirty.
 func (s *LiveSessions) FlushSession(ctx context.Context, sessionKey string) error {
-	id, err := wireuuid.Normalize(sessionKey)
-	if err != nil {
-		return err
+	return s.FlushSessions(ctx, []string{sessionKey})
+}
+
+// FlushSessions persists the requested dirty tracked sessions in one SQLite
+// transaction. Edits made during a write remain dirty; any error leaves every
+// member pending. The host still owns Rust batch scheduling, new-session
+// saves, cross-service transactions and generation-changing rewinds. Unknown
+// or clean sessions are skipped; callers must validate their target set.
+func (s *LiveSessions) FlushSessions(ctx context.Context, sessionKeys []string) error {
+	ids := make([]string, 0, len(sessionKeys))
+	seen := make(map[string]bool, len(sessionKeys))
+	for _, key := range sessionKeys {
+		id, err := wireuuid.Normalize(key)
+		if err != nil {
+			return err
+		}
+		if !seen[id] {
+			ids = append(ids, id)
+			seen[id] = true
+		}
+	}
+	type batchItem struct {
+		id       string
+		snapshot sessionFields
+		columns  SessionColumns
+		baseline SessionWriteBaseline
+		version  uint64
+		prepared *ExistingSessionWrite
+		next     *SessionWriteBaseline
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	s.mu.Lock()
-	track := s.updates[id]
-	if track == nil || !track.dirty {
-		s.mu.Unlock()
+	items := make([]batchItem, 0, len(ids))
+	for _, id := range ids {
+		track := s.updates[id]
+		if track != nil && track.dirty {
+			items = append(items, batchItem{id: id, snapshot: cloneSession(s.sessions[id]), columns: cloneColumns(track.columns), baseline: *track.baseline, version: track.version})
+		}
+	}
+	s.mu.Unlock()
+	if len(items) == 0 {
 		return nil
 	}
-	snapshot, columns, baseline, version := cloneSession(s.sessions[id]), cloneColumns(track.columns), *track.baseline, track.version
-	s.mu.Unlock()
 	if s.db == nil {
 		return errors.New("session database is unavailable")
 	}
-	prepared, err := PrepareExistingSessionWrite(columns, snapshot, &baseline)
-	if err != nil {
-		return err
+	for i := range items {
+		item := &items[i]
+		var err error
+		item.prepared, err = PrepareExistingSessionWrite(item.columns, item.snapshot, &item.baseline)
+		if err != nil {
+			return err
+		}
 	}
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
@@ -188,24 +260,29 @@ func (s *LiveSessions) FlushSession(ctx context.Context, sessionKey string) erro
 		return err
 	}
 	defer conn.ExecContext(context.Background(), "ROLLBACK")
-	if err = prepared.Write(ctx, conn); err != nil {
-		return err
-	}
-	next, err := sessionBaselineInTransaction(ctx, conn, id)
-	if err != nil {
-		return err
+	for i := range items {
+		item := &items[i]
+		if err = item.prepared.Write(ctx, conn); err != nil {
+			return err
+		}
+		item.next, err = sessionBaselineInTransaction(ctx, conn, item.id)
+		if err != nil {
+			return err
+		}
 	}
 	if _, err = conn.ExecContext(ctx, "COMMIT"); err != nil {
 		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	track = s.updates[id]
-	// Put, Remove, and tracking admission are excluded by writeMu.
-	track.baseline = next
-	if track.version == version {
-		s.sessions[id] = prepared.Session()
-		track.dirty = false
+	for _, item := range items {
+		track := s.updates[item.id]
+		// Put, Remove, and tracking admission are excluded by writeMu.
+		track.baseline = item.next
+		if track.version == item.version {
+			s.sessions[item.id] = item.prepared.Session()
+			track.dirty = false
+		}
 	}
 	return nil
 }

@@ -177,3 +177,94 @@ func TestLiveUpdateFlushRetriesAndFencesConcurrentChanges(t *testing.T) {
 		t.Fatalf("replaced dirty session: %v", err)
 	}
 }
+
+func TestLiveUpdateBatchIsAtomic(t *testing.T) {
+	ctx := context.Background()
+	db, conn := sqliteConn(t, filepath.Join(t.TempDir(), "app.db"))
+	defer db.Close()
+	defer conn.Close()
+	if _, err := ApplyMigrations(ctx, conn, repositoryMigrations(t)); err != nil {
+		t.Fatal(err)
+	}
+	columns := []SessionColumns{
+		{ID: "00000000-0000-4000-8000-000000000001", ProjectID: "00000000-0000-4000-8000-000000000009", Title: "first", Provider: "codex", Status: "idle", CreatedAt: 1, UpdatedAt: 2},
+		{ID: "00000000-0000-4000-8000-000000000002", ProjectID: "00000000-0000-4000-8000-000000000009", Title: "second", Provider: "codex", Status: "idle", CreatedAt: 1, UpdatedAt: 2},
+	}
+	live := NewLiveSessions(db)
+	changes := make([]LiveSessionChange, 0, 2)
+	for i, col := range columns {
+		row, err := ProjectSession(col)
+		if err != nil {
+			t.Fatal(err)
+		}
+		delete(row, "detail_loaded")
+		msgID := "00000000-0000-4000-8000-00000000000" + string(rune('3'+i))
+		row["messages"] = []any{map[string]any{"id": msgID, "role": "user", "content": "old", "created_at": 3, "streaming": false}}
+		raw, _ := json.Marshal(row)
+		var fields sessionFields
+		if err = json.Unmarshal(raw, &fields); err != nil {
+			t.Fatal(err)
+		}
+		create, err := PrepareIndexedNewSessionWrite(col, fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+			t.Fatal(err)
+		}
+		if err = create.Write(ctx, conn); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = conn.ExecContext(ctx, "COMMIT"); err != nil {
+			t.Fatal(err)
+		}
+		projection, _ := ProjectSession(col)
+		raw, _ = json.Marshal(projection)
+		var skeleton sessionFields
+		_ = json.Unmarshal(raw, &skeleton)
+		if err = live.Put(skeleton); err != nil {
+			t.Fatal(err)
+		}
+		hydrated, savedColumns, err := live.BeginSessionUpdate(ctx, col.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		candidate := cloneSession(hydrated)
+		data, _ := json.Marshal([]any{map[string]any{"id": msgID, "role": "user", "content": "new", "created_at": 3, "streaming": false}})
+		candidate["messages"] = data
+		changes = append(changes, LiveSessionChange{Expected: hydrated, Candidate: candidate, Columns: savedColumns})
+	}
+	invalid := append([]LiveSessionChange(nil), changes...)
+	invalid[1].Candidate = cloneSession(invalid[1].Candidate)
+	invalid[1].Candidate["messages"] = json.RawMessage(`null`)
+	if err := live.StageSessionUpdates(invalid); err == nil {
+		t.Fatal("accepted invalid batch")
+	}
+	first, err := live.Get(columns[0].ID)
+	if err != nil || strings.Contains(string(first["messages"]), "new") {
+		t.Fatalf("partial live batch: %s %v", first["messages"], err)
+	}
+	if err = live.StageSessionUpdates(changes); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.ExecContext(ctx, `CREATE TRIGGER reject_second BEFORE UPDATE ON session_details WHEN NEW.session_id='00000000-0000-4000-8000-000000000002' BEGIN SELECT RAISE(ABORT,'injected'); END`); err != nil {
+		t.Fatal(err)
+	}
+	ids := []string{columns[0].ID, columns[1].ID}
+	if err = live.FlushSessions(ctx, ids); err == nil {
+		t.Fatal("expected second write to fail")
+	}
+	var count int
+	if err = conn.QueryRowContext(ctx, `SELECT count(*) FROM messages WHERE content='new'`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("partial disk batch: %d %v", count, err)
+	}
+	if _, err = conn.ExecContext(ctx, `DROP TRIGGER reject_second`); err != nil {
+		t.Fatal(err)
+	}
+	if err = live.FlushSessions(ctx, ids); err != nil {
+		t.Fatal(err)
+	}
+	if err = conn.QueryRowContext(ctx, `SELECT count(*) FROM messages WHERE content='new'`).Scan(&count); err != nil || count != 2 {
+		t.Fatalf("batch retry: %d %v", count, err)
+	}
+}
