@@ -55,8 +55,9 @@ func fixtureTranscriptBlocks() []any {
 	}
 }
 
-func seedHydrationDB(t *testing.T, root string, indexed, updated, long bool) *sql.DB {
+func seedHydrationDB(t *testing.T, root string, indexed, updated, long, checkpointChanged bool) *sql.DB {
 	t.Helper()
+	checkpointChanged = checkpointChanged || !indexed
 	db, err := sql.Open("sqlite3", filepath.Join(root, "app.db")+"?_journal_mode=WAL&_busy_timeout=5000")
 	if err != nil {
 		t.Fatal(err)
@@ -84,7 +85,7 @@ func seedHydrationDB(t *testing.T, root string, indexed, updated, long bool) *sq
 	detail["messages"] = fixtureMessages(false, long)
 	detail["transcript_blocks"] = fixtureTranscriptBlocks()
 	detail["turns"] = []any{map[string]any{"id": "00000000-0000-4000-8000-000000000009", "turn_count": 1, "status": "completed", "provider_turn_started": true, "started_at": 2, "completed_at": 4, "checkpoint": map[string]any{"turn_count": 1, "git_ref": "refs/waku/test", "status": "ready", "files": []any{map[string]any{"path": "a.go", "additions": 2, "deletions": 1}}, "additions": 2, "deletions": 1, "created_at": 4}}}
-	if !indexed {
+	if checkpointChanged {
 		checkpoint := detail["turns"].([]any)[0].(map[string]any)["checkpoint"].(map[string]any)
 		checkpoint["git_ref"], checkpoint["status"] = "refs/waku/old", "error"
 	}
@@ -124,7 +125,7 @@ func seedHydrationDB(t *testing.T, root string, indexed, updated, long bool) *sq
 	}
 	// Exercise Go checkpoint persistence before Rust and Go independently read
 	// the same fixture through their public hydration and window handlers.
-	if !indexed {
+	if checkpointChanged {
 		checkpoint := json.RawMessage(`{"turn_count":1,"git_ref":"refs/waku/test","status":"ready","files":[{"path":"a.go","additions":2,"deletions":1}],"additions":2,"deletions":1,"created_at":4}`)
 		if _, err := storage.SaveTurnCheckpoint(context.Background(), conn, fixtureID, 1, storage.TurnCheckpointIdentity{TurnID: "00000000-0000-4000-8000-000000000009"}, checkpoint); err != nil {
 			t.Fatal(err)
@@ -205,21 +206,22 @@ func requestHydration(t *testing.T, conn *websocket.Conn, id, requestID string) 
 }
 
 func TestHydrationBackendOverWebSocketMatchesRust(t *testing.T) {
-	t.Run("unconverted", func(t *testing.T) { testHydrationBackendOverWebSocketMatchesRust(t, false, false, false) })
-	t.Run("go_index", func(t *testing.T) { testHydrationBackendOverWebSocketMatchesRust(t, true, false, false) })
-	t.Run("go_update", func(t *testing.T) { testHydrationBackendOverWebSocketMatchesRust(t, true, true, false) })
-	t.Run("long_message", func(t *testing.T) { testHydrationBackendOverWebSocketMatchesRust(t, true, false, true) })
+	t.Run("unconverted", func(t *testing.T) { testHydrationBackendOverWebSocketMatchesRust(t, false, false, false, false) })
+	t.Run("go_index", func(t *testing.T) { testHydrationBackendOverWebSocketMatchesRust(t, true, false, false, false) })
+	t.Run("go_update", func(t *testing.T) { testHydrationBackendOverWebSocketMatchesRust(t, true, true, false, false) })
+	t.Run("long_message", func(t *testing.T) { testHydrationBackendOverWebSocketMatchesRust(t, true, false, true, false) })
+	t.Run("checkpoint_after_index", func(t *testing.T) { testHydrationBackendOverWebSocketMatchesRust(t, true, false, false, true) })
 }
 
-func testHydrationBackendOverWebSocketMatchesRust(t *testing.T, goIndex, updated, long bool) {
+func testHydrationBackendOverWebSocketMatchesRust(t *testing.T, goIndex, updated, long, checkpointChanged bool) {
 	binary := os.Getenv("GODDARD_COMPAT_DAEMON")
 	if binary == "" {
 		t.Skip("set GODDARD_COMPAT_DAEMON to Rust daemon executable")
 	}
 	goRoot, rustRoot := t.TempDir(), t.TempDir()
-	goDB := seedHydrationDB(t, goRoot, updated, updated, long)
+	goDB := seedHydrationDB(t, goRoot, updated || checkpointChanged, updated, long, checkpointChanged)
 	defer goDB.Close()
-	rustDB := seedHydrationDB(t, rustRoot, goIndex, updated, long)
+	rustDB := seedHydrationDB(t, rustRoot, goIndex, updated, long, checkpointChanged)
 	if err := rustDB.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -299,6 +301,13 @@ func testHydrationBackendOverWebSocketMatchesRust(t *testing.T, goIndex, updated
 			t.Fatalf("Rust %+v Go %+v", expected, actual)
 		}
 	}
+	if checkpointChanged {
+		turn := rustSession["turns"].([]any)[0].(map[string]any)
+		checkpoint := turn["checkpoint"].(map[string]any)
+		if checkpoint["git_ref"] != "refs/waku/test" {
+			t.Fatalf("hydration did not read the new checkpoint: %+v", checkpoint)
+		}
+	}
 	requestWindow := func(client *websocket.Conn, target map[string]any, id string, options map[string]any) map[string]any {
 		t.Helper()
 		r := map[string]any{"sessionId": fixtureID, "target": target}
@@ -335,6 +344,14 @@ func testHydrationBackendOverWebSocketMatchesRust(t *testing.T, goIndex, updated
 		id := fmt.Sprintf("00000000-0000-4000-8002-%012d", i)
 		want := requestWindow(rust, c.target, id, c.options)
 		got := requestWindow(candidate, c.target, id, c.options)
+		if checkpointChanged && i == 0 {
+			window := want["payload"].(map[string]any)["window"].(map[string]any)
+			turn := window["turns"].([]any)[0].(map[string]any)
+			checkpoint := turn["checkpoint"].(map[string]any)
+			if checkpoint["git_ref"] != "refs/waku/old" {
+				t.Fatalf("indexed window did not retain the pre-capture checkpoint: %+v", checkpoint)
+			}
+		}
 		if !reflect.DeepEqual(want, got) {
 			a, _ := json.Marshal(want)
 			b, _ := json.Marshal(got)
