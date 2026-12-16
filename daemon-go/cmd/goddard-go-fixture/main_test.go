@@ -96,9 +96,15 @@ func prepareFixture(t *testing.T) (string, string) {
 	return root, migrations
 }
 
-func startFixture(t *testing.T, root, migrations string) (*exec.Cmd, io.ReadCloser) {
+func startFixture(t *testing.T, root, migrations string, runtime ...string) (*exec.Cmd, io.ReadCloser) {
 	t.Helper()
 	args := []string{"--fixture-dir", root, "--migration-dir", migrations, "--default-cwd", "/fixture"}
+	if len(runtime) != 0 {
+		if len(runtime) != 2 {
+			t.Fatal("runtime requires root and credential")
+		}
+		args = append(args, "--runtime-root", runtime[0])
+	}
 	var cmd *exec.Cmd
 	if binary := os.Getenv("GODDARD_GO_FIXTURE_BINARY"); binary != "" {
 		cmd = exec.Command(binary, args...)
@@ -106,6 +112,9 @@ func startFixture(t *testing.T, root, migrations string) (*exec.Cmd, io.ReadClos
 		cmd = exec.Command(os.Args[0], append([]string{"-test.run=^TestFixtureHelperProcess$", "--"}, args...)...)
 	}
 	cmd.Env = append(os.Environ(), "GODDARD_FIXTURE_TEST_CHILD=1", "GODDARD_DAEMON_TOKEN=fixture-secret")
+	if len(runtime) != 0 {
+		cmd.Env = append(cmd.Env, "GODDARD_FIXTURE_RUNTIME_CONTROLLER="+runtime[1])
+	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)

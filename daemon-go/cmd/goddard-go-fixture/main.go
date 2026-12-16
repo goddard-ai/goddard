@@ -19,6 +19,7 @@ import (
 	"syscall"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/backend"
+	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 	_ "github.com/mattn/go-sqlite3"
@@ -42,6 +43,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	migrationDir := flags.String("migration-dir", "", "repository SQL migrations directory")
 	defaultCWD := flags.String("default-cwd", "", "fixture default working directory")
 	projectlessRoot := flags.String("projectless-root", "", "fixture projectless workspace root")
+	runtimeRoot := flags.String("runtime-root", "", "optional isolated fixture runtime host root")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -60,7 +62,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if !ok || token == "" {
 		return errors.New("fixture daemon token is missing")
 	}
-	for _, key := range []string{"GODDARD_DAEMON_TOKEN", "GODDARD_AGENT_TOKEN", "GODDARD_TASK_ID", "GODDARD_DAEMON_ADDRESS"} {
+	runtimeCredential := os.Getenv("GODDARD_FIXTURE_RUNTIME_CONTROLLER")
+	if *runtimeRoot != "" && runtimeCredential == "" {
+		return errors.New("fixture runtime controller credential is missing")
+	}
+	for _, key := range []string{"GODDARD_DAEMON_TOKEN", "GODDARD_AGENT_TOKEN", "GODDARD_TASK_ID", "GODDARD_DAEMON_ADDRESS", "GODDARD_FIXTURE_RUNTIME_CONTROLLER"} {
 		_ = os.Unsetenv(key)
 	}
 	lock, err := storage.LockDataDirectory(root, func(format string, args ...any) { fmt.Fprintf(stderr, format+"\n", args...) })
@@ -128,7 +134,30 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	dispatcher := &transport.Dispatcher{Hub: hub, Cache: &transport.ResponseCache{}, Backend: catalog}
+	var requestBackend transport.RequestBackend = catalog
+	runtimeCtx, cancelRuntime := context.WithCancel(ctx)
+	defer cancelRuntime()
+	runtimeErrors := make(chan error, 1)
+	if *runtimeRoot != "" {
+		manager := storage.NewStableRuntimeManager(live, &runtimeipc.ControllerRegistry{})
+		requestBackend = &backend.StableRuntimeBackend{
+			Hub: hub, Sessions: live, Fallback: catalog,
+			Start: &backend.StableStartConfig{
+				Manager: manager, Root: *runtimeRoot, Credential: runtimeCredential,
+				Hello: runtimeipc.CurrentHello(), Context: runtimeCtx,
+				OnExit: func(_, _ string, exit backend.RuntimePumpExit) {
+					if exit.Err != nil && runtimeCtx.Err() == nil {
+						select {
+						case runtimeErrors <- exit.Err:
+						default:
+						}
+						cancelRuntime()
+					}
+				},
+			},
+		}
+	}
+	dispatcher := &transport.Dispatcher{Hub: hub, Cache: &transport.ResponseCache{}, Backend: requestBackend}
 	connection := &transport.ExperimentalConnection{Dispatcher: dispatcher, Runtime: transport.NewRuntimeQueues(dispatcher)}
 	handler := &transport.Server{ProtocolVersion: 21, PrimaryToken: token, Capabilities: transport.HelloCapabilities{DaemonVersion: "go-fixture"}, Pair: func(context.Context, string) transport.PairDecision {
 		return transport.PairDecision{DeclineMessage: "fixture pairing is unavailable"}
@@ -142,11 +171,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if err := json.NewEncoder(stdout).Encode(map[string]any{"address": listener.Addr().String(), "protocolVersion": 21, "pid": os.Getpid(), "experimental": true}); err != nil {
 		return err
 	}
-	go func() { <-ctx.Done(); _ = server.Close() }()
+	go func() { <-runtimeCtx.Done(); _ = server.Close() }()
 	if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
-	return nil
+	select {
+	case err := <-runtimeErrors:
+		return fmt.Errorf("fixture runtime event pump: %w", err)
+	default:
+		return nil
+	}
 }
 
 // The fixture does not implement Boss loading. Refuse such databases rather
