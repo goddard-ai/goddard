@@ -18,8 +18,8 @@ func TestProjectSessionHandlesWorkspaceAndUnsupportedMetadata(t *testing.T) {
 	}
 	metadata := `{"type":"configuration","configuration":{"provider":"codex","options":{"mode":"auto"}},"auto_route":true,"route_decision":{"reason":"x"}}`
 	row.Planning = &metadata
-	if _, err = ProjectSession(row); err == nil {
-		t.Fatal("unsupported planning metadata was silently dropped")
+	if projected, err := ProjectSession(row); err != nil || projected["planning"] != nil {
+		t.Fatalf("invalid planning must be ignored: %+v %v", projected, err)
 	}
 	row.Planning = nil
 	row.Provider = "unknown"

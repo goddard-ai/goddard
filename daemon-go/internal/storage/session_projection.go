@@ -9,8 +9,7 @@ import (
 )
 
 // ProjectSession produces a list-only AgentSession JSON object. Fields whose
-// typed compatibility rules are not yet ported fail explicitly rather than
-// silently returning a misleading projection.
+// optional metadata is decoded and normalized where possible.
 func ProjectSession(row SessionColumns) (map[string]any, error) {
 	provider, ok := canonicalProvider(row.Provider)
 	if !ok {
@@ -21,9 +20,7 @@ func ProjectSession(row SessionColumns) (map[string]any, error) {
 	default:
 		return nil, errors.New("unknown session status")
 	}
-	if row.Planning != nil || row.RuntimeEventCursor != nil || row.ConfigActivation != nil || row.WorkActivity != nil {
-		return nil, errors.New("session contains metadata not yet supported by Go projection")
-	}
+
 	result := map[string]any{"id": row.ID, "project_id": row.ProjectID, "title": row.Title, "provider": provider, "status": row.Status, "created_at": row.CreatedAt, "updated_at": row.UpdatedAt, "runtime_mode": "autoAcceptEdits", "provider_cursor": nil, "messages": []any{}, "transcript_blocks": []any{}, "turns": []any{}, "detail_loaded": false}
 	if row.MetadataRevision != 0 {
 		result["metadata_revision"] = row.MetadataRevision
@@ -61,6 +58,26 @@ func ProjectSession(row SessionColumns) (map[string]any, error) {
 		}
 		if workspace != nil {
 			result["workspace"] = workspace
+		}
+	}
+	if row.Planning != nil {
+		if value := decodePlanning(*row.Planning); value != nil {
+			result["planning"] = value
+		}
+	}
+	if row.RuntimeEventCursor != nil {
+		if value := decodeRuntimeCursor(*row.RuntimeEventCursor); value != nil {
+			result["runtime_event_cursor"] = value
+		}
+	}
+	if row.ConfigActivation != nil {
+		if value := decodeActivation(*row.ConfigActivation); value != nil {
+			result["config_activation"] = value
+		}
+	}
+	if row.WorkActivity != nil {
+		if value := decodeWorkActivity(*row.WorkActivity); value != nil {
+			result["work_activity"] = value
 		}
 	}
 	if row.TaskConfiguration != nil {

@@ -75,6 +75,13 @@ func TestSessionColumnsAgreeWithRustList(t *testing.T) {
 	if _, err := dbConn.ExecContext(ctx, `INSERT INTO sessions(id,project_id,title,provider,status,created_at,updated_at,auto_title,pinned_at,metadata_revision,history_generation,workspace,task_configuration) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, project, "Task", "codex", "idle", 10, 20, "Auto", 25, 3, 4, `{ "kind":"worktree", "path":"/fixture/task" }`, `{"type":"configuration","configuration":{"provider":"claude","options":{"mode":"plan","model":"fixture","reasoningEffort":"high","serviceTier":"fast","contextWindow":"1m"}},"auto_route":true,"route_decision":{"target":{"provider":"openCode2","model":"fixture-route","effort":"high"},"class":"routine","appliedClass":"demanding","classConfidence":0.8,"phased":true,"reason":"class-map","backend":"typeSafe","evalLatencyMs":123}}`); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := dbConn.ExecContext(ctx, `UPDATE sessions SET planning=?,runtime_event_cursor=?,config_activation=?,work_activity=? WHERE id=?`,
+		`{"planFile":"plans/test.md","idea":"Plan","label":{"key":"plan.label","args":{"name":"Example"}},"finalizedAt":123}`,
+		`{"runtime_id":"00000000000040008000000000000003","epoch":"00000000-0000-4000-8000-000000000004","sequence":12}`,
+		`{"generation":3,"revision":9}`,
+		`{"at":456,"landed":true,"land_conflict":"resolving"}`, id); err != nil {
+		t.Fatal(err)
+	}
 	dbConn.Close()
 	db.Close()
 	cmd := exec.Command(binary, "--bind", "127.0.0.1:0", "--parent-pid", fmt.Sprint(os.Getpid()))
