@@ -1,0 +1,23 @@
+#!/bin/sh
+# Run the experimental daemon tests with the Rust daemon and host oracles.
+# Build the three target/debug executables first, or override their paths using
+# GODDARD_COMPAT_DAEMON, GODDARD_RUNTIME_FIXTURE_BINARY and GODDARD_RUNTIME_HOST_BINARY.
+set -eu
+
+project_dir=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
+GODDARD_COMPAT_DAEMON=${GODDARD_COMPAT_DAEMON:-"$project_dir/target/debug/goddard-daemon"}
+GODDARD_RUNTIME_FIXTURE_BINARY=${GODDARD_RUNTIME_FIXTURE_BINARY:-"$project_dir/target/debug/waku-runtime-fixture"}
+GODDARD_RUNTIME_HOST_BINARY=${GODDARD_RUNTIME_HOST_BINARY:-"$project_dir/target/debug/waku-runtime-host"}
+# The tests run from daemon-go, so preserve relative overrides from the caller.
+case $GODDARD_COMPAT_DAEMON in /*) ;; *) GODDARD_COMPAT_DAEMON="$PWD/$GODDARD_COMPAT_DAEMON" ;; esac
+case $GODDARD_RUNTIME_FIXTURE_BINARY in /*) ;; *) GODDARD_RUNTIME_FIXTURE_BINARY="$PWD/$GODDARD_RUNTIME_FIXTURE_BINARY" ;; esac
+case $GODDARD_RUNTIME_HOST_BINARY in /*) ;; *) GODDARD_RUNTIME_HOST_BINARY="$PWD/$GODDARD_RUNTIME_HOST_BINARY" ;; esac
+for executable in "$GODDARD_COMPAT_DAEMON" "$GODDARD_RUNTIME_FIXTURE_BINARY" "$GODDARD_RUNTIME_HOST_BINARY"; do
+    if [ ! -f "$executable" ] || [ ! -x "$executable" ]; then
+        printf 'Required compatibility executable is unavailable: %s\n' "$executable" >&2
+        exit 1
+    fi
+done
+export GODDARD_COMPAT_DAEMON GODDARD_RUNTIME_FIXTURE_BINARY GODDARD_RUNTIME_HOST_BINARY
+cd "$project_dir/daemon-go"
+go test -race -count=1 ./...
