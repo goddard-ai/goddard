@@ -30,6 +30,7 @@ func TestStableCheckpointRollsBackAndFencesReplacement(t *testing.T) {
 	}
 	delete(value, "detail_loaded")
 	value["messages"] = []any{map[string]any{"id": "00000000-0000-4000-8000-000000000003", "role": "user", "content": "before", "created_at": 3, "streaming": false}}
+	value["turns"] = []any{map[string]any{"id": "00000000-0000-4000-8000-000000000007", "turn_count": 1, "status": "running", "started_at": 1}}
 	encoded, _ := json.Marshal(value)
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(encoded, &fields); err != nil {
@@ -122,7 +123,7 @@ func TestStableCheckpointRollsBackAndFencesReplacement(t *testing.T) {
 	if err != nil || !strings.Contains(string(got["messages"]), "after") {
 		t.Fatalf("obsolete owner changed transcript: %s %v", got["messages"], err)
 	}
-	page := runtimeipc.EventPage{HighWater: 1, RetainedFloor: 1, Events: []json.RawMessage{json.RawMessage(`{"runtimeInstance":"00000000-0000-4000-8000-000000000005","sessionId":"00000000-0000-4000-8000-000000000006","generation":1,"sequence":1,"event":{"kind":"sessionLive"}}`)}}
+	page := runtimeipc.EventPage{HighWater: 1, RetainedFloor: 1, Events: []json.RawMessage{json.RawMessage(`{"runtimeInstance":"00000000-0000-4000-8000-000000000005","sessionId":"00000000-0000-4000-8000-000000000006","generation":1,"sequence":1,"event":{"kind":"turnDelta","delta":"actual streamed text"}}`)}}
 	published := false
 	host := testAcknowledger(func(ctx context.Context, epoch uint64, cursor runtimeipc.EventCursor) error {
 		persisted, e := LoadStableLink(ctx, conn, link.SessionID)
@@ -135,13 +136,19 @@ func TestStableCheckpointRollsBackAndFencesReplacement(t *testing.T) {
 		if len(events) != 1 {
 			t.Fatal("projector did not receive page")
 		}
-		return obsolete, nil
+		projectedColumns, projected, err := ProjectStableTextPage(columns, got, events, 5, 5000, func() (string, error) {
+			return "00000000-0000-4000-8000-000000000008", nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		return PrepareExistingSessionWrite(projectedColumns, projected, freshBase)
 	}, func() { published = true })
 	if err != nil || !result.Committed || result.Sequence != 1 || result.AckErr == nil || !published {
 		t.Fatalf("lost acknowledgement must retain committed result: %+v %v", result, err)
 	}
 	got, _, err = LoadSessionForUpdate(ctx, conn, skeleton)
-	if err != nil || !strings.Contains(string(got["messages"]), "obsolete") {
+	if err != nil || !strings.Contains(string(got["messages"]), "actual streamed text") {
 		t.Fatalf("page transcript was not committed: %s %v", got["messages"], err)
 	}
 	current, err := LoadStableLink(ctx, conn, link.SessionID)
