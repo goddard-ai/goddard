@@ -23,16 +23,17 @@ type StableRuntimeReader interface {
 // gate and reconcile supported pending requests. Ingress and resource claims
 // still block attachment.
 type StableAttachment struct {
-	mu       sync.Mutex
-	live     *LiveSessions
-	host     StableRuntimeReader
-	epoch    uint64
-	row      StableLink
-	state    StableProjectionState
-	stopped  bool
-	needsAck bool
-	gate     stableDispatchGate
-	restored []StableRequestEvent
+	mu               sync.Mutex
+	live             *LiveSessions
+	host             StableRuntimeReader
+	epoch            uint64
+	row              StableLink
+	state            StableProjectionState
+	stopped          bool
+	needsAck         bool
+	gate             stableDispatchGate
+	restored         []StableRequestEvent
+	restoredOpenings []json.RawMessage
 }
 
 // ReattachStableRuntime only attaches to an existing durable link. The caller
@@ -139,16 +140,16 @@ func (s *LiveSessions) reattachStableRuntime(ctx context.Context, host StableRun
 			return nil, err
 		}
 	}
-	return &StableAttachment{live: s, host: host, epoch: epoch, row: row, needsAck: acknowledged < row.AppliedSeq, gate: gate, state: state, restored: restored}, nil
+	return &StableAttachment{live: s, host: host, epoch: epoch, row: row, needsAck: acknowledged < row.AppliedSeq, gate: gate, state: state, restored: restored, restoredOpenings: pending.Restore}, nil
 }
 
 // Poll reads one host page and commits it. Any failure permanently stops this
 // attachment; a new controller must reconcile recorded truth before retrying.
 func (a *StableAttachment) Poll(ctx context.Context, waitMS, nowSeconds, nowMillis uint64, newID func() (string, error)) (StablePageResult, error) {
-	return a.poll(ctx, waitMS, nowSeconds, nowMillis, newID, nil, nil)
+	return a.poll(ctx, waitMS, nowSeconds, nowMillis, newID, nil, nil, nil)
 }
 
-func (a *StableAttachment) poll(ctx context.Context, waitMS, nowSeconds, nowMillis uint64, newID func() (string, error), notify func([]StableDriverEvent), wantsSnapshot func() bool) (StablePageResult, error) {
+func (a *StableAttachment) poll(ctx context.Context, waitMS, nowSeconds, nowMillis uint64, newID func() (string, error), notify func([]StableDriverEvent), wantsSnapshot func() bool, prepare func(context.Context, []json.RawMessage) (map[string]bool, error)) (StablePageResult, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.stopped {
@@ -172,13 +173,26 @@ func (a *StableAttachment) poll(ctx context.Context, waitMS, nowSeconds, nowMill
 		a.stopped = true
 		return StablePageResult{}, err
 	}
-	result, state, err := a.live.applyStableLivePage(ctx, a.host, a.epoch, a.row, page, nowSeconds, nowMillis, newID, a.state, notify, wantsSnapshot)
+	if _, err = validateStablePage(a.row, page); err != nil {
+		a.stopped = true
+		return StablePageResult{}, err
+	}
+	stateBefore := a.state
+	if prepare != nil {
+		stateBefore.AutoResolvedRequests, err = prepare(ctx, page.Events)
+		if err != nil {
+			a.stopped = true
+			return StablePageResult{}, err
+		}
+	}
+	result, state, err := a.live.applyStableLivePage(ctx, a.host, a.epoch, a.row, page, nowSeconds, nowMillis, newID, stateBefore, notify, wantsSnapshot)
 	if err != nil {
 		a.stopped = true
 		return result, err
 	}
 	if result.Committed {
 		a.row.AppliedSeq = result.Sequence
+		state.AutoResolvedRequests = nil
 		a.state = state
 		a.gate = nextGate
 		for _, raw := range page.Events {

@@ -30,6 +30,7 @@ type StableProjectionState struct {
 	PendingReasoningNewlines uint64
 	RequestThrough           uint64
 	UnansweredRequests       map[string]bool
+	AutoResolvedRequests     map[string]bool
 	CodexThread              *string
 	CodexTurn                *string
 	CodexMessageItem         *string
@@ -274,6 +275,9 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 				return columns, nil, errors.New("invalid runtime request identity")
 			}
 			if projection != nil && seq > 0 && seq <= projection.RequestThrough && !projection.UnansweredRequests[*id] {
+				continue
+			}
+			if projection != nil && projection.AutoResolvedRequests[*id] {
 				continue
 			}
 			request, err := ProjectStableRequest(columns.Provider, raw)

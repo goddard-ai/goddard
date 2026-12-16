@@ -10,7 +10,7 @@ import (
 
 // TakeRestoredRequests returns already-applied openings exactly once for this
 // attachment. They must be published before replay starts.
-func (a *ManagedStableAttachment) TakeRestoredRequests() ([]StableRequestEvent, error) {
+func (a *ManagedStableAttachment) TakeRestoredRequests(ctx context.Context, newID func() (string, error)) ([]StableRequestEvent, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.closed {
@@ -24,9 +24,37 @@ func (a *ManagedStableAttachment) TakeRestoredRequests() ([]StableRequestEvent, 
 	}
 	a.attachment.mu.Lock()
 	defer a.attachment.mu.Unlock()
+	if a.attachment.stopped {
+		return nil, errors.New("stable runtime attachment is stopped")
+	}
 	events := a.attachment.restored
+	openings := a.attachment.restoredOpenings
+	if len(events) != len(openings) {
+		return nil, errors.New("restored runtime requests are inconsistent")
+	}
+	suppressed, err := a.resolveReadonlyApprovals(ctx, openings, newID)
+	if err != nil {
+		a.attachment.stopped = true
+		return nil, err
+	}
+	filtered := make([]StableRequestEvent, 0, len(events))
+	for i, event := range events {
+		var envelope struct {
+			Event struct {
+				RequestID string `json:"requestId"`
+			} `json:"event"`
+		}
+		if json.Unmarshal(openings[i], &envelope) != nil {
+			a.attachment.stopped = true
+			return nil, errors.New("invalid restored runtime request")
+		}
+		if !suppressed[envelope.Event.RequestID] {
+			filtered = append(filtered, event)
+		}
+	}
 	a.attachment.restored = nil
-	return events, nil
+	a.attachment.restoredOpenings = nil
+	return filtered, nil
 }
 
 // ResolvePendingRequest confirms the host's original pending request before

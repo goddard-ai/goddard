@@ -156,7 +156,9 @@ func (a *ManagedStableAttachment) PollAndNotify(ctx context.Context, waitMS, now
 	if err := a.releaseHeld(ctx, newID); err != nil {
 		return StablePageResult{}, err
 	}
-	result, err := a.attachment.poll(ctx, waitMS, nowSeconds, nowMillis, newID, notify, wantsSnapshot)
+	result, err := a.attachment.poll(ctx, waitMS, nowSeconds, nowMillis, newID, notify, wantsSnapshot, func(ctx context.Context, openings []json.RawMessage) (map[string]bool, error) {
+		return a.resolveReadonlyApprovals(ctx, openings, newID)
+	})
 	if err != nil || result.AckErr != nil {
 		return result, err
 	}

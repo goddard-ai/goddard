@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -14,6 +15,19 @@ import (
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
 )
+
+type lostApprovalReceipt struct {
+	owner stableCommandOwner
+	calls int
+}
+
+func (l *lostApprovalReceipt) Execute(ctx context.Context, command string, ref *runtimeipc.SessionRef, action json.RawMessage) (runtimeipc.CommandReceipt, error) {
+	l.calls++
+	if _, err := l.owner.Execute(ctx, command, ref, action); err != nil {
+		return runtimeipc.CommandReceipt{}, err
+	}
+	return runtimeipc.CommandReceipt{}, errors.New("injected lost receipt")
+}
 
 func TestStableAttachmentRejectsUnreconciledInventory(t *testing.T) {
 	host := &replayHost{}
@@ -250,6 +264,68 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 	}
 	if _, err = manager.Reattach(ctx, columns.ID, root, identity.Controller, runtimeipc.CurrentHello()); err == nil {
 		t.Fatal("stale close removed replacement")
+	}
+	// A request may already be checkpointed when a daemon restarts. Recreate
+	// that state without applying the managed attachment's approval policy.
+	inject(`{"sessionId":"` + runtimeSession + `","event":{"kind":"requestOpened","requestId":"restored-read","class":"approval","subject":{"toolCall":{"toolCallId":"read-tool","title":"Read task","kind":"execute","rawInput":{"command":"goddard-agent read task"}},"options":[{"optionId":"once","name":"Allow","kind":"allow_once"}]},"deadlineMs":null}}`)
+	newID := func() (string, error) { return "10000000-0000-4000-8000-000000000091", nil }
+	if _, err = second.attachment.Poll(ctx, 100, 1, 1000, newID); err != nil {
+		t.Fatal(err)
+	}
+	if err = second.Close(); err != nil {
+		t.Fatal(err)
+	}
+	second, err = manager.Reattach(ctx, columns.ID, root, identity.Controller, runtimeipc.CurrentHello())
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := second.TakeRestoredRequests(ctx, newID)
+	if err != nil || len(restored) != 0 {
+		t.Fatalf("restored read-only request: %+v %v", restored, err)
+	}
+	checkRestored, err := owner.OpenStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := checkRestored.PendingRequest(ctx, owner.Grant().Epoch, runtimeipc.SessionRef{SessionID: runtimeSession, Generation: 1}, "restored-read")
+	_ = checkRestored.Close()
+	if err != nil || resolved == nil || !strings.Contains(string(resolved.Answer), `"state":"accepted"`) {
+		t.Fatalf("restored approval was not delivered: %+v %v", resolved, err)
+	}
+	inject(`{"sessionId":"` + runtimeSession + `","event":{"kind":"requestAnswered","requestId":"restored-read"}}`)
+	if _, err = second.PollAndNotify(ctx, 100, 1, 1000, newID, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	// A lost reply after provider acceptance must not cause another approval.
+	lost := &lostApprovalReceipt{owner: second.owner}
+	second.owner = lost
+	inject(`{"sessionId":"` + runtimeSession + `","event":{"kind":"requestOpened","requestId":"uncertain-read","class":"approval","subject":{"toolCall":{"toolCallId":"read-tool-2","title":"Read task","kind":"execute","rawInput":{"command":"goddard-agent read task"}},"options":[{"optionId":"once","name":"Allow","kind":"allow_once"}]},"deadlineMs":null}}`)
+	newID = func() (string, error) { return "10000000-0000-4000-8000-000000000092", nil }
+	if _, err = second.PollAndNotify(ctx, 100, 1, 1000, newID, nil, nil); err == nil || lost.calls != 1 {
+		t.Fatalf("lost approval receipt: calls=%d err=%v", lost.calls, err)
+	}
+	if err = second.Close(); err != nil {
+		t.Fatal(err)
+	}
+	second, err = manager.Reattach(ctx, columns.ID, root, identity.Controller, runtimeipc.CurrentHello())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restored, err = second.TakeRestoredRequests(ctx, newID); err != nil || len(restored) != 0 {
+		t.Fatalf("uncertain approval restored: %+v %v", restored, err)
+	}
+	var replayed []StableDriverEvent
+	if _, err = second.PollAndNotify(ctx, 100, 1, 1000, newID, func(events []StableDriverEvent) { replayed = append(replayed, events...) }, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range replayed {
+		if event.Kind == "permission" {
+			t.Fatalf("accepted approval was replayed: %+v", event)
+		}
+	}
+	inject(`{"sessionId":"` + runtimeSession + `","event":{"kind":"requestAnswered","requestId":"uncertain-read"}}`)
+	if _, err = second.PollAndNotify(ctx, 100, 1, 1000, newID, nil, nil); err != nil {
+		t.Fatal(err)
 	}
 	rejected, err := second.CancelTurn(ctx, "10000000-0000-4000-8000-000000000015", "10000000-0000-4000-8000-000000000018")
 	if err != nil || !strings.Contains(string(rejected.Disposition), `"state":"rejected"`) || len(second.attachment.gate.cancelling) != 0 {

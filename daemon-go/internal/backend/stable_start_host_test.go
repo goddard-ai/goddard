@@ -289,6 +289,11 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 		t.Fatalf("duplicate answer accepted: %+v", again)
 	}
 	inject(map[string]any{"kind": "requestAnswered", "requestId": approvalID})
+	var autoSubject any = map[string]any{"toolCall": map[string]any{"toolCallId": "tool-auto", "title": "Read task", "kind": "execute", "rawInput": map[string]any{"command": "goddard-agent read task"}}, "options": []any{map[string]any{"optionId": "once", "name": "Allow", "kind": "allow_once"}}}
+	if provider == "codex" {
+		autoSubject = map[string]any{"id": 44, "method": "item/commandExecution/requestApproval", "params": map[string]any{"command": "goddard-agent read task"}}
+	}
+	inject(map[string]any{"kind": "requestOpened", "requestId": "auto-1", "class": "approval", "subject": autoSubject, "deadlineMs": nil})
 	var inputSubject any = map[string]any{"requestedSchema": map[string]any{"properties": map[string]any{"count": map[string]any{"type": "integer", "title": "Count"}}}}
 	if provider == "codex" {
 		inputSubject = map[string]any{"id": 43, "method": "item/tool/requestUserInput", "params": map[string]any{"questions": []any{map[string]any{"id": "count", "header": "Count", "question": "How many?"}}}}
@@ -299,9 +304,34 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 		if err = client.ReadJSON(&event); err != nil {
 			t.Fatal(err)
 		}
-		if event["type"] == "event" && event["event"].(map[string]any)["kind"] == "userInputRequested" {
-			break
+		if event["type"] == "event" {
+			projected := event["event"].(map[string]any)
+			if projected["kind"] == "permission" && projected["payload"].(map[string]any)["requestId"] == "auto-1" {
+				t.Fatalf("read-only approval was presented to user: %+v", event)
+			}
+			if projected["kind"] == "userInputRequested" {
+				break
+			}
 		}
+	}
+	autoController, err := registry2.Get(ctx, root, identity.Controller, runtimeipc.CurrentHello())
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkStream, err := autoController.OpenStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := checkStream.PendingRequest(ctx, autoController.Grant().Epoch, runtimeipc.SessionRef{SessionID: runtime, Generation: 1}, "auto-1")
+	_ = checkStream.Close()
+	if err != nil || request == nil {
+		t.Fatalf("automatic approval snapshot: %+v %v", request, err)
+	}
+	var answerState struct {
+		State string `json:"state"`
+	}
+	if err := json.Unmarshal(request.Answer, &answerState); err != nil || answerState.State == "pending" {
+		t.Fatalf("automatic approval was not delivered: %s %v", request.Answer, err)
 	}
 	input := send("00000000-0000-4000-8000-000000000054", nextRuntime, map[string]any{"type": "respondUserInput", "requestId": "input-1", "answers": []any{map[string]any{"questionId": "count", "answers": []string{"42"}}}})
 	if input["outcome"].(map[string]any)["status"] != "ok" {

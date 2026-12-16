@@ -58,9 +58,13 @@ func (b *StableRuntimeBackend) StartRuntimeEvents(ctx context.Context, taskID, r
 		return nil, err
 	}
 	if restorer, ok := route.owner.(interface {
-		TakeRestoredRequests() ([]storage.StableRequestEvent, error)
+		TakeRestoredRequests(context.Context, func() (string, error)) ([]storage.StableRequestEvent, error)
 	}); ok {
-		events, err := restorer.TakeRestoredRequests()
+		newID := b.NewID
+		if newID == nil {
+			newID = runtimeUUID
+		}
+		events, err := restorer.TakeRestoredRequests(ctx, newID)
 		if err != nil {
 			_ = waiter.Close()
 			return nil, err
