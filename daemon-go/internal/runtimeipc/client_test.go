@@ -8,7 +8,9 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -64,6 +66,67 @@ func TestHelloRequiresRecoveryAndIdentity(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := validHello(json.RawMessage(tc.body)); got != tc.want {
 				t.Fatalf("validHello = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSessionGrantFormattingDoesNotExposeToken(t *testing.T) {
+	grant := SessionGrant{Token: "synthetic-secret"}
+	for _, format := range []string{"%v", "%+v", "%#v"} {
+		if strings.Contains(fmt.Sprintf(format, grant), grant.Token) {
+			t.Fatal("formatted grant exposed its token")
+		}
+	}
+}
+
+func TestIssueGrantRejectsMalformedAndForeignResponses(t *testing.T) {
+	const sessionID = "10000000-0000-4000-8000-000000000001"
+	for _, tc := range []struct{ name, response string }{
+		{"missing token", `{"response":"grant","grant":{"grantId":"10000000-0000-4000-8000-000000000002","sessionId":"10000000-0000-4000-8000-000000000001","generation":1,"expiresAtMs":42}}`},
+		{"wrong session", `{"response":"grant","grant":{"grantId":"10000000-0000-4000-8000-000000000002","sessionId":"10000000-0000-4000-8000-000000000003","generation":1,"token":"synthetic","expiresAtMs":42}}`},
+		{"wrong generation", `{"response":"grant","grant":{"grantId":"10000000-0000-4000-8000-000000000002","sessionId":"10000000-0000-4000-8000-000000000001","generation":2,"token":"synthetic","expiresAtMs":42}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, err := os.MkdirTemp("/tmp", "goddard-grant-test-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer os.RemoveAll(dir)
+			addr := &net.UnixAddr{Name: filepath.Join(dir, "socket"), Net: "unix"}
+			listener, err := net.ListenUnix("unix", addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			done := make(chan error, 1)
+			go func() {
+				conn, err := listener.AcceptUnix()
+				if err != nil {
+					done <- err
+					return
+				}
+				defer conn.Close()
+				if _, err := readFrame(conn); err != nil {
+					done <- err
+					return
+				}
+				done <- writeFrame(conn, json.RawMessage(tc.response))
+			}()
+			conn, err := net.DialUnix("unix", nil, addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client := &Client{conn: conn}
+			defer client.Close()
+			if _, err := client.IssueGrant(context.Background(), 1, SessionRef{SessionID: sessionID, Generation: 1}, 1000); err == nil {
+				t.Fatal("invalid grant accepted")
+			}
+			if !client.closed {
+				t.Fatal("invalid response did not close the connection")
+			}
+			if err := <-done; err != nil {
+				t.Fatal(err)
 			}
 		})
 	}
@@ -198,6 +261,24 @@ func TestControllerAgainstRustRuntimeFixture(t *testing.T) {
 	}
 	envelope.CommandID = "10000000-0000-4000-8000-000000000003"
 	envelope.Session = &SessionRef{SessionID: sessionID, Generation: 1}
+	wrongGeneration := SessionRef{SessionID: sessionID, Generation: 2}
+	if _, err := first.IssueGrant(ctx, grant.Epoch, wrongGeneration, 60_000); err == nil {
+		t.Fatal("grant issued to the wrong generation")
+	} else {
+		var host *HostError
+		if !errors.As(err, &host) || host.Code != "generationMismatch" {
+			t.Fatalf("wrong generation grant: %v", err)
+		}
+	}
+	scoped, err := first.IssueGrant(ctx, grant.Epoch, *envelope.Session, 60_000)
+	if err != nil || scoped.SessionID != sessionID || scoped.Generation != 1 || scoped.Token == "" || scoped.ExpiresAtMS == 0 {
+		t.Fatal("session-scoped grant was not issued")
+	}
+	const claimID = "10000000-0000-4000-8000-000000000020"
+	claim := ResourceClaim{ClaimID: claimID, Session: *envelope.Session, Resources: []string{"synthetic:1"}, Detail: json.RawMessage(`{"purpose":"fixture"}`)}
+	if err := first.RegisterClaim(ctx, grant.Epoch, claim); err != nil {
+		t.Fatalf("register claim: %v", err)
+	}
 	missing, err := first.PendingRequest(ctx, grant.Epoch, *envelope.Session, "missing-request")
 	if err != nil || missing != nil {
 		t.Fatalf("unknown pending request: %+v %v", missing, err)
@@ -265,8 +346,45 @@ func TestControllerAgainstRustRuntimeFixture(t *testing.T) {
 			t.Fatalf("stale pending request error: %v", err)
 		}
 	}
-	if _, err = second.Reconcile(ctx, replacement.Epoch); err != nil {
+	if _, err = first.IssueGrant(ctx, grant.Epoch, *envelope.Session, 60_000); err == nil {
+		t.Fatal("stale controller issued a grant")
+	} else {
+		var host *HostError
+		if !errors.As(err, &host) || host.Code != "staleEpoch" {
+			t.Fatalf("stale grant: %v", err)
+		}
+	}
+	if err = first.ReleaseClaim(ctx, grant.Epoch, claimID); err == nil {
+		t.Fatal("stale controller released a claim")
+	} else {
+		var host *HostError
+		if !errors.As(err, &host) || host.Code != "staleEpoch" {
+			t.Fatalf("stale claim release: %v", err)
+		}
+	}
+	inventory, err = second.Reconcile(ctx, replacement.Epoch)
+	if err != nil {
 		t.Fatal(err)
+	}
+	var claimInventory struct {
+		Sessions []struct {
+			Claims []ResourceClaim `json:"claims"`
+		} `json:"sessions"`
+	}
+	if json.Unmarshal(inventory, &claimInventory) != nil || len(claimInventory.Sessions) != 1 || len(claimInventory.Sessions[0].Claims) != 1 || claimInventory.Sessions[0].Claims[0].ClaimID != claimID {
+		t.Fatal("claim did not survive controller replacement")
+	}
+	if err = second.ReleaseClaim(ctx, replacement.Epoch, claimID); err != nil {
+		t.Fatalf("release claim: %v", err)
+	}
+	inventory, err = second.Reconcile(ctx, replacement.Epoch)
+	claimInventory = struct {
+		Sessions []struct {
+			Claims []ResourceClaim `json:"claims"`
+		} `json:"sessions"`
+	}{}
+	if err != nil || json.Unmarshal(inventory, &claimInventory) != nil || len(claimInventory.Sessions) != 1 || len(claimInventory.Sessions[0].Claims) != 0 {
+		t.Fatal("released claim remains in inventory")
 	}
 	replayed, err := second.Events(ctx, replacement.Epoch, cursor, 0)
 	if err != nil || len(replayed.Events) != len(page.Events) || !bytes.Equal(replayed.Events[len(replayed.Events)-1], page.Events[len(page.Events)-1]) {
