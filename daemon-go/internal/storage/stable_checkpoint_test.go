@@ -3,10 +3,19 @@ package storage
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
 )
+
+type testAcknowledger func(context.Context, uint64, runtimeipc.EventCursor) error
+
+func (f testAcknowledger) Acknowledge(ctx context.Context, epoch uint64, cursor runtimeipc.EventCursor) error {
+	return f(ctx, epoch, cursor)
+}
 
 func TestStableCheckpointRollsBackAndFencesReplacement(t *testing.T) {
 	ctx := context.Background()
@@ -112,5 +121,43 @@ func TestStableCheckpointRollsBackAndFencesReplacement(t *testing.T) {
 	got, _, err = LoadSessionForUpdate(ctx, conn, skeleton)
 	if err != nil || !strings.Contains(string(got["messages"]), "after") {
 		t.Fatalf("obsolete owner changed transcript: %s %v", got["messages"], err)
+	}
+	page := runtimeipc.EventPage{HighWater: 1, RetainedFloor: 1, Events: []json.RawMessage{json.RawMessage(`{"runtimeInstance":"00000000-0000-4000-8000-000000000005","sessionId":"00000000-0000-4000-8000-000000000006","generation":1,"sequence":1,"event":{"kind":"sessionLive"}}`)}}
+	published := false
+	host := testAcknowledger(func(ctx context.Context, epoch uint64, cursor runtimeipc.EventCursor) error {
+		persisted, e := LoadStableLink(ctx, conn, link.SessionID)
+		if e != nil || persisted == nil || persisted.AppliedSeq != 1 || persisted.Status != "live" || !published || cursor.Applied != 1 || epoch != 7 {
+			t.Fatalf("ack before commit and publication: %+v %+v %v", persisted, cursor, e)
+		}
+		return errors.New("lost acknowledgement")
+	})
+	result, err := ApplyStablePage(ctx, conn, host, 7, replacement, page, func(events []json.RawMessage) (*ExistingSessionWrite, error) {
+		if len(events) != 1 {
+			t.Fatal("projector did not receive page")
+		}
+		return obsolete, nil
+	}, func() { published = true })
+	if err != nil || !result.Committed || result.Sequence != 1 || result.AckErr == nil || !published {
+		t.Fatalf("lost acknowledgement must retain committed result: %+v %v", result, err)
+	}
+	got, _, err = LoadSessionForUpdate(ctx, conn, skeleton)
+	if err != nil || !strings.Contains(string(got["messages"]), "obsolete") {
+		t.Fatalf("page transcript was not committed: %s %v", got["messages"], err)
+	}
+	current, err := LoadStableLink(ctx, conn, link.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page.HighWater = 2
+	page.Events[0] = json.RawMessage(`{"runtimeInstance":"00000000-0000-4000-8000-000000000005","sessionId":"00000000-0000-4000-8000-000000000006","generation":1,"sequence":2,"event":{"kind":"sessionLive"}}`)
+	_, err = ApplyStablePage(ctx, conn, host, 7, *current, page, func([]json.RawMessage) (*ExistingSessionWrite, error) {
+		return nil, errors.New("projection failed")
+	}, func() { t.Fatal("published failed projection") })
+	if err == nil {
+		t.Fatal("failed projection succeeded")
+	}
+	current, err = LoadStableLink(ctx, conn, link.SessionID)
+	if err != nil || current.Status != "applying" || current.AppliedSeq != 1 {
+		t.Fatalf("failed projection did not retain fence: %+v %v", current, err)
 	}
 }
