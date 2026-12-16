@@ -36,6 +36,24 @@ func NewTurnOwner(task string, broker *Broker) (*TurnOwner, error) {
 	return &TurnOwner{broker: broker, task: id, active: true, seen: make(map[string]struct{})}, nil
 }
 
+// TaskID identifies the immutable credential owner of this authority.
+func (o *TurnOwner) TaskID() string { return o.task }
+
+// AnchorGranted best-effort transfers a granted unscoped lease to the
+// surviving runtime host. The returned status still describes the original
+// operation, matching the Rust daemon's re-anchoring behavior.
+func (o *TurnOwner) AnchorGranted(status Status, anchor uint32) {
+	if anchor == 0 || status.RequestID == nil {
+		return
+	}
+	for _, row := range status.Reservations {
+		if row.ID == *status.RequestID && row.GrantedAt != nil && !row.Cancelled && !row.Released && row.TurnID == nil && (row.OwnerPID == nil || *row.OwnerPID != anchor) {
+			_, _ = o.broker.Operate(o.task, "", Operation{Action: "reanchor", ID: row.ID, OwnerPID: anchor})
+			return
+		}
+	}
+}
+
 // Start starts a resource scope only for a newly opened provider turn. A
 // cancelled but still open turn remains fenced until it finishes.
 func (o *TurnOwner) Start() error {
