@@ -29,6 +29,7 @@ type controllerEntry struct {
 // It does not create provider sessions or enforce task-level lifecycle policy.
 type SharedController struct {
 	mu                                    sync.Mutex
+	serviceMu                             sync.Mutex
 	root, credential, namespace, instance string
 	hello                                 ClientHello
 	grant                                 ControlGrant
@@ -114,6 +115,47 @@ func (c *SharedController) OpenStream(ctx context.Context) (*Client, error) {
 		return nil, errors.New("runtime controller is stopped")
 	}
 	return c.open(ctx)
+}
+
+// OpenServiceStream opens an epoch-bound ingress service connection without
+// acquiring a new controller epoch. The caller must close the stream.
+func (c *SharedController) OpenServiceStream(ctx context.Context) (*Client, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.stopped {
+		return nil, errors.New("runtime controller is stopped")
+	}
+	client, hello, err := DialService(ctx, c.root, c.credential, c.grant.Epoch, c.hello)
+	if err != nil {
+		return nil, err
+	}
+	instance, err := wireuuid.Normalize(hello.RuntimeInstance)
+	if err != nil || instance != c.instance || hello.Namespace != c.namespace {
+		_ = client.Close()
+		return nil, errors.New("runtime controller host changed")
+	}
+	return client, nil
+}
+
+// WithIngressControl serializes forwarded effects across all service streams
+// for this owner and confirms its epoch immediately before invoking work.
+// Work must route to a live session and retain its own durable receipt.
+func (c *SharedController) WithIngressControl(ctx context.Context, work func() error) error {
+	c.serviceMu.Lock()
+	defer c.serviceMu.Unlock()
+	if work == nil {
+		return errors.New("runtime ingress work is missing")
+	}
+	stream, err := c.OpenStream(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = stream.Reconcile(ctx, c.grant.Epoch)
+	_ = stream.Close()
+	if err != nil {
+		return err
+	}
+	return work()
 }
 func (c *SharedController) open(ctx context.Context) (*Client, error) {
 	client, hello, err := DialController(ctx, c.root, c.credential, c.hello)

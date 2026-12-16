@@ -3,9 +3,13 @@ package storage
 import (
 	"bufio"
 	"context"
+	"database/sql"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +19,90 @@ import (
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
 )
+
+func testStableIngressServiceAgainstHost(t *testing.T, ctx context.Context, root string, owner *runtimeipc.SharedController, db *sql.DB, sessionID string) {
+	t.Helper()
+	controller, err := owner.OpenStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer controller.Close()
+	if _, err = controller.Reconcile(ctx, owner.Grant().Epoch); err != nil {
+		t.Fatal(err)
+	}
+	session := runtimeipc.SessionRef{SessionID: sessionID, Generation: 1}
+	grant, err := controller.IssueGrant(ctx, owner.Grant().Epoch, session, 60000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := owner.OpenServiceStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	endpoint, err := runtimeipc.ReadEndpoint(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, err := net.Dial("unix", endpoint.Socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer agent.Close()
+	call := func(request any) json.RawMessage {
+		t.Helper()
+		data, e := json.Marshal(request)
+		if e != nil {
+			t.Fatal(e)
+		}
+		var size [4]byte
+		binary.BigEndian.PutUint32(size[:], uint32(len(data)))
+		if _, e = agent.Write(append(size[:], data...)); e != nil {
+			t.Fatal(e)
+		}
+		if _, e = io.ReadFull(agent, size[:]); e != nil {
+			t.Fatal(e)
+		}
+		data = make([]byte, binary.BigEndian.Uint32(size[:]))
+		if _, e = io.ReadFull(agent, data); e != nil {
+			t.Fatal(e)
+		}
+		return data
+	}
+	if reply := call(map[string]any{"namespace": endpoint.Namespace, "auth": map[string]any{"role": "agent", "grant": grant}}); !strings.Contains(string(reply), `"response":"ok"`) {
+		t.Fatal("agent authentication failed")
+	}
+	const id = "10000000-0000-4000-8000-000000000091"
+	reply := call(map[string]any{"op": "ingress", "request": map[string]any{"requestId": id, "class": "cli", "subject": map[string]any{"type": "fixture"}, "deadlineMs": time.Now().Add(time.Minute).UnixMilli()}})
+	if !strings.Contains(string(reply), `"response":"ingress"`) {
+		t.Fatal("agent ingress failed")
+	}
+	calls := 0
+	routed := false
+	route := func(request runtimeipc.ForwardedRequest) (string, runtimeipc.SessionRef, func(context.Context, runtimeipc.ForwardedRequest) json.RawMessage, func()) {
+		if !routed {
+			return "", runtimeipc.SessionRef{}, nil, nil
+		}
+		return "10000000-0000-4000-8000-000000000092", session, func(context.Context, runtimeipc.ForwardedRequest) json.RawMessage {
+			calls++
+			return json.RawMessage(`{"outcome":"completed","result":{"ok":true}}`)
+		}, func() {}
+	}
+	if err = ServiceStableIngress(ctx, owner, service, db, route, 42, 0); err != nil || calls != 0 {
+		t.Fatalf("unattached route: %v", err)
+	}
+	routed = true
+	if err = ServiceStableIngress(ctx, owner, service, db, route, 43, 0); err != nil || calls != 1 {
+		t.Fatalf("attached route: %v calls=%d", err, calls)
+	}
+	if err = ServiceStableIngress(ctx, owner, service, db, route, 44, 0); err != nil || calls != 1 {
+		t.Fatalf("completed route replay: %v calls=%d", err, calls)
+	}
+	reply = call(map[string]any{"op": "ingressQuery", "requestId": id})
+	if !strings.Contains(string(reply), `"state":"completed"`) {
+		t.Fatalf("agent did not receive completion: %s", reply)
+	}
+}
 
 type lostApprovalReceipt struct {
 	owner stableCommandOwner
@@ -234,6 +322,7 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 	if _, err = ApplyMigrations(ctx, conn, repositoryMigrations(t)); err != nil {
 		t.Fatal(err)
 	}
+	testStableIngressServiceAgainstHost(t, ctx, root, owner, db, session)
 	columns := SessionColumns{ID: "10000000-0000-4000-8000-000000000012", ProjectID: "10000000-0000-4000-8000-000000000013", Provider: "devin", Status: "working", Title: "task", CreatedAt: 1, UpdatedAt: 1}
 	configuration := `{"type":"configuration","configuration":{"provider":"devin","options":{"mode":"ask"}},"auto_route":false}`
 	columns.TaskConfiguration = &configuration
