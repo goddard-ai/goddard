@@ -37,43 +37,58 @@ func (b *StableRuntimeBackend) WithProviderSwitch(ctx context.Context, taskID, c
 				return err
 			}
 			if link != nil {
-				if route == nil {
-					return errors.New("the surviving provider runtime must be attached before switching")
-				}
-				owner, ok := route.owner.(interface {
+				type switchOwner interface {
 					StopProviderSessionForSwitch(context.Context, string) (runtimeipc.CommandReceipt, error)
-				})
-				if !ok {
-					return errors.New("the surviving provider runtime must be attached before switching")
+					ReplayStoppedProviderSwitch(context.Context, uint64, uint64, func() (string, error), func([]storage.StableDriverEvent)) error
 				}
-				if _, err = owner.StopProviderSessionForSwitch(ctx, commandID); err != nil {
-					if !errors.Is(err, storage.ErrSwitchReplayPending) {
+				var owner switchOwner
+				var recovery bool
+				if route == nil {
+					cfg := b.Start
+					if cfg == nil || cfg.Manager == nil || cfg.Root == "" || cfg.Credential == "" {
+						return errors.New("the surviving provider runtime must be attached before switching")
+					}
+					attached, err := cfg.Manager.Reattach(ctx, task, cfg.Root, cfg.Credential, cfg.Hello)
+					if err != nil {
 						return err
 					}
-					replayer, ok := route.owner.(interface {
-						ReplayStoppedProviderSwitch(context.Context, uint64, uint64, func() (string, error), func([]storage.StableDriverEvent)) error
-					})
+					defer attached.Close()
+					owner, recovery = attached, attached.SwitchRecoveryPending()
+				} else {
+					var ok bool
+					owner, ok = route.owner.(switchOwner)
 					if !ok {
+						return errors.New("the surviving provider runtime must be attached before switching")
+					}
+				}
+				if !recovery {
+					if _, err = owner.StopProviderSessionForSwitch(ctx, commandID); err == nil {
+						stopped = true
+						return nil
+					} else if !errors.Is(err, storage.ErrSwitchReplayPending) {
 						return err
 					}
-					newID := b.NewID
-					if newID == nil {
-						newID = runtimeUUID
-					}
-					now := time.Now()
-					seconds, millis := uint64(now.Unix()), uint64(now.UnixMilli())
-					if b.Now != nil {
-						seconds = b.Now()
-						millis = seconds * 1000
-					}
-					return replayer.ReplayStoppedProviderSwitch(ctx, seconds, millis, newID, func(events []storage.StableDriverEvent) {
-						for _, event := range events {
-							if event.Kind != "processExited" {
-								b.Hub.Emit(task, route.runtime, transport.DriverEvent{Kind: event.Kind, Payload: event.Payload}, event.Replayable)
-							}
-						}
-					})
 				}
+				newID := b.NewID
+				if newID == nil {
+					newID = runtimeUUID
+				}
+				now := time.Now()
+				seconds, millis := uint64(now.Unix()), uint64(now.UnixMilli())
+				if b.Now != nil {
+					seconds = b.Now()
+					millis = seconds * 1000
+				}
+				return owner.ReplayStoppedProviderSwitch(ctx, seconds, millis, newID, func(events []storage.StableDriverEvent) {
+					if route == nil {
+						return
+					}
+					for _, event := range events {
+						if event.Kind != "processExited" {
+							b.Hub.Emit(task, route.runtime, transport.DriverEvent{Kind: event.Kind, Payload: event.Payload}, event.Replayable)
+						}
+					}
+				})
 			}
 			stopped = true
 			return nil
