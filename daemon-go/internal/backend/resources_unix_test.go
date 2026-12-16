@@ -24,6 +24,21 @@ func TestResourceIngressScopesAndDeduplicatesReservations(t *testing.T) {
 	ctx := context.Background()
 	db := seedHydrationDB(t, t.TempDir(), true, false, false, false)
 	defer db.Close()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	link := storage.StableLink{SessionID: task, Namespace: "test", RuntimeSessionID: runtime, RuntimeInstance: "10000000-0000-4000-8000-000000000005", Generation: 1, Status: "live"}
+	if err = storage.SaveStableLink(ctx, conn, link); err != nil {
+		t.Fatal(err)
+	}
+	if err = storage.WatchStableResourceLifecycle(ctx, conn, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.ExecContext(ctx, `UPDATE go_stable_resource_turns SET phase='open',turn_id=? WHERE task_id=?`, turn, task); err != nil {
+		t.Fatal(err)
+	}
 	broker, err := resourcebroker.New(filepath.Join(t.TempDir(), "broker"))
 	if err != nil {
 		t.Fatal(err)
@@ -45,7 +60,12 @@ func TestResourceIngressScopesAndDeduplicatesReservations(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer hub.Unsubscribe(sub)
-	b := &ResourcesBackend{Hub: hub, IsBoss: func(string) bool { return false }, Resolve: func(_ context.Context, gotTask, gotRuntime string) (*resourcebroker.TurnOwner, uint32, func(), error) {
+	b := &ResourcesBackend{Hub: hub, IsBoss: func(string) bool { return false }, Prepare: func(ctx context.Context, gotTask, gotRuntime, id string) (string, error) {
+		if gotTask != task || gotRuntime != runtime {
+			return "", fmt.Errorf("wrong candidate owner")
+		}
+		return storage.PrepareStableResourceCandidate(ctx, conn, link, id)
+	}, Resolve: func(_ context.Context, gotTask, gotRuntime string) (*resourcebroker.TurnOwner, uint32, func(), error) {
 		if gotTask != task || gotRuntime != runtime {
 			return nil, 0, nil, fmt.Errorf("wrong owner")
 		}
@@ -72,6 +92,10 @@ func TestResourceIngressScopesAndDeduplicatesReservations(t *testing.T) {
 	row := result.Result.Status.Reservations[0]
 	if row.Task != task || row.TurnID == nil || *row.TurnID != turn {
 		t.Fatalf("wrong reservation owner: %+v", row)
+	}
+	var recorded string
+	if err = conn.QueryRowContext(ctx, `SELECT reservation_id FROM go_stable_resource_candidates WHERE task_id=?`, task).Scan(&recorded); err != nil || recorded != row.ID {
+		t.Fatalf("candidate not persisted before acquisition: %s %v", recorded, err)
 	}
 	select {
 	case event := <-sub.Messages:
@@ -137,7 +161,7 @@ func TestResourceBackendReanchorsUnscopedLease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := &ResourcesBackend{IsBoss: func(string) bool { return false }, Resolve: func(context.Context, string, string) (*resourcebroker.TurnOwner, uint32, func(), error) {
+	b := &ResourcesBackend{IsBoss: func(string) bool { return false }, Prepare: func(context.Context, string, string, string) (string, error) { return "", nil }, Resolve: func(context.Context, string, string) (*resourcebroker.TurnOwner, uint32, func(), error) {
 		return owner, uint32(os.Getpid()), func() {}, nil
 	}}
 	req := transport.Request{Command: json.RawMessage(fmt.Sprintf(`{"type":"agentResources","operation":{"action":"acquire","resources":{"native_builds":1},"purpose":"test","holder_pid":%d}}`, os.Getpid()))}
@@ -150,5 +174,30 @@ func TestResourceBackendReanchorsUnscopedLease(t *testing.T) {
 	}
 	if err = <-owner.Revoke(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestResourceBackendRejectsUnreconciledTurnBeforeBroker(t *testing.T) {
+	const task = "10000000-0000-4000-8000-000000000001"
+	root := filepath.Join(t.TempDir(), "broker")
+	broker, err := resourcebroker.New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := resourcebroker.NewTurnOwner(task, broker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &ResourcesBackend{IsBoss: func(string) bool { return false }, Prepare: func(context.Context, string, string, string) (string, error) {
+		return "10000000-0000-4000-8000-000000000002", nil
+	}, Resolve: func(context.Context, string, string) (*resourcebroker.TurnOwner, uint32, func(), error) {
+		return owner, 0, func() {}, nil
+	}}
+	req := transport.Request{Command: json.RawMessage(fmt.Sprintf(`{"type":"agentResources","operation":{"action":"acquire","resources":{"native_builds":1},"purpose":"test","holder_pid":%d}}`, os.Getpid()))}
+	if _, err = b.Handle(context.Background(), req, task); err == nil {
+		t.Fatal("unreconciled turn accepted")
+	}
+	if _, err = os.Stat(root); !os.IsNotExist(err) {
+		t.Fatalf("unreconciled request touched broker: %v", err)
 	}
 }

@@ -39,6 +39,20 @@ func NewTurnOwner(task string, broker *Broker) (*TurnOwner, error) {
 // TaskID identifies the immutable credential owner of this authority.
 func (o *TurnOwner) TaskID() string { return o.task }
 
+// AcquisitionScope reports the current scope while the caller holds the
+// runtime authority gate. A stopped turn cannot acquire resources.
+func (o *TurnOwner) AcquisitionScope() (string, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if !o.active {
+		return "", errors.New("agent resource authority is revoked")
+	}
+	if o.open && o.scope == "" {
+		return "", errors.New("the agent turn is stopping")
+	}
+	return o.scope, nil
+}
+
 // AnchorGranted best-effort transfers a granted unscoped lease to the
 // surviving runtime host. The returned status still describes the original
 // operation, matching the Rust daemon's re-anchoring behavior.

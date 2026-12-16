@@ -30,25 +30,26 @@ type stableCommandOwner interface {
 }
 
 type ManagedStableAttachment struct {
-	mu                     sync.Mutex
-	manager                *StableRuntimeManager
-	taskID                 string
-	stream                 *runtimeipc.Client
-	attachment             *StableAttachment
-	owner                  stableCommandOwner
-	appliedOptions         *StableSessionOptions
-	optionsSequence        uint64
-	configReconcileRunning bool
-	configReconcilePending bool
-	submissions            map[string]struct{}
-	closed                 bool
-	switchStopConfirmed    bool
-	switchRecoveryVerified bool
-	switchStopCommand      string
-	waiters                map[*StableEventWaiter]struct{}
-	ingress                *stableIngressWorker
-	ingressRuntime         string
-	resourceCleanup        func(string, string) error
+	mu                       sync.Mutex
+	manager                  *StableRuntimeManager
+	taskID                   string
+	stream                   *runtimeipc.Client
+	attachment               *StableAttachment
+	owner                    stableCommandOwner
+	appliedOptions           *StableSessionOptions
+	optionsSequence          uint64
+	configReconcileRunning   bool
+	configReconcilePending   bool
+	submissions              map[string]struct{}
+	closed                   bool
+	switchStopConfirmed      bool
+	switchRecoveryVerified   bool
+	switchStopCommand        string
+	waiters                  map[*StableEventWaiter]struct{}
+	ingress                  *stableIngressWorker
+	ingressRuntime           string
+	resourceCleanup          func(string, string) error
+	resourceCandidateCleanup func(string, string) error
 }
 
 // SwitchRecoveryPending means this attachment is only usable for replay and retirement.

@@ -89,13 +89,20 @@ func loadStableResourceStop(ctx context.Context, conn *sql.Conn, owner StableLin
 // ProcessStableResourceStop retries the exact turn cleanup until its result is
 // durably recorded. The caller must hold the runtime's resource authority gate
 // across this call, lifecycle processing, and resource operations.
-func ProcessStableResourceStop(ctx context.Context, conn *sql.Conn, owner StableLink, cancelScope func(string, string) error) (bool, error) {
+func ProcessStableResourceStop(ctx context.Context, conn *sql.Conn, owner StableLink, cancelScope func(string, string) error, cancelPrepared ...func(string, string) error) (bool, error) {
 	row, err := owner.normalized()
 	if err != nil {
 		return false, err
 	}
 	if cancelScope == nil {
 		return false, errors.New("resource cleanup is unavailable")
+	}
+	if len(cancelPrepared) > 1 {
+		return false, errors.New("invalid prepared resource cleanup")
+	}
+	var cancel func(string, string) error
+	if len(cancelPrepared) == 1 {
+		cancel = cancelPrepared[0]
 	}
 	stop, err := loadStableResourceStop(ctx, conn, row)
 	if err != nil || stop == nil || stop.cleaned {
@@ -105,6 +112,9 @@ func ProcessStableResourceStop(ctx context.Context, conn *sql.Conn, owner Stable
 		return false, err
 	}
 	if err = cancelScope(row.SessionID, stop.turn); err != nil {
+		return false, err
+	}
+	if err = cleanupStableResourceCandidates(ctx, conn, row, stop.turn, false, cancel); err != nil {
 		return false, err
 	}
 	result, err := conn.ExecContext(ctx, `UPDATE go_stable_resource_stops SET cleaned=1 WHERE task_id=? AND runtime_instance=? AND runtime_session_id=? AND generation=? AND turn_id=? AND cleaned=0`, row.SessionID, row.RuntimeInstance, row.RuntimeSessionID, row.Generation, stop.turn)

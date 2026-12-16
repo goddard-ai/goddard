@@ -9,9 +9,14 @@ import (
 // The caller must reconcile history before the watch and must serialize all
 // resource operations with this attachment's ownership gate. This does not
 // grant resource-command access or reconstruct an agent's in-memory owner.
-func (a *ManagedStableAttachment) EnableResourceLifecycle(ctx context.Context, cancelScope func(string, string) error) error {
+// When candidates are recorded, cancelPrepared must perform idempotent
+// exact-ID broker cancellation; cleanup fails closed if it is unavailable.
+func (a *ManagedStableAttachment) EnableResourceLifecycle(ctx context.Context, cancelScope func(string, string) error, cancelPrepared ...func(string, string) error) error {
 	if cancelScope == nil {
 		return errors.New("resource cleanup is unavailable")
+	}
+	if len(cancelPrepared) > 1 {
+		return errors.New("invalid prepared resource cleanup")
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -28,8 +33,12 @@ func (a *ManagedStableAttachment) EnableResourceLifecycle(ctx context.Context, c
 		return errors.New("resource lifecycle is already enabled")
 	}
 	a.resourceCleanup = cancelScope
+	if len(cancelPrepared) == 1 {
+		a.resourceCandidateCleanup = cancelPrepared[0]
+	}
 	if err := a.drainResourceLifecycleLocked(ctx); err != nil {
 		a.resourceCleanup = nil
+		a.resourceCandidateCleanup = nil
 		return err
 	}
 	return nil
@@ -67,11 +76,11 @@ func (a *ManagedStableAttachment) drainResourceLifecycleLocked(ctx context.Conte
 	if !watched {
 		return errors.New("resource lifecycle is not watched")
 	}
-	if _, err = ProcessStableResourceStop(ctx, conn, row, a.resourceCleanup); err != nil {
+	if _, err = ProcessStableResourceStop(ctx, conn, row, a.resourceCleanup, a.resourceCandidateCleanup); err != nil {
 		return err
 	}
 	for {
-		processed, err := ProcessNextStableResourceLifecycle(ctx, conn, row, a.resourceCleanup)
+		processed, err := ProcessNextStableResourceLifecycle(ctx, conn, row, a.resourceCleanup, a.resourceCandidateCleanup)
 		if err != nil {
 			return err
 		}

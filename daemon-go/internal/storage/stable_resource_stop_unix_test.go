@@ -116,6 +116,36 @@ func TestManagedResourceLifecycleRecoversStopBeforeServing(t *testing.T) {
 	if err := WatchStableResourceLifecycle(ctx, conn, row); err != nil {
 		t.Fatal(err)
 	}
+	broker, err := resourcebroker.New(filepath.Join(t.TempDir(), "broker"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := resourcebroker.NewReservationID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope, err := PrepareStableResourceCandidate(ctx, conn, row, id)
+	if err != nil || scope != "" {
+		t.Fatalf("prepare unscoped acquisition: %q %v", scope, err)
+	}
+	if _, err = broker.Operate(row.SessionID, scope, resourcebroker.Operation{Action: "acquire", ID: id, Resources: resourcebroker.ResourceSet{NativeBuilds: 1}, Purpose: "test", HolderPID: uint32(os.Getpid()), WaitSeconds: 60}); err != nil {
+		t.Fatal(err)
+	}
+	unused, err := resourcebroker.NewReservationID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = PrepareStableResourceCandidate(ctx, conn, row, unused); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = PrepareStableResourceCandidate(ctx, conn, row, unused); err == nil {
+		t.Fatal("duplicate acquisition identity accepted")
+	}
+	foreign := row
+	foreign.RuntimeSessionID = "40000000-0000-4000-8000-000000000002"
+	if _, err = PrepareStableResourceCandidate(ctx, conn, foreign, "60000000-0000-4000-8000-000000000001"); err == nil {
+		t.Fatal("foreign runtime acquired candidate")
+	}
 	turn := "50000000-0000-4000-8000-000000000001"
 	if _, err := conn.ExecContext(ctx, stableResourceStopSchema); err != nil {
 		t.Fatal(err)
@@ -126,12 +156,8 @@ func TestManagedResourceLifecycleRecoversStopBeforeServing(t *testing.T) {
 	if _, err := conn.ExecContext(ctx, `INSERT INTO go_stable_resource_events VALUES(?,?,?,?,1,'turnStarted',?)`, row.SessionID, row.RuntimeInstance, row.RuntimeSessionID, 1, turn); err != nil {
 		t.Fatal(err)
 	}
-	broker, err := resourcebroker.New(filepath.Join(t.TempDir(), "broker"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = broker.Operate(row.SessionID, turn, resourcebroker.Operation{Action: "acquire", Resources: resourcebroker.ResourceSet{NativeBuilds: 1}, Purpose: "test", HolderPID: uint32(os.Getpid()), WaitSeconds: 60}); err != nil {
-		t.Fatal(err)
+	if _, err = PrepareStableResourceCandidate(ctx, conn, row, "60000000-0000-4000-8000-000000000002"); err == nil {
+		t.Fatal("pending lifecycle accepted acquisition")
 	}
 	live := NewLiveSessions(db)
 	manager := NewStableRuntimeManager(live, nil)
@@ -149,7 +175,18 @@ func TestManagedResourceLifecycleRecoversStopBeforeServing(t *testing.T) {
 	if err != nil || !state.StopCleanupPending {
 		t.Fatalf("failed cleanup lost its fence: %+v %v", state, err)
 	}
-	if err = managed.EnableResourceLifecycle(ctx, broker.CancelScope); err != nil {
+	if err = managed.EnableResourceLifecycle(ctx, broker.CancelScope); err == nil {
+		t.Fatal("prepared candidates were ignored")
+	}
+	if err = managed.EnableResourceLifecycle(ctx, broker.CancelScope, func(task, candidate string) error {
+		if err := broker.CancelPrepared(task, candidate); err != nil {
+			return err
+		}
+		return errors.New("lost candidate cleanup result")
+	}); err == nil {
+		t.Fatal("uncertain candidate cleanup enabled lifecycle")
+	}
+	if err = managed.EnableResourceLifecycle(ctx, broker.CancelScope, broker.CancelPrepared); err != nil {
 		t.Fatal(err)
 	}
 	state, err = LoadStableResourceTurn(ctx, conn, row)
@@ -159,5 +196,69 @@ func TestManagedResourceLifecycleRecoversStopBeforeServing(t *testing.T) {
 	status, err := broker.Operate(row.SessionID, "", resourcebroker.Operation{Action: "status"})
 	if err != nil || len(status.Reservations) != 0 {
 		t.Fatalf("reservation survived recovery: %+v %v", status, err)
+	}
+	insert := func(seq int, kind, id string) {
+		t.Helper()
+		if _, err := conn.ExecContext(ctx, `INSERT INTO go_stable_resource_events VALUES(?,?,?,?,?,?,?)`, row.SessionID, row.RuntimeInstance, row.RuntimeSessionID, 1, seq, kind, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert(2, "turnCancelled", turn)
+	if processed, err := ProcessNextStableResourceLifecycle(ctx, conn, row, broker.CancelScope, broker.CancelPrepared); err != nil || !processed {
+		t.Fatalf("finish old turn: %v", err)
+	}
+	next := "50000000-0000-4000-8000-000000000002"
+	insert(3, "turnStarted", next)
+	if processed, err := ProcessNextStableResourceLifecycle(ctx, conn, row, broker.CancelScope, broker.CancelPrepared); err != nil || !processed {
+		t.Fatalf("start next turn: %v", err)
+	}
+	nextID, err := resourcebroker.NewReservationID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope, err = PrepareStableResourceCandidate(ctx, conn, row, nextID)
+	if err != nil || scope != next {
+		t.Fatalf("prepare scoped acquisition: %q %v", scope, err)
+	}
+	if _, err = broker.Operate(row.SessionID, scope, resourcebroker.Operation{Action: "acquire", ID: nextID, Resources: resourcebroker.ResourceSet{NativeBuilds: 1}, Purpose: "next", HolderPID: uint32(os.Getpid()), WaitSeconds: 60}); err != nil {
+		t.Fatal(err)
+	}
+	insert(4, "turnCompleted", turn)
+	if processed, err := ProcessNextStableResourceLifecycle(ctx, conn, row, broker.CancelScope, broker.CancelPrepared); err != nil || !processed {
+		t.Fatalf("stale completion: %v", err)
+	}
+	status, err = broker.Operate(row.SessionID, "", resourcebroker.Operation{Action: "lease_status", ID: nextID})
+	if err != nil || len(status.Reservations) == 0 {
+		t.Fatalf("stale completion cancelled next turn: %+v %v", status, err)
+	}
+	insert(5, "turnCompleted", next)
+	if processed, err := ProcessNextStableResourceLifecycle(ctx, conn, row, broker.CancelScope, broker.CancelPrepared); err != nil || !processed {
+		t.Fatalf("next terminal cleanup: %v", err)
+	}
+	var count int
+	if err = conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM go_stable_resource_candidates`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("candidate cleanup incomplete: %d %v", count, err)
+	}
+	lastID, err := resourcebroker.NewReservationID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope, err = PrepareStableResourceCandidate(ctx, conn, row, lastID)
+	if err != nil || scope != "" {
+		t.Fatalf("prepare after turn: %q %v", scope, err)
+	}
+	if _, err = broker.Operate(row.SessionID, scope, resourcebroker.Operation{Action: "acquire", ID: lastID, Resources: resourcebroker.ResourceSet{NativeBuilds: 1}, Purpose: "unscoped", HolderPID: uint32(os.Getpid()), WaitSeconds: 60}); err != nil {
+		t.Fatal(err)
+	}
+	insert(6, "terminated", "")
+	if processed, err := ProcessNextStableResourceLifecycle(ctx, conn, row, broker.CancelScope, broker.CancelPrepared); err != nil || !processed {
+		t.Fatalf("termination cleanup: %v", err)
+	}
+	if err = conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM go_stable_resource_candidates`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("termination left candidates: %d %v", count, err)
+	}
+	status, err = broker.Operate(row.SessionID, "", resourcebroker.Operation{Action: "status"})
+	if err != nil || len(status.Reservations) != 0 {
+		t.Fatalf("termination left reservation: %+v %v", status, err)
 	}
 }

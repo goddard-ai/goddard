@@ -307,13 +307,20 @@ func CompleteStableResourceLifecycle(ctx context.Context, conn *sql.Conn, owner 
 // caller must serialize this with resource commands for the same runtime and
 // keep that gate until the event completes. A failed or interrupted cleanup
 // leaves the durable fence and event intact for an idempotent retry.
-func ProcessNextStableResourceLifecycle(ctx context.Context, conn *sql.Conn, owner StableLink, cancelScope func(task, scope string) error) (bool, error) {
+func ProcessNextStableResourceLifecycle(ctx context.Context, conn *sql.Conn, owner StableLink, cancelScope func(task, scope string) error, cancelPrepared ...func(string, string) error) (bool, error) {
 	row, err := owner.normalized()
 	if err != nil {
 		return false, err
 	}
 	if cancelScope == nil {
 		return false, errors.New("resource cleanup is unavailable")
+	}
+	if len(cancelPrepared) > 1 {
+		return false, errors.New("invalid prepared resource cleanup")
+	}
+	var cancel func(string, string) error
+	if len(cancelPrepared) == 1 {
+		cancel = cancelPrepared[0]
 	}
 	var event StableResourceLifecycleEvent
 	var seq int64
@@ -337,6 +344,12 @@ func ProcessNextStableResourceLifecycle(ctx context.Context, conn *sql.Conn, own
 			return false, err
 		}
 		if err = cancelScope(row.SessionID, state.CleanupScope); err != nil {
+			return false, err
+		}
+	}
+	terminal := event.Kind == "turnCompleted" || event.Kind == "turnCancelled"
+	if event.Kind == "terminated" || (terminal && (state.Phase == "closing" || state.Phase == "idle")) {
+		if err = cleanupStableResourceCandidates(ctx, conn, row, event.TurnID, event.Kind == "terminated", cancel); err != nil {
 			return false, err
 		}
 	}
