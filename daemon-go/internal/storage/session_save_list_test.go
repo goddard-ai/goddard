@@ -69,6 +69,11 @@ func TestSessionListSaveMatchesRust(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	detail["queued_messages"] = []any{
+		map[string]any{"id": "00000000-0000-4000-8000-000000000020", "content": "user", "created_at": 1},
+		map[string]any{"id": "00000000-0000-4000-8000-000000000021", "content": "agent", "created_at": 2, "source": map[string]any{"agent": map[string]any{"sentBy": nil}}},
+		map[string]any{"id": "00000000-0000-4000-8000-000000000022", "content": "durable", "created_at": 3, "durable": true},
+	}
 	detailJSON, err := json.Marshal(detail)
 	if err != nil {
 		t.Fatal(err)
@@ -225,6 +230,55 @@ func TestSessionListSaveMatchesRust(t *testing.T) {
 		}
 		if !reflect.DeepEqual(actual, want) {
 			t.Errorf("stale %s: Rust=%v Go=%v", key, actual, want)
+		}
+	}
+	managedMarker := sessionListProjection(rust)
+	managedMarker["boss_managed"] = json.RawMessage(`true`)
+	managedMarker["updated_at"] = json.RawMessage(`30`)
+	payload = send("00000000-0000-4000-8000-000000000013", map[string]any{"type": "saveTaskState", "projects": []any{}, "liveSessionIds": []any{}, "sessions": []any{managedMarker}})
+	rows = payload["sessions"].([]any)
+	if len(rows) != 1 {
+		t.Fatalf("managed marker save: %+v", payload)
+	}
+	rustData, _ = json.Marshal(rows[0])
+	var managed sessionFields
+	if err := json.Unmarshal(rustData, &managed); err != nil {
+		t.Fatal(err)
+	}
+	if !metadataBool(managed, "boss_managed") {
+		t.Fatal("managed marker not applied")
+	}
+	full := cloneSession(managed)
+	full["updated_at"] = json.RawMessage(`40`)
+	full["queued_messages"] = json.RawMessage(`[{"id":"00000000-0000-4000-8000-000000000023","content":"new user","created_at":4},{"id":"00000000-0000-4000-8000-000000000024","content":"stale agent","created_at":5,"source":{"agent":{"sentBy":null}}}]`)
+	prepared, accepted, err = reconcileSessionSaveMetadata(managed, full)
+	if err != nil || !accepted {
+		t.Fatalf("managed metadata reconciliation: %v %v", accepted, err)
+	}
+	expected, err = mergeManagedSessionSave(managed, prepared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload = send("00000000-0000-4000-8000-000000000014", map[string]any{"type": "saveTaskState", "projects": []any{}, "liveSessionIds": []any{}, "sessions": []any{full}})
+	rows = payload["sessions"].([]any)
+	if len(rows) != 1 {
+		t.Fatalf("managed save: %+v", payload)
+	}
+	rustData, _ = json.Marshal(rows[0])
+	rust = nil
+	if err := json.Unmarshal(rustData, &rust); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"queued_messages", "messages", "boss_managed", "updated_at", "metadata_revision"} {
+		var actual, want any
+		if err := json.Unmarshal(rust[key], &actual); err != nil {
+			t.Fatalf("Rust managed %s: %v", key, err)
+		}
+		if err := json.Unmarshal(expected[key], &want); err != nil {
+			t.Fatalf("Go managed %s: %v", key, err)
+		}
+		if !reflect.DeepEqual(actual, want) {
+			t.Errorf("managed %s: Rust=%v Go=%v", key, actual, want)
 		}
 	}
 }
