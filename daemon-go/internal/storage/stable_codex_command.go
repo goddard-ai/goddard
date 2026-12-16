@@ -12,7 +12,7 @@ import (
 )
 
 // codexCommandActivity handles ordinary and classified command execution.
-// Structured command output and other provider shapes need further projection.
+// Other provider shapes need further projection.
 func codexCommandActivity(raw json.RawMessage, complete bool, nowMillis uint64) (map[string]any, map[string]any, error) {
 	var item map[string]any
 	decoder := json.NewDecoder(bytes.NewReader(raw))
@@ -84,20 +84,6 @@ func codexCommandActivity(raw json.RawMessage, complete bool, nowMillis uint64) 
 		text += fmt.Sprintf("Exit code: %d", *exit)
 	}
 	text = codexActivityText(text)
-	// Rust unwraps structured tool-result envelopes in command output. Do
-	// not checkpoint those shapes until that normalization is implemented.
-	if text != "" && classified == nil {
-		var value any
-		if json.Unmarshal([]byte(text), &value) == nil {
-			if obj, ok := value.(map[string]any); ok {
-				for _, key := range []string{"aggregatedOutput", "structuredContent", "stdout", "stderr", "toolCallId", "tool_call_id", "type", "isError", "is_error"} {
-					if _, found := obj[key]; found {
-						return nil, nil, errors.New("structured command output is not yet supported")
-					}
-				}
-			}
-		}
-	}
 	status, _ := item["status"].(string)
 	success, hasSuccess := item["success"].(bool)
 	failed := status == "failed" || (hasSuccess && !success) || item["error"] != nil || (exit != nil && *exit != 0)
@@ -141,6 +127,9 @@ func codexCommandActivity(raw json.RawMessage, complete bool, nowMillis uint64) 
 		if target != "" {
 			activity["display_target"] = compactCodexTarget(target)
 		}
+	}
+	if classified == nil {
+		text = normalizeStableCommandOutput(text)
 	}
 	if text != "" {
 		activity["output"] = text

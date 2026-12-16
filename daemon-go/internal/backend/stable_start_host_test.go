@@ -335,6 +335,7 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 		patchCommand := map[string]any{"id": "patch-command", "type": "commandExecution", "command": "apply_patch <<'PATCH'\n*** Begin Patch\n*** Update File: src/a.go\n@@\n-old\n+new\n*** End Patch\nPATCH", "cwd": "/tmp", "status": "inProgress"}
 		native("item/started", map[string]any{"turnId": "native-turn", "item": patchCommand})
 		patchCommand["status"] = "completed"
+		patchCommand["aggregatedOutput"] = `{"stdout":"patched"}`
 		native("item/completed", map[string]any{"turnId": "native-turn", "item": patchCommand})
 		native("item/agentMessage/delta", map[string]any{"turnId": "native-turn", "itemId": "a", "delta": "alpha"})
 		native("item/agentMessage/delta", map[string]any{"turnId": "native-turn", "itemId": "b", "delta": "beta"})
@@ -387,7 +388,7 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 					patches++
 					files := payload["file_changes"].([]any)
 					file := files[0].(map[string]any)
-					if payload["kind"] != "fileChange" || payload["complete"] != (patches == 2) || len(files) != 1 || file["path"] != "src/a.go" || file["diff"] != "@@\n-old\n+new\n" {
+					if payload["kind"] != "fileChange" || payload["complete"] != (patches == 2) || (patches == 2 && payload["output"] != "patched") || len(files) != 1 || file["path"] != "src/a.go" || file["diff"] != "@@\n-old\n+new\n" {
 						t.Fatalf("patch command: %+v", wire)
 					}
 				} else {
@@ -397,7 +398,7 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 				payload := wire["payload"].(map[string]any)
 				if payload["key"].(map[string]any)["providerId"] == "patch-command" {
 					patchBackground++
-					if payload["type"] != "upsert" {
+					if payload["type"] != "upsert" || (patchBackground == 2 && payload["output"] != `{"stdout":"patched"}`) {
 						t.Fatalf("patch work: %+v", wire)
 					}
 					continue
@@ -435,7 +436,7 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 				if strings.Count(detail, `"source_id":"patch-1"`) != 1 || !strings.Contains(detail, `"path":"src/app.rs"`) {
 					t.Fatalf("persisted file change: %s", detail)
 				}
-				if strings.Count(detail, `"source_id":"patch-command"`) != 1 || !strings.Contains(detail, `"path":"src/a.go"`) {
+				if strings.Count(detail, `"source_id":"patch-command"`) != 1 || !strings.Contains(detail, `"path":"src/a.go"`) || !strings.Contains(detail, `"output":"patched"`) {
 					t.Fatalf("persisted patch command: %s", detail)
 				}
 				goto codexFinished

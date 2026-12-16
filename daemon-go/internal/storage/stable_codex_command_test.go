@@ -13,9 +13,11 @@ func TestCodexCommandProjectionAndUnsupportedShapes(t *testing.T) {
 	if work["status"] != "failed" || work["exitCode"] != int64(2) || work["durationMs"] != uint64(35) || work["controlId"] != "123" || work["output"] != "fatal\n" {
 		t.Fatalf("background work: %+v", work)
 	}
-	for _, raw := range []string{
-		`{"type":"commandExecution","id":"one","command":"echo","aggregatedOutput":"{\"stdout\":\"hello\"}"}`,
-	} {
+	activity, work, err = codexCommandActivity(json.RawMessage(`{"type":"commandExecution","id":"two","command":"run","status":"failed","aggregatedOutput":"{\"stdout\":\"failure\"}"}`), true, 4000)
+	if err != nil || activity["output"] != "failure" || activity["detail"] != `{"stdout":"failure"}` || work["output"] != `{"stdout":"failure"}` {
+		t.Fatalf("structured failure: activity=%+v work=%+v err=%v", activity, work, err)
+	}
+	for _, raw := range []string{} {
 		if _, _, err := codexCommandActivity(json.RawMessage(raw), true, 4000); err == nil {
 			t.Fatalf("unsupported command accepted: %s", raw)
 		}
