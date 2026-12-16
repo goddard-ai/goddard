@@ -31,6 +31,45 @@ type CommandReceipt struct {
 	Disposition json.RawMessage `json:"disposition"`
 }
 
+// PendingRequestSnapshot retains the original provider opening and its
+// answer-delivery state. A non-pending answer must not be sent again.
+type PendingRequestSnapshot struct {
+	RequestID string          `json:"requestId"`
+	Answer    json.RawMessage `json:"answer"`
+	Opened    json.RawMessage `json:"opened"`
+}
+
+// PendingRequest reads one original native request under the current epoch.
+// Nil means the host no longer has an unconsumed request with this identity.
+func (c *Client) PendingRequest(ctx context.Context, epoch uint64, session SessionRef, requestID string) (*PendingRequestSnapshot, error) {
+	raw, err := c.call(ctx, map[string]any{"op": "pendingRequest", "epoch": epoch, "session": session, "requestId": requestID}, "pendingRequest")
+	if err != nil {
+		return nil, err
+	}
+	var envelope struct {
+		Request json.RawMessage `json:"request"`
+	}
+	if json.Unmarshal(raw, &envelope) != nil || len(envelope.Request) == 0 {
+		_ = c.Close()
+		return nil, errors.New("invalid runtime pending request response")
+	}
+	if string(envelope.Request) == "null" {
+		return nil, nil
+	}
+	var snapshot PendingRequestSnapshot
+	var required struct {
+		RequestID *string `json:"requestId"`
+	}
+	var answer struct {
+		State string `json:"state"`
+	}
+	if json.Unmarshal(envelope.Request, &snapshot) != nil || json.Unmarshal(envelope.Request, &required) != nil || required.RequestID == nil || snapshot.RequestID != requestID || json.Unmarshal(snapshot.Answer, &answer) != nil || answer.State == "" {
+		_ = c.Close()
+		return nil, errors.New("invalid runtime pending request")
+	}
+	return &snapshot, nil
+}
+
 type EventCursor struct {
 	SessionID  string `json:"sessionId"`
 	Generation uint64 `json:"generation"`

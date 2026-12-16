@@ -189,6 +189,10 @@ func TestControllerAgainstRustRuntimeFixture(t *testing.T) {
 	}
 	envelope.CommandID = "10000000-0000-4000-8000-000000000003"
 	envelope.Session = &SessionRef{SessionID: sessionID, Generation: 1}
+	missing, err := first.PendingRequest(ctx, grant.Epoch, *envelope.Session, "missing-request")
+	if err != nil || missing != nil {
+		t.Fatalf("unknown pending request: %+v %v", missing, err)
+	}
 	envelope.Action = json.RawMessage(`{"op":"submit","deliveryId":"10000000-0000-4000-8000-000000000004","turnId":"10000000-0000-4000-8000-000000000005","input":{"prompt":"work"}}`)
 	submitted, err := first.Execute(ctx, envelope)
 	if err != nil || string(submitted.Disposition) != `{"state":"providerAccepted"}` {
@@ -240,6 +244,14 @@ func TestControllerAgainstRustRuntimeFixture(t *testing.T) {
 		var host *HostError
 		if !errors.As(err, &host) || host.Code != "staleEpoch" {
 			t.Fatalf("stale epoch error: %v", err)
+		}
+	}
+	if _, err = first.PendingRequest(ctx, grant.Epoch, *envelope.Session, "missing-request"); err == nil {
+		t.Fatal("stale pending request read accepted")
+	} else {
+		var host *HostError
+		if !errors.As(err, &host) || host.Code != "staleEpoch" {
+			t.Fatalf("stale pending request error: %v", err)
 		}
 	}
 	if _, err = second.Reconcile(ctx, replacement.Epoch); err != nil {
