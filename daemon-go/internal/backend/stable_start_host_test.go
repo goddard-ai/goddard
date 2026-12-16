@@ -294,11 +294,15 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 		autoSubject = map[string]any{"id": 44, "method": "item/commandExecution/requestApproval", "params": map[string]any{"command": "goddard-agent read task"}}
 	}
 	inject(map[string]any{"kind": "requestOpened", "requestId": "auto-1", "class": "approval", "subject": autoSubject, "deadlineMs": nil})
+	if provider == "devin" {
+		inject(map[string]any{"kind": "requestOpened", "requestId": "tool-unknown", "class": "tool", "subject": map[string]any{}, "deadlineMs": nil})
+	}
 	var inputSubject any = map[string]any{"requestedSchema": map[string]any{"properties": map[string]any{"count": map[string]any{"type": "integer", "title": "Count"}}}}
 	if provider == "codex" {
 		inputSubject = map[string]any{"id": 43, "method": "item/tool/requestUserInput", "params": map[string]any{"questions": []any{map[string]any{"id": "count", "header": "Count", "question": "How many?"}}}}
 	}
 	inject(map[string]any{"kind": "requestOpened", "requestId": "input-1", "class": "input", "subject": inputSubject, "deadlineMs": nil})
+	toolError := false
 	for {
 		var event map[string]any
 		if err = client.ReadJSON(&event); err != nil {
@@ -306,6 +310,9 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 		}
 		if event["type"] == "event" {
 			projected := event["event"].(map[string]any)
+			if projected["kind"] == "error" && projected["payload"] == "provider tool is waiting for the unqualified product bridge" {
+				toolError = true
+			}
 			if projected["kind"] == "permission" && projected["payload"].(map[string]any)["requestId"] == "auto-1" {
 				t.Fatalf("read-only approval was presented to user: %+v", event)
 			}
@@ -313,6 +320,9 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 				break
 			}
 		}
+	}
+	if provider == "devin" && !toolError {
+		t.Fatal("unsupported Devin tool did not report the bridge error")
 	}
 	autoController, err := registry2.Get(ctx, root, identity.Controller, runtimeipc.CurrentHello())
 	if err != nil {
@@ -338,6 +348,33 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 		t.Fatalf("input answer: %+v", input)
 	}
 	inject(map[string]any{"kind": "requestAnswered", "requestId": "input-1"})
+	if provider == "devin" {
+		inject(map[string]any{"kind": "requestOpened", "requestId": "empty-input", "class": "input", "subject": map[string]any{"requestedSchema": map[string]any{"type": "object", "properties": map[string]any{}}}, "deadlineMs": nil})
+		for {
+			var event map[string]any
+			if err = client.ReadJSON(&event); err != nil {
+				t.Fatal(err)
+			}
+			if event["type"] != "event" {
+				continue
+			}
+			projected := event["event"].(map[string]any)
+			if projected["kind"] == "userInputRequested" {
+				payload := projected["payload"].(map[string]any)
+				if payload["requestId"] == "empty-input" {
+					if questions, ok := payload["questions"].([]any); !ok || len(questions) != 0 {
+						t.Fatalf("empty input: %+v", event)
+					}
+					break
+				}
+			}
+		}
+		emptyAnswer := send("00000000-0000-4000-8000-000000000055", nextRuntime, map[string]any{"type": "respondUserInput", "requestId": "empty-input", "answers": []any{}})
+		if emptyAnswer["outcome"].(map[string]any)["status"] != "ok" {
+			t.Fatalf("empty input answer: %+v", emptyAnswer)
+		}
+		inject(map[string]any{"kind": "requestAnswered", "requestId": "empty-input"})
+	}
 	if provider == "codex" {
 		const hostTurn = "00000000-0000-4000-8000-000000000056"
 		native := func(method string, params map[string]any) {

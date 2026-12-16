@@ -20,6 +20,14 @@ func TestStableDevinRequestProjection(t *testing.T) {
 	if !reflect.DeepEqual(value, want) {
 		t.Fatalf("approval payload: %s", got.Payload)
 	}
+	toolOpening := json.RawMessage(`{"event":{"kind":"requestOpened","requestId":"tool","class":"tool","subject":{"toolCall":{"title":"Run command"},"options":[{"optionId":"yes","name":"Allow","kind":"allow_once"}]}}}`)
+	if event, err := ProjectStableRequest("devin", toolOpening); err != nil || event.Kind != "permission" {
+		t.Fatalf("recognized native request: %+v %v", event, err)
+	}
+	invalidApproval := json.RawMessage(`{"event":{"kind":"requestOpened","requestId":"bad","class":"approval","subject":{"toolCall":{}}}}`)
+	if _, err := ProjectStableRequest("devin", invalidApproval); err == nil {
+		t.Fatal("invalid approval accepted")
+	}
 	input := json.RawMessage(`{"event":{"kind":"requestOpened","requestId":"input-1","class":"input","subject":{"requestedSchema":{"properties":{"label":{"type":"string","description":"Label?"},"budget":{"type":"integer","title":"Budget","enum":[1,2]}}}}}}`)
 	got, err = ProjectStableRequest("devin", input)
 	if err != nil || got.Kind != "userInputRequested" || len(got.InputSchema) == 0 {
@@ -43,9 +51,27 @@ func TestStableDevinRequestProjection(t *testing.T) {
 	if err != nil || len(events) != 2 || events[0].Kind != "permission" || events[1].Kind != "userInputRequested" {
 		t.Fatalf("restored requests: %+v %v", events, err)
 	}
-	events, err = ProjectStableRestoredRequests("devin", StablePendingRequests{Restore: []json.RawMessage{approval, json.RawMessage(`{"event":{"kind":"requestOpened","requestId":"bad","class":"tool","subject":{}}}`)}})
+	events, err = ProjectStableRestoredRequests("devin", StablePendingRequests{Restore: []json.RawMessage{approval, json.RawMessage(`{"event":{"kind":"requestOpened","requestId":"tool","class":"tool","subject":{}}}`)}})
+	if err != nil || len(events) != 2 || events[0].Kind != "permission" || events[1].Kind != "error" || string(events[1].Payload) != `"provider tool is waiting for the unqualified product bridge"` {
+		t.Fatalf("restored unsupported tool: %+v %v", events, err)
+	}
+	events, err = ProjectStableRestoredRequests("devin", StablePendingRequests{Restore: []json.RawMessage{approval, json.RawMessage(`{"event":{"kind":"requestOpened","requestId":"bad","class":"approval","subject":{}}}`)}})
 	if err == nil || events != nil {
-		t.Fatal("partially projected unsupported requests")
+		t.Fatal("partially projected unsupported approvals")
+	}
+	for _, subject := range []string{`{"toolCall":{}}`, `{"requestedSchema":{"properties":{}}}`} {
+		opening := json.RawMessage(`{"event":{"kind":"requestOpened","requestId":"tool","class":"tool","subject":` + subject + `}}`)
+		if event, err := ProjectStableRequest("devin", opening); err != nil || event.Kind != "error" {
+			t.Fatalf("unsupported Devin tool: %+v %v", event, err)
+		}
+	}
+	emptyInput := json.RawMessage(`{"event":{"kind":"requestOpened","requestId":"empty","class":"input","subject":{"requestedSchema":{"type":"object","properties":{}}}}}`)
+	if event, err := ProjectStableRequest("devin", emptyInput); err != nil || event.Kind != "userInputRequested" || string(event.Payload) != `{"questions":[],"requestId":"empty"}` || len(event.InputSchema) == 0 {
+		t.Fatalf("empty Devin input: %+v %v", event, err)
+	}
+	fallbackQuestions := stableGenericInputQuestions(json.RawMessage(`[{"id":"q","header":"H","question":"Q"},{"id":"invalid"}]`))
+	if len(fallbackQuestions) != 0 {
+		t.Fatalf("invalid fallback list was partially accepted: %+v", fallbackQuestions)
 	}
 }
 

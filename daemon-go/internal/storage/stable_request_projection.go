@@ -39,6 +39,11 @@ type stableInputQuestion struct {
 	MultiSelect bool                `json:"multiSelect"`
 }
 
+func stableToolBridgeError() StableRequestEvent {
+	payload, _ := json.Marshal("provider tool is waiting for the unqualified product bridge")
+	return StableRequestEvent{Kind: "error", Payload: payload}
+}
+
 // ProjectStableRestoredRequests translates reconciled, already-applied
 // openings in their original sequence order. A failure returns no partial
 // presentation; the caller must apply policy before publishing any events.
@@ -81,10 +86,11 @@ func ProjectStableRequest(provider string, opening json.RawMessage) (StableReque
 	if provider == "codex" {
 		projected, err := projectStableCodexRequest(*requestID, subject)
 		if err != nil && class == "tool" {
-			payload, _ := json.Marshal("provider tool is waiting for the unqualified product bridge")
-			return StableRequestEvent{Kind: "error", Payload: payload}, nil
+			return stableToolBridgeError(), nil
 		}
-		return projected, err
+		if err == nil || class != "input" {
+			return projected, err
+		}
 	}
 	if provider == "devin" {
 		if _, exists := subject["toolCall"]; exists {
@@ -99,6 +105,9 @@ func ProjectStableRequest(provider string, opening json.RawMessage) (StableReque
 			}
 			var rawOptions []json.RawMessage
 			if json.Unmarshal(subject["options"], &rawOptions) != nil || rawOptions == nil {
+				if class == "tool" {
+					return stableToolBridgeError(), nil
+				}
 				return result, errors.New("invalid Devin approval options")
 			}
 			options := []stablePermissionOption{}
@@ -170,8 +179,68 @@ func ProjectStableRequest(provider string, opening json.RawMessage) (StableReque
 			}
 		}
 	}
+	if class == "tool" {
+		return stableToolBridgeError(), nil
+	}
+	if class == "input" {
+		questions := stableGenericInputQuestions(subject["questions"])
+		result.Kind = "userInputRequested"
+		result.Payload, _ = json.Marshal(map[string]any{"requestId": *requestID, "questions": questions})
+		result.InputSchema = append(json.RawMessage(nil), subject["requestedSchema"]...)
+		return result, nil
+	}
 	// The generic fallback is ported separately; do not lose or invent options.
 	return result, errors.New("runtime request projection is not yet supported")
+}
+
+// Rust deserializes the complete fallback list or presents no questions.
+func stableGenericInputQuestions(raw json.RawMessage) []stableInputQuestion {
+	empty := []stableInputQuestion{}
+	var entries []json.RawMessage
+	if json.Unmarshal(raw, &entries) != nil || entries == nil {
+		return empty
+	}
+	questions := make([]stableInputQuestion, 0, len(entries))
+	for _, rawEntry := range entries {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(rawEntry, &fields) != nil || fields == nil {
+			return empty
+		}
+		var q stableInputQuestion
+		for name, dst := range map[string]*string{"id": &q.ID, "header": &q.Header, "question": &q.Question} {
+			var value *string
+			if json.Unmarshal(fields[name], &value) != nil || value == nil {
+				return empty
+			}
+			*dst = *value
+		}
+		q.Options = []stableInputOption{}
+		if options, ok := fields["options"]; ok {
+			var rawOptions []json.RawMessage
+			if json.Unmarshal(options, &rawOptions) != nil || rawOptions == nil {
+				return empty
+			}
+			for _, rawOption := range rawOptions {
+				var option struct {
+					Label       *string `json:"label"`
+					Description *string `json:"description"`
+				}
+				if json.Unmarshal(rawOption, &option) != nil || option.Label == nil {
+					return empty
+				}
+				q.Options = append(q.Options, stableInputOption{Label: *option.Label, Description: option.Description})
+			}
+		}
+		if multi, ok := fields["multiSelect"]; ok {
+			var value *bool
+			if json.Unmarshal(multi, &value) != nil || value == nil {
+				return empty
+			}
+			q.MultiSelect = *value
+		}
+		questions = append(questions, q)
+	}
+	return questions
 }
 
 // projectStableCodexRequest mirrors the stable adapter's native request
