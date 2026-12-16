@@ -52,8 +52,12 @@ type ManagedStableAttachment struct {
 	resourceCandidateCleanup func(string, string) error
 	resourceOwner            any
 	resourceAnchor           uint32
+	resourceRetired          bool
 	freshAdmission           bool
 }
+
+// RuntimeManager returns the immutable manager that owns this attachment.
+func (a *ManagedStableAttachment) RuntimeManager() *StableRuntimeManager { return a.manager }
 
 // SwitchRecoveryPending means this attachment is only usable for replay and retirement.
 func (a *ManagedStableAttachment) SwitchRecoveryPending() bool {
@@ -81,6 +85,12 @@ func (m *StableRuntimeManager) Reattach(ctx context.Context, taskID, root, crede
 func (m *StableRuntimeManager) reattachLocked(ctx context.Context, id, root, credential string, hello runtimeipc.ClientHello, opts *StableAdmissionOptions) (*ManagedStableAttachment, error) {
 	if m.attachments[id] != nil {
 		return nil, errors.New("stable runtime task is already attached")
+	}
+	if removed, err := m.live.SessionRemoved(id); err != nil || removed {
+		if err != nil {
+			return nil, err
+		}
+		return nil, ErrSessionRemoved
 	}
 	conn, err := m.live.db.Conn(ctx)
 	if err != nil {

@@ -181,6 +181,32 @@ func TestTaskStateSaveGateFencesRuntimeAndRetiresAfterCommit(t *testing.T) {
 	}
 }
 
+func TestRemovalPathsRequireOneResourceManager(t *testing.T) {
+	const task = "00000000-0000-4000-8000-000000000031"
+	hub, err := transport.NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := storage.NewLiveSessions(nil)
+	first := storage.NewStableRuntimeManager(live, nil)
+	second := storage.NewStableRuntimeManager(live, nil)
+	b := &StableRuntimeBackend{Hub: hub, Sessions: live, Start: &StableStartConfig{Manager: first}, ResourceManager: second}
+	called := false
+	commit := func() error { called = true; return nil }
+	if err := b.RetireRuntimeSet([]string{task}, commit); err == nil || called {
+		t.Fatal("task removal bypassed conflicting resource managers")
+	}
+	if err := b.WithTaskStateSave(func(_ map[string]string, save func([]string, func() error) error) error {
+		return save([]string{task}, commit)
+	}); err == nil || called {
+		t.Fatal("task-state cascade bypassed conflicting resource managers")
+	}
+	b.ResourceManager = first
+	if err := b.RetireRuntimeSet([]string{task}, commit); err != nil || !called {
+		t.Fatalf("coordinated task removal: %v", err)
+	}
+}
+
 func TestRetirementFencesReplacementAndPreservesRoutesOnFailure(t *testing.T) {
 	const task = "00000000-0000-4000-8000-000000000001"
 	const runtime = "00000000-0000-4000-8000-000000000002"

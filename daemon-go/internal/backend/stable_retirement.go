@@ -6,6 +6,7 @@ import (
 	"errors"
 	"sort"
 
+	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
@@ -61,15 +62,15 @@ func (b *StableRuntimeBackend) WithTaskStateSave(run func(map[string]string, fun
 			}
 			unique[normalized] = struct{}{}
 		}
-		if err := commit(); err != nil {
-			return err
-		}
-		committed = true
 		removed := make([]string, 0, len(unique))
 		for id := range unique {
 			removed = append(removed, id)
 		}
 		sort.Strings(removed)
+		if err := b.commitTaskRemoval(removed, commit); err != nil {
+			return err
+		}
+		committed = true
 		b.mu.Lock()
 		for _, id := range removed {
 			route := routes[id]
@@ -107,7 +108,48 @@ func (b *StableRuntimeBackend) WithTaskStateSave(run func(map[string]string, fun
 // the controller; stopping a host session is a separate explicit operation.
 // commit must not call back into the runtime backend.
 func (b *StableRuntimeBackend) RetireRuntimeSet(tasks []string, commit func() error) error {
-	return b.retireRuntimeSet(tasks, commit, false)
+	return b.retireRuntimeSet(tasks, func() error { return b.commitTaskRemoval(tasks, commit) }, false)
+}
+
+// commitTaskRemoval runs under the route/lifecycle gates. A manager may also
+// own an attached runtime without a desktop route, so callers configuring one
+// must supply it through Start or ResourceManager.
+func (b *StableRuntimeBackend) commitTaskRemoval(tasks []string, commit func() error) error {
+	if commit == nil {
+		return errors.New("task removal commit is unavailable")
+	}
+	manager := b.ResourceManager
+	if b.Start != nil && b.Start.Manager != nil {
+		if manager != nil && manager != b.Start.Manager {
+			return errors.New("resource managers disagree")
+		}
+		manager = b.Start.Manager
+	}
+	b.mu.Lock()
+	for _, task := range tasks {
+		id, err := wireuuid.Normalize(task)
+		if err != nil {
+			b.mu.Unlock()
+			return err
+		}
+		if route := b.routes[id]; route != nil {
+			if owner, ok := route.owner.(interface {
+				RuntimeManager() *storage.StableRuntimeManager
+			}); ok {
+				current := owner.RuntimeManager()
+				if current == nil || (manager != nil && manager != current) {
+					b.mu.Unlock()
+					return errors.New("resource managers disagree")
+				}
+				manager = current
+			}
+		}
+	}
+	b.mu.Unlock()
+	if manager == nil {
+		return commit()
+	}
+	return manager.WithTaskResourceRemoval(tasks, commit)
 }
 
 func (b *StableRuntimeBackend) retireRuntimeSet(tasks []string, commit func() error, notify bool) error {

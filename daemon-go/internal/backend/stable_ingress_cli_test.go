@@ -186,6 +186,44 @@ func TestStableIngressCLIThroughGoScratch(t *testing.T) {
 	if _, err := attachment.StartIngressService(ctx, runtime, execute); err == nil {
 		t.Fatal("duplicate ingress worker accepted")
 	}
+	// A failed tree deletion must wait for an in-flight agent resource call and
+	// leave the live owner usable. The attachment deliberately has no UI route.
+	hub, err := transport.NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	removalBackend := &StableRuntimeBackend{Hub: hub, Sessions: live, ResourceManager: manager}
+	if _, err = db.ExecContext(ctx, `CREATE TRIGGER fail_resource_task_delete BEFORE DELETE ON sessions BEGIN SELECT RAISE(ABORT,'injected'); END`); err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, releaseRemovalLease, err := manager.LeaseResourceOwner(ctx, fixtureID, runtime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	removalStarted, removalDone := make(chan struct{}), make(chan error, 1)
+	go func() {
+		close(removalStarted)
+		removalDone <- removalBackend.RemoveSessionTreeAndDetachRuntimes(ctx, fixtureID)
+	}()
+	<-removalStarted
+	select {
+	case err = <-removalDone:
+		releaseRemovalLease()
+		t.Fatalf("task removal passed an in-flight resource operation: %v", err)
+	case <-time.After(30 * time.Millisecond):
+	}
+	releaseRemovalLease()
+	if err = <-removalDone; err == nil || !strings.Contains(err.Error(), "injected") {
+		t.Fatalf("failed task removal: %v", err)
+	}
+	if _, err = db.ExecContext(ctx, `DROP TRIGGER fail_resource_task_delete`); err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, verifyLease, err := manager.LeaseResourceOwner(ctx, fixtureID, runtime)
+	if err != nil {
+		t.Fatalf("failed deletion retired the resource owner: %v", err)
+	}
+	verifyLease()
 	defer attachment.Close()
 	cliHome := t.TempDir()
 	runCLI := func(requestID, name string) []byte {

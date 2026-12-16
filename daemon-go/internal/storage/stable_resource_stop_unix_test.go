@@ -307,7 +307,34 @@ func TestManagedResourceLifecycleRecoversStopBeforeServing(t *testing.T) {
 	if _, err = leased.Operate(resourcebroker.Operation{Action: "acquire", ID: lastID, Resources: resourcebroker.ResourceSet{NativeBuilds: 1}, Purpose: "unscoped", HolderPID: uint32(os.Getpid()), WaitSeconds: 60}); err != nil {
 		t.Fatal(err)
 	}
+	injected := errors.New("removal failed")
+	started, finished := make(chan struct{}), make(chan error, 1)
+	go func() {
+		close(started)
+		finished <- manager.WithTaskResourceRemoval([]string{row.SessionID}, func() error { return injected })
+	}()
+	<-started
+	select {
+	case e := <-finished:
+		t.Fatalf("removal passed the in-flight resource operation: %v", e)
+	case <-time.After(30 * time.Millisecond):
+	}
 	release()
+	if err = <-finished; !errors.Is(err, injected) {
+		t.Fatalf("failed removal: %v", err)
+	}
+	_, _, _, release, err = manager.LeaseResourceOwner(ctx, row.SessionID, runtimeID)
+	if err != nil {
+		t.Fatalf("failed removal retired resource owner: %v", err)
+	}
+	release()
+	if err = manager.WithTaskResourceRemoval([]string{row.SessionID, row.SessionID}, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, release, err = manager.LeaseResourceOwner(ctx, row.SessionID, runtimeID); err == nil {
+		release()
+		t.Fatal("committed removal left resource owner active")
+	}
 	insert(6, "terminated", "")
 	if processed, err := ProcessNextStableResourceLifecycle(ctx, conn, row, broker.CancelScope, broker.CancelPrepared); err != nil || !processed {
 		t.Fatalf("termination cleanup: %v", err)

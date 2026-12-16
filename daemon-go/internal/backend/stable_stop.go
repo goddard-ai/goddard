@@ -38,13 +38,16 @@ type StableRuntimeBackend struct {
 	Plans       *storage.PlanDeliveryStore
 	Projectless *storage.ProjectlessStore
 	Start       *StableStartConfig
-	Labels      storage.StopLabels
-	Fallback    transport.RequestBackend
-	Now         func() uint64
-	NewID       func() (string, error)
-	lifecycle   sync.RWMutex
-	mu          sync.Mutex
-	routes      map[string]*stableStopRoute
+	// ResourceManager coordinates removals with any separately attached owner.
+	// When Start is configured its manager supplies the same coordination.
+	ResourceManager *storage.StableRuntimeManager
+	Labels          storage.StopLabels
+	Fallback        transport.RequestBackend
+	Now             func() uint64
+	NewID           func() (string, error)
+	lifecycle       sync.RWMutex
+	mu              sync.Mutex
+	routes          map[string]*stableStopRoute
 }
 
 // StableStopBackend retains the earlier experimental name.

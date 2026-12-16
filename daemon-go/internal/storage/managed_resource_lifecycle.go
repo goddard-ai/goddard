@@ -47,7 +47,7 @@ func (a *ManagedStableAttachment) EnableResourceLifecycle(ctx context.Context, c
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.closed || a.manager == nil || a.attachment == nil {
+	if a.closed || a.resourceRetired || a.manager == nil || a.attachment == nil {
 		return errors.New("stable runtime attachment is closed")
 	}
 	a.manager.mu.Lock()

@@ -23,7 +23,7 @@ func (a *ManagedStableAttachment) EnableFreshResourceOwner(ctx context.Context, 
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.closed || a.manager == nil || a.attachment == nil || !a.freshAdmission || a.ingress != nil || len(a.submissions) != 0 || a.resourceCleanup != nil || a.resourceOwner != nil {
+	if a.closed || a.resourceRetired || a.manager == nil || a.attachment == nil || !a.freshAdmission || a.ingress != nil || len(a.submissions) != 0 || a.resourceCleanup != nil || a.resourceOwner != nil {
 		return errors.New("fresh resource admission is unavailable")
 	}
 	a.manager.mu.Lock()
@@ -70,7 +70,7 @@ func (a *ManagedStableAttachment) BindResourceOwner(broker *resourcebroker.Broke
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.closed || a.manager == nil || a.attachment == nil || a.resourceCleanup == nil || a.resourceCandidateCleanup == nil {
+	if a.closed || a.resourceRetired || a.manager == nil || a.attachment == nil || a.resourceCleanup == nil || a.resourceCandidateCleanup == nil {
 		return errors.New("resource lifecycle is unavailable")
 	}
 	a.manager.mu.Lock()
@@ -110,7 +110,7 @@ func (m *StableRuntimeManager) LeaseResourceOwner(ctx context.Context, taskID, r
 	if err = ctx.Err(); err != nil {
 		return fail(err)
 	}
-	if a.closed || a.manager != m || a.attachment == nil || a.ingressRuntime != runtime || a.resourceCleanup == nil || a.resourceCandidateCleanup == nil {
+	if a.closed || a.resourceRetired || a.manager != m || a.attachment == nil || a.ingressRuntime != runtime || a.resourceCleanup == nil || a.resourceCandidateCleanup == nil {
 		return fail(errors.New("resource owner is unavailable"))
 	}
 	m.mu.Lock()
