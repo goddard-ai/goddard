@@ -119,41 +119,55 @@ func sessionBaselineInTransaction(ctx context.Context, conn *sql.Conn, id string
 // this returned session, coordinate live in-memory state and own the daemon
 // data-directory lock; a separate or older session snapshot is not safe input.
 func LoadSessionForUpdate(ctx context.Context, conn *sql.Conn, skeleton map[string]json.RawMessage) (map[string]json.RawMessage, *SessionWriteBaseline, error) {
+	hydrated, _, baseline, err := loadSessionForUpdate(ctx, conn, skeleton)
+	return hydrated, baseline, err
+}
+
+// loadSessionForUpdate also captures the columns used for the eventual write
+// within the same SQLite snapshot as the hydrated detail and baseline.
+func loadSessionForUpdate(ctx context.Context, conn *sql.Conn, skeleton map[string]json.RawMessage) (map[string]json.RawMessage, SessionColumns, *SessionWriteBaseline, error) {
 	id, err := sessionID(skeleton)
 	if err != nil {
-		return nil, nil, err
+		return nil, SessionColumns{}, nil, err
 	}
 	if _, err = conn.ExecContext(ctx, "BEGIN"); err != nil {
-		return nil, nil, err
+		return nil, SessionColumns{}, nil, err
 	}
 	defer conn.ExecContext(context.Background(), "ROLLBACK")
 	rows, err := loadDetailRowsInTransaction(ctx, conn, id)
 	if err != nil {
-		return nil, nil, err
+		return nil, SessionColumns{}, nil, err
 	}
 	if rows == nil {
-		return nil, nil, sql.ErrNoRows
+		return nil, SessionColumns{}, nil, sql.ErrNoRows
+	}
+	columns, err := querySessionColumns(ctx, conn, id)
+	if err != nil {
+		return nil, SessionColumns{}, nil, err
+	}
+	if len(columns) != 1 {
+		return nil, SessionColumns{}, nil, sql.ErrNoRows
 	}
 	baseline, err := sessionBaselineInTransaction(ctx, conn, id)
 	if err != nil {
-		return nil, nil, err
+		return nil, SessionColumns{}, nil, err
 	}
 	restored, err := RestoreDetailText(rows)
 	if err != nil {
-		return nil, nil, err
+		return nil, SessionColumns{}, nil, err
 	}
 	detail, err := decodeDetailFields(restored)
 	if err != nil {
-		return nil, nil, err
+		return nil, SessionColumns{}, nil, err
 	}
 	hydrated, err := mergeSessionDetail(skeleton, detail, DecodeStoredMessages(rows.Messages))
 	if err != nil {
-		return nil, nil, err
+		return nil, SessionColumns{}, nil, err
 	}
 	if _, err = conn.ExecContext(ctx, "COMMIT"); err != nil {
-		return nil, nil, err
+		return nil, SessionColumns{}, nil, err
 	}
-	return hydrated, baseline, nil
+	return hydrated, columns[0], baseline, nil
 }
 
 // preserveTerminalCheckpoints carries forward durable completed checkpoints on

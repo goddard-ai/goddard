@@ -633,24 +633,8 @@ func TestTranscriptWindowFlushesTrackedLiveUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	skeleton, err := live.Get(fixtureID)
+	hydrated, columns, err := live.BeginSessionUpdate(ctx, fixtureID)
 	if err != nil {
-		t.Fatal(err)
-	}
-	conn, err := db.Conn(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	hydrated, baseline, err := storage.LoadSessionForUpdate(ctx, conn, skeleton)
-	_ = conn.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = live.Put(hydrated); err != nil {
-		t.Fatal(err)
-	}
-	columns := storage.SessionColumns{ID: fixtureID, ProjectID: fixtureProject, Title: "Task", Provider: "codex", Status: "idle", CreatedAt: 1, UpdatedAt: 2}
-	if err = live.TrackSessionForUpdate(hydrated, columns, baseline); err != nil {
 		t.Fatal(err)
 	}
 	candidate := make(map[string]json.RawMessage, len(hydrated))

@@ -47,9 +47,30 @@ func TestLiveUpdateFlushRetriesAndFencesConcurrentChanges(t *testing.T) {
 	encoded, _ := json.Marshal(sk)
 	var skeleton sessionFields
 	_ = json.Unmarshal(encoded, &skeleton)
+	cold := NewLiveSessions(db)
+	modifiedSkeleton := cloneSession(skeleton)
+	modifiedSkeleton["title"] = json.RawMessage(`"unsaved title"`)
+	if err = cold.Put(modifiedSkeleton); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = cold.BeginSessionUpdate(ctx, columns.ID); !errors.Is(err, ErrSessionWriteConflict) {
+		t.Fatalf("accepted unsaved cold metadata: %v", err)
+	}
 	hydrated, baseline, err := LoadSessionForUpdate(ctx, conn, skeleton)
 	if err != nil {
 		t.Fatal(err)
+	}
+	diverged := NewLiveSessions(db)
+	liveOnly := cloneSession(hydrated)
+	liveOnly["messages"] = json.RawMessage(`[{"id":"00000000-0000-4000-8000-000000000003","role":"user","content":"unsaved","created_at":3,"streaming":false}]`)
+	if err = diverged.Put(liveOnly); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = diverged.BeginSessionUpdate(ctx, columns.ID); !errors.Is(err, ErrSessionWriteConflict) {
+		t.Fatalf("overwrote live detail: %v", err)
+	}
+	if got, err := diverged.Get(columns.ID); err != nil || !strings.Contains(string(got["messages"]), "unsaved") {
+		t.Fatalf("lost live detail: %s %v", got["messages"], err)
 	}
 	live := NewLiveSessions(db)
 	if err = live.Put(hydrated); err != nil {
