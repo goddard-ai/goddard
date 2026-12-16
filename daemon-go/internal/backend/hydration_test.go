@@ -134,7 +134,12 @@ func TestHydrationBackendOverWebSocketMatchesRust(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dispatcher := &transport.Dispatcher{Hub: hub, Cache: &transport.ResponseCache{}, Backend: backend}
+	var defaultCWD string
+	var projectlessRoot *string
+	catalogBackend := &CatalogBackend{Prepare: func(context.Context) error { return nil }, Snapshot: func(context.Context) (CatalogSnapshot, error) {
+		return CatalogSnapshot{Projects: catalog.Projects, Sessions: []map[string]json.RawMessage{skeleton}, DefaultCWD: defaultCWD, ProjectlessRoot: projectlessRoot}, nil
+	}, Fallback: backend}
+	dispatcher := &transport.Dispatcher{Hub: hub, Cache: &transport.ResponseCache{}, Backend: catalogBackend}
 	connection := &transport.ExperimentalConnection{Dispatcher: dispatcher, Runtime: transport.NewRuntimeQueues(dispatcher)}
 	server := httptest.NewServer(&transport.Server{ProtocolVersion: 21, PrimaryToken: "fixture-token", Pair: func(context.Context, string) transport.PairDecision { return transport.PairDecision{} }, Handle: connection.Handle})
 	defer server.Close()
@@ -172,6 +177,17 @@ func TestHydrationBackendOverWebSocketMatchesRust(t *testing.T) {
 	}
 	rust := openFixtureClient(t, address)
 	defer rust.Close()
+	expectedCatalog := requestCatalog(t, rust, "00000000-0000-4000-8000-000000000020")
+	payload := expectedCatalog["payload"].(map[string]any)
+	defaultCWD = payload["defaultCwd"].(string)
+	if value, ok := payload["projectlessRoot"].(string); ok {
+		projectlessRoot = &value
+	}
+	actualCatalog := requestCatalog(t, candidate, "00000000-0000-4000-8000-000000000020")
+	if !reflect.DeepEqual(expectedCatalog, actualCatalog) {
+		t.Fatalf("Rust catalog %+v Go catalog %+v", expectedCatalog, actualCatalog)
+	}
+
 	for i, id := range []string{fixtureID, "00000000-0000-4000-8000-000000000099"} {
 		requestID := fmt.Sprintf("00000000-0000-4000-8000-%012d", i+10)
 		expected := requestHydration(t, rust, id, requestID)
@@ -223,5 +239,21 @@ func TestHydrationBackendScopeProjectionAndDelegation(t *testing.T) {
 	backend.Projection = nil
 	if _, err := backend.Handle(context.Background(), request, ""); err == nil {
 		t.Fatal("missing Boss projection accepted")
+	}
+}
+
+func requestCatalog(t *testing.T, conn *websocket.Conn, requestID string) map[string]any {
+	t.Helper()
+	if err := conn.WriteJSON(map[string]any{"type": "request", "requestId": requestID, "sessionId": fixtureID, "runtimeId": fixtureID, "command": map[string]any{"type": "loadTaskState"}}); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		var response map[string]any
+		if err := conn.ReadJSON(&response); err != nil {
+			t.Fatal(err)
+		}
+		if response["type"] == "response" {
+			return response["outcome"].(map[string]any)
+		}
 	}
 }
