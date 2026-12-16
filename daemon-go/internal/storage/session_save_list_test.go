@@ -335,4 +335,88 @@ func TestSessionListSaveMatchesRust(t *testing.T) {
 			t.Errorf("managed %s: Rust=%v Go=%v", key, actual, want)
 		}
 	}
+	fresh := cloneSession(old)
+	fresh["id"] = json.RawMessage(`"00000000-0000-4000-8000-000000000090"`)
+	fresh["title"] = json.RawMessage(`"new task"`)
+	fresh["created_at"] = json.RawMessage(`45`)
+	fresh["updated_at"] = json.RawMessage(`46`)
+	fresh["metadata_revision"] = json.RawMessage(`4`)
+	fresh["history_generation"] = json.RawMessage(`2`)
+	fresh["messages"] = json.RawMessage(`[{"id":"00000000-0000-4000-8000-000000000091","role":"user","content":"new work","created_at":45,"streaming":false}]`)
+	delete(fresh, "queued_messages")
+	newSave, err := prepareNewSessionSave(fresh)
+	if err != nil || newSave == nil || newSave.write == nil {
+		t.Fatalf("Go new session: %+v %v", newSave, err)
+	}
+	payload = send("00000000-0000-4000-8000-000000000018", map[string]any{"type": "saveTaskState", "projects": []any{}, "liveSessionIds": []any{}, "sessions": []any{fresh}})
+	if rows = payload["sessions"].([]any); len(rows) != 1 {
+		t.Fatalf("Rust new session: %+v", payload)
+	}
+	goDB, goConn := sqliteConn(t, filepath.Join(t.TempDir(), "app.db"))
+	defer goDB.Close()
+	defer goConn.Close()
+	if _, err := ApplyMigrations(context.Background(), goConn, repositoryMigrations(t)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := goConn.ExecContext(context.Background(), "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	if err := newSave.write.Write(context.Background(), goConn); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := goConn.ExecContext(context.Background(), "COMMIT"); err != nil {
+		t.Fatal(err)
+	}
+	rustDB, rustConn := sqliteConn(t, filepath.Join(root, "app.db"))
+	defer rustDB.Close()
+	defer rustConn.Close()
+	const newID = "00000000-0000-4000-8000-000000000090"
+	rustRows, err := querySessionColumns(context.Background(), rustConn, newID)
+	if err != nil || len(rustRows) != 1 {
+		t.Fatalf("Rust new columns: %+v %v", rustRows, err)
+	}
+	goRows, err := querySessionColumns(context.Background(), goConn, newID)
+	if err != nil || len(goRows) != 1 {
+		t.Fatalf("Go new columns: %+v %v", goRows, err)
+	}
+	rustProjection, err := ProjectSession(rustRows[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	goProjection, err := ProjectSession(goRows[0])
+	if err != nil || !reflect.DeepEqual(rustProjection, goProjection) {
+		t.Fatalf("new session projection: Rust=%+v Go=%+v error=%v", rustProjection, goProjection, err)
+	}
+	encodedProjection, err := json.Marshal(goProjection)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var goSkeleton sessionFields
+	if err := json.Unmarshal(encodedProjection, &goSkeleton); err != nil {
+		t.Fatal(err)
+	}
+	goDetail, err := HydrateStoredSession(context.Background(), goConn, goSkeleton)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encodedRust, err := json.Marshal(rows[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rustDetail sessionFields
+	if err := json.Unmarshal(encodedRust, &rustDetail); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"id", "title", "metadata_revision", "history_generation", "messages", "turns", "transcript_blocks"} {
+		var actual, want any
+		if err := json.Unmarshal(rustDetail[key], &actual); err != nil {
+			t.Fatalf("Rust new detail %s: %v", key, err)
+		}
+		if err := json.Unmarshal(goDetail[key], &want); err != nil {
+			t.Fatalf("Go new detail %s: %v", key, err)
+		}
+		if !reflect.DeepEqual(actual, want) {
+			t.Errorf("new detail %s: Rust=%v Go=%v", key, actual, want)
+		}
+	}
 }
