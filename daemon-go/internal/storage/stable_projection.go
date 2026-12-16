@@ -13,7 +13,7 @@ import (
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
-// ProjectStableTextPage applies the currently ported runtime lifecycle and text events
+// ProjectStableTextPage applies supported runtime lifecycle, request, and text events
 // to a detached hydrated session. Unsupported event kinds and native object
 // deltas fail so their page cannot be acknowledged as applied. Devin ACP text
 // chunks are supported; other native payloads still need their own projector. Callers must
@@ -26,7 +26,11 @@ func ProjectStableTextPage(columns SessionColumns, session map[string]json.RawMe
 
 // StableProjectionState belongs to one live attachment. Publish the returned
 // state only with the committed session; discard it on a failed checkpoint.
-type StableProjectionState struct{ PendingReasoningNewlines uint64 }
+type StableProjectionState struct {
+	PendingReasoningNewlines uint64
+	RequestThrough           uint64
+	UnansweredRequests       map[string]bool
+}
 
 // ProjectStablePage additionally handles Devin reasoning and carries the
 // Rust forwarder's newline state across pages.
@@ -92,11 +96,11 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 		emit(kind, payload, true)
 	}
 	for _, raw := range events {
-		fields, err := strictFields(raw, "event")
+		fields, err := strictFields(raw, "event", "sequence")
 		if err != nil {
 			return columns, nil, err
 		}
-		body, err := strictFields(fields["event"], "kind", "delta", "result", "detail", "reason", "bytes")
+		body, err := strictFields(fields["event"], "kind", "delta", "result", "detail", "reason", "bytes", "requestId")
 		if err != nil {
 			return columns, nil, err
 		}
@@ -104,6 +108,38 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 		case "sessionLive":
 			emit("connected", nil, true)
 			continue
+		case "requestOpened":
+			var seq uint64
+			if len(fields["sequence"]) > 0 && json.Unmarshal(fields["sequence"], &seq) != nil {
+				return columns, nil, errors.New("invalid runtime request sequence")
+			}
+			var id *string
+			if json.Unmarshal(body["requestId"], &id) != nil || id == nil {
+				return columns, nil, errors.New("invalid runtime request identity")
+			}
+			if projection != nil && seq > 0 && seq <= projection.RequestThrough && !projection.UnansweredRequests[*id] {
+				continue
+			}
+			request, err := ProjectStableRequest(columns.Provider, raw)
+			if err != nil {
+				return columns, nil, err
+			}
+			if stopped {
+				continue
+			}
+			if emitted != nil {
+				*emitted = append(*emitted, StableDriverEvent{Kind: request.Kind, Payload: request.Payload, Replayable: true})
+			}
+			columns.Status = "waiting"
+			candidate["status"], _ = json.Marshal(columns.Status)
+			columns.UpdatedAt = nowSeconds
+			candidate["updated_at"], _ = json.Marshal(nowSeconds)
+		case "requestAnswered":
+			var id *string
+			if json.Unmarshal(body["requestId"], &id) != nil || id == nil {
+				return columns, nil, errors.New("invalid runtime request identity")
+			}
+			emit("requestSettled", map[string]any{"requestId": *id}, true)
 		case "turnStarted":
 			if projection != nil {
 				projection.PendingReasoningNewlines = 0

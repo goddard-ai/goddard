@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
+	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
@@ -55,6 +56,18 @@ func (b *StableRuntimeBackend) StartRuntimeEvents(ctx context.Context, taskID, r
 	waiter, err := owner.OpenEventWaiter(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if restorer, ok := route.owner.(interface {
+		TakeRestoredRequests() ([]storage.StableRequestEvent, error)
+	}); ok {
+		events, err := restorer.TakeRestoredRequests()
+		if err != nil {
+			_ = waiter.Close()
+			return nil, err
+		}
+		for _, event := range events {
+			b.Hub.Emit(task, runtime, transport.DriverEvent{Kind: event.Kind, Payload: event.Payload}, true)
+		}
 	}
 	pumpCtx, cancel := context.WithCancel(ctx)
 	pump := &runtimeEventPump{cancel: cancel}

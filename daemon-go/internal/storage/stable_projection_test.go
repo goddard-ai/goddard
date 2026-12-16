@@ -214,3 +214,34 @@ func TestStableSettlementSnapshotsCaptureEachEventBoundary(t *testing.T) {
 		t.Fatalf("unneeded snapshots: %+v %v", emitted, err)
 	}
 }
+
+func TestStableReplaySuppressesSettledRequestOpenings(t *testing.T) {
+	session := map[string]json.RawMessage{"turns": json.RawMessage(`[]`), "messages": json.RawMessage(`[]`), "transcript_blocks": json.RawMessage(`[]`), "status": json.RawMessage(`"working"`)}
+	opening := json.RawMessage(`{"sequence":5,"event":{"kind":"requestOpened","requestId":"r","class":"approval","subject":{"toolCall":{"title":"Run"},"options":[{"optionId":"yes","name":"Allow","kind":"allow_once"}]}}}`)
+	answer := json.RawMessage(`{"sequence":6,"event":{"kind":"requestAnswered","requestId":"r"}}`)
+	id := func() (string, error) { return "00000000-0000-4000-8000-000000000001", nil }
+	for _, tc := range []struct {
+		name           string
+		state          StableProjectionState
+		wantPermission bool
+	}{
+		{"already answered", StableProjectionState{RequestThrough: 6, UnansweredRequests: map[string]bool{}}, false},
+		{"still unanswered", StableProjectionState{RequestThrough: 6, UnansweredRequests: map[string]bool{"r": true}}, true},
+		{"live opening", StableProjectionState{RequestThrough: 4}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var emitted []StableDriverEvent
+			columns, _, err := projectStablePage(SessionColumns{Provider: "devin", Status: "working"}, session, []json.RawMessage{opening, answer}, 5, 5000, id, &tc.state, &emitted, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := 1
+			if tc.wantPermission {
+				want = 2
+			}
+			if len(emitted) != want || emitted[len(emitted)-1].Kind != "requestSettled" || (tc.wantPermission && (emitted[0].Kind != "permission" || columns.Status != "waiting")) || (!tc.wantPermission && columns.Status != "working") {
+				t.Fatalf("replay: %+v %+v", columns, emitted)
+			}
+		})
+	}
+}

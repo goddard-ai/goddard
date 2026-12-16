@@ -17,12 +17,13 @@ type StablePendingReader interface {
 }
 
 // StablePendingRequests separates openings to restore immediately from those
-// expected in replay. Through and Unanswered let a future event bridge suppress
-// historical openings that were answered or belong to a finished turn.
+// expected in replay. Through and Unanswered suppress historical openings
+// that were answered or belong to a finished turn.
 type StablePendingRequests struct {
 	Through    uint64
 	Unanswered map[string]bool
 	Restore    []json.RawMessage
+	Openings   map[string]json.RawMessage
 }
 
 // ReconcileStablePendingRequests fetches original openings, never answers them.
@@ -53,7 +54,7 @@ func ReconcileStablePendingRequests(ctx context.Context, host StablePendingReade
 		raw json.RawMessage
 	}
 	var restore []opening
-	result := StablePendingRequests{Through: highWater, Unanswered: make(map[string]bool)}
+	result := StablePendingRequests{Through: highWater, Unanswered: make(map[string]bool), Openings: make(map[string]json.RawMessage)}
 	seen := make(map[string]bool, len(requestIDs))
 	for _, id := range requestIDs {
 		if seen[id] {
@@ -121,6 +122,7 @@ func ReconcileStablePendingRequests(ctx context.Context, host StablePendingReade
 			}
 		}
 		result.Unanswered[id] = true
+		result.Openings[id] = append(json.RawMessage(nil), snapshot.Opened...)
 		if *seq <= row.AppliedSeq {
 			restore = append(restore, opening{*seq, append(json.RawMessage(nil), snapshot.Opened...)})
 		}

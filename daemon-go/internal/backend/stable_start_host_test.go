@@ -40,6 +40,21 @@ func TestStableStartWebSocketAdmitsAndSupervisesRustRuntime(t *testing.T) {
 	if err = cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	replies := bufio.NewReader(out)
+	inject := func(event any) {
+		t.Helper()
+		payload, e := json.Marshal(map[string]any{"sessionId": "00000000-0000-4000-8000-000000000042", "event": event})
+		if e != nil {
+			t.Fatal(e)
+		}
+		if _, e = fmt.Fprintln(in, string(payload)); e != nil {
+			t.Fatal(e)
+		}
+		line, e := replies.ReadString('\n')
+		if e != nil || strings.TrimSpace(line) != `{"accepted":true}` {
+			t.Fatalf("fixture injection: %q %v", line, e)
+		}
+	}
 	type socket struct {
 		path string
 		info os.FileInfo
@@ -122,6 +137,7 @@ func TestStableStartWebSocketAdmitsAndSupervisesRustRuntime(t *testing.T) {
 	}
 	const runtime = "00000000-0000-4000-8000-000000000042"
 	opts := map[string]any{"provider": "devin", "binary": "", "cwd": t.TempDir(), "mode": "ask", "computerUseEnabled": false}
+	var observed []map[string]any
 	send := func(id, runtimeID string, command map[string]any) map[string]any {
 		t.Helper()
 		if e := client.WriteJSON(map[string]any{"type": "request", "requestId": id, "sessionId": fixtureID, "runtimeId": runtimeID, "command": command}); e != nil {
@@ -131,6 +147,9 @@ func TestStableStartWebSocketAdmitsAndSupervisesRustRuntime(t *testing.T) {
 			var got map[string]any
 			if e := client.ReadJSON(&got); e != nil {
 				t.Fatal(e)
+			}
+			if got["type"] == "event" {
+				observed = append(observed, got)
 			}
 			if got["type"] == "response" && got["requestId"] == id {
 				return got
@@ -155,6 +174,20 @@ func TestStableStartWebSocketAdmitsAndSupervisesRustRuntime(t *testing.T) {
 	attached := send("00000000-0000-4000-8000-000000000046", "00000000-0000-0000-0000-000000000000", map[string]any{"type": "attachSession"})
 	if attached["outcome"].(map[string]any)["payload"].(map[string]any)["runtimeId"] != runtime {
 		t.Fatalf("failed start retired runtime: %+v", attached)
+	}
+	inject(map[string]any{"kind": "requestOpened", "requestId": "approval-1", "class": "approval", "subject": map[string]any{"toolCall": map[string]any{"toolCallId": "tool-1", "title": "Run command"}, "options": []any{map[string]any{"optionId": "allow", "name": "Allow", "kind": "allow_once"}, map[string]any{"optionId": "deny", "name": "Deny", "kind": "reject_once"}}}, "deadlineMs": nil})
+	for {
+		var event map[string]any
+		if err = client.ReadJSON(&event); err != nil {
+			t.Fatal(err)
+		}
+		if event["type"] == "event" && event["event"].(map[string]any)["kind"] == "permission" {
+			break
+		}
+	}
+	var savedStatus string
+	if err = db.QueryRowContext(ctx, `SELECT status FROM sessions WHERE id=?`, fixtureID).Scan(&savedStatus); err != nil || savedStatus != "waiting" {
+		t.Fatalf("permission checkpoint: %q %v", savedStatus, err)
 	}
 	// Simulate daemon shutdown while leaving the Rust host and provider alive.
 	backend.mu.Lock()
@@ -187,10 +220,51 @@ func TestStableStartWebSocketAdmitsAndSupervisesRustRuntime(t *testing.T) {
 		t.Fatalf("mismatched policy attached: %+v", mismatch)
 	}
 	opts["mode"] = "ask"
+	observed = nil
 	restarted := send("00000000-0000-4000-8000-000000000050", nextRuntime, map[string]any{"type": "start", "options": opts})
 	if restarted["outcome"].(map[string]any)["status"] != "ok" {
 		t.Fatalf("reattach start: %+v", restarted)
 	}
+	restored := false
+	for _, event := range observed {
+		if event["event"].(map[string]any)["kind"] == "permission" {
+			restored = true
+		}
+	}
+	for !restored {
+		var event map[string]any
+		if err = client.ReadJSON(&event); err != nil {
+			t.Fatal(err)
+		}
+		if event["type"] == "event" && event["event"].(map[string]any)["kind"] == "permission" {
+			restored = true
+		}
+	}
+	answer := send("00000000-0000-4000-8000-000000000052", nextRuntime, map[string]any{"type": "respond", "requestId": "approval-1", "optionId": "allow"})
+	if answer["outcome"].(map[string]any)["status"] != "ok" {
+		t.Fatalf("approval answer: %+v", answer)
+	}
+	again := send("00000000-0000-4000-8000-000000000053", nextRuntime, map[string]any{"type": "respond", "requestId": "approval-1", "optionId": "deny"})
+	if again["outcome"].(map[string]any)["status"] != "error" {
+		t.Fatalf("duplicate answer accepted: %+v", again)
+	}
+	inject(map[string]any{"kind": "requestAnswered", "requestId": "approval-1"})
+	inject(map[string]any{"kind": "requestOpened", "requestId": "input-1", "class": "input", "subject": map[string]any{"requestedSchema": map[string]any{"properties": map[string]any{"count": map[string]any{"type": "integer", "title": "Count"}}}}, "deadlineMs": nil})
+	for {
+		var event map[string]any
+		if err = client.ReadJSON(&event); err != nil {
+			t.Fatal(err)
+		}
+		if event["type"] == "event" && event["event"].(map[string]any)["kind"] == "userInputRequested" {
+			break
+		}
+	}
+	input := send("00000000-0000-4000-8000-000000000054", nextRuntime, map[string]any{"type": "respondUserInput", "requestId": "input-1", "answers": []any{map[string]any{"questionId": "count", "answers": []string{"42"}}}})
+	if input["outcome"].(map[string]any)["status"] != "ok" {
+		t.Fatalf("input answer: %+v", input)
+	}
+	inject(map[string]any{"kind": "requestAnswered", "requestId": "input-1"})
+
 	if err = db.QueryRowContext(ctx, `SELECT runtime_session_id FROM stable_runtime_links WHERE session_id=?`, fixtureID).Scan(&hostSession); err != nil || hostSession != runtime {
 		t.Fatalf("replaced surviving host: %q %v", hostSession, err)
 	}
@@ -211,14 +285,7 @@ func TestStableStartWebSocketAdmitsAndSupervisesRustRuntime(t *testing.T) {
 	if attached["outcome"].(map[string]any)["payload"].(map[string]any)["runtimeId"] != nextRuntime {
 		t.Fatalf("reattached daemon runtime: %+v", attached)
 	}
-	payload, _ := json.Marshal(map[string]any{"sessionId": runtime, "event": map[string]any{"kind": "terminated", "reason": map[string]any{"kind": "requested"}}})
-	if _, err = fmt.Fprintln(in, string(payload)); err != nil {
-		t.Fatal(err)
-	}
-	line, err := bufio.NewReader(out).ReadString('\n')
-	if err != nil || strings.TrimSpace(line) != `{"accepted":true}` {
-		t.Fatalf("fixture injection: %q %v", line, err)
-	}
+	inject(map[string]any{"kind": "terminated", "reason": map[string]any{"kind": "requested"}})
 	select {
 	case exit := <-exits:
 		if exit.Err != nil || !exit.Terminated {

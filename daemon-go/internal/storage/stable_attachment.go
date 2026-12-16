@@ -20,7 +20,8 @@ type StableRuntimeReader interface {
 
 // StableAttachment owns the replay cursor and transient projection state for
 // one reconciled session. Managed attachments use its recovered dispatch
-// gate; pending approvals, ingress and resource claims still block attachment.
+// gate and reconcile supported pending requests. Ingress and resource claims
+// still block attachment.
 type StableAttachment struct {
 	mu       sync.Mutex
 	live     *LiveSessions
@@ -31,11 +32,12 @@ type StableAttachment struct {
 	stopped  bool
 	needsAck bool
 	gate     stableDispatchGate
+	restored []StableRequestEvent
 }
 
 // ReattachStableRuntime only attaches to an existing durable link. The caller
 // owns the task lifecycle gate and shared controller epoch; no provider is
-// admitted or replaced. Unhandled outstanding resources block attachment.
+// admitted or replaced. Unmanaged pending work and outstanding resources block attachment.
 func (s *LiveSessions) ReattachStableRuntime(ctx context.Context, host StableRuntimeReader, epoch uint64, expected StableLink) (*StableAttachment, error) {
 	return s.reattachStableRuntime(ctx, host, epoch, expected, false, nil)
 }
@@ -102,13 +104,36 @@ func (s *LiveSessions) reattachStableRuntime(ctx context.Context, host StableRun
 	}
 	var acknowledged uint64
 	var gate stableDispatchGate
-	if err = reconcileStableInventory(inventory, epoch, row, columns.Provider, &acknowledged, &gate, allowHeld); err != nil {
+	var details stableInventoryRequests
+	if err = reconcileStableInventory(inventory, epoch, row, columns.Provider, &acknowledged, &gate, allowHeld, &details); err != nil {
 		return nil, err
 	}
 	if err = validateStableLaunch(inventory, row, columns.Provider, jsonString(snapshot["runtime_mode"])); err != nil {
 		return nil, err
 	}
-	return &StableAttachment{live: s, host: host, epoch: epoch, row: row, needsAck: acknowledged < row.AppliedSeq, gate: gate}, nil
+	pending := StablePendingRequests{Through: details.HighWater, Unanswered: make(map[string]bool)}
+	var restored []StableRequestEvent
+	if len(details.RequestIDs) > 0 {
+		reader, ok := host.(StablePendingReader)
+		if !ok {
+			return nil, errors.New("pending request reader is unavailable")
+		}
+		pending, err = ReconcileStablePendingRequests(ctx, reader, epoch, row, details.HighWater, details.OpenTurns, details.RequestIDs)
+		if err != nil {
+			return nil, err
+		}
+		for _, opening := range pending.Openings {
+			if _, err = ProjectStableRequest(columns.Provider, opening); err != nil {
+				return nil, err
+			}
+		}
+		restored, err = ProjectStableRestoredRequests(columns.Provider, pending)
+		if err != nil {
+			return nil, err
+		}
+	}
+	state := StableProjectionState{RequestThrough: pending.Through, UnansweredRequests: pending.Unanswered}
+	return &StableAttachment{live: s, host: host, epoch: epoch, row: row, needsAck: acknowledged < row.AppliedSeq, gate: gate, state: state, restored: restored}, nil
 }
 
 // Poll reads one host page and commits it. Any failure permanently stops this
@@ -169,10 +194,15 @@ func (a *StableAttachment) poll(ctx context.Context, waitMS, nowSeconds, nowMill
 }
 
 func validateStableInventory(raw json.RawMessage, epoch uint64, row StableLink, provider string, ackOut *uint64) error {
-	return reconcileStableInventory(raw, epoch, row, provider, ackOut, nil, false)
+	return reconcileStableInventory(raw, epoch, row, provider, ackOut, nil, false, nil)
 }
 
-func reconcileStableInventory(raw json.RawMessage, epoch uint64, row StableLink, provider string, ackOut *uint64, gateOut *stableDispatchGate, allowHeld bool) error {
+type stableInventoryRequests struct {
+	HighWater             uint64
+	OpenTurns, RequestIDs []string
+}
+
+func reconcileStableInventory(raw json.RawMessage, epoch uint64, row StableLink, provider string, ackOut *uint64, gateOut *stableDispatchGate, allowHeld bool, details *stableInventoryRequests) error {
 	fields, err := strictFields(raw, "runtimeInstance", "epoch", "sessions")
 	if err != nil {
 		return errors.New("invalid runtime inventory")
@@ -215,12 +245,19 @@ func reconcileStableInventory(raw json.RawMessage, epoch uint64, row StableLink,
 		found = true
 		status, e := strictFields(entry["status"], "state")
 		var high, acknowledged, held *uint64
-		var pending, ingress, claims []json.RawMessage
-		var open []string
-		if e != nil || jsonString(status["state"]) != "live" || *generation != row.Generation || jsonString(entry["adapter"]) != provider || json.Unmarshal(entry["highWater"], &high) != nil || high == nil || json.Unmarshal(entry["acknowledged"], &acknowledged) != nil || acknowledged == nil || json.Unmarshal(entry["heldCommands"], &held) != nil || held == nil || json.Unmarshal(entry["pendingRequests"], &pending) != nil || pending == nil || json.Unmarshal(entry["pendingIngress"], &ingress) != nil || ingress == nil || json.Unmarshal(entry["claims"], &claims) != nil || claims == nil || json.Unmarshal(entry["openTurns"], &open) != nil || open == nil {
+		var ingress, claims, pendingRaw []json.RawMessage
+		var open, pending []string
+		if e != nil || jsonString(status["state"]) != "live" || *generation != row.Generation || jsonString(entry["adapter"]) != provider || json.Unmarshal(entry["highWater"], &high) != nil || high == nil || json.Unmarshal(entry["acknowledged"], &acknowledged) != nil || acknowledged == nil || json.Unmarshal(entry["heldCommands"], &held) != nil || held == nil || json.Unmarshal(entry["pendingRequests"], &pendingRaw) != nil || pendingRaw == nil || json.Unmarshal(entry["pendingIngress"], &ingress) != nil || ingress == nil || json.Unmarshal(entry["claims"], &claims) != nil || claims == nil || json.Unmarshal(entry["openTurns"], &open) != nil || open == nil {
 			return errors.New("runtime session requires reconciliation")
 		}
-		if *high < row.AppliedSeq || *acknowledged > row.AppliedSeq || (!allowHeld && *held != 0) || len(pending) != 0 || len(ingress) != 0 || len(claims) != 0 {
+		for _, raw := range pendingRaw {
+			var id *string
+			if json.Unmarshal(raw, &id) != nil || id == nil {
+				return errors.New("invalid pending runtime request identity")
+			}
+			pending = append(pending, *id)
+		}
+		if *high < row.AppliedSeq || *acknowledged > row.AppliedSeq || (!allowHeld && *held != 0) || (!allowHeld && len(pending) != 0) || len(ingress) != 0 || len(claims) != 0 {
 			return errors.New("runtime session has unreconciled work")
 		}
 		gate := stableDispatchGate{inherited: make(map[string]struct{}), releasePending: *held > 0}
@@ -236,6 +273,9 @@ func reconcileStableInventory(raw json.RawMessage, epoch uint64, row StableLink,
 			if gate.active == "" {
 				gate.active = turn
 			}
+		}
+		if details != nil {
+			details.HighWater, details.OpenTurns, details.RequestIDs = *high, open, pending
 		}
 		if ackOut != nil {
 			*ackOut = *acknowledged
