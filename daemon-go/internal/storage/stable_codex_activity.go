@@ -109,7 +109,7 @@ func codexMCPActivity(raw json.RawMessage, complete bool) (map[string]any, error
 	}
 	var target string
 	if kind == "fileChange" {
-		changes, err := codexMCPDirectFileChanges(item)
+		changes, err := codexMCPDirectFileChanges(item, rawItem["arguments"])
 		if err != nil {
 			return nil, err
 		}
@@ -270,9 +270,9 @@ func codexMCPActivity(raw json.RawMessage, complete bool) (map[string]any, error
 	return activity, nil
 }
 
-// Direct and array file inputs share the provider's structured change schema.
-// Mapped and recursively nested source metadata remain fenced.
-func codexMCPDirectFileChanges(item map[string]any) ([]map[string]any, error) {
+// Direct and collection file inputs share the provider's structured change
+// schema. Recursively nested source metadata remains fenced.
+func codexMCPDirectFileChanges(item map[string]any, rawArgs json.RawMessage) ([]map[string]any, error) {
 	for _, key := range []string{"changes", "fileChanges", "file_changes", "patch", "patchText", "patch_text", "diff", "unifiedDiff", "unified_diff", "path", "filePath", "file_path", "filename", "fileName", "targetFile", "target_file", "notebookPath", "notebook_path", "args", "input", "rawInput", "raw_input", "toolInput", "tool_input"} {
 		if item[key] != nil {
 			return nil, errors.New("additional Codex MCP file metadata is not yet supported")
@@ -304,9 +304,46 @@ func codexMCPDirectFileChanges(item map[string]any) ([]map[string]any, error) {
 		if !exists || collection == nil {
 			continue
 		}
+		if _, ok := collection.(map[string]any); ok {
+			var rawFields map[string]json.RawMessage
+			if json.Unmarshal(rawArgs, &rawFields) != nil {
+				return nil, errors.New("mapped Codex MCP file changes require original order")
+			}
+			entries, err := codexOrderedObjectEntries(rawFields[key])
+			if err != nil {
+				return nil, err
+			}
+			for _, entry := range entries {
+				var fields map[string]any
+				decoder := json.NewDecoder(bytes.NewReader(entry.value))
+				decoder.UseNumber()
+				if decoder.Decode(&fields) != nil || fields == nil {
+					continue
+				}
+				path, found := firstString(fields, paths...)
+				if !found {
+					path = entry.key
+				}
+				if strings.TrimSpace(path) == "" {
+					continue
+				}
+				filtered := map[string]any{"path": path}
+				for _, name := range []string{"kind", "type", "diff", "unifiedDiff", "unified_diff", "content", "structuredPatch", "structured_patch", "oldString", "old_string", "oldStr", "old_str", "oldText", "old_text", "oldContent", "old_content", "oldSource", "old_source", "newString", "new_string", "newStr", "new_str", "newText", "new_text", "newContent", "new_content", "newSource", "new_source", "edits"} {
+					if value, exists := fields[name]; exists {
+						filtered[name] = value
+					}
+				}
+				rows, err := codexMCPDirectFileChanges(map[string]any{"arguments": filtered}, nil)
+				if err != nil {
+					return nil, err
+				}
+				changes = codexMergeFileChanges(changes, rows)
+			}
+			continue
+		}
 		entries, ok := collection.([]any)
 		if !ok {
-			return nil, errors.New("mapped Codex MCP file changes are not yet supported")
+			continue
 		}
 		for _, entry := range entries {
 			fields, ok := entry.(map[string]any)
@@ -322,7 +359,7 @@ func codexMCPDirectFileChanges(item map[string]any) ([]map[string]any, error) {
 					return nil, errors.New("nested Codex MCP file metadata is not yet supported")
 				}
 			}
-			rows, err := codexMCPDirectFileChanges(map[string]any{"arguments": fields})
+			rows, err := codexMCPDirectFileChanges(map[string]any{"arguments": fields}, nil)
 			if err != nil {
 				return nil, err
 			}

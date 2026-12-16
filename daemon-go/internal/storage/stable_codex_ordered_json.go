@@ -193,3 +193,47 @@ func codexJSONLineSeparators(raw []byte) []byte {
 	}
 	return result.Bytes()
 }
+
+// Keep the first insertion position and the last value for duplicate keys,
+// matching serde_json's preserve_order map behavior.
+type codexOrderedEntry struct {
+	key   string
+	value json.RawMessage
+}
+
+func codexOrderedObjectEntries(raw json.RawMessage) ([]codexOrderedEntry, error) {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	token, err := decoder.Token()
+	if err != nil || token != json.Delim('{') {
+		return nil, errors.New("invalid ordered object")
+	}
+	var entries []codexOrderedEntry
+	positions := map[string]int{}
+	for decoder.More() {
+		token, err = decoder.Token()
+		if err != nil {
+			return nil, err
+		}
+		key, ok := token.(string)
+		if !ok {
+			return nil, errors.New("invalid ordered object")
+		}
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return nil, err
+		}
+		if i, ok := positions[key]; ok {
+			entries[i].value = value
+		} else {
+			positions[key] = len(entries)
+			entries = append(entries, codexOrderedEntry{key, value})
+		}
+	}
+	if token, err = decoder.Token(); err != nil || token != json.Delim('}') {
+		return nil, errors.New("invalid ordered object")
+	}
+	if _, err = decoder.Token(); err != io.EOF {
+		return nil, errors.New("invalid ordered object")
+	}
+	return entries, nil
+}
