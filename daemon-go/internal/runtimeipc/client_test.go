@@ -374,6 +374,16 @@ func TestControllerAgainstRustRuntimeFixture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	evidence, err := AgentEvidence(root, sessionID, *envelope.Session, prepared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = RetireAgentIngress(ctx, first, grant.Epoch, root, sessionID, prepared, evidence); err == nil {
+		t.Fatal("live agent lease was retired")
+	}
+	if _, err = os.Stat(prepared.Descriptor); err != nil {
+		t.Fatal("live agent descriptor was removed")
+	}
 	info, err = os.Stat(prepared.Descriptor)
 	if err != nil || info.Mode().Perm() != 0600 {
 		t.Fatal("descriptor was not private")

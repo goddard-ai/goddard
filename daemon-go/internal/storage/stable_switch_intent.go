@@ -15,6 +15,38 @@ type switchStopIntent struct {
 	Generation                 uint64
 }
 
+type agentRetirementEvidence struct {
+	Root       string                          `json:"root"`
+	Descriptor string                          `json:"descriptor"`
+	Evidence   runtimeipc.AgentIngressEvidence `json:"evidence"`
+}
+
+const agentRetirementSchema = `CREATE TABLE IF NOT EXISTS go_stable_agent_retirements (
+ task_id TEXT PRIMARY KEY, command_id TEXT NOT NULL, evidence_json TEXT NOT NULL)`
+
+func loadAgentRetirement(ctx context.Context, conn *sql.Conn, task, command string) (*agentRetirementEvidence, error) {
+	var exists bool
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='go_stable_agent_retirements')`).Scan(&exists); err != nil || !exists {
+		return nil, err
+	}
+	var raw, storedCommand string
+	err := conn.QueryRowContext(ctx, `SELECT command_id,evidence_json FROM go_stable_agent_retirements WHERE task_id=?`, task).Scan(&storedCommand, &raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if storedCommand != command {
+		return nil, errors.New("agent retirement command changed")
+	}
+	var proof agentRetirementEvidence
+	if json.Unmarshal([]byte(raw), &proof) != nil || proof.Root == "" || proof.Descriptor == "" || proof.Evidence.ClaimID == "" || proof.Evidence.GrantID == "" {
+		return nil, errors.New("invalid agent retirement evidence")
+	}
+	return &proof, nil
+}
+
 func loadSwitchStop(ctx context.Context, conn *sql.Conn, task string) (*switchStopIntent, error) {
 	var exists bool
 	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='go_stable_switch_stops')`).Scan(&exists); err != nil || !exists {
@@ -127,7 +159,7 @@ func switchStopCommandExists(ctx context.Context, conn *sql.Conn, first, second 
 	return collision, err
 }
 
-func insertSwitchStop(ctx context.Context, conn *sql.Conn, row StableLink, command string) error {
+func insertSwitchStop(ctx context.Context, conn *sql.Conn, row StableLink, command string, agent ...*agentRetirementEvidence) error {
 	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		return err
 	}
@@ -169,6 +201,18 @@ func insertSwitchStop(ctx context.Context, conn *sql.Conn, row StableLink, comma
 	if count != 1 {
 		return ErrSessionWriteConflict
 	}
+	if len(agent) > 0 && agent[0] != nil {
+		if _, err = conn.ExecContext(ctx, agentRetirementSchema); err != nil {
+			return err
+		}
+		raw, e := json.Marshal(agent[0])
+		if e != nil {
+			return e
+		}
+		if _, err = conn.ExecContext(ctx, `INSERT INTO go_stable_agent_retirements(task_id,command_id,evidence_json) VALUES(?,?,?)`, row.SessionID, command, string(raw)); err != nil {
+			return err
+		}
+	}
 	_, err = conn.ExecContext(ctx, "COMMIT")
 	return err
 }
@@ -184,6 +228,15 @@ func deleteSwitchStop(ctx context.Context, conn *sql.Conn, row StableLink, comma
 	}
 	if count != 1 {
 		return ErrSessionWriteConflict
+	}
+	var exists bool
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='go_stable_agent_retirements')`).Scan(&exists); err != nil {
+		return err
+	}
+	if exists {
+		if _, err := conn.ExecContext(ctx, `DELETE FROM go_stable_agent_retirements WHERE task_id=? AND command_id=?`, row.SessionID, command); err != nil {
+			return err
+		}
 	}
 	return nil
 }

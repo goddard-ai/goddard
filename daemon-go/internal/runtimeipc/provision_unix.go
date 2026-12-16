@@ -340,6 +340,91 @@ func AgentEvidence(root, task string, session SessionRef, prepared AgentProvisio
 	return AgentIngressEvidence{Session: session, ClaimID: claimID, GrantID: grantID, GrantFingerprint: sha256.Sum256(grantBytes)}, nil
 }
 
+// RetireAgentIngress reconciles a confirmed stopped generation before
+// releasing its claim and removing its descriptor. The caller must have
+// durably recorded the stop identity and expected evidence before dispatch.
+// A lost release response is reconciled by inspecting inventory on retry.
+func RetireAgentIngress(ctx context.Context, client *Client, epoch uint64, root, task string, prepared AgentProvisioning, expected AgentIngressEvidence) error {
+	if client == nil || prepared.Descriptor == "" {
+		return errors.New("agent retirement is not initialized")
+	}
+	inventory, err := client.Reconcile(ctx, epoch)
+	if err != nil {
+		return err
+	}
+	var value struct {
+		Sessions []struct {
+			Session SessionRef `json:"session"`
+			Status  struct {
+				State string `json:"state"`
+			} `json:"status"`
+			Claims []ResourceClaim `json:"claims"`
+		} `json:"sessions"`
+	}
+	if json.Unmarshal(inventory, &value) != nil || value.Sessions == nil {
+		return errors.New("invalid runtime inventory")
+	}
+	found := false
+	claimPresent := false
+	for _, session := range value.Sessions {
+		if session.Session != expected.Session {
+			continue
+		}
+		if found || session.Status.State != "terminated" || session.Claims == nil {
+			return errors.New("agent runtime termination is not confirmed")
+		}
+		found = true
+		for _, claim := range session.Claims {
+			var detail struct {
+				GrantID      string   `json:"grantId"`
+				Reservations []string `json:"reservations"`
+			}
+			if claimPresent || claim.ClaimID != expected.ClaimID || claim.Session != expected.Session || json.Unmarshal(claim.Detail, &detail) != nil || detail.GrantID != expected.GrantID || detail.Reservations == nil || len(detail.Reservations) != 0 {
+				return errors.New("agent ingress lease requires reconciliation")
+			}
+			claimPresent = true
+		}
+	}
+	if !found {
+		return errors.New("agent runtime termination is not confirmed")
+	}
+	_, statErr := os.Lstat(prepared.Descriptor)
+	missing := errors.Is(statErr, os.ErrNotExist)
+	if statErr != nil && !missing {
+		return statErr
+	}
+	if !missing {
+		evidence, e := AgentEvidence(root, task, expected.Session, prepared)
+		if e != nil || evidence != expected {
+			return errors.New("agent descriptor changed before retirement")
+		}
+	} else if claimPresent {
+		return errors.New("agent descriptor is missing while its claim remains")
+	}
+	if claimPresent {
+		if err = client.ReleaseClaim(ctx, epoch, expected.ClaimID); err != nil {
+			return err
+		}
+	}
+	if !missing {
+		if _, err = client.Reconcile(ctx, epoch); err != nil {
+			return err
+		}
+		evidence, e := AgentEvidence(root, task, expected.Session, prepared)
+		if e != nil || evidence != expected {
+			return errors.New("agent descriptor changed before retirement")
+		}
+		if err = os.Remove(prepared.Descriptor); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if dir, e := os.Open(filepath.Dir(prepared.Descriptor)); e == nil {
+			_ = dir.Sync()
+			_ = dir.Close()
+		}
+	}
+	return nil
+}
+
 // ProvisionAgentIngress issues a fresh grant after admission or restores the
 // original grant on reattachment. Ambiguous failures leave evidence in place;
 // callers must reconcile before retrying or releasing any lease.

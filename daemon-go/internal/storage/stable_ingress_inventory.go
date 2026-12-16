@@ -1,11 +1,52 @@
 package storage
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
+
+func stableInventoryAgentLaunch(raw json.RawMessage, row StableLink) (bool, error) {
+	fields, err := strictFields(raw, "sessions")
+	if err != nil {
+		return false, err
+	}
+	var sessions []json.RawMessage
+	if json.Unmarshal(fields["sessions"], &sessions) != nil || sessions == nil {
+		return false, errors.New("invalid runtime inventory")
+	}
+	for _, item := range sessions {
+		entry, err := strictFields(item, "session", "launch")
+		if err != nil {
+			return false, err
+		}
+		session, err := strictFields(entry["session"], "sessionId", "generation")
+		if err != nil {
+			return false, err
+		}
+		id, err := wireuuid.Normalize(jsonString(session["sessionId"]))
+		if err != nil {
+			return false, err
+		}
+		if id != row.RuntimeSessionID {
+			continue
+		}
+		var generation *uint64
+		if json.Unmarshal(session["generation"], &generation) != nil || generation == nil || *generation != row.Generation {
+			return false, errors.New("runtime generation changed")
+		}
+		launch, err := strictFields(entry["launch"], "agent")
+		if err != nil {
+			return false, err
+		}
+		agent := bytes.TrimSpace(launch["agent"])
+		return len(agent) != 0 && !bytes.Equal(agent, []byte("null")), nil
+	}
+	return false, errors.New("runtime session is unavailable")
+}
 
 // An attached agent surface may account only for its own recorded claim.
 // Unknown claims remain fenced; pending ingress IDs remain owned by the host

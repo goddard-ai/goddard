@@ -22,3 +22,6 @@ func ProvisionAgentIngress(context.Context, *Client, uint64, string, string, Ses
 func AgentEvidence(string, string, SessionRef, AgentProvisioning) (AgentIngressEvidence, error) {
 	return AgentIngressEvidence{}, errors.New("agent ingress provisioning is unavailable on this platform")
 }
+func RetireAgentIngress(context.Context, *Client, uint64, string, string, AgentProvisioning, AgentIngressEvidence) error {
+	return errors.New("agent ingress retirement is unavailable on this platform")
+}

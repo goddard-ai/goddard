@@ -36,6 +36,8 @@ type StableAttachment struct {
 	restoredOpenings              []json.RawMessage
 	initialConfigurationConfirmed bool
 	agentEvidence                 *runtimeipc.AgentIngressEvidence
+	agentRoot                     string
+	agentPrepared                 *runtimeipc.AgentProvisioning
 }
 
 // ReattachStableRuntime only attaches to an existing durable link. The caller

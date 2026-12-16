@@ -184,9 +184,6 @@ func TestStableIngressCLIThroughGoScratch(t *testing.T) {
 	if again := runCLI(firstRequest, "fixtures"); string(again) != string(output) || backend.calls.Load() != 1 {
 		t.Fatalf("CLI replay changed result or executed again: calls=%d", backend.calls.Load())
 	}
-	if _, err := attachment.StopProviderSessionForSwitch(ctx, "10000000-0000-4000-8000-000000000004"); err == nil {
-		t.Fatal("provider switch retired an unhandled agent lease")
-	}
 	if _, err := os.Stat(launch.Agent.Env["GODDARD_RUNTIME_INGRESS"]); err != nil {
 		t.Fatal("agent descriptor was lost", err)
 	}
@@ -269,10 +266,110 @@ func TestStableIngressCLIThroughGoScratch(t *testing.T) {
 	if strings.TrimSpace(string(newOutput)) != "path: "+filepath.Join(scratchRoot, "scratch", fixtureID, "after") || backend.calls.Load() != 2 {
 		t.Fatal("reattached CLI did not execute new request")
 	}
+	for i := 0; i < 20; i++ {
+		page, err := reattached.Poll(ctx, 0, 10, 10000, func() (string, error) { return "10000000-0000-4000-8000-000000000099", nil })
+		if err != nil {
+			t.Fatalf("drain before stop: %v", err)
+		}
+		if !page.Committed {
+			break
+		}
+		if i == 19 {
+			t.Fatal("runtime did not drain")
+		}
+	}
+	if _, err = db.ExecContext(ctx, `CREATE TRIGGER fail_agent_link_retirement BEFORE DELETE ON stable_runtime_links BEGIN SELECT RAISE(FAIL,'injected'); END`); err != nil {
+		t.Fatal(err)
+	}
+	stopReceipt, stopErr := reattached.StopProviderSessionForSwitch(ctx, "10000000-0000-4000-8000-000000000007")
+	if stopErr == nil || !strings.Contains(string(stopReceipt.Disposition), `"kind":"completed"`) {
+		t.Fatalf("injected retirement failure: %v", stopErr)
+	}
+	if _, err = os.Lstat(descriptorPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("confirmed stop left the agent descriptor")
+	}
+	var proofCount int
+	if err = db.QueryRowContext(ctx, `SELECT count(*) FROM go_stable_agent_retirements WHERE task_id=?`, fixtureID).Scan(&proofCount); err != nil || proofCount != 1 {
+		t.Fatal("failed retirement lost recovery evidence")
+	}
 	if err = reattached.Close(); err != nil {
 		t.Fatal(err)
 	}
 	if err = <-done2; !errors.Is(err, context.Canceled) {
 		t.Fatalf("reattached service did not stop: %v", err)
+	}
+	if _, err = db.ExecContext(ctx, `DROP TRIGGER fail_agent_link_retirement`); err != nil {
+		t.Fatal(err)
+	}
+	live3, err := storage.LoadLiveSessions(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry3 := &runtimeipc.ControllerRegistry{}
+	manager3 := storage.NewStableRuntimeManager(live3, registry3)
+	recovered, didReattach, err := manager3.StartOrReattach(ctx, fixtureID, "10000000-0000-4000-8000-000000000008", root, identity.Controller, runtimeipc.CurrentHello(), opts, 3)
+	if err != nil || !didReattach || !recovered.SwitchRecoveryPending() {
+		t.Fatalf("stopped agent retirement recovery: %v", err)
+	}
+	defer recovered.Close()
+	if err = recovered.ReplayStoppedProviderSwitch(ctx, 11, 11000, func() (string, error) { return "10000000-0000-4000-8000-000000000098", nil }, func([]storage.StableDriverEvent) {}); !errors.Is(err, storage.ErrSwitchReplayChanged) {
+		t.Fatalf("stopped agent replay: %v", err)
+	}
+	if err = db.QueryRowContext(ctx, `SELECT count(*) FROM go_stable_agent_retirements WHERE task_id=?`, fixtureID).Scan(&proofCount); err != nil || proofCount != 0 {
+		t.Fatal("completed retirement retained recovery evidence")
+	}
+	// A released claim with the original descriptor still present represents a
+	// lost release response. Reconciliation may finish cleanup without issuing
+	// a second release or deleting unrelated evidence.
+	owner3, err := registry3.Get(ctx, root, identity.Controller, runtimeipc.CurrentHello())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream3, err := owner3.OpenStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream3.Close()
+	const separateRuntime = "10000000-0000-4000-8000-000000000010"
+	separateRef := runtimeipc.SessionRef{SessionID: separateRuntime, Generation: 1}
+	action := json.RawMessage(`{"op":"admitSession","sessionId":"` + separateRuntime + `","adapter":"codex","launch":{"binary":"/fixture/codex","cwd":"/tmp","approvalPolicy":"untrusted","sandbox":"read-only"},"requested":{"provider":"codex","options":null}}`)
+	if _, err = owner3.Execute(ctx, "10000000-0000-4000-8000-000000000011", nil, action); err != nil {
+		t.Fatal(err)
+	}
+	separate, err := runtimeipc.PrepareAgentIngress(root, filepath.Join(t.TempDir(), "agent"), agentBinary, fixtureID, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = runtimeipc.ProvisionAgentIngress(ctx, stream3, owner3.Grant().Epoch, root, fixtureID, separateRef, separate, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	evidence, err := runtimeipc.AgentEvidence(root, fixtureID, separateRef, separate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = owner3.Execute(ctx, "10000000-0000-4000-8000-000000000012", &separateRef, json.RawMessage(`{"op":"stopSession"}`)); err != nil {
+		t.Fatal(err)
+	}
+	backup := separate.Descriptor + ".fixture-backup"
+	if err = os.Rename(separate.Descriptor, backup); err != nil {
+		t.Fatal(err)
+	}
+	if err = runtimeipc.RetireAgentIngress(ctx, stream3, owner3.Grant().Epoch, root, fixtureID, separate, evidence); err == nil {
+		t.Fatal("missing descriptor allowed claim retirement")
+	}
+	if err = os.Rename(backup, separate.Descriptor); err != nil {
+		t.Fatal(err)
+	}
+	if err = stream3.ReleaseClaim(ctx, owner3.Grant().Epoch, evidence.ClaimID); err != nil {
+		t.Fatal(err)
+	}
+	if err = runtimeipc.RetireAgentIngress(ctx, stream3, owner3.Grant().Epoch, root, fixtureID, separate, evidence); err != nil {
+		t.Fatalf("reconcile lost release response: %v", err)
+	}
+	if err = runtimeipc.RetireAgentIngress(ctx, stream3, owner3.Grant().Epoch, root, fixtureID, separate, evidence); err != nil {
+		t.Fatalf("repeat confirmed cleanup: %v", err)
+	}
+	if _, err = os.Lstat(separate.Descriptor); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("reconciled descriptor remains")
 	}
 }

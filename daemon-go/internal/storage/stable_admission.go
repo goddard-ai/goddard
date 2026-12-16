@@ -109,8 +109,8 @@ func sameOptionalString(a, b *string) bool {
 // supplies a unique attempt ID, used for both runtime session and command.
 // Before contacting the host it writes an existing-schema applying fence; any
 // ambiguous failure leaves that fence for explicit reconciliation. The manager
-// supports explicitly provisioned agent ingress; lease retirement remains
-// fenced. Boss tasks and other runtime owners are unsupported.
+// supports explicitly provisioned agent ingress and confirmed-stop retirement.
+// Boss tasks and other runtime owners are unsupported.
 func (m *StableRuntimeManager) Admit(ctx context.Context, taskID, attemptID, root, credential string, hello runtimeipc.ClientHello, opts StableAdmissionOptions, now uint64) (*ManagedStableAttachment, error) {
 	if m == nil || m.live == nil || m.live.db == nil || m.controllers == nil {
 		return nil, errors.New("stable runtime manager is not initialized")
@@ -303,6 +303,10 @@ func (m *StableRuntimeManager) admitLocked(ctx context.Context, id, attempt, roo
 	if err != nil {
 		_ = stream.Close()
 		return nil, err
+	}
+	if opts.agentPrepared != nil {
+		attachment.agentRoot = root
+		attachment.agentPrepared = opts.agentPrepared
 	}
 	initial := cloneStableSessionOptions(StableSessionOptions{Provider: opts.Provider, Mode: opts.Mode, Model: opts.Model, ReasoningEffort: opts.ReasoningEffort})
 	handle := &ManagedStableAttachment{manager: m, taskID: id, stream: stream, attachment: attachment, owner: owner, appliedOptions: &initial}

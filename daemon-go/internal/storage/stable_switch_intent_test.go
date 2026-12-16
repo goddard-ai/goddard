@@ -54,6 +54,44 @@ func TestPendingSwitchStopFencesReplacementAndKeepsOriginalIdentity(t *testing.T
 	}
 }
 
+func TestAgentStopEvidenceIsAtomicWithStopIntent(t *testing.T) {
+	ctx := context.Background()
+	_, conn := sqliteConn(t, filepath.Join(t.TempDir(), "app.db"))
+	if _, err := ApplyMigrations(ctx, conn, repositoryMigrations(t)); err != nil {
+		t.Fatal(err)
+	}
+	row := StableLink{SessionID: "00000000-0000-4000-8000-000000000001", Namespace: "test", RuntimeSessionID: "00000000-0000-4000-8000-000000000002", RuntimeInstance: "00000000-0000-4000-8000-000000000003", Generation: 1, Status: "live"}
+	if err := SaveStableLink(ctx, conn, row); err != nil {
+		t.Fatal(err)
+	}
+	proof := &agentRetirementEvidence{Root: "/private/runtime", Descriptor: "/private/agent/ingress.json", Evidence: runtimeipc.AgentIngressEvidence{Session: runtimeipc.SessionRef{SessionID: row.RuntimeSessionID, Generation: 1}, ClaimID: "00000000-0000-4000-8000-000000000006", GrantID: "00000000-0000-4000-8000-000000000007"}}
+	if _, err := conn.ExecContext(ctx, agentRetirementSchema); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, `CREATE TRIGGER fail_agent_proof BEFORE INSERT ON go_stable_agent_retirements BEGIN SELECT RAISE(FAIL,'injected'); END`); err != nil {
+		t.Fatal(err)
+	}
+	const command = "00000000-0000-4000-8000-000000000004"
+	if err := insertSwitchStop(ctx, conn, row, command, proof); err == nil {
+		t.Fatal("failed evidence insert accepted")
+	}
+	if err := ensureNoPendingSwitchStop(ctx, conn, row.SessionID); err != nil {
+		t.Fatal("failed transaction retained stop")
+	}
+	if _, err := conn.ExecContext(ctx, `DROP TRIGGER fail_agent_proof`); err != nil {
+		t.Fatal(err)
+	}
+	if err := insertSwitchStop(ctx, conn, row, command, proof); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadAgentRetirement(ctx, conn, row.SessionID, "00000000-0000-4000-8000-000000000005"); err == nil {
+		t.Fatal("foreign stop identity accepted")
+	}
+	if restored, err := loadAgentRetirement(ctx, conn, row.SessionID, command); err != nil || restored == nil || *restored != *proof {
+		t.Fatal("stop evidence did not survive")
+	}
+}
+
 func TestCompletedStopRequiresMatchingValidReceipt(t *testing.T) {
 	const id = "00000000-0000-4000-8000-000000000004"
 	for _, tc := range []struct {

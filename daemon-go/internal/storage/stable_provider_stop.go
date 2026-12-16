@@ -19,8 +19,8 @@ var ErrSwitchReplayPending = errors.New("stopped runtime has events requiring re
 // provider switch. Only a terminal completed receipt permits link removal.
 // The caller owns the task lifecycle gate and must finish the switch and route
 // retirement; this method does not alter the task or silently retry a new ID.
-// Agent-bearing attachments remain fenced until their durable ingress claim
-// and descriptor can be retired after confirmed termination.
+// Agent leases are retired only after confirmed termination, with durable
+// evidence retained across a lost release response.
 func (a *ManagedStableAttachment) StopProviderSessionForSwitch(ctx context.Context, commandID string) (runtimeipc.CommandReceipt, error) {
 	var empty runtimeipc.CommandReceipt
 	commandID, err := wireuuid.Normalize(commandID)
@@ -44,8 +44,12 @@ func (a *ManagedStableAttachment) StopProviderSessionForSwitch(ctx context.Conte
 	if attachment.stopped || attachment.live == nil || attachment.live.db == nil {
 		return empty, errors.New("stable runtime attachment is stopped")
 	}
+	var agent *agentRetirementEvidence
 	if attachment.agentEvidence != nil {
-		return empty, errors.New("agent ingress lease retirement is not yet supported")
+		if attachment.agentPrepared == nil || attachment.agentRoot == "" || a.stream == nil {
+			return empty, errors.New("agent ingress retirement evidence is unavailable")
+		}
+		agent = &agentRetirementEvidence{Root: attachment.agentRoot, Descriptor: attachment.agentPrepared.Descriptor, Evidence: *attachment.agentEvidence}
 	}
 	attachment.live.writeMu.Lock()
 	defer attachment.live.writeMu.Unlock()
@@ -86,7 +90,7 @@ func (a *ManagedStableAttachment) StopProviderSessionForSwitch(ctx context.Conte
 	if len(page.Events) != 0 || page.HighWater != row.AppliedSeq {
 		return empty, errors.New("runtime events must be applied before switching providers")
 	}
-	if err = insertSwitchStop(ctx, conn, *row, commandID); err != nil {
+	if err = insertSwitchStop(ctx, conn, *row, commandID, agent); err != nil {
 		return empty, err
 	}
 	ref := &runtimeipc.SessionRef{SessionID: row.RuntimeSessionID, Generation: row.Generation}
@@ -118,7 +122,7 @@ func (a *ManagedStableAttachment) StopProviderSessionForSwitch(ctx context.Conte
 	if idErr != nil || actual != commandID || parseErr != nil || !validTerminal || kind != "completed" {
 		if idErr != nil || actual != commandID || parseErr != nil || (!validRejection && !validTerminal) {
 			attachment.stopped = true
-		} else if err = deleteSwitchStop(context.WithoutCancel(ctx), conn, *row, commandID); err != nil {
+		} else if err = clearRefusedSwitchStop(context.WithoutCancel(ctx), conn, *row, switchStopIntent{Command: commandID, Instance: row.RuntimeInstance, Session: row.RuntimeSessionID, Generation: row.Generation}); err != nil {
 			attachment.stopped = true
 			return receipt, err
 		}
@@ -128,6 +132,13 @@ func (a *ManagedStableAttachment) StopProviderSessionForSwitch(ctx context.Conte
 	// if a storage error leaves the durable link requiring reconciliation.
 	attachment.stopped = true
 	a.switchStopCommand = commandID
+	if agent != nil {
+		prepared := runtimeipc.AgentProvisioning{Descriptor: agent.Descriptor}
+		if err = runtimeipc.RetireAgentIngress(context.WithoutCancel(ctx), a.stream, attachment.epoch, agent.Root, a.taskID, prepared, agent.Evidence); err != nil {
+			return receipt, errors.New("agent ingress lease retirement requires reconciliation")
+		}
+		attachment.agentEvidence = nil
+	}
 	// A confirmed stop drains the provider's intake before recording its final
 	// requested-termination event. Retire the link only if that is the sole
 	// event produced since the durable cursor; any other event still needs replay.

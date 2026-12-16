@@ -83,8 +83,12 @@ func (m *StableRuntimeManager) reattachLocked(ctx context.Context, id, root, cre
 	}
 	row, err := LoadStableLink(ctx, conn, id)
 	var stopIntent *switchStopIntent
+	var agentStop *agentRetirementEvidence
 	if err == nil {
 		stopIntent, err = loadSwitchStop(ctx, conn, id)
+	}
+	if err == nil && stopIntent != nil {
+		agentStop, err = loadAgentRetirement(ctx, conn, id, stopIntent.Command)
 	}
 	_ = conn.Close()
 	if err != nil {
@@ -121,10 +125,33 @@ func (m *StableRuntimeManager) reattachLocked(ctx context.Context, id, root, cre
 			return nil, errors.New("provider stop requires reconciliation")
 		}
 	}
+	if agentStop != nil {
+		sref := runtimeipc.SessionRef{SessionID: row.RuntimeSessionID, Generation: row.Generation}
+		if agentStop.Root != root || agentStop.Evidence.Session != sref {
+			_ = stream.Close()
+			return nil, errors.New("agent retirement owner changed")
+		}
+		if stopCompleted {
+			if err = runtimeipc.RetireAgentIngress(ctx, stream, owner.Grant().Epoch, root, id, runtimeipc.AgentProvisioning{Descriptor: agentStop.Descriptor}, agentStop.Evidence); err != nil {
+				_ = stream.Close()
+				return nil, errors.New("agent ingress lease retirement requires reconciliation")
+			}
+		}
+	} else if stopCompleted {
+		inventory, e := stream.Reconcile(ctx, owner.Grant().Epoch)
+		if e != nil {
+			_ = stream.Close()
+			return nil, e
+		}
+		if hasAgent, e := stableInventoryAgentLaunch(inventory, *row); e != nil || hasAgent {
+			_ = stream.Close()
+			return nil, errors.New("agent retirement evidence is unavailable")
+		}
+	}
 	var prepared *runtimeipc.AgentProvisioning
 	var agentEvidence *runtimeipc.AgentIngressEvidence
 	if opts != nil && opts.AgentLaunch != nil {
-		if !opts.Agent || stopIntent != nil {
+		if !opts.Agent || (stopIntent != nil && agentStop == nil) {
 			_ = stream.Close()
 			return nil, errors.New("agent ingress attachment requires reconciliation")
 		}
@@ -137,20 +164,22 @@ func (m *StableRuntimeManager) reattachLocked(ctx context.Context, id, root, cre
 		copy := *opts
 		copy.agentPrepared = prepared
 		opts = &copy
-		sref := runtimeipc.SessionRef{SessionID: row.RuntimeSessionID, Generation: row.Generation}
-		evidence, e := runtimeipc.AgentEvidence(root, id, sref, p)
-		if e != nil {
-			_ = stream.Close()
-			return nil, e
+		if !stopCompleted {
+			sref := runtimeipc.SessionRef{SessionID: row.RuntimeSessionID, Generation: row.Generation}
+			evidence, e := runtimeipc.AgentEvidence(root, id, sref, p)
+			if e != nil {
+				_ = stream.Close()
+				return nil, e
+			}
+			agentEvidence = &evidence
 		}
-		agentEvidence = &evidence
 	}
 	attachment, err := m.live.reattachStableRuntimeForRecovery(ctx, stream, owner.Grant().Epoch, *row, !stopCompleted, opts, stopCompleted, agentEvidence)
 	if err != nil {
 		_ = stream.Close()
 		return nil, err
 	}
-	if prepared != nil {
+	if prepared != nil && !stopCompleted {
 		sref := runtimeipc.SessionRef{SessionID: row.RuntimeSessionID, Generation: row.Generation}
 		if err = runtimeipc.ProvisionAgentIngress(ctx, stream, owner.Grant().Epoch, root, id, sref, *prepared, nil, true); err != nil {
 			_ = stream.Close()
@@ -161,6 +190,8 @@ func (m *StableRuntimeManager) reattachLocked(ctx context.Context, id, root, cre
 			_ = stream.Close()
 			return nil, errors.New("agent ingress evidence changed during attachment")
 		}
+		attachment.agentRoot = root
+		attachment.agentPrepared = prepared
 	}
 	if stopIntent != nil && !stopCompleted {
 		m.live.writeMu.Lock()
