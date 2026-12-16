@@ -120,6 +120,14 @@ func projectCodexText(raw json.RawMessage, state *StableProjectionState) (codexD
 			out.kind = "activity"
 			return out, nil
 		}
+		if jsonString(item["type"]) == "fileChange" {
+			out.activity, err = codexFileChangeActivity(params["item"], method == "item/completed")
+			if err != nil {
+				return out, err
+			}
+			out.kind = "activity"
+			return out, nil
+		}
 		if jsonString(item["type"]) == "commandExecution" {
 			out.kind, out.command, out.complete = "command", params["item"], method == "item/completed"
 			return out, nil
