@@ -294,16 +294,24 @@ func (s *LiveSessions) FlushSessions(ctx context.Context, sessionKeys []string) 
 // sessions remain available. The host must validate command-specific authority,
 // metadata rules, and cross-service effects before calling this method.
 func (s *LiveSessions) ApplySessionUpdates(ctx context.Context, changes []LiveSessionChange) error {
+	return s.ApplySessionChanges(ctx, changes, nil)
+}
+
+// ApplySessionChanges atomically commits updates and removes tracked sessions.
+// Each removal is an expected live snapshot; callers must validate the complete
+// removal set and perform runtime, terminal, and other service cleanup.
+func (s *LiveSessions) ApplySessionChanges(ctx context.Context, changes []LiveSessionChange, removals []map[string]json.RawMessage) error {
 	type item struct {
 		id       string
 		change   LiveSessionChange
+		remove   bool
 		track    *liveUpdate
 		baseline SessionWriteBaseline
 		prepared *ExistingSessionWrite
 		next     *SessionWriteBaseline
 	}
-	items := make([]item, 0, len(changes))
-	seen := make(map[string]bool, len(changes))
+	items := make([]item, 0, len(changes)+len(removals))
+	seen := make(map[string]bool, len(changes)+len(removals))
 	for _, change := range changes {
 		id, err := sessionID(change.Expected)
 		if err != nil {
@@ -321,6 +329,17 @@ func (s *LiveSessions) ApplySessionUpdates(ctx context.Context, changes []LiveSe
 		change.Candidate = cloneSession(change.Candidate)
 		change.Columns = cloneColumns(change.Columns)
 		items = append(items, item{id: id, change: change})
+	}
+	for _, snapshot := range removals {
+		id, err := sessionID(snapshot)
+		if err != nil {
+			return err
+		}
+		if seen[id] {
+			return errors.New("duplicate session in update batch")
+		}
+		seen[id] = true
+		items = append(items, item{id: id, remove: true, change: LiveSessionChange{Expected: cloneSession(snapshot)}})
 	}
 	if len(items) == 0 {
 		return nil
@@ -353,6 +372,9 @@ func (s *LiveSessions) ApplySessionUpdates(ctx context.Context, changes []LiveSe
 	}
 	for i := range items {
 		v := &items[i]
+		if v.remove {
+			continue
+		}
 		var err error
 		v.prepared, err = PrepareExistingSessionWrite(v.change.Columns, v.change.Candidate, &v.baseline)
 		if err != nil {
@@ -370,6 +392,32 @@ func (s *LiveSessions) ApplySessionUpdates(ctx context.Context, changes []LiveSe
 	defer conn.ExecContext(context.Background(), "ROLLBACK")
 	for i := range items {
 		v := &items[i]
+		if v.remove {
+			current, checkErr := sessionBaselineInTransaction(ctx, conn, v.id)
+			if errors.Is(checkErr, sql.ErrNoRows) {
+				return ErrSessionWriteConflict
+			}
+			if checkErr != nil {
+				return checkErr
+			}
+			if current.digest != v.baseline.digest {
+				return ErrSessionWriteConflict
+			}
+			for _, query := range []string{
+				`DELETE FROM sessions WHERE id=?`,
+				`DELETE FROM session_details WHERE session_id=?`,
+				`DELETE FROM messages WHERE session_id=?`,
+				`DELETE FROM transcript_entries WHERE session_id=?`,
+				`DELETE FROM transcript_payloads WHERE session_id=?`,
+				`DELETE FROM transcript_turns WHERE session_id=?`,
+				`DELETE FROM transcript_heads WHERE session_id=?`,
+			} {
+				if _, err = conn.ExecContext(ctx, query, v.id); err != nil {
+					return err
+				}
+			}
+			continue
+		}
 		if err = v.prepared.Write(ctx, conn); err != nil {
 			return err
 		}
@@ -382,12 +430,28 @@ func (s *LiveSessions) ApplySessionUpdates(ctx context.Context, changes []LiveSe
 		return err
 	}
 	s.mu.Lock()
+	removed := make(map[string]bool, len(removals))
 	for _, v := range items {
+		if v.remove {
+			delete(s.sessions, v.id)
+			delete(s.updates, v.id)
+			removed[v.id] = true
+			continue
+		}
 		s.sessions[v.id] = v.prepared.Session()
 		v.track.baseline = v.next
 		v.track.columns = v.change.Columns
 		v.track.version++
 		v.track.dirty = false
+	}
+	if len(removed) > 0 {
+		order := s.order[:0]
+		for _, id := range s.order {
+			if !removed[id] {
+				order = append(order, id)
+			}
+		}
+		s.order = order
 	}
 	s.mu.Unlock()
 	return nil

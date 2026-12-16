@@ -333,4 +333,54 @@ func TestLiveUpdateBatchIsAtomic(t *testing.T) {
 			t.Fatalf("committed state missing: %s %v", got["messages"], err)
 		}
 	}
+	parent, _ := live.Get(columns[0].ID)
+	child, _ := live.Get(columns[1].ID)
+	candidate := cloneSession(parent)
+	candidate["messages"] = json.RawMessage(strings.Replace(string(parent["messages"]), `"committed"`, `"parent updated"`, 1))
+	parentChange := []LiveSessionChange{{Expected: parent, Candidate: candidate, Columns: columns[0]}}
+	if err = live.ApplySessionChanges(ctx, parentChange, []map[string]json.RawMessage{parent}); err == nil {
+		t.Fatal("accepted update and deletion of same session")
+	}
+	if _, err = conn.ExecContext(ctx, `UPDATE transcript_entries SET fingerprint=fingerprint+1 WHERE session_id=?`, columns[1].ID); err != nil {
+		t.Fatal(err)
+	}
+	if err = live.ApplySessionChanges(ctx, parentChange, []map[string]json.RawMessage{child}); !errors.Is(err, ErrSessionWriteConflict) {
+		t.Fatalf("stale deletion was not fenced: %v", err)
+	}
+	if _, err = conn.ExecContext(ctx, `UPDATE transcript_entries SET fingerprint=fingerprint-1 WHERE session_id=?`, columns[1].ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.ExecContext(ctx, `CREATE TRIGGER reject_removal BEFORE DELETE ON transcript_entries WHEN OLD.session_id='00000000-0000-4000-8000-000000000002' BEGIN SELECT RAISE(ABORT,'injected'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err = live.ApplySessionChanges(ctx, parentChange, []map[string]json.RawMessage{child}); err == nil {
+		t.Fatal("expected removal failure")
+	}
+	if err = conn.QueryRowContext(ctx, `SELECT count(*) FROM messages WHERE content='parent updated'`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("partial update: %d %v", count, err)
+	}
+	if current, _ := live.Get(columns[1].ID); current == nil {
+		t.Fatal("failed deletion removed live child")
+	}
+	if _, err = conn.ExecContext(ctx, `DROP TRIGGER reject_removal`); err != nil {
+		t.Fatal(err)
+	}
+	if err = live.ApplySessionChanges(ctx, parentChange, []map[string]json.RawMessage{child}); err != nil {
+		t.Fatal(err)
+	}
+	if current, _ := live.Get(columns[1].ID); current != nil {
+		t.Fatal("deleted child remains live")
+	}
+	for _, table := range []string{"sessions", "session_details", "messages", "transcript_entries", "transcript_payloads", "transcript_turns", "transcript_heads"} {
+		key := "session_id"
+		if table == "sessions" {
+			key = "id"
+		}
+		if err = conn.QueryRowContext(ctx, "SELECT count(*) FROM "+table+" WHERE "+key+"=?", columns[1].ID).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("orphan in %s: %d %v", table, count, err)
+		}
+	}
+	if err = conn.QueryRowContext(ctx, `SELECT count(*) FROM messages WHERE content='parent updated'`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("parent update: %d %v", count, err)
+	}
 }
