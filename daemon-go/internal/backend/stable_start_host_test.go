@@ -308,6 +308,47 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 		t.Fatalf("input answer: %+v", input)
 	}
 	inject(map[string]any{"kind": "requestAnswered", "requestId": "input-1"})
+	if provider == "codex" {
+		const hostTurn = "00000000-0000-4000-8000-000000000056"
+		inject(map[string]any{"kind": "turnStarted", "turnId": hostTurn, "deliveryId": "00000000-0000-4000-8000-000000000057"})
+		native := func(method string, params map[string]any) {
+			params["threadId"] = "thread-1"
+			inject(map[string]any{"kind": "turnDelta", "turnId": hostTurn, "delta": map[string]any{"method": method, "params": params}})
+		}
+		native("turn/started", map[string]any{"turn": map[string]any{"id": "native-turn"}})
+		native("item/agentMessage/delta", map[string]any{"turnId": "native-turn", "itemId": "a", "delta": "alpha"})
+		native("item/agentMessage/delta", map[string]any{"turnId": "native-turn", "itemId": "b", "delta": "beta"})
+		native("item/reasoning/textDelta", map[string]any{"turnId": "native-turn", "itemId": "r", "contentIndex": 0, "delta": "first"})
+		native("item/reasoning/textDelta", map[string]any{"turnId": "native-turn", "itemId": "r", "contentIndex": 1, "delta": "second"})
+		inject(map[string]any{"kind": "turnCompleted", "turnId": hostTurn, "result": map[string]any{"status": "done"}})
+		var textParts, reasoningParts []string
+		for {
+			var event map[string]any
+			if err = client.ReadJSON(&event); err != nil {
+				t.Fatal(err)
+			}
+			if event["type"] != "event" {
+				continue
+			}
+			wire := event["event"].(map[string]any)
+			switch wire["kind"] {
+			case "textDelta":
+				textParts = append(textParts, wire["payload"].(string))
+			case "reasoningDelta":
+				reasoningParts = append(reasoningParts, wire["payload"].(string))
+			case "turnFinished":
+				if strings.Join(textParts, "") != "alpha\n\nbeta" || strings.Join(reasoningParts, "") != "first\n\nsecond" {
+					t.Fatalf("native stream: text=%q reasoning=%q", textParts, reasoningParts)
+				}
+				var count int
+				if err = db.QueryRowContext(ctx, `SELECT count(*) FROM messages WHERE session_id=? AND content=?`, fixtureID, "alpha\n\nbeta").Scan(&count); err != nil || count != 1 {
+					t.Fatalf("native transcript: count=%d err=%v", count, err)
+				}
+				goto codexFinished
+			}
+		}
+	codexFinished:
+	}
 
 	if err = db.QueryRowContext(ctx, `SELECT runtime_session_id FROM stable_runtime_links WHERE session_id=?`, fixtureID).Scan(&hostSession); err != nil || hostSession != runtime {
 		t.Fatalf("replaced surviving host: %q %v", hostSession, err)

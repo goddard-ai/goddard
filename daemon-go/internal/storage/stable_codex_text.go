@@ -1,0 +1,120 @@
+package storage
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"strings"
+)
+
+type codexDelta struct {
+	kind, text string
+	boundary   bool
+}
+
+// projectCodexText handles the native stream shapes whose full transcript
+// effects are implemented. Other methods fail closed instead of being acked.
+func projectCodexText(raw json.RawMessage, state *StableProjectionState) (codexDelta, error) {
+	var out codexDelta
+	if state == nil {
+		return out, errors.New("Codex native projection requires attachment state")
+	}
+	fields, err := strictFields(raw, "id", "method", "params")
+	if err != nil {
+		return out, err
+	}
+	if _, ok := fields["id"]; ok {
+		return out, errors.New("unsupported Codex native request event")
+	}
+	method := jsonString(fields["method"])
+	if !strings.HasPrefix(method, "turn/") && !strings.HasPrefix(method, "item/") {
+		return out, errors.New("unsupported Codex native notification")
+	}
+	params, err := strictFields(fields["params"], "threadId", "turnId", "turn", "itemId", "item", "delta", "summaryIndex", "contentIndex")
+	if err != nil {
+		return out, errors.New("invalid Codex native notification")
+	}
+	var thread *string
+	if json.Unmarshal(params["threadId"], &thread) != nil || thread == nil || state.CodexThread == nil || *thread != *state.CodexThread {
+		out.kind = "ignore"
+		return out, nil
+	}
+	if nativeTurn := jsonString(params["turnId"]); nativeTurn != "" && state.CodexTurn == nil {
+		state.CodexTurn = &nativeTurn
+	}
+	if strings.HasPrefix(method, "item/") {
+		if nativeTurn := jsonString(params["turnId"]); nativeTurn != "" && (state.CodexTurn == nil || *state.CodexTurn != nativeTurn) {
+			out.kind = "ignore"
+			return out, nil
+		}
+	}
+	switch method {
+	case "turn/started":
+		turn, err := strictFields(params["turn"], "id")
+		if err != nil {
+			return out, errors.New("invalid Codex turn identity")
+		}
+		native := jsonString(turn["id"])
+		if native == "" {
+			return out, errors.New("invalid Codex turn identity")
+		}
+		state.CodexTurn = &native
+		state.CodexMessageItem = nil
+		state.CodexReasoningItem = nil
+		state.CodexReasoningIndex = 0
+		out.kind = "start"
+	case "item/started", "item/completed":
+		item, err := strictFields(params["item"], "type")
+		if err != nil {
+			return out, errors.New("invalid Codex item")
+		}
+		if !oneOf(jsonString(item["type"]), "agentMessage", "reasoning", "userMessage") {
+			return out, errors.New("unsupported Codex native item")
+		}
+		out.kind = "ignore"
+	case "item/agentMessage/delta":
+		var text *string
+		if json.Unmarshal(params["delta"], &text) != nil || text == nil {
+			return out, errors.New("invalid Codex text delta")
+		}
+		if strings.ContainsAny(*text, "\ue200\ue201\ue202") {
+			return out, errors.New("Codex citation projection is not yet supported")
+		}
+		if *text == "" {
+			out.kind = "ignore"
+			return out, nil
+		}
+		if rawID := bytes.TrimSpace(params["itemId"]); len(rawID) > 0 && !bytes.Equal(rawID, []byte("null")) {
+			var item string
+			if json.Unmarshal(rawID, &item) == nil {
+				out.boundary = state.CodexMessageItem != nil && *state.CodexMessageItem != item
+				state.CodexMessageItem = &item
+			}
+		}
+		out.kind, out.text = "text", *text
+	case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
+		var text *string
+		if json.Unmarshal(params["delta"], &text) != nil || text == nil {
+			return out, errors.New("invalid Codex reasoning delta")
+		}
+		if *text == "" {
+			out.kind = "ignore"
+			return out, nil
+		}
+		rawIndex, ok := params["summaryIndex"]
+		if !ok {
+			rawIndex = params["contentIndex"]
+		}
+		var index uint64
+		if len(rawIndex) > 0 && json.Unmarshal(rawIndex, &index) == nil && !bytes.Equal(bytes.TrimSpace(rawIndex), []byte("null")) {
+			item := jsonString(params["itemId"])
+			out.boundary = state.CodexReasoningItem != nil && (*state.CodexReasoningItem != item || state.CodexReasoningIndex != index)
+			state.CodexReasoningItem = &item
+			state.CodexReasoningIndex = index
+		}
+		out.kind, out.text = "reasoning", *text
+	default:
+		return out, errors.New("unsupported Codex native notification")
+	}
+	return out, nil
+}

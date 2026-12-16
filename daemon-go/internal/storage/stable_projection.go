@@ -31,6 +31,10 @@ type StableProjectionState struct {
 	RequestThrough           uint64
 	UnansweredRequests       map[string]bool
 	CodexThread              *string
+	CodexTurn                *string
+	CodexMessageItem         *string
+	CodexReasoningItem       *string
+	CodexReasoningIndex      uint64
 }
 
 // ProjectStablePage additionally handles Devin reasoning and carries the
@@ -104,6 +108,22 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 		body, err := strictFields(fields["event"], "kind", "delta", "result", "detail", "reason", "bytes", "requestId", "revision", "boundary", "effective")
 		if err != nil {
 			return columns, nil, err
+		}
+		var codex codexDelta
+		if jsonString(body["kind"]) == "turnDelta" && columns.Provider == "codex" && bytes.HasPrefix(bytes.TrimSpace(body["delta"]), []byte("{")) {
+			codex, err = projectCodexText(body["delta"], projection)
+			if err != nil {
+				return columns, nil, err
+			}
+			if codex.kind == "ignore" {
+				continue
+			}
+			if codex.kind == "start" {
+				body["kind"] = json.RawMessage(`"turnStarted"`)
+			}
+			if codex.kind == "text" {
+				body["delta"], _ = json.Marshal(codex.text)
+			}
 		}
 		switch jsonString(body["kind"]) {
 		case "sessionLive":
@@ -239,6 +259,9 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 			candidate["updated_at"], _ = json.Marshal(nowSeconds)
 		case "turnDelta":
 			thought, isThought, err := stableACPThought(columns.Provider, body["delta"])
+			if codex.kind == "reasoning" {
+				thought, isThought = codex.text, true
+			}
 			if err != nil {
 				return columns, nil, err
 			}
@@ -248,6 +271,14 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 				}
 				if thought == "" {
 					continue
+				}
+				if codex.boundary {
+					if projection.PendingReasoningNewlines <= math.MaxUint64-2 {
+						projection.PendingReasoningNewlines += 2
+					} else {
+						projection.PendingReasoningNewlines = math.MaxUint64
+					}
+					emit("reasoningDelta", "", false)
 				}
 				onlyNewlines := true
 				for _, c := range thought {
@@ -304,7 +335,13 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 			if !shouldEmit {
 				continue
 			}
+			if codex.boundary {
+				emit("textDelta", "\n\n", false)
+			}
 			emit("textDelta", delta, false)
+			if codex.boundary {
+				delta = "\n\n" + delta
+			}
 			boundary := false
 			if len(blocks) > 0 {
 				block := blocks[len(blocks)-1]
