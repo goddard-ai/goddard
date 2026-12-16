@@ -80,6 +80,44 @@ func TestSessionGrantFormattingDoesNotExposeToken(t *testing.T) {
 	}
 }
 
+func TestIngressDescriptorRejectsUnsafeEvidence(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "private")
+	path := filepath.Join(dir, "ingress.json")
+	descriptor := ingressDescriptor{Version: 1, Root: "/private/runtime", TaskID: "10000000-0000-4000-8000-000000000001", Grant: SessionGrant{GrantID: "10000000-0000-4000-8000-000000000002", SessionID: "10000000-0000-4000-8000-000000000003", Generation: 1, Token: "synthetic", ExpiresAtMS: 1}}
+	if err := writeAgentDescriptor(path, descriptor); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readAgentDescriptor(path); err == nil {
+		t.Fatal("public descriptor accepted")
+	}
+	if err := os.Chmod(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(descriptor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = bytes.Replace(raw, []byte(`"version":1`), []byte(`"version":1,"version":1`), 1)
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readAgentDescriptor(path); err == nil {
+		t.Fatal("duplicate descriptor field accepted")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "missing"), path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readAgentDescriptor(path); err == nil {
+		t.Fatal("descriptor symlink accepted")
+	}
+}
+
 func TestIssueGrantRejectsMalformedAndForeignResponses(t *testing.T) {
 	const sessionID = "10000000-0000-4000-8000-000000000001"
 	for _, tc := range []struct{ name, response string }{
@@ -313,6 +351,67 @@ func TestControllerAgainstRustRuntimeFixture(t *testing.T) {
 	scoped, err := first.IssueGrant(ctx, grant.Epoch, *envelope.Session, 60_000)
 	if err != nil || scoped.SessionID != sessionID || scoped.Generation != 1 || scoped.Token == "" || scoped.ExpiresAtMS == 0 {
 		t.Fatal("session-scoped grant was not issued")
+	}
+	helper := filepath.Join(t.TempDir(), "agent")
+	if err = os.WriteFile(helper, []byte("synthetic helper"), 0500); err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := PrepareAgentIngress(root, filepath.Join(t.TempDir(), "agent"), helper, sessionID, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prepared.Env["GODDARD_TASK_ID"] != sessionID || prepared.Env["GODDARD_RUNTIME_INGRESS"] != prepared.Descriptor {
+		t.Fatal("invalid agent launch environment")
+	}
+	info, err := os.Stat(filepath.Join(prepared.HelperDir, "goddard-agent"))
+	if err != nil || info.Mode().Perm() != 0500 {
+		t.Fatal("helper was not pinned privately")
+	}
+	if err = ProvisionAgentIngress(ctx, first, grant.Epoch, root, sessionID, *envelope.Session, prepared, nil, false); err != nil {
+		t.Fatalf("provision: %v", err)
+	}
+	original, err := readAgentDescriptor(prepared.Descriptor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err = os.Stat(prepared.Descriptor)
+	if err != nil || info.Mode().Perm() != 0600 {
+		t.Fatal("descriptor was not private")
+	}
+	if err = ProvisionAgentIngress(ctx, first, grant.Epoch, root, sessionID, *envelope.Session, prepared, nil, true); err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	restored, err := readAgentDescriptor(prepared.Descriptor)
+	if err != nil || restored.Grant != original.Grant {
+		t.Fatal("reattachment changed the grant")
+	}
+	substituted := original
+	substituted.Grant = scoped
+	if err = writeAgentDescriptor(prepared.Descriptor, substituted); err != nil {
+		t.Fatal(err)
+	}
+	if err = ProvisionAgentIngress(ctx, first, grant.Epoch, root, sessionID, *envelope.Session, prepared, nil, true); err == nil {
+		t.Fatal("substituted grant was accepted")
+	}
+	if err = writeAgentDescriptor(prepared.Descriptor, original); err != nil {
+		t.Fatal(err)
+	}
+	claimKey, err := agentIngressClaimID(*envelope.Session)
+	if err != nil || claimKey != "63601a27-07a8-5551-9dfd-64cd2df91503" {
+		t.Fatal("incompatible agent claim identity")
+	}
+	if err = first.ReleaseClaim(ctx, grant.Epoch, claimKey); err != nil {
+		t.Fatal(err)
+	}
+	pinned := filepath.Join(prepared.HelperDir, "goddard-agent")
+	if err = os.Chmod(pinned, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(pinned, []byte("changed helper"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = PrepareAgentIngress(root, filepath.Dir(prepared.Descriptor), helper, sessionID, "", ""); err == nil {
+		t.Fatal("changed pinned helper accepted")
 	}
 	const claimID = "10000000-0000-4000-8000-000000000020"
 	claim := ResourceClaim{ClaimID: claimID, Session: *envelope.Session, Resources: []string{"synthetic:1"}, Detail: json.RawMessage(`{"purpose":"fixture"}`)}

@@ -1,0 +1,400 @@
+//go:build darwin || linux
+
+package runtimeipc
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"syscall"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
+)
+
+const agentGrantTTLMS = 30 * 24 * 60 * 60 * 1000
+const maxIngressDescriptorBytes = 64 * 1024
+
+type ingressDescriptor struct {
+	Version uint32       `json:"version"`
+	Root    string       `json:"root"`
+	TaskID  string       `json:"taskId"`
+	Grant   SessionGrant `json:"grant"`
+}
+
+// AgentProvisioning carries only non-secret provider launch paths and env.
+type AgentProvisioning struct {
+	Descriptor string
+	HelperDir  string
+	Env        map[string]string
+}
+
+func privateAgentDir(path string) error {
+	if err := os.MkdirAll(path, 0700); err != nil {
+		return err
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || !info.IsDir() || int(stat.Uid) != os.Geteuid() || info.Mode().Perm()&0077 != 0 {
+		return errors.New("agent directory is not private")
+	}
+	return nil
+}
+
+func hashAgentFile(path string) (string, error) {
+	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return "", err
+	}
+	f := os.NewFile(uintptr(fd), "agent helper")
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return "", errors.New("agent helper is not a regular file")
+	}
+	h := sha256.New()
+	if _, err = io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// PrepareAgentIngress pins a content-addressed helper before admitting the
+// session. Its environment contains paths and task identities, never a grant.
+func PrepareAgentIngress(root, descriptorDir, helper, task, parent, reservation string) (AgentProvisioning, error) {
+	var result AgentProvisioning
+	task, err := wireuuid.Normalize(task)
+	if err != nil {
+		return result, errors.New("invalid agent task")
+	}
+	for _, v := range []*string{&parent, &reservation} {
+		if *v != "" {
+			*v, err = wireuuid.Normalize(*v)
+			if err != nil {
+				return result, errors.New("invalid agent launch identity")
+			}
+		}
+	}
+	if _, err = ReadEndpoint(root); err != nil {
+		return result, err
+	}
+	hash, err := hashAgentFile(helper)
+	if err != nil {
+		return result, err
+	}
+	if err = privateAgentDir(filepath.Join(root, "helpers")); err != nil {
+		return result, err
+	}
+	dir := filepath.Join(root, "helpers", hash)
+	if err = privateAgentDir(dir); err != nil {
+		return result, err
+	}
+	destination := filepath.Join(dir, "goddard-agent")
+	if got, e := hashAgentFile(destination); e == nil {
+		if got != hash {
+			return result, errors.New("pinned helper content mismatch")
+		}
+	} else if !errors.Is(e, os.ErrNotExist) {
+		return result, e
+	} else {
+		input, e := os.Open(helper)
+		if e != nil {
+			return result, e
+		}
+		staged, e := os.CreateTemp(dir, "pin-*")
+		if e != nil {
+			input.Close()
+			return result, e
+		}
+		temp := staged.Name()
+		defer os.Remove(temp)
+		if e = staged.Chmod(0500); e == nil {
+			_, e = io.Copy(staged, input)
+		}
+		_ = input.Close()
+		if e == nil {
+			e = staged.Sync()
+		}
+		if closeErr := staged.Close(); e == nil {
+			e = closeErr
+		}
+		if e != nil {
+			return result, e
+		}
+		if got, e := hashAgentFile(temp); e != nil || got != hash {
+			return result, errors.New("agent helper changed while pinning")
+		}
+		if e = os.Link(temp, destination); e != nil {
+			if !errors.Is(e, os.ErrExist) {
+				return result, e
+			}
+			if got, e := hashAgentFile(destination); e != nil || got != hash {
+				return result, errors.New("pinned helper content mismatch")
+			}
+		}
+		if d, e := os.Open(dir); e == nil {
+			_ = d.Sync()
+			_ = d.Close()
+		}
+	}
+	if err = privateAgentDir(descriptorDir); err != nil {
+		return result, err
+	}
+	result = AgentProvisioning{Descriptor: filepath.Join(descriptorDir, "ingress.json"), HelperDir: dir, Env: map[string]string{"GODDARD_RUNTIME_INGRESS": filepath.Join(descriptorDir, "ingress.json"), "GODDARD_TASK_ID": task}}
+	if parent != "" {
+		result.Env["GODDARD_PARENT_TASK_ID"] = parent
+	}
+	if reservation != "" {
+		result.Env["GODDARD_RESOURCE_RESERVATION"] = reservation
+	}
+	return result, nil
+}
+
+func agentIngressClaimID(session SessionRef) (string, error) {
+	id, err := wireuuid.Normalize(session.SessionID)
+	if err != nil {
+		return "", err
+	}
+	namespace, _ := hex.DecodeString("6ba7b8119dad11d180b400c04fd430c8")
+	h := sha1.New()
+	_, _ = h.Write(namespace)
+	_, _ = fmt.Fprintf(h, "agent-ingress:%s:%d", id, session.Generation)
+	digest := h.Sum(nil)[:16]
+	digest[6] = (digest[6] & 0x0f) | 0x50
+	digest[8] = (digest[8] & 0x3f) | 0x80
+	return wireuuid.Normalize(hex.EncodeToString(digest))
+}
+
+func descriptorFields(raw []byte, names ...string) (map[string]json.RawMessage, error) {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	first, err := decoder.Token()
+	if err != nil || first != json.Delim('{') {
+		return nil, errors.New("invalid descriptor object")
+	}
+	allowed := make(map[string]bool, len(names))
+	for _, name := range names {
+		allowed[name] = true
+	}
+	fields := make(map[string]json.RawMessage, len(names))
+	for decoder.More() {
+		token, err := decoder.Token()
+		name, ok := token.(string)
+		if err != nil || !ok || !allowed[name] {
+			return nil, errors.New("invalid descriptor field")
+		}
+		if _, exists := fields[name]; exists {
+			return nil, errors.New("duplicate descriptor field")
+		}
+		var value json.RawMessage
+		if decoder.Decode(&value) != nil || bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+			return nil, errors.New("invalid descriptor field")
+		}
+		fields[name] = value
+	}
+	if _, err = decoder.Token(); err != nil || decoder.Decode(new(any)) != io.EOF || len(fields) != len(names) {
+		return nil, errors.New("incomplete descriptor")
+	}
+	return fields, nil
+}
+
+func readAgentDescriptor(path string) (ingressDescriptor, error) {
+	var descriptor ingressDescriptor
+	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return descriptor, errors.New("original ingress grant is unavailable; attachment blocked")
+	}
+	file := os.NewFile(uintptr(fd), "agent ingress descriptor")
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return descriptor, err
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || !info.Mode().IsRegular() || int(stat.Uid) != os.Geteuid() || info.Mode().Perm()&0077 != 0 || info.Size() > maxIngressDescriptorBytes {
+		return descriptor, errors.New("original ingress evidence is not a bounded private file")
+	}
+	raw, err := io.ReadAll(io.LimitReader(file, maxIngressDescriptorBytes+1))
+	if err != nil || len(raw) > maxIngressDescriptorBytes {
+		return descriptor, errors.New("invalid ingress evidence")
+	}
+	fields, err := descriptorFields(raw, "version", "root", "taskId", "grant")
+	if err != nil {
+		return descriptor, errors.New("original ingress grant is invalid; attachment blocked")
+	}
+	if _, err = descriptorFields(fields["grant"], "grantId", "sessionId", "generation", "token", "expiresAtMs"); err != nil {
+		return descriptor, errors.New("original ingress grant is invalid; attachment blocked")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&descriptor) != nil || decoder.Decode(new(any)) != io.EOF {
+		return ingressDescriptor{}, errors.New("original ingress grant is invalid; attachment blocked")
+	}
+	if _, err = wireuuid.Normalize(descriptor.Grant.GrantID); err != nil || descriptor.Grant.Token == "" {
+		return ingressDescriptor{}, errors.New("original ingress grant is invalid; attachment blocked")
+	}
+	return descriptor, nil
+}
+
+func writeAgentDescriptor(path string, descriptor ingressDescriptor) error {
+	raw, err := json.Marshal(descriptor)
+	if err != nil {
+		return err
+	}
+	if len(raw) > maxIngressDescriptorBytes {
+		return errors.New("ingress descriptor is oversized")
+	}
+	if err = privateAgentDir(filepath.Dir(path)); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), ".ingress-*")
+	if err != nil {
+		return err
+	}
+	temp := f.Name()
+	defer os.Remove(temp)
+	if err = f.Chmod(0600); err == nil {
+		_, err = f.Write(raw)
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	if err = os.Rename(temp, path); err != nil {
+		return err
+	}
+	if dir, e := os.Open(filepath.Dir(path)); e == nil {
+		_ = dir.Sync()
+		_ = dir.Close()
+	}
+	return nil
+}
+
+func checkAgentGrant(ctx context.Context, root string, grant SessionGrant) error {
+	endpoint, err := ReadEndpoint(root)
+	if err != nil {
+		return err
+	}
+	var dialer net.Dialer
+	raw, err := dialer.DialContext(ctx, "unix", endpoint.Socket)
+	if err != nil {
+		return err
+	}
+	conn, ok := raw.(*net.UnixConn)
+	if !ok {
+		raw.Close()
+		return errors.New("invalid runtime socket")
+	}
+	client := &Client{conn: conn}
+	defer client.Close()
+	same, err := sameUser(conn)
+	if err != nil || !same {
+		return errors.New("runtime socket peer is not the current user")
+	}
+	_, err = client.call(ctx, map[string]any{"namespace": endpoint.Namespace, "auth": map[string]any{"role": "agent", "grant": grant}}, "ok")
+	return err
+}
+
+// ProvisionAgentIngress issues a fresh grant after admission or restores the
+// original grant on reattachment. Ambiguous failures leave evidence in place;
+// callers must reconcile before retrying or releasing any lease.
+func ProvisionAgentIngress(ctx context.Context, client *Client, epoch uint64, root, task string, session SessionRef, prepared AgentProvisioning, reservations []string, reattaching bool) error {
+	if client == nil || prepared.Descriptor == "" || prepared.HelperDir == "" {
+		return errors.New("agent provisioning is not initialized")
+	}
+	task, err := wireuuid.Normalize(task)
+	if err != nil {
+		return err
+	}
+	session.SessionID, err = wireuuid.Normalize(session.SessionID)
+	if err != nil {
+		return err
+	}
+	claimID, err := agentIngressClaimID(session)
+	if err != nil {
+		return err
+	}
+	anchored := make([]string, 0, len(reservations))
+	for _, r := range reservations {
+		id, e := wireuuid.Normalize(r)
+		if e != nil {
+			return e
+		}
+		anchored = append(anchored, id)
+	}
+	var grant SessionGrant
+	if reattaching {
+		descriptor, e := readAgentDescriptor(prepared.Descriptor)
+		if e != nil {
+			return e
+		}
+		taskID, taskErr := wireuuid.Normalize(descriptor.TaskID)
+		sessionID, sessionErr := wireuuid.Normalize(descriptor.Grant.SessionID)
+		if descriptor.Version != 1 || descriptor.Root != root || taskErr != nil || taskID != task || sessionErr != nil || sessionID != session.SessionID || descriptor.Grant.Generation != session.Generation {
+			return errors.New("original ingress grant scope disagrees with attachment")
+		}
+		inventory, e := client.Reconcile(ctx, epoch)
+		if e != nil {
+			return e
+		}
+		var value struct {
+			Sessions []struct {
+				Session SessionRef      `json:"session"`
+				Claims  []ResourceClaim `json:"claims"`
+			} `json:"sessions"`
+		}
+		if json.Unmarshal(inventory, &value) != nil {
+			return errors.New("invalid runtime inventory")
+		}
+		found := false
+		for _, item := range value.Sessions {
+			if item.Session == session {
+				for _, claim := range item.Claims {
+					if claim.ClaimID == claimID {
+						var detail struct {
+							GrantID string `json:"grantId"`
+						}
+						if json.Unmarshal(claim.Detail, &detail) == nil && detail.GrantID == descriptor.Grant.GrantID {
+							found = true
+						}
+					}
+				}
+			}
+		}
+		if !found {
+			return errors.New("original ingress lease evidence is missing or disagrees with the descriptor")
+		}
+		if e = checkAgentGrant(ctx, root, descriptor.Grant); e != nil {
+			return errors.New("original ingress authority expired or was revoked; attachment blocked")
+		}
+		grant = descriptor.Grant
+	} else {
+		grant, err = client.IssueGrant(ctx, epoch, session, agentGrantTTLMS)
+		if err != nil {
+			return err
+		}
+	}
+	if err = writeAgentDescriptor(prepared.Descriptor, ingressDescriptor{Version: 1, Root: root, TaskID: task, Grant: grant}); err != nil {
+		return err
+	}
+	detail, err := json.Marshal(map[string]any{"descriptor": prepared.Descriptor, "helperDir": prepared.HelperDir, "grantId": grant.GrantID, "reservations": anchored})
+	if err != nil {
+		return err
+	}
+	return client.RegisterClaim(ctx, epoch, ResourceClaim{ClaimID: claimID, Session: session, Resources: []string{"agent-ingress", "cli-helper"}, Detail: detail})
+}
