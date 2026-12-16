@@ -181,3 +181,41 @@ func (s *PartialSettingsOwner) ConnectIntegration(id, variant string, rawProvide
 	}
 	return nil
 }
+
+// CompleteIntegrationAuth persists the credential before marking the first
+// matching setting connected, including when that setting no longer exists.
+// A failed settings write can leave the credential stored, as in Rust.
+func (s *PartialSettingsOwner) CompleteIntegrationAuth(id string, storeCredential func() error) error {
+	if s == nil || s.store == nil || storeCredential == nil {
+		return errors.New("settings owner is not initialized")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := storeCredential(); err != nil {
+		return err
+	}
+	var doc map[string]json.RawMessage
+	if json.Unmarshal(s.store.Get(), &doc) != nil || doc == nil {
+		return invalidSettings()
+	}
+	items, err := decodeIntegrationSettings(doc["integrations"])
+	if err != nil {
+		return err
+	}
+	for i := range items {
+		if items[i].ID == id {
+			items[i].Auth = "connected"
+			break
+		}
+	}
+	if len(items) > 0 {
+		doc["integrations"] = settingsRaw(items)
+	} else {
+		delete(doc, "integrations")
+	}
+	encoded, err := json.Marshal(doc)
+	if err != nil {
+		return invalidSettings()
+	}
+	return s.store.Replace(encoded)
+}

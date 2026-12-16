@@ -2,6 +2,7 @@ package integrations
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 
@@ -63,4 +64,37 @@ func CatalogVariantID(id, variant string) (string, error) {
 		}
 	}
 	return variants[0].ID, nil
+}
+
+// CatalogAuthorizationTarget selects the current configured variant, or the
+// first catalog variant when no selection or an unknown variant is present.
+func CatalogAuthorizationTarget(snapshot []byte, id string) (string, *string, error) {
+	var settings *struct {
+		Integrations []storage.IntegrationSetting `json:"integrations"`
+	}
+	if json.Unmarshal(snapshot, &settings) != nil || settings == nil {
+		return "", nil, errors.New("invalid integration settings")
+	}
+	variants := catalogUpstreams[id]
+	if len(variants) == 0 {
+		return "", nil, errors.New("unknown integration")
+	}
+	selected := variants[0]
+	for _, item := range settings.Integrations {
+		if item.ID == id {
+			for _, variant := range variants {
+				if variant.ID == item.VariantID {
+					selected = variant
+					break
+				}
+			}
+			break
+		}
+	}
+	var scope *string
+	if id == "linear" && selected.ID == "read-only" {
+		value := "read"
+		scope = &value
+	}
+	return selected.URL, scope, nil
 }

@@ -139,3 +139,62 @@ func TestIntegrationConnectCredentialBeforeSettingsAndFailure(t *testing.T) {
 		t.Fatal("failed settings write had incorrect credential ordering")
 	}
 }
+
+func TestIntegrationAuthCompletionCredentialFailureOrdering(t *testing.T) {
+	root := t.TempDir()
+	ctx := context.Background()
+	secrets := NewFileOnlySecretStore(root)
+	owner, err := OpenPartialSettingsOwner(ctx, filepath.Join(root, "settings.json"), nil, PartialDaemonSettingsCodec{}, secrets, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = owner.Replace(ctx, []byte(`{"integrations":[{"id":"linear","variantId":"read-only","auth":"needsAuth"}]}`), nil); err != nil {
+		t.Fatal(err)
+	}
+	before := string(owner.Get())
+	err = owner.CompleteIntegrationAuth("linear", func() error { return errors.New("synthetic credential failure") })
+	if err == nil || string(owner.Get()) != before {
+		t.Fatal("failed credential write changed settings")
+	}
+	blocker := filepath.Join(root, "auth-not-directory")
+	if err = os.WriteFile(blocker, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	owner.store.path = filepath.Join(blocker, "settings.json")
+	err = owner.CompleteIntegrationAuth("linear", func() error {
+		return secrets.Store(ctx, "linear", `{"kind":"oAuth","client_id":"synthetic","access_token":"synthetic","token_endpoint":"https://example.invalid"}`)
+	})
+	if _, ok := secrets.Read(ctx, "linear"); err == nil || !ok || string(owner.Get()) != before {
+		t.Fatal("settings failure did not retain credential and previous snapshot")
+	}
+}
+
+func TestIntegrationAuthCompletionAfterDisconnectMatchesRustOrdering(t *testing.T) {
+	root := t.TempDir()
+	ctx := context.Background()
+	secrets := NewFileOnlySecretStore(root)
+	owner, err := OpenPartialSettingsOwner(ctx, filepath.Join(root, "settings.json"), nil, PartialDaemonSettingsCodec{}, secrets, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = owner.Replace(ctx, []byte(`{"integrations":[{"id":"linear","variantId":"read-only","auth":"needsAuth"}]}`), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err = owner.DisconnectIntegration("linear", nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err = owner.CompleteIntegrationAuth("linear", func() error {
+		return secrets.Store(ctx, "linear", `{"kind":"oAuth","client_id":"synthetic","access_token":"synthetic","token_endpoint":"https://example.invalid"}`)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Items []IntegrationSetting `json:"integrations"`
+	}
+	if json.Unmarshal(owner.Get(), &doc) != nil || len(doc.Items) != 0 {
+		t.Fatal("completion re-added disconnected settings")
+	}
+	if _, ok := secrets.Read(ctx, "linear"); !ok {
+		t.Fatal("completion did not preserve Rust credential ordering")
+	}
+}

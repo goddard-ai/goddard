@@ -254,3 +254,29 @@ func (m *CredentialManager) StoreAPIKey(ctx context.Context, id, key string) err
 	}
 	return nil
 }
+
+// StoreOAuth stores an already exchanged credential using the same gate as
+// refresh and disconnect. Credential bytes must never be logged.
+func (m *CredentialManager) StoreOAuth(ctx context.Context, id string, raw []byte) error {
+	if m == nil || m.Store == nil {
+		return errors.New("integration credentials unavailable")
+	}
+	var credential *oauthCredential
+	if !utf8.Valid(raw) || !wirejson.ValidSurrogates(raw) || !credentialFieldsValid(raw, "kind", "client_id", "client_secret", "access_token", "refresh_token", "expires_at", "token_endpoint") || json.Unmarshal(raw, &credential) != nil || credential == nil || credential.Kind != "oAuth" || credential.ClientID == nil || credential.AccessToken == nil || credential.TokenEndpoint == nil {
+		return errors.New("invalid integration credential")
+	}
+	m.once.Do(func() { m.gate = make(chan struct{}, 1) })
+	select {
+	case m.gate <- struct{}{}:
+		defer func() { <-m.gate }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := m.Store.Store(ctx, id, string(raw)); err != nil {
+		return errors.New("integration credential persistence failed")
+	}
+	return nil
+}
