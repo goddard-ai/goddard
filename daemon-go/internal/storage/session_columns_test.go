@@ -108,7 +108,7 @@ func TestSessionColumnsAgreeWithRustList(t *testing.T) {
 	detail["suspended_provider_sessions"] = []any{map[string]any{"provider": "amp", "cursor": map[string]any{"provider": "amp", "threadId": "thread-old", "forkContext": "context"}, "boundary": map[string]any{"messages": 2, "blocks": 1}}}
 
 	detail["queued_messages"] = []any{map[string]any{"id": "00000000-0000-4000-8000-000000000011", "content": "already delivered", "created_at": 1}, map[string]any{"id": "00000000-0000-4000-8000-000000000017", "content": "pending", "created_at": 2}}
-	detail["transcript_blocks"] = []any{map[string]any{"after_message": 0, "turn_id": nil, "content": map[string]any{"kind": "activities", "data": []any{map[string]any{"id": activityID, "kind": "command", "title": "test", "complete": true}}}}}
+	detail["transcript_blocks"] = []any{map[string]any{"after_message": 0, "turn_id": nil, "content": map[string]any{"kind": "activities", "data": []any{map[string]any{"id": activityID, "kind": "command", "title": "test", "complete": true, "title_i18n": map[string]any{"key": "test.title", "args": map[string]string{"name": "example"}}, "image_urls": []string{"waku-blob:example.png"}, "file_changes": []any{map[string]any{"path": "a.go", "status": "modified", "additions": 2, "diff": "+x"}}, "display_target": "example", "output_truncated": true}}}}}
 	encodedDetail, err := json.Marshal(detail)
 	if err != nil {
 		t.Fatal(err)
@@ -293,7 +293,7 @@ func TestSessionColumnsAgreeWithRustList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"provider", "model", "runtime_mode", "reasoning_effort", "service_tier", "context_window", "auto_route", "route_decision", "history_generation", "metadata_revision", "workspace", "side_chat_of", "auto_title_is_prompt", "boss_managed", "config_activation", "planning", "environment", "provider_cursor", "suspended_provider_sessions", "turns", "messages", "queued_messages"} {
+	for _, key := range []string{"provider", "model", "runtime_mode", "reasoning_effort", "service_tier", "context_window", "auto_route", "route_decision", "history_generation", "metadata_revision", "workspace", "side_chat_of", "auto_title_is_prompt", "boss_managed", "config_activation", "planning", "environment", "provider_cursor", "suspended_provider_sessions", "turns", "transcript_blocks", "messages", "queued_messages"} {
 		var a, b any
 		if value, exists := rustFields[key]; exists {
 			if err := json.Unmarshal(value, &a); err != nil {
