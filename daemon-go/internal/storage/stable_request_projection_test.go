@@ -92,7 +92,7 @@ func TestStableCodexRequestProjection(t *testing.T) {
 		t.Fatalf("input payload: %s", event.Payload)
 	}
 	unknown := json.RawMessage(`{"event":{"kind":"requestOpened","requestId":"r","class":"tool","subject":{"method":"item/tool/call","params":{}}}}`)
-	if _, err = ProjectStableRequest("codex", unknown); err == nil {
-		t.Fatal("unsupported tool request was accepted")
+	if event, err = ProjectStableRequest("codex", unknown); err != nil || event.Kind != "error" || string(event.Payload) != `"provider tool is waiting for the unqualified product bridge"` {
+		t.Fatalf("unsupported tool request: %+v %v", event, err)
 	}
 }

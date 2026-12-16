@@ -79,7 +79,12 @@ func ProjectStableRequest(provider string, opening json.RawMessage) (StableReque
 	var subject map[string]json.RawMessage
 	_ = json.Unmarshal(event["subject"], &subject)
 	if provider == "codex" {
-		return projectStableCodexRequest(*requestID, subject)
+		projected, err := projectStableCodexRequest(*requestID, subject)
+		if err != nil && class == "tool" {
+			payload, _ := json.Marshal("provider tool is waiting for the unqualified product bridge")
+			return StableRequestEvent{Kind: "error", Payload: payload}, nil
+		}
+		return projected, err
 	}
 	if provider == "devin" {
 		if _, exists := subject["toolCall"]; exists {

@@ -87,6 +87,39 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 			*emitted = append(*emitted, StableDriverEvent{Kind: kind, Payload: data, Replayable: replayable})
 		}
 	}
+	projectFailure := func(message string, localized bool) error {
+		if localized {
+			emit("localizedError", map[string]any{"message": message, "i18n": map[string]any{"key": "errors.codex_thread_active_writer"}}, true)
+		} else {
+			emit("error", message, true)
+		}
+		id, err := newMessageID()
+		if err != nil {
+			return err
+		}
+		id, err = wireuuid.Normalize(id)
+		if err != nil {
+			return err
+		}
+		for _, existing := range messages {
+			if jsonString(existing["id"]) == id {
+				return errors.New("duplicate projected message identity")
+			}
+		}
+		item := map[string]any{"id": id, "role": "system", "content": message, "created_at": nowSeconds, "streaming": false}
+		if turnID != "" {
+			item["turn_id"] = turnID
+		}
+		encoded, _ := json.Marshal(item)
+		var system map[string]json.RawMessage
+		_ = json.Unmarshal(encoded, &system)
+		messages = append(messages, system)
+		columns.Status = "failed"
+		candidate["status"], _ = json.Marshal(columns.Status)
+		columns.UpdatedAt = nowSeconds
+		candidate["updated_at"], _ = json.Marshal(nowSeconds)
+		return nil
+	}
 	emitSettlement := func(kind string, payload map[string]any) {
 		if emitted == nil {
 			return
@@ -283,6 +316,16 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 			request, err := ProjectStableRequest(columns.Provider, raw)
 			if err != nil {
 				return columns, nil, err
+			}
+			if request.Kind == "error" {
+				var message string
+				if json.Unmarshal(request.Payload, &message) != nil {
+					return columns, nil, errors.New("invalid runtime request error")
+				}
+				if err := projectFailure(message, false); err != nil {
+					return columns, nil, err
+				}
+				continue
 			}
 			if stopped {
 				continue
@@ -624,36 +667,9 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 				}
 				message = fmt.Sprintf("the runtime dropped an oversized provider message (Oversize, %d bytes)", *size)
 			}
-			if codex.localizedError {
-				emit("localizedError", map[string]any{"message": message, "i18n": map[string]any{"key": "errors.codex_thread_active_writer"}}, true)
-			} else {
-				emit("error", message, true)
-			}
-			id, err := newMessageID()
-			if err != nil {
+			if err := projectFailure(message, codex.localizedError); err != nil {
 				return columns, nil, err
 			}
-			id, err = wireuuid.Normalize(id)
-			if err != nil {
-				return columns, nil, err
-			}
-			for _, existing := range messages {
-				if jsonString(existing["id"]) == id {
-					return columns, nil, errors.New("duplicate projected message identity")
-				}
-			}
-			item := map[string]any{"id": id, "role": "system", "content": message, "created_at": nowSeconds, "streaming": false}
-			if turnID != "" {
-				item["turn_id"] = turnID
-			}
-			encoded, _ := json.Marshal(item)
-			var system map[string]json.RawMessage
-			_ = json.Unmarshal(encoded, &system)
-			messages = append(messages, system)
-			columns.Status = "failed"
-			candidate["status"], _ = json.Marshal(columns.Status)
-			columns.UpdatedAt = nowSeconds
-			candidate["updated_at"], _ = json.Marshal(nowSeconds)
 		case "terminated":
 			reason, err := strictFields(body["reason"], "kind", "detail")
 			if err != nil || !oneOf(jsonString(reason["kind"]), "requested", "exited", "interrupted", "backpressure") {
