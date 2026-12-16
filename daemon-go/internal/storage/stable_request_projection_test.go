@@ -25,8 +25,8 @@ func TestStableDevinRequestProjection(t *testing.T) {
 		t.Fatalf("recognized native request: %+v %v", event, err)
 	}
 	invalidApproval := json.RawMessage(`{"event":{"kind":"requestOpened","requestId":"bad","class":"approval","subject":{"toolCall":{}}}}`)
-	if _, err := ProjectStableRequest("devin", invalidApproval); err == nil {
-		t.Fatal("invalid approval accepted")
+	if event, err := ProjectStableRequest("devin", invalidApproval); err != nil || event.Kind != "permission" {
+		t.Fatalf("generic approval fallback: %+v %v", event, err)
 	}
 	input := json.RawMessage(`{"event":{"kind":"requestOpened","requestId":"input-1","class":"input","subject":{"requestedSchema":{"properties":{"label":{"type":"string","description":"Label?"},"budget":{"type":"integer","title":"Budget","enum":[1,2]}}}}}}`)
 	got, err = ProjectStableRequest("devin", input)
@@ -44,8 +44,8 @@ func TestStableDevinRequestProjection(t *testing.T) {
 	if len(options) != 2 || options[0].(map[string]any)["label"] != "1" {
 		t.Fatalf("enum options: %s", got.Payload)
 	}
-	if _, err = ProjectStableRequest("codex", approval); err == nil {
-		t.Fatal("unported Codex request accepted")
+	if event, err := ProjectStableRequest("codex", approval); err != nil || event.Kind != "permission" {
+		t.Fatalf("generic Codex approval fallback: %+v %v", event, err)
 	}
 	events, err := ProjectStableRestoredRequests("devin", StablePendingRequests{Restore: []json.RawMessage{approval, input}})
 	if err != nil || len(events) != 2 || events[0].Kind != "permission" || events[1].Kind != "userInputRequested" {
@@ -55,7 +55,7 @@ func TestStableDevinRequestProjection(t *testing.T) {
 	if err != nil || len(events) != 2 || events[0].Kind != "permission" || events[1].Kind != "error" || string(events[1].Payload) != `"provider tool is waiting for the unqualified product bridge"` {
 		t.Fatalf("restored unsupported tool: %+v %v", events, err)
 	}
-	events, err = ProjectStableRestoredRequests("devin", StablePendingRequests{Restore: []json.RawMessage{approval, json.RawMessage(`{"event":{"kind":"requestOpened","requestId":"bad","class":"approval","subject":{}}}`)}})
+	events, err = ProjectStableRestoredRequests("devin", StablePendingRequests{Restore: []json.RawMessage{approval, json.RawMessage(`{"event":{"kind":"requestOpened","requestId":"bad","class":"approval"}}`)}})
 	if err == nil || events != nil {
 		t.Fatal("partially projected unsupported approvals")
 	}
@@ -72,6 +72,24 @@ func TestStableDevinRequestProjection(t *testing.T) {
 	fallbackQuestions := stableGenericInputQuestions(json.RawMessage(`[{"id":"q","header":"H","question":"Q"},{"id":"invalid"}]`))
 	if len(fallbackQuestions) != 0 {
 		t.Fatalf("invalid fallback list was partially accepted: %+v", fallbackQuestions)
+	}
+}
+
+func TestStableGenericApproval(t *testing.T) {
+	opening := json.RawMessage(`{"event":{"kind":"requestOpened","requestId":"r","class":"approval","subject":{"title":"Continue?","detail":"Details","options":[{"id":"one","label":"First"},{"id":"two","label":7},{"id":3}]}}}`)
+	for _, provider := range []string{"codex", "devin"} {
+		event, err := ProjectStableRequest(provider, opening)
+		if err != nil || event.Kind != "permission" {
+			t.Fatalf("%s: %+v %v", provider, event, err)
+		}
+		var payload map[string]any
+		if json.Unmarshal(event.Payload, &payload) != nil {
+			t.Fatal("invalid approval payload")
+		}
+		want := map[string]any{"requestId": "r", "title": "Continue?", "titleI18n": nil, "detail": "Details", "detailI18n": nil, "options": []any{map[string]any{"id": "one", "label": "First", "allow": true}, map[string]any{"id": "two", "label": "", "allow": true}}}
+		if !reflect.DeepEqual(payload, want) {
+			t.Fatalf("%s: %s", provider, event.Payload)
+		}
 	}
 }
 

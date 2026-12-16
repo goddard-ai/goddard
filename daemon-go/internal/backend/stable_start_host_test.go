@@ -289,6 +289,32 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 		t.Fatalf("duplicate answer accepted: %+v", again)
 	}
 	inject(map[string]any{"kind": "requestAnswered", "requestId": approvalID})
+	inject(map[string]any{"kind": "requestOpened", "requestId": "generic-approval", "class": "approval", "subject": map[string]any{"title": "Continue?", "detail": "Generic request", "options": []any{map[string]any{"id": "proceed", "label": "Proceed"}}}, "deadlineMs": nil})
+	for {
+		var event map[string]any
+		if err = client.ReadJSON(&event); err != nil {
+			t.Fatal(err)
+		}
+		if event["type"] != "event" {
+			continue
+		}
+		projected := event["event"].(map[string]any)
+		if projected["kind"] == "permission" {
+			payload := projected["payload"].(map[string]any)
+			if payload["requestId"] == "generic-approval" {
+				options := payload["options"].([]any)
+				if payload["title"] != "Continue?" || len(options) != 1 || options[0].(map[string]any)["id"] != "proceed" {
+					t.Fatalf("generic approval: %+v", event)
+				}
+				break
+			}
+		}
+	}
+	genericAnswer := send("00000000-0000-4000-8000-000000000091", nextRuntime, map[string]any{"type": "respond", "requestId": "generic-approval", "optionId": "proceed"})
+	if genericAnswer["outcome"].(map[string]any)["status"] != "ok" {
+		t.Fatalf("generic approval answer: %+v", genericAnswer)
+	}
+	inject(map[string]any{"kind": "requestAnswered", "requestId": "generic-approval"})
 	var autoSubject any = map[string]any{"toolCall": map[string]any{"toolCallId": "tool-auto", "title": "Read task", "kind": "execute", "rawInput": map[string]any{"command": "goddard-agent read task"}}, "options": []any{map[string]any{"optionId": "once", "name": "Allow", "kind": "allow_once"}}}
 	if provider == "codex" {
 		autoSubject = map[string]any{"id": 44, "method": "item/commandExecution/requestApproval", "params": map[string]any{"command": "goddard-agent read task"}}

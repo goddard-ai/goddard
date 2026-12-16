@@ -88,7 +88,7 @@ func ProjectStableRequest(provider string, opening json.RawMessage) (StableReque
 		if err != nil && class == "tool" {
 			return stableToolBridgeError(), nil
 		}
-		if err == nil || class != "input" {
+		if err == nil {
 			return projected, err
 		}
 	}
@@ -108,7 +108,10 @@ func ProjectStableRequest(provider string, opening json.RawMessage) (StableReque
 				if class == "tool" {
 					return stableToolBridgeError(), nil
 				}
-				return result, errors.New("invalid Devin approval options")
+				if class == "input" {
+					return stableGenericInput(*requestID, subject), nil
+				}
+				return stableGenericApproval(*requestID, subject), nil
 			}
 			options := []stablePermissionOption{}
 			for _, raw := range rawOptions {
@@ -183,14 +186,44 @@ func ProjectStableRequest(provider string, opening json.RawMessage) (StableReque
 		return stableToolBridgeError(), nil
 	}
 	if class == "input" {
-		questions := stableGenericInputQuestions(subject["questions"])
-		result.Kind = "userInputRequested"
-		result.Payload, _ = json.Marshal(map[string]any{"requestId": *requestID, "questions": questions})
-		result.InputSchema = append(json.RawMessage(nil), subject["requestedSchema"]...)
-		return result, nil
+		return stableGenericInput(*requestID, subject), nil
 	}
-	// The generic fallback is ported separately; do not lose or invent options.
-	return result, errors.New("runtime request projection is not yet supported")
+	return stableGenericApproval(*requestID, subject), nil
+}
+
+func stableGenericInput(id string, subject map[string]json.RawMessage) StableRequestEvent {
+	payload, _ := json.Marshal(map[string]any{"requestId": id, "questions": stableGenericInputQuestions(subject["questions"])})
+	return StableRequestEvent{Kind: "userInputRequested", Payload: payload, InputSchema: append(json.RawMessage(nil), subject["requestedSchema"]...)}
+}
+
+func stableGenericApproval(id string, subject map[string]json.RawMessage) StableRequestEvent {
+	title, detail := "the provider is asking for approval", ""
+	var value *string
+	if json.Unmarshal(subject["title"], &value) == nil && value != nil {
+		title = *value
+	}
+	value = nil
+	if json.Unmarshal(subject["detail"], &value) == nil && value != nil {
+		detail = *value
+	}
+	var entries []json.RawMessage
+	_ = json.Unmarshal(subject["options"], &entries)
+	options := []stablePermissionOption{}
+	for _, raw := range entries {
+		var option map[string]json.RawMessage
+		var optionID *string
+		if json.Unmarshal(raw, &option) != nil || json.Unmarshal(option["id"], &optionID) != nil || optionID == nil {
+			continue
+		}
+		label := ""
+		var parsedLabel *string
+		if json.Unmarshal(option["label"], &parsedLabel) == nil && parsedLabel != nil {
+			label = *parsedLabel
+		}
+		options = append(options, stablePermissionOption{ID: *optionID, Label: label, Allow: true})
+	}
+	payload, _ := json.Marshal(map[string]any{"requestId": id, "title": title, "titleI18n": nil, "detail": detail, "detailI18n": nil, "options": options})
+	return StableRequestEvent{Kind: "permission", Payload: payload}
 }
 
 // Rust deserializes the complete fallback list or presents no questions.
