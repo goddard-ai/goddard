@@ -59,8 +59,8 @@ func hashSQLValue(h hash.Hash, value any) error {
 // even when a checkpoint, transcript payload, or index changes independently.
 func sessionBaselineInTransaction(ctx context.Context, conn *sql.Conn, id string) (*SessionWriteBaseline, error) {
 	var generation int64
-	var detail string
-	if err := conn.QueryRowContext(ctx, `SELECT s.history_generation,d.data FROM sessions s JOIN session_details d ON d.session_id=s.id WHERE s.id=?`, id).Scan(&generation, &detail); err != nil {
+	var detail sql.NullString
+	if err := conn.QueryRowContext(ctx, `SELECT s.history_generation,d.data FROM sessions s LEFT JOIN session_details d ON d.session_id=s.id WHERE s.id=?`, id).Scan(&generation, &detail); err != nil {
 		return nil, err
 	}
 	if generation < 0 {
@@ -111,7 +111,7 @@ func sessionBaselineInTransaction(ctx context.Context, conn *sql.Conn, id string
 	}
 	var sum [32]byte
 	copy(sum[:], h.Sum(nil))
-	return &SessionWriteBaseline{id: id, generation: uint64(generation), digest: sum, detail: detail}, nil
+	return &SessionWriteBaseline{id: id, generation: uint64(generation), digest: sum, detail: detail.String}, nil
 }
 
 // LoadSessionForUpdate hydrates a validated list skeleton and captures its

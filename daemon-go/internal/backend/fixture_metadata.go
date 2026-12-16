@@ -103,6 +103,12 @@ func (b *FixtureMetadataBackend) Handle(ctx context.Context, request transport.R
 		}
 	}
 	ids := map[string]bool{}
+	needsDetail := map[string]bool{}
+	for _, update := range updates {
+		if update.Edit.Kind() == "workspace" {
+			needsDetail[update.SessionID] = true
+		}
+	}
 	for _, id := range plan.SavedIDs {
 		ids[id] = true
 	}
@@ -111,8 +117,26 @@ func (b *FixtureMetadataBackend) Handle(ctx context.Context, request transport.R
 	}
 	originals := map[string]map[string]json.RawMessage{}
 	columns := map[string]storage.SessionColumns{}
+	initial := map[string]map[string]json.RawMessage{}
+	for _, session := range sessions {
+		var id string
+		if json.Unmarshal(session["id"], &id) == nil {
+			initial[id] = session
+		}
+	}
 	for id := range ids {
-		session, col, err := b.Sessions.BeginSessionUpdate(ctx, id)
+		var loaded bool = true
+		if raw, exists := initial[id]["detail_loaded"]; exists {
+			_ = json.Unmarshal(raw, &loaded)
+		}
+		var session map[string]json.RawMessage
+		var col storage.SessionColumns
+		var err error
+		if !loaded && !needsDetail[id] {
+			session, col, err = b.Sessions.BeginColdSessionUpdate(ctx, id)
+		} else {
+			session, col, err = b.Sessions.BeginSessionUpdate(ctx, id)
+		}
 		if err != nil {
 			return nil, err
 		}

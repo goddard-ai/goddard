@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"os"
@@ -1126,5 +1127,178 @@ func TestRustReloadsGoMetadataAndTranscript(t *testing.T) {
 	goMessages := goValues["messages"].([]any)
 	if len(goMessages) != 3 || goMessages[0].(map[string]any)["content"] != "hello <世界> 😀" {
 		t.Fatalf("Go reload transcript: %+v", goMessages)
+	}
+}
+
+func TestColdMetadataDoesNotReadOrRewriteStoredDetail(t *testing.T) {
+	binary := os.Getenv("GODDARD_COMPAT_DAEMON")
+	if binary == "" {
+		t.Skip("set GODDARD_COMPAT_DAEMON to Rust daemon executable")
+	}
+	for _, mode := range []string{"malformed", "missing", "valid"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := context.Background()
+			goRoot, rustRoot := t.TempDir(), t.TempDir()
+			goDB := seedHydrationDB(t, goRoot, true, false, false, false)
+			defer goDB.Close()
+			rustDB := seedHydrationDB(t, rustRoot, true, false, false, false)
+			seedMetadataSideChat(t, goDB)
+			seedMetadataSideChat(t, rustDB)
+			for _, db := range []*sql.DB{goDB, rustDB} {
+				if _, err := db.ExecContext(ctx, `DELETE FROM session_details WHERE session_id=?`, "00000000-0000-4000-8000-000000000007"); err != nil {
+					t.Fatal(err)
+				}
+				if mode == "valid" {
+					continue
+				}
+				query := `UPDATE session_details SET data='{' WHERE session_id=?`
+				if mode == "missing" {
+					query = `DELETE FROM session_details WHERE session_id=?`
+				}
+				if _, err := db.ExecContext(ctx, query, fixtureID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := rustDB.Close(); err != nil {
+				t.Fatal(err)
+			}
+			live, err := storage.LoadLiveSessions(ctx, goDB)
+			if err != nil {
+				t.Fatal(err)
+			}
+			metadata := &FixtureMetadataBackend{Sessions: live, Fallback: &HydrationBackend{Sessions: live, Projection: BossProjection(func(context.Context, string) (*EmployeeSelection, error) { return nil, nil })}}
+			hub, err := transport.NewHub()
+			if err != nil {
+				t.Fatal(err)
+			}
+			dispatcher := &transport.Dispatcher{Hub: hub, Cache: &transport.ResponseCache{}, Backend: metadata}
+			connection := &transport.ExperimentalConnection{Dispatcher: dispatcher, Runtime: transport.NewRuntimeQueues(dispatcher)}
+			server := httptest.NewServer(&transport.Server{ProtocolVersion: 21, PrimaryToken: "fixture-token", Pair: func(context.Context, string) transport.PairDecision { return transport.PairDecision{} }, Handle: connection.Handle})
+			defer server.Close()
+			candidate := openFixtureClient(t, strings.TrimPrefix(server.URL, "http://"))
+			defer candidate.Close()
+			cmd := exec.Command(binary, "--bind", "127.0.0.1:0", "--parent-pid", fmt.Sprint(os.Getpid()))
+			cmd.Env = []string{"HOME=" + rustRoot, "GODDARD_DATA_DIR=" + rustRoot, "GODDARD_DEV_DATA_DIR=" + rustRoot, "GODDARD_DAEMON_TOKEN=fixture-token", "PATH=" + os.Getenv("PATH")}
+			stdout, err := cmd.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+			ready := make(chan string, 1)
+			go func() {
+				var v struct {
+					Address string `json:"address"`
+				}
+				if json.NewDecoder(bufio.NewReader(stdout)).Decode(&v) != nil {
+					ready <- ""
+					return
+				}
+				ready <- v.Address
+			}()
+			var address string
+			select {
+			case address = <-ready:
+				if address == "" {
+					t.Fatal("Rust daemon failed to start")
+				}
+			case <-time.After(15 * time.Second):
+				t.Fatal("Rust daemon startup timed out")
+			}
+			rust := openFixtureClient(t, address)
+			defer rust.Close()
+			id := "00000000-0000-4000-8006-000000000001"
+			request := map[string]any{"type": "request", "requestId": id, "sessionId": fixtureID, "runtimeId": fixtureID, "command": map[string]any{"type": "updateTaskMetadata", "updates": []any{map[string]any{"session_id": fixtureID, "edit": map[string]any{"type": "rename", "title": "cold rename"}}}}}
+			read := func(client *websocket.Conn) map[string]any {
+				t.Helper()
+				if err := client.WriteJSON(request); err != nil {
+					t.Fatal(err)
+				}
+				for {
+					var msg map[string]any
+					if err := client.ReadJSON(&msg); err != nil {
+						t.Fatal(err)
+					}
+					if msg["type"] == "response" && msg["requestId"] == id {
+						return msg["outcome"].(map[string]any)
+					}
+				}
+			}
+			want := read(rust)
+			if want["status"] != "ok" {
+				t.Fatalf("Rust cold rename: %+v", want)
+			}
+			reply := want["payload"].(map[string]any)["sessions"].([]any)[0].(map[string]any)
+			metadata.Now = func() uint64 { return uint64(reply["updated_at"].(float64)) }
+			got := read(candidate)
+			if !reflect.DeepEqual(want, got) {
+				t.Fatalf("cold rename Rust=%+v Go=%+v", want, got)
+			}
+			var content string
+			err = goDB.QueryRowContext(ctx, `SELECT data FROM session_details WHERE session_id=?`, fixtureID).Scan(&content)
+			if mode == "malformed" && (err != nil || content != "{") {
+				t.Fatalf("detail changed: %q %v", content, err)
+			}
+			if mode == "missing" && !errors.Is(err, sql.ErrNoRows) {
+				t.Fatalf("missing detail created: %q %v", content, err)
+			}
+			var text string
+			if err = goDB.QueryRowContext(ctx, `SELECT content FROM messages WHERE id=?`, "00000000-0000-4000-8000-000000000003").Scan(&text); err != nil || text != "hello <世界> 😀" {
+				t.Fatalf("transcript changed: %q %v", text, err)
+			}
+			if mode == "valid" {
+				id = "00000000-0000-4000-8006-000000000002"
+				request = map[string]any{"type": "request", "requestId": id, "sessionId": fixtureID, "runtimeId": fixtureID, "command": map[string]any{"type": "updateTaskMetadata", "updates": []any{map[string]any{"session_id": fixtureID, "edit": map[string]any{"type": "workspace", "workspace": map[string]any{"kind": "worktree", "path": "/fixture-worktree"}, "moved_from": "/fixture"}}}}}
+				want = read(rust)
+				if want["status"] != "ok" {
+					t.Fatalf("Rust workspace move: %+v", want)
+				}
+				reply = want["payload"].(map[string]any)["sessions"].([]any)[0].(map[string]any)
+				metadata.Now = func() uint64 { return uint64(reply["updated_at"].(float64)) }
+				got = read(candidate)
+				if !reflect.DeepEqual(want, got) {
+					t.Fatalf("cold-to-loaded workspace Rust=%+v Go=%+v", want, got)
+				}
+			}
+			if mode == "malformed" {
+				id = "00000000-0000-4000-8006-000000000003"
+				request = map[string]any{"type": "request", "requestId": id, "sessionId": fixtureID, "runtimeId": fixtureID, "command": map[string]any{"type": "updateTaskMetadata", "updates": []any{map[string]any{"session_id": fixtureID, "edit": map[string]any{"type": "workspace", "workspace": map[string]any{"kind": "worktree", "path": "/fixture-worktree"}, "moved_from": "/fixture"}}}}}
+				if want, got = read(rust), read(candidate); want["status"] != "error" || got["status"] != "error" {
+					t.Fatalf("malformed workspace Rust=%+v Go=%+v", want, got)
+				}
+				id = "00000000-0000-4000-8006-000000000004"
+				request = map[string]any{"type": "request", "requestId": id, "sessionId": fixtureID, "runtimeId": fixtureID, "command": map[string]any{"type": "updateTaskMetadata", "updates": []any{map[string]any{"session_id": fixtureID, "edit": map[string]any{"type": "rename", "title": "retry rename"}}}}}
+				want = read(rust)
+				if want["status"] != "ok" {
+					t.Fatalf("Rust rename retry: %+v", want)
+				}
+				reply = want["payload"].(map[string]any)["sessions"].([]any)[0].(map[string]any)
+				metadata.Now = func() uint64 { return uint64(reply["updated_at"].(float64)) }
+				got = read(candidate)
+				if !reflect.DeepEqual(want, got) {
+					t.Fatalf("rename after failed hydration Rust=%+v Go=%+v", want, got)
+				}
+			}
+			id = "00000000-0000-4000-8006-000000000005"
+			request = map[string]any{"type": "request", "requestId": id, "sessionId": fixtureID, "runtimeId": fixtureID, "command": map[string]any{"type": "updateTaskMetadata", "updates": []any{map[string]any{"session_id": fixtureID, "edit": map[string]any{"type": "archive", "archived_at": uint64(9999999999)}}}}}
+			want = read(rust)
+			if want["status"] != "ok" {
+				t.Fatalf("Rust cold archive: %+v", want)
+			}
+			reply = want["payload"].(map[string]any)["sessions"].([]any)[0].(map[string]any)
+			metadata.Now = func() uint64 { return uint64(reply["updated_at"].(float64)) }
+			got = read(candidate)
+			if !reflect.DeepEqual(want, got) {
+				t.Fatalf("cold archive Rust=%+v Go=%+v", want, got)
+			}
+			for _, target := range []*websocket.Conn{rust, candidate} {
+				child := requestHydration(t, target, "00000000-0000-4000-8000-000000000007", "00000000-0000-4000-8006-000000000006")
+				if child["payload"].(map[string]any)["session"] != nil {
+					t.Fatalf("cold side chat retained: %+v", child)
+				}
+			}
+		})
 	}
 }

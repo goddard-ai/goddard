@@ -18,6 +18,81 @@ type liveUpdate struct {
 	version  uint64
 	dirty    bool
 	reserved bool
+	cold     bool
+}
+
+// BeginColdSessionUpdate captures a list-only session without decoding its
+// detail. It can only be used for column-only changes or removals; workspace
+// moves and transcript mutations must use the hydrated update path.
+func (s *LiveSessions) BeginColdSessionUpdate(ctx context.Context, sessionKey string) (map[string]json.RawMessage, SessionColumns, error) {
+	id, err := wireuuid.Normalize(sessionKey)
+	if err != nil {
+		return nil, SessionColumns{}, err
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	s.mu.Lock()
+	if track := s.updates[id]; track != nil {
+		snapshot, columns := cloneSession(s.sessions[id]), cloneColumns(track.columns)
+		s.mu.Unlock()
+		return snapshot, columns, nil
+	}
+	snapshot := cloneSession(s.sessions[id])
+	s.mu.Unlock()
+	if snapshot == nil {
+		return nil, SessionColumns{}, sql.ErrNoRows
+	}
+	if sessionDetailLoaded(snapshot) {
+		return nil, SessionColumns{}, ErrSessionWriteConflict
+	}
+	if s.db == nil {
+		return nil, SessionColumns{}, errors.New("session database is unavailable")
+	}
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return nil, SessionColumns{}, err
+	}
+	defer conn.Close()
+	if _, err = conn.ExecContext(ctx, "BEGIN"); err != nil {
+		return nil, SessionColumns{}, err
+	}
+	defer conn.ExecContext(context.Background(), "ROLLBACK")
+	columns, err := querySessionColumns(ctx, conn, id)
+	if err != nil {
+		return nil, SessionColumns{}, err
+	}
+	if len(columns) != 1 {
+		return nil, SessionColumns{}, sql.ErrNoRows
+	}
+	baseline, err := sessionBaselineInTransaction(ctx, conn, id)
+	if err != nil {
+		return nil, SessionColumns{}, err
+	}
+	projection, err := ProjectSession(columns[0])
+	if err != nil {
+		return nil, SessionColumns{}, err
+	}
+	encoded, err := json.Marshal(projection)
+	if err != nil {
+		return nil, SessionColumns{}, err
+	}
+	var stored sessionFields
+	if err = json.Unmarshal(encoded, &stored); err != nil {
+		return nil, SessionColumns{}, err
+	}
+	if !reflect.DeepEqual(snapshot, stored) {
+		return nil, SessionColumns{}, ErrSessionWriteConflict
+	}
+	if _, err = conn.ExecContext(ctx, "COMMIT"); err != nil {
+		return nil, SessionColumns{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !reflect.DeepEqual(s.sessions[id], snapshot) || s.updates[id] != nil {
+		return nil, SessionColumns{}, ErrSessionWriteConflict
+	}
+	s.updates[id] = &liveUpdate{baseline: baseline, columns: cloneColumns(columns[0]), cold: true}
+	return cloneSession(snapshot), cloneColumns(columns[0]), nil
 }
 
 // BeginSessionUpdate hydrates and tracks an existing cold session with columns
@@ -32,10 +107,21 @@ func (s *LiveSessions) BeginSessionUpdate(ctx context.Context, sessionKey string
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	s.mu.Lock()
+	var coldBaseline *SessionWriteBaseline
+	var coldTrack *liveUpdate
 	if track := s.updates[id]; track != nil {
-		snapshot, columns := cloneSession(s.sessions[id]), cloneColumns(track.columns)
-		s.mu.Unlock()
-		return snapshot, columns, nil
+		if !track.cold {
+			snapshot, columns := cloneSession(s.sessions[id]), cloneColumns(track.columns)
+			s.mu.Unlock()
+			return snapshot, columns, nil
+		}
+		if track.dirty || track.reserved {
+			s.mu.Unlock()
+			return nil, SessionColumns{}, ErrSessionWriteConflict
+		}
+		baseline := *track.baseline
+		coldBaseline = &baseline
+		coldTrack = track
 	}
 	snapshot := cloneSession(s.sessions[id])
 	s.mu.Unlock()
@@ -54,11 +140,14 @@ func (s *LiveSessions) BeginSessionUpdate(ctx context.Context, sessionKey string
 	if err != nil {
 		return nil, SessionColumns{}, err
 	}
+	if coldBaseline != nil && coldBaseline.digest != baseline.digest {
+		return nil, SessionColumns{}, ErrSessionWriteConflict
+	}
 	if sessionDetailLoaded(snapshot) {
 		if !reflect.DeepEqual(snapshot, hydrated) {
 			return nil, SessionColumns{}, ErrSessionWriteConflict
 		}
-	} else {
+	} else if coldBaseline == nil {
 		// A cold live row can itself contain unsaved metadata. Do not bind it
 		// to older database columns and later overwrite those live edits.
 		projection, err := ProjectSession(columns)
@@ -82,7 +171,7 @@ func (s *LiveSessions) BeginSessionUpdate(ctx context.Context, sessionKey string
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !reflect.DeepEqual(s.sessions[id], snapshot) || s.updates[id] != nil {
+	if !reflect.DeepEqual(s.sessions[id], snapshot) || s.updates[id] != coldTrack {
 		return nil, SessionColumns{}, ErrSessionWriteConflict
 	}
 	s.sessions[id] = cloneSession(hydrated)
@@ -165,7 +254,7 @@ func (s *LiveSessions) StageSessionUpdates(changes []LiveSessionChange) error {
 	for i := range items {
 		item := &items[i]
 		item.track = s.updates[item.id]
-		if item.track == nil || item.track.reserved || !reflect.DeepEqual(s.sessions[item.id], item.change.Expected) {
+		if item.track == nil || item.track.reserved || item.track.cold || !reflect.DeepEqual(s.sessions[item.id], item.change.Expected) {
 			s.mu.Unlock()
 			return ErrSessionWriteConflict
 		}
@@ -308,6 +397,7 @@ func (s *LiveSessions) ApplySessionChanges(ctx context.Context, changes []LiveSe
 		track    *liveUpdate
 		baseline SessionWriteBaseline
 		prepared *ExistingSessionWrite
+		columns  *SessionColumnBatch
 		next     *SessionWriteBaseline
 	}
 	items := make([]item, 0, len(changes)+len(removals))
@@ -376,6 +466,21 @@ func (s *LiveSessions) ApplySessionChanges(ctx context.Context, changes []LiveSe
 			continue
 		}
 		var err error
+		if v.track.cold {
+			if sessionDetailLoaded(v.change.Candidate) {
+				return errors.New("cold update requires a list-only session")
+			}
+			id, idErr := sessionID(v.change.Candidate)
+			columnID, columnErr := wireuuid.Normalize(v.change.Columns.ID)
+			if idErr != nil || columnErr != nil || id != columnID || id != v.id || v.change.Columns.HistoryGeneration != v.baseline.generation {
+				return ErrSessionWriteConflict
+			}
+			v.columns, err = PrepareSessionColumnBatch([]SessionColumnWrite{{Columns: v.change.Columns, DetailLoaded: false}}, false)
+			if err != nil {
+				return err
+			}
+			continue
+		}
 		v.prepared, err = PrepareExistingSessionWrite(v.change.Columns, v.change.Candidate, &v.baseline)
 		if err != nil {
 			return err
@@ -418,7 +523,25 @@ func (s *LiveSessions) ApplySessionChanges(ctx context.Context, changes []LiveSe
 			}
 			continue
 		}
-		if err = v.prepared.Write(ctx, conn); err != nil {
+		if v.track.cold {
+			current, checkErr := sessionBaselineInTransaction(ctx, conn, v.id)
+			if errors.Is(checkErr, sql.ErrNoRows) {
+				return ErrSessionWriteConflict
+			}
+			if checkErr != nil {
+				return checkErr
+			}
+			if current.digest != v.baseline.digest {
+				return ErrSessionWriteConflict
+			}
+			written, writeErr := v.columns.Write(ctx, conn)
+			if writeErr != nil {
+				return writeErr
+			}
+			if len(written) != 1 {
+				return ErrSessionWriteConflict
+			}
+		} else if err = v.prepared.Write(ctx, conn); err != nil {
 			return err
 		}
 		v.next, err = sessionBaselineInTransaction(ctx, conn, v.id)
@@ -438,7 +561,11 @@ func (s *LiveSessions) ApplySessionChanges(ctx context.Context, changes []LiveSe
 			removed[v.id] = true
 			continue
 		}
-		s.sessions[v.id] = v.prepared.Session()
+		if v.track.cold {
+			s.sessions[v.id] = cloneSession(v.change.Candidate)
+		} else {
+			s.sessions[v.id] = v.prepared.Session()
+		}
 		v.track.baseline = v.next
 		v.track.columns = v.change.Columns
 		v.track.version++
