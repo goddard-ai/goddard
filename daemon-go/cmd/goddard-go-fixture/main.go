@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/backend"
+	"github.com/goddard-ai/goddard/daemon-go/internal/boss"
 	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
@@ -218,9 +219,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 }
 
-// The fixture does not implement Boss loading. Refuse such databases rather
-// than silently returning an incomplete catalog or employee projection.
+// The fixture does not implement Boss operation. Rust initializes an unused
+// default coordinator on startup; it can be retained untouched when it has no
+// tasks or work, but any actual Boss state still requires the real owner.
 func ensureFixtureNoBoss(ctx context.Context, db *sql.DB) error {
+	present := 0
 	for _, table := range []string{"boss_coordinator", "boss_records"} {
 		var exists bool
 		if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?)`, table).Scan(&exists); err != nil {
@@ -229,11 +232,55 @@ func ensureFixtureNoBoss(ctx context.Context, db *sql.DB) error {
 		if !exists {
 			continue
 		}
-		var hasRows bool
-		if err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM "+table+")").Scan(&hasRows); err != nil {
-			return err
+		present++
+	}
+	if present == 0 {
+		return nil
+	}
+	if present != 2 {
+		return errors.New("fixture daemon does not support stored Boss state")
+	}
+	raw, revision, err := boss.ReadSnapshot(ctx, db)
+	if err != nil {
+		return err
+	}
+	if raw == nil {
+		return nil
+	}
+	if revision != 1 {
+		return errors.New("fixture daemon does not support stored Boss state")
+	}
+	var state map[string]json.RawMessage
+	if json.Unmarshal(raw, &state) != nil || state == nil {
+		return errors.New("invalid fixture Boss state")
+	}
+	if string(state["revision"]) != "0" {
+		return errors.New("fixture daemon does not support stored Boss state")
+	}
+	if len(state["sessionId"]) == 0 || string(state["sessionId"]) != "null" {
+		return errors.New("fixture daemon does not support stored Boss state")
+	}
+	var counsel map[string]json.RawMessage
+	if json.Unmarshal(state["counsel"], &counsel) != nil || string(counsel["sessionId"]) != "null" {
+		return errors.New("fixture daemon does not support stored Boss state")
+	}
+	for _, key := range []string{"identity", "reviewedActivity"} {
+		if len(counsel[key]) > 0 && string(counsel[key]) != "null" {
+			return errors.New("fixture daemon does not support stored Boss state")
 		}
-		if hasRows {
+	}
+	for _, key := range []string{"employees", "retiredEmployees", "planning", "chains", "outcomes", "deliverables", "instructionPins", "completionReports", "outbox", "waves", "waveOutbox"} {
+		if len(state[key]) == 0 {
+			continue
+		}
+		var values []json.RawMessage
+		if json.Unmarshal(state[key], &values) != nil || values == nil || len(values) != 0 {
+			return errors.New("fixture daemon does not support stored Boss state")
+		}
+	}
+	for _, key := range []string{"recommendations", "recommendationTurns"} {
+		var values []json.RawMessage
+		if json.Unmarshal(counsel[key], &values) != nil || values == nil || len(values) != 0 {
 			return errors.New("fixture daemon does not support stored Boss state")
 		}
 	}

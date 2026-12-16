@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -37,6 +38,7 @@ func TestFixtureHelperProcess(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	if err := run(ctx, os.Args[separator:], os.Stdout, os.Stderr); err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 	os.Exit(0)
@@ -94,6 +96,38 @@ func prepareFixture(t *testing.T) (string, string) {
 		t.Fatal(err)
 	}
 	return root, migrations
+}
+
+func TestFixtureRejectsActiveBossState(t *testing.T) {
+	root, _ := prepareFixture(t)
+	db, err := sql.Open("sqlite3", filepath.Join(root, "app.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	base := `{"revision":0,"sessionId":null,"counsel":{"identity":null,"sessionId":null,"reviewedActivity":null,"recommendations":[],"recommendationTurns":[]},"employees":[],"retiredEmployees":[],"planning":[]}`
+	if _, err = db.Exec(`INSERT INTO boss_coordinator(id,schema_version,revision,data) VALUES(1,1,1,?)`, base); err != nil {
+		t.Fatal(err)
+	}
+	if err = ensureFixtureNoBoss(ctx, db); err != nil {
+		t.Fatalf("empty Rust-initialized state rejected: %v", err)
+	}
+	for _, test := range []struct {
+		query string
+		args  []any
+	}{
+		{`UPDATE boss_coordinator SET data=json_set(data,'$.sessionId',?)`, []any{fixtureSession}},
+		{`UPDATE boss_coordinator SET data=?,revision=2`, []any{base}},
+		{`UPDATE boss_coordinator SET data=json_set(?,'$.counsel.sessionId',?),revision=1`, []any{base, fixtureSession}},
+	} {
+		if _, err = db.Exec(test.query, test.args...); err != nil {
+			t.Fatal(err)
+		}
+		if err = ensureFixtureNoBoss(ctx, db); err == nil {
+			t.Fatal("fixture accepted active or changed Boss state")
+		}
+	}
 }
 
 func startFixture(t *testing.T, root, migrations string, runtime ...string) (*exec.Cmd, io.ReadCloser) {
