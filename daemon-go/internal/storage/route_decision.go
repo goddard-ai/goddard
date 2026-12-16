@@ -24,6 +24,15 @@ type routeTarget struct {
 
 // decodeRouteDecision returns false when Rust would reject the enclosing edit.
 func decodeRouteDecision(raw json.RawMessage) (routeDecision, bool) {
+	fields, err := strictFields(raw, "target", "class", "appliedClass", "classConfidence", "phased", "reason", "backend", "evalLatencyMs")
+	if err != nil {
+		return routeDecision{}, false
+	}
+	target, err := strictFields(fields["target"], "provider", "model", "effort")
+	if err != nil {
+		return routeDecision{}, false
+	}
+	fields["target"] = filteredJSON(target)
 	var input struct {
 		Target *struct {
 			Provider *string `json:"provider"`
@@ -38,7 +47,7 @@ func decodeRouteDecision(raw json.RawMessage) (routeDecision, bool) {
 		Backend         *string  `json:"backend"`
 		EvalLatencyMS   *uint64  `json:"evalLatencyMs"`
 	}
-	if json.Unmarshal(raw, &input) != nil || input.Target == nil || input.Target.Provider == nil || input.Reason == nil {
+	if json.Unmarshal(filteredJSON(fields), &input) != nil || input.Target == nil || input.Target.Provider == nil || input.Reason == nil {
 		return routeDecision{}, false
 	}
 	provider, ok := canonicalProvider(*input.Target.Provider)
@@ -59,10 +68,6 @@ func decodeRouteDecision(raw json.RawMessage) (routeDecision, bool) {
 		default:
 			return routeDecision{}, false
 		}
-	}
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) != nil {
-		return routeDecision{}, false
 	}
 	if value, exists := fields["phased"]; exists && bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
 		return routeDecision{}, false

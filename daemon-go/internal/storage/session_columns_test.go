@@ -82,6 +82,11 @@ func TestSessionColumnsAgreeWithRustList(t *testing.T) {
 		`{"at":456,"landed":true,"land_conflict":"resolving"}`, id); err != nil {
 		t.Fatal(err)
 	}
+	const invalidID = "00000000-0000-4000-8000-000000000002"
+	invalidConfig := `{"type":"configuration","configuration":{"provider":"claude","options":{"mode":"auto"}},"auto_route":true,"auto_route":false}`
+	if _, err := dbConn.ExecContext(ctx, `INSERT INTO sessions(id,project_id,title,provider,status,created_at,updated_at,task_configuration,config_activation) VALUES(?,?,?,?,?,?,?,?,?)`, invalidID, project, "Malformed", "codex", "idle", 11, 21, invalidConfig, `{"generation":1,"generation":2,"revision":3}`); err != nil {
+		t.Fatal(err)
+	}
 	dbConn.Close()
 	db.Close()
 	cmd := exec.Command(binary, "--bind", "127.0.0.1:0", "--parent-pid", fmt.Sprint(os.Getpid()))
@@ -149,25 +154,28 @@ func TestSessionColumnsAgreeWithRustList(t *testing.T) {
 	}
 	_, goConn := sqliteConn(t, filepath.Join(root, "app.db"))
 	rows, err := LoadSessionColumns(ctx, goConn)
-	if err != nil || len(rows) != 1 || response.Outcome.Status != "ok" || len(response.Outcome.Payload.Sessions) != 1 {
+	if err != nil || len(rows) != 2 || response.Outcome.Status != "ok" || len(response.Outcome.Payload.Sessions) != 2 {
 		t.Fatalf("rows=%+v response=%+v error=%v", rows, response, err)
 	}
-	projected, err := ProjectSession(rows[0])
-	if err != nil {
-		t.Fatal(err)
+	for i, row := range rows {
+		projected, err := ProjectSession(row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		encoded, err := json.Marshal(projected)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rustValue, goValue any
+		if err = json.Unmarshal(response.Outcome.Payload.Sessions[i], &rustValue); err != nil {
+			t.Fatal(err)
+		}
+		if err = json.Unmarshal(encoded, &goValue); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(rustValue, goValue) {
+			t.Fatalf("Rust %s Go %s", response.Outcome.Payload.Sessions[i], encoded)
+		}
 	}
-	encoded, err := json.Marshal(projected)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var rustValue, goValue any
-	if err := json.Unmarshal(response.Outcome.Payload.Sessions[0], &rustValue); err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(encoded, &goValue); err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(rustValue, goValue) {
-		t.Fatalf("Rust %s Go %s", response.Outcome.Payload.Sessions[0], encoded)
-	}
+
 }
