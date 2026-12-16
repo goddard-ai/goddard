@@ -37,7 +37,7 @@ func TestStableCodexTextAcrossPagesAndForeignThreads(t *testing.T) {
 	if err != nil || !strings.Contains(string(session["messages"]), `"content":"alpha\n\nbeta"`) || !strings.Contains(string(session["transcript_blocks"]), `"content":"first\n\nsecond"`) {
 		t.Fatalf("second page: %s %s %v", session["messages"], session["transcript_blocks"], err)
 	}
-	bad := []json.RawMessage{json.RawMessage(`{"event":{"kind":"turnDelta","delta":{"method":"account/rateLimits/updated","params":{}}}}`)}
+	bad := []json.RawMessage{json.RawMessage(`{"event":{"kind":"turnDelta","delta":{"method":"account/unknown","params":{}}}}`)}
 	if _, _, _, err = ProjectStablePage(cols, session, bad, 7, 7000, id, state); err == nil {
 		t.Fatal("unsupported account notification was acknowledged")
 	}

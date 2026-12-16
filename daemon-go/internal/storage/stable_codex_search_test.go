@@ -46,7 +46,7 @@ func TestCodexCitationsAcrossPagesAndRollback(t *testing.T) {
 	failed := []json.RawMessage{
 		json.RawMessage(`{"event":{"kind":"turnDelta","delta":{"method":"item/completed","params":{"threadId":"thread","turnId":"turn","item":{"type":"webSearch","id":"other","results":[{"ref_id":"r3","url":"https://bad.test"}]}}}}}`),
 		json.RawMessage(`{"event":{"kind":"turnDelta","delta":{"method":"item/agentMessage/delta","params":{"threadId":"thread","turnId":"turn","delta":"\ue200cite\ue202r3\ue201"}}}}`),
-		json.RawMessage(`{"event":{"kind":"turnDelta","delta":{"method":"account/rateLimits/updated","params":{}}}}`),
+		json.RawMessage(`{"event":{"kind":"turnDelta","delta":{"method":"account/unknown","params":{}}}}`),
 	}
 	_, _, unchanged, err := ProjectStablePage(cols, session, failed, 7, 7000, newID, state)
 	if err == nil || unchanged.CodexCitationNumbers["r1"] != before || unchanged.CodexCitationNumbers["r3"] != 0 || unchanged.CodexCitations["r3"] != "" || state.CodexCitations["r3"] != "" {

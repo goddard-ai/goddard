@@ -318,6 +318,7 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 		inject(map[string]any{"kind": "turnStarted", "turnId": hostTurn, "deliveryId": "00000000-0000-4000-8000-000000000057"})
 		native("serverRequest/resolved", map[string]any{"requestId": 43})
 		native("thread/name/updated", map[string]any{"threadName": "Provider title"})
+		native("account/rateLimits/updated", map[string]any{"rateLimits": map[string]any{"planType": "plus", "primary": map[string]any{"usedPercent": 37.5, "windowDurationMins": 300, "resetsAt": 12345}}})
 		native("thread/tokenUsage/updated", map[string]any{"tokenUsage": map[string]any{"last": map[string]any{"totalTokens": 321}}})
 		native("thread/tokenUsage/updated", map[string]any{"tokenUsage": map[string]any{"modelContextWindow": 4096}})
 		tool := map[string]any{"id": "mcp-1", "type": "mcpToolCall", "server": "desktop", "tool": "js", "arguments": map[string]any{"title": "List apps", "code": "list()"}}
@@ -352,7 +353,7 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 		starts := 0
 		usages := 0
 		activities := 0
-		commands, background, changes, patches, patchBackground, searches, titles := 0, 0, 0, 0, 0, 0, 0
+		commands, background, changes, patches, patchBackground, searches, titles, planUsage := 0, 0, 0, 0, 0, 0, 0, 0
 		for {
 			var event map[string]any
 			if err = client.ReadJSON(&event); err != nil {
@@ -375,6 +376,14 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 				titles++
 				if wire["payload"] != "Provider title" {
 					t.Fatalf("provider title: %+v", wire)
+				}
+			case "planUsageUpdated":
+				planUsage++
+				payload := wire["payload"].(map[string]any)
+				windows := payload["windows"].([]any)
+				window := windows[0].(map[string]any)
+				if payload["planLabel"] != "Plus" || len(windows) != 1 || window["label"] != "5-hour limit" || window["percent"] != 37.5 || window["resetsAt"] != float64(12345) {
+					t.Fatalf("plan usage: %+v", wire)
 				}
 			case "richActivity":
 				payload := wire["payload"].(map[string]any)
@@ -431,7 +440,7 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 			case "reasoningDelta":
 				reasoningParts = append(reasoningParts, wire["payload"].(string))
 			case "turnFinished":
-				if starts != 1 || usages != 2 || activities != 2 || commands != 2 || changes != 2 || patches != 2 || patchBackground != 2 || background != 3 || searches != 2 || titles != 1 || strings.Join(textParts, "") != "alpha\n\nbeta [1](https://example.test/cats)" || strings.Join(reasoningParts, "") != "first\n\nsecond" {
+				if starts != 1 || usages != 2 || activities != 2 || commands != 2 || changes != 2 || patches != 2 || patchBackground != 2 || background != 3 || searches != 2 || titles != 1 || planUsage != 1 || strings.Join(textParts, "") != "alpha\n\nbeta [1](https://example.test/cats)" || strings.Join(reasoningParts, "") != "first\n\nsecond" {
 					t.Fatalf("native stream: starts=%d usages=%d activities=%d commands=%d changes=%d patches=%d patchBackground=%d background=%d searches=%d text=%q reasoning=%q", starts, usages, activities, commands, changes, patches, patchBackground, background, searches, textParts, reasoningParts)
 				}
 				var count int

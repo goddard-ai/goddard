@@ -17,6 +17,7 @@ type codexDelta struct {
 	complete   bool
 	background map[string]any
 	title      *string
+	planUsage  map[string]any
 }
 
 // projectCodexText handles the native stream shapes whose full transcript
@@ -38,6 +39,15 @@ func projectCodexText(raw json.RawMessage, state *StableProjectionState) (codexD
 	// native projector produces no driver event for it.
 	if method == "serverRequest/resolved" {
 		out.kind = "ignore"
+		return out, nil
+	}
+	if method == "account/rateLimits/updated" {
+		out.planUsage = codexPlanUsage(fields["params"])
+		if out.planUsage == nil {
+			out.kind = "ignore"
+		} else {
+			out.kind = "planUsage"
+		}
 		return out, nil
 	}
 	if method == "thread/name/updated" {

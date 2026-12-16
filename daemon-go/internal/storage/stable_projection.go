@@ -122,6 +122,10 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 			if codex.kind == "ignore" {
 				continue
 			}
+			if codex.kind == "planUsage" {
+				emit("planUsageUpdated", codex.planUsage, true)
+				continue
+			}
 			if codex.kind == "title" {
 				emit("autoTitleUpdated", codex.title, true)
 				var prompt bool
