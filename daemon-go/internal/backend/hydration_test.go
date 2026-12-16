@@ -39,13 +39,13 @@ func fixtureMessage(updated, long bool) map[string]any {
 		result["content"] = "hello updated by Go"
 	}
 	if long {
-		result["content"] = "hello " + strings.Repeat("界a", 12000)
+		result["content"] = "hello " + strings.Repeat("界a", 100000)
 	}
 	return result
 }
 
 func fixtureMessages(updated, long bool) []any {
-	return []any{fixtureMessage(updated, long), map[string]any{"id": "00000000-0000-4000-8000-000000000011", "role": "assistant", "content": "second", "created_at": 4, "streaming": false}, map[string]any{"id": "00000000-0000-4000-8000-000000000012", "role": "user", "content": "visible prompt", "created_at": 5, "streaming": false, "turn_id": "00000000-0000-4000-8000-000000000009"}}
+	return []any{fixtureMessage(updated, long), map[string]any{"id": "00000000-0000-4000-8000-000000000011", "role": "assistant", "content": "second " + strings.Repeat("needle ", 210), "created_at": 4, "streaming": false}, map[string]any{"id": "00000000-0000-4000-8000-000000000012", "role": "user", "content": "visible prompt", "created_at": 5, "streaming": false, "turn_id": "00000000-0000-4000-8000-000000000009"}}
 }
 
 func fixtureTranscriptBlocks() []any {
@@ -224,7 +224,8 @@ func testHydrationBackendOverWebSocketMatchesRust(t *testing.T, goIndex, updated
 	source := &LiveCatalogSource{Sessions: live, Boss: func(context.Context) (BossCatalogView, error) { return BossCatalogView{}, nil }}
 	payloadBackend := &TranscriptPayloadBackend{DB: goDB, Convert: func(ctx context.Context, id string) (bool, error) { return storage.ConvertTranscript(ctx, goDB, id) }, Fallback: backend}
 	windowBackend := &TranscriptWindowBackend{DB: goDB, Flush: func(context.Context, string) error { return nil }, Convert: func(ctx context.Context, id string) (bool, error) { return storage.ConvertTranscript(ctx, goDB, id) }, Fallback: payloadBackend}
-	catalogBackend := &CatalogBackend{Prepare: func(context.Context) error { return nil }, Snapshot: source.Snapshot, Fallback: windowBackend}
+	findBackend := &TranscriptFindBackend{DB: goDB, Flush: func(context.Context, string) error { return nil }, Convert: func(ctx context.Context, id string) (bool, error) { return storage.ConvertTranscript(ctx, goDB, id) }, Fallback: windowBackend}
+	catalogBackend := &CatalogBackend{Prepare: func(context.Context) error { return nil }, Snapshot: source.Snapshot, Fallback: findBackend}
 	dispatcher := &transport.Dispatcher{Hub: hub, Cache: &transport.ResponseCache{}, Backend: catalogBackend}
 	connection := &transport.ExperimentalConnection{Dispatcher: dispatcher, Runtime: transport.NewRuntimeQueues(dispatcher)}
 	server := httptest.NewServer(&transport.Server{ProtocolVersion: 21, PrimaryToken: "fixture-token", Pair: func(context.Context, string) transport.PairDecision { return transport.PairDecision{} }, Handle: connection.Handle})
@@ -362,6 +363,73 @@ func testHydrationBackendOverWebSocketMatchesRust(t *testing.T, goIndex, updated
 		got := requestRange(candidate, payloadRequest, id)
 		if !reflect.DeepEqual(want, got) {
 			t.Fatalf("payload case %d Rust %+v Go %+v", i, want, got)
+		}
+	}
+	findCases := []map[string]any{
+		{"sessionId": fixtureID, "query": "世界"},
+		{"sessionId": fixtureID, "query": "work", "scopes": []string{"outputs", "arguments", "reasoning", "details"}, "cursor": map[string]any{"seq": 0, "field": "reasoning", "fieldOffset": 0}},
+		{"sessionId": fixtureID, "query": "HELLO"},
+		{"sessionId": fixtureID, "query": "RESULT"},
+		{"sessionId": fixtureID, "query": "ls", "scopes": []string{"arguments"}},
+		{"sessionId": fixtureID, "query": "think", "scopes": []string{"reasoning"}},
+		{"sessionId": fixtureID, "query": "work", "scopes": []string{"details"}},
+		{"sessionId": fixtureID, "query": "not found"},
+		{"sessionId": fixtureID, "query": "needle"},
+		{"sessionId": fixtureID, "query": "needle", "after": map[string]any{"seq": 4, "entryId": "00000000-0000-4000-8000-000000000099"}},
+		{"sessionId": "00000000-0000-4000-8000-000000000099", "query": "hello"},
+	}
+	if !long {
+		findCases = append(findCases, map[string]any{"sessionId": fixtureID, "query": ""})
+	}
+	requestFind := func(client *websocket.Conn, r map[string]any, id string) map[string]any {
+		t.Helper()
+		if err := client.WriteJSON(map[string]any{"type": "request", "requestId": id, "sessionId": fixtureID, "runtimeId": fixtureID, "command": map[string]any{"type": "findTranscript", "request": r}}); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			var response map[string]any
+			if err := client.ReadJSON(&response); err != nil {
+				t.Fatal(err)
+			}
+			if response["type"] == "response" && response["requestId"] == id {
+				return response["outcome"].(map[string]any)
+			}
+		}
+	}
+	for i, query := range findCases {
+		id := fmt.Sprintf("00000000-0000-4000-8003-%012d", i)
+		want := requestFind(rust, query, id)
+		got := requestFind(candidate, query, id)
+		if !reflect.DeepEqual(want, got) {
+			a, _ := json.Marshal(want)
+			b, _ := json.Marshal(got)
+			t.Fatalf("find case %d Rust %s Go %s", i, a, b)
+		}
+		if long && query["query"] == "HELLO" {
+			result := want["payload"].(map[string]any)["result"].(map[string]any)
+			cursor, ok := result["cursor"]
+			if !ok {
+				t.Fatal("expected byte-budget continuation")
+			}
+			next := map[string]any{"sessionId": fixtureID, "query": "HELLO", "cursor": cursor}
+			w := requestFind(rust, next, "00000000-0000-4000-8003-000000000098")
+			g := requestFind(candidate, next, "00000000-0000-4000-8003-000000000098")
+			if !reflect.DeepEqual(w, g) {
+				t.Fatalf("byte-budget continuation Rust %+v Go %+v", w, g)
+			}
+		}
+		if query["query"] == "needle" && query["after"] == nil {
+			result := want["payload"].(map[string]any)["result"].(map[string]any)
+			cursor, ok := result["cursor"]
+			if !ok {
+				t.Fatal("expected search continuation")
+			}
+			next := map[string]any{"sessionId": fixtureID, "query": "needle", "cursor": cursor}
+			want = requestFind(rust, next, "00000000-0000-4000-8003-000000000099")
+			got = requestFind(candidate, next, "00000000-0000-4000-8003-000000000099")
+			if !reflect.DeepEqual(want, got) {
+				t.Fatalf("search continuation Rust %+v Go %+v", want, got)
+			}
 		}
 	}
 	// The Rust daemon either converted the detail or read the Go index.

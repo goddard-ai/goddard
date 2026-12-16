@@ -246,6 +246,28 @@ func TestFixtureProcessServesCatalogAndHydration(t *testing.T) {
 		}
 		break
 	}
+
+	if err := ws.WriteJSON(map[string]any{"type": "request", "requestId": "00000000-0000-4000-8000-000000000010", "sessionId": fixtureSession, "runtimeId": fixtureSession, "command": map[string]any{"type": "findTranscript", "request": map[string]any{"sessionId": fixtureSession, "query": "ELL"}}}); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		var response map[string]any
+		if err := ws.ReadJSON(&response); err != nil {
+			t.Fatal(err)
+		}
+		if response["type"] != "response" {
+			continue
+		}
+		outcome := response["outcome"].(map[string]any)
+		if outcome["status"] != "ok" {
+			t.Fatalf("find request: %+v", outcome)
+		}
+		result := outcome["payload"].(map[string]any)["result"].(map[string]any)
+		if result["count"] != float64(1) || result["complete"] != true || result["indexComplete"] != true {
+			t.Fatalf("find response: %+v", result)
+		}
+		break
+	}
 }
 
 func TestFixtureRejectsUnmarkedDirectoryBeforeReadiness(t *testing.T) {

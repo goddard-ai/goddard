@@ -121,7 +121,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	source := &backend.LiveCatalogSource{Sessions: live, Boss: boss, DefaultCWD: cwd, ProjectlessRoot: projectless}
 	payloads := &backend.TranscriptPayloadBackend{DB: db, Convert: func(ctx context.Context, id string) (bool, error) { return storage.ConvertTranscript(ctx, db, id) }, Fallback: hydration}
 	windows := &backend.TranscriptWindowBackend{DB: db, Flush: func(context.Context, string) error { return nil }, Convert: func(ctx context.Context, id string) (bool, error) { return storage.ConvertTranscript(ctx, db, id) }, Fallback: payloads}
-	catalog := &backend.CatalogBackend{Prepare: func(context.Context) error { return nil }, Snapshot: source.Snapshot, Fallback: windows}
+	find := &backend.TranscriptFindBackend{DB: db, Flush: func(context.Context, string) error { return nil }, Convert: func(ctx context.Context, id string) (bool, error) { return storage.ConvertTranscript(ctx, db, id) }, Fallback: windows}
+	catalog := &backend.CatalogBackend{Prepare: func(context.Context) error { return nil }, Snapshot: source.Snapshot, Fallback: find}
 	hub, err := transport.NewHub()
 	if err != nil {
 		return err
