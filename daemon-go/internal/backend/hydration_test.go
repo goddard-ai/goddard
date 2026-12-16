@@ -84,6 +84,10 @@ func seedHydrationDB(t *testing.T, root string, indexed, updated, long bool) *sq
 	detail["messages"] = fixtureMessages(false, long)
 	detail["transcript_blocks"] = fixtureTranscriptBlocks()
 	detail["turns"] = []any{map[string]any{"id": "00000000-0000-4000-8000-000000000009", "turn_count": 1, "status": "completed", "provider_turn_started": true, "started_at": 2, "completed_at": 4, "checkpoint": map[string]any{"turn_count": 1, "git_ref": "refs/waku/test", "status": "ready", "files": []any{map[string]any{"path": "a.go", "additions": 2, "deletions": 1}}, "additions": 2, "deletions": 1, "created_at": 4}}}
+	if !indexed {
+		checkpoint := detail["turns"].([]any)[0].(map[string]any)["checkpoint"].(map[string]any)
+		checkpoint["git_ref"], checkpoint["status"] = "refs/waku/old", "error"
+	}
 	detail["queued_messages"] = []any{map[string]any{"id": "00000000-0000-4000-8000-000000000010", "content": "queued follow-up", "created_at": 5,
 		"configuration": map[string]any{"provider": "codex", "options": map[string]any{"mode": "auto", "model": "m", "reasoningEffort": "high", "serviceTier": nil, "contextWindow": nil}},
 		"attachments":   []any{map[string]any{"path": "/tmp/a", "mention": "a", "name": "a", "is_dir": false, "is_image": true}},
@@ -117,6 +121,14 @@ func seedHydrationDB(t *testing.T, root string, indexed, updated, long bool) *sq
 	}
 	if _, err := conn.ExecContext(context.Background(), "COMMIT"); err != nil {
 		t.Fatal(err)
+	}
+	// Exercise Go checkpoint persistence before Rust and Go independently read
+	// the same fixture through their public hydration and window handlers.
+	if !indexed {
+		checkpoint := json.RawMessage(`{"turn_count":1,"git_ref":"refs/waku/test","status":"ready","files":[{"path":"a.go","additions":2,"deletions":1}],"additions":2,"deletions":1,"created_at":4}`)
+		if _, err := storage.SaveTurnCheckpoint(context.Background(), conn, fixtureID, 1, storage.TurnCheckpointIdentity{TurnID: "00000000-0000-4000-8000-000000000009"}, checkpoint); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if updated {
 		skeleton, err := storage.ProjectSession(columns)
