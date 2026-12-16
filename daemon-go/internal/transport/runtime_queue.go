@@ -127,7 +127,7 @@ func (q *RuntimeQueues) run(session string, mailbox *runtimeMailbox) {
 		mailbox.queuedBytes -= item.bytes
 		q.queuedBytes -= item.bytes
 		cancellation := &RuntimeCancellation{signalled: item.signalled}
-		if item.kind == "applyOptions" {
+		if item.kind == "applyOptions" || item.kind == "promptWithConfiguration" {
 			cancellation.runtime = item.request.RuntimeID
 			cancellation.prebind = true
 		}

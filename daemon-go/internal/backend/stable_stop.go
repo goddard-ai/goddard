@@ -20,10 +20,12 @@ type stableStopper interface {
 	StopCurrentAndNotify(context.Context, string, uint64, storage.StopLabels, func() (string, error), func(error)) (runtimeipc.CommandReceipt, error)
 }
 type stableStopRoute struct {
-	mu      sync.Mutex
-	runtime string
-	owner   stableStopper
-	pump    *runtimeEventPump
+	mu           sync.Mutex
+	settingsGate chan struct{}
+	retired      chan struct{}
+	runtime      string
+	owner        stableStopper
+	pump         *runtimeEventPump
 }
 
 // StableRuntimeBackend connects prompt and cancel commands to explicitly bound
@@ -58,7 +60,7 @@ func (b *StableRuntimeBackend) Bind(taskID, runtimeID string, owner stableStoppe
 	if b.Hub == nil || owner == nil || owner.TaskID() != task {
 		return errors.New("stable stop route is invalid")
 	}
-	next := &stableStopRoute{runtime: runtime, owner: owner}
+	next := &stableStopRoute{runtime: runtime, owner: owner, settingsGate: make(chan struct{}, 1), retired: make(chan struct{})}
 	for {
 		b.mu.Lock()
 		old := b.routes[task]
@@ -85,6 +87,7 @@ func (b *StableRuntimeBackend) Bind(taskID, runtimeID string, owner stableStoppe
 			return errors.New("stable runtime identity is already bound")
 		}
 		b.routes[task] = next
+		close(old.retired)
 		if old.pump != nil {
 			old.pump.cancel()
 		}
@@ -117,6 +120,7 @@ func (b *StableRuntimeBackend) Unbind(taskID, runtimeID string) {
 	defer b.mu.Unlock()
 	if b.routes[task] == route && route.runtime == runtime {
 		delete(b.routes, task)
+		close(route.retired)
 		if route.pump != nil {
 			route.pump.cancel()
 		}
@@ -169,7 +173,32 @@ func (b *StableRuntimeBackend) Handle(ctx context.Context, request transport.Req
 	route := b.routes[task]
 	b.mu.Unlock()
 	if route == nil {
+		if kind == "promptWithConfiguration" {
+			return configurationRejected("daemon session is not running"), nil
+		}
 		return nil, errors.New("daemon session is not running")
+	}
+	if kind == "applyOptions" || kind == "promptWithConfiguration" {
+		var stopped <-chan struct{}
+		if cancellation := transport.CancellationFromContext(ctx); cancellation != nil {
+			stopped = cancellation.Done()
+		}
+		select {
+		case route.settingsGate <- struct{}{}:
+			defer func() { <-route.settingsGate }()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-route.retired:
+			if kind == "promptWithConfiguration" {
+				return configurationRejected("the selected runtime was replaced before this prompt could start"), nil
+			}
+			return nil, errors.New("daemon runtime was replaced")
+		case <-stopped:
+			if kind == "applyOptions" {
+				return json.RawMessage(`{"status":"ok","payload":{"type":"optionsApplied","applied":false}}`), nil
+			}
+			// A stopped prompt still records ordinary input without dispatch.
+		}
 	}
 	route.mu.Lock()
 	b.mu.Lock()
@@ -177,17 +206,23 @@ func (b *StableRuntimeBackend) Handle(ctx context.Context, request transport.Req
 	b.mu.Unlock()
 	if !current {
 		route.mu.Unlock()
+		if kind == "promptWithConfiguration" {
+			return configurationRejected("the selected runtime was replaced before this prompt could start"), nil
+		}
 		return nil, errors.New("daemon runtime was replaced")
 	}
 	if kind == "applyOptions" {
 		return b.handleStableOptions(ctx, task, runtime, route, request.Command)
+	}
+	if kind == "promptWithConfiguration" {
+		return b.handleConfiguredPrompt(ctx, task, runtime, route, request)
 	}
 	defer route.mu.Unlock()
 	if kind == "respond" || kind == "respondUserInput" || kind == "cancelUserInput" {
 		return b.handleStableResponse(ctx, route, request, kind)
 	}
 	if kind != "cancel" {
-		return b.handlePrompt(ctx, task, runtime, route, request, kind)
+		return b.handlePrompt(ctx, task, runtime, route, request, kind, nil, false, false)
 	}
 	newID := b.NewID
 	if newID == nil {

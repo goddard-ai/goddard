@@ -13,14 +13,38 @@ import (
 
 // StableSessionOptions are the client-selected settings for an attached owner.
 type StableSessionOptions struct {
+	Provider                                           string
 	Mode                                               string
 	Model, ReasoningEffort, ServiceTier, ContextWindow *string
 }
 
+func ParseStablePromptOptions(raw json.RawMessage) (StableSessionOptions, error) {
+	var result StableSessionOptions
+	configuration, ok := decodePromptConfiguration(raw)
+	if !ok {
+		return result, errors.New("invalid prompt configuration")
+	}
+	result.Provider = configuration["provider"].(string)
+	options := configuration["options"].(map[string]any)
+	result.Mode = options["mode"].(string)
+	for name, dst := range map[string]**string{"model": &result.Model, "reasoningEffort": &result.ReasoningEffort, "serviceTier": &result.ServiceTier, "contextWindow": &result.ContextWindow} {
+		if value, ok := options[name].(string); ok {
+			*dst = &value
+		}
+	}
+	return result, nil
+}
+
 // ConfirmStableOptions confirms or requests settings under the attached owner.
 // Uncertain outcomes fence later commands until the original receipt is known.
-func (a *ManagedStableAttachment) ConfirmStableOptions(ctx context.Context, opts StableSessionOptions, newID func() (string, error), beforeWait func()) (bool, error) {
+func (a *ManagedStableAttachment) ConfirmStableOptions(ctx, waitCtx context.Context, opts StableSessionOptions, newID func() (string, error), beforeWait func()) (bool, error) {
+	if waitCtx.Err() != nil {
+		return false, nil
+	}
 	confirmed, err := a.beginStableOptions(ctx, opts, newID)
+	if waitCtx.Err() != nil && err == nil {
+		return false, nil
+	}
 	var pending *stableConfigurationWait
 	if !errors.As(err, &pending) {
 		return confirmed, err
@@ -28,7 +52,7 @@ func (a *ManagedStableAttachment) ConfirmStableOptions(ctx context.Context, opts
 	if beforeWait != nil {
 		beforeWait()
 	}
-	return a.waitStableConfiguration(ctx, opts, *pending)
+	return a.waitStableConfiguration(waitCtx, opts, *pending)
 }
 
 type stableConfigurationWait struct {
@@ -91,6 +115,9 @@ func (a *ManagedStableAttachment) beginStableOptions(ctx context.Context, opts S
 	live.mu.Unlock()
 	if provider == "" {
 		return false, errors.New("stable runtime task is unavailable")
+	}
+	if opts.Provider != "" && opts.Provider != provider {
+		return false, errors.New("prompt provider changed")
 	}
 	if opts.ServiceTier != nil || opts.ContextWindow != nil {
 		return false, nil

@@ -109,9 +109,36 @@ func TestFixtureProcessWithProductionCodexHost(t *testing.T) {
 	options := map[string]any{"provider": "codex", "binary": codexBinary, "cwd": root, "mode": "autoAcceptEdits", "computerUseEnabled": false}
 	first, client := connect()
 	send(client, "00000000-0000-4000-8000-000000000043", runtime, map[string]any{"type": "start", "options": options})
-	send(client, "00000000-0000-4000-8000-000000000052", runtime, map[string]any{"type": "applyOptions", "options": map[string]any{"mode": "autoAcceptEdits", "model": "fixture-selected"}})
 	turn, message := "00000000-0000-4000-8000-000000000044", "00000000-0000-4000-8000-000000000045"
-	observed := send(client, "00000000-0000-4000-8000-000000000046", runtime, map[string]any{"type": "prompt", "prompt": "callbacks", "turnId": turn, "messageId": message})
+	badRequest := "00000000-0000-4000-8000-000000000052"
+	if err = client.WriteJSON(map[string]any{"type": "request", "requestId": badRequest, "sessionId": fixtureSession, "runtimeId": runtime, "command": map[string]any{"type": "promptWithConfiguration", "prompt": "must-not-run", "configuration": map[string]any{"provider": "devin", "options": map[string]any{"mode": "autoAcceptEdits"}}}}); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		var item map[string]any
+		if err = client.ReadJSON(&item); err != nil {
+			t.Fatal(err)
+		}
+		if item["type"] == "response" && item["requestId"] == badRequest {
+			outcome := item["outcome"].(map[string]any)
+			detail, _ := outcome["error"].(map[string]any)
+			if outcome["status"] != "error" || detail["code"] != "configurationRejected" {
+				t.Fatalf("provider mismatch: %+v", item)
+			}
+			break
+		}
+	}
+	checkDB, err := sql.Open("sqlite3", filepath.Join(root, "app.db")+"?_busy_timeout=5000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rejectedCount int
+	err = checkDB.QueryRow(`SELECT count(*) FROM messages WHERE session_id=? AND content=?`, fixtureSession, "must-not-run").Scan(&rejectedCount)
+	_ = checkDB.Close()
+	if err != nil || rejectedCount != 0 {
+		t.Fatalf("rejected prompt was persisted: count=%d err=%v", rejectedCount, err)
+	}
+	observed := send(client, "00000000-0000-4000-8000-000000000046", runtime, map[string]any{"type": "promptWithConfiguration", "prompt": "callbacks", "turnId": turn, "messageId": message, "configuration": map[string]any{"provider": "codex", "options": map[string]any{"mode": "autoAcceptEdits", "model": "fixture-selected"}}})
 	foundError := func(item map[string]any) bool {
 		if item["type"] != "event" {
 			return false

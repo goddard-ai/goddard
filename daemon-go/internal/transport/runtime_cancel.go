@@ -18,6 +18,7 @@ type RuntimeCancellation struct {
 	runtime   string
 	interrupt func()
 	prebind   bool
+	done      chan struct{}
 	cancelled atomic.Bool
 	settled   atomic.Bool
 	signalled *RuntimeCancellation
@@ -65,6 +66,19 @@ func (c *RuntimeCancellation) Deliver(enqueue func() error) error {
 }
 func (c *RuntimeCancellation) IsCancelled() bool { return c.cancelled.Load() }
 
+// Done closes when Stop signals this operation, including before binding.
+func (c *RuntimeCancellation) Done() <-chan struct{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.done == nil {
+		c.done = make(chan struct{})
+		if c.cancelled.Load() {
+			close(c.done)
+		}
+	}
+	return c.done
+}
+
 // SettleOperation marks the operation fully reconciled, not merely signalled.
 func (c *RuntimeCancellation) SettleOperation() { c.settled.Store(true) }
 
@@ -78,7 +92,10 @@ func (c *RuntimeCancellation) signal(runtime string) bool {
 		c.mu.Unlock()
 		return false
 	}
-	c.cancelled.Store(true)
+	wasCancelled := c.cancelled.Swap(true)
+	if !wasCancelled && c.done != nil {
+		close(c.done)
+	}
 	signal := c.interrupt
 	c.mu.Unlock()
 	if signal != nil {

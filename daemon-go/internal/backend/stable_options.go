@@ -11,7 +11,7 @@ import (
 )
 
 type stableOptionsConfirmer interface {
-	ConfirmStableOptions(context.Context, storage.StableSessionOptions, func() (string, error), func()) (bool, error)
+	ConfirmStableOptions(context.Context, context.Context, storage.StableSessionOptions, func() (string, error), func()) (bool, error)
 }
 
 func (b *StableRuntimeBackend) handleStableOptions(ctx context.Context, task, runtime string, route *stableStopRoute, raw json.RawMessage) (json.RawMessage, error) {
@@ -68,7 +68,7 @@ func (b *StableRuntimeBackend) handleStableOptions(ctx context.Context, task, ru
 			cancel()
 		}
 	}
-	confirmed, err := owner.ConfirmStableOptions(waitCtx, opts, newID, release)
+	confirmed, err := owner.ConfirmStableOptions(ctx, waitCtx, opts, newID, release)
 	if cancellation != nil && cancellation.IsCancelled() {
 		confirmed, err = false, nil
 	}

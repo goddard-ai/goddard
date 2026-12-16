@@ -44,7 +44,7 @@ func (c *orderedPromptOwner) Execute(_ context.Context, id string, _ *runtimeipc
 }
 
 func TestManagedPromptPersistsAndNotifiesBeforeHost(t *testing.T) {
-	for _, scenario := range []string{"delivered", "nonblocking gate", "resume", "stop", "gate denied", "stop during notification", "mode changed", "uncertain"} {
+	for _, scenario := range []string{"delivered", "configured stopped", "nonblocking gate", "resume", "stop", "gate denied", "stop during notification", "mode changed", "uncertain"} {
 		t.Run(scenario, func(t *testing.T) { runManagedPromptTransaction(t, scenario) })
 	}
 }
@@ -145,6 +145,25 @@ func runManagedPromptTransaction(t *testing.T, scenario string) {
 	}
 	if _, err = conn.ExecContext(ctx, `DROP TRIGGER reject_prompt`); err != nil {
 		t.Fatal(err)
+	}
+	if scenario == "configured stopped" {
+		configID := "00000000-0000-4000-8000-000000000013"
+		action := json.RawMessage(`{"op":"reconfigure","revision":1,"target":{"provider":"devin","model":"new","options":null}}`)
+		if err = insertStableConfigIntent(ctx, conn, row, configID, 1, action); err != nil {
+			t.Fatal(err)
+		}
+		config := json.RawMessage(`{"provider":"devin","options":{"mode":"autoAcceptEdits","model":"new"}}`)
+		_, err = managed.SubmitConfiguredPromptAndEnqueue(ctx, prompt, delivery, "", config, true, 5, 5000, func() { notified = true }, nil)
+		if err != nil || !notified || len(owner.actions) != 0 {
+			t.Fatalf("stopped configured prompt: notified=%v calls=%v err=%v", notified, owner.actions, err)
+		}
+		if err = conn.QueryRowContext(ctx, `SELECT count(*) FROM messages WHERE session_id=? AND id=?`, cols.ID, prompt.MessageID).Scan(&count); err != nil || count != 1 {
+			t.Fatalf("stopped prompt persistence: %d %v", count, err)
+		}
+		if intent, err := LoadStableSubmissionIntent(ctx, conn, cols.ID, delivery.SubmitCommandID); err != nil || intent != nil {
+			t.Fatalf("stopped prompt created delivery intent: %+v %v", intent, err)
+		}
+		return
 	}
 	if scenario == "nonblocking gate" {
 		owner.started, owner.release = make(chan struct{}), make(chan struct{})
@@ -326,7 +345,7 @@ func TestPromptConfigurationRequiresExactCurrentOptions(t *testing.T) {
 		{"duplicate field", `{"provider":"codex","provider":"devin","options":{"mode":"ask"}}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := matchStablePromptConfiguration(snapshot, json.RawMessage(tc.raw))
+			err := matchStablePromptConfiguration(snapshot, json.RawMessage(tc.raw), false)
 			if (err == nil) != tc.ok {
 				t.Fatalf("match=%v err=%v", tc.ok, err)
 			}

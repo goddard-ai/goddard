@@ -3,6 +3,8 @@ package backend
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
@@ -22,6 +24,13 @@ type promptFixture struct {
 	prompt           storage.SubmittedPrompt
 	delivery         storage.StableSubmission
 	configuration    json.RawMessage
+}
+
+func (f *promptFixture) ConfirmStableOptions(context.Context, context.Context, storage.StableSessionOptions, func() (string, error), func()) (bool, error) {
+	return true, nil
+}
+func (f *promptFixture) SubmitConfiguredPromptAndEnqueue(ctx context.Context, prompt storage.SubmittedPrompt, delivery storage.StableSubmission, mode string, configuration json.RawMessage, _ bool, seconds, millis uint64, notify func(), gate func(func()) error) (runtimeipc.CommandReceipt, error) {
+	return f.SubmitPromptAndEnqueue(ctx, prompt, delivery, mode, configuration, seconds, millis, notify, gate)
 }
 
 func (f *promptFixture) SubmitPromptAndEnqueue(_ context.Context, prompt storage.SubmittedPrompt, delivery storage.StableSubmission, _ string, configuration json.RawMessage, _, _ uint64, notify func(), gate func(func()) error) (runtimeipc.CommandReceipt, error) {
@@ -185,5 +194,232 @@ func TestStablePromptWireValidation(t *testing.T) {
 				t.Fatalf("legacy mode: %q", got.mode)
 			}
 		})
+	}
+}
+
+type waitingConfiguredPrompt struct {
+	stopFixture
+	started   chan struct{}
+	persisted atomic.Int32
+}
+
+func (f *waitingConfiguredPrompt) ConfirmStableOptions(parent context.Context, ctx context.Context, _ storage.StableSessionOptions, _ func() (string, error), beforeWait func()) (bool, error) {
+	beforeWait()
+	close(f.started)
+	<-ctx.Done()
+	if parent.Err() != nil {
+		return false, errors.New("stop cancelled the command context")
+	}
+	return false, nil
+}
+func (f *waitingConfiguredPrompt) SubmitPromptAndEnqueue(context.Context, storage.SubmittedPrompt, storage.StableSubmission, string, json.RawMessage, uint64, uint64, func(), func(func()) error) (runtimeipc.CommandReceipt, error) {
+	return runtimeipc.CommandReceipt{}, errors.New("unexpected ordinary prompt")
+}
+func (f *waitingConfiguredPrompt) SubmitConfiguredPromptAndEnqueue(_ context.Context, _ storage.SubmittedPrompt, _ storage.StableSubmission, _ string, _ json.RawMessage, stopped bool, _, _ uint64, notify func(), _ func(func()) error) (runtimeipc.CommandReceipt, error) {
+	if !stopped {
+		return runtimeipc.CommandReceipt{}, errors.New("stopped prompt was not marked")
+	}
+	f.persisted.Add(1)
+	notify()
+	return runtimeipc.CommandReceipt{}, nil
+}
+
+func TestConfiguredPromptStopWhileWaiting(t *testing.T) {
+	for _, queued := range []bool{false, true} {
+		t.Run(fmt.Sprintf("queued=%v", queued), func(t *testing.T) {
+			const task = "00000000-0000-4000-8000-000000000001"
+			const runtime = "00000000-0000-4000-8000-000000000002"
+			hub, err := transport.NewHub()
+			if err != nil {
+				t.Fatal(err)
+			}
+			fixture := &waitingConfiguredPrompt{stopFixture: stopFixture{task: task}, started: make(chan struct{})}
+			backend := &StableRuntimeBackend{Hub: hub}
+			if err = backend.Bind(task, runtime, fixture); err != nil {
+				t.Fatal(err)
+			}
+			sub, err := hub.Subscribe(transport.Admission{}, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer hub.Unsubscribe(sub)
+			queues := transport.NewRuntimeQueues(&transport.Dispatcher{Hub: hub, Cache: &transport.ResponseCache{}, Backend: backend})
+			command, _ := json.Marshal(map[string]any{"type": "promptWithConfiguration", "prompt": "work", "configuration": map[string]any{"provider": "devin", "options": map[string]any{"mode": "ask"}}, "presentation": map[string]any{"fromDurableQueue": queued}})
+			first, err := queues.Submit(context.Background(), transport.Request{RequestID: "00000000-0000-4000-8000-000000000003", SessionID: task, RuntimeID: runtime, Command: command}, transport.Admission{}, len(command))
+			if err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-fixture.started:
+			case <-time.After(3 * time.Second):
+				t.Fatal("configuration wait did not start")
+			}
+			stop, err := queues.Submit(context.Background(), transport.Request{RequestID: "00000000-0000-4000-8000-000000000004", SessionID: task, RuntimeID: runtime, Command: json.RawMessage(`{"type":"cancel"}`)}, transport.Admission{}, 32)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var firstResult, stopResult transport.RuntimeResult
+			select {
+			case firstResult = <-first:
+			case <-time.After(3 * time.Second):
+				t.Fatal("configured prompt did not finish")
+			}
+			select {
+			case stopResult = <-stop:
+			case <-time.After(3 * time.Second):
+				t.Fatal("stop did not finish")
+			}
+			if firstResult.Err != nil || stopResult.Err != nil || !strings.Contains(string(stopResult.Dispatch.Outcome), `"status":"ok"`) {
+				t.Fatalf("results: %+v %+v", firstResult, stopResult)
+			}
+			if queued {
+				if fixture.persisted.Load() != 0 || !strings.Contains(string(firstResult.Dispatch.Outcome), `"code":"configurationRejected"`) {
+					t.Fatalf("queued prompt was not parked: %s", firstResult.Dispatch.Outcome)
+				}
+			} else if fixture.persisted.Load() != 1 || !strings.Contains(string(firstResult.Dispatch.Outcome), `"status":"ok"`) {
+				t.Fatalf("stopped prompt was not retained: %s", firstResult.Dispatch.Outcome)
+			}
+			if fixture.calls.Load() != 1 {
+				t.Fatalf("stop calls: %d", fixture.calls.Load())
+			}
+			wantEvents := []string{"promptSubmitted", "turnCancelled"}
+			if queued {
+				wantEvents = []string{"turnCancelled"}
+			}
+			for _, want := range wantEvents {
+				select {
+				case event := <-sub.Messages:
+					if event.Event.Kind != want {
+						t.Fatalf("event order: got %s want %s", event.Event.Kind, want)
+					}
+				case <-time.After(3 * time.Second):
+					t.Fatalf("missing %s event", want)
+				}
+			}
+		})
+	}
+}
+
+type serializedPromptOwner struct {
+	promptFixture
+	optionsCalls             atomic.Int32
+	started, release, second chan struct{}
+	violation                atomic.Bool
+}
+
+func (f *serializedPromptOwner) ConfirmStableOptions(_ context.Context, _ context.Context, _ storage.StableSessionOptions, _ func() (string, error), beforeWait func()) (bool, error) {
+	if f.optionsCalls.Add(1) == 1 {
+		beforeWait()
+		close(f.started)
+		<-f.release
+		return true, nil
+	}
+	if f.submitted.Load() != 1 {
+		f.violation.Store(true)
+	}
+	close(f.second)
+	return true, nil
+}
+
+func TestConfiguredPromptKeepsSettingsThroughEnqueue(t *testing.T) {
+	const task = "00000000-0000-4000-8000-000000000001"
+	const runtime = "00000000-0000-4000-8000-000000000002"
+	hub, err := transport.NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture := &serializedPromptOwner{promptFixture: promptFixture{stopFixture: stopFixture{task: task}}, started: make(chan struct{}), release: make(chan struct{}), second: make(chan struct{})}
+	backend := &StableRuntimeBackend{Hub: hub}
+	if err = backend.Bind(task, runtime, fixture); err != nil {
+		t.Fatal(err)
+	}
+	first := make(chan error, 1)
+	go func() {
+		_, err := backend.Handle(context.Background(), transport.Request{SessionID: task, RuntimeID: runtime, Command: json.RawMessage(`{"type":"promptWithConfiguration","prompt":"work","configuration":{"provider":"devin","options":{"mode":"ask"}}}`)}, "")
+		first <- err
+	}()
+	select {
+	case <-fixture.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first settings wait did not start")
+	}
+	second := make(chan error, 1)
+	go func() {
+		_, err := backend.Handle(context.Background(), transport.Request{SessionID: task, RuntimeID: runtime, Command: json.RawMessage(`{"type":"applyOptions","options":{"mode":"ask"}}`)}, "")
+		second <- err
+	}()
+	select {
+	case <-fixture.second:
+		t.Fatal("second settings operation passed the waiting prompt")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(fixture.release)
+	for _, done := range []<-chan error{first, second} {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("settings operation did not finish")
+		}
+	}
+	if fixture.violation.Load() {
+		t.Fatal("settings changed before prompt enqueue")
+	}
+}
+
+func TestSettingsGateWaitStopsWhenRouteRetires(t *testing.T) {
+	const task = "00000000-0000-4000-8000-000000000001"
+	const runtime = "00000000-0000-4000-8000-000000000002"
+	hub, err := transport.NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture := &serializedPromptOwner{promptFixture: promptFixture{stopFixture: stopFixture{task: task}}, started: make(chan struct{}), release: make(chan struct{}), second: make(chan struct{})}
+	backend := &StableRuntimeBackend{Hub: hub}
+	if err = backend.Bind(task, runtime, fixture); err != nil {
+		t.Fatal(err)
+	}
+	first := make(chan json.RawMessage, 1)
+	go func() {
+		result, _ := backend.Handle(context.Background(), transport.Request{SessionID: task, RuntimeID: runtime, Command: json.RawMessage(`{"type":"promptWithConfiguration","prompt":"work","configuration":{"provider":"devin","options":{"mode":"ask"}}}`)}, "")
+		first <- result
+	}()
+	select {
+	case <-fixture.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first settings wait did not start")
+	}
+	second := make(chan error, 1)
+	go func() {
+		_, err := backend.Handle(context.Background(), transport.Request{SessionID: task, RuntimeID: runtime, Command: json.RawMessage(`{"type":"applyOptions","options":{"mode":"ask"}}`)}, "")
+		second <- err
+	}()
+	select {
+	case err := <-second:
+		t.Fatalf("second settings operation did not wait: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	backend.Unbind(task, runtime)
+	select {
+	case err := <-second:
+		if err == nil {
+			t.Fatal("retired route accepted settings")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("retired route did not wake settings waiter")
+	}
+	close(fixture.release)
+	select {
+	case outcome := <-first:
+		if !strings.Contains(string(outcome), `"code":"configurationRejected"`) {
+			t.Fatalf("retired prompt: %s", outcome)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("retired prompt did not finish")
+	}
+	if fixture.submitted.Load() != 0 {
+		t.Fatal("retired prompt was enqueued")
 	}
 }

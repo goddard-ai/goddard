@@ -57,7 +57,7 @@ func TestStableOptionsWaitRejectsReplacedRoute(t *testing.T) {
 	}
 }
 
-func (w *waitingOptionsOwner) ConfirmStableOptions(ctx context.Context, _ storage.StableSessionOptions, _ func() (string, error), beforeWait func()) (bool, error) {
+func (w *waitingOptionsOwner) ConfirmStableOptions(_ context.Context, ctx context.Context, _ storage.StableSessionOptions, _ func() (string, error), beforeWait func()) (bool, error) {
 	beforeWait()
 	close(w.started)
 	<-ctx.Done()

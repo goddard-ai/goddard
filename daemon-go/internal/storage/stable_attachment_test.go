@@ -352,7 +352,7 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 	}
 	configDone := make(chan configResult, 1)
 	go func() {
-		applied, err := second.ConfirmStableOptions(ctx, StableSessionOptions{Mode: "ask", Model: &waitModel}, func() (string, error) { return "10000000-0000-4000-8000-000000000095", nil }, nil)
+		applied, err := second.ConfirmStableOptions(ctx, ctx, StableSessionOptions{Mode: "ask", Model: &waitModel}, func() (string, error) { return "10000000-0000-4000-8000-000000000095", nil }, nil)
 		configDone <- configResult{applied, err}
 	}()
 	select {
@@ -401,7 +401,7 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 	}
 	model := "fixture-selected-model"
 	blockedConfigCommand := "10000000-0000-4000-8000-000000000094"
-	if _, err = second.ConfirmStableOptions(ctx, StableSessionOptions{Mode: "ask", Model: &model}, func() (string, error) { return blockedConfigCommand, nil }, nil); err == nil || !strings.Contains(err.Error(), "injected config intent failure") {
+	if _, err = second.ConfirmStableOptions(ctx, ctx, StableSessionOptions{Mode: "ask", Model: &model}, func() (string, error) { return blockedConfigCommand, nil }, nil); err == nil || !strings.Contains(err.Error(), "injected config intent failure") {
 		t.Fatalf("configuration intent failure: %v", err)
 	}
 	if _, err = conn.ExecContext(ctx, `DROP TRIGGER reject_config_intent`); err != nil {
@@ -419,7 +419,7 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 	lostConfig := &lostApprovalReceipt{owner: second.owner}
 	second.owner = lostConfig
 	configCommand := "10000000-0000-4000-8000-000000000093"
-	if _, err = second.ConfirmStableOptions(ctx, StableSessionOptions{Mode: "ask", Model: &model}, func() (string, error) { return configCommand, nil }, nil); err == nil || lostConfig.calls != 1 {
+	if _, err = second.ConfirmStableOptions(ctx, ctx, StableSessionOptions{Mode: "ask", Model: &model}, func() (string, error) { return configCommand, nil }, nil); err == nil || lostConfig.calls != 1 {
 		t.Fatalf("lost configuration receipt: calls=%d err=%v", lostConfig.calls, err)
 	}
 	if err = ensureNoAmbiguousStableIntents(ctx, conn, columns.ID, link); err == nil {

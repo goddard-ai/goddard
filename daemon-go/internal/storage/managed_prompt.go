@@ -22,9 +22,19 @@ func (a *ManagedStableAttachment) SubmitPromptAndNotify(ctx context.Context, pro
 
 // SubmitPromptAndEnqueue lets the transport serialize only a nonblocking
 // enqueue against Stop. The gate must invoke the enqueue synchronously at most
-// once. A nil gate executes immediately. Configuration changes
-// still require the provider-options path, which is not yet implemented.
+// once. A nil gate executes immediately. This entry point only accepts the
+// saved configuration; changed settings use the configured prompt path.
 func (a *ManagedStableAttachment) SubmitPromptAndEnqueue(ctx context.Context, prompt SubmittedPrompt, delivery StableSubmission, runtimeMode string, configuration json.RawMessage, nowSeconds, nowMillis uint64, notify func(), gate func(func()) error) (runtimeipc.CommandReceipt, error) {
+	return a.submitPromptAndEnqueue(ctx, prompt, delivery, runtimeMode, configuration, false, false, nowSeconds, nowMillis, notify, gate)
+}
+
+// SubmitConfiguredPromptAndEnqueue is used only after the same owner has
+// confirmed the prompt's settings while the runtime route remains fenced.
+func (a *ManagedStableAttachment) SubmitConfiguredPromptAndEnqueue(ctx context.Context, prompt SubmittedPrompt, delivery StableSubmission, runtimeMode string, configuration json.RawMessage, stopped bool, nowSeconds, nowMillis uint64, notify func(), gate func(func()) error) (runtimeipc.CommandReceipt, error) {
+	return a.submitPromptAndEnqueue(ctx, prompt, delivery, runtimeMode, configuration, true, stopped, nowSeconds, nowMillis, notify, gate)
+}
+
+func (a *ManagedStableAttachment) submitPromptAndEnqueue(ctx context.Context, prompt SubmittedPrompt, delivery StableSubmission, runtimeMode string, configuration json.RawMessage, prepared, stopped bool, nowSeconds, nowMillis uint64, notify func(), gate func(func()) error) (runtimeipc.CommandReceipt, error) {
 	var empty runtimeipc.CommandReceipt
 	if notify == nil {
 		return empty, errors.New("prompt notification is unavailable")
@@ -87,7 +97,7 @@ func (a *ManagedStableAttachment) SubmitPromptAndEnqueue(ctx context.Context, pr
 		return empty, errors.New("runtime permission mode changed")
 	}
 	if len(configuration) > 0 {
-		if err = matchStablePromptConfiguration(snapshot, configuration); err != nil {
+		if err = matchStablePromptConfiguration(snapshot, configuration, prepared); err != nil {
 			return empty, err
 		}
 	}
@@ -124,6 +134,9 @@ func (a *ManagedStableAttachment) SubmitPromptAndEnqueue(ctx context.Context, pr
 		if stored == nil || *stored != row {
 			return errors.New("stable runtime attachment owner changed")
 		}
+		if stopped {
+			return nil
+		}
 		if err = ensureNoAmbiguousStableIntents(ctx, conn, a.taskID, &row); err != nil {
 			return err
 		}
@@ -133,6 +146,9 @@ func (a *ManagedStableAttachment) SubmitPromptAndEnqueue(ctx context.Context, pr
 		return empty, err
 	}
 	notify()
+	if stopped {
+		return empty, nil
+	}
 	if gate == nil {
 		return a.submitSavedPromptLocked(ctx, delivery, true)
 	}
@@ -168,7 +184,7 @@ func (a *ManagedStableAttachment) SubmitPromptAndEnqueue(ctx context.Context, pr
 	return outcome.receipt, outcome.err
 }
 
-func matchStablePromptConfiguration(snapshot map[string]json.RawMessage, raw json.RawMessage) error {
+func matchStablePromptConfiguration(snapshot map[string]json.RawMessage, raw json.RawMessage, prepared bool) error {
 	configuration, ok := decodePromptConfiguration(raw)
 	if !ok {
 		return errors.New("invalid prompt configuration")
@@ -179,6 +195,9 @@ func matchStablePromptConfiguration(snapshot map[string]json.RawMessage, raw jso
 	options := configuration["options"].(map[string]any)
 	if options["mode"] != jsonString(snapshot["runtime_mode"]) {
 		return errors.New("runtime permission mode changed")
+	}
+	if prepared {
+		return nil
 	}
 	for wire, field := range map[string]string{"model": "model", "reasoningEffort": "reasoning_effort", "serviceTier": "service_tier", "contextWindow": "context_window"} {
 		var current any

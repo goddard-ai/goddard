@@ -100,11 +100,17 @@ func TestRuntimeCancellationDeliveryGate(t *testing.T) {
 
 func TestRuntimeCancellationBeforeOptionsBinding(t *testing.T) {
 	c := &RuntimeCancellation{runtime: "r", prebind: true}
+	done := c.Done()
 	if c.signal("other") || c.IsCancelled() {
 		t.Fatal("wrong runtime signalled")
 	}
 	if !c.signal("r") || !c.IsCancelled() {
 		t.Fatal("early stop was lost")
+	}
+	select {
+	case <-done:
+	default:
+		t.Fatal("cancellation did not wake gate waiters")
 	}
 	var called atomic.Int32
 	if err := c.BindRuntime("r", func() { called.Add(1) }); err != nil {

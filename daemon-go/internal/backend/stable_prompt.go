@@ -16,6 +16,9 @@ import (
 type stablePrompter interface {
 	SubmitPromptAndEnqueue(context.Context, storage.SubmittedPrompt, storage.StableSubmission, string, json.RawMessage, uint64, uint64, func(), func(func()) error) (runtimeipc.CommandReceipt, error)
 }
+type stableConfiguredPrompter interface {
+	SubmitConfiguredPromptAndEnqueue(context.Context, storage.SubmittedPrompt, storage.StableSubmission, string, json.RawMessage, bool, uint64, uint64, func(), func(func()) error) (runtimeipc.CommandReceipt, error)
+}
 type parsedStablePrompt struct {
 	prompt        storage.SubmittedPrompt
 	input, mode   string
@@ -119,7 +122,7 @@ func validRuntimeMode(mode string) bool {
 	return mode == "ask" || mode == "autoAcceptEdits" || mode == "auto" || mode == "fullAccess" || mode == "plan"
 }
 
-func (b *StableRuntimeBackend) handlePrompt(ctx context.Context, task, runtime string, route *stableStopRoute, request transport.Request, kind string) (json.RawMessage, error) {
+func (b *StableRuntimeBackend) handlePrompt(ctx context.Context, task, runtime string, route *stableStopRoute, request transport.Request, kind string, prepared *parsedStablePrompt, bound, stopped bool) (json.RawMessage, error) {
 	owner, ok := route.owner.(stablePrompter)
 	if !ok {
 		return nil, errors.New("stable prompt delivery is unavailable")
@@ -128,9 +131,15 @@ func (b *StableRuntimeBackend) handlePrompt(ctx context.Context, task, runtime s
 	if newID == nil {
 		newID = runtimeUUID
 	}
-	parsed, err := parseStablePrompt(request.Command, kind, newID)
-	if err != nil {
-		return nil, err
+	var parsed parsedStablePrompt
+	var err error
+	if prepared != nil {
+		parsed = *prepared
+	} else {
+		parsed, err = parseStablePrompt(request.Command, kind, newID)
+		if err != nil {
+			return nil, err
+		}
 	}
 	delivery := storage.StableSubmission{MessageID: parsed.prompt.MessageID, ProductTurnID: parsed.prompt.TurnID, Input: parsed.input}
 	for _, dest := range []*string{&delivery.DeliveryID, &delivery.RuntimeTurnID, &delivery.PermitCommandID, &delivery.SubmitCommandID} {
@@ -141,8 +150,10 @@ func (b *StableRuntimeBackend) handlePrompt(ctx context.Context, task, runtime s
 	}
 	var gate func(func()) error
 	if cancellation := transport.CancellationFromContext(ctx); cancellation != nil {
-		if err = cancellation.BindRuntime(runtime, func() {}); err != nil {
-			return nil, err
+		if !bound {
+			if err = cancellation.BindRuntime(runtime, func() {}); err != nil {
+				return nil, err
+			}
 		}
 		gate = func(enqueue func()) error { return cancellation.Deliver(func() error { enqueue(); return nil }) }
 	}
@@ -155,10 +166,21 @@ func (b *StableRuntimeBackend) handlePrompt(ctx context.Context, task, runtime s
 		return nil, err
 	}
 	notified := false
-	receipt, submitErr := owner.SubmitPromptAndEnqueue(ctx, parsed.prompt, delivery, parsed.mode, parsed.configuration, now, now*1000, func() {
+	notify := func() {
 		notified = true
 		b.Hub.Emit(task, runtime, transport.DriverEvent{Kind: "promptSubmitted", Payload: payload}, true)
-	}, gate)
+	}
+	var receipt runtimeipc.CommandReceipt
+	var submitErr error
+	if prepared != nil {
+		configured, ok := route.owner.(stableConfiguredPrompter)
+		if !ok {
+			return nil, errors.New("stable configured prompt delivery is unavailable")
+		}
+		receipt, submitErr = configured.SubmitConfiguredPromptAndEnqueue(ctx, parsed.prompt, delivery, parsed.mode, parsed.configuration, stopped, now, now*1000, notify, gate)
+	} else {
+		receipt, submitErr = owner.SubmitPromptAndEnqueue(ctx, parsed.prompt, delivery, parsed.mode, parsed.configuration, now, now*1000, notify, gate)
+	}
 	if !notified {
 		if submitErr == nil {
 			return nil, errors.New("prompt was not recorded")
@@ -182,4 +204,73 @@ func (b *StableRuntimeBackend) handlePrompt(ctx context.Context, task, runtime s
 		}
 	}
 	return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil
+}
+
+// handleConfiguredPrompt holds the route through settings dispatch and prompt
+// enqueue, releasing it only while waiting for provider activation.
+func (b *StableRuntimeBackend) handleConfiguredPrompt(ctx context.Context, task, runtime string, route *stableStopRoute, request transport.Request) (json.RawMessage, error) {
+	held := true
+	release := func() {
+		if held {
+			held = false
+			route.mu.Unlock()
+		}
+	}
+	defer release()
+	newID := b.NewID
+	if newID == nil {
+		newID = runtimeUUID
+	}
+	parsed, err := parseStablePrompt(request.Command, "promptWithConfiguration", newID)
+	if err != nil {
+		return nil, err
+	}
+	options, err := storage.ParseStablePromptOptions(parsed.configuration)
+	if err != nil {
+		return nil, err
+	}
+	owner, ok := route.owner.(stableOptionsConfirmer)
+	if !ok {
+		return configurationRejected("runtime cannot apply prompt settings"), nil
+	}
+	waitCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cancellation := transport.CancellationFromContext(ctx)
+	if cancellation != nil {
+		if err := cancellation.BindRuntime(runtime, cancel); err != nil {
+			return nil, err
+		}
+		if cancellation.IsCancelled() {
+			cancel()
+		}
+	}
+	applied, applyErr := owner.ConfirmStableOptions(ctx, waitCtx, options, newID, release)
+	if !held {
+		route.mu.Lock()
+		held = true
+	}
+	b.mu.Lock()
+	current := b.routes[task] == route && route.runtime == runtime
+	b.mu.Unlock()
+	if !current {
+		return configurationRejected("the runtime changed while applying the prompt settings"), nil
+	}
+	stopped := cancellation != nil && cancellation.IsCancelled()
+	if !stopped {
+		if applyErr != nil {
+			return configurationRejected(applyErr.Error()), nil
+		}
+		if !applied {
+			return configurationRejected("the runtime could not apply the prompt settings"), nil
+		}
+	}
+	if stopped && parsed.prompt.Presentation != nil && parsed.prompt.Presentation.FromDurableQueue {
+		return configurationRejected("the queued follow-up stayed parked after Stop"), nil
+	}
+	return b.handlePrompt(ctx, task, runtime, route, request, "promptWithConfiguration", &parsed, cancellation != nil, stopped)
+}
+
+func configurationRejected(message string) json.RawMessage {
+	result, _ := json.Marshal(map[string]any{"status": "error", "error": map[string]any{"message": message, "code": "configurationRejected"}})
+	return result
 }

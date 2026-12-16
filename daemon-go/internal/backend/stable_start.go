@@ -84,7 +84,7 @@ func (b *StableRuntimeBackend) bindFresh(task, runtime string, owner stableStopp
 	if b.routes == nil {
 		b.routes = make(map[string]*stableStopRoute)
 	}
-	b.routes[task] = &stableStopRoute{runtime: runtime, owner: owner}
+	b.routes[task] = &stableStopRoute{runtime: runtime, owner: owner, settingsGate: make(chan struct{}, 1), retired: make(chan struct{})}
 	b.Hub.BeginRuntime(task, runtime)
 	return nil
 }
