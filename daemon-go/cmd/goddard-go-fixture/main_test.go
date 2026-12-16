@@ -268,6 +268,50 @@ func TestFixtureProcessServesCatalogAndHydration(t *testing.T) {
 		}
 		break
 	}
+	requestID := "00000000-0000-4000-8000-000000000011"
+	if err := ws.WriteJSON(map[string]any{"type": "request", "requestId": requestID, "sessionId": fixtureSession, "runtimeId": fixtureSession, "command": map[string]any{"type": "updateTaskMetadata", "updates": []any{map[string]any{"session_id": fixtureSession, "edit": map[string]any{"type": "rename", "title": "  fixture rename  "}}}}}); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		var response map[string]any
+		if err := ws.ReadJSON(&response); err != nil {
+			t.Fatal(err)
+		}
+		if response["type"] != "response" || response["requestId"] != requestID {
+			continue
+		}
+		outcome := response["outcome"].(map[string]any)
+		if outcome["status"] != "ok" {
+			t.Fatalf("metadata request: %+v", outcome)
+		}
+		rows := outcome["payload"].(map[string]any)["sessions"].([]any)
+		if len(rows) != 1 || rows[0].(map[string]any)["title"] != "fixture rename" {
+			t.Fatalf("metadata response: %+v", outcome)
+		}
+		break
+	}
+	requestID = "00000000-0000-4000-8000-000000000012"
+	if err := ws.WriteJSON(map[string]any{"type": "request", "requestId": requestID, "sessionId": fixtureSession, "runtimeId": fixtureSession, "command": map[string]any{"type": "hydrateSession", "sessionId": fixtureSession}}); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		var response map[string]any
+		if err := ws.ReadJSON(&response); err != nil {
+			t.Fatal(err)
+		}
+		if response["type"] != "response" || response["requestId"] != requestID {
+			continue
+		}
+		outcome := response["outcome"].(map[string]any)
+		if outcome["status"] != "ok" {
+			t.Fatalf("metadata hydration: %+v", outcome)
+		}
+		session := outcome["payload"].(map[string]any)["session"].(map[string]any)
+		if session["title"] != "fixture rename" || len(session["messages"].([]any)) != 1 {
+			t.Fatalf("metadata hydration: %+v", session)
+		}
+		break
+	}
 }
 
 func TestFixtureRejectsUnmarkedDirectoryBeforeReadiness(t *testing.T) {

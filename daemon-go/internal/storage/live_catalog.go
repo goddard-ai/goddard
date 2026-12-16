@@ -54,6 +54,23 @@ func (s *LiveSessions) CatalogSnapshot() ([]Project, []SessionListEntry) {
 	return projects, sessions
 }
 
+// MetadataSnapshot returns detached live sessions and projects for metadata
+// planning. The host must serialize membership and metadata mutations until
+// it commits or discards the resulting plan.
+func (s *LiveSessions) MetadataSnapshot() ([]Project, []map[string]json.RawMessage) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	projects := make([]Project, len(s.projects))
+	for i, project := range s.projects {
+		projects[i] = cloneProject(project)
+	}
+	sessions := make([]map[string]json.RawMessage, 0, len(s.order))
+	for _, id := range s.order {
+		sessions = append(sessions, cloneSession(s.sessions[id]))
+	}
+	return projects, sessions
+}
+
 // LoadLiveSessions initializes live state from the migrated database catalog.
 // The caller must own the daemon data-directory lock before invoking it.
 func LoadLiveSessions(ctx context.Context, db *sql.DB) (*LiveSessions, error) {

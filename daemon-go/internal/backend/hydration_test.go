@@ -173,6 +173,45 @@ func seedHydrationDB(t *testing.T, root string, indexed, updated, long, checkpoi
 	return db
 }
 
+func seedMetadataSideChat(t *testing.T, db *sql.DB) {
+	t.Helper()
+	ctx := context.Background()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	parent := fixtureID
+	columns := storage.SessionColumns{ID: "00000000-0000-4000-8000-000000000007", ProjectID: fixtureProject, Title: "Side chat", Provider: "codex", Status: "idle", CreatedAt: 1, UpdatedAt: 2, SideChatOf: &parent}
+	detail, err := storage.ProjectSession(columns)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(detail, "detail_loaded")
+	detail["messages"] = []any{map[string]any{"id": "00000000-0000-4000-8000-000000000013", "role": "user", "content": "side chat history", "created_at": 3, "streaming": false}}
+	encoded, err := json.Marshal(detail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err = json.Unmarshal(encoded, &fields); err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := storage.PrepareIndexedNewSessionWrite(columns, fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	if err = prepared.Write(ctx, conn); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.ExecContext(ctx, "COMMIT"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func openFixtureClient(t *testing.T, address string) *websocket.Conn {
 	t.Helper()
 	conn, _, err := websocket.DefaultDialer.Dial("ws://"+address+"/v1", nil)
@@ -222,6 +261,10 @@ func testHydrationBackendOverWebSocketMatchesRust(t *testing.T, goIndex, updated
 	goDB := seedHydrationDB(t, goRoot, updated || checkpointChanged, updated, long, checkpointChanged)
 	defer goDB.Close()
 	rustDB := seedHydrationDB(t, rustRoot, goIndex, updated, long, checkpointChanged)
+	if goIndex && !updated && !long && !checkpointChanged {
+		seedMetadataSideChat(t, goDB)
+		seedMetadataSideChat(t, rustDB)
+	}
 	if err := rustDB.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +282,8 @@ func testHydrationBackendOverWebSocketMatchesRust(t *testing.T, goIndex, updated
 	payloadBackend := &TranscriptPayloadBackend{DB: goDB, Convert: func(ctx context.Context, id string) (bool, error) { return storage.ConvertTranscript(ctx, goDB, id) }, Fallback: backend}
 	windowBackend := &TranscriptWindowBackend{DB: goDB, Flush: live.FlushSession, Convert: func(ctx context.Context, id string) (bool, error) { return storage.ConvertTranscript(ctx, goDB, id) }, Fallback: payloadBackend}
 	findBackend := &TranscriptFindBackend{DB: goDB, Flush: live.FlushSession, Convert: func(ctx context.Context, id string) (bool, error) { return storage.ConvertTranscript(ctx, goDB, id) }, Fallback: windowBackend}
-	catalogBackend := &CatalogBackend{Prepare: func(context.Context) error { return nil }, Snapshot: source.Snapshot, Fallback: findBackend}
+	metadataBackend := &FixtureMetadataBackend{Sessions: live, Fallback: findBackend}
+	catalogBackend := &CatalogBackend{Prepare: func(context.Context) error { return nil }, Snapshot: source.Snapshot, Fallback: metadataBackend}
 	dispatcher := &transport.Dispatcher{Hub: hub, Cache: &transport.ResponseCache{}, Backend: catalogBackend}
 	connection := &transport.ExperimentalConnection{Dispatcher: dispatcher, Runtime: transport.NewRuntimeQueues(dispatcher)}
 	server := httptest.NewServer(&transport.Server{ProtocolVersion: 21, PrimaryToken: "fixture-token", Pair: func(context.Context, string) transport.PairDecision { return transport.PairDecision{} }, Handle: connection.Handle})
@@ -563,11 +607,11 @@ func testHydrationBackendOverWebSocketMatchesRust(t *testing.T, goIndex, updated
 		t.Fatalf("Rust catalog after hydration %+v Go %+v", rustAfter, goAfter)
 	}
 	if goIndex && !updated && !long && !checkpointChanged {
-		compareMetadataEditsWithRust(t, rust, rustSession)
+		compareMetadataEditsWithRust(t, rust, candidate, metadataBackend, rustSession)
 	}
 }
 
-func compareMetadataEditsWithRust(t *testing.T, client *websocket.Conn, session map[string]any) {
+func compareMetadataEditsWithRust(t *testing.T, client, candidate *websocket.Conn, backend *FixtureMetadataBackend, session map[string]any) {
 	t.Helper()
 	cases := []struct {
 		edit   string
@@ -631,6 +675,34 @@ func compareMetadataEditsWithRust(t *testing.T, client *websocket.Conn, session 
 			t.Fatalf("edit %s: %+v", tc.edit, outcome)
 		}
 		got := sessions[0].(map[string]any)
+		backend.Now = func() uint64 { return uint64(got["updated_at"].(float64)) }
+		if err := candidate.WriteJSON(request); err != nil {
+			t.Fatal(err)
+		}
+		var goOutcome map[string]any
+		for {
+			var message map[string]any
+			if err := candidate.ReadJSON(&message); err != nil {
+				t.Fatal(err)
+			}
+			if message["type"] == "response" && message["requestId"] == id {
+				goOutcome = message["outcome"].(map[string]any)
+				break
+			}
+		}
+		if !reflect.DeepEqual(outcome, goOutcome) {
+			a, _ := json.Marshal(outcome)
+			b, _ := json.Marshal(goOutcome)
+			t.Fatalf("metadata edit %s Rust=%s Go=%s", tc.edit, a, b)
+		}
+		if i == 1 {
+			for _, target := range []*websocket.Conn{client, candidate} {
+				child := requestHydration(t, target, "00000000-0000-4000-8000-000000000007", "00000000-0000-4000-8005-000000000090")
+				if child["payload"].(map[string]any)["session"] != nil {
+					t.Fatalf("archived task retained side chat: %+v", child)
+				}
+			}
+		}
 		session = got
 		expected["metadata_revision"], _ = json.Marshal(got["metadata_revision"])
 		expected["updated_at"], _ = json.Marshal(got["updated_at"])
@@ -705,6 +777,22 @@ func compareMetadataEditsWithRust(t *testing.T, client *websocket.Conn, session 
 		t.Fatalf("batch replies: %+v", replies)
 	}
 	got := replies[0].(map[string]any)
+	backend.Now = func() uint64 { return uint64(got["updated_at"].(float64)) }
+	if err := candidate.WriteJSON(map[string]any{"type": "request", "requestId": id, "sessionId": fixtureID, "runtimeId": fixtureID, "command": map[string]any{"type": "updateTaskMetadata", "updates": wireUpdates}}); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		var message map[string]any
+		if err := candidate.ReadJSON(&message); err != nil {
+			t.Fatal(err)
+		}
+		if message["type"] == "response" && message["requestId"] == id {
+			if !reflect.DeepEqual(message["outcome"], outcome) {
+				t.Fatalf("batch Rust=%+v Go=%+v", outcome, message["outcome"])
+			}
+			break
+		}
+	}
 	encoded, _ = json.Marshal(session)
 	var original map[string]json.RawMessage
 	if err := json.Unmarshal(encoded, &original); err != nil {
@@ -757,9 +845,28 @@ func compareMetadataEditsWithRust(t *testing.T, client *websocket.Conn, session 
 			break
 		}
 	}
+	if err := candidate.WriteJSON(map[string]any{"type": "request", "requestId": badID, "sessionId": fixtureID, "runtimeId": fixtureID, "command": map[string]any{"type": "updateTaskMetadata", "updates": wireBad}}); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		var message map[string]any
+		if err := candidate.ReadJSON(&message); err != nil {
+			t.Fatal(err)
+		}
+		if message["type"] == "response" && message["requestId"] == badID {
+			if message["outcome"].(map[string]any)["status"] != "error" {
+				t.Fatalf("Go accepted invalid batch: %+v", message)
+			}
+			break
+		}
+	}
 	restored := requestHydration(t, client, fixtureID, "00000000-0000-4000-8005-000000000101")
 	if restored["payload"].(map[string]any)["session"].(map[string]any)["title"] != "Batch name" {
 		t.Fatalf("Rust partially applied invalid batch: %+v", restored)
+	}
+	goRestored := requestHydration(t, candidate, fixtureID, "00000000-0000-4000-8005-000000000102")
+	if goRestored["payload"].(map[string]any)["session"].(map[string]any)["title"] != "Batch name" {
+		t.Fatalf("Go partially applied invalid batch: %+v", goRestored)
 	}
 
 }
