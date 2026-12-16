@@ -130,6 +130,14 @@ func TestSavedDetailPrefixSignatureAgainstRust(t *testing.T) {
 	if err != nil || len(goJoined) != 2 {
 		t.Fatalf("Go splice: %s %v", goResult["messages"], err)
 	}
+	planned, err := planSessionSaves(&SessionSaveInput{Sessions: []map[string]json.RawMessage{tail}, Tails: []SessionSaveTail{{SessionID: task, MessagesFrom: 1, TranscriptBlocksFrom: 1, PrefixSignature: sig}}}, map[string]sessionFields{task: base}, nil, nil, nil)
+	if err != nil || len(planned.changes) != 1 {
+		t.Fatalf("Go save plan: %+v %v", planned, err)
+	}
+	goJoined, err = savedObjects(planned.changes[0].Candidate, "messages")
+	if err != nil || len(goJoined) != 2 || metadataString(goJoined[1], "content") != "suffix" {
+		t.Fatalf("Go planned tail: %+v %v", goJoined, err)
+	}
 	c := command(tail)
 	c["sessionTails"] = []any{map[string]any{"sessionId": task, "messagesFrom": 1, "transcriptBlocksFrom": 1, "prefixSignature": sig}}
 	got := send("00000000-0000-4000-8000-000000000012", c)["sessions"].([]any)
