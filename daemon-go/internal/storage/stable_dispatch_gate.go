@@ -11,14 +11,18 @@ import (
 // event clears it; a reconnect, timeout, or an uncertain cancel cannot.
 type stableDispatchGate struct {
 	inherited      map[string]struct{}
+	cancelling     map[string]struct{}
 	releasePending bool
 	terminated     bool
 }
 
 func (g stableDispatchGate) afterPage(events []json.RawMessage) (stableDispatchGate, error) {
-	next := stableDispatchGate{inherited: make(map[string]struct{}, len(g.inherited)), releasePending: g.releasePending, terminated: g.terminated}
+	next := stableDispatchGate{inherited: make(map[string]struct{}, len(g.inherited)), cancelling: make(map[string]struct{}, len(g.cancelling)), releasePending: g.releasePending, terminated: g.terminated}
 	for id := range g.inherited {
 		next.inherited[id] = struct{}{}
+	}
+	for id := range g.cancelling {
+		next.cancelling[id] = struct{}{}
 	}
 	for _, raw := range events {
 		outer, err := strictFields(raw, "event")
@@ -36,15 +40,17 @@ func (g stableDispatchGate) afterPage(events []json.RawMessage) (stableDispatchG
 				return g, errors.New("invalid runtime terminal turn identity")
 			}
 			delete(next.inherited, id)
+			delete(next.cancelling, id)
 		case "terminated":
 			next.terminated = true
 			next.releasePending = false
 			clear(next.inherited)
+			clear(next.cancelling)
 		}
 	}
 	return next, nil
 }
 
 func (g stableDispatchGate) releaseReady() bool {
-	return g.releasePending && !g.terminated && len(g.inherited) == 0
+	return g.releasePending && !g.terminated && len(g.inherited) == 0 && len(g.cancelling) == 0
 }

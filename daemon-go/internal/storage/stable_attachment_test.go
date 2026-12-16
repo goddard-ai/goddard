@@ -226,6 +226,10 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 	if _, err = manager.Reattach(ctx, columns.ID, root, identity.Controller, runtimeipc.CurrentHello()); err == nil {
 		t.Fatal("stale close removed replacement")
 	}
+	rejected, err := second.CancelTurn(ctx, "10000000-0000-4000-8000-000000000015", "10000000-0000-4000-8000-000000000018")
+	if err != nil || !strings.Contains(string(rejected.Disposition), `"state":"rejected"`) || len(second.attachment.gate.cancelling) != 0 {
+		t.Fatalf("Rust host cancellation rejection: %s %v", rejected.Disposition, err)
+	}
 	_, err = owner.Execute(ctx, "10000000-0000-4000-8000-000000000016", &runtimeipc.SessionRef{SessionID: runtimeSession, Generation: 1}, json.RawMessage(`{"op":"stopSession"}`))
 	if err != nil {
 		t.Fatal(err)

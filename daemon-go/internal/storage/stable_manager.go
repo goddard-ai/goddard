@@ -186,3 +186,78 @@ func (a *ManagedStableAttachment) releaseHeld(ctx context.Context, newID func() 
 	attachment.gate.releasePending = false
 	return nil
 }
+
+// CancelTurn asks the current host to cancel a specific runtime turn. The
+// caller supplies a unique command identity and must retain it if the result
+// requires reconciliation. A rejected cancellation clears only this owner's
+// hold; an accepted or uncertain outcome waits for the turn's terminal event.
+// This does not yet implement the product's Stop event or queued prompts.
+func (a *ManagedStableAttachment) CancelTurn(ctx context.Context, turnID, commandID string) (runtimeipc.CommandReceipt, error) {
+	var empty runtimeipc.CommandReceipt
+	turn, err := wireuuid.Normalize(turnID)
+	if err != nil {
+		return empty, err
+	}
+	command, err := wireuuid.Normalize(commandID)
+	if err != nil {
+		return empty, err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closed || a.manager == nil || a.attachment == nil || a.owner == nil {
+		return empty, errors.New("stable runtime attachment is closed")
+	}
+	a.manager.mu.Lock()
+	current := a.manager.attachments[a.taskID] == a
+	a.manager.mu.Unlock()
+	if !current {
+		return empty, errors.New("stable runtime attachment was replaced")
+	}
+	attachment := a.attachment
+	attachment.mu.Lock()
+	defer attachment.mu.Unlock()
+	if attachment.stopped || attachment.gate.terminated {
+		return empty, errors.New("stable runtime attachment is stopped")
+	}
+	if _, exists := attachment.gate.cancelling[turn]; exists {
+		return empty, errors.New("runtime turn cancellation is already pending")
+	}
+	attachment.live.writeMu.Lock()
+	defer attachment.live.writeMu.Unlock()
+	conn, err := attachment.live.db.Conn(ctx)
+	if err != nil {
+		attachment.stopped = true
+		return empty, err
+	}
+	stored, err := LoadStableLink(ctx, conn, attachment.row.SessionID)
+	_ = conn.Close()
+	if err != nil {
+		attachment.stopped = true
+		return empty, err
+	}
+	if stored == nil || *stored != attachment.row {
+		attachment.stopped = true
+		return empty, errors.New("stable runtime attachment owner changed")
+	}
+	if attachment.gate.cancelling == nil {
+		attachment.gate.cancelling = make(map[string]struct{})
+	}
+	attachment.gate.cancelling[turn] = struct{}{}
+	action, _ := json.Marshal(map[string]string{"op": "cancelTurn", "turnId": turn})
+	session := &runtimeipc.SessionRef{SessionID: attachment.row.RuntimeSessionID, Generation: attachment.row.Generation}
+	receipt, err := a.owner.Execute(ctx, command, session, action)
+	if err != nil {
+		attachment.stopped = true
+		return empty, err
+	}
+	fields, parseErr := strictFields(receipt.Disposition, "state")
+	state := jsonString(fields["state"])
+	if parseErr != nil || !oneOf(state, "recorded", "dispatchPending", "dispatchAttempted", "providerAccepted", "rejected", "terminal", "uncertain") {
+		attachment.stopped = true
+		return empty, errors.New("invalid runtime cancel receipt")
+	}
+	if state == "rejected" {
+		delete(attachment.gate.cancelling, turn)
+	}
+	return receipt, nil
+}
