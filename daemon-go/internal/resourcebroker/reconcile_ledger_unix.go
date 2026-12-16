@@ -62,11 +62,18 @@ func reconcileLedgerOperation(l *lockedLedger, obs observation, now uint64, proc
 			}
 			row.TurnID = &turn
 		}
+		if admission, ok := fields[i]["admission"]; ok {
+			row.Admission, err = decodeAdmission(admission)
+			if err != nil {
+				return nil, err
+			}
+		}
 	}
 	before := make([]reservation, len(rows))
 	copy(before, rows)
 	rows = reconcileReservations(rows, obs, now, processes)
 	var acquired acquireOutcome
+	var admitted admissionOutcome
 	if op.kind == operationAcquire {
 		if op.outcome == nil {
 			return nil, fmt.Errorf("acquisition result is required")
@@ -76,10 +83,27 @@ func reconcileLedgerOperation(l *lockedLedger, obs observation, now uint64, proc
 		if err != nil {
 			return nil, err
 		}
+	} else if op.kind == operationAdmission {
+		if op.admissionOutcome == nil {
+			return nil, fmt.Errorf("admission result is required")
+		}
+		var err error
+		rows, admitted, err = applyAdmission(rows, op, l.policy, obs, now)
+		if err != nil {
+			return nil, err
+		}
 	} else if err := applyOperation(rows, op, processes); err != nil {
 		return nil, err
 	}
 	schedule(rows, l.policy, obs, now)
+	if op.kind == operationAdmission {
+		for _, row := range rows {
+			if row.ID == admitted.ID && row.GrantedAt != nil {
+				admitted.Granted = true
+				break
+			}
+		}
+	}
 	persist := op.kind != operationStatus && op.kind != operationLeaseStatus || !reflect.DeepEqual(before, rows)
 	external := externalDevices(rows, obs)
 	for i := range rows {
@@ -119,6 +143,9 @@ func reconcileLedgerOperation(l *lockedLedger, obs observation, now uint64, proc
 			updates["requested_at"], updates["deadline"] = row.RequestedAt, row.Deadline
 			if row.TurnID != nil {
 				updates["turn_id"] = row.TurnID
+			}
+			if row.Admission != nil {
+				updates["admission"] = row.Admission
 			}
 		}
 		if row.WorkloadStarted != nil {
@@ -165,6 +192,9 @@ func reconcileLedgerOperation(l *lockedLedger, obs observation, now uint64, proc
 	}
 	if op.kind == operationAcquire && op.outcome != nil {
 		*op.outcome = acquired
+	}
+	if op.kind == operationAdmission && op.admissionOutcome != nil {
+		*op.admissionOutcome = admitted
 	}
 	return rows, nil
 }

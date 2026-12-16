@@ -18,26 +18,37 @@ type resourcePolicy struct {
 	DesktopInput    uint32 `json:"desktop_input"`
 }
 
+type admissionOwner struct {
+	Daemon        string `json:"daemon"`
+	Provider      string `json:"provider"`
+	Model         string `json:"model"`
+	LiveLimit     uint32 `json:"live_limit"`
+	HardCap       uint32 `json:"hard_cap"`
+	AllowBurst    bool   `json:"allow_burst"`
+	SkipWaitOrder bool   `json:"skip_wait_order"`
+}
+
 type reservation struct {
 	origin          int
-	ID              string      `json:"id"`
-	Purpose         string      `json:"purpose"`
-	Task            string      `json:"task"`
-	Resources       resourceSet `json:"resources"`
-	GrantedAt       *uint64     `json:"granted_at"`
-	Cancelled       bool        `json:"cancelled"`
-	Released        bool        `json:"released"`
-	HolderPID       uint32      `json:"holder_pid"`
-	DaemonPID       uint32      `json:"daemon_pid"`
-	OwnerPID        *uint32     `json:"owner_pid"`
-	TurnID          *string     `json:"turn_id"`
-	WorkloadPID     *uint32     `json:"workload_pid"`
-	WorkloadStarted *uint64     `json:"workload_started"`
-	ReapSignalledAt *uint64     `json:"reap_signalled_at"`
-	Deadline        uint64      `json:"deadline"`
-	RequestedAt     uint64      `json:"requested_at"`
-	DurationSeconds uint64      `json:"duration_seconds"`
-	WaitingOn       *string     `json:"waiting_on"`
+	ID              string          `json:"id"`
+	Purpose         string          `json:"purpose"`
+	Task            string          `json:"task"`
+	Resources       resourceSet     `json:"resources"`
+	GrantedAt       *uint64         `json:"granted_at"`
+	Cancelled       bool            `json:"cancelled"`
+	Released        bool            `json:"released"`
+	HolderPID       uint32          `json:"holder_pid"`
+	DaemonPID       uint32          `json:"daemon_pid"`
+	OwnerPID        *uint32         `json:"owner_pid"`
+	TurnID          *string         `json:"turn_id"`
+	WorkloadPID     *uint32         `json:"workload_pid"`
+	WorkloadStarted *uint64         `json:"workload_started"`
+	ReapSignalledAt *uint64         `json:"reap_signalled_at"`
+	Deadline        uint64          `json:"deadline"`
+	RequestedAt     uint64          `json:"requested_at"`
+	DurationSeconds uint64          `json:"duration_seconds"`
+	WaitingOn       *string         `json:"waiting_on"`
+	Admission       *admissionOwner `json:"admission"`
 }
 
 type observation struct {

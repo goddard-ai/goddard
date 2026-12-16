@@ -18,21 +18,24 @@ const (
 	operationAttach
 	operationFinish
 	operationAcquire
+	operationAdmission
 )
 
 type brokerOperation struct {
-	kind        operationKind
-	task        string
-	id          string // Empty only for unscoped status.
-	ownerPID    uint32
-	workloadPID uint32
-	holderPID   uint32
-	turnID      string
-	resources   resourceSet
-	purpose     string
-	parent      string
-	waitSeconds uint32
-	outcome     *acquireOutcome
+	kind             operationKind
+	task             string
+	id               string // Empty only for unscoped status.
+	ownerPID         uint32
+	workloadPID      uint32
+	holderPID        uint32
+	turnID           string
+	resources        resourceSet
+	purpose          string
+	parent           string
+	waitSeconds      uint32
+	outcome          *acquireOutcome
+	claim            admissionOwner
+	admissionOutcome *admissionOutcome
 }
 
 // applyOperation runs after liveness reconciliation and before scheduling.

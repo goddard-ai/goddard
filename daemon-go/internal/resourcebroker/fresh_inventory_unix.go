@@ -11,15 +11,6 @@ import (
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
-type admissionOwner struct {
-	Daemon        string `json:"daemon"`
-	Provider      string `json:"provider"`
-	Model         string `json:"model"`
-	LiveLimit     uint32 `json:"live_limit"`
-	HardCap       uint32 `json:"hard_cap"`
-	AllowBurst    bool   `json:"allow_burst"`
-	SkipWaitOrder bool   `json:"skip_wait_order"`
-}
 type deviceOwner struct {
 	ID              string          `json:"id"`
 	Task            string          `json:"task"`

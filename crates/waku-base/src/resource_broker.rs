@@ -1832,6 +1832,78 @@ mod tests {
         }
     }
 
+    #[test]
+    #[cfg(unix)]
+    fn go_broker_admission_compatibility_fixtures() {
+        #[derive(Deserialize)]
+        struct Fixture {
+            name: String,
+            rows: Vec<Reservation>,
+            task: Uuid,
+            id: Uuid,
+            resources: ResourceSet,
+            claim: AdmissionClaim,
+            purpose: String,
+            ok: bool,
+            granted: bool,
+            blockers: Vec<AdmissionBlocker>,
+            count: usize,
+        }
+        let fixtures: Vec<Fixture> = serde_json::from_str(include_str!(
+            "../../../daemon-go/internal/resourcebroker/testdata/admission.json"
+        ))
+        .unwrap();
+        let pid = |value| match value {
+            11 => std::process::id(),
+            13 => unsafe { libc::getpgrp() as u32 },
+            _ => value,
+        };
+        for mut fixture in fixtures {
+            let h = Harness::new();
+            for row in &mut fixture.rows {
+                row.holder_pid = pid(row.holder_pid);
+                row.daemon_pid = pid(row.daemon_pid);
+                row.workload_pid = row.workload_pid.map(pid);
+            }
+            fs::create_dir_all(&h.broker.root).unwrap();
+            fs::write(
+                h.broker.root.join("state.json"),
+                serde_json::to_vec(&Ledger {
+                    reservations: fixture.rows,
+                })
+                .unwrap(),
+            )
+            .unwrap();
+            let operation = ResourceOperation::Admission {
+                id: fixture.id,
+                resources: fixture.resources,
+                purpose: fixture.purpose,
+                claim: fixture.claim,
+            };
+            let result = h
+                .broker
+                .transaction(fixture.task, operation, Observation::default());
+            assert_eq!(result.is_ok(), fixture.ok, "{}", fixture.name);
+            if let Ok(status) = result {
+                assert_eq!(status.reservations.len(), fixture.count, "{}", fixture.name);
+                assert_eq!(
+                    status
+                        .reservations
+                        .iter()
+                        .any(|r| r.id == fixture.id && r.granted_at.is_some()),
+                    fixture.granted,
+                    "{}",
+                    fixture.name
+                );
+                assert_eq!(
+                    status.admission_blockers, fixture.blockers,
+                    "{}",
+                    fixture.name
+                );
+            }
+        }
+    }
+
     struct Harness {
         broker: Broker,
     }

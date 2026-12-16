@@ -1,0 +1,505 @@
+[
+  {
+    "name": "empty host set grants",
+    "rows": [],
+    "task": "20000000-0000-4000-8000-000000000001",
+    "id": "10000000-0000-4000-8000-000000000001",
+    "resources": {
+      "exclusive": [],
+      "resident_devices": 0,
+      "native_builds": 0,
+      "desktop_input": 0
+    },
+    "claim": {
+      "daemon": "30000000-0000-4000-8000-000000000001",
+      "provider": "codex",
+      "model": "m",
+      "live_limit": 1,
+      "hard_cap": 1,
+      "allow_burst": false,
+      "skip_wait_order": false
+    },
+    "purpose": "admit",
+    "ok": true,
+    "granted": true,
+    "blockers": [],
+    "count": 1
+  },
+  {
+    "name": "model limit",
+    "rows": [
+      {
+        "id": "10000000-0000-4000-8000-000000000002",
+        "task": "20000000-0000-4000-8000-000000000002",
+        "purpose": "held",
+        "resources": {
+          "exclusive": [],
+          "resident_devices": 0,
+          "native_builds": 0,
+          "desktop_input": 0
+        },
+        "holder_pid": 11,
+        "daemon_pid": 11,
+        "requested_at": 1,
+        "deadline": 18446744073709551615,
+        "granted_at": 1,
+        "cancelled": false,
+        "released": false,
+        "admission": {
+          "daemon": "30000000-0000-4000-8000-000000000001",
+          "provider": "codex",
+          "model": "m",
+          "live_limit": 1,
+          "hard_cap": 1,
+          "allow_burst": false,
+          "skip_wait_order": false
+        }
+      }
+    ],
+    "task": "20000000-0000-4000-8000-000000000001",
+    "id": "10000000-0000-4000-8000-000000000001",
+    "resources": {
+      "exclusive": [],
+      "resident_devices": 0,
+      "native_builds": 0,
+      "desktop_input": 0
+    },
+    "claim": {
+      "daemon": "30000000-0000-4000-8000-000000000001",
+      "provider": "codex",
+      "model": "m",
+      "live_limit": 1,
+      "hard_cap": 1,
+      "allow_burst": false,
+      "skip_wait_order": false
+    },
+    "purpose": "admit",
+    "ok": true,
+    "granted": false,
+    "blockers": [
+      {
+        "kind": "modelLimit",
+        "used": 1,
+        "limit": 1
+      }
+    ],
+    "count": 1
+  },
+  {
+    "name": "burst capacity",
+    "rows": [
+      {
+        "id": "10000000-0000-4000-8000-000000000002",
+        "task": "20000000-0000-4000-8000-000000000002",
+        "purpose": "held",
+        "resources": {
+          "exclusive": [],
+          "resident_devices": 0,
+          "native_builds": 0,
+          "desktop_input": 0
+        },
+        "holder_pid": 11,
+        "daemon_pid": 11,
+        "requested_at": 1,
+        "deadline": 18446744073709551615,
+        "granted_at": 1,
+        "cancelled": false,
+        "released": false,
+        "admission": {
+          "daemon": "30000000-0000-4000-8000-000000000001",
+          "provider": "codex",
+          "model": "m",
+          "live_limit": 1,
+          "hard_cap": 1,
+          "allow_burst": false,
+          "skip_wait_order": false
+        }
+      }
+    ],
+    "task": "20000000-0000-4000-8000-000000000001",
+    "id": "10000000-0000-4000-8000-000000000001",
+    "resources": {
+      "exclusive": [],
+      "resident_devices": 0,
+      "native_builds": 0,
+      "desktop_input": 0
+    },
+    "claim": {
+      "daemon": "30000000-0000-4000-8000-000000000001",
+      "provider": "codex",
+      "model": "m",
+      "live_limit": 1,
+      "hard_cap": 2,
+      "allow_burst": true,
+      "skip_wait_order": false
+    },
+    "purpose": "admit",
+    "ok": true,
+    "granted": true,
+    "blockers": [],
+    "count": 2
+  },
+  {
+    "name": "own claim excluded",
+    "rows": [
+      {
+        "id": "10000000-0000-4000-8000-000000000002",
+        "task": "20000000-0000-4000-8000-000000000001",
+        "purpose": "held",
+        "resources": {
+          "exclusive": [],
+          "resident_devices": 0,
+          "native_builds": 0,
+          "desktop_input": 0
+        },
+        "holder_pid": 11,
+        "daemon_pid": 11,
+        "requested_at": 1,
+        "deadline": 18446744073709551615,
+        "granted_at": 1,
+        "cancelled": false,
+        "released": false,
+        "admission": {
+          "daemon": "30000000-0000-4000-8000-000000000001",
+          "provider": "codex",
+          "model": "m",
+          "live_limit": 1,
+          "hard_cap": 1,
+          "allow_burst": false,
+          "skip_wait_order": false
+        }
+      }
+    ],
+    "task": "20000000-0000-4000-8000-000000000001",
+    "id": "10000000-0000-4000-8000-000000000001",
+    "resources": {
+      "exclusive": [],
+      "resident_devices": 0,
+      "native_builds": 0,
+      "desktop_input": 0
+    },
+    "claim": {
+      "daemon": "30000000-0000-4000-8000-000000000001",
+      "provider": "codex",
+      "model": "m",
+      "live_limit": 1,
+      "hard_cap": 1,
+      "allow_burst": false,
+      "skip_wait_order": false
+    },
+    "purpose": "admit",
+    "ok": true,
+    "granted": true,
+    "blockers": [],
+    "count": 2
+  },
+  {
+    "name": "host capacity full",
+    "rows": [
+      {
+        "id": "10000000-0000-4000-8000-000000000002",
+        "task": "20000000-0000-4000-8000-000000000002",
+        "purpose": "held",
+        "resources": {
+          "exclusive": [],
+          "resident_devices": 0,
+          "native_builds": 1,
+          "desktop_input": 0
+        },
+        "holder_pid": 11,
+        "daemon_pid": 11,
+        "requested_at": 1,
+        "deadline": 18446744073709551615,
+        "granted_at": 1,
+        "cancelled": false,
+        "released": false,
+        "admission": null
+      }
+    ],
+    "task": "20000000-0000-4000-8000-000000000001",
+    "id": "10000000-0000-4000-8000-000000000001",
+    "resources": {
+      "exclusive": [],
+      "resident_devices": 0,
+      "native_builds": 1,
+      "desktop_input": 0
+    },
+    "claim": {
+      "daemon": "30000000-0000-4000-8000-000000000001",
+      "provider": "codex",
+      "model": "m",
+      "live_limit": 1,
+      "hard_cap": 1,
+      "allow_burst": false,
+      "skip_wait_order": false
+    },
+    "purpose": "admit",
+    "ok": true,
+    "granted": false,
+    "blockers": [
+      {
+        "kind": "hostResources",
+        "detail": "host capacity is occupied"
+      }
+    ],
+    "count": 1
+  },
+  {
+    "name": "earlier waiter protected",
+    "rows": [
+      {
+        "id": "10000000-0000-4000-8000-000000000002",
+        "task": "20000000-0000-4000-8000-000000000002",
+        "purpose": "held",
+        "resources": {
+          "exclusive": [],
+          "resident_devices": 0,
+          "native_builds": 1,
+          "desktop_input": 0
+        },
+        "holder_pid": 11,
+        "daemon_pid": 11,
+        "requested_at": 1,
+        "deadline": 18446744073709551615,
+        "granted_at": null,
+        "cancelled": false,
+        "released": false,
+        "admission": null
+      }
+    ],
+    "task": "20000000-0000-4000-8000-000000000001",
+    "id": "10000000-0000-4000-8000-000000000001",
+    "resources": {
+      "exclusive": [],
+      "resident_devices": 0,
+      "native_builds": 1,
+      "desktop_input": 0
+    },
+    "claim": {
+      "daemon": "30000000-0000-4000-8000-000000000001",
+      "provider": "codex",
+      "model": "m",
+      "live_limit": 1,
+      "hard_cap": 1,
+      "allow_burst": false,
+      "skip_wait_order": false
+    },
+    "purpose": "admit",
+    "ok": true,
+    "granted": false,
+    "blockers": [
+      {
+        "kind": "hostResources",
+        "detail": "an earlier resource request is waiting for the same capacity"
+      }
+    ],
+    "count": 1
+  },
+  {
+    "name": "forced admission bypasses queue",
+    "rows": [
+      {
+        "id": "10000000-0000-4000-8000-000000000002",
+        "task": "20000000-0000-4000-8000-000000000002",
+        "purpose": "held",
+        "resources": {
+          "exclusive": [],
+          "resident_devices": 0,
+          "native_builds": 1,
+          "desktop_input": 0
+        },
+        "holder_pid": 11,
+        "daemon_pid": 11,
+        "requested_at": 1,
+        "deadline": 18446744073709551615,
+        "granted_at": null,
+        "cancelled": false,
+        "released": false,
+        "admission": null
+      }
+    ],
+    "task": "20000000-0000-4000-8000-000000000001",
+    "id": "10000000-0000-4000-8000-000000000001",
+    "resources": {
+      "exclusive": [],
+      "resident_devices": 0,
+      "native_builds": 1,
+      "desktop_input": 0
+    },
+    "claim": {
+      "daemon": "30000000-0000-4000-8000-000000000001",
+      "provider": "codex",
+      "model": "m",
+      "live_limit": 1,
+      "hard_cap": 1,
+      "allow_burst": false,
+      "skip_wait_order": true
+    },
+    "purpose": "admit",
+    "ok": true,
+    "granted": true,
+    "blockers": [],
+    "count": 2
+  },
+  {
+    "name": "retry ignores changed inputs",
+    "rows": [
+      {
+        "id": "10000000-0000-4000-8000-000000000001",
+        "task": "20000000-0000-4000-8000-000000000001",
+        "purpose": "held",
+        "resources": {
+          "exclusive": [],
+          "resident_devices": 0,
+          "native_builds": 0,
+          "desktop_input": 0
+        },
+        "holder_pid": 11,
+        "daemon_pid": 11,
+        "requested_at": 1,
+        "deadline": 18446744073709551615,
+        "granted_at": 1,
+        "cancelled": false,
+        "released": false,
+        "admission": {
+          "daemon": "30000000-0000-4000-8000-000000000001",
+          "provider": "codex",
+          "model": "m",
+          "live_limit": 1,
+          "hard_cap": 1,
+          "allow_burst": false,
+          "skip_wait_order": false
+        }
+      }
+    ],
+    "task": "20000000-0000-4000-8000-000000000001",
+    "id": "10000000-0000-4000-8000-000000000001",
+    "resources": {
+      "exclusive": [],
+      "resident_devices": 0,
+      "native_builds": 0,
+      "desktop_input": 0
+    },
+    "claim": {
+      "daemon": "30000000-0000-4000-8000-000000000001",
+      "provider": "codex",
+      "model": "m",
+      "live_limit": 2,
+      "hard_cap": 1,
+      "allow_burst": false,
+      "skip_wait_order": false
+    },
+    "purpose": "",
+    "ok": true,
+    "granted": true,
+    "blockers": [],
+    "count": 1
+  },
+  {
+    "name": "released ticket not revived",
+    "rows": [
+      {
+        "id": "10000000-0000-4000-8000-000000000001",
+        "task": "20000000-0000-4000-8000-000000000001",
+        "purpose": "held",
+        "resources": {
+          "exclusive": [],
+          "resident_devices": 0,
+          "native_builds": 0,
+          "desktop_input": 0
+        },
+        "holder_pid": 11,
+        "daemon_pid": 11,
+        "requested_at": 1,
+        "deadline": 18446744073709551615,
+        "granted_at": 1,
+        "cancelled": false,
+        "released": true,
+        "admission": {
+          "daemon": "30000000-0000-4000-8000-000000000001",
+          "provider": "codex",
+          "model": "m",
+          "live_limit": 1,
+          "hard_cap": 1,
+          "allow_burst": false,
+          "skip_wait_order": false
+        },
+        "workload_pid": 13
+      }
+    ],
+    "task": "20000000-0000-4000-8000-000000000001",
+    "id": "10000000-0000-4000-8000-000000000001",
+    "resources": {
+      "exclusive": [],
+      "resident_devices": 0,
+      "native_builds": 0,
+      "desktop_input": 0
+    },
+    "claim": {
+      "daemon": "30000000-0000-4000-8000-000000000001",
+      "provider": "codex",
+      "model": "m",
+      "live_limit": 1,
+      "hard_cap": 1,
+      "allow_burst": false,
+      "skip_wait_order": false
+    },
+    "purpose": "admit",
+    "ok": false,
+    "granted": false,
+    "blockers": [],
+    "count": 1
+  },
+  {
+    "name": "blank provider rejected",
+    "rows": [],
+    "task": "20000000-0000-4000-8000-000000000001",
+    "id": "10000000-0000-4000-8000-000000000001",
+    "resources": {
+      "exclusive": [],
+      "resident_devices": 0,
+      "native_builds": 0,
+      "desktop_input": 0
+    },
+    "claim": {
+      "daemon": "30000000-0000-4000-8000-000000000001",
+      "provider": " ",
+      "model": "m",
+      "live_limit": 1,
+      "hard_cap": 1,
+      "allow_burst": false,
+      "skip_wait_order": false
+    },
+    "purpose": "admit",
+    "ok": false,
+    "granted": false,
+    "blockers": [],
+    "count": 0
+  },
+  {
+    "name": "invalid limits rejected",
+    "rows": [],
+    "task": "20000000-0000-4000-8000-000000000001",
+    "id": "10000000-0000-4000-8000-000000000001",
+    "resources": {
+      "exclusive": [],
+      "resident_devices": 0,
+      "native_builds": 0,
+      "desktop_input": 0
+    },
+    "claim": {
+      "daemon": "30000000-0000-4000-8000-000000000001",
+      "provider": "codex",
+      "model": "m",
+      "live_limit": 2,
+      "hard_cap": 1,
+      "allow_burst": false,
+      "skip_wait_order": false
+    },
+    "purpose": "admit",
+    "ok": false,
+    "granted": false,
+    "blockers": [],
+    "count": 0
+  }
+]
