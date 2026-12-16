@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"unicode/utf8"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/wirejson"
 )
 
 // strictFields keeps only exact field names and rejects duplicate known keys,
@@ -13,7 +15,7 @@ import (
 // Unknown fields, including duplicate unknown fields, are ignored.
 func strictFields(raw []byte, names ...string) (map[string]json.RawMessage, error) {
 	if !utf8.Valid(raw) {
-		return nil, errors.New("invalid UTF-8")
+		return nil, errors.New("invalid Unicode")
 	}
 	known := make(map[string]bool, len(names))
 	for _, name := range names {
@@ -26,7 +28,11 @@ func strictFields(raw []byte, names ...string) (map[string]json.RawMessage, erro
 	}
 	result := make(map[string]json.RawMessage)
 	for decoder.More() {
+		start := decoder.InputOffset()
 		token, err := decoder.Token()
+		if err == nil && !wirejson.ValidSurrogates(raw[start:decoder.InputOffset()]) {
+			return nil, errors.New("invalid Unicode key")
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -39,6 +45,10 @@ func strictFields(raw []byte, names ...string) (map[string]json.RawMessage, erro
 			return nil, err
 		}
 		if known[key] {
+			trimmed := bytes.TrimSpace(value)
+			if len(trimmed) > 0 && trimmed[0] == '"' && !wirejson.ValidSurrogates(trimmed) {
+				return nil, errors.New("invalid Unicode value")
+			}
 			if _, ok := result[key]; ok {
 				return nil, errors.New("duplicate field")
 			}

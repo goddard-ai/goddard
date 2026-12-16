@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 
+	"github.com/goddard-ai/goddard/daemon-go/internal/wirejson"
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
@@ -100,7 +101,7 @@ func decodePlanning(raw string) *sessionPlanning {
 		return nil
 	}
 	if args, ok := label["args"]; ok {
-		if bytes.Equal(bytes.TrimSpace(args), []byte("null")) {
+		if bytes.Equal(bytes.TrimSpace(args), []byte("null")) || !wirejson.ValidSurrogates(args) {
 			return nil
 		}
 		var entries map[string]json.RawMessage

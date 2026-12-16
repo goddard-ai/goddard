@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/wirejson"
 )
 
 func decodeThreadGoal(raw []byte) (map[string]any, bool) {
@@ -40,7 +42,7 @@ func decodeThreadGoal(raw []byte) (map[string]any, bool) {
 
 func decodeReportedCommand(raw []byte) (map[string]any, bool) {
 	var name string
-	if !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) && json.Unmarshal(raw, &name) == nil {
+	if !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) && wirejson.ValidSurrogates(raw) && json.Unmarshal(raw, &name) == nil {
 		return map[string]any{"name": name}, true
 	}
 	fields, err := strictFields(raw, "name", "description")

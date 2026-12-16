@@ -28,3 +28,17 @@ func TestStoredMetadataUsesExactFieldsAndRejectsDuplicates(t *testing.T) {
 		}
 	}
 }
+
+func TestStoredJSONRejectsUnpairedSurrogates(t *testing.T) {
+	for _, raw := range []string{`{"planFile":"p","idea":"\ud800","label":{"key":"k"}}`, `{"planFile":"p","idea":"\udc00","label":{"key":"k"}}`} {
+		if decodePlanning(raw) != nil {
+			t.Errorf("accepted %s", raw)
+		}
+	}
+	if decodePlanning(`{"planFile":"p","idea":"\ud83d\ude00","label":{"key":"k"}}`) == nil {
+		t.Fatal("valid surrogate pair rejected")
+	}
+	if decodeActivation(`{"generation":1,"revision":2,"unused":"\ud800"}`) == nil {
+		t.Fatal("unknown field should be ignored")
+	}
+}

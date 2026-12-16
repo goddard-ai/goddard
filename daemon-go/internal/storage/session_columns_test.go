@@ -2,6 +2,7 @@ package storage
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -425,6 +426,79 @@ func TestSessionColumnsAgreeWithRustList(t *testing.T) {
 	}
 	if invalidHydration.Outcome.Status != "error" {
 		t.Fatalf("Rust accepted invalid embedded message: %+v", invalidHydration)
+	}
+
+	invalidDetail["messages"] = []any{}
+	badDetail, err = json.Marshal(invalidDetail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badDetail = bytes.Replace(badDetail, []byte(`"Malformed"`), []byte(`"\ud800"`), 1)
+	if _, err := goConn.ExecContext(ctx, `UPDATE session_details SET data=? WHERE session_id=?`, string(badDetail), invalidID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decodeDetailFields(badDetail); err == nil {
+		t.Fatal("invalid Unicode accepted")
+	}
+	if err := ws.WriteJSON(map[string]any{"type": "request", "requestId": "00000000-0000-4000-8000-000000000096", "sessionId": invalidID, "runtimeId": id, "command": map[string]any{"type": "hydrateSession", "sessionId": invalidID}}); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if err := ws.ReadJSON(&invalidHydration); err != nil {
+			t.Fatal(err)
+		}
+		if invalidHydration.Type == "response" {
+			break
+		}
+	}
+	if invalidHydration.Outcome.Status != "error" {
+		t.Fatalf("Rust accepted invalid Unicode: %+v", invalidHydration)
+	}
+	validDetail, err := json.Marshal(invalidDetail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := goConn.ExecContext(ctx, `UPDATE session_details SET data=CAST(? AS BLOB) WHERE session_id=?`, string(validDetail), invalidID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadDetailRows(ctx, goConn, invalidID); err == nil {
+		t.Fatal("BLOB detail accepted")
+	}
+	if err := ws.WriteJSON(map[string]any{"type": "request", "requestId": "00000000-0000-4000-8000-000000000095", "sessionId": invalidID, "runtimeId": id, "command": map[string]any{"type": "hydrateSession", "sessionId": invalidID}}); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if err := ws.ReadJSON(&invalidHydration); err != nil {
+			t.Fatal(err)
+		}
+		if invalidHydration.Type == "response" {
+			break
+		}
+	}
+	if invalidHydration.Outcome.Status != "error" {
+		t.Fatalf("Rust accepted BLOB detail: %+v", invalidHydration)
+	}
+
+	unknownBad := append(append([]byte(nil), validDetail[:len(validDetail)-1]...), []byte(`,"future":"\ud800"}`)...)
+	if _, err := goConn.ExecContext(ctx, `UPDATE session_details SET data=? WHERE session_id=?`, string(unknownBad), invalidID); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.WriteJSON(map[string]any{"type": "request", "requestId": "00000000-0000-4000-8000-000000000094", "sessionId": invalidID, "runtimeId": id, "command": map[string]any{"type": "hydrateSession", "sessionId": invalidID}}); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if err := ws.ReadJSON(&invalidHydration); err != nil {
+			t.Fatal(err)
+		}
+		if invalidHydration.Type == "response" {
+			break
+		}
+	}
+	if invalidHydration.Outcome.Status != "ok" {
+		t.Fatalf("Rust rejected ignored unknown field: %+v", invalidHydration)
+	}
+	if _, err := decodeDetailFields(unknownBad); err != nil {
+		t.Fatalf("Go rejected ignored unknown field: %v", err)
 	}
 
 }

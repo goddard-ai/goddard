@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/wirejson"
 )
 
 func decodeReasoning(raw []byte) (map[string]any, bool) {
@@ -47,7 +49,7 @@ func decodeActivity(raw []byte) (map[string]any, bool) {
 		values := make([]string, 0, len(items))
 		for _, item := range items {
 			var value string
-			if bytes.Equal(bytes.TrimSpace(item), []byte("null")) || json.Unmarshal(item, &value) != nil {
+			if bytes.Equal(bytes.TrimSpace(item), []byte("null")) || !wirejson.ValidSurrogates(item) || json.Unmarshal(item, &value) != nil {
 				return nil, false
 			}
 			values = append(values, value)
@@ -102,7 +104,7 @@ func decodeTranslation(raw []byte) (map[string]any, bool) {
 	}
 	if raw, exists := fields["args"]; exists {
 		var args map[string]json.RawMessage
-		if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || json.Unmarshal(raw, &args) != nil || args == nil {
+		if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || !wirejson.ValidSurrogates(raw) || json.Unmarshal(raw, &args) != nil || args == nil {
 			return nil, false
 		}
 		out := make(map[string]string, len(args))

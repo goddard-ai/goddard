@@ -5,13 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"unicode/utf8"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/wirejson"
 )
 
 // DecodeRequestEnvelope validates the request envelope and normalizes UUIDs.
 // Command variant and field validation is deliberately delegated to the backend;
 // decoding this envelope alone does not authorize executing the command.
 func DecodeRequestEnvelope(data []byte) (Request, error) {
-	if len(data) > MaxWireMessageBytes || !utf8.Valid(data) || !validSurrogates(data) {
+	if len(data) > MaxWireMessageBytes || !utf8.Valid(data) || !wirejson.ValidSurrogates(data) {
 		return Request{}, errors.New("invalid request message")
 	}
 	fields, err := objectFields(data, map[string]bool{"type": true, "requestId": true, "sessionId": true, "runtimeId": true, "command": true})
@@ -52,7 +54,7 @@ func DecodeRequestEnvelope(data []byte) (Request, error) {
 // caller can receive a decode error. As with serde_json::Value, duplicate keys
 // use the final value; nil IDs are fire-and-forget and have no reply.
 func RecoverRequestID(data []byte) (string, bool) {
-	if len(data) > MaxWireMessageBytes || !utf8.Valid(data) || !validSurrogates(data) {
+	if len(data) > MaxWireMessageBytes || !utf8.Valid(data) || !wirejson.ValidSurrogates(data) {
 		return "", false
 	}
 	var value map[string]json.RawMessage

@@ -45,17 +45,31 @@ func LoadDetailRows(ctx context.Context, conn *sql.Conn, sessionID string) (*Sto
 	}
 	defer conn.ExecContext(context.Background(), "ROLLBACK")
 	var result StoredDetailRows
-	var root sql.NullString
+	var data, generation, toolFields, root any
 	err := conn.QueryRowContext(ctx, `SELECT d.data, s.history_generation, d.tool_text_fields, s.spawn_group_root
 		FROM session_details d INNER JOIN sessions s ON s.id = d.session_id WHERE s.id = ?`, sessionID).
-		Scan(&result.Data, &result.HistoryGeneration, &result.ToolTextFields, &root)
+		Scan(&data, &generation, &toolFields, &root)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	result.SpawnGroupRoot = nullableString(root)
+	var ok bool
+	result.Data, ok = data.(string)
+	history, historyOK := generation.(int64)
+	count, countOK := toolFields.(int64)
+	if !ok || !utf8.ValidString(result.Data) || !historyOK || history < 0 || !countOK || count < 0 {
+		return nil, errors.New("invalid stored detail header")
+	}
+	result.HistoryGeneration, result.ToolTextFields = uint64(history), uint64(count)
+	if root != nil {
+		value, ok := root.(string)
+		if !ok || !utf8.ValidString(value) {
+			return nil, errors.New("invalid stored detail header")
+		}
+		result.SpawnGroupRoot = &value
+	}
 	result.Messages = make([]StoredMessageColumns, 0)
 	rows, err := conn.QueryContext(ctx, `SELECT id, turn_id, role, content, display_content, attachments, atoms,
 		created_at, streaming, sent_by_task, hidden, notice, context_mark, report_trigger, reference_context
@@ -106,12 +120,19 @@ func LoadDetailRows(ctx context.Context, conn *sql.Conn, sessionID string) (*Sto
 			return nil, err
 		}
 		for rows.Next() {
-			var text StoredToolText
-			if err := rows.Scan(&text.EntryID, &text.Field, &text.Content); err != nil {
+			var id, field, content any
+			if err := rows.Scan(&id, &field, &content); err != nil {
 				rows.Close()
 				return nil, err
 			}
-			result.ToolText = append(result.ToolText, text)
+			entryID, idOK := id.(string)
+			fieldName, fieldOK := field.(string)
+			text, contentOK := content.(string)
+			if !idOK || !fieldOK || !contentOK || !utf8.ValidString(entryID) || !utf8.ValidString(fieldName) || !utf8.ValidString(text) {
+				rows.Close()
+				return nil, errors.New("invalid stored tool text")
+			}
+			result.ToolText = append(result.ToolText, StoredToolText{EntryID: entryID, Field: fieldName, Content: text})
 		}
 		if err := rows.Err(); err != nil {
 			rows.Close()

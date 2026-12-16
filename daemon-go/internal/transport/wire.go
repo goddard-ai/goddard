@@ -2,10 +2,10 @@ package transport
 
 import (
 	"bytes"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/goddard-ai/goddard/daemon-go/internal/wirejson"
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 	"io"
 	"unicode/utf8"
@@ -29,7 +29,7 @@ type PairRequest struct {
 // DecodeFirstMessage decodes the JSON payload of the first text message. The
 // WebSocket layer must enforce frame limits and handle ping/close separately.
 func DecodeFirstMessage(data []byte) (FirstMessage, error) {
-	if len(data) > MaxHandshakeMessageBytes || !utf8.Valid(data) || !validSurrogates(data) {
+	if len(data) > MaxHandshakeMessageBytes || !utf8.Valid(data) || !wirejson.ValidSurrogates(data) {
 		return FirstMessage{}, errors.New("invalid handshake message")
 	}
 	fields, err := objectFields(data, map[string]bool{"type": true})
@@ -188,58 +188,4 @@ func uuidField(fields map[string]json.RawMessage, key string) (string, error) {
 		return "", err
 	}
 	return wireuuid.Normalize(value)
-}
-
-// encoding/json replaces lone UTF-16 surrogates; serde_json rejects them.
-func validSurrogates(data []byte) bool {
-	inString := false
-	for i := 0; i < len(data); i++ {
-		if !inString {
-			if data[i] == '"' {
-				inString = true
-			}
-			continue
-		}
-		if data[i] == '"' {
-			inString = false
-			continue
-		}
-		if data[i] != '\\' {
-			continue
-		}
-		i++
-		if i >= len(data) {
-			return false
-		}
-		if data[i] != 'u' {
-			continue
-		}
-		if i+4 >= len(data) {
-			return false
-		}
-		b, err := hex.DecodeString(string(data[i+1 : i+5]))
-		if err != nil {
-			return false
-		}
-		code := uint16(b[0])<<8 | uint16(b[1])
-		i += 4
-		if code >= 0xdc00 && code <= 0xdfff {
-			return false
-		}
-		if code >= 0xd800 && code <= 0xdbff {
-			if i+6 >= len(data) || data[i+1] != '\\' || data[i+2] != 'u' {
-				return false
-			}
-			b, err = hex.DecodeString(string(data[i+3 : i+7]))
-			if err != nil {
-				return false
-			}
-			low := uint16(b[0])<<8 | uint16(b[1])
-			if low < 0xdc00 || low > 0xdfff {
-				return false
-			}
-			i += 6
-		}
-	}
-	return true
 }
