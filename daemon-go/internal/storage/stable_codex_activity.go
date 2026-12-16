@@ -270,9 +270,8 @@ func codexMCPActivity(raw json.RawMessage, complete bool) (map[string]any, error
 	return activity, nil
 }
 
-// Direct file inputs share the provider's structured change schema. Nested
-// collections and other source metadata are fenced until their merge order is
-// represented by the Go projector.
+// Direct and array file inputs share the provider's structured change schema.
+// Mapped and recursively nested source metadata remain fenced.
 func codexMCPDirectFileChanges(item map[string]any) ([]map[string]any, error) {
 	for _, key := range []string{"changes", "fileChanges", "file_changes", "patch", "patchText", "patch_text", "diff", "unifiedDiff", "unified_diff", "path", "filePath", "file_path", "filename", "fileName", "targetFile", "target_file", "notebookPath", "notebook_path", "args", "input", "rawInput", "raw_input", "toolInput", "tool_input"} {
 		if item[key] != nil {
@@ -292,19 +291,56 @@ func codexMCPDirectFileChanges(item map[string]any) ([]map[string]any, error) {
 	for key, value := range args {
 		switch key {
 		case "path", "filePath", "file_path", "filename", "fileName", "targetFile", "target_file", "notebookPath", "notebook_path", "title", "description":
+		case "changes", "fileChanges", "file_changes", "patch", "patchText", "patch_text":
 		case "kind", "type", "diff", "unifiedDiff", "unified_diff", "content", "structuredPatch", "structured_patch", "oldString", "old_string", "oldStr", "old_str", "oldText", "old_text", "oldContent", "old_content", "oldSource", "old_source", "newString", "new_string", "newStr", "new_str", "newText", "new_text", "newContent", "new_content", "newSource", "new_source", "edits":
 			change[key] = value
 		default:
 			return nil, errors.New("nested Codex MCP file metadata is not yet supported")
 		}
 	}
+	var changes []map[string]any
+	for _, key := range []string{"changes", "fileChanges", "file_changes"} {
+		collection, exists := args[key]
+		if !exists || collection == nil {
+			continue
+		}
+		entries, ok := collection.([]any)
+		if !ok {
+			return nil, errors.New("mapped Codex MCP file changes are not yet supported")
+		}
+		for _, entry := range entries {
+			fields, ok := entry.(map[string]any)
+			if !ok {
+				return nil, errors.New("nested Codex MCP file change is not yet supported")
+			}
+			path, ok := firstString(fields, paths...)
+			if !ok || strings.TrimSpace(path) == "" {
+				return nil, errors.New("pathless nested Codex MCP file change is not yet supported")
+			}
+			for _, nested := range []string{"patch", "patchText", "patch_text", "changes", "fileChanges", "file_changes", "arguments", "args", "input", "rawInput", "raw_input", "toolInput", "tool_input"} {
+				if fields[nested] != nil {
+					return nil, errors.New("nested Codex MCP file metadata is not yet supported")
+				}
+			}
+			rows, err := codexMCPDirectFileChanges(map[string]any{"arguments": fields})
+			if err != nil {
+				return nil, err
+			}
+			changes = codexMergeFileChanges(changes, rows)
+		}
+	}
+	for _, key := range []string{"patch", "patchText", "patch_text"} {
+		if patch, ok := args[key].(string); ok {
+			changes = codexMergeFileChanges(changes, codexParsePatch(patch))
+		}
+	}
 	if !found || strings.TrimSpace(path) == "" {
 		for _, key := range []string{"diff", "unifiedDiff", "unified_diff"} {
-			if _, ok := args[key].(string); ok {
-				return nil, errors.New("pathless Codex MCP diff is not yet supported")
+			if patch, ok := args[key].(string); ok {
+				changes = codexMergeFileChanges(changes, codexParsePatch(patch))
 			}
 		}
-		return nil, nil
+		return changes, nil
 	}
 	change["path"] = path
 	raw, err := json.Marshal(map[string]any{"changes": []any{change}})
@@ -315,8 +351,46 @@ func codexMCPDirectFileChanges(item map[string]any) ([]map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	changes, _ := activity["file_changes"].([]map[string]any)
-	return changes, nil
+	structured, _ := activity["file_changes"].([]map[string]any)
+	return codexMergeFileChanges(changes, structured), nil
+}
+
+// Rust merges changes in encounter order, combining counts and diff bodies
+// for the same path while retaining the first known status.
+func codexMergeFileChanges(existing, incoming []map[string]any) []map[string]any {
+	for _, row := range incoming {
+		var previous map[string]any
+		for _, candidate := range existing {
+			if candidate["path"] == row["path"] {
+				previous = candidate
+				break
+			}
+		}
+		if previous == nil {
+			existing = append(existing, row)
+			continue
+		}
+		for _, key := range []string{"additions", "deletions"} {
+			if n, ok := row[key].(uint64); ok {
+				if old, ok := previous[key].(uint64); ok {
+					previous[key] = old + n
+				} else {
+					previous[key] = n
+				}
+			}
+		}
+		if previous["status"] == nil && row["status"] != nil {
+			previous["status"] = row["status"]
+		}
+		if diff, ok := row["diff"].(string); ok {
+			if old, ok := previous["diff"].(string); ok {
+				previous["diff"] = old + diff
+			} else {
+				previous["diff"] = diff
+			}
+		}
+	}
+	return existing
 }
 
 // Additional nested file metadata can override the patch in Rust's source
