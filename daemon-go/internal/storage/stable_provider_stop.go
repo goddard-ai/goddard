@@ -55,7 +55,7 @@ func (a *ManagedStableAttachment) StopProviderSessionForSwitch(ctx context.Conte
 	}
 	// Rust rollback and a future provider generation must not lose the only
 	// evidence needed to reconcile an earlier Go command after link removal.
-	if err := ensureSwitchCanRetireIntents(ctx, conn, a.taskID); err != nil {
+	if err := ensureSwitchCanRetireIntents(ctx, conn, a.taskID, row); err != nil {
 		return empty, err
 	}
 	if attachment.host == nil {
@@ -136,16 +136,8 @@ func (a *ManagedStableAttachment) StopProviderSessionForSwitch(ctx context.Conte
 	if err != nil || jsonString(reason["kind"]) != "requested" {
 		return receipt, errors.New("stopped runtime has events requiring reconciliation")
 	}
-	result, err := conn.ExecContext(context.WithoutCancel(ctx), `DELETE FROM stable_runtime_links WHERE session_id=? AND runtime_instance=? AND runtime_session_id=? AND generation=?`, row.SessionID, row.RuntimeInstance, row.RuntimeSessionID, int64(row.Generation))
-	if err != nil {
+	if err = retireStableCheckpoint(context.WithoutCancel(ctx), conn, *row); err != nil {
 		return receipt, err
-	}
-	count, err := result.RowsAffected()
-	if err != nil {
-		return receipt, err
-	}
-	if count != 1 {
-		return receipt, ErrSessionWriteConflict
 	}
 	return receipt, nil
 }

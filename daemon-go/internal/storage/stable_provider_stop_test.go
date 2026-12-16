@@ -150,6 +150,12 @@ func TestStopProviderSessionRequiresConfirmedTermination(t *testing.T) {
 			if (link == nil) != test.success {
 				t.Fatalf("link after stop: %+v", link)
 			}
+			if test.failDelete {
+				var table bool
+				if err := conn.QueryRowContext(context.Background(), `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='go_stable_retired_checkpoints')`).Scan(&table); err != nil || table {
+					t.Fatalf("failed retirement left proof: %v %v", table, err)
+				}
+			}
 			if (test.stale || test.replaceAfterReceipt) && (link == nil || link.Generation != 2) {
 				t.Fatal("replacement link was removed")
 			}
@@ -168,7 +174,8 @@ func TestProviderSwitchKeepsLinkWhileGoDeliveryNeedsReconciliation(t *testing.T)
 		blocked           bool
 	}{
 		{"accepted", `{"state":"providerAccepted"}`, true},
-		{"terminal event needs link", `{"state":"terminal","outcome":{"kind":"completed"},"eventSequence":5}`, true},
+		{"terminal event checkpointed", `{"state":"terminal","outcome":{"kind":"completed"},"eventSequence":5}`, false},
+		{"terminal event ahead of checkpoint", `{"state":"terminal","outcome":{"kind":"completed"},"eventSequence":6}`, true},
 		{"rejected", `{"state":"rejected","code":"invalidAction","detail":"no"}`, false},
 		{"terminal without event", `{"state":"terminal","outcome":{"kind":"refused"}}`, false},
 	} {
@@ -209,6 +216,19 @@ func TestProviderSwitchKeepsLinkWhileGoDeliveryNeedsReconciliation(t *testing.T)
 			if err != nil || intent == nil || intent.Receipt == nil || string(intent.Receipt.Disposition) != tc.disposition {
 				t.Fatal("switch changed recorded delivery evidence")
 			}
+			if !tc.blocked {
+				if err = ensureSwitchCanRetireIntents(ctx, conn, row.SessionID, nil); err != nil {
+					t.Fatalf("retired proof was not recognized: %v", err)
+				}
+				if tc.name == "terminal event checkpointed" {
+					if _, err = conn.ExecContext(ctx, `UPDATE go_stable_retired_checkpoints SET applied_seq=4`); err != nil {
+						t.Fatal(err)
+					}
+					if err = ensureSwitchCanRetireIntents(ctx, conn, row.SessionID, nil); err == nil {
+						t.Fatal("accepted insufficient retired checkpoint")
+					}
+				}
+			}
 		})
 	}
 }
@@ -226,20 +246,20 @@ func TestProviderSwitchFencesUnverifiedConfiguration(t *testing.T) {
 	if err := insertStableConfigIntent(ctx, conn, row, command, 1, json.RawMessage(`{"op":"reconfigure","revision":1,"target":{"provider":"devin"}}`)); err != nil {
 		t.Fatal(err)
 	}
-	if err := ensureSwitchCanRetireIntents(ctx, conn, row.SessionID); err == nil {
+	if err := ensureSwitchCanRetireIntents(ctx, conn, row.SessionID, &row); err == nil {
 		t.Fatal("accepted unresolved configuration")
 	}
 	receipt, _ := json.Marshal(runtimeipc.CommandReceipt{CommandID: command, Disposition: json.RawMessage(`{"state":"terminal","outcome":{"kind":"completed"},"eventSequence":5}`)})
 	if _, err := conn.ExecContext(ctx, `UPDATE go_stable_config_intents SET resolved=1,receipt_json=? WHERE command_id=?`, string(receipt), command); err != nil {
 		t.Fatal(err)
 	}
-	if err := ensureSwitchCanRetireIntents(ctx, conn, row.SessionID); err == nil {
+	if err := ensureSwitchCanRetireIntents(ctx, conn, row.SessionID, &row); err == nil {
 		t.Fatal("accepted unverified activation")
 	}
 	if _, err := conn.ExecContext(ctx, `UPDATE go_stable_config_intents SET activation_verified=1 WHERE command_id=?`, command); err != nil {
 		t.Fatal(err)
 	}
-	if err := ensureSwitchCanRetireIntents(ctx, conn, row.SessionID); err != nil {
+	if err := ensureSwitchCanRetireIntents(ctx, conn, row.SessionID, &row); err != nil {
 		t.Fatalf("verified activation rejected: %v", err)
 	}
 }

@@ -1988,6 +1988,7 @@ impl StateStore {
                 has_phase |= name.map_err(to_io_error)? == "phase";
             }
             let phase = if has_phase { "phase" } else { "'attempting'" };
+            let has_retired_checkpoints = exists("go_stable_retired_checkpoints")?;
             let mut statement = tx
                 .prepare(&format!("SELECT submit_command_id, state, receipt_json, {phase}, runtime_instance, runtime_session_id, generation FROM go_stable_submission_intents WHERE task_id=?1"))
                 .map_err(to_io_error)?;
@@ -2028,11 +2029,18 @@ impl StateStore {
                             };
                             // A host receipt may be terminal before replay has committed
                             // the corresponding transcript event to the product database.
-                            let applied: bool = tx.query_row(
+                            let mut applied: bool = tx.query_row(
                                 "SELECT EXISTS(SELECT 1 FROM stable_runtime_links WHERE session_id=?1 AND runtime_instance=?2 AND runtime_session_id=?3 AND generation=?4 AND applied_seq>=?5 AND status!='applying')",
                                 params![id, instance, runtime_session, generation, sequence],
                                 |row| row.get(0),
                             ).map_err(to_io_error)?;
+                            if !applied && has_retired_checkpoints {
+                                applied = tx.query_row(
+                                    "SELECT EXISTS(SELECT 1 FROM go_stable_retired_checkpoints WHERE task_id=?1 AND runtime_instance=?2 AND runtime_session_id=?3 AND generation=?4 AND applied_seq>=?5)",
+                                    params![id, instance, runtime_session, generation, sequence],
+                                    |row| row.get(0),
+                                ).map_err(to_io_error)?;
+                            }
                             if !applied {
                                 return Ok(true);
                             }
@@ -5245,6 +5253,57 @@ mod tests {
             directory.join("app.json"),
             vec![directory.join("settings.json")],
         )
+    }
+
+    #[test]
+    fn retired_go_checkpoint_proves_only_matching_applied_events() {
+        let directory = temporary_directory();
+        let store = StateStore::daemon(directory.join("app.db"));
+        let connection = store.open().unwrap();
+        connection.execute_batch("CREATE TABLE go_stable_submission_intents (submit_command_id TEXT, task_id TEXT, state TEXT, receipt_json TEXT, runtime_instance TEXT, runtime_session_id TEXT, generation INTEGER); CREATE TABLE go_stable_retired_checkpoints (task_id TEXT, runtime_instance TEXT, runtime_session_id TEXT, generation INTEGER, applied_seq INTEGER, PRIMARY KEY(task_id,runtime_instance,runtime_session_id,generation));").unwrap();
+        let task = Uuid::new_v4();
+        let command = Uuid::new_v4().to_string();
+        let instance = Uuid::new_v4().to_string();
+        let runtime = Uuid::new_v4().to_string();
+        let receipt = serde_json::json!({"commandId": command, "disposition": {"state": "terminal", "outcome": {"kind": "completed"}, "eventSequence": 7}}).to_string();
+        connection
+            .execute(
+                "INSERT INTO go_stable_submission_intents VALUES (?1,?2,'recorded',?3,?4,?5,1)",
+                params![command, task.to_string(), receipt, instance, runtime],
+            )
+            .unwrap();
+        assert!(store.has_unreconciled_go_runtime_work(task).unwrap());
+        connection
+            .execute(
+                "INSERT INTO go_stable_retired_checkpoints VALUES (?1,?2,?3,1,6)",
+                params![task.to_string(), instance, runtime],
+            )
+            .unwrap();
+        assert!(store.has_unreconciled_go_runtime_work(task).unwrap());
+        connection
+            .execute(
+                "UPDATE go_stable_retired_checkpoints SET applied_seq=7, generation=2",
+                [],
+            )
+            .unwrap();
+        assert!(store.has_unreconciled_go_runtime_work(task).unwrap());
+        connection
+            .execute("UPDATE go_stable_retired_checkpoints SET generation=1", [])
+            .unwrap();
+        assert!(!store.has_unreconciled_go_runtime_work(task).unwrap());
+        let accepted =
+            serde_json::json!({"commandId": command, "disposition": {"state": "providerAccepted"}})
+                .to_string();
+        connection
+            .execute(
+                "UPDATE go_stable_submission_intents SET receipt_json=?1",
+                [accepted],
+            )
+            .unwrap();
+        assert!(store.has_unreconciled_go_runtime_work(task).unwrap());
+        drop(connection);
+        drop(store);
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

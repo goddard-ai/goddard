@@ -5,13 +5,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"math"
 )
 
-// The Rust rollback fence consults the live link for terminal submission
-// event sequences. Once that link is deleted even an applied sequence can no
-// longer be proved there, so refuse to retire it until a durable cross-owner
-// settlement record exists. Never delete or rewrite the original receipts.
-func ensureSwitchCanRetireIntents(ctx context.Context, conn *sql.Conn, task string) error {
+// The Rust rollback fence needs an owner-specific durable cursor to prove that
+// terminal delivery events were applied. Never rewrite the original receipts.
+func ensureSwitchCanRetireIntents(ctx context.Context, conn *sql.Conn, task string, current *StableLink) error {
 	unsettled := errors.New("runtime work requires reconciliation before switching providers")
 	intents, err := ListStableSubmissionIntents(ctx, conn, task)
 	if err != nil {
@@ -36,8 +35,29 @@ func ensureSwitchCanRetireIntents(ctx context.Context, conn *sql.Conn, task stri
 			}
 		case "terminal":
 			outcome, err := strictFields(fields["outcome"], "kind")
-			if err != nil || !oneOf(jsonString(outcome["kind"]), "completed", "cancelled", "interrupted", "refused") || saveNonNull(fields["eventSequence"]) {
+			if err != nil || !oneOf(jsonString(outcome["kind"]), "completed", "cancelled", "interrupted", "refused") {
 				return unsettled
+			}
+			if saveNonNull(fields["eventSequence"]) {
+				var sequence uint64
+				if json.Unmarshal(fields["eventSequence"], &sequence) != nil || sequence > math.MaxInt64 {
+					return unsettled
+				}
+				matching := current != nil && current.Status == "live" && intent.RuntimeInstance == current.RuntimeInstance && intent.RuntimeSessionID == current.RuntimeSessionID && intent.Generation == current.Generation && sequence <= current.AppliedSeq
+				if !matching {
+					var exists bool
+					if err = conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='go_stable_retired_checkpoints')`).Scan(&exists); err != nil {
+						return err
+					}
+					if exists {
+						if err = conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM go_stable_retired_checkpoints WHERE task_id=? AND runtime_instance=? AND runtime_session_id=? AND generation=? AND applied_seq>=?)`, task, intent.RuntimeInstance, intent.RuntimeSessionID, int64(intent.Generation), int64(sequence)).Scan(&matching); err != nil {
+							return err
+						}
+					}
+				}
+				if !matching {
+					return unsettled
+				}
 			}
 		default:
 			return unsettled
