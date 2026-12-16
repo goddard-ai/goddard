@@ -95,6 +95,14 @@ func TestSessionColumnsAgreeWithRustList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	detail["metadata_revision"] = 2
+	detail["auto_title"] = "Auto"
+	detail["auto_title_is_prompt"] = true
+	detail["boss_managed"] = true
+	detail["config_activation"] = map[string]any{"generation": 2, "revision": 10}
+	detail["planning"] = map[string]any{"planFile": "other.md", "idea": "other", "label": map[string]any{"key": "other"}, "finalizedAt": 456}
+	detail["sandboxed"] = true
+	detail["queued_messages"] = []any{map[string]any{"id": "00000000-0000-4000-8000-000000000011", "content": "already delivered", "created_at": 1}, map[string]any{"id": "00000000-0000-4000-8000-000000000017", "content": "pending", "created_at": 2}}
 	detail["transcript_blocks"] = []any{map[string]any{"after_message": 0, "turn_id": nil, "content": map[string]any{"kind": "activities", "data": []any{map[string]any{"id": activityID, "kind": "command", "title": "test", "complete": true}}}}}
 	encodedDetail, err := json.Marshal(detail)
 	if err != nil {
@@ -222,16 +230,7 @@ func TestSessionColumnsAgreeWithRustList(t *testing.T) {
 		Outcome struct {
 			Status  string `json:"status"`
 			Payload struct {
-				Session struct {
-					Messages         []json.RawMessage `json:"messages"`
-					TranscriptBlocks []struct {
-						Content struct {
-							Data []struct {
-								Output string `json:"output"`
-							} `json:"data"`
-						} `json:"content"`
-					} `json:"transcript_blocks"`
-				} `json:"session"`
+				Session json.RawMessage `json:"session"`
 			} `json:"payload"`
 		} `json:"outcome"`
 	}
@@ -243,18 +242,59 @@ func TestSessionColumnsAgreeWithRustList(t *testing.T) {
 			break
 		}
 	}
+	var rustSession struct {
+		Messages         []json.RawMessage `json:"messages"`
+		TranscriptBlocks []struct {
+			Content struct {
+				Data []struct {
+					Output string `json:"output"`
+				} `json:"data"`
+			} `json:"content"`
+		} `json:"transcript_blocks"`
+	}
+	if err := json.Unmarshal(hydration.Outcome.Payload.Session, &rustSession); err != nil {
+		t.Fatal(err)
+	}
 	decodedMessages := DecodeStoredMessages(stored.Messages)
 	encodedMessages, err := json.Marshal(decodedMessages)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var rustMessages, goMessages any
-	rustJSON, err := json.Marshal(hydration.Outcome.Payload.Session.Messages)
+	rustJSON, err := json.Marshal(rustSession.Messages)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if json.Unmarshal(rustJSON, &rustMessages) != nil || json.Unmarshal(encodedMessages, &goMessages) != nil || !reflect.DeepEqual(rustMessages, goMessages) {
 		t.Fatalf("message mismatch: Rust %s Go %s", rustJSON, encodedMessages)
+	}
+	encodedSkeleton, err := json.Marshal(catalog.Sessions[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var skeletonFields, detailFields, rustFields map[string]json.RawMessage
+	if json.Unmarshal(encodedSkeleton, &skeletonFields) != nil || json.Unmarshal(restored, &detailFields) != nil || json.Unmarshal(hydration.Outcome.Payload.Session, &rustFields) != nil {
+		t.Fatal("decode merge inputs")
+	}
+	merged, err := mergeSessionDetail(skeletonFields, detailFields, decodedMessages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"provider", "model", "runtime_mode", "reasoning_effort", "service_tier", "context_window", "auto_route", "route_decision", "history_generation", "metadata_revision", "workspace", "side_chat_of", "auto_title_is_prompt", "boss_managed", "config_activation", "planning", "environment", "messages", "queued_messages"} {
+		var a, b any
+		if value, exists := rustFields[key]; exists {
+			if err := json.Unmarshal(value, &a); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if value, exists := merged[key]; exists {
+			if err := json.Unmarshal(value, &b); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !reflect.DeepEqual(a, b) {
+			t.Errorf("%s: Rust %s Go %s", key, rustFields[key], merged[key])
+		}
 	}
 	var goDetail struct {
 		TranscriptBlocks []struct {
@@ -268,7 +308,7 @@ func TestSessionColumnsAgreeWithRustList(t *testing.T) {
 	if err := json.Unmarshal(restored, &goDetail); err != nil {
 		t.Fatal(err)
 	}
-	if hydration.Outcome.Status != "ok" || len(hydration.Outcome.Payload.Session.TranscriptBlocks) != 1 || len(hydration.Outcome.Payload.Session.TranscriptBlocks[0].Content.Data) != 1 || len(goDetail.TranscriptBlocks) != 1 || len(goDetail.TranscriptBlocks[0].Content.Data) != 1 || hydration.Outcome.Payload.Session.TranscriptBlocks[0].Content.Data[0].Output != "result" || goDetail.TranscriptBlocks[0].Content.Data[0].Output != "result" {
+	if hydration.Outcome.Status != "ok" || len(rustSession.TranscriptBlocks) != 1 || len(rustSession.TranscriptBlocks[0].Content.Data) != 1 || len(goDetail.TranscriptBlocks) != 1 || len(goDetail.TranscriptBlocks[0].Content.Data) != 1 || rustSession.TranscriptBlocks[0].Content.Data[0].Output != "result" || goDetail.TranscriptBlocks[0].Content.Data[0].Output != "result" {
 		t.Fatalf("Rust hydration %+v Go %s", hydration, restored)
 	}
 
