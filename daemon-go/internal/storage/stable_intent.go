@@ -326,6 +326,10 @@ func ensureNoAmbiguousStableIntentsExcept(ctx context.Context, conn *sql.Conn, t
 	if err := ensureNoUnresolvedStableConfig(ctx, conn, taskID); err != nil {
 		return err
 	}
+	return ensureNoAmbiguousStableSubmissionsExcept(ctx, conn, taskID, current, except)
+}
+
+func ensureNoAmbiguousStableSubmissionsExcept(ctx context.Context, conn *sql.Conn, taskID string, current *StableLink, except string) error {
 	intents, err := ListStableSubmissionIntents(ctx, conn, taskID)
 	if err != nil {
 		return err

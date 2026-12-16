@@ -21,6 +21,20 @@ type lostApprovalReceipt struct {
 	calls int
 }
 
+type uncertainConfigReceipt struct {
+	owner      stableCommandOwner
+	dispatched chan struct{}
+}
+
+func (u *uncertainConfigReceipt) Execute(ctx context.Context, command string, ref *runtimeipc.SessionRef, action json.RawMessage) (runtimeipc.CommandReceipt, error) {
+	receipt, err := u.owner.Execute(ctx, command, ref, action)
+	if err == nil {
+		receipt.Disposition = json.RawMessage(`{"state":"uncertain","reason":"acceptanceUnknown"}`)
+		close(u.dispatched)
+	}
+	return receipt, err
+}
+
 func (l *lostApprovalReceipt) Execute(ctx context.Context, command string, ref *runtimeipc.SessionRef, action json.RawMessage) (runtimeipc.CommandReceipt, error) {
 	l.calls++
 	if _, err := l.owner.Execute(ctx, command, ref, action); err != nil {
@@ -327,6 +341,56 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 	if _, err = second.PollAndNotify(ctx, 100, 1, 1000, newID, nil, nil); err != nil {
 		t.Fatal(err)
 	}
+	// An uncertain configuration waits for provider activation without holding
+	// the attachment gate, then clears its durable fence from host evidence.
+	uncertainConfig := &uncertainConfigReceipt{owner: second.owner, dispatched: make(chan struct{})}
+	second.owner = uncertainConfig
+	waitModel := "wait-model"
+	type configResult struct {
+		applied bool
+		err     error
+	}
+	configDone := make(chan configResult, 1)
+	go func() {
+		applied, err := second.ConfirmStableOptions(ctx, StableSessionOptions{Mode: "ask", Model: &waitModel}, func() (string, error) { return "10000000-0000-4000-8000-000000000095", nil }, nil)
+		configDone <- configResult{applied, err}
+	}()
+	select {
+	case <-uncertainConfig.dispatched:
+	case <-ctx.Done():
+		t.Fatal("configuration was not dispatched")
+	}
+	select {
+	case result := <-configDone:
+		t.Fatalf("configuration returned before activation: %+v", result)
+	default:
+	}
+	polled := make(chan error, 1)
+	go func() { _, err := second.Poll(ctx, 0, 1, 1000, newID); polled <- err }()
+	select {
+	case err := <-polled:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("configuration wait blocked event polling")
+	}
+	inject(`{"sessionId":"` + runtimeSession + `","event":{"kind":"configActivated","revision":1,"boundary":"immediate","effective":{"provider":"devin","model":"wait-model","effort":null,"options":null}}}`)
+	select {
+	case result := <-configDone:
+		if result.err != nil || !result.applied {
+			t.Fatalf("confirmed configuration: %+v", result)
+		}
+	case <-ctx.Done():
+		t.Fatal("configuration did not observe activation")
+	}
+	second.owner = uncertainConfig.owner
+	if err = ensureNoAmbiguousStableIntents(ctx, conn, columns.ID, link); err != nil {
+		t.Fatalf("activation did not resolve configuration intent: %v", err)
+	}
+	if _, err = second.Poll(ctx, 100, 1, 1000, newID); err != nil {
+		t.Fatal(err)
+	}
 	// A provider-accepted reconfiguration with a lost reply is recovered by
 	// the same command ID, and fences prompt delivery until reconciliation.
 	if _, err = conn.ExecContext(ctx, stableConfigIntentSchema); err != nil {
@@ -337,7 +401,7 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 	}
 	model := "fixture-selected-model"
 	blockedConfigCommand := "10000000-0000-4000-8000-000000000094"
-	if _, err = second.ConfirmStableOptions(ctx, StableSessionOptions{Mode: "ask", Model: &model}, func() (string, error) { return blockedConfigCommand, nil }); err == nil || !strings.Contains(err.Error(), "injected config intent failure") {
+	if _, err = second.ConfirmStableOptions(ctx, StableSessionOptions{Mode: "ask", Model: &model}, func() (string, error) { return blockedConfigCommand, nil }, nil); err == nil || !strings.Contains(err.Error(), "injected config intent failure") {
 		t.Fatalf("configuration intent failure: %v", err)
 	}
 	if _, err = conn.ExecContext(ctx, `DROP TRIGGER reject_config_intent`); err != nil {
@@ -355,7 +419,7 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 	lostConfig := &lostApprovalReceipt{owner: second.owner}
 	second.owner = lostConfig
 	configCommand := "10000000-0000-4000-8000-000000000093"
-	if _, err = second.ConfirmStableOptions(ctx, StableSessionOptions{Mode: "ask", Model: &model}, func() (string, error) { return configCommand, nil }); err == nil || lostConfig.calls != 1 {
+	if _, err = second.ConfirmStableOptions(ctx, StableSessionOptions{Mode: "ask", Model: &model}, func() (string, error) { return configCommand, nil }, nil); err == nil || lostConfig.calls != 1 {
 		t.Fatalf("lost configuration receipt: calls=%d err=%v", lostConfig.calls, err)
 	}
 	if err = ensureNoAmbiguousStableIntents(ctx, conn, columns.ID, link); err == nil {

@@ -192,3 +192,117 @@ func reconcileStableConfigIntents(ctx context.Context, conn *sql.Conn, stream *r
 	}
 	return nil
 }
+
+func resolveActivatedStableConfigs(ctx context.Context, conn *sql.Conn, row StableLink, provider string, details stableInventoryRequests) error {
+	intents, err := listUnresolvedStableConfigs(ctx, conn, row.SessionID)
+	if err != nil {
+		return err
+	}
+	for _, intent := range intents {
+		if intent.Instance != row.RuntimeInstance || intent.Session != row.RuntimeSessionID || intent.Generation != row.Generation {
+			continue
+		}
+		var action struct {
+			Op       string `json:"op"`
+			Revision uint64 `json:"revision"`
+			Target   struct {
+				Provider *string `json:"provider"`
+				Model    *string `json:"model"`
+				Effort   *string `json:"effort"`
+			} `json:"target"`
+		}
+		if json.Unmarshal(intent.Action, &action) != nil || action.Op != "reconfigure" || action.Revision != intent.Revision || action.Target.Provider == nil || *action.Target.Provider != provider {
+			return errors.New("invalid runtime configuration intent")
+		}
+		opts := StableSessionOptions{Model: action.Target.Model, ReasoningEffort: action.Target.Effort}
+		_, matches, err := stableEffectiveActivation(provider, opts, details.Effective, intent.Revision)
+		if err != nil {
+			return err
+		}
+		if matches {
+			if err = resolveStableConfigActivation(ctx, conn, row, intent.CommandID, intent.Revision, provider, opts); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// Activation is independent host evidence that an uncertain reconfiguration
+// took effect. The recorded target and owner must still match exactly.
+func resolveStableConfigActivation(ctx context.Context, conn *sql.Conn, row StableLink, command string, revision uint64, provider string, opts StableSessionOptions) error {
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return err
+	}
+	defer conn.ExecContext(context.Background(), "ROLLBACK")
+	stored, err := LoadStableLink(ctx, conn, row.SessionID)
+	if err != nil {
+		return err
+	}
+	if stored == nil || *stored != row {
+		return errors.New("stable runtime attachment owner changed")
+	}
+	var action string
+	var resolved bool
+	err = conn.QueryRowContext(ctx, `SELECT action_json,resolved FROM go_stable_config_intents WHERE task_id=? AND command_id=? AND runtime_instance=? AND runtime_session_id=? AND generation=? AND revision=?`, row.SessionID, command, row.RuntimeInstance, row.RuntimeSessionID, row.Generation, revision).Scan(&action, &resolved)
+	if err != nil {
+		return err
+	}
+	var recorded struct {
+		Op       string `json:"op"`
+		Revision uint64 `json:"revision"`
+		Target   struct {
+			Provider *string `json:"provider"`
+			Model    *string `json:"model"`
+			Effort   *string `json:"effort"`
+		} `json:"target"`
+	}
+	if json.Unmarshal([]byte(action), &recorded) != nil || recorded.Op != "reconfigure" || recorded.Revision != revision || recorded.Target.Provider == nil || *recorded.Target.Provider != provider || !sameOptionalString(recorded.Target.Model, opts.Model) || !sameOptionalString(recorded.Target.Effort, opts.ReasoningEffort) {
+		return errors.New("runtime configuration intent changed")
+	}
+	if !resolved {
+		result, err := conn.ExecContext(ctx, `UPDATE go_stable_config_intents SET resolved=1 WHERE task_id=? AND command_id=? AND resolved=0`, row.SessionID, command)
+		if err != nil {
+			return err
+		}
+		n, err := result.RowsAffected()
+		if err != nil || n != 1 {
+			return errors.New("runtime configuration intent changed")
+		}
+	}
+	_, err = conn.ExecContext(ctx, "COMMIT")
+	return err
+}
+
+// A repeated request may observe the old intent, but may only wait for its
+// exact target and original revision; it never dispatches a replacement.
+func stablePendingConfiguration(ctx context.Context, conn *sql.Conn, row StableLink, provider string, opts StableSessionOptions) (*stableConfigurationWait, error) {
+	intents, err := listUnresolvedStableConfigs(ctx, conn, row.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	if len(intents) == 0 {
+		return nil, nil
+	}
+	if len(intents) != 1 {
+		return nil, errors.New("earlier runtime configuration requires reconciliation")
+	}
+	intent := intents[0]
+	command, err := wireuuid.Normalize(intent.CommandID)
+	if err != nil || command != intent.CommandID || intent.Instance != row.RuntimeInstance || intent.Session != row.RuntimeSessionID || intent.Generation != row.Generation {
+		return nil, errors.New("earlier runtime configuration belongs to another owner")
+	}
+	var action struct {
+		Op       string `json:"op"`
+		Revision uint64 `json:"revision"`
+		Target   struct {
+			Provider *string `json:"provider"`
+			Model    *string `json:"model"`
+			Effort   *string `json:"effort"`
+		} `json:"target"`
+	}
+	if json.Unmarshal(intent.Action, &action) != nil || action.Op != "reconfigure" || action.Revision != intent.Revision || action.Target.Provider == nil || *action.Target.Provider != provider || !sameOptionalString(action.Target.Model, opts.Model) || !sameOptionalString(action.Target.Effort, opts.ReasoningEffort) {
+		return nil, errors.New("earlier runtime configuration requires reconciliation")
+	}
+	return &stableConfigurationWait{revision: intent.Revision, commandID: intent.CommandID}, nil
+}

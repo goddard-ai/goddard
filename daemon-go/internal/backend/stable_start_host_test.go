@@ -197,6 +197,44 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 	if err = db.QueryRowContext(ctx, `SELECT config_activation,COALESCE(model,'') FROM sessions WHERE id=?`, fixtureID).Scan(&activation, &selectedModel); err != nil || activation != `{"generation":1,"revision":1}` || selectedModel != "" {
 		t.Fatalf("activation persistence: %q model=%q err=%v", activation, selectedModel, err)
 	}
+	if provider == "devin" {
+		observed = nil
+		completed := make(chan map[string]any, 1)
+		go func() {
+			completed <- send("00000000-0000-4000-8000-000000000094", runtime, map[string]any{"type": "applyOptions", "options": map[string]any{"mode": "ask", "model": "changed-model"}})
+		}()
+		select {
+		case result := <-completed:
+			t.Fatalf("pending settings returned before activation: %+v", result)
+		case <-time.After(100 * time.Millisecond):
+		}
+		inject(map[string]any{"kind": "configActivated", "revision": 2, "boundary": "immediate", "effective": map[string]any{"provider": provider, "model": "changed-model", "effort": "high", "options": map[string]any{}}})
+		select {
+		case result := <-completed:
+			if payload, ok := result["outcome"].(map[string]any)["payload"].(map[string]any); !ok || payload["applied"] != true {
+				t.Fatalf("activated options: %+v", result)
+			}
+		case <-ctx.Done():
+			t.Fatal("pending settings did not observe activation")
+		}
+		sawActivation := false
+		for _, item := range observed {
+			event, _ := item["event"].(map[string]any)
+			if event["kind"] == "configActivated" {
+				sawActivation = true
+			}
+		}
+		for !sawActivation {
+			var item map[string]any
+			if err = client.ReadJSON(&item); err != nil {
+				t.Fatal(err)
+			}
+			if item["type"] == "event" {
+				event, _ := item["event"].(map[string]any)
+				sawActivation = event["kind"] == "configActivated"
+			}
+		}
+	}
 	var hostSession string
 	if err = db.QueryRowContext(ctx, `SELECT runtime_session_id FROM stable_runtime_links WHERE session_id=?`, fixtureID).Scan(&hostSession); err != nil || hostSession != runtime {
 		t.Fatalf("admission: %q %v", hostSession, err)

@@ -98,6 +98,26 @@ func TestRuntimeCancellationDeliveryGate(t *testing.T) {
 	}
 }
 
+func TestRuntimeCancellationBeforeOptionsBinding(t *testing.T) {
+	c := &RuntimeCancellation{runtime: "r", prebind: true}
+	if c.signal("other") || c.IsCancelled() {
+		t.Fatal("wrong runtime signalled")
+	}
+	if !c.signal("r") || !c.IsCancelled() {
+		t.Fatal("early stop was lost")
+	}
+	var called atomic.Int32
+	if err := c.BindRuntime("r", func() { called.Add(1) }); err != nil {
+		t.Fatal(err)
+	}
+	if called.Load() != 1 {
+		t.Fatal("late binding did not receive stop")
+	}
+	if err := c.Deliver(func() error { t.Fatal("delivered after early stop"); return nil }); !errors.Is(err, ErrRuntimeStopped) {
+		t.Fatalf("delivery error %v", err)
+	}
+}
+
 func TestRuntimeCancellationSerializesDeliveryAndStop(t *testing.T) {
 	c := &RuntimeCancellation{}
 	signalled := make(chan struct{}, 1)

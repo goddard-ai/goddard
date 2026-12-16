@@ -7,13 +7,22 @@ import (
 	"errors"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
+	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 )
 
 type stableOptionsConfirmer interface {
-	ConfirmStableOptions(context.Context, storage.StableSessionOptions, func() (string, error)) (bool, error)
+	ConfirmStableOptions(context.Context, storage.StableSessionOptions, func() (string, error), func()) (bool, error)
 }
 
-func (b *StableRuntimeBackend) handleStableOptions(ctx context.Context, route *stableStopRoute, raw json.RawMessage) (json.RawMessage, error) {
+func (b *StableRuntimeBackend) handleStableOptions(ctx context.Context, task, runtime string, route *stableStopRoute, raw json.RawMessage) (json.RawMessage, error) {
+	released := false
+	release := func() {
+		if !released {
+			released = true
+			route.mu.Unlock()
+		}
+	}
+	defer release()
 	fields, err := exactObject(raw, "type", "options")
 	if err != nil {
 		return nil, err
@@ -48,9 +57,29 @@ func (b *StableRuntimeBackend) handleStableOptions(ctx context.Context, route *s
 	if newID == nil {
 		newID = runtimeUUID
 	}
-	confirmed, err := owner.ConfirmStableOptions(ctx, opts, newID)
+	waitCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cancellation := transport.CancellationFromContext(ctx)
+	if cancellation != nil {
+		if err := cancellation.BindRuntime(runtime, cancel); err != nil {
+			return nil, err
+		}
+		if cancellation.IsCancelled() {
+			cancel()
+		}
+	}
+	confirmed, err := owner.ConfirmStableOptions(waitCtx, opts, newID, release)
+	if cancellation != nil && cancellation.IsCancelled() {
+		confirmed, err = false, nil
+	}
 	if err != nil {
 		return nil, err
+	}
+	b.mu.Lock()
+	current := b.routes[task] == route && route.runtime == runtime
+	b.mu.Unlock()
+	if !current {
+		return nil, errors.New("daemon runtime was replaced")
 	}
 	return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "optionsApplied", "applied": confirmed}})
 }

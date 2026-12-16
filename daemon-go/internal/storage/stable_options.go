@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
 )
@@ -18,7 +19,28 @@ type StableSessionOptions struct {
 
 // ConfirmStableOptions confirms or requests settings under the attached owner.
 // Uncertain outcomes fence later commands until the original receipt is known.
-func (a *ManagedStableAttachment) ConfirmStableOptions(ctx context.Context, opts StableSessionOptions, newID func() (string, error)) (bool, error) {
+func (a *ManagedStableAttachment) ConfirmStableOptions(ctx context.Context, opts StableSessionOptions, newID func() (string, error), beforeWait func()) (bool, error) {
+	confirmed, err := a.beginStableOptions(ctx, opts, newID)
+	var pending *stableConfigurationWait
+	if !errors.As(err, &pending) {
+		return confirmed, err
+	}
+	if beforeWait != nil {
+		beforeWait()
+	}
+	return a.waitStableConfiguration(ctx, opts, *pending)
+}
+
+type stableConfigurationWait struct {
+	revision  uint64
+	commandID string
+}
+
+func (w *stableConfigurationWait) Error() string {
+	return "runtime configuration activation is pending"
+}
+
+func (a *ManagedStableAttachment) beginStableOptions(ctx context.Context, opts StableSessionOptions, newID func() (string, error)) (bool, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.closed || a.manager == nil || a.attachment == nil || a.stream == nil {
@@ -55,9 +77,7 @@ func (a *ManagedStableAttachment) ConfirmStableOptions(ctx context.Context, opts
 	if err != nil {
 		return false, err
 	}
-	if err = reconcileStableConfigIntents(ctx, conn, a.stream, *row); err == nil {
-		err = ensureNoAmbiguousStableIntents(ctx, conn, a.taskID, row)
-	}
+	err = reconcileStableConfigIntents(ctx, conn, a.stream, *row)
 	_ = conn.Close()
 	if err != nil {
 		return false, err
@@ -89,13 +109,38 @@ func (a *ManagedStableAttachment) ConfirmStableOptions(ctx context.Context, opts
 	if err = validateStableLaunch(inventory, attachment.row, provider, opts.Mode); err != nil {
 		return false, nil
 	}
+	conn, err = live.db.Conn(ctx)
+	if err != nil {
+		return false, err
+	}
+	if err = resolveActivatedStableConfigs(ctx, conn, *row, provider, details); err == nil {
+		err = ensureNoAmbiguousStableSubmissionsExcept(ctx, conn, a.taskID, row, "")
+	}
+	var pendingIntent *stableConfigurationWait
+	if err == nil {
+		pendingIntent, err = stablePendingConfiguration(ctx, conn, *row, provider, opts)
+	}
+	_ = conn.Close()
+	if err != nil {
+		return false, err
+	}
+	if pendingIntent != nil {
+		return false, pendingIntent
+	}
 	confirmed, err := stableConfigurationConfirmed(provider, opts, details)
 	if err != nil || confirmed {
 		return confirmed, err
 	}
 	revision, reset, pending, err := stableNextConfiguration(provider, opts, details)
-	if err != nil || reset || pending {
+	if err != nil || reset {
 		return false, err
+	}
+	if pending {
+		var expected uint64
+		if json.Unmarshal(details.RequestedRevision, &expected) != nil || expected == 0 {
+			return false, errors.New("invalid pending runtime revision")
+		}
+		return false, &stableConfigurationWait{revision: expected}
 	}
 	if newID == nil || a.owner == nil {
 		return false, errors.New("runtime configuration owner is unavailable")
@@ -178,7 +223,7 @@ func (a *ManagedStableAttachment) ConfirmStableOptions(ctx context.Context, opts
 	}
 	resolved, err := recordStableConfigReceipt(ctx, conn, a.taskID, receipt)
 	_ = conn.Close()
-	if err != nil || !resolved {
+	if err != nil {
 		attachment.stopped = true
 		return false, errors.New("runtime configuration outcome requires reconciliation")
 	}
@@ -190,6 +235,13 @@ func (a *ManagedStableAttachment) ConfirmStableOptions(ctx context.Context, opts
 	}
 	if json.Unmarshal(receipt.Disposition, &disposition) != nil {
 		return false, errors.New("invalid runtime configuration receipt")
+	}
+	if !resolved {
+		if disposition.State == "uncertain" {
+			return false, &stableConfigurationWait{revision: revision, commandID: commandID}
+		}
+		attachment.stopped = true
+		return false, errors.New("runtime configuration outcome requires reconciliation")
 	}
 	return disposition.State == "providerAccepted" || (disposition.State == "terminal" && disposition.Outcome.Kind == "completed"), nil
 }
@@ -279,4 +331,115 @@ func stableConfigurationConfirmed(provider string, opts StableSessionOptions, de
 		return false, nil
 	}
 	return true, nil
+}
+
+// Wait outside the route and attachment gates so replay and Stop can proceed.
+// Each probe rechecks local and durable ownership before trusting host truth.
+func (a *ManagedStableAttachment) waitStableConfiguration(ctx context.Context, opts StableSessionOptions, wait stableConfigurationWait) (bool, error) {
+	waitCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		reached, matches, err := a.checkStableActivation(waitCtx, opts, wait)
+		if waitCtx.Err() != nil {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if reached {
+			return matches, nil
+		}
+		select {
+		case <-waitCtx.Done():
+			return false, nil
+		case <-ticker.C:
+		}
+	}
+}
+
+func (a *ManagedStableAttachment) checkStableActivation(ctx context.Context, opts StableSessionOptions, wait stableConfigurationWait) (bool, bool, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closed || a.manager == nil || a.attachment == nil || a.stream == nil {
+		return false, false, errors.New("stable runtime attachment is closed")
+	}
+	a.manager.mu.Lock()
+	current := a.manager.attachments[a.taskID] == a
+	a.manager.mu.Unlock()
+	if !current {
+		return false, false, errors.New("stable runtime attachment was replaced")
+	}
+	attachment := a.attachment
+	attachment.mu.Lock()
+	defer attachment.mu.Unlock()
+	if attachment.stopped {
+		return false, false, errors.New("stable runtime attachment is stopped")
+	}
+	live := attachment.live
+	live.writeMu.Lock()
+	defer live.writeMu.Unlock()
+	conn, err := live.db.Conn(ctx)
+	if err != nil {
+		return false, false, err
+	}
+	defer conn.Close()
+	row, err := LoadStableLink(ctx, conn, a.taskID)
+	if err != nil {
+		return false, false, err
+	}
+	if row == nil || *row != attachment.row {
+		return false, false, errors.New("stable runtime attachment owner changed")
+	}
+	live.mu.Lock()
+	track := live.updates[a.taskID]
+	provider := ""
+	if track != nil {
+		provider = track.columns.Provider
+	}
+	live.mu.Unlock()
+	if provider == "" {
+		return false, false, errors.New("stable runtime task is unavailable")
+	}
+	inventory, err := a.stream.Reconcile(ctx, attachment.epoch)
+	if err != nil {
+		return false, false, err
+	}
+	var details stableInventoryRequests
+	if err = reconcileStableInventory(inventory, attachment.epoch, *row, provider, nil, nil, true, &details); err != nil {
+		return false, false, err
+	}
+	if err = validateStableLaunch(inventory, *row, provider, opts.Mode); err != nil {
+		return false, false, err
+	}
+	reached, matches, err := stableEffectiveActivation(provider, opts, details.Effective, wait.revision)
+	if err != nil || !reached {
+		return reached, false, err
+	}
+	if matches && wait.commandID != "" {
+		if err = resolveStableConfigActivation(ctx, conn, *row, wait.commandID, wait.revision, provider, opts); err != nil {
+			return false, false, err
+		}
+	}
+	return true, matches, nil
+}
+
+func stableEffectiveActivation(provider string, opts StableSessionOptions, raw json.RawMessage, expected uint64) (bool, bool, error) {
+	if len(bytes.TrimSpace(raw)) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return false, false, nil
+	}
+	fields, err := strictFields(raw, "revision", "config")
+	var revision *uint64
+	if err != nil || json.Unmarshal(fields["revision"], &revision) != nil || revision == nil {
+		return false, false, errors.New("invalid effective runtime revision")
+	}
+	if *revision < expected {
+		return false, false, nil
+	}
+	actual, model, effort, _, err := stableEffectiveConfig(fields["config"])
+	if err != nil {
+		return false, false, err
+	}
+	return true, actual != nil && *actual == provider && (opts.Model == nil || (model != nil && *model == *opts.Model)) && (opts.ReasoningEffort == nil || (effort != nil && *effort == *opts.ReasoningEffort)), nil
 }

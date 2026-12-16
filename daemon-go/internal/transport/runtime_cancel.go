@@ -17,6 +17,7 @@ type RuntimeCancellation struct {
 	mu        sync.Mutex
 	runtime   string
 	interrupt func()
+	prebind   bool
 	cancelled atomic.Bool
 	settled   atomic.Bool
 	signalled *RuntimeCancellation
@@ -34,12 +35,22 @@ func (c *RuntimeCancellation) BindRuntime(runtime string, interrupt func()) erro
 		return errors.New("nil runtime interrupt")
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.interrupt != nil {
+		c.mu.Unlock()
 		return errors.New("runtime already bound")
+	}
+	if c.prebind && c.runtime != runtime && c.cancelled.Load() {
+		c.mu.Unlock()
+		return ErrRuntimeStopped
 	}
 	c.runtime = runtime
 	c.interrupt = interrupt
+	c.prebind = false
+	cancelled := c.cancelled.Load()
+	c.mu.Unlock()
+	if cancelled {
+		interrupt()
+	}
 	return nil
 }
 
@@ -63,13 +74,15 @@ func (c *RuntimeCancellation) SignalledOperationSettled() bool {
 }
 func (c *RuntimeCancellation) signal(runtime string) bool {
 	c.mu.Lock()
-	if c.interrupt == nil || c.runtime != runtime {
+	if c.runtime != runtime || (c.interrupt == nil && !c.prebind) {
 		c.mu.Unlock()
 		return false
 	}
 	c.cancelled.Store(true)
 	signal := c.interrupt
 	c.mu.Unlock()
-	signal()
+	if signal != nil {
+		signal()
+	}
 	return true
 }

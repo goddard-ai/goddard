@@ -21,6 +21,7 @@ type queuedRuntimeRequest struct {
 	bytes     int
 	result    chan RuntimeResult
 	signalled *RuntimeCancellation
+	kind      string
 }
 type runtimeMailbox struct {
 	queue       []queuedRuntimeRequest
@@ -107,7 +108,7 @@ func (q *RuntimeQueues) Submit(ctx context.Context, request Request, admission A
 	}
 	result := make(chan RuntimeResult, 1)
 	request.Command = append(json.RawMessage(nil), request.Command...)
-	mailbox.queue = append(mailbox.queue, queuedRuntimeRequest{ctx: ctx, request: request, admission: admission, bytes: bytes, result: result, signalled: signalled})
+	mailbox.queue = append(mailbox.queue, queuedRuntimeRequest{ctx: ctx, request: request, admission: admission, bytes: bytes, result: result, signalled: signalled, kind: kind})
 	mailbox.queuedBytes += bytes
 	q.queuedBytes += bytes
 	return result, nil
@@ -126,6 +127,10 @@ func (q *RuntimeQueues) run(session string, mailbox *runtimeMailbox) {
 		mailbox.queuedBytes -= item.bytes
 		q.queuedBytes -= item.bytes
 		cancellation := &RuntimeCancellation{signalled: item.signalled}
+		if item.kind == "applyOptions" {
+			cancellation.runtime = item.request.RuntimeID
+			cancellation.prebind = true
+		}
 		mailbox.active = cancellation
 		q.mu.Unlock()
 		ctx := context.WithValue(item.ctx, runtimeCancellationKey{}, cancellation)

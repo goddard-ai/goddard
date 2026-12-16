@@ -172,16 +172,17 @@ func (b *StableRuntimeBackend) Handle(ctx context.Context, request transport.Req
 		return nil, errors.New("daemon session is not running")
 	}
 	route.mu.Lock()
-	defer route.mu.Unlock()
 	b.mu.Lock()
 	current := b.routes[task] == route && route.runtime == runtime
 	b.mu.Unlock()
 	if !current {
+		route.mu.Unlock()
 		return nil, errors.New("daemon runtime was replaced")
 	}
 	if kind == "applyOptions" {
-		return b.handleStableOptions(ctx, route, request.Command)
+		return b.handleStableOptions(ctx, task, runtime, route, request.Command)
 	}
+	defer route.mu.Unlock()
 	if kind == "respond" || kind == "respondUserInput" || kind == "cancelUserInput" {
 		return b.handleStableResponse(ctx, route, request, kind)
 	}
