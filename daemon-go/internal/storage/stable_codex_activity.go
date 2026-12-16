@@ -17,6 +17,10 @@ func codexMCPActivity(raw json.RawMessage, complete bool) (map[string]any, error
 	if decoder.Decode(&item) != nil || item == nil {
 		return nil, errors.New("invalid Codex MCP activity")
 	}
+	var rawItem map[string]json.RawMessage
+	if json.Unmarshal(raw, &rawItem) != nil {
+		return nil, errors.New("invalid Codex MCP activity")
+	}
 	tool, hasTool := item["tool"].(string)
 	name := tool
 	if _, exists := item["tool"]; !exists {
@@ -63,7 +67,11 @@ func codexMCPActivity(raw json.RawMessage, complete bool) (map[string]any, error
 		activity["mcp_server"] = strings.TrimSpace(server)
 	}
 	if arguments, ok := item["arguments"]; ok && arguments != nil {
-		activity["arguments"] = codexActivityJSON(arguments)
+		formatted, err := codexOrderedJSON(rawItem["arguments"])
+		if err != nil {
+			return nil, err
+		}
+		activity["arguments"] = formatted
 	}
 	if target := codexActivityTitle(item, 0); target != "" {
 		compact := []rune(strings.Join(strings.Fields(target), " "))
@@ -87,12 +95,20 @@ func codexMCPActivity(raw json.RawMessage, complete bool) (map[string]any, error
 		output, hasErrorMessage = failure["message"].(string)
 	}
 	if result, ok := item["result"].(map[string]any); ok {
+		var rawResult map[string]json.RawMessage
+		if json.Unmarshal(rawItem["result"], &rawResult) != nil {
+			return nil, errors.New("invalid Codex MCP result")
+		}
 		structured, hasStructured := result["structuredContent"]
 		hasStructured = hasStructured && structured != nil
 		var images []string
 		if content, ok := result["content"].([]any); ok {
 			var text []string
-			for _, entry := range content {
+			var rawContent []json.RawMessage
+			if json.Unmarshal(rawResult["content"], &rawContent) != nil || len(rawContent) != len(content) {
+				return nil, errors.New("invalid Codex MCP content")
+			}
+			for index, entry := range content {
 				value, _ := entry.(map[string]any)
 				kind, _ := value["type"].(string)
 				if kind == "image" || kind == "inputImage" {
@@ -117,7 +133,11 @@ func codexMCPActivity(raw json.RawMessage, complete bool) (map[string]any, error
 						text = append(text, s)
 					}
 				} else {
-					text = append(text, codexActivityJSON(entry))
+					formatted, err := codexOrderedJSON(rawContent[index])
+					if err != nil {
+						return nil, err
+					}
+					text = append(text, formatted)
 				}
 			}
 			if !hasErrorMessage && !hasStructured {
@@ -128,7 +148,11 @@ func codexMCPActivity(raw json.RawMessage, complete bool) (map[string]any, error
 			activity["image_urls"] = images
 		}
 		if hasStructured && !hasErrorMessage {
-			output = codexActivityJSON(structured)
+			var err error
+			output, err = codexOrderedJSON(rawResult["structuredContent"])
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 	output = codexActivityText(output)

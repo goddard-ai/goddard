@@ -1,0 +1,61 @@
+package storage
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"reflect"
+	"testing"
+)
+
+func TestCodexMCPActivityMatchesRustProjection(t *testing.T) {
+	binary := os.Getenv("GODDARD_PROJECTION_ORACLE")
+	if binary == "" {
+		t.Skip("set GODDARD_PROJECTION_ORACLE to the Rust projection oracle")
+	}
+	for _, tc := range []struct{ name, item string }{
+		{"structured result", `{"id":"call","type":"mcpToolCall","tool":"js","arguments":{"z":1,"a":2},"result":{"structuredContent":{"z":3,"a":4}}}`},
+		{"duplicate and numeric values", `{"id":"call","type":"mcpToolCall","tool":"js","arguments":{"z":1e2,"z":-0,"nested":{"b":"\u2028","a":2}},"result":{"structuredContent":{"z":1e-6,"a":3}}}`},
+		{"content result", `{"id":"call","type":"mcpToolCall","tool":"js","arguments":{"z":"x","a":"y"},"result":{"content":[{"type":"resource","z":3,"a":4},{"type":"text","text":"done"}]}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			delta := []byte(`{"method":"item/completed","params":{"threadId":"thread","turnId":"turn","item":` + tc.item + `}}`)
+			cmd := exec.Command(binary)
+			cmd.Stdin = bytes.NewReader(delta)
+			output, err := cmd.Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var events []struct {
+				Kind    string         `json:"kind"`
+				Payload map[string]any `json:"payload"`
+			}
+			if err := json.Unmarshal(output, &events); err != nil {
+				t.Fatal(err)
+			}
+			var rust map[string]any
+			for _, event := range events {
+				if event.Kind == "richActivity" {
+					rust = event.Payload
+					break
+				}
+			}
+			if rust == nil {
+				t.Fatal("Rust activity missing")
+			}
+			activity, err := codexMCPActivity(json.RawMessage(tc.item), true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, _ := json.Marshal(activity)
+			var goActivity map[string]any
+			_ = json.Unmarshal(raw, &goActivity)
+			for _, key := range []string{"kind", "title", "complete", "failed", "source_id", "arguments", "output"} {
+				if !reflect.DeepEqual(rust[key], goActivity[key]) {
+					t.Errorf("activity field %s differs: Rust %#v, Go %#v", key, rust[key], goActivity[key])
+				}
+			}
+		})
+	}
+}
