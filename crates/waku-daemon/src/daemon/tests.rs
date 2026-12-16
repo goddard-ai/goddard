@@ -4688,6 +4688,72 @@ fn runtime_generation_start(
 }
 
 #[test]
+fn go_runtime_work_fences_rust_provider_launch_until_settled() {
+    let root = std::env::temp_dir().join(format!("waku-go-rollback-{}", Uuid::new_v4()));
+    let (mut backend, session_id) = runtime_generation_launch_fixture(&root, false);
+    runtime_generation_configure_launch(&mut backend, &root);
+    let (launches, launched) = crossbeam_channel::unbounded();
+    backend.runtime_test_start = Some(Arc::new(move |_, _, _| {
+        launches.send(()).unwrap();
+        Ok(DriverHandle::from_control(Arc::new(
+            CaptureDriver::default(),
+        )))
+    }));
+    let db = rusqlite::Connection::open(backend.task_store.path()).unwrap();
+    assert!(!backend.task_store.has_unreconciled_go_runtime_work(session_id).unwrap());
+    db.execute_batch("CREATE TABLE go_stable_submission_intents (submit_command_id TEXT, task_id TEXT, state TEXT, receipt_json TEXT, runtime_instance TEXT, runtime_session_id TEXT, generation INTEGER); CREATE TABLE go_stable_config_intents (task_id TEXT, resolved INTEGER);").unwrap();
+    let command = Uuid::new_v4().to_string();
+    let task = session_id.to_string();
+    let instance = Uuid::new_v4().to_string();
+    let runtime_session = Uuid::new_v4().to_string();
+    db.execute("INSERT INTO go_stable_submission_intents VALUES (?1, ?2, 'attempting', NULL, ?3, ?4, 1)", [&command, &task, &instance, &runtime_session]).unwrap();
+    let events = EventSink::detached();
+    assert!(
+        runtime_generation_start(&backend, session_id, Uuid::new_v4(), &events, false).is_err()
+    );
+    assert!(launched.try_recv().is_err());
+    assert!(!backend.task_store.has_unreconciled_go_runtime_work(Uuid::new_v4()).unwrap());
+    db.execute("ALTER TABLE go_stable_submission_intents ADD COLUMN phase TEXT NOT NULL DEFAULT 'attempting'", []).unwrap();
+    db.execute("UPDATE go_stable_submission_intents SET phase='cancelled'", []).unwrap();
+    assert!(!backend.task_store.has_unreconciled_go_runtime_work(session_id).unwrap());
+    db.execute("UPDATE go_stable_submission_intents SET phase='prepared'", []).unwrap();
+    assert!(backend.task_store.has_unreconciled_go_runtime_work(session_id).unwrap());
+    db.execute("UPDATE go_stable_submission_intents SET phase='attempting', state='recorded', receipt_json='invalid'", []).unwrap();
+    assert!(backend.task_store.has_unreconciled_go_runtime_work(session_id).unwrap());
+    let accepted = serde_json::json!({"commandId": command, "disposition": {"state": "providerAccepted"}}).to_string();
+    db.execute("UPDATE go_stable_submission_intents SET receipt_json=?1", [&accepted]).unwrap();
+    assert!(backend.task_store.has_unreconciled_go_runtime_work(session_id).unwrap());
+    let receipt = serde_json::json!({"commandId": command, "disposition": {"state": "terminal", "outcome": {"kind": "completed"}, "eventSequence": 7}}).to_string();
+    db.execute(
+        "UPDATE go_stable_submission_intents SET state='recorded', receipt_json=?1",
+        [&receipt],
+    )
+    .unwrap();
+    db.execute("INSERT INTO stable_runtime_links (session_id, namespace, runtime_instance, runtime_session_id, generation, applied_seq, status, updated_at) VALUES (?1, 'test', ?2, ?3, 1, 6, 'live', 0)", [&task, &instance, &runtime_session]).unwrap();
+    assert!(backend.task_store.has_unreconciled_go_runtime_work(session_id).unwrap());
+    db.execute("UPDATE stable_runtime_links SET applied_seq=7 WHERE session_id=?1", [&task]).unwrap();
+    assert!(!backend.task_store.has_unreconciled_go_runtime_work(session_id).unwrap());
+    db.execute(
+        "INSERT INTO go_stable_config_intents VALUES (?1, 0)",
+        [&task],
+    )
+    .unwrap();
+    assert!(
+        runtime_generation_start(&backend, session_id, Uuid::new_v4(), &events, false).is_err()
+    );
+    assert!(launched.try_recv().is_err());
+    db.execute("UPDATE go_stable_config_intents SET resolved=1", [])
+        .unwrap();
+    runtime_generation_start(&backend, session_id, Uuid::new_v4(), &events, false).unwrap();
+    launched.try_recv().unwrap();
+    drop_detached(backend.remove_runtime(session_id, None, false));
+    drop(db);
+    drop(backend);
+    std::fs::remove_dir_all(root).ok();
+}
+
+
+#[test]
 fn runtime_generation_both_launch_paths_install_before_immediate_events() {
     for (cold, managed) in [(false, false), (true, false), (false, true), (true, true)] {
         let root = std::env::temp_dir().join(format!("runtime-launch-{}", Uuid::new_v4()));

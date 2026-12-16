@@ -62,6 +62,12 @@ impl WakuBackend {
             self.memory_guard.check_admission(session_id)?;
             anyhow::ensure!(
                 !self
+                    .task_store
+                    .has_unreconciled_go_runtime_work(session_id)?,
+                "task has Go runtime work requiring reconciliation before the Rust daemon can start it"
+            );
+            anyhow::ensure!(
+                !self
                     .runtime_lifecycles
                     .shutting_down
                     .load(std::sync::atomic::Ordering::Acquire),

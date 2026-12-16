@@ -1933,6 +1933,99 @@ impl StateStore {
         result
     }
 
+    /// Whether Go-owned runtime work must be reconciled before Rust starts a provider.
+    pub fn has_unreconciled_go_runtime_work(&self, session_id: Uuid) -> io::Result<bool> {
+        self.with_reader(|connection| {
+            let tx = connection.transaction().map_err(to_io_error)?;
+            let exists = |table: &str| -> io::Result<bool> {
+                tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+                    [table],
+                    |row| row.get(0),
+                )
+                .map_err(to_io_error)
+            };
+            let id = session_id.to_string();
+            if exists("go_stable_config_intents")? {
+                let unresolved: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM go_stable_config_intents WHERE task_id=?1 AND (resolved IS NULL OR resolved != 1))",
+                    [&id],
+                    |row| row.get(0),
+                ).map_err(to_io_error)?;
+                if unresolved {
+                    return Ok(true);
+                }
+            }
+            if !exists("go_stable_submission_intents")? {
+                return Ok(false);
+            }
+            let mut columns = tx
+                .prepare("PRAGMA table_info(go_stable_submission_intents)")
+                .map_err(to_io_error)?;
+            let names = columns
+                .query_map([], |row| row.get::<_, String>(1))
+                .map_err(to_io_error)?;
+            let mut has_phase = false;
+            for name in names {
+                has_phase |= name.map_err(to_io_error)? == "phase";
+            }
+            let phase = if has_phase { "phase" } else { "'attempting'" };
+            let mut statement = tx
+                .prepare(&format!("SELECT submit_command_id, state, receipt_json, {phase}, runtime_instance, runtime_session_id, generation FROM go_stable_submission_intents WHERE task_id=?1"))
+                .map_err(to_io_error)?;
+            let rows = statement.query_map([&id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?, row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?, row.get::<_, String>(5)?, row.get::<_, i64>(6)?))
+            }).map_err(to_io_error)?;
+            for row in rows {
+                let (command, state, receipt, phase, instance, runtime_session, generation) = row.map_err(to_io_error)?;
+                if phase == "cancelled" && state == "attempting" && receipt.is_none() {
+                    continue;
+                }
+                if phase != "attempting" || state != "recorded" {
+                    return Ok(true);
+                }
+                let Some(receipt) = receipt.and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok()) else {
+                    return Ok(true);
+                };
+                if receipt.get("commandId").and_then(|v| v.as_str()) != Some(command.as_str()) {
+                    return Ok(true);
+                }
+                let disposition = &receipt["disposition"];
+                let settled = match disposition["state"].as_str() {
+                    Some("rejected") => disposition["code"].as_str().is_some_and(|code| !code.is_empty()) && disposition["detail"].is_string(),
+                    Some("terminal") => matches!(disposition["outcome"]["kind"].as_str(), Some("completed" | "cancelled" | "interrupted" | "refused")),
+                    _ => false,
+                };
+                if !settled {
+                    return Ok(true);
+                }
+                if disposition["state"] == "terminal" {
+                    match disposition.get("eventSequence") {
+                        None | Some(serde_json::Value::Null) => {}
+                        Some(sequence) => {
+                            let Some(sequence) = sequence.as_u64().and_then(|n| i64::try_from(n).ok()) else {
+                                return Ok(true);
+                            };
+                            // A host receipt may be terminal before replay has committed
+                            // the corresponding transcript event to the product database.
+                            let applied: bool = tx.query_row(
+                                "SELECT EXISTS(SELECT 1 FROM stable_runtime_links WHERE session_id=?1 AND runtime_instance=?2 AND runtime_session_id=?3 AND generation=?4 AND applied_seq>=?5 AND status!='applying')",
+                                params![id, instance, runtime_session, generation, sequence],
+                                |row| row.get(0),
+                            ).map_err(to_io_error)?;
+                            if !applied {
+                                return Ok(true);
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(false)
+        })
+    }
+
     pub fn load_or_fresh(&self, cwd: PathBuf) -> PersistedState {
         let mut state = self.load().unwrap_or_else(|_| {
             if cwd.parent().is_none() {
