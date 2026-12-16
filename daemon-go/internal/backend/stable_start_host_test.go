@@ -196,8 +196,16 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 	case <-time.After(100 * time.Millisecond):
 	}
 	var configIntents int
-	if err = db.QueryRowContext(ctx, `SELECT count(*) FROM go_stable_config_intents WHERE task_id=? AND revision=2 AND resolved=0`, fixtureID).Scan(&configIntents); err != nil || configIntents != 1 {
-		t.Fatalf("configuration intent: %d %v", configIntents, err)
+	deadline = time.Now().Add(3 * time.Second)
+	for {
+		err = db.QueryRowContext(ctx, `SELECT count(*) FROM go_stable_config_intents WHERE task_id=? AND revision=2 AND resolved=0 AND json_extract(receipt_json,'$.disposition.state')='providerAccepted'`, fixtureID).Scan(&configIntents)
+		if err == nil && configIntents == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("configuration intent: %d %v", configIntents, err)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	var activation, selectedModel string
 	if err = db.QueryRowContext(ctx, `SELECT config_activation,COALESCE(model,'') FROM sessions WHERE id=?`, fixtureID).Scan(&activation, &selectedModel); err != nil || activation != `{"generation":1,"revision":1}` || selectedModel != "" {

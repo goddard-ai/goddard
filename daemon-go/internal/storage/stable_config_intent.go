@@ -221,13 +221,31 @@ func resolveActivatedStableConfigs(ctx context.Context, conn *sql.Conn, row Stab
 		if err != nil {
 			return err
 		}
-		if matches {
+		if matches && stableConfigReceiptApplied(intent, row) {
 			if err = resolveStableConfigActivation(ctx, conn, row, intent.CommandID, intent.Revision, provider, opts); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+// Host acceptance and effective inventory can precede the durable replay of
+// the activation event. The host attributes that event's exact sequence to
+// the original command; only the same owner's committed cursor proves replay.
+func stableConfigReceiptApplied(intent stableConfigIntent, row StableLink) bool {
+	if intent.Receipt == nil || intent.Receipt.CommandID != intent.CommandID ||
+		intent.Instance != row.RuntimeInstance || intent.Session != row.RuntimeSessionID || intent.Generation != row.Generation || row.Status != "live" {
+		return false
+	}
+	fields, err := strictFields(intent.Receipt.Disposition, "state", "outcome", "eventSequence")
+	if err != nil || jsonString(fields["state"]) != "terminal" {
+		return false
+	}
+	outcome, err := strictFields(fields["outcome"], "kind")
+	var sequence *uint64
+	return err == nil && jsonString(outcome["kind"]) == "completed" &&
+		json.Unmarshal(fields["eventSequence"], &sequence) == nil && sequence != nil && *sequence > 0 && *sequence <= row.AppliedSeq
 }
 
 // Activation is independent host evidence that an uncertain reconfiguration
@@ -243,6 +261,19 @@ func resolveStableConfigActivation(ctx context.Context, conn *sql.Conn, row Stab
 	}
 	if stored == nil || *stored != row {
 		return errors.New("stable runtime attachment owner changed")
+	}
+	intents, err := listUnresolvedStableConfigs(ctx, conn, row.SessionID)
+	if err != nil {
+		return err
+	}
+	applied := false
+	for _, intent := range intents {
+		if intent.CommandID == command && intent.Revision == revision && stableConfigReceiptApplied(intent, row) {
+			applied = true
+		}
+	}
+	if !applied {
+		return errors.New("runtime configuration activation has not been replayed")
 	}
 	var action string
 	var resolved bool

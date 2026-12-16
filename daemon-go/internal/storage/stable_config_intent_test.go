@@ -119,6 +119,16 @@ func TestStableConfigurationActivationResolvesOnlyMatchingOwnerAndTarget(t *test
 	if err := resolveActivatedStableConfigs(ctx, conn, row, "codex", stableInventoryRequests{Effective: json.RawMessage(`{"revision":2,"config":{"provider":"codex","model":"expected"}}`)}); err != nil {
 		t.Fatal(err)
 	}
+	if err := ensureNoUnresolvedStableConfig(ctx, conn, row.SessionID); err == nil {
+		t.Fatal("host activation cleared the fence before its event was replayed")
+	}
+	row.AppliedSeq = 7
+	if err := SaveStableLink(ctx, conn, row); err != nil {
+		t.Fatal(err)
+	}
+	if err := resolveActivatedStableConfigs(ctx, conn, row, "codex", stableInventoryRequests{Effective: json.RawMessage(`{"revision":2,"config":{"provider":"codex","model":"expected"}}`)}); err != nil {
+		t.Fatal(err)
+	}
 	if err := ensureNoUnresolvedStableConfig(ctx, conn, row.SessionID); err != nil {
 		t.Fatalf("matching activation did not clear fence: %v", err)
 	}

@@ -378,6 +378,17 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 	inject(`{"sessionId":"` + runtimeSession + `","event":{"kind":"configActivated","revision":1,"boundary":"immediate","effective":{"provider":"devin","model":"wait-model","effort":null,"options":null}}}`)
 	select {
 	case result := <-configDone:
+		t.Fatalf("configuration returned before activation replay: %+v", result)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if err = ensureNoAmbiguousStableIntents(ctx, conn, columns.ID, link); err == nil {
+		t.Fatal("unreplayed activation cleared the configuration fence")
+	}
+	if _, err = second.Poll(ctx, 100, 1, 1000, newID); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case result := <-configDone:
 		if result.err != nil || !result.applied {
 			t.Fatalf("confirmed configuration: %+v", result)
 		}
@@ -445,6 +456,9 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 		t.Fatalf("configuration recovery: %+v %v calls=%d", recoveredConfig, err, lostConfig.calls)
 	}
 	inject(`{"sessionId":"` + runtimeSession + `","event":{"kind":"configActivated","revision":2,"boundary":"immediate","effective":{"provider":"devin","model":"fixture-selected-model","effort":null,"options":null}}}`)
+	if _, err = second.Poll(ctx, 100, 1, 1000, newID); err != nil {
+		t.Fatal(err)
+	}
 	if applied, err := second.ConfirmStableOptions(ctx, ctx, StableSessionOptions{Mode: "ask", Model: &model}, func() (string, error) { t.Fatal("resent recovered configuration"); return "", nil }, nil); err != nil || !applied {
 		t.Fatalf("recovered configuration activation: applied=%v err=%v", applied, err)
 	}

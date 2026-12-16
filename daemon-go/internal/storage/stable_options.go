@@ -445,6 +445,29 @@ func (a *ManagedStableAttachment) checkStableActivation(ctx context.Context, opt
 		return reached, false, err
 	}
 	if matches && wait.commandID != "" {
+		receipt, err := a.stream.Command(ctx, wait.commandID)
+		if err != nil {
+			return false, false, err
+		}
+		if receipt == nil {
+			return false, false, nil
+		}
+		if _, err = recordStableConfigReceipt(ctx, conn, row.SessionID, *receipt); err != nil {
+			return false, false, err
+		}
+		intents, err := listUnresolvedStableConfigs(ctx, conn, row.SessionID)
+		if err != nil {
+			return false, false, err
+		}
+		applied := false
+		for _, intent := range intents {
+			if intent.CommandID == wait.commandID && intent.Revision == wait.revision && stableConfigReceiptApplied(intent, *row) {
+				applied = true
+			}
+		}
+		if !applied {
+			return false, false, nil
+		}
 		if err = resolveStableConfigActivation(ctx, conn, *row, wait.commandID, wait.revision, provider, opts); err != nil {
 			return false, false, err
 		}

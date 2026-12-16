@@ -167,6 +167,14 @@ func TestStablePromptWebSocketThroughRustRuntime(t *testing.T) {
 	if attachmentPayload["runtimeId"] != runtime || attachmentPayload["supportsSteer"] != false || attachmentPayload["supportsUserInputActions"] != false {
 		t.Fatalf("attach: %+v", attached)
 	}
+	pumpCtx, stopPump := context.WithCancel(ctx)
+	pump, err := backend.StartRuntimeEvents(pumpCtx, fixtureID, runtime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = backend.StartRuntimeEvents(pumpCtx, fixtureID, runtime); err == nil {
+		t.Fatal("duplicate event pump was accepted")
+	}
 	command := map[string]any{"type": "promptWithConfiguration", "prompt": "provider text", "turnId": turn, "messageId": message, "configuration": map[string]any{"provider": "devin", "options": map[string]any{"mode": "ask"}}, "presentation": map[string]any{"content": "human text"}}
 	if err = client.WriteJSON(map[string]any{"type": "request", "requestId": requestID, "sessionId": fixtureID, "runtimeId": runtime, "command": command}); err != nil {
 		t.Fatal(err)
@@ -174,7 +182,7 @@ func TestStablePromptWebSocketThroughRustRuntime(t *testing.T) {
 	deadline = time.Now().Add(3 * time.Second)
 	for {
 		var pending int
-		err = db.QueryRowContext(ctx, `SELECT count(*) FROM go_stable_config_intents WHERE task_id=? AND revision=1 AND resolved=0`, fixtureID).Scan(&pending)
+		err = db.QueryRowContext(ctx, `SELECT count(*) FROM go_stable_config_intents WHERE task_id=? AND revision=1 AND resolved=0 AND json_extract(receipt_json,'$.disposition.state')='providerAccepted'`, fixtureID).Scan(&pending)
 		if err == nil && pending == 1 {
 			break
 		}
@@ -193,6 +201,9 @@ func TestStablePromptWebSocketThroughRustRuntime(t *testing.T) {
 		switch item["type"] {
 		case "event":
 			event := item["event"].(map[string]any)
+			if event["kind"] == "connected" || event["kind"] == "configActivated" {
+				continue
+			}
 			if event["kind"] != "promptSubmitted" {
 				t.Fatalf("unexpected event: %+v", item)
 			}
@@ -255,14 +266,6 @@ func TestStablePromptWebSocketThroughRustRuntime(t *testing.T) {
 	var submission storage.StableSubmission
 	if err = json.Unmarshal([]byte(submissionJSON), &submission); err != nil {
 		t.Fatal(err)
-	}
-	pumpCtx, stopPump := context.WithCancel(ctx)
-	pump, err := backend.StartRuntimeEvents(pumpCtx, fixtureID, runtime)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = backend.StartRuntimeEvents(pumpCtx, fixtureID, runtime); err == nil {
-		t.Fatal("duplicate event pump was accepted")
 	}
 	inject(map[string]any{"kind": "turnStarted", "turnId": submission.RuntimeTurnID, "deliveryId": submission.DeliveryID})
 	inject(map[string]any{"kind": "turnDelta", "turnId": submission.RuntimeTurnID, "delta": map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "hello from provider"}}})
