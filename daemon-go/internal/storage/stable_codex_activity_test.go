@@ -19,7 +19,7 @@ func TestCodexMCPActivityOutputAndUnsupportedClassifications(t *testing.T) {
 		t.Fatalf("MCP failure: %+v %v", activity, err)
 	}
 	for _, raw := range []string{
-		`{"type":"mcpToolCall","tool":"write_file","arguments":{"changes":[{"input":"unsupported"}]}}`,
+		`{"type":"mcpToolCall","tool":"write_file","arguments":{"unknown_metadata":true}}`,
 	} {
 		if _, err = codexMCPActivity(json.RawMessage(raw), false); err == nil {
 			t.Fatal("unported file metadata was accepted")
@@ -152,5 +152,17 @@ func TestMCPNestedFileChangeReplaysIntoTranscript(t *testing.T) {
 	_, session, _, err := ProjectStablePage(SessionColumns{Provider: "codex"}, session, []json.RawMessage{event}, 5, 5000, func() (string, error) { return "00000000-0000-4000-8000-000000000002", nil }, StableProjectionState{CodexThread: &thread})
 	if err != nil || !strings.Contains(string(session["transcript_blocks"]), `"path":"nested.txt"`) {
 		t.Fatalf("nested file change not projected: %v", err)
+	}
+}
+
+func TestMCPNestedArrayFileChangesReplay(t *testing.T) {
+	turn := "00000000-0000-4000-8000-000000000001"
+	session := map[string]json.RawMessage{"turns": json.RawMessage(`[{"id":"` + turn + `","status":"running"}]`), "messages": json.RawMessage(`[]`), "transcript_blocks": json.RawMessage(`[]`)}
+	thread := "thread"
+	event := json.RawMessage(`{"event":{"kind":"turnDelta","delta":{"method":"item/completed","params":{"threadId":"thread","turnId":"native","item":{"id":"edit","type":"mcpToolCall","tool":"edit_file","arguments":{"input":[{"path":"one","content":"a"},{"input":{"path":"two","content":"b"}}]}}}}}}`)
+	_, session, _, err := ProjectStablePage(SessionColumns{Provider: "codex"}, session, []json.RawMessage{event}, 5, 5000, func() (string, error) { return "00000000-0000-4000-8000-000000000002", nil }, StableProjectionState{CodexThread: &thread})
+	blocks := string(session["transcript_blocks"])
+	if err != nil || !strings.Contains(blocks, `"path":"one"`) || !strings.Contains(blocks, `"path":"two"`) {
+		t.Fatalf("nested array file changes not projected: %v", err)
 	}
 }

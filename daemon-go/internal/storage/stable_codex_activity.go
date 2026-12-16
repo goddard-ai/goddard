@@ -270,8 +270,7 @@ func codexMCPActivity(raw json.RawMessage, complete bool) (map[string]any, error
 	return activity, nil
 }
 
-// Project file inputs in the same source order and depth as Rust. Some
-// non-object nested values remain fenced until their projection is ported.
+// Project file inputs in the same source order and depth as Rust.
 func codexMCPDirectFileChanges(item map[string]any, rawArgs json.RawMessage) ([]map[string]any, error) {
 	for _, key := range []string{"changes", "fileChanges", "file_changes", "patch", "patchText", "patch_text", "diff", "unifiedDiff", "unified_diff", "path", "filePath", "file_path", "filename", "fileName", "targetFile", "target_file", "notebookPath", "notebook_path", "args", "input", "rawInput", "raw_input", "toolInput", "tool_input"} {
 		if item[key] != nil {
@@ -314,10 +313,28 @@ func codexMCPFileChangesValue(value any, rawArgs json.RawMessage, depth int) ([]
 	if depth > 4 || value == nil {
 		return nil, nil
 	}
-	args, ok := value.(map[string]any)
-	if !ok {
-		return nil, errors.New("nested Codex MCP file metadata is not yet supported")
+	switch v := value.(type) {
+	case string:
+		if json.Valid([]byte(v)) {
+			var nested any
+			decoder := json.NewDecoder(strings.NewReader(v))
+			decoder.UseNumber()
+			if decoder.Decode(&nested) == nil {
+				return codexMCPFileChangesValue(nested, json.RawMessage(v), depth+1)
+			}
+		}
+		return codexParsePatch(v), nil
+	case []any:
+		var rawEntries []json.RawMessage
+		if json.Unmarshal(rawArgs, &rawEntries) != nil || len(rawEntries) != len(v) {
+			return nil, errors.New("invalid nested Codex MCP array")
+		}
+		return codexMCPFileChangesArray(v, rawEntries, depth)
+	case map[string]any:
+	default:
+		return nil, nil
 	}
+	args := value.(map[string]any)
 	paths := []string{"path", "filePath", "file_path", "filename", "fileName", "targetFile", "target_file", "notebookPath", "notebook_path"}
 	path, found := firstString(args, paths...)
 	change := make(map[string]any)
@@ -378,26 +395,16 @@ func codexMCPFileChangesValue(value any, rawArgs json.RawMessage, depth int) ([]
 		if !ok {
 			continue
 		}
-		for _, entry := range entries {
-			fields, ok := entry.(map[string]any)
-			if !ok {
-				return nil, errors.New("nested Codex MCP file change is not yet supported")
-			}
-			path, ok := firstString(fields, paths...)
-			if !ok || strings.TrimSpace(path) == "" {
-				return nil, errors.New("pathless nested Codex MCP file change is not yet supported")
-			}
-			for _, nested := range []string{"patch", "patchText", "patch_text", "changes", "fileChanges", "file_changes", "arguments", "args", "input", "rawInput", "raw_input", "toolInput", "tool_input"} {
-				if fields[nested] != nil {
-					return nil, errors.New("nested Codex MCP file metadata is not yet supported")
-				}
-			}
-			rows, err := codexMCPDirectFileChanges(map[string]any{"arguments": fields}, nil)
-			if err != nil {
-				return nil, err
-			}
-			changes = codexMergeFileChanges(changes, rows)
+		var rawFields map[string]json.RawMessage
+		var rawEntries []json.RawMessage
+		if json.Unmarshal(rawArgs, &rawFields) != nil || json.Unmarshal(rawFields[key], &rawEntries) != nil || len(rawEntries) != len(entries) {
+			return nil, errors.New("invalid Codex MCP file changes")
 		}
+		rows, err := codexMCPFileChangesArray(entries, rawEntries, depth)
+		if err != nil {
+			return nil, err
+		}
+		changes = codexMergeFileChanges(changes, rows)
 	}
 	for _, key := range []string{"patch", "patchText", "patch_text"} {
 		if patch, ok := args[key].(string); ok {
@@ -437,6 +444,37 @@ func codexMCPFileChangesValue(value any, rawArgs json.RawMessage, depth int) ([]
 				changes = codexMergeFileChanges(changes, rows)
 			}
 		}
+	}
+	return changes, nil
+}
+
+// Array elements with a structured path are projected directly; other values
+// recurse one level, as in Rust's file-change extractor.
+func codexMCPFileChangesArray(values []any, raw []json.RawMessage, depth int) ([]map[string]any, error) {
+	var changes []map[string]any
+	paths := []string{"path", "filePath", "file_path", "filename", "fileName", "targetFile", "target_file", "notebookPath", "notebook_path"}
+	for i, value := range values {
+		if fields, ok := value.(map[string]any); ok {
+			if path, found := firstString(fields, paths...); found && strings.TrimSpace(path) != "" {
+				filtered := map[string]any{"path": path}
+				for _, name := range []string{"kind", "type", "diff", "unifiedDiff", "unified_diff", "content", "structuredPatch", "structured_patch", "oldString", "old_string", "oldStr", "old_str", "oldText", "old_text", "oldContent", "old_content", "oldSource", "old_source", "newString", "new_string", "newStr", "new_str", "newText", "new_text", "newContent", "new_content", "newSource", "new_source", "edits"} {
+					if v, exists := fields[name]; exists {
+						filtered[name] = v
+					}
+				}
+				rows, err := codexMCPDirectFileChanges(map[string]any{"arguments": filtered}, nil)
+				if err != nil {
+					return nil, err
+				}
+				changes = codexMergeFileChanges(changes, rows)
+				continue
+			}
+		}
+		rows, err := codexMCPFileChangesValue(value, raw[i], depth+1)
+		if err != nil {
+			return nil, err
+		}
+		changes = codexMergeFileChanges(changes, rows)
 	}
 	return changes, nil
 }
