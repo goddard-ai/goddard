@@ -211,7 +211,7 @@ func TestSessionColumnsAgreeWithRustList(t *testing.T) {
 			break
 		}
 	}
-	_, goConn := sqliteConn(t, filepath.Join(root, "app.db"))
+	goDB, goConn := sqliteConn(t, filepath.Join(root, "app.db"))
 	catalog, err := LoadCatalog(ctx, goConn)
 	if err != nil || len(catalog.Projects) != 1 || len(catalog.Sessions) != 2 || response.Outcome.Status != "ok" || len(response.Outcome.Payload.Sessions) != 2 {
 		t.Fatalf("catalog=%+v response=%+v error=%v", catalog, response, err)
@@ -295,7 +295,11 @@ func TestSessionColumnsAgreeWithRustList(t *testing.T) {
 	if json.Unmarshal(encodedSkeleton, &skeletonFields) != nil || json.Unmarshal(hydration.Outcome.Payload.Session, &rustFields) != nil {
 		t.Fatal("decode merge inputs")
 	}
-	merged, err := HydrateStoredSession(ctx, goConn, skeletonFields)
+	live := NewLiveSessions(goDB)
+	if err := live.Put(skeletonFields); err != nil {
+		t.Fatal(err)
+	}
+	merged, err := live.Hydrate(ctx, id)
 	if err != nil {
 		t.Fatal(err)
 	}
