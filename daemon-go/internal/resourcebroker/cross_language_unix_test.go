@@ -370,3 +370,37 @@ func TestRustRecognizesPreparedGoAcquisition(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRustReadsGoReanchoredClaim(t *testing.T) {
+	const task = "20000000-0000-4000-8000-000000000001"
+	root := filepath.Join(t.TempDir(), "broker")
+	oracle := startRustBroker(t, root)
+	broker, err := New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, err := broker.Operate(task, "", Operation{Action: "acquire", Resources: ResourceSet{NativeBuilds: 1}, Purpose: "interop", HolderPID: uint32(os.Getpid()), WaitSeconds: 60})
+	if err != nil || status.RequestID == nil {
+		t.Fatalf("Go acquire: %+v %v", status, err)
+	}
+	ids, err := broker.ReanchorTaskClaims(task, uint32(os.Getpid()))
+	if err != nil || len(ids) != 1 || ids[0] != *status.RequestID {
+		t.Fatalf("reanchor: %v %v", ids, err)
+	}
+	rust := oracle.call(t, task, map[string]any{"action": "lease_status", "id": ids[0]})
+	var decoded struct {
+		Reservations []struct {
+			ID       string  `json:"id"`
+			OwnerPID *uint32 `json:"owner_pid"`
+		} `json:"reservations"`
+	}
+	if err = json.Unmarshal(rust.raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if len(decoded.Reservations) != 1 || decoded.Reservations[0].ID != ids[0] || decoded.Reservations[0].OwnerPID == nil || *decoded.Reservations[0].OwnerPID != uint32(os.Getpid()) {
+		t.Fatalf("Rust did not observe anchored owner: %s", rust.raw)
+	}
+	if err = broker.CancelPrepared(task, ids[0]); err != nil {
+		t.Fatal(err)
+	}
+}
