@@ -111,34 +111,18 @@ func TestHydrationBackendOverWebSocketMatchesRust(t *testing.T) {
 	if err := rustDB.Close(); err != nil {
 		t.Fatal(err)
 	}
-	conn, err := goDB.Conn(context.Background())
+	live, err := storage.LoadLiveSessions(context.Background(), goDB)
 	if err != nil {
 		t.Fatal(err)
 	}
-	catalog, err := storage.LoadCatalog(context.Background(), conn)
-	conn.Close()
-	if err != nil || len(catalog.Sessions) != 1 {
-		t.Fatalf("catalog %+v %v", catalog, err)
-	}
-	live := storage.NewLiveSessions(goDB)
-	encoded, _ := json.Marshal(catalog.Sessions[0])
-	var skeleton map[string]json.RawMessage
-	if json.Unmarshal(encoded, &skeleton) != nil {
-		t.Fatal("invalid skeleton")
-	}
-	if err := live.Put(skeleton); err != nil {
-		t.Fatal(err)
-	}
+
 	backend := &HydrationBackend{Sessions: live, Projection: BossProjection(func(context.Context, string) (*EmployeeSelection, error) { return nil, nil })}
 	hub, err := transport.NewHub()
 	if err != nil {
 		t.Fatal(err)
 	}
-	var defaultCWD string
-	var projectlessRoot *string
-	catalogBackend := &CatalogBackend{Prepare: func(context.Context) error { return nil }, Snapshot: func(context.Context) (CatalogSnapshot, error) {
-		return CatalogSnapshot{Projects: catalog.Projects, Sessions: []map[string]json.RawMessage{skeleton}, DefaultCWD: defaultCWD, ProjectlessRoot: projectlessRoot}, nil
-	}, Fallback: backend}
+	source := &LiveCatalogSource{Sessions: live, Boss: func(context.Context) (BossCatalogView, error) { return BossCatalogView{}, nil }}
+	catalogBackend := &CatalogBackend{Prepare: func(context.Context) error { return nil }, Snapshot: source.Snapshot, Fallback: backend}
 	dispatcher := &transport.Dispatcher{Hub: hub, Cache: &transport.ResponseCache{}, Backend: catalogBackend}
 	connection := &transport.ExperimentalConnection{Dispatcher: dispatcher, Runtime: transport.NewRuntimeQueues(dispatcher)}
 	server := httptest.NewServer(&transport.Server{ProtocolVersion: 21, PrimaryToken: "fixture-token", Pair: func(context.Context, string) transport.PairDecision { return transport.PairDecision{} }, Handle: connection.Handle})
@@ -179,9 +163,9 @@ func TestHydrationBackendOverWebSocketMatchesRust(t *testing.T) {
 	defer rust.Close()
 	expectedCatalog := requestCatalog(t, rust, "00000000-0000-4000-8000-000000000020")
 	payload := expectedCatalog["payload"].(map[string]any)
-	defaultCWD = payload["defaultCwd"].(string)
+	source.DefaultCWD = payload["defaultCwd"].(string)
 	if value, ok := payload["projectlessRoot"].(string); ok {
-		projectlessRoot = &value
+		source.ProjectlessRoot = &value
 	}
 	actualCatalog := requestCatalog(t, candidate, "00000000-0000-4000-8000-000000000020")
 	if !reflect.DeepEqual(expectedCatalog, actualCatalog) {
@@ -196,6 +180,12 @@ func TestHydrationBackendOverWebSocketMatchesRust(t *testing.T) {
 			t.Fatalf("Rust %+v Go %+v", expected, actual)
 		}
 	}
+	rustAfter := requestCatalog(t, rust, "00000000-0000-4000-8000-000000000021")
+	goAfter := requestCatalog(t, candidate, "00000000-0000-4000-8000-000000000021")
+	if !reflect.DeepEqual(rustAfter, goAfter) {
+		t.Fatalf("Rust catalog after hydration %+v Go %+v", rustAfter, goAfter)
+	}
+
 }
 
 type fallbackBackend struct{ called bool }

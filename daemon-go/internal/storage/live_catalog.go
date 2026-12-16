@@ -1,0 +1,85 @@
+package storage
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+)
+
+func cloneProject(project Project) Project {
+	if project.Bookmark != nil {
+		value := append([]int{}, (*project.Bookmark)...)
+		project.Bookmark = &value
+	}
+	if project.QABranch != nil {
+		value := *project.QABranch
+		project.QABranch = &value
+	}
+	if project.FriendPeerID != nil {
+		value := *project.FriendPeerID
+		project.FriendPeerID = &value
+	}
+	if project.Kind != nil {
+		value := *project.Kind
+		project.Kind = &value
+	}
+	return project
+}
+
+// ReplaceProjects installs an ordered, detached project list. The daemon must
+// coordinate this with its other state mutations and persistence.
+func (s *LiveSessions) ReplaceProjects(projects []Project) {
+	copy := make([]Project, len(projects))
+	for i, project := range projects {
+		copy[i] = cloneProject(project)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.projects = copy
+}
+
+// CatalogSnapshot captures project order and lightweight session projections
+// under one lock, without cloning message or activity contents.
+func (s *LiveSessions) CatalogSnapshot() ([]Project, []SessionListEntry) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	projects := make([]Project, len(s.projects))
+	for i, project := range s.projects {
+		projects[i] = cloneProject(project)
+	}
+	sessions := make([]SessionListEntry, 0, len(s.order))
+	for _, id := range s.order {
+		sessions = append(sessions, ProjectLiveSession(s.sessions[id]))
+	}
+	return projects, sessions
+}
+
+// LoadLiveSessions initializes live state from the migrated database catalog.
+// The caller must own the daemon data-directory lock before invoking it.
+func LoadLiveSessions(ctx context.Context, db *sql.DB) (*LiveSessions, error) {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	catalog, err := LoadCatalog(ctx, conn)
+	_ = conn.Close()
+	if err != nil {
+		return nil, err
+	}
+	state := NewLiveSessions(db)
+	state.ReplaceProjects(catalog.Projects)
+	for _, session := range catalog.Sessions {
+		encoded, err := json.Marshal(session)
+		if err != nil {
+			return nil, err
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(encoded, &fields); err != nil {
+			return nil, err
+		}
+		if err := state.Put(fields); err != nil {
+			return nil, err
+		}
+	}
+	return state, nil
+}

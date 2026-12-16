@@ -18,6 +18,8 @@ type sessionFields = map[string]json.RawMessage
 type LiveSessions struct {
 	mu       sync.Mutex
 	sessions map[string]sessionFields
+	order    []string
+	projects []Project
 	read     func(context.Context, sessionFields) (sessionFields, error)
 }
 
@@ -67,6 +69,9 @@ func (s *LiveSessions) Put(session map[string]json.RawMessage) error {
 	copy["id"], _ = json.Marshal(id)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if _, exists := s.sessions[id]; !exists {
+		s.order = append(s.order, id)
+	}
 	s.sessions[id] = copy
 	return nil
 }
@@ -78,7 +83,15 @@ func (s *LiveSessions) Remove(id string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.sessions, id)
+	if _, exists := s.sessions[id]; exists {
+		delete(s.sessions, id)
+		for i, current := range s.order {
+			if current == id {
+				s.order = append(s.order[:i], s.order[i+1:]...)
+				break
+			}
+		}
+	}
 	return nil
 }
 

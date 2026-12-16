@@ -36,7 +36,7 @@ func TestCatalogFilteringAndProjection(t *testing.T) {
 		if !prepared {
 			return CatalogSnapshot{}, errors.New("not prepared")
 		}
-		return CatalogSnapshot{Projects: []storage.Project{{ID: "boss"}, {ID: "project"}}, BossProjectID: "boss", Sessions: []map[string]json.RawMessage{ordinary, shell, queued, hydrated, private}, ManagedIDs: map[string]bool{"queued": true}, Employees: map[string]EmployeeSelection{"queued": {Lifecycle: "queued", Ticket: &SelectionTicket{Provider: "claude", Model: "chosen"}}}, DefaultCWD: "/work"}, nil
+		return CatalogSnapshot{Projects: []storage.Project{{ID: "boss"}, {ID: "project"}}, BossProjectID: "boss", Sessions: []storage.SessionListEntry{storage.ProjectLiveSession(ordinary), storage.ProjectLiveSession(shell), storage.ProjectLiveSession(queued), storage.ProjectLiveSession(hydrated), storage.ProjectLiveSession(private)}, ManagedIDs: map[string]bool{"queued": true}, Employees: map[string]EmployeeSelection{"queued": {Lifecycle: "queued", Ticket: &SelectionTicket{Provider: "claude", Model: "chosen"}}}, DefaultCWD: "/work"}, nil
 	}}
 	request := transport.Request{Command: json.RawMessage(`{"type":"loadTaskState"}`)}
 	if _, err := b.Handle(context.Background(), request, "agent"); err == nil {
