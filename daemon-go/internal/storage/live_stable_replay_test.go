@@ -12,13 +12,17 @@ import (
 )
 
 type replayHost struct {
-	page   runtimeipc.EventPage
-	ack    testAcknowledger
-	cursor runtimeipc.EventCursor
+	inventory json.RawMessage
+	page      runtimeipc.EventPage
+	ack       testAcknowledger
+	cursor    runtimeipc.EventCursor
 }
 
 func (h *replayHost) Reconcile(context.Context, uint64) (json.RawMessage, error) {
-	return json.RawMessage(`{"runtimeInstance":"00000000-0000-4000-8000-000000000006","epoch":1,"sessions":[{"session":{"sessionId":"00000000-0000-4000-8000-000000000005","generation":1},"adapter":"devin","status":{"state":"live"},"highWater":1,"acknowledged":0,"pendingRequests":[],"heldCommands":0,"pendingIngress":[],"claims":[]}]}`), nil
+	if h.inventory != nil {
+		return h.inventory, nil
+	}
+	return json.RawMessage(`{"runtimeInstance":"00000000-0000-4000-8000-000000000006","epoch":1,"sessions":[{"session":{"sessionId":"00000000-0000-4000-8000-000000000005","generation":1},"adapter":"devin","status":{"state":"live"},"highWater":1,"acknowledged":0,"pendingRequests":[],"heldCommands":0,"openTurns":[],"pendingIngress":[],"claims":[]}]}`), nil
 }
 func (h *replayHost) Events(_ context.Context, _ uint64, cursor runtimeipc.EventCursor, _ uint64) (runtimeipc.EventPage, error) {
 	h.cursor = cursor

@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sync"
 
@@ -23,12 +24,17 @@ func NewStableRuntimeManager(live *LiveSessions, controllers *runtimeipc.Control
 	return &StableRuntimeManager{live: live, controllers: controllers, attachments: make(map[string]*ManagedStableAttachment)}
 }
 
+type stableCommandOwner interface {
+	Execute(context.Context, string, *runtimeipc.SessionRef, json.RawMessage) (runtimeipc.CommandReceipt, error)
+}
+
 type ManagedStableAttachment struct {
 	mu         sync.Mutex
 	manager    *StableRuntimeManager
 	taskID     string
 	stream     *runtimeipc.Client
 	attachment *StableAttachment
+	owner      stableCommandOwner
 	closed     bool
 }
 
@@ -72,12 +78,12 @@ func (m *StableRuntimeManager) Reattach(ctx context.Context, taskID, root, crede
 	if err != nil {
 		return nil, err
 	}
-	attachment, err := m.live.ReattachStableRuntime(ctx, stream, owner.Grant().Epoch, *row)
+	attachment, err := m.live.reattachStableRuntime(ctx, stream, owner.Grant().Epoch, *row, true)
 	if err != nil {
 		_ = stream.Close()
 		return nil, err
 	}
-	handle := &ManagedStableAttachment{manager: m, taskID: id, stream: stream, attachment: attachment}
+	handle := &ManagedStableAttachment{manager: m, taskID: id, stream: stream, attachment: attachment, owner: owner}
 	m.attachments[id] = handle
 	return handle, nil
 }
@@ -95,7 +101,17 @@ func (a *ManagedStableAttachment) Poll(ctx context.Context, waitMS, nowSeconds, 
 	if !current {
 		return StablePageResult{}, errors.New("stable runtime attachment was replaced")
 	}
-	return a.attachment.Poll(ctx, waitMS, nowSeconds, nowMillis, newID)
+	if err := a.releaseHeld(ctx, newID); err != nil {
+		return StablePageResult{}, err
+	}
+	result, err := a.attachment.Poll(ctx, waitMS, nowSeconds, nowMillis, newID)
+	if err != nil || result.AckErr != nil {
+		return result, err
+	}
+	if err = a.releaseHeld(ctx, newID); err != nil {
+		return result, err
+	}
+	return result, nil
 }
 
 // Close detaches only this local stream. It never stops or replaces the host
@@ -113,4 +129,60 @@ func (a *ManagedStableAttachment) Close() error {
 	}
 	a.manager.mu.Unlock()
 	return a.stream.Close()
+}
+
+// releaseHeld checks the persisted owner under the same write gate used by
+// checkpoints. An unconfirmed command stops this attachment for reconciliation.
+// The caller holds the managed task gate throughout.
+func (a *ManagedStableAttachment) releaseHeld(ctx context.Context, newID func() (string, error)) error {
+	attachment := a.attachment
+	attachment.mu.Lock()
+	defer attachment.mu.Unlock()
+	if attachment.stopped || !attachment.gate.releaseReady() {
+		return nil
+	}
+	if a.owner == nil || newID == nil {
+		attachment.stopped = true
+		return errors.New("runtime dispatch release is not initialized")
+	}
+	id, err := newID()
+	if err != nil {
+		attachment.stopped = true
+		return err
+	}
+	attachment.live.writeMu.Lock()
+	defer attachment.live.writeMu.Unlock()
+	conn, err := attachment.live.db.Conn(ctx)
+	if err != nil {
+		attachment.stopped = true
+		return err
+	}
+	stored, err := LoadStableLink(ctx, conn, attachment.row.SessionID)
+	_ = conn.Close()
+	if err != nil {
+		attachment.stopped = true
+		return err
+	}
+	if stored == nil || *stored != attachment.row {
+		attachment.stopped = true
+		return errors.New("stable runtime attachment owner changed")
+	}
+	session := &runtimeipc.SessionRef{SessionID: attachment.row.RuntimeSessionID, Generation: attachment.row.Generation}
+	receipt, err := a.owner.Execute(ctx, id, session, json.RawMessage(`{"op":"permitDispatch"}`))
+	if err != nil {
+		attachment.stopped = true
+		return err
+	}
+	var outcome struct {
+		State   string `json:"state"`
+		Outcome struct {
+			Kind string `json:"kind"`
+		} `json:"outcome"`
+	}
+	if json.Unmarshal(receipt.Disposition, &outcome) != nil || outcome.State != "terminal" || outcome.Outcome.Kind != "completed" {
+		attachment.stopped = true
+		return errors.New("runtime dispatch release outcome requires reconciliation")
+	}
+	attachment.gate.releasePending = false
+	return nil
 }

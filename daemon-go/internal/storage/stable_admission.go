@@ -222,7 +222,7 @@ func (m *StableRuntimeManager) Admit(ctx context.Context, taskID, attemptID, roo
 		_ = stream.Close()
 		return nil, err
 	}
-	handle := &ManagedStableAttachment{manager: m, taskID: id, stream: stream, attachment: attachment}
+	handle := &ManagedStableAttachment{manager: m, taskID: id, stream: stream, attachment: attachment, owner: owner}
 	m.attachments[id] = handle
 	return handle, nil
 }
