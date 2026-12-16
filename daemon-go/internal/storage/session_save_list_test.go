@@ -348,7 +348,16 @@ func TestSessionListSaveMatchesRust(t *testing.T) {
 	if err != nil || newSave == nil || newSave.write == nil {
 		t.Fatalf("Go new session: %+v %v", newSave, err)
 	}
-	payload = send("00000000-0000-4000-8000-000000000018", map[string]any{"type": "saveTaskState", "projects": []any{}, "liveSessionIds": []any{}, "sessions": []any{fresh}})
+	newCommand := map[string]any{"type": "saveTaskState", "projects": []any{}, "liveSessionIds": []any{}, "sessions": []any{fresh}}
+	commandJSON, err := json.Marshal(newCommand)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decodedSave, err := DecodeSessionSaveInput(commandJSON)
+	if err != nil || len(decodedSave.Sessions) != 1 {
+		t.Fatalf("Go could not decode Rust-compatible session: %+v %v", decodedSave, err)
+	}
+	payload = send("00000000-0000-4000-8000-000000000018", newCommand)
 	if rows = payload["sessions"].([]any); len(rows) != 1 {
 		t.Fatalf("Rust new session: %+v", payload)
 	}
@@ -417,6 +426,41 @@ func TestSessionListSaveMatchesRust(t *testing.T) {
 		}
 		if !reflect.DeepEqual(actual, want) {
 			t.Errorf("new detail %s: Rust=%v Go=%v", key, actual, want)
+		}
+	}
+	invalidSession := cloneSession(fresh)
+	invalidSession["status"] = json.RawMessage(`null`)
+	invalidCommands := []map[string]any{
+		{"type": "saveTaskState", "projects": []any{}, "sessions": []any{}},
+		{"type": "saveTaskState", "projects": []any{}, "liveSessionIds": []any{}, "sessions": nil},
+		{"type": "saveTaskState", "projects": []any{}, "liveSessionIds": []any{}, "sessions": []any{invalidSession}},
+		{"type": "saveTaskState", "projects": []any{map[string]any{"id": project, "name": "p", "path": "/p", "bookmark": []int{256}}}, "liveSessionIds": []any{}, "sessions": []any{}},
+		{"type": "saveTaskState", "projects": []any{}, "liveSessionIds": []any{}, "sessions": []any{}, "sessionTails": []any{map[string]any{"sessionId": task, "messagesFrom": uint64(4294967296), "transcriptBlocksFrom": 0, "prefixSignature": 0}}},
+		{"type": "saveTaskState", "projects": []any{}, "liveSessionIds": []any{}, "sessions": []any{}, "sessionTails": nil},
+	}
+	for i, command := range invalidCommands {
+		raw, err := json.Marshal(command)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := DecodeSessionSaveInput(raw); err == nil {
+			t.Fatalf("Go accepted invalid save %d", i)
+		}
+		requestID := fmt.Sprintf("00000000-0000-4000-8000-%012d", 100+i)
+		if err := ws.WriteJSON(map[string]any{"type": "request", "requestId": requestID, "sessionId": task, "runtimeId": task, "command": command}); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			var response map[string]any
+			if err := ws.ReadJSON(&response); err != nil {
+				t.Fatal(err)
+			}
+			if response["type"] == "response" && response["requestId"] == requestID {
+				if response["outcome"].(map[string]any)["status"] != "error" {
+					t.Fatalf("Rust accepted invalid save %d: %+v", i, response)
+				}
+				break
+			}
 		}
 	}
 }
