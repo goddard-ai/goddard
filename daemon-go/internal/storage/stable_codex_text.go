@@ -104,6 +104,10 @@ func projectCodexText(raw json.RawMessage, state *StableProjectionState) (codexD
 		state.CodexMessageItem = nil
 		state.CodexReasoningItem = nil
 		state.CodexReasoningIndex = 0
+		state.CodexCitations = nil
+		state.CodexCitationNumbers = nil
+		state.CodexCitationBuffer = ""
+		state.CodexCitationNext = 1
 		// The stable host emits the canonical turnStarted separately; the
 		// native notification only initializes the provider parser.
 		out.kind = "ignore"
@@ -122,6 +126,14 @@ func projectCodexText(raw json.RawMessage, state *StableProjectionState) (codexD
 		}
 		if jsonString(item["type"]) == "fileChange" {
 			out.activity, err = codexFileChangeActivity(params["item"], method == "item/completed")
+			if err != nil {
+				return out, err
+			}
+			out.kind = "activity"
+			return out, nil
+		}
+		if jsonString(item["type"]) == "webSearch" {
+			out.activity, err = codexSearchActivity(params["item"], method == "item/completed", state)
 			if err != nil {
 				return out, err
 			}
@@ -149,10 +161,8 @@ func projectCodexText(raw json.RawMessage, state *StableProjectionState) (codexD
 		if json.Unmarshal(params["delta"], &text) != nil || text == nil {
 			return out, errors.New("invalid Codex text delta")
 		}
-		if strings.ContainsAny(*text, "\ue200\ue201\ue202") {
-			return out, errors.New("Codex citation projection is not yet supported")
-		}
-		if *text == "" {
+		rewritten := codexRewriteCitations(*text, state)
+		if rewritten == "" {
 			out.kind = "ignore"
 			return out, nil
 		}
@@ -163,7 +173,7 @@ func projectCodexText(raw json.RawMessage, state *StableProjectionState) (codexD
 				state.CodexMessageItem = &item
 			}
 		}
-		out.kind, out.text = "text", *text
+		out.kind, out.text = "text", rewritten
 	case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
 		var text *string
 		if json.Unmarshal(params["delta"], &text) != nil || text == nil {

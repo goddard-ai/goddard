@@ -337,8 +337,13 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 		patchCommand["status"] = "completed"
 		patchCommand["aggregatedOutput"] = `{"stdout":"patched"}`
 		native("item/completed", map[string]any{"turnId": "native-turn", "item": patchCommand})
+		search := map[string]any{"id": "search-1", "type": "webSearch", "action": map[string]any{"type": "search", "query": "cats"}}
+		native("item/started", map[string]any{"turnId": "native-turn", "item": search})
+		search["results"] = []any{map[string]any{"ref_id": "r1", "url": "https://example.test/cats"}}
+		native("item/completed", map[string]any{"turnId": "native-turn", "item": search})
 		native("item/agentMessage/delta", map[string]any{"turnId": "native-turn", "itemId": "a", "delta": "alpha"})
-		native("item/agentMessage/delta", map[string]any{"turnId": "native-turn", "itemId": "b", "delta": "beta"})
+		native("item/agentMessage/delta", map[string]any{"turnId": "native-turn", "itemId": "b", "delta": "beta \ue200ci"})
+		native("item/agentMessage/delta", map[string]any{"turnId": "native-turn", "itemId": "b", "delta": "te\ue202r1\ue201"})
 		native("item/reasoning/textDelta", map[string]any{"turnId": "native-turn", "itemId": "r", "contentIndex": 0, "delta": "first"})
 		native("item/reasoning/textDelta", map[string]any{"turnId": "native-turn", "itemId": "r", "contentIndex": 1, "delta": "second"})
 		inject(map[string]any{"kind": "turnCompleted", "turnId": hostTurn, "result": map[string]any{"status": "done"}})
@@ -346,7 +351,7 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 		starts := 0
 		usages := 0
 		activities := 0
-		commands, background, changes, patches, patchBackground := 0, 0, 0, 0, 0
+		commands, background, changes, patches, patchBackground, searches := 0, 0, 0, 0, 0, 0
 		for {
 			var event map[string]any
 			if err = client.ReadJSON(&event); err != nil {
@@ -391,6 +396,11 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 					if payload["kind"] != "fileChange" || payload["complete"] != (patches == 2) || (patches == 2 && payload["output"] != "patched") || len(files) != 1 || file["path"] != "src/a.go" || file["diff"] != "@@\n-old\n+new\n" {
 						t.Fatalf("patch command: %+v", wire)
 					}
+				} else if payload["source_id"] == "search-1" {
+					searches++
+					if payload["kind"] != "search" || payload["title"] != "Search for cats" || payload["display_target"] != "cats" || payload["complete"] != (searches == 2) {
+						t.Fatalf("search activity: %+v", wire)
+					}
 				} else {
 					t.Fatalf("unexpected activity: %+v", wire)
 				}
@@ -415,11 +425,11 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 			case "reasoningDelta":
 				reasoningParts = append(reasoningParts, wire["payload"].(string))
 			case "turnFinished":
-				if starts != 1 || usages != 2 || activities != 2 || commands != 2 || changes != 2 || patches != 2 || patchBackground != 2 || background != 3 || strings.Join(textParts, "") != "alpha\n\nbeta" || strings.Join(reasoningParts, "") != "first\n\nsecond" {
-					t.Fatalf("native stream: starts=%d usages=%d activities=%d commands=%d changes=%d patches=%d patchBackground=%d background=%d text=%q reasoning=%q", starts, usages, activities, commands, changes, patches, patchBackground, background, textParts, reasoningParts)
+				if starts != 1 || usages != 2 || activities != 2 || commands != 2 || changes != 2 || patches != 2 || patchBackground != 2 || background != 3 || searches != 2 || strings.Join(textParts, "") != "alpha\n\nbeta [1](https://example.test/cats)" || strings.Join(reasoningParts, "") != "first\n\nsecond" {
+					t.Fatalf("native stream: starts=%d usages=%d activities=%d commands=%d changes=%d patches=%d patchBackground=%d background=%d searches=%d text=%q reasoning=%q", starts, usages, activities, commands, changes, patches, patchBackground, background, searches, textParts, reasoningParts)
 				}
 				var count int
-				if err = db.QueryRowContext(ctx, `SELECT count(*) FROM messages WHERE session_id=? AND content=?`, fixtureID, "alpha\n\nbeta").Scan(&count); err != nil || count != 1 {
+				if err = db.QueryRowContext(ctx, `SELECT count(*) FROM messages WHERE session_id=? AND content=?`, fixtureID, "alpha\n\nbeta [1](https://example.test/cats)").Scan(&count); err != nil || count != 1 {
 					t.Fatalf("native transcript: count=%d err=%v", count, err)
 				}
 				var tokens, window int
@@ -438,6 +448,9 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 				}
 				if strings.Count(detail, `"source_id":"patch-command"`) != 1 || !strings.Contains(detail, `"path":"src/a.go"`) || !strings.Contains(detail, `"output":"patched"`) {
 					t.Fatalf("persisted patch command: %s", detail)
+				}
+				if strings.Count(detail, `"source_id":"search-1"`) != 1 {
+					t.Fatalf("persisted search activity: %s", detail)
 				}
 				goto codexFinished
 			}

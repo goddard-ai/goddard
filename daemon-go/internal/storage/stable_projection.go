@@ -35,6 +35,10 @@ type StableProjectionState struct {
 	CodexMessageItem         *string
 	CodexReasoningItem       *string
 	CodexReasoningIndex      uint64
+	CodexCitations           map[string]string
+	CodexCitationNumbers     map[string]uint64
+	CodexCitationBuffer      string
+	CodexCitationNext        uint64
 }
 
 // ProjectStablePage additionally handles Devin reasoning and carries the

@@ -37,13 +37,7 @@ func TestStableCodexTextAcrossPagesAndForeignThreads(t *testing.T) {
 	if err != nil || !strings.Contains(string(session["messages"]), `"content":"alpha\n\nbeta"`) || !strings.Contains(string(session["transcript_blocks"]), `"content":"first\n\nsecond"`) {
 		t.Fatalf("second page: %s %s %v", session["messages"], session["transcript_blocks"], err)
 	}
-	old := *state.CodexMessageItem
-	bad := []json.RawMessage{json.RawMessage(`{"event":{"kind":"turnDelta","delta":{"method":"item/agentMessage/delta","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"c","delta":"\ue200cite\ue201"}}}}`)}
-	_, candidate, unchanged, err := ProjectStablePage(cols, session, bad, 7, 7000, id, state)
-	if err == nil || candidate != nil || unchanged.CodexMessageItem == nil || *unchanged.CodexMessageItem != old {
-		t.Fatal("unported citation was acknowledged or changed parser state")
-	}
-	bad = []json.RawMessage{json.RawMessage(`{"event":{"kind":"turnDelta","delta":{"method":"account/rateLimits/updated","params":{}}}}`)}
+	bad := []json.RawMessage{json.RawMessage(`{"event":{"kind":"turnDelta","delta":{"method":"account/rateLimits/updated","params":{}}}}`)}
 	if _, _, _, err = ProjectStablePage(cols, session, bad, 7, 7000, id, state); err == nil {
 		t.Fatal("unsupported account notification was acknowledged")
 	}
