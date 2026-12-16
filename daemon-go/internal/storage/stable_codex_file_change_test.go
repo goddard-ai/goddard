@@ -29,7 +29,7 @@ func TestCodexFileChangeProjection(t *testing.T) {
 	if !strings.Contains(activity["arguments"].(string), `"src/app.rs"`) {
 		t.Fatalf("arguments lost: %+v", activity)
 	}
-	if _, err = codexFileChangeActivity(json.RawMessage(`{"type":"fileChange","changes":[{"path":"x","structuredPatch":[]}]}`), true); err == nil {
+	if _, err = codexFileChangeActivity(json.RawMessage(`{"type":"fileChange","changes":[{"path":"x","edits":[]}]}`), true); err == nil {
 		t.Fatal("unsupported diff metadata was accepted")
 	}
 }
@@ -51,5 +51,44 @@ func TestCodexFileChangeContentAndDiffAliases(t *testing.T) {
 	rows := activity["file_changes"].([]map[string]any)
 	if len(rows) != 3 || rows[0]["status"] != "added" || rows[0]["diff"] != "@@ -0,0 +1,2 @@\n+first\n+second\n" || rows[1]["diff"] != "@@ -1 +1 @@\n-old\n+new\n" || rows[2]["status"] != nil || rows[2]["diff"] != "@@ -0,0 +1,1 @@\n+new content\n" {
 		t.Fatalf("unexpected file changes: %+v", rows)
+	}
+}
+
+func TestCodexStructuredPatchProjection(t *testing.T) {
+	raw := json.RawMessage(`{"type":"fileChange","changes":[{"path":"src/file","kind":"update","oldString":"old","newString":"new","diff":"ignored","structuredPatch":[{"oldStart":4,"oldLines":2,"new_start":5,"new_lines":2,"lines":[" context","-old","+new"]}]}]}`)
+	activity, err := codexFileChangeActivity(raw, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := activity["file_changes"].([]map[string]any)[0]
+	if row["diff"] != "@@ -4,2 +5,2 @@\n context\n-old\n+new\n" || row["additions"] != uint64(1) || row["deletions"] != uint64(1) {
+		t.Fatalf("unexpected patch: %+v", row)
+	}
+	if _, err := codexFileChangeActivity(json.RawMessage(`{"type":"fileChange","changes":[{"path":"x","oldString":"before","newString":"after","structuredPatch":[]}]}`), true); err == nil {
+		t.Fatal("unimplemented replacement diff accepted")
+	}
+}
+
+func TestCodexStructuredPatchCountsPastDisplayLimit(t *testing.T) {
+	lines := make([]any, 1002)
+	for i := range lines {
+		lines[i] = "+new"
+	}
+	lines[1001] = "-old"
+	body, added, removed, present := codexStructuredPatch([]any{map[string]any{"lines": lines}})
+	if !present || added != 1001 || removed != 1 || strings.Count(body, "\n") != 1001 {
+		t.Fatal("structured diff counts or display limit differ")
+	}
+}
+
+func TestStructuredPatchReplaysIntoTranscript(t *testing.T) {
+	turn := "00000000-0000-4000-8000-000000000001"
+	session := map[string]json.RawMessage{"turns": json.RawMessage(`[{"id":"` + turn + `","status":"running"}]`), "messages": json.RawMessage(`[]`), "transcript_blocks": json.RawMessage(`[]`)}
+	thread := "thread"
+	state := StableProjectionState{CodexThread: &thread}
+	events := []json.RawMessage{json.RawMessage(`{"event":{"kind":"turnDelta","delta":{"method":"item/completed","params":{"threadId":"thread","turnId":"native","item":{"id":"patch","type":"fileChange","changes":[{"path":"file","structuredPatch":[{"oldStart":7,"lines":["-old","+new"]}]}]}}}}}`)}
+	_, session, _, err := ProjectStablePage(SessionColumns{Provider: "codex"}, session, events, 5, 5000, func() (string, error) { return "00000000-0000-4000-8000-000000000002", nil }, state)
+	if err != nil || !strings.Contains(string(session["transcript_blocks"]), `@@ -7,2 +1,2 @@\n-old\n+new\n`) {
+		t.Fatalf("structured patch transcript was not projected: %v", err)
 	}
 }

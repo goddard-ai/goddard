@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -51,8 +52,19 @@ func codexFileChangeActivity(raw json.RawMessage, complete bool) (map[string]any
 		if !ok {
 			return nil, errors.New("unsupported Codex file change entry")
 		}
+		hunkValue, hasHunkValue := change["structuredPatch"]
+		if !hasHunkValue {
+			hunkValue = change["structured_patch"]
+		}
+		hunks, _ := hunkValue.([]any)
 		for key := range change {
-			if key != "path" && key != "kind" && key != "type" && key != "diff" && key != "unifiedDiff" && key != "unified_diff" && key != "content" {
+			switch key {
+			case "path", "kind", "type", "diff", "unifiedDiff", "unified_diff", "content", "structuredPatch", "structured_patch":
+			case "oldString", "old_string", "oldStr", "old_str", "oldText", "old_text", "oldContent", "old_content", "oldSource", "old_source", "newString", "new_string", "newStr", "new_str", "newText", "new_text", "newContent", "new_content", "newSource", "new_source":
+				if len(hunks) == 0 && change[key] != nil {
+					return nil, errors.New("unsupported Codex file change entry metadata")
+				}
+			default:
 				return nil, errors.New("unsupported Codex file change entry metadata")
 			}
 		}
@@ -109,11 +121,16 @@ func codexFileChangeActivity(raw json.RawMessage, complete bool) (map[string]any
 				diffStatus = "added"
 			}
 		}
-		if found {
-			body, additions, deletions, present := codexFileDiff(diff, diffStatus)
-			if present {
-				row["diff"], row["additions"], row["deletions"] = body, additions, deletions
-			}
+		var body string
+		var additions, deletions uint64
+		var present bool
+		if len(hunks) > 0 {
+			body, additions, deletions, present = codexStructuredPatch(hunks)
+		} else if found {
+			body, additions, deletions, present = codexFileDiff(diff, diffStatus)
+		}
+		if present {
+			row["diff"], row["additions"], row["deletions"] = body, additions, deletions
 		}
 
 		if index, exists := byPath[path]; exists {
@@ -146,6 +163,54 @@ func codexFileChangeActivity(raw json.RawMessage, complete bool) (map[string]any
 		activity["file_changes"] = projected
 	}
 	return activity, nil
+}
+
+// codexStructuredPatch retains hunk positions and counts lines beyond the
+// display limit, matching the Rust activity representation.
+func codexStructuredPatch(hunks []any) (string, uint64, uint64, bool) {
+	var b strings.Builder
+	var additions, deletions uint64
+	rendered := 0
+	for _, raw := range hunks {
+		hunk, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		lines, ok := hunk["lines"].([]any)
+		if !ok {
+			continue
+		}
+		number := func(fallback uint64, keys ...string) uint64 {
+			for _, key := range keys {
+				if value, ok := hunk[key].(json.Number); ok {
+					if parsed, err := strconv.ParseUint(string(value), 10, 64); err == nil {
+						return parsed
+					}
+				}
+			}
+			return fallback
+		}
+		if rendered < 1000 {
+			fmt.Fprintf(&b, "@@ -%d,%d +%d,%d @@\n", number(1, "oldStart", "old_start"), number(uint64(len(lines)), "oldLines", "old_lines"), number(1, "newStart", "new_start"), number(uint64(len(lines)), "newLines", "new_lines"))
+		}
+		for _, value := range lines {
+			line, ok := value.(string)
+			if !ok {
+				continue
+			}
+			if strings.HasPrefix(line, "+") {
+				additions++
+			} else if strings.HasPrefix(line, "-") {
+				deletions++
+			}
+			if rendered < 1000 {
+				b.WriteString(line)
+				b.WriteByte('\n')
+				rendered++
+			}
+		}
+	}
+	return b.String(), additions, deletions, b.Len() > 0
 }
 
 func codexDiffLines(text string) []string {
