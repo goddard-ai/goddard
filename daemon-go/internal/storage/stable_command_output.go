@@ -1,7 +1,6 @@
 package storage
 
 import (
-	"bytes"
 	"encoding/json"
 	"strings"
 )
@@ -19,7 +18,7 @@ func normalizeStableCommandOutput(output string) string {
 	if decoder.Decode(&value) != nil || !json.Valid([]byte(output)) || !stableCommandEnvelope(value) {
 		return output
 	}
-	return stableCommandEnvelopeText(value, 0)
+	return stableCommandEnvelopeText(json.RawMessage(output), 0)
 }
 
 func stableCommandEnvelope(value any) bool {
@@ -68,8 +67,14 @@ func stableCommandEnvelope(value any) bool {
 	return false
 }
 
-func stableCommandEnvelopeText(value any, depth int) string {
+func stableCommandEnvelopeText(raw json.RawMessage, depth int) string {
 	if depth > 6 {
+		return ""
+	}
+	var value any
+	decoder := json.NewDecoder(strings.NewReader(string(raw)))
+	decoder.UseNumber()
+	if decoder.Decode(&value) != nil {
 		return ""
 	}
 	switch v := value.(type) {
@@ -82,20 +87,28 @@ func stableCommandEnvelopeText(value any, depth int) string {
 		decoder := json.NewDecoder(strings.NewReader(v))
 		decoder.UseNumber()
 		if decoder.Decode(&nested) == nil && json.Valid([]byte(v)) && stableCommandEnvelope(nested) {
-			return stableCommandEnvelopeText(nested, depth+1)
+			return stableCommandEnvelopeText(json.RawMessage(v), depth+1)
 		}
 		return v
 	case []any:
+		var items []json.RawMessage
+		if json.Unmarshal(raw, &items) != nil {
+			return ""
+		}
 		var parts []string
-		for _, child := range v {
+		for i, child := range v {
 			if !stableCommandOutputImage(child) {
-				if text := stableCommandContentText(child, depth+1); text != "" {
+				if text := stableCommandContentText(items[i], depth+1); text != "" {
 					parts = append(parts, text)
 				}
 			}
 		}
 		return strings.TrimSpace(strings.Join(parts, "\n\n"))
 	case map[string]any:
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(raw, &fields) != nil {
+			return ""
+		}
 		if kind, _ := v["type"].(string); kind == "text" {
 			if text, ok := v["text"].(string); ok {
 				return strings.TrimSpace(text)
@@ -103,7 +116,8 @@ func stableCommandEnvelopeText(value any, depth int) string {
 			return ""
 		}
 		if structured, ok := v["structuredContent"]; ok && structured != nil {
-			return stablePrettyJSON(structured)
+			text, _ := codexOrderedJSONUnbounded(fields["structuredContent"])
+			return strings.TrimSpace(text)
 		}
 		if text, ok := v["aggregatedOutput"].(string); ok && strings.TrimSpace(text) != "" {
 			return strings.TrimSpace(text)
@@ -119,7 +133,7 @@ func stableCommandEnvelopeText(value any, depth int) string {
 		}
 		for _, key := range []string{"content", "result", "output", "message", "text"} {
 			if child, ok := v[key]; ok && child != nil {
-				if text := stableCommandContentText(child, depth+1); text != "" {
+				if text := stableCommandContentText(fields[key], depth+1); text != "" {
 					return text
 				}
 			}
@@ -128,22 +142,30 @@ func stableCommandEnvelopeText(value any, depth int) string {
 	case nil:
 		return ""
 	default:
-		return stableCompactJSON(v)
+		text, _ := codexOrderedJSONUnbounded(raw)
+		return strings.TrimSpace(text)
 	}
 }
 
-func stableCommandContentText(value any, depth int) string {
+func stableCommandContentText(raw json.RawMessage, depth int) string {
+	var value any
+	decoder := json.NewDecoder(strings.NewReader(string(raw)))
+	decoder.UseNumber()
+	if decoder.Decode(&value) != nil {
+		return ""
+	}
 	if stableCommandEnvelope(value) {
-		return stableCommandEnvelopeText(value, depth)
+		return stableCommandEnvelopeText(raw, depth)
 	}
 	switch value.(type) {
 	case string, []any:
-		return stableCommandEnvelopeText(value, depth)
+		return stableCommandEnvelopeText(raw, depth)
 	}
 	if stableCommandOutputImage(value) {
 		return ""
 	}
-	return stablePrettyJSON(value)
+	text, _ := codexOrderedJSONUnbounded(raw)
+	return strings.TrimSpace(text)
 }
 func stableCommandOutputImage(value any) bool {
 	obj, ok := value.(map[string]any)
@@ -153,23 +175,4 @@ func stableCommandOutputImage(value any) bool {
 	kind, _ := obj["type"].(string)
 	mime, _ := firstPresentString(obj, "mime", "mimeType", "mime_type")
 	return kind == "image" || kind == "inputImage" || (kind == "file" && strings.HasPrefix(mime, "image/"))
-}
-func stablePrettyJSON(value any) string {
-	var b bytes.Buffer
-	encoder := json.NewEncoder(&b)
-	encoder.SetEscapeHTML(false)
-	encoder.SetIndent("", "  ")
-	if encoder.Encode(value) != nil {
-		return ""
-	}
-	return strings.TrimSpace(b.String())
-}
-func stableCompactJSON(value any) string {
-	var b bytes.Buffer
-	encoder := json.NewEncoder(&b)
-	encoder.SetEscapeHTML(false)
-	if encoder.Encode(value) != nil {
-		return ""
-	}
-	return strings.TrimSpace(b.String())
 }

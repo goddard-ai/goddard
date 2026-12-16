@@ -13,6 +13,14 @@ import (
 // Preserve serde_json's insertion order and last-value behavior for duplicate
 // object keys. Decode the full object before rendering to keep key positions.
 func codexOrderedJSON(raw json.RawMessage) (string, error) {
+	formatted, err := codexOrderedJSONUnbounded(raw)
+	if err != nil {
+		return "", err
+	}
+	return codexActivityText(formatted), nil
+}
+
+func codexOrderedJSONUnbounded(raw json.RawMessage) (string, error) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
 	var write func(*bytes.Buffer, int) error
@@ -108,7 +116,7 @@ func codexOrderedJSON(raw json.RawMessage) (string, error) {
 	if _, err := decoder.Token(); err != io.EOF {
 		return "", errors.New("invalid ordered JSON")
 	}
-	return codexActivityText(result.String()), nil
+	return result.String(), nil
 }
 
 func codexWriteJSONScalar(out *bytes.Buffer, value any) error {

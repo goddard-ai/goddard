@@ -18,6 +18,8 @@ func TestCodexMCPActivityMatchesRustProjection(t *testing.T) {
 		{"command without arguments", `{"id":"cmd","type":"mcpToolCall","tool":"shell","description":"run"}`},
 		{"command mixed array", `{"id":"cmd","type":"mcpToolCall","tool":"shell","arguments":["echo",42]}`},
 		{"command object", `{"id":"cmd","type":"mcpToolCall","tool":"shell","arguments":{"command":"echo hello","description":"say hello"},"result":{"structuredContent":{"stdout":"hello"}}}`},
+		{"command nested array output", `{"id":"cmd","type":"mcpToolCall","tool":"shell","arguments":{"command":"echo hello"},"result":{"structuredContent":{"type":"toolResult","content":[{"z":1,"a":2},{"type":"text","text":"done"}]}}}`},
+		{"command nested object output", `{"id":"cmd","type":"mcpToolCall","tool":"shell","arguments":{"command":"echo hello"},"result":{"structuredContent":{"isError":false,"result":{"z":1,"a":2}}}}`},
 		{"command nested structured output", `{"id":"cmd","type":"mcpToolCall","tool":"shell","arguments":{"command":"echo hello"},"result":{"structuredContent":{"structuredContent":{"z":1,"a":2}}}}`},
 		{"command text takes precedence", `{"id":"cmd","type":"mcpToolCall","tool":"shell","arguments":{"command":"echo hello"},"result":{"structuredContent":{"type":"text","text":"hello","structuredContent":{"z":1,"a":2}}}}`},
 		{"command failure", `{"id":"cmd","type":"mcpToolCall","tool":"shell","arguments":{"command":"false"},"status":"failed","result":{"structuredContent":{"stdout":"failed"}}}`},
@@ -74,5 +76,44 @@ func TestCodexMCPActivityMatchesRustProjection(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestCodexCommandNestedOutputMatchesRustProjection(t *testing.T) {
+	binary := os.Getenv("GODDARD_PROJECTION_ORACLE")
+	if binary == "" {
+		t.Skip("set GODDARD_PROJECTION_ORACLE to the Rust projection oracle")
+	}
+	item := json.RawMessage(`{"id":"cmd","type":"commandExecution","command":"run","aggregatedOutput":"{\"isError\":false,\"result\":{\"z\":1,\"a\":2}}"}`)
+	delta := []byte(`{"method":"item/completed","params":{"threadId":"thread","turnId":"turn","item":` + string(item) + `}}`)
+	cmd := exec.Command(binary)
+	cmd.Stdin = bytes.NewReader(delta)
+	output, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var events []struct {
+		Kind    string         `json:"kind"`
+		Payload map[string]any `json:"payload"`
+	}
+	if err := json.Unmarshal(output, &events); err != nil {
+		t.Fatal(err)
+	}
+	var rust map[string]any
+	for _, event := range events {
+		if event.Kind == "richActivity" {
+			rust = event.Payload
+			break
+		}
+	}
+	if rust == nil {
+		t.Fatal("Rust activity missing")
+	}
+	activity, _, err := codexCommandActivity(item, true, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(rust["output"], activity["output"]) {
+		t.Errorf("command output differs: Rust %#v, Go %#v", rust["output"], activity["output"])
 	}
 }

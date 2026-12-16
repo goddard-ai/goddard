@@ -220,11 +220,7 @@ func codexMCPActivity(raw json.RawMessage, complete bool) (map[string]any, error
 	output = codexActivityText(output)
 	detailOutput := output
 	if kind == "command" {
-		var err error
-		output, err = normalizeCodexMCPOutput(output)
-		if err != nil {
-			return nil, err
-		}
+		output = normalizeStableCommandOutput(output)
 	}
 	if output != "" {
 		activity["output"] = output
@@ -243,29 +239,6 @@ func codexMCPActivity(raw json.RawMessage, complete bool) (map[string]any, error
 		}
 	}
 	return activity, nil
-}
-
-// Preserve the order of structured command output before unwrapping it.
-// Less direct object envelopes stay fenced while their order-aware path is
-// unported; text output continues through the shared command normalizer.
-func normalizeCodexMCPOutput(output string) (string, error) {
-	var object map[string]json.RawMessage
-	if json.Unmarshal([]byte(output), &object) == nil && object != nil {
-		var outputType string
-		_ = json.Unmarshal(object["type"], &outputType)
-		if raw, ok := object["structuredContent"]; outputType != "text" && ok && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-			return codexOrderedJSON(raw)
-		}
-	}
-	normalized := normalizeStableCommandOutput(output)
-	var result any
-	if normalized != strings.TrimSpace(output) && json.Unmarshal([]byte(normalized), &result) == nil {
-		switch result.(type) {
-		case map[string]any, []any:
-			return "", errors.New("structured Codex MCP command output is not yet supported")
-		}
-	}
-	return normalized, nil
 }
 
 // Rust unwraps command-shaped arguments before persisting activity metadata.
