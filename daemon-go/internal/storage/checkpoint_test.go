@@ -43,6 +43,9 @@ func TestCheckpointWriteFencesHistoryAndPreservesTerminalResult(t *testing.T) {
 	}
 	identity := TurnCheckpointIdentity{TurnID: "00000000-0000-4000-8000-000000000004"}
 	cp := json.RawMessage(`{"turn_count":1,"git_ref":"refs/waku/first","status":"ready","files":[],"additions":0,"deletions":0,"created_at":2}`)
+	if got, err := LoadTurnCheckpoint(ctx, conn, columns.ID, 1); err != nil || got != nil {
+		t.Fatalf("empty checkpoint: %s %v", got, err)
+	}
 	if _, err = SaveTurnCheckpoint(ctx, conn, columns.ID, 1, TurnCheckpointIdentity{TurnID: identity.TurnID, HistoryGeneration: 1}, cp); !errors.Is(err, ErrObsoleteCheckpoint) {
 		t.Fatalf("old generation: %v", err)
 	}
@@ -69,6 +72,12 @@ func TestCheckpointWriteFencesHistoryAndPreservesTerminalResult(t *testing.T) {
 	if err != nil || !strings.Contains(string(result), "refs/waku/first") {
 		t.Fatalf("save: %s %v", result, err)
 	}
+	if got, err := LoadTurnCheckpoint(ctx, conn, columns.ID, 1); err != nil || !strings.Contains(string(got), "refs/waku/first") {
+		t.Fatalf("load: %s %v", got, err)
+	}
+	if got, err := LoadTurnCheckpoint(ctx, conn, columns.ID, 2); err != nil || got != nil {
+		t.Fatalf("missing turn: %s %v", got, err)
+	}
 	later := json.RawMessage(`{"turn_count":1,"git_ref":"refs/waku/later","status":"ready","files":[],"created_at":3}`)
 	result, err = SaveTurnCheckpoint(ctx, conn, columns.ID, 1, identity, later)
 	if err != nil || !strings.Contains(string(result), "refs/waku/first") {
@@ -87,5 +96,8 @@ func TestCheckpointWriteFencesHistoryAndPreservesTerminalResult(t *testing.T) {
 	result, err = SaveTurnCheckpoint(ctx, conn, columns.ID, 1, identity, cp)
 	if err != nil || result != nil {
 		t.Fatalf("deleted session recreated: %s %v", result, err)
+	}
+	if got, err := LoadTurnCheckpoint(ctx, conn, columns.ID, 1); err != nil || got != nil {
+		t.Fatalf("deleted session checkpoint: %s %v", got, err)
 	}
 }

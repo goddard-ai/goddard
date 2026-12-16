@@ -18,6 +18,45 @@ type TurnCheckpointIdentity struct {
 
 var ErrObsoleteCheckpoint = errors.New("checkpoint belongs to obsolete task history or turn")
 
+// LoadTurnCheckpoint reads a cold task's checkpoint without hydrating its
+// message history. A missing session, turn, or checkpoint returns nil.
+// Detail validation is limited to the schemas implemented by this port.
+func LoadTurnCheckpoint(ctx context.Context, conn *sql.Conn, sessionKey string, turnCount uint64) (json.RawMessage, error) {
+	id, err := wireuuid.Normalize(sessionKey)
+	if err != nil {
+		return nil, err
+	}
+	var data string
+	err = conn.QueryRowContext(ctx, `SELECT d.data FROM session_details d JOIN sessions s ON s.id=d.session_id WHERE s.id=?`, id).Scan(&data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	fields, err := decodeDetailFields([]byte(data))
+	if err != nil {
+		return nil, err
+	}
+	var turns []json.RawMessage
+	if err = json.Unmarshal(fields["turns"], &turns); err != nil {
+		return nil, err
+	}
+	for _, raw := range turns {
+		turn, valid := decodeSessionTurn(raw)
+		if !valid {
+			return nil, errors.New("invalid session turn")
+		}
+		if turn["turn_count"].(uint64) == turnCount {
+			if turn["checkpoint"] == nil {
+				return nil, nil
+			}
+			return json.Marshal(turn["checkpoint"])
+		}
+	}
+	return nil, nil
+}
+
 // SaveTurnCheckpoint stores a capture without loading messages. It owns its
 // immediate transaction; callers must coordinate it with live state and use
 // the daemon's exclusive data-directory lock. A nil result means the session
