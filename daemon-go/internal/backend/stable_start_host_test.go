@@ -124,6 +124,9 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 	}
 	exits := make(chan RuntimePumpExit, 1)
 	backend := &StableRuntimeBackend{Hub: hub, Sessions: live, Start: &StableStartConfig{Manager: manager, Root: root, Credential: identity.Controller, Hello: runtimeipc.CurrentHello(), Context: ctx, OnExit: func(_, _ string, exit RuntimePumpExit) { exits <- exit }}}
+	ingressErrors := make(chan error, 2)
+	backend.Start.IngressBackend = backend
+	backend.Start.OnIngressExit = func(_, _ string, err error) { ingressErrors <- err }
 	dispatcher := &transport.Dispatcher{Hub: hub, Cache: &transport.ResponseCache{}, Backend: &HydrationBackend{Fallback: backend}}
 	connection := &transport.ExperimentalConnection{Dispatcher: dispatcher, Runtime: transport.NewRuntimeQueues(dispatcher)}
 	server := httptest.NewServer(&transport.Server{ProtocolVersion: 21, PrimaryToken: "fixture-token", Capabilities: transport.HelloCapabilities{DaemonVersion: "test"}, Pair: func(context.Context, string) transport.PairDecision { return transport.PairDecision{} }, Handle: connection.Handle})
@@ -166,6 +169,12 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 	outcome := started["outcome"].(map[string]any)
 	if outcome["status"] != "ok" || outcome["payload"].(map[string]any)["type"] != "started" {
 		t.Fatalf("start: %+v", started)
+	}
+	backend.mu.Lock()
+	startedOwner := backend.routes[fixtureID].owner.(*storage.ManagedStableAttachment)
+	backend.mu.Unlock()
+	if _, err := startedOwner.StartIngressService(ctx, runtime, func(context.Context, string, string, runtimeipc.ForwardedRequest) json.RawMessage { return nil }); err == nil {
+		t.Fatal("runtime start did not supervise ingress")
 	}
 	initial := send("00000000-0000-4000-8000-000000000091", runtime, map[string]any{"type": "applyOptions", "options": map[string]any{"mode": "ask"}})
 	if payload, ok := initial["outcome"].(map[string]any)["payload"].(map[string]any); !ok || payload["applied"] != true {
@@ -727,5 +736,10 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 	attached = send("00000000-0000-4000-8000-000000000047", nextRuntime, map[string]any{"type": "attachSession"})
 	if attached["outcome"].(map[string]any)["payload"].(map[string]any)["runtimeId"] != nil {
 		t.Fatalf("terminated runtime retained: %+v", attached)
+	}
+	select {
+	case err := <-ingressErrors:
+		t.Fatalf("unexpected ingress supervisor failure: %v", err)
+	default:
 	}
 }

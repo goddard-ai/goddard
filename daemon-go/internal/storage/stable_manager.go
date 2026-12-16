@@ -46,6 +46,8 @@ type ManagedStableAttachment struct {
 	switchRecoveryVerified bool
 	switchStopCommand      string
 	waiters                map[*StableEventWaiter]struct{}
+	ingress                *stableIngressWorker
+	ingressRuntime         string
 }
 
 // SwitchRecoveryPending means this attachment is only usable for replay and retirement.
@@ -363,6 +365,9 @@ func (a *ManagedStableAttachment) Close() error {
 		return nil
 	}
 	a.closed = true
+	if a.ingress != nil {
+		a.ingress.cancel()
+	}
 	for waiter := range a.waiters {
 		waiter.cancel()
 	}

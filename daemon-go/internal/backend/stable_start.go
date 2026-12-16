@@ -23,6 +23,8 @@ type StableStartConfig struct {
 	Context          context.Context
 	OnExit           func(taskID, runtimeID string, exit RuntimePumpExit)
 	ValidateLaunch   func(provider string) error
+	IngressBackend   transport.RequestBackend
+	OnIngressExit    func(taskID, runtimeID string, err error)
 }
 
 func (b *StableRuntimeBackend) ManagesRuntimeStart() bool {
@@ -103,6 +105,9 @@ func (b *StableRuntimeBackend) handleStart(ctx context.Context, request transpor
 	if b.Hub == nil || cfg == nil || cfg.Manager == nil || cfg.Context == nil || cfg.OnExit == nil || cfg.Root == "" || cfg.Credential == "" {
 		return nil, errors.New("stable runtime start is not initialized")
 	}
+	if cfg.IngressBackend != nil && cfg.OnIngressExit == nil {
+		return nil, errors.New("stable runtime ingress supervision is not initialized")
+	}
 	if err := cfg.Context.Err(); err != nil {
 		return nil, err
 	}
@@ -154,6 +159,22 @@ func (b *StableRuntimeBackend) handleStart(ctx context.Context, request transpor
 	if err = b.bindFresh(task, runtime, owner); err != nil {
 		_ = owner.Close()
 		return nil, errors.New("runtime is live but ownership requires reconciliation: " + err.Error())
+	}
+	if cfg.IngressBackend != nil {
+		ingress, err := owner.StartIngressService(cfg.Context, runtime, func(ctx context.Context, task, runtime string, forwarded runtimeipc.ForwardedRequest) json.RawMessage {
+			return transport.ExecuteAgentIngress(ctx, cfg.IngressBackend, task, runtime, forwarded.RequestID, forwarded.Subject)
+		})
+		if err != nil {
+			b.Unbind(task, runtime)
+			_ = owner.Close()
+			return nil, errors.New("runtime is live but ingress supervision requires reconciliation: " + err.Error())
+		}
+		go func() {
+			err := <-ingress
+			if err != nil && !errors.Is(err, context.Canceled) {
+				cfg.OnIngressExit(task, runtime, err)
+			}
+		}()
 	}
 	pump, err := b.StartRuntimeEvents(cfg.Context, task, runtime)
 	if err != nil {

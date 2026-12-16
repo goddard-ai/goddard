@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
+	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
 // StableIngressRoute resolves one currently attached session generation. The
@@ -19,6 +20,66 @@ import (
 // Unknown or not-yet-attached sessions return nil and are left for a later
 // drain. execute must enforce agent command scope and return a host outcome.
 type StableIngressRoute func(runtimeipc.ForwardedRequest) (taskID string, session runtimeipc.SessionRef, execute func(context.Context, runtimeipc.ForwardedRequest) json.RawMessage, release func())
+
+type stableIngressWorker struct{ cancel context.CancelFunc }
+
+// StartIngressService supervises agent traffic for this attachment. The
+// caller must consume the returned result and reconcile unexpected failures.
+// Close cancels the worker without stopping the surviving runtime host.
+func (a *ManagedStableAttachment) StartIngressService(ctx context.Context, runtimeID string, execute func(context.Context, string, string, runtimeipc.ForwardedRequest) json.RawMessage) (<-chan error, error) {
+	if ctx == nil || execute == nil {
+		return nil, errors.New("runtime ingress service is not initialized")
+	}
+	runtimeID, err := wireuuid.Normalize(runtimeID)
+	if err != nil || runtimeID == "00000000-0000-0000-0000-000000000000" {
+		return nil, errors.New("invalid daemon runtime identity")
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closed || a.manager == nil || a.manager.live == nil || a.manager.live.db == nil || a.attachment == nil {
+		return nil, errors.New("stable runtime attachment is closed")
+	}
+	if a.ingress != nil {
+		return nil, errors.New("runtime ingress service is already running")
+	}
+	controller, ok := a.owner.(*runtimeipc.SharedController)
+	if !ok || controller == nil {
+		return nil, errors.New("stable runtime controller is unavailable")
+	}
+	a.manager.mu.Lock()
+	current := a.manager.attachments[a.taskID] == a
+	a.manager.mu.Unlock()
+	if !current {
+		return nil, errors.New("stable runtime attachment was replaced")
+	}
+	a.attachment.mu.Lock()
+	stopped := a.attachment.stopped || a.attachment.gate.terminated
+	a.attachment.mu.Unlock()
+	if stopped {
+		return nil, errors.New("stable runtime attachment is stopped")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	life, cancel := context.WithCancel(ctx)
+	worker := &stableIngressWorker{cancel: cancel}
+	a.ingress = worker
+	a.ingressRuntime = runtimeID
+	result := make(chan error, 1)
+	go func() {
+		err := RunStableIngressService(life, controller, a.manager.live.db, a.manager.IngressRoute(controller, execute))
+		cancel()
+		a.mu.Lock()
+		if a.ingress == worker {
+			a.ingress = nil
+			a.ingressRuntime = ""
+		}
+		a.mu.Unlock()
+		result <- err
+		close(result)
+	}()
+	return result, nil
+}
 
 // IngressRoute resolves requests only to a current, live attachment owned by
 // the given controller. The executor receives the task and runtime identities
@@ -39,6 +100,7 @@ func (m *StableRuntimeManager) IngressRoute(controller *runtimeipc.SharedControl
 		m.mu.Unlock()
 		var selected *ManagedStableAttachment
 		var selectedRef runtimeipc.SessionRef
+		var selectedRuntime string
 		for _, candidate := range candidates {
 			candidate.mu.Lock()
 			if candidate.closed || candidate.manager != m || candidate.attachment == nil || candidate.owner != controller {
@@ -52,13 +114,14 @@ func (m *StableRuntimeManager) IngressRoute(controller *runtimeipc.SharedControl
 			row := candidate.attachment.row
 			live := !candidate.attachment.stopped && !candidate.attachment.gate.terminated && row.Status == "live"
 			candidate.attachment.mu.Unlock()
+			runtime := candidate.ingressRuntime
 			candidate.mu.Unlock()
 			ref := runtimeipc.SessionRef{SessionID: row.RuntimeSessionID, Generation: row.Generation}
-			if current && live && ref == request.Session {
+			if current && live && runtime != "" && ref == request.Session {
 				if selected != nil {
 					return "", runtimeipc.SessionRef{}, nil, nil
 				}
-				selected, selectedRef = candidate, ref
+				selected, selectedRef, selectedRuntime = candidate, ref, runtime
 			}
 		}
 		if selected == nil {
@@ -66,7 +129,7 @@ func (m *StableRuntimeManager) IngressRoute(controller *runtimeipc.SharedControl
 		}
 		task := selected.taskID
 		return task, selectedRef, func(ctx context.Context, forwarded runtimeipc.ForwardedRequest) json.RawMessage {
-			return execute(ctx, task, selectedRef.SessionID, forwarded)
+			return execute(ctx, task, selectedRuntime, forwarded)
 		}, func() { _ = selected }
 	}
 }

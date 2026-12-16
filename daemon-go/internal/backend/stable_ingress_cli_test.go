@@ -131,13 +131,17 @@ func TestStableIngressCLIThroughGoScratch(t *testing.T) {
 	}
 	scratchRoot := t.TempDir()
 	backend := &countedIngressBackend{next: &ScratchBackend{Store: storage.NewScratchStore(scratchRoot, live)}}
-	route := manager.IngressRoute(owner, func(ctx context.Context, task, runtime string, forwarded runtimeipc.ForwardedRequest) json.RawMessage {
+	execute := func(ctx context.Context, task, runtime string, forwarded runtimeipc.ForwardedRequest) json.RawMessage {
 		return transport.ExecuteAgentIngress(ctx, backend, task, runtime, forwarded.RequestID, forwarded.Subject)
-	})
-	serviceCtx, stopService := context.WithCancel(ctx)
-	done := make(chan error, 1)
-	go func() { done <- storage.RunStableIngressService(serviceCtx, owner, db, route) }()
-	defer func() { stopService(); <-done }()
+	}
+	done, err := attachment.StartIngressService(ctx, runtime, execute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := attachment.StartIngressService(ctx, runtime, execute); err == nil {
+		t.Fatal("duplicate ingress worker accepted")
+	}
+	defer attachment.Close()
 	cliHome := t.TempDir()
 	runCLI := func() []byte {
 		t.Helper()
@@ -167,6 +171,10 @@ func TestStableIngressCLIThroughGoScratch(t *testing.T) {
 	if err := attachment.Close(); err != nil {
 		t.Fatal(err)
 	}
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("ingress worker did not stop on detach: %v", err)
+	}
+	route := manager.IngressRoute(owner, execute)
 	if _, _, execute, _ := route(runtimeipc.ForwardedRequest{Session: session}); execute != nil {
 		t.Fatal("detached runtime still accepts agent ingress")
 	}

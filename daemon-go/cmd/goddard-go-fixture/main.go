@@ -302,6 +302,16 @@ func runWithDependencies(ctx context.Context, args []string, stdout, stderr io.W
 		stableBackend.Start = &backend.StableStartConfig{
 			Manager: manager, Root: *runtimeRoot, Credential: runtimeCredential, ValidateLaunch: validateLaunch,
 			Hello: runtimeipc.CurrentHello(), Context: runtimeCtx,
+			IngressBackend: stableBackend,
+			OnIngressExit: func(_, _ string, err error) {
+				if runtimeCtx.Err() == nil {
+					select {
+					case runtimeErrors <- fmt.Errorf("runtime ingress service: %w", err):
+					default:
+					}
+					cancelRuntime()
+				}
+			},
 			OnExit: func(_, _ string, exit backend.RuntimePumpExit) {
 				if exit.Err != nil && runtimeCtx.Err() == nil {
 					select {
