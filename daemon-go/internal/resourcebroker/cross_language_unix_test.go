@@ -311,3 +311,34 @@ func TestRustGoAdmissionSharesModelCapacity(t *testing.T) {
 		})
 	}
 }
+
+func TestRustGoAdmissionWireIgnoresUnknownCaseVariants(t *testing.T) {
+	const task = "20000000-0000-4000-8000-000000000001"
+	const id = "10000000-0000-4000-8000-000000000001"
+	const daemon = "30000000-0000-4000-8000-000000000001"
+	raw := json.RawMessage(`{"action":"admission","id":"` + id + `","resources":{},"purpose":"interop","claim":{"daemon":"` + daemon + `","Daemon":"ffffffff-ffff-4fff-8fff-ffffffffffff","provider":"codex","model":"m","live_limit":1,"hard_cap":2,"Live_Limit":99,"ALLOW_BURST":true}}`)
+	op, err := DecodeOperation(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oracle := startRustBroker(t, filepath.Join(t.TempDir(), "broker"))
+	status := oracle.call(t, task, raw)
+	var result struct {
+		Reservations []struct {
+			ID        string          `json:"id"`
+			Admission *admissionOwner `json:"admission"`
+		} `json:"reservations"`
+	}
+	if err := json.Unmarshal(status.raw, &result); err != nil {
+		t.Fatal(err)
+	}
+	for _, reservation := range result.Reservations {
+		if reservation.ID == id && reservation.Admission != nil {
+			if *reservation.Admission != op.Claim {
+				t.Fatalf("Rust claim %+v differs from Go %+v", *reservation.Admission, op.Claim)
+			}
+			return
+		}
+	}
+	t.Fatalf("Rust did not return the admission claim: %s", status.raw)
+}

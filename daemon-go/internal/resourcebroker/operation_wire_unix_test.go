@@ -16,6 +16,7 @@ func TestDecodeOperationWireContract(t *testing.T) {
 		{"status null", `{"action":"status","id":null}`, true, func(o Operation) bool { return o.ID == "" }},
 		{"attach", `{"action":"attach","id":"` + id + `","workload_pid":3}`, true, func(o Operation) bool { return o.ID == id && o.WorkloadPID == 3 }},
 		{"admission", `{"action":"admission","id":"` + id + `","resources":{},"purpose":"queue","claim":{"daemon":"` + id + `","provider":"p","model":"m","live_limit":1,"hard_cap":2}}`, true, func(o Operation) bool { return o.Claim.Daemon == id }},
+		{"admission ignores unknown case variants", `{"action":"admission","id":"` + id + `","resources":{},"purpose":"queue","claim":{"daemon":"` + id + `","Daemon":"ffffffff-ffff-4fff-8fff-ffffffffffff","provider":"p","model":"m","live_limit":1,"hard_cap":2,"Live_Limit":99,"ALLOW_BURST":true}}`, true, func(o Operation) bool { return o.Claim.Daemon == id && o.Claim.LiveLimit == 1 && !o.Claim.AllowBurst }},
 		{"missing required", `{"action":"acquire","resources":{},"purpose":"build"}`, false, nil},
 		{"unknown operation field", `{"action":"status","holder_pid":1}`, false, nil},
 		{"unknown resource field", `{"action":"acquire","resources":{"gpu":1},"purpose":"build","holder_pid":1}`, false, nil},

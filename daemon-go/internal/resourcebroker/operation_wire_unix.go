@@ -46,26 +46,25 @@ func DecodeOperation(raw []byte) (Operation, error) {
 	default:
 		return Operation{}, errors.New("unknown resource operation")
 	}
-	if _, err = object(raw, fields, true); err != nil {
+	validated, err := object(raw, fields, true)
+	if err != nil {
 		return Operation{}, err
 	}
 	var wire struct {
-		ID          *string        `json:"id"`
-		Resources   ResourceSet    `json:"resources"`
-		Purpose     string         `json:"purpose"`
-		HolderPID   uint32         `json:"holder_pid"`
-		WorkloadPID uint32         `json:"workload_pid"`
-		OwnerPID    uint32         `json:"owner_pid"`
-		WaitSeconds *uint32        `json:"wait_seconds"`
-		Parent      *string        `json:"parent"`
-		Claim       AdmissionClaim `json:"claim"`
+		ID          *string     `json:"id"`
+		Resources   ResourceSet `json:"resources"`
+		Purpose     string      `json:"purpose"`
+		HolderPID   uint32      `json:"holder_pid"`
+		WorkloadPID uint32      `json:"workload_pid"`
+		OwnerPID    uint32      `json:"owner_pid"`
+		WaitSeconds *uint32     `json:"wait_seconds"`
+		Parent      *string     `json:"parent"`
 	}
 	if err = json.Unmarshal(raw, &wire); err != nil {
 		return Operation{}, err
 	}
 	result.Resources, result.Purpose = wire.Resources, wire.Purpose
 	result.HolderPID, result.WorkloadPID, result.OwnerPID = wire.HolderPID, wire.WorkloadPID, wire.OwnerPID
-	result.Claim = wire.Claim
 	if wire.WaitSeconds != nil {
 		result.WaitSeconds = *wire.WaitSeconds
 	}
@@ -82,10 +81,11 @@ func DecodeOperation(raw []byte) (Operation, error) {
 		}
 	}
 	if result.Action == "admission" {
-		result.Claim.Daemon, err = wireuuid.Normalize(result.Claim.Daemon)
+		claim, err := decodeAdmission(validated["claim"])
 		if err != nil {
 			return Operation{}, err
 		}
+		result.Claim = *claim // The operation schema rejects a null claim.
 	}
 	return result, nil
 }
