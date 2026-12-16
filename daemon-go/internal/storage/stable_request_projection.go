@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sort"
+	"strings"
 )
 
 // StableRequestEvent is the client driver-event payload for a retained
@@ -17,12 +19,17 @@ type StableRequestEvent struct {
 }
 
 type stablePermissionOption struct {
-	ID    string `json:"id"`
-	Label string `json:"label"`
-	Allow bool   `json:"allow"`
+	ID        string             `json:"id"`
+	Label     string             `json:"label"`
+	LabelI18n *stableTranslation `json:"labelI18n,omitempty"`
+	Allow     bool               `json:"allow"`
+}
+type stableTranslation struct {
+	Key string `json:"key"`
 }
 type stableInputOption struct {
-	Label string `json:"label"`
+	Label       string  `json:"label"`
+	Description *string `json:"description,omitempty"`
 }
 type stableInputQuestion struct {
 	ID          string              `json:"id"`
@@ -50,8 +57,7 @@ func ProjectStableRestoredRequests(provider string, pending StablePendingRequest
 // ProjectStableRequest maps a validated host opening to the existing client
 // event shape. It does not resolve approvals, send responses, or perform the
 // daemon's read-only agent auto-approval policy; those remain caller duties.
-// Codex-specific requests remain unsupported until their native copy and
-// localization are ported.
+// Codex approvals and user input carry the Rust daemon's wire copy and keys.
 func ProjectStableRequest(provider string, opening json.RawMessage) (StableRequestEvent, error) {
 	var result StableRequestEvent
 	envelope, err := strictFields(opening, "event")
@@ -73,7 +79,7 @@ func ProjectStableRequest(provider string, opening json.RawMessage) (StableReque
 	var subject map[string]json.RawMessage
 	_ = json.Unmarshal(event["subject"], &subject)
 	if provider == "codex" {
-		return result, errors.New("Codex request projection is not yet supported")
+		return projectStableCodexRequest(*requestID, subject)
 	}
 	if provider == "devin" {
 		if _, exists := subject["toolCall"]; exists {
@@ -161,4 +167,85 @@ func ProjectStableRequest(provider string, opening json.RawMessage) (StableReque
 	}
 	// The generic fallback is ported separately; do not lose or invent options.
 	return result, errors.New("runtime request projection is not yet supported")
+}
+
+// projectStableCodexRequest mirrors the stable adapter's native request
+// projection. Translation keys let each client localize the fixed labels.
+func projectStableCodexRequest(id string, subject map[string]json.RawMessage) (StableRequestEvent, error) {
+	var result StableRequestEvent
+	method := jsonString(subject["method"])
+	var params map[string]json.RawMessage
+	_ = json.Unmarshal(subject["params"], &params)
+	if method == "item/tool/requestUserInput" {
+		var rawQuestions []json.RawMessage
+		_ = json.Unmarshal(params["questions"], &rawQuestions)
+		questions := make([]stableInputQuestion, 0, len(rawQuestions))
+		for index, raw := range rawQuestions {
+			var question map[string]json.RawMessage
+			if json.Unmarshal(raw, &question) != nil {
+				continue
+			}
+			text := strings.TrimSpace(jsonString(question["question"]))
+			if text == "" {
+				continue
+			}
+			questionID := jsonString(question["id"])
+			if questionID == "" {
+				questionID = fmt.Sprintf("question-%d", index)
+			}
+			header := jsonString(question["header"])
+			if strings.TrimSpace(header) == "" {
+				header = "Question"
+			}
+			var rawOptions []json.RawMessage
+			_ = json.Unmarshal(question["options"], &rawOptions)
+			options := make([]stableInputOption, 0, len(rawOptions))
+			for _, rawOption := range rawOptions {
+				var option map[string]json.RawMessage
+				if json.Unmarshal(rawOption, &option) != nil {
+					continue
+				}
+				label := strings.TrimSpace(jsonString(option["label"]))
+				if label == "" {
+					continue
+				}
+				description := strings.TrimSpace(jsonString(option["description"]))
+				var detail *string
+				if description != "" {
+					detail = &description
+				}
+				options = append(options, stableInputOption{Label: label, Description: detail})
+			}
+			questions = append(questions, stableInputQuestion{ID: questionID, Header: header, Question: text, Options: options})
+		}
+		result.Kind = "userInputRequested"
+		result.Payload, _ = json.Marshal(map[string]any{"requestId": id, "questions": questions})
+		return result, nil
+	}
+	if strings.Contains(method, "requestApproval") {
+		title, detail := "File change approval", "Apply the proposed file changes"
+		if strings.Contains(method, "commandExecution") {
+			title, detail = "Command approval", "Run a command"
+			if value, ok := params["command"]; ok {
+				var text *string
+				if json.Unmarshal(value, &text) == nil && text != nil {
+					detail = *text
+				}
+			}
+		} else if value, ok := params["reason"]; ok {
+			var text *string
+			if json.Unmarshal(value, &text) == nil && text != nil {
+				detail = *text
+			}
+		}
+		options := []stablePermissionOption{
+			{ID: "accept", Label: "Allow once", LabelI18n: &stableTranslation{Key: "permission.allow_once"}, Allow: true},
+			{ID: "acceptForSession", Label: "Allow for session", LabelI18n: &stableTranslation{Key: "permission.allow_for_session"}, Allow: true},
+			{ID: "decline", Label: "Deny", LabelI18n: &stableTranslation{Key: "common.deny"}},
+		}
+		result.Kind = "permission"
+		result.Payload, _ = json.Marshal(map[string]any{"requestId": id, "title": title, "titleI18n": nil, "detail": detail, "detailI18n": nil, "options": options})
+		return result, nil
+	}
+	return result, errors.New("Codex request projection is not yet supported")
 }

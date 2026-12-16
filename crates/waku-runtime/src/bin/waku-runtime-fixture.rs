@@ -27,6 +27,7 @@ fn run() -> ExitCode {
     let mut pump_ms = 10u64;
     let mut fake = false;
     let mut fake_devin = false;
+    let mut fake_codex = false;
     let mut event_stdin = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -38,11 +39,12 @@ fn run() -> ExitCode {
             // here as their stages land; the fake is explicit opt-in only.
             "--enable-fake-adapter" => fake = true,
             "--enable-fake-devin" => fake_devin = true,
+            "--enable-fake-codex" => fake_codex = true,
             "--event-stdin" => event_stdin = true,
             other => {
                 eprintln!("waku-runtime-host: unknown argument {other}");
                 eprintln!(
-                    "usage: waku-runtime-host --root PATH [--namespace NAME] [--pump-ms N] [--enable-fake-adapter] [--enable-fake-devin] [--event-stdin]"
+                    "usage: waku-runtime-host --root PATH [--namespace NAME] [--pump-ms N] [--enable-fake-adapter] [--enable-fake-devin] [--enable-fake-codex] [--event-stdin]"
                 );
                 return ExitCode::from(2);
             }
@@ -58,6 +60,12 @@ fn run() -> ExitCode {
     if fake {
         registry.register(
             "fake",
+            Arc::new(fake_factory.clone()) as Arc<dyn AdapterFactory>,
+        );
+    }
+    if fake_codex {
+        registry.register(
+            "codex",
             Arc::new(fake_factory.clone()) as Arc<dyn AdapterFactory>,
         );
     }

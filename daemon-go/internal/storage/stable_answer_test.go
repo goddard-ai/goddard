@@ -60,3 +60,14 @@ func TestStableResolutionEnvelopeRetainsCommandIdentity(t *testing.T) {
 		t.Fatal("unreconciled attachment built command")
 	}
 }
+
+func TestStableCodexResolutionsPreserveProviderSchema(t *testing.T) {
+	approval, err := StableApprovalResolution("codex", "acceptForSession")
+	if err != nil || string(approval) != `{"decision":"acceptForSession"}` {
+		t.Fatalf("approval: %s %v", approval, err)
+	}
+	response, err := StableInputResolution("codex", nil, []StableInputAnswer{{QuestionID: "q", Answers: []string{"a", "b"}}})
+	if err != nil || string(response) != `{"answers":{"q":{"answers":["a","b"]}}}` {
+		t.Fatalf("input: %s %v", response, err)
+	}
+}

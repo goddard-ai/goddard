@@ -20,6 +20,12 @@ import (
 )
 
 func TestStableStartWebSocketAdmitsAndSupervisesRustRuntime(t *testing.T) {
+	for _, provider := range []string{"devin", "codex"} {
+		t.Run(provider, func(t *testing.T) { testStableStartWebSocket(t, provider) })
+	}
+}
+
+func testStableStartWebSocket(t *testing.T, provider string) {
 	binary := os.Getenv("GODDARD_RUNTIME_FIXTURE_BINARY")
 	if binary == "" {
 		t.Skip("set GODDARD_RUNTIME_FIXTURE_BINARY to Rust runtime fixture")
@@ -28,7 +34,7 @@ func TestStableStartWebSocketAdmitsAndSupervisesRustRuntime(t *testing.T) {
 	if err := os.Mkdir(root, 0700); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(binary, "--root", root, "--namespace", "go-start-e2e", "--enable-fake-devin", "--event-stdin")
+	cmd := exec.Command(binary, "--root", root, "--namespace", "go-start-e2e", "--enable-fake-devin", "--enable-fake-codex", "--event-stdin")
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -101,8 +107,8 @@ func TestStableStartWebSocketAdmitsAndSupervisesRustRuntime(t *testing.T) {
 	}
 	db := seedHydrationDB(t, t.TempDir(), true, false, false, false)
 	defer db.Close()
-	configuration := `{"type":"configuration","configuration":{"provider":"devin","options":{"mode":"ask"}},"auto_route":false}`
-	if _, err = db.Exec(`UPDATE sessions SET provider='devin',task_configuration=? WHERE id=?`, configuration, fixtureID); err != nil {
+	configuration := `{"type":"configuration","configuration":{"provider":"` + provider + `","options":{"mode":"ask"}},"auto_route":false}`
+	if _, err = db.Exec(`UPDATE sessions SET provider=?,task_configuration=? WHERE id=?`, provider, configuration, fixtureID); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -136,7 +142,7 @@ func TestStableStartWebSocketAdmitsAndSupervisesRustRuntime(t *testing.T) {
 		t.Fatal(err)
 	}
 	const runtime = "00000000-0000-4000-8000-000000000042"
-	opts := map[string]any{"provider": "devin", "binary": "", "cwd": t.TempDir(), "mode": "ask", "computerUseEnabled": false}
+	opts := map[string]any{"provider": provider, "binary": "/fixture/provider", "cwd": t.TempDir(), "mode": "ask", "computerUseEnabled": false}
 	var observed []map[string]any
 	send := func(id, runtimeID string, command map[string]any) map[string]any {
 		t.Helper()
@@ -175,13 +181,29 @@ func TestStableStartWebSocketAdmitsAndSupervisesRustRuntime(t *testing.T) {
 	if attached["outcome"].(map[string]any)["payload"].(map[string]any)["runtimeId"] != runtime {
 		t.Fatalf("failed start retired runtime: %+v", attached)
 	}
-	inject(map[string]any{"kind": "requestOpened", "requestId": "approval-1", "class": "approval", "subject": map[string]any{"toolCall": map[string]any{"toolCallId": "tool-1", "title": "Run command"}, "options": []any{map[string]any{"optionId": "allow", "name": "Allow", "kind": "allow_once"}, map[string]any{"optionId": "deny", "name": "Deny", "kind": "reject_once"}}}, "deadlineMs": nil})
+	approvalID, option, denied := "approval-1", "allow", "deny"
+	var approvalSubject any = map[string]any{"toolCall": map[string]any{"toolCallId": "tool-1", "title": "Run command"}, "options": []any{map[string]any{"optionId": "allow", "name": "Allow", "kind": "allow_once"}, map[string]any{"optionId": "deny", "name": "Deny", "kind": "reject_once"}}}
+	if provider == "codex" {
+		approvalID, option, denied = "42", "accept", "decline"
+		approvalSubject = map[string]any{"id": 42, "method": "item/commandExecution/requestApproval", "params": map[string]any{"command": "git status"}}
+	}
+	inject(map[string]any{"kind": "requestOpened", "requestId": approvalID, "class": "approval", "subject": approvalSubject, "deadlineMs": nil})
 	for {
 		var event map[string]any
 		if err = client.ReadJSON(&event); err != nil {
 			t.Fatal(err)
 		}
 		if event["type"] == "event" && event["event"].(map[string]any)["kind"] == "permission" {
+			payload := event["event"].(map[string]any)["payload"].(map[string]any)
+			if payload["requestId"] != approvalID {
+				t.Fatalf("approval identity: %+v", event)
+			}
+			if provider == "codex" {
+				first := payload["options"].([]any)[0].(map[string]any)
+				if payload["title"] != "Command approval" || first["id"] != "accept" || first["labelI18n"].(map[string]any)["key"] != "permission.allow_once" {
+					t.Fatalf("Codex approval: %+v", event)
+				}
+			}
 			break
 		}
 	}
@@ -240,16 +262,20 @@ func TestStableStartWebSocketAdmitsAndSupervisesRustRuntime(t *testing.T) {
 			restored = true
 		}
 	}
-	answer := send("00000000-0000-4000-8000-000000000052", nextRuntime, map[string]any{"type": "respond", "requestId": "approval-1", "optionId": "allow"})
+	answer := send("00000000-0000-4000-8000-000000000052", nextRuntime, map[string]any{"type": "respond", "requestId": approvalID, "optionId": option})
 	if answer["outcome"].(map[string]any)["status"] != "ok" {
 		t.Fatalf("approval answer: %+v", answer)
 	}
-	again := send("00000000-0000-4000-8000-000000000053", nextRuntime, map[string]any{"type": "respond", "requestId": "approval-1", "optionId": "deny"})
+	again := send("00000000-0000-4000-8000-000000000053", nextRuntime, map[string]any{"type": "respond", "requestId": approvalID, "optionId": denied})
 	if again["outcome"].(map[string]any)["status"] != "error" {
 		t.Fatalf("duplicate answer accepted: %+v", again)
 	}
-	inject(map[string]any{"kind": "requestAnswered", "requestId": "approval-1"})
-	inject(map[string]any{"kind": "requestOpened", "requestId": "input-1", "class": "input", "subject": map[string]any{"requestedSchema": map[string]any{"properties": map[string]any{"count": map[string]any{"type": "integer", "title": "Count"}}}}, "deadlineMs": nil})
+	inject(map[string]any{"kind": "requestAnswered", "requestId": approvalID})
+	var inputSubject any = map[string]any{"requestedSchema": map[string]any{"properties": map[string]any{"count": map[string]any{"type": "integer", "title": "Count"}}}}
+	if provider == "codex" {
+		inputSubject = map[string]any{"id": 43, "method": "item/tool/requestUserInput", "params": map[string]any{"questions": []any{map[string]any{"id": "count", "header": "Count", "question": "How many?"}}}}
+	}
+	inject(map[string]any{"kind": "requestOpened", "requestId": "input-1", "class": "input", "subject": inputSubject, "deadlineMs": nil})
 	for {
 		var event map[string]any
 		if err = client.ReadJSON(&event); err != nil {

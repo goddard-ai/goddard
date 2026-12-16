@@ -48,3 +48,51 @@ func TestStableDevinRequestProjection(t *testing.T) {
 		t.Fatal("partially projected unsupported requests")
 	}
 }
+
+func TestStableCodexRequestProjection(t *testing.T) {
+	approval := json.RawMessage(`{"event":{"kind":"requestOpened","requestId":"42","class":"approval","subject":{"method":"item/commandExecution/requestApproval","params":{"command":"git status"}}}}`)
+	event, err := ProjectStableRequest("codex", approval)
+	if err != nil || event.Kind != "permission" {
+		t.Fatalf("approval: %+v %v", event, err)
+	}
+	var got map[string]any
+	if err = json.Unmarshal(event.Payload, &got); err != nil {
+		t.Fatal(err)
+	}
+	expected := map[string]any{"requestId": "42", "title": "Command approval", "titleI18n": nil, "detail": "git status", "detailI18n": nil, "options": []any{
+		map[string]any{"id": "accept", "label": "Allow once", "labelI18n": map[string]any{"key": "permission.allow_once"}, "allow": true},
+		map[string]any{"id": "acceptForSession", "label": "Allow for session", "labelI18n": map[string]any{"key": "permission.allow_for_session"}, "allow": true},
+		map[string]any{"id": "decline", "label": "Deny", "labelI18n": map[string]any{"key": "common.deny"}, "allow": false},
+	}}
+	if !reflect.DeepEqual(got, expected) {
+		t.Fatalf("approval payload: %s", event.Payload)
+	}
+	file := json.RawMessage(`{"event":{"kind":"requestOpened","requestId":"file","class":"approval","subject":{"method":"item/fileChange/requestApproval","params":{}}}}`)
+	event, err = ProjectStableRequest("codex", file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = nil
+	_ = json.Unmarshal(event.Payload, &got)
+	if got["title"] != "File change approval" || got["detail"] != "Apply the proposed file changes" {
+		t.Fatalf("file approval: %s", event.Payload)
+	}
+	input := json.RawMessage(`{"event":{"kind":"requestOpened","requestId":"input","class":"input","subject":{"method":"item/tool/requestUserInput","params":{"questions":[{"question":"   "},{"question":" Pick one ","header":" ","options":[{"label":" A ","description":" details "},{"label":" "}]},{"id":"q2","header":"  Heading  ","question":" Next? "}]}}}}`)
+	event, err = ProjectStableRequest("codex", input)
+	if err != nil || event.Kind != "userInputRequested" {
+		t.Fatalf("input: %+v %v", event, err)
+	}
+	got = nil
+	_ = json.Unmarshal(event.Payload, &got)
+	expected = map[string]any{"requestId": "input", "questions": []any{
+		map[string]any{"id": "question-1", "header": "Question", "question": "Pick one", "options": []any{map[string]any{"label": "A", "description": "details"}}, "multiSelect": false},
+		map[string]any{"id": "q2", "header": "  Heading  ", "question": "Next?", "options": []any{}, "multiSelect": false},
+	}}
+	if !reflect.DeepEqual(got, expected) {
+		t.Fatalf("input payload: %s", event.Payload)
+	}
+	unknown := json.RawMessage(`{"event":{"kind":"requestOpened","requestId":"r","class":"tool","subject":{"method":"item/tool/call","params":{}}}}`)
+	if _, err = ProjectStableRequest("codex", unknown); err == nil {
+		t.Fatal("unsupported tool request was accepted")
+	}
+}
