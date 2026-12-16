@@ -11,6 +11,7 @@ type fixtureProcesses struct{}
 
 func (fixtureProcesses) alive(pid uint32) bool                   { return pid == 11 }
 func (fixtureProcesses) groupAlive(pid uint32) bool              { return pid == 13 }
+func (fixtureProcesses) startTime(pid uint32) (uint64, bool)     { return 1234, pid == 13 }
 func (fixtureProcesses) reap(_ *reservation, _ uint32, _ uint64) {}
 
 func TestRetentionCompatibility(t *testing.T) {

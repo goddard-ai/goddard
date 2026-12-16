@@ -15,19 +15,24 @@ const (
 	operationReanchor
 	operationRelease
 	operationCancel
+	operationAttach
+	operationFinish
 )
 
 type brokerOperation struct {
-	kind     operationKind
-	task     string
-	id       string // Empty only for unscoped status.
-	ownerPID uint32
+	kind        operationKind
+	task        string
+	id          string // Empty only for unscoped status.
+	ownerPID    uint32
+	workloadPID uint32
+	holderPID   uint32
+	turnID      string
 }
 
 // applyOperation runs after liveness reconciliation and before scheduling.
 // It is internal until the remaining broker operations and wire routing exist.
 func applyOperation(rows []reservation, op brokerOperation, processes processState) error {
-	if op.kind > operationCancel {
+	if op.kind > operationFinish {
 		return errors.New("unsupported broker operation")
 	}
 	if op.kind == operationStatus && op.id == "" {
@@ -40,6 +45,13 @@ func applyOperation(rows []reservation, op brokerOperation, processes processSta
 	id, err := wireuuid.Normalize(op.id)
 	if err != nil {
 		return err
+	}
+	turn := ""
+	if op.turnID != "" {
+		turn, err = wireuuid.Normalize(op.turnID)
+		if err != nil {
+			return err
+		}
 	}
 	if op.kind == operationStatus {
 		for _, row := range rows {
@@ -77,6 +89,30 @@ func applyOperation(rows []reservation, op brokerOperation, processes processSta
 	case operationRelease, operationCancel:
 		owned.Cancelled = true
 		owned.Released = true
+	case operationAttach:
+		if owned.Cancelled || owned.Released || owned.GrantedAt == nil || owned.WorkloadPID != nil || (owned.TurnID != nil && (*owned.TurnID != turn || owned.HolderPID == owned.DaemonPID)) {
+			return errors.New("reservation is not available to attach a workload")
+		}
+		if op.workloadPID <= 1 || op.workloadPID > math.MaxInt32 || !processes.groupAlive(op.workloadPID) {
+			return errors.New("workload process group is not alive")
+		}
+		pid := op.workloadPID
+		owned.WorkloadPID = &pid
+		if stamp, ok := processes.startTime(pid); ok {
+			owned.WorkloadStarted = &stamp
+		} else {
+			owned.WorkloadStarted = nil
+		}
+	case operationFinish:
+		if turn == "" || owned.TurnID == nil || *owned.TurnID != turn || owned.HolderPID != op.holderPID || owned.GrantedAt == nil || owned.Cancelled || owned.Released {
+			return errors.New("reservation is no longer held by this turn and caller")
+		}
+		if owned.WorkloadPID != nil && processes.groupAlive(*owned.WorkloadPID) {
+			return errors.New("reservation still has a live workload")
+		}
+		owned.WorkloadPID = nil
+		owned.WorkloadStarted = nil
+		owned.HolderPID = owned.DaemonPID
 	}
 	return nil
 }

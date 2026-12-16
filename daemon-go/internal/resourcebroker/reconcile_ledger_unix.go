@@ -55,6 +55,13 @@ func reconcileLedgerOperation(l *lockedLedger, obs observation, now uint64, proc
 		if err != nil {
 			return nil, err
 		}
+		if row.TurnID != nil {
+			turn, err := wireuuid.Normalize(*row.TurnID)
+			if err != nil {
+				return nil, err
+			}
+			row.TurnID = &turn
+		}
 	}
 	before := make([]reservation, len(rows))
 	copy(before, rows)
@@ -91,7 +98,12 @@ func reconcileLedgerOperation(l *lockedLedger, obs observation, now uint64, proc
 		if resources.Exclusive == nil {
 			resources.Exclusive = []string{}
 		}
-		updates := map[string]any{"resources": resources, "cancelled": row.Cancelled, "released": row.Released, "granted_at": row.GrantedAt}
+		updates := map[string]any{"resources": resources, "cancelled": row.Cancelled, "released": row.Released, "granted_at": row.GrantedAt, "holder_pid": row.HolderPID, "workload_pid": row.WorkloadPID}
+		if row.WorkloadStarted != nil {
+			updates["workload_started"] = row.WorkloadStarted
+		} else {
+			delete(entry, "workload_started")
+		}
 		if row.OwnerPID != nil {
 			updates["owner_pid"] = row.OwnerPID
 		} else {

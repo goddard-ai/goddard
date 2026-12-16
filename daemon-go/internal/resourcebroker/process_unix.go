@@ -10,6 +10,8 @@ import (
 
 type hostProcesses struct{}
 
+func (hostProcesses) startTime(pid uint32) (uint64, bool) { return processStartTime(pid) }
+
 func (hostProcesses) alive(pid uint32) bool {
 	err := syscall.Kill(int(int32(pid)), 0)
 	return err == nil || errors.Is(err, syscall.EPERM)

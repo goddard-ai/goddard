@@ -23,7 +23,8 @@
     "ok": true,
     "expect_owner": 11,
     "cancelled": false,
-    "released": false
+    "released": false,
+    "expect_holder": 11
   },
   {
     "name": "reanchor foreign task",
@@ -49,7 +50,8 @@
     "ok": false,
     "expect_owner": null,
     "cancelled": false,
-    "released": false
+    "released": false,
+    "expect_holder": 11
   },
   {
     "name": "reanchor dead owner",
@@ -75,7 +77,8 @@
     "ok": false,
     "expect_owner": null,
     "cancelled": false,
-    "released": false
+    "released": false,
+    "expect_holder": 11
   },
   {
     "name": "reanchor invalid owner",
@@ -101,7 +104,8 @@
     "ok": false,
     "expect_owner": null,
     "cancelled": false,
-    "released": false
+    "released": false,
+    "expect_holder": 11
   },
   {
     "name": "reanchor turn scoped",
@@ -128,7 +132,8 @@
     "ok": false,
     "expect_owner": null,
     "cancelled": false,
-    "released": false
+    "released": false,
+    "expect_holder": 11
   },
   {
     "name": "release",
@@ -154,7 +159,8 @@
     "ok": true,
     "expect_owner": null,
     "cancelled": true,
-    "released": true
+    "released": true,
+    "expect_holder": 11
   },
   {
     "name": "cancel foreign",
@@ -180,7 +186,8 @@
     "ok": false,
     "expect_owner": null,
     "cancelled": false,
-    "released": false
+    "released": false,
+    "expect_holder": 11
   },
   {
     "name": "lease unknown",
@@ -206,7 +213,8 @@
     "ok": false,
     "expect_owner": null,
     "cancelled": false,
-    "released": false
+    "released": false,
+    "expect_holder": 11
   },
   {
     "name": "lease own",
@@ -232,7 +240,8 @@
     "ok": true,
     "expect_owner": null,
     "cancelled": false,
-    "released": false
+    "released": false,
+    "expect_holder": 11
   },
   {
     "name": "status unknown",
@@ -258,7 +267,8 @@
     "ok": true,
     "expect_owner": null,
     "cancelled": false,
-    "released": false
+    "released": false,
+    "expect_holder": 11
   },
   {
     "name": "status foreign",
@@ -284,6 +294,266 @@
     "ok": false,
     "expect_owner": null,
     "cancelled": false,
-    "released": false
+    "released": false,
+    "expect_holder": 11
+  },
+  {
+    "name": "attach live workload",
+    "kind": "attach",
+    "task": "20000000-0000-4000-8000-000000000001",
+    "id": "10000000-0000-4000-8000-000000000001",
+    "owner_pid": 0,
+    "row": {
+      "id": "10000000-0000-4000-8000-000000000001",
+      "task": "20000000-0000-4000-8000-000000000001",
+      "purpose": "fixture",
+      "resources": {
+        "native_builds": 1
+      },
+      "holder_pid": 11,
+      "daemon_pid": 11,
+      "requested_at": 1,
+      "deadline": 18446744073709551615,
+      "granted_at": 1,
+      "cancelled": false,
+      "released": false
+    },
+    "ok": true,
+    "expect_owner": null,
+    "cancelled": false,
+    "released": false,
+    "turn_id": null,
+    "workload_pid": 13,
+    "holder_pid": 0,
+    "expect_workload": 13,
+    "expect_holder": 11
+  },
+  {
+    "name": "attach dead workload",
+    "kind": "attach",
+    "task": "20000000-0000-4000-8000-000000000001",
+    "id": "10000000-0000-4000-8000-000000000001",
+    "owner_pid": 0,
+    "row": {
+      "id": "10000000-0000-4000-8000-000000000001",
+      "task": "20000000-0000-4000-8000-000000000001",
+      "purpose": "fixture",
+      "resources": {
+        "native_builds": 1
+      },
+      "holder_pid": 11,
+      "daemon_pid": 11,
+      "requested_at": 1,
+      "deadline": 18446744073709551615,
+      "granted_at": 1,
+      "cancelled": false,
+      "released": false
+    },
+    "ok": false,
+    "expect_owner": null,
+    "cancelled": false,
+    "released": false,
+    "turn_id": null,
+    "workload_pid": 12,
+    "holder_pid": 0,
+    "expect_workload": null,
+    "expect_holder": 11
+  },
+  {
+    "name": "attach already attached",
+    "kind": "attach",
+    "task": "20000000-0000-4000-8000-000000000001",
+    "id": "10000000-0000-4000-8000-000000000001",
+    "owner_pid": 0,
+    "row": {
+      "id": "10000000-0000-4000-8000-000000000001",
+      "task": "20000000-0000-4000-8000-000000000001",
+      "purpose": "fixture",
+      "resources": {
+        "native_builds": 1
+      },
+      "holder_pid": 11,
+      "daemon_pid": 11,
+      "requested_at": 1,
+      "deadline": 18446744073709551615,
+      "granted_at": 1,
+      "cancelled": false,
+      "released": false,
+      "workload_pid": 13
+    },
+    "ok": false,
+    "expect_owner": null,
+    "cancelled": false,
+    "released": false,
+    "turn_id": null,
+    "workload_pid": 13,
+    "holder_pid": 0,
+    "expect_workload": null,
+    "expect_holder": 11
+  },
+  {
+    "name": "attach idle turn rejected",
+    "kind": "attach",
+    "task": "20000000-0000-4000-8000-000000000001",
+    "id": "10000000-0000-4000-8000-000000000001",
+    "owner_pid": 0,
+    "row": {
+      "id": "10000000-0000-4000-8000-000000000001",
+      "task": "20000000-0000-4000-8000-000000000001",
+      "purpose": "fixture",
+      "resources": {
+        "native_builds": 1
+      },
+      "holder_pid": 11,
+      "daemon_pid": 11,
+      "requested_at": 1,
+      "deadline": 18446744073709551615,
+      "granted_at": 1,
+      "cancelled": false,
+      "released": false,
+      "turn_id": "30000000-0000-4000-8000-000000000001"
+    },
+    "ok": false,
+    "expect_owner": null,
+    "cancelled": false,
+    "released": false,
+    "turn_id": "30000000-0000-4000-8000-000000000001",
+    "workload_pid": 13,
+    "holder_pid": 0,
+    "expect_workload": null,
+    "expect_holder": 11
+  },
+  {
+    "name": "attach checked out turn",
+    "kind": "attach",
+    "task": "20000000-0000-4000-8000-000000000001",
+    "id": "10000000-0000-4000-8000-000000000001",
+    "owner_pid": 0,
+    "row": {
+      "id": "10000000-0000-4000-8000-000000000001",
+      "task": "20000000-0000-4000-8000-000000000001",
+      "purpose": "fixture",
+      "resources": {
+        "native_builds": 1
+      },
+      "holder_pid": 11,
+      "daemon_pid": 12,
+      "requested_at": 1,
+      "deadline": 18446744073709551615,
+      "granted_at": 1,
+      "cancelled": false,
+      "released": false,
+      "turn_id": "30000000-0000-4000-8000-000000000001",
+      "owner_pid": 11
+    },
+    "ok": true,
+    "expect_owner": 11,
+    "cancelled": false,
+    "released": false,
+    "turn_id": "30000000-0000-4000-8000-000000000001",
+    "workload_pid": 13,
+    "holder_pid": 0,
+    "expect_workload": 13,
+    "expect_holder": 11
+  },
+  {
+    "name": "finish checked out turn",
+    "kind": "finish",
+    "task": "20000000-0000-4000-8000-000000000001",
+    "id": "10000000-0000-4000-8000-000000000001",
+    "owner_pid": 0,
+    "row": {
+      "id": "10000000-0000-4000-8000-000000000001",
+      "task": "20000000-0000-4000-8000-000000000001",
+      "purpose": "fixture",
+      "resources": {
+        "native_builds": 1
+      },
+      "holder_pid": 11,
+      "daemon_pid": 12,
+      "requested_at": 1,
+      "deadline": 18446744073709551615,
+      "granted_at": 1,
+      "cancelled": false,
+      "released": false,
+      "turn_id": "30000000-0000-4000-8000-000000000001",
+      "owner_pid": 11
+    },
+    "ok": true,
+    "expect_owner": 11,
+    "cancelled": false,
+    "released": false,
+    "turn_id": "30000000-0000-4000-8000-000000000001",
+    "workload_pid": 0,
+    "holder_pid": 11,
+    "expect_workload": null,
+    "expect_holder": 12
+  },
+  {
+    "name": "finish wrong turn",
+    "kind": "finish",
+    "task": "20000000-0000-4000-8000-000000000001",
+    "id": "10000000-0000-4000-8000-000000000001",
+    "owner_pid": 0,
+    "row": {
+      "id": "10000000-0000-4000-8000-000000000001",
+      "task": "20000000-0000-4000-8000-000000000001",
+      "purpose": "fixture",
+      "resources": {
+        "native_builds": 1
+      },
+      "holder_pid": 11,
+      "daemon_pid": 12,
+      "requested_at": 1,
+      "deadline": 18446744073709551615,
+      "granted_at": 1,
+      "cancelled": false,
+      "released": false,
+      "turn_id": "30000000-0000-4000-8000-000000000001",
+      "owner_pid": 11
+    },
+    "ok": false,
+    "expect_owner": 11,
+    "cancelled": false,
+    "released": false,
+    "turn_id": "30000000-0000-4000-8000-000000000002",
+    "workload_pid": 0,
+    "holder_pid": 11,
+    "expect_workload": null,
+    "expect_holder": 11
+  },
+  {
+    "name": "finish live workload",
+    "kind": "finish",
+    "task": "20000000-0000-4000-8000-000000000001",
+    "id": "10000000-0000-4000-8000-000000000001",
+    "owner_pid": 0,
+    "row": {
+      "id": "10000000-0000-4000-8000-000000000001",
+      "task": "20000000-0000-4000-8000-000000000001",
+      "purpose": "fixture",
+      "resources": {
+        "native_builds": 1
+      },
+      "holder_pid": 11,
+      "daemon_pid": 12,
+      "requested_at": 1,
+      "deadline": 18446744073709551615,
+      "granted_at": 1,
+      "cancelled": false,
+      "released": false,
+      "turn_id": "30000000-0000-4000-8000-000000000001",
+      "owner_pid": 11,
+      "workload_pid": 13
+    },
+    "ok": false,
+    "expect_owner": 11,
+    "cancelled": false,
+    "released": false,
+    "turn_id": "30000000-0000-4000-8000-000000000001",
+    "workload_pid": 0,
+    "holder_pid": 11,
+    "expect_workload": null,
+    "expect_holder": 11
   }
 ]

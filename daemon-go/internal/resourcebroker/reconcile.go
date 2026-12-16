@@ -7,6 +7,7 @@ import "strings"
 type processState interface {
 	alive(uint32) bool
 	groupAlive(uint32) bool
+	startTime(uint32) (uint64, bool)
 	reap(*reservation, uint32, uint64)
 }
 

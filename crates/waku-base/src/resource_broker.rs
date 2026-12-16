@@ -1636,6 +1636,13 @@ mod tests {
             expect_owner: Option<u32>,
             cancelled: bool,
             released: bool,
+            turn_id: Option<Uuid>,
+            #[serde(default)]
+            workload_pid: u32,
+            #[serde(default)]
+            holder_pid: u32,
+            expect_workload: Option<u32>,
+            expect_holder: u32,
         }
         let fixtures: Vec<Fixture> = serde_json::from_str(include_str!(
             "../../../daemon-go/internal/resourcebroker/testdata/operations.json"
@@ -1644,6 +1651,7 @@ mod tests {
         let pid = |value| match value {
             11 => std::process::id(),
             12 => i32::MAX as u32,
+            13 => unsafe { libc::getpgrp() as u32 },
             _ => value,
         };
         for fixture in fixtures {
@@ -1651,6 +1659,8 @@ mod tests {
             let mut row = fixture.row;
             row.holder_pid = pid(row.holder_pid);
             row.daemon_pid = pid(row.daemon_pid);
+            row.owner_pid = row.owner_pid.map(pid);
+            row.workload_pid = row.workload_pid.map(pid);
             let operation = match fixture.kind.as_str() {
                 "status" => ResourceOperation::Status {
                     id: Some(fixture.id),
@@ -1662,6 +1672,14 @@ mod tests {
                 },
                 "release" => ResourceOperation::Release { id: fixture.id },
                 "cancel" => ResourceOperation::Cancel { id: fixture.id },
+                "attach" => ResourceOperation::Attach {
+                    id: fixture.id,
+                    workload_pid: pid(fixture.workload_pid),
+                },
+                "finish" => ResourceOperation::Finish {
+                    id: fixture.id,
+                    holder_pid: pid(fixture.holder_pid),
+                },
                 _ => panic!("unknown operation"),
             };
             fs::create_dir_all(&h.broker.root).unwrap();
@@ -1673,9 +1691,13 @@ mod tests {
                 .unwrap(),
             )
             .unwrap();
-            let result = h
-                .broker
-                .transaction(fixture.task, operation, Observation::default());
+            let result = h.broker.reconcile(
+                fixture.task,
+                operation,
+                None,
+                fixture.turn_id,
+                Observation::default(),
+            );
             assert_eq!(result.is_ok(), fixture.ok, "{}", fixture.name);
             if let Ok(status) = result {
                 assert_eq!(status.reservations.len(), 1, "{}", fixture.name);
@@ -1688,6 +1710,46 @@ mod tests {
                 );
                 assert_eq!(row.cancelled, fixture.cancelled, "{}", fixture.name);
                 assert_eq!(row.released, fixture.released, "{}", fixture.name);
+                assert_eq!(
+                    row.holder_pid,
+                    pid(fixture.expect_holder),
+                    "{}",
+                    fixture.name
+                );
+                assert_eq!(
+                    row.workload_pid,
+                    fixture.expect_workload.map(pid),
+                    "{}",
+                    fixture.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn go_broker_resource_validation_compatibility_fixtures() {
+        #[derive(Deserialize)]
+        struct Fixture {
+            name: String,
+            input: ResourceSet,
+            policy: ResourcePolicy,
+            allow_empty: bool,
+            valid: bool,
+            expected: ResourceSet,
+        }
+        let fixtures: Vec<Fixture> = serde_json::from_str(include_str!(
+            "../../../daemon-go/internal/resourcebroker/testdata/resource_validation.json"
+        ))
+        .unwrap();
+        for mut fixture in fixtures {
+            let result = if fixture.allow_empty {
+                validate_set(&mut fixture.input, &fixture.policy)
+            } else {
+                validate(&mut fixture.input, &fixture.policy)
+            };
+            assert_eq!(result.is_ok(), fixture.valid, "{}", fixture.name);
+            if fixture.valid {
+                assert_eq!(fixture.input, fixture.expected, "{}", fixture.name);
             }
         }
     }

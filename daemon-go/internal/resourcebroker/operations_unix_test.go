@@ -13,6 +13,7 @@ type handoffProcesses map[uint32]bool
 
 func (p handoffProcesses) alive(pid uint32) bool           { return p[pid] }
 func (handoffProcesses) groupAlive(uint32) bool            { return false }
+func (handoffProcesses) startTime(uint32) (uint64, bool)   { return 0, false }
 func (handoffProcesses) reap(*reservation, uint32, uint64) {}
 
 func TestReanchoredReservationSurvivesDaemonReplacement(t *testing.T) {
@@ -58,16 +59,21 @@ func TestReanchoredReservationSurvivesDaemonReplacement(t *testing.T) {
 
 func TestOperationsCompatibility(t *testing.T) {
 	var cases []struct {
-		Name        string          `json:"name"`
-		Kind        string          `json:"kind"`
-		Task        string          `json:"task"`
-		ID          string          `json:"id"`
-		Owner       uint32          `json:"owner_pid"`
-		Row         json.RawMessage `json:"row"`
-		OK          bool            `json:"ok"`
-		ExpectOwner *uint32         `json:"expect_owner"`
-		Cancelled   bool            `json:"cancelled"`
-		Released    bool            `json:"released"`
+		Name           string          `json:"name"`
+		Kind           string          `json:"kind"`
+		Task           string          `json:"task"`
+		ID             string          `json:"id"`
+		Owner          uint32          `json:"owner_pid"`
+		Row            json.RawMessage `json:"row"`
+		OK             bool            `json:"ok"`
+		ExpectOwner    *uint32         `json:"expect_owner"`
+		Cancelled      bool            `json:"cancelled"`
+		Released       bool            `json:"released"`
+		TurnID         *string         `json:"turn_id"`
+		WorkloadPID    uint32          `json:"workload_pid"`
+		HolderPID      uint32          `json:"holder_pid"`
+		ExpectWorkload *uint32         `json:"expect_workload"`
+		ExpectHolder   uint32          `json:"expect_holder"`
 	}
 	data, err := os.ReadFile("testdata/operations.json")
 	if err != nil {
@@ -76,7 +82,7 @@ func TestOperationsCompatibility(t *testing.T) {
 	if err = json.Unmarshal(data, &cases); err != nil {
 		t.Fatal(err)
 	}
-	kinds := map[string]operationKind{"status": operationStatus, "lease_status": operationLeaseStatus, "reanchor": operationReanchor, "release": operationRelease, "cancel": operationCancel}
+	kinds := map[string]operationKind{"status": operationStatus, "lease_status": operationLeaseStatus, "reanchor": operationReanchor, "release": operationRelease, "cancel": operationCancel, "attach": operationAttach, "finish": operationFinish}
 	for _, c := range cases {
 		t.Run(c.Name, func(t *testing.T) {
 			root := t.TempDir()
@@ -89,7 +95,11 @@ func TestOperationsCompatibility(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			rows, opErr := reconcileLedgerOperation(ledger, observation{}, 100, fixtureProcesses{}, brokerOperation{kind: kinds[c.Kind], task: c.Task, id: c.ID, ownerPID: c.Owner})
+			turn := ""
+			if c.TurnID != nil {
+				turn = *c.TurnID
+			}
+			rows, opErr := reconcileLedgerOperation(ledger, observation{}, 100, fixtureProcesses{}, brokerOperation{kind: kinds[c.Kind], task: c.Task, id: c.ID, ownerPID: c.Owner, turnID: turn, workloadPID: c.WorkloadPID, holderPID: c.HolderPID})
 			if err = ledger.close(); err != nil {
 				t.Fatal(err)
 			}
@@ -106,6 +116,9 @@ func TestOperationsCompatibility(t *testing.T) {
 			if len(rows) != 1 || rows[0].Cancelled != c.Cancelled || rows[0].Released != c.Released || (rows[0].OwnerPID == nil) != (c.ExpectOwner == nil) || (c.ExpectOwner != nil && *rows[0].OwnerPID != *c.ExpectOwner) {
 				t.Fatalf("wrong result: %+v", rows)
 			}
+			if rows[0].HolderPID != c.ExpectHolder || (rows[0].WorkloadPID == nil) != (c.ExpectWorkload == nil) || (c.ExpectWorkload != nil && *rows[0].WorkloadPID != *c.ExpectWorkload) {
+				t.Fatalf("wrong workload result: %+v", rows[0])
+			}
 			reopened, err := openLedger(root)
 			if err != nil {
 				t.Fatal(err)
@@ -115,12 +128,18 @@ func TestOperationsCompatibility(t *testing.T) {
 				Owner     *uint32 `json:"owner_pid"`
 				Cancelled bool    `json:"cancelled"`
 				Released  bool    `json:"released"`
+				Holder    uint32  `json:"holder_pid"`
+				Workload  *uint32 `json:"workload_pid"`
+				Started   *uint64 `json:"workload_started"`
 			}
 			if err = json.Unmarshal(reopened.fields["reservations"], &persisted); err != nil || len(persisted) != 1 {
 				t.Fatal("invalid persisted rows")
 			}
 			if persisted[0].Cancelled != c.Cancelled || persisted[0].Released != c.Released || (persisted[0].Owner == nil) != (c.ExpectOwner == nil) || (c.ExpectOwner != nil && *persisted[0].Owner != *c.ExpectOwner) {
 				t.Fatalf("wrong persisted result: %+v", persisted)
+			}
+			if persisted[0].Holder != c.ExpectHolder || (persisted[0].Workload == nil) != (c.ExpectWorkload == nil) || (c.ExpectWorkload != nil && (*persisted[0].Workload != *c.ExpectWorkload || persisted[0].Started == nil || *persisted[0].Started != 1234)) {
+				t.Fatalf("wrong persisted workload: %+v", persisted[0])
 			}
 		})
 	}
