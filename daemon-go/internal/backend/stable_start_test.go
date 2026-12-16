@@ -1,7 +1,12 @@
 package backend
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
+	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 	"testing"
 )
 
@@ -23,5 +28,24 @@ func TestStableStartRejectsUnsupportedOrMalformedWireOptions(t *testing.T) {
 		if (err == nil) != tc.valid {
 			t.Fatalf("%s: %v", tc.raw, err)
 		}
+	}
+}
+
+func TestStableStartChecksIntegrationBeforeHostAdmission(t *testing.T) {
+	ctx := context.Background()
+	hub, err := transport.NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked := errors.New("synthetic integration gate")
+	backend := &StableRuntimeBackend{Hub: hub, Start: &StableStartConfig{Manager: &storage.StableRuntimeManager{}, Root: "synthetic", Credential: "synthetic", Context: ctx, OnExit: func(string, string, RuntimePumpExit) {}, ValidateLaunch: func(provider string) error {
+		if provider != "codex" {
+			t.Error("unexpected provider")
+		}
+		return blocked
+	}}}
+	req := transport.Request{SessionID: "00000000-0000-4000-8000-000000000001", RuntimeID: "00000000-0000-4000-8000-000000000002", Command: json.RawMessage(`{"type":"start","options":{"provider":"codex","binary":"fixture","cwd":"/nonexistent-fixture","mode":"ask","computerUseEnabled":false}}`)}
+	if _, err := backend.handleStart(ctx, req, ""); !errors.Is(err, blocked) {
+		t.Fatal("unsupported integration was not fenced before admission")
 	}
 }

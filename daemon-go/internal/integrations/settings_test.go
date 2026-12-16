@@ -22,3 +22,21 @@ func TestSettingsResolverUsesLatestSettingsAndCatalogPrecedence(t *testing.T) {
 		t.Fatal("resolver retained stale settings")
 	}
 }
+
+func TestStableRuntimeLaunchFencesEnabledProviderIntegrations(t *testing.T) {
+	for _, tc := range []struct {
+		document, provider string
+		blocked            bool
+	}{
+		{`{"integrations_enabled":true,"integrations":[{"id":"x","variantId":"v","providers":["codex"]}]}`, "codex", true},
+		{`{"integrations_enabled":true,"mcp_servers":[{"id":"x","transport":"stdio","command":"fixture","providers":["devin"]}]}`, "devin", true},
+		{`{"integrations_enabled":true,"mcp_servers":[{"id":"x","transport":"http","url":"https://example.invalid","providers":["claude"]}]}`, "codex", false},
+		{`{"integrations_enabled":false,"mcp_servers":[{"id":"x","transport":"stdio","command":"fixture","providers":["codex"]}]}`, "codex", false},
+		{`invalid`, "codex", true},
+	} {
+		err := ValidateStableRuntimeLaunch([]byte(tc.document), tc.provider)
+		if (err != nil) != tc.blocked {
+			t.Fatal("unexpected runtime integration gate")
+		}
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 )
@@ -47,4 +48,32 @@ func SettingsResolver(snapshot func() []byte, catalog func(storage.IntegrationSe
 		}
 		return nil, nil
 	}
+}
+
+// ValidateStableRuntimeLaunch fences a provider whose enabled integration
+// settings require MCP delivery. The current stable adapters reject MCP launch
+// fields, so admission or reattachment cannot yet preserve those settings.
+func ValidateStableRuntimeLaunch(snapshot []byte, provider string) error {
+	var settings *struct {
+		Enabled      bool                         `json:"integrations_enabled"`
+		Integrations []storage.IntegrationSetting `json:"integrations"`
+		Servers      []storage.MCPServerSetting   `json:"mcp_servers"`
+	}
+	if json.Unmarshal(snapshot, &settings) != nil || settings == nil {
+		return errors.New("invalid integration settings")
+	}
+	if !settings.Enabled {
+		return nil
+	}
+	for _, item := range settings.Integrations {
+		if slices.Contains(item.Providers, provider) {
+			return errors.New("stable runtime integration delivery is not yet supported")
+		}
+	}
+	for _, server := range settings.Servers {
+		if slices.Contains(server.Providers, provider) {
+			return errors.New("stable runtime integration delivery is not yet supported")
+		}
+	}
+	return nil
 }

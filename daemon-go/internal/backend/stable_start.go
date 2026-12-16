@@ -22,6 +22,7 @@ type StableStartConfig struct {
 	Hello            runtimeipc.ClientHello
 	Context          context.Context
 	OnExit           func(taskID, runtimeID string, exit RuntimePumpExit)
+	ValidateLaunch   func(provider string) error
 }
 
 func (b *StableRuntimeBackend) ManagesRuntimeStart() bool {
@@ -123,6 +124,12 @@ func (b *StableRuntimeBackend) handleStart(ctx context.Context, request transpor
 	if err != nil {
 		return nil, err
 	}
+	if cfg.ValidateLaunch != nil {
+		if err := cfg.ValidateLaunch(opts.Provider); err != nil {
+			return nil, err
+		}
+	}
+
 	info, err := os.Stat(opts.CWD)
 	if err != nil || !info.IsDir() {
 		return nil, errors.New("the task's working directory does not exist: " + opts.CWD)

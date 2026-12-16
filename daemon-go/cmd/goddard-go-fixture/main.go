@@ -249,8 +249,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	if *runtimeRoot != "" {
 		manager := storage.NewStableRuntimeManager(live, &runtimeipc.ControllerRegistry{})
+		var validateLaunch func(string) error
+		if settingsOwner != nil {
+			validateLaunch = func(provider string) error {
+				return integrations.ValidateStableRuntimeLaunch(settingsOwner.Get(), provider)
+			}
+		}
 		stableBackend.Start = &backend.StableStartConfig{
-			Manager: manager, Root: *runtimeRoot, Credential: runtimeCredential,
+			Manager: manager, Root: *runtimeRoot, Credential: runtimeCredential, ValidateLaunch: validateLaunch,
 			Hello: runtimeipc.CurrentHello(), Context: runtimeCtx,
 			OnExit: func(_, _ string, exit backend.RuntimePumpExit) {
 				if exit.Err != nil && runtimeCtx.Err() == nil {
