@@ -34,17 +34,17 @@ func IngressResourceLease(ctx context.Context, manager *StableRuntimeManager, ta
 	return lease.owner, lease.anchor, lease.prepare, true
 }
 
-func (m *StableRuntimeManager) holdIngressResource(ctx context.Context, controller *runtimeipc.SharedController, task, runtime, request string, session runtimeipc.SessionRef, run func(context.Context, runtimeipc.ForwardedRequest) json.RawMessage) (func(context.Context, runtimeipc.ForwardedRequest) json.RawMessage, func(), bool) {
+func (m *StableRuntimeManager) holdIngressResource(ctx context.Context, controller *runtimeipc.SharedController, task, runtime, request string, session runtimeipc.SessionRef, run func(context.Context, runtimeipc.ForwardedRequest) json.RawMessage) (func(context.Context, runtimeipc.ForwardedRequest) json.RawMessage, func(), error) {
 	request, err := wireuuid.Normalize(request)
 	if err != nil {
-		return nil, nil, false
+		return nil, nil, err
 	}
 	owner, anchor, prepare, release, err := m.leaseResourceOwner(ctx, task, runtime, &session, controller, true)
 	if err != nil {
-		return nil, nil, false
+		return nil, nil, err
 	}
 	lease := &ingressResourceLease{manager: m, task: task, runtime: runtime, request: request, owner: owner, anchor: anchor, prepare: prepare}
 	return func(ctx context.Context, req runtimeipc.ForwardedRequest) json.RawMessage {
 		return run(context.WithValue(ctx, ingressResourceKey{}, lease), req)
-	}, release, true
+	}, release, nil
 }

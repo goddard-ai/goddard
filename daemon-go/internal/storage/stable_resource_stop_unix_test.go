@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -302,10 +303,32 @@ func TestManagedResourceLifecycleRecoversStopBeforeServing(t *testing.T) {
 		}
 		return json.RawMessage(`{"outcome":"completed","result":null}`)
 	})
-	request := runtimeipc.ForwardedRequest{RequestID: requestID, Session: ref, Subject: json.RawMessage(`{"type":"agentResources","operation":{"action":"acquire"}}`)}
-	if _, done, ok := manager.holdIngressResource(ctx, &runtimeipc.SharedController{}, row.SessionID, runtimeID, requestID, ref, func(context.Context, runtimeipc.ForwardedRequest) json.RawMessage { return nil }); ok {
-		done()
-		t.Fatal("foreign controller acquired ingress resource lease")
+	request := runtimeipc.ForwardedRequest{RequestID: requestID, Session: ref, Class: "cli", Subject: json.RawMessage(`{"type":"agentResources","operation":{"action":"acquire","resources":{"native_builds":1},"purpose":"test","holder_pid":1}}`)}
+	if _, err = conn.ExecContext(ctx, `UPDATE go_stable_resource_turns SET phase='invalid' WHERE task_id=?`, row.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	failedRequest := request
+	failedRequest.RequestID = "80000000-0000-4000-8000-000000000004"
+	task, session, failure, releaseFailure := route(ctx, failedRequest, false)
+	if failure == nil || releaseFailure == nil {
+		t.Fatal("persistent preflight error was silently deferred")
+	}
+	outcome := ServeStableIngress(ctx, db, task, session, failedRequest, 42, failure)
+	releaseFailure()
+	if !strings.Contains(string(outcome), `"outcome":"failed"`) || !strings.Contains(string(outcome), "resource preflight requires reconciliation") {
+		t.Fatalf("preflight failure: %s", outcome)
+	}
+	if _, err = conn.ExecContext(ctx, `UPDATE go_stable_resource_turns SET phase='open' WHERE task_id=?`, row.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	if replay := ServeStableIngress(ctx, db, task, session, failedRequest, 43, func(context.Context, runtimeipc.ForwardedRequest) json.RawMessage {
+		t.Fatal("failed preflight was reexecuted")
+		return nil
+	}); string(replay) != string(outcome) {
+		t.Fatalf("preflight failure replay: %s", replay)
+	}
+	if _, _, err := manager.holdIngressResource(ctx, &runtimeipc.SharedController{}, row.SessionID, runtimeID, requestID, ref, func(context.Context, runtimeipc.ForwardedRequest) json.RawMessage { return nil }); !errors.Is(err, errIngressResourceDeferred) {
+		t.Fatalf("foreign controller was not deferred: %v", err)
 	}
 	_, _, run, releaseRoute := route(ctx, request, false)
 	if run == nil || releaseRoute == nil {
@@ -371,9 +394,8 @@ func TestManagedResourceLifecycleRecoversStopBeforeServing(t *testing.T) {
 		t.Fatal(err)
 	}
 	managed.attachment.gate.active = "50000000-0000-4000-8000-000000000003"
-	if _, release, ok := manager.holdIngressResource(ctx, controller, row.SessionID, runtimeID, "80000000-0000-4000-8000-000000000003", ref, func(context.Context, runtimeipc.ForwardedRequest) json.RawMessage { return nil }); ok {
-		release()
-		t.Fatal("preflight accepted an unobserved active turn")
+	if _, _, err := manager.holdIngressResource(ctx, controller, row.SessionID, runtimeID, "80000000-0000-4000-8000-000000000003", ref, func(context.Context, runtimeipc.ForwardedRequest) json.RawMessage { return nil }); !errors.Is(err, errIngressResourceDeferred) {
+		t.Fatalf("unobserved active turn was not deferred: %v", err)
 	}
 	_, _, earlyPrepare, earlyRelease, err := manager.LeaseResourceOwner(ctx, row.SessionID, runtimeID)
 	if err != nil {

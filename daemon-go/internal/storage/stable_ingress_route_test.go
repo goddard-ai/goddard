@@ -52,8 +52,14 @@ func TestIngressRouteRequiresCurrentControllerAndGeneration(t *testing.T) {
 		release()
 	}
 	a.resourceObservedTurn = turn
-	if _, _, run, _ := route(context.Background(), acquire, false); run != nil {
-		t.Fatal("unusable resource owner was routed")
+	if _, _, run, release := route(context.Background(), acquire, false); run == nil || release == nil {
+		t.Fatal("unusable resource owner did not report a failure")
+	} else {
+		outcome := run(context.Background(), acquire)
+		release()
+		if string(outcome) != `{"detail":"resource preflight requires reconciliation","outcome":"failed"}` {
+			t.Fatalf("unexpected preflight failure: %s", outcome)
+		}
 	}
 	a.attachment.gate.active = ""
 	a.resourceOwner = nil

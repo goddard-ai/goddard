@@ -270,6 +270,21 @@ func TestStableIngressCLIThroughGoScratch(t *testing.T) {
 		}
 		return out
 	}
+	if _, err = db.ExecContext(ctx, `UPDATE go_stable_resource_turns SET phase='invalid' WHERE task_id=?`, fixtureID); err != nil {
+		t.Fatal(err)
+	}
+	failedCLI := exec.CommandContext(ctx, filepath.Join(launch.Agent.CLIDir, "goddard-agent"), "resource", "acquire", "--json", `{"resources":{"native_builds":1},"purpose":"fixture","wait_seconds":2}`, "--output", "json")
+	failedCLI.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + cliHome, "GODDARD_RUNTIME_INGRESS=" + launch.Agent.Env["GODDARD_RUNTIME_INGRESS"], "GODDARD_TASK_ID=" + fixtureID, "GODDARD_RUNTIME_REQUEST_ID=10000000-0000-4000-8000-000000000024"}
+	if out, e := failedCLI.CombinedOutput(); e == nil || !strings.Contains(string(out), "resource preflight requires reconciliation") {
+		t.Fatalf("persistent preflight failure was not reported: %s %v", out, e)
+	}
+	if _, err = db.ExecContext(ctx, `UPDATE go_stable_resource_turns SET phase='idle' WHERE task_id=?`, fixtureID); err != nil {
+		t.Fatal(err)
+	}
+	statusBefore, err := broker.Operate(fixtureID, "", resourcebroker.Operation{Action: "status"})
+	if err != nil || len(statusBefore.Reservations) != 0 {
+		t.Fatalf("failed preflight acquired a reservation: %+v %v", statusBefore, err)
+	}
 	acquired := resourceCLI("10000000-0000-4000-8000-000000000021", "resource", "acquire", "--json", `{"resources":{"native_builds":1},"purpose":"fixture","wait_seconds":2}`, "--output", "json")
 	var resource struct {
 		ID       string `json:"id"`

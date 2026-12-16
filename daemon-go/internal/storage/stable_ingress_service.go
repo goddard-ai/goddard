@@ -28,6 +28,8 @@ type stableIngressWorker struct {
 	session runtimeipc.SessionRef
 }
 
+var errIngressResourceDeferred = errors.New("resource ingress is temporarily unavailable")
+
 // Both helpers require the manager lock and the attachment lock.
 func (m *StableRuntimeManager) indexIngressLocked(a *ManagedStableAttachment) {
 	if m.ingressRoutes == nil {
@@ -188,9 +190,14 @@ func (m *StableRuntimeManager) IngressRoute(controller *runtimeipc.SharedControl
 			return execute(ctx, task, selectedRuntime, forwarded)
 		}
 		if resourceAcquire && !replay {
-			wrapped, release, ok := m.holdIngressResource(ctx, controller, task, selectedRuntime, request.RequestID, selectedRef, run)
-			if !ok {
+			wrapped, release, err := m.holdIngressResource(ctx, controller, task, selectedRuntime, request.RequestID, selectedRef, run)
+			if errors.Is(err, errIngressResourceDeferred) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return "", runtimeipc.SessionRef{}, nil, nil
+			}
+			if err != nil {
+				return task, selectedRef, func(context.Context, runtimeipc.ForwardedRequest) json.RawMessage {
+					return ingressOutcome("failed", "resource preflight requires reconciliation")
+				}, func() { _ = selected }
 			}
 			return task, selectedRef, wrapped, release
 		}

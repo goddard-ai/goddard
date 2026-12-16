@@ -106,11 +106,14 @@ func (m *StableRuntimeManager) leaseResourceOwner(ctx context.Context, taskID, r
 	a := m.attachments[task]
 	m.mu.Unlock()
 	if a == nil {
+		if try {
+			return nil, 0, nil, nil, errIngressResourceDeferred
+		}
 		return nil, 0, nil, nil, errors.New("resource owner is unavailable")
 	}
 	if try {
 		if !a.mu.TryLock() {
-			return nil, 0, nil, nil, errors.New("resource owner is busy")
+			return nil, 0, nil, nil, errIngressResourceDeferred
 		}
 	} else {
 		a.mu.Lock()
@@ -122,17 +125,29 @@ func (m *StableRuntimeManager) leaseResourceOwner(ctx context.Context, taskID, r
 	if err = ctx.Err(); err != nil {
 		return fail(err)
 	}
-	if a.closed || a.resourceRetired || a.manager != m || a.attachment == nil || a.ingressRuntime != runtime || a.resourceCleanup == nil || a.resourceCandidateCleanup == nil {
+	if a.closed || a.resourceRetired || a.manager != m || a.attachment == nil || a.ingressRuntime != runtime {
+		if try {
+			return fail(errIngressResourceDeferred)
+		}
 		return fail(errors.New("resource owner is unavailable"))
 	}
+	if a.resourceCleanup == nil || a.resourceCandidateCleanup == nil {
+		return fail(errors.New("resource cleanup is unavailable"))
+	}
 	if controller != nil && a.owner != controller {
-		return fail(errors.New("resource controller changed"))
+		return fail(errIngressResourceDeferred)
 	}
 	m.mu.Lock()
 	current := m.attachments[task] == a
 	m.mu.Unlock()
 	owner, ok := a.resourceOwner.(*resourcebroker.TurnOwner)
-	if !current || !ok || owner == nil || owner.TaskID() != task {
+	if !current {
+		if try {
+			return fail(errIngressResourceDeferred)
+		}
+		return fail(errors.New("resource owner was replaced"))
+	}
+	if !ok || owner == nil || owner.TaskID() != task {
 		return fail(errors.New("resource owner was replaced"))
 	}
 	if err = a.drainResourceLifecycleLocked(ctx); err != nil {
@@ -142,10 +157,13 @@ func (m *StableRuntimeManager) leaseResourceOwner(ctx context.Context, taskID, r
 	row, stopped, active := a.attachment.row, a.attachment.stopped || a.attachment.gate.terminated, a.attachment.gate.active
 	a.attachment.mu.Unlock()
 	if stopped {
+		if try {
+			return fail(errIngressResourceDeferred)
+		}
 		return fail(errors.New("stable runtime attachment is stopped"))
 	}
 	if session != nil && *session != (runtimeipc.SessionRef{SessionID: row.RuntimeSessionID, Generation: row.Generation}) {
-		return fail(errors.New("resource session changed"))
+		return fail(errIngressResourceDeferred)
 	}
 	conn, err := a.attachment.live.db.Conn(ctx)
 	if err != nil {
@@ -163,7 +181,7 @@ func (m *StableRuntimeManager) leaseResourceOwner(ctx context.Context, taskID, r
 	}
 	if try && active != "" && (state.Phase != "open" || state.TurnID != active) {
 		_ = conn.Close()
-		return fail(errors.New("resource turn requires reconciliation"))
+		return fail(errIngressResourceDeferred)
 	}
 	if state.StopTurnID != "" {
 		if phase == "idle" {
