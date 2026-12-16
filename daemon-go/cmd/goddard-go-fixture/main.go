@@ -1,0 +1,168 @@
+// Command goddard-go-fixture runs the incomplete Go daemon against explicitly
+// marked test data. It is not the desktop daemon or a shipping entry point.
+package main
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/backend"
+	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
+	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
+	_ "github.com/mattn/go-sqlite3"
+)
+
+const fixtureMarker = ".goddard-go-fixture"
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, os.Args[1:], os.Stdout, os.Stderr); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	flags := flag.NewFlagSet("goddard-go-fixture", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	fixtureDir := flags.String("fixture-dir", "", "marked fixture data directory")
+	migrationDir := flags.String("migration-dir", "", "repository SQL migrations directory")
+	defaultCWD := flags.String("default-cwd", "", "fixture default working directory")
+	projectlessRoot := flags.String("projectless-root", "", "fixture projectless workspace root")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 || *fixtureDir == "" || *migrationDir == "" {
+		return errors.New("fixture-dir and migration-dir are required")
+	}
+	root, err := filepath.Abs(*fixtureDir)
+	if err != nil {
+		return err
+	}
+	marker, err := os.Stat(filepath.Join(root, fixtureMarker))
+	if err != nil || !marker.Mode().IsRegular() {
+		return errors.New("fixture directory must contain a regular .goddard-go-fixture marker")
+	}
+	token, ok := os.LookupEnv("GODDARD_DAEMON_TOKEN")
+	if !ok || token == "" {
+		return errors.New("fixture daemon token is missing")
+	}
+	for _, key := range []string{"GODDARD_DAEMON_TOKEN", "GODDARD_AGENT_TOKEN", "GODDARD_TASK_ID", "GODDARD_DAEMON_ADDRESS"} {
+		_ = os.Unsetenv(key)
+	}
+	lock, err := storage.LockDataDirectory(root, func(format string, args ...any) { fmt.Fprintf(stderr, format+"\n", args...) })
+	if err != nil {
+		return err
+	}
+	if lock != nil {
+		defer lock.Close()
+	}
+	migrations, err := storage.LoadMigrations(os.DirFS(*migrationDir), ".")
+	if err != nil {
+		return err
+	}
+	uri := url.URL{Scheme: "file", Path: filepath.Join(root, "app.db")}
+	query := uri.Query()
+	query.Set("_journal_mode", "WAL")
+	query.Set("_busy_timeout", "5000")
+	uri.RawQuery = query.Encode()
+	db, err := sql.Open("sqlite3", uri.String())
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	if err := ensureFixtureNoBoss(ctx, db); err != nil {
+		return err
+	}
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	_, migrationErr := storage.ApplyMigrations(ctx, conn, migrations)
+	closeErr := conn.Close()
+	if migrationErr != nil {
+		return migrationErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	live, err := storage.LoadLiveSessions(ctx, db)
+	if err != nil {
+		return err
+	}
+	cwd := *defaultCWD
+	if cwd == "" {
+		cwd, err = os.Getwd()
+		if err != nil {
+			return err
+		}
+	}
+	var projectless *string
+	if *projectlessRoot != "" {
+		projectless = projectlessRoot
+	}
+	// A marked fixture explicitly has no Boss state or retention side effects.
+	boss := func(context.Context) (backend.BossCatalogView, error) { return backend.BossCatalogView{}, nil }
+	projection := backend.BossProjection(func(context.Context, string) (*backend.EmployeeSelection, error) { return nil, nil })
+	hydration := &backend.HydrationBackend{Sessions: live, Projection: projection}
+	source := &backend.LiveCatalogSource{Sessions: live, Boss: boss, DefaultCWD: cwd, ProjectlessRoot: projectless}
+	catalog := &backend.CatalogBackend{Prepare: func(context.Context) error { return nil }, Snapshot: source.Snapshot, Fallback: hydration}
+	hub, err := transport.NewHub()
+	if err != nil {
+		return err
+	}
+	dispatcher := &transport.Dispatcher{Hub: hub, Cache: &transport.ResponseCache{}, Backend: catalog}
+	connection := &transport.ExperimentalConnection{Dispatcher: dispatcher, Runtime: transport.NewRuntimeQueues(dispatcher)}
+	handler := &transport.Server{ProtocolVersion: 21, PrimaryToken: token, Capabilities: transport.HelloCapabilities{DaemonVersion: "go-fixture"}, Pair: func(context.Context, string) transport.PairDecision {
+		return transport.PairDecision{DeclineMessage: "fixture pairing is unavailable"}
+	}, Handle: connection.Handle}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
+	server := &http.Server{Handler: handler}
+	if err := json.NewEncoder(stdout).Encode(map[string]any{"address": listener.Addr().String(), "protocolVersion": 21, "pid": os.Getpid(), "experimental": true}); err != nil {
+		return err
+	}
+	go func() { <-ctx.Done(); _ = server.Close() }()
+	if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+// The fixture does not implement Boss loading. Refuse such databases rather
+// than silently returning an incomplete catalog or employee projection.
+func ensureFixtureNoBoss(ctx context.Context, db *sql.DB) error {
+	for _, table := range []string{"boss_coordinator", "boss_records"} {
+		var exists bool
+		if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?)`, table).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			continue
+		}
+		var hasRows bool
+		if err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM "+table+")").Scan(&hasRows); err != nil {
+			return err
+		}
+		if hasRows {
+			return errors.New("fixture daemon does not support stored Boss state")
+		}
+	}
+	return nil
+}
