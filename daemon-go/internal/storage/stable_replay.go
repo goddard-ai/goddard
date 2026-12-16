@@ -65,6 +65,10 @@ func applyStablePage(ctx context.Context, conn *sql.Conn, host StableAcknowledge
 	if last == row.AppliedSeq {
 		return result, nil
 	}
+	lifecycle, err := stableResourceLifecycle(page.Events)
+	if err != nil {
+		return result, err
+	}
 	applying, err := BeginStableCheckpoint(ctx, conn, row)
 	if err != nil {
 		return result, err
@@ -73,7 +77,7 @@ func applyStablePage(ctx context.Context, conn *sql.Conn, host StableAcknowledge
 	if err != nil {
 		return result, err
 	}
-	baseline, err := commitStableCheckpoint(ctx, conn, applying, last, write)
+	baseline, err := commitStableCheckpoint(ctx, conn, applying, last, write, lifecycle)
 	if err != nil {
 		return result, err
 	}

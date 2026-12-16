@@ -137,7 +137,7 @@ func CommitStableCheckpoint(ctx context.Context, conn *sql.Conn, applying Stable
 	return err
 }
 
-func commitStableCheckpoint(ctx context.Context, conn *sql.Conn, applying StableLink, sequence uint64, write *ExistingSessionWrite) (*SessionWriteBaseline, error) {
+func commitStableCheckpoint(ctx context.Context, conn *sql.Conn, applying StableLink, sequence uint64, write *ExistingSessionWrite, lifecycle ...[]StableResourceLifecycleEvent) (*SessionWriteBaseline, error) {
 	row, err := applying.normalized()
 	if err != nil {
 		return nil, err
@@ -153,6 +153,16 @@ func commitStableCheckpoint(ctx context.Context, conn *sql.Conn, applying Stable
 	}
 	defer conn.ExecContext(context.Background(), "ROLLBACK")
 	if err = write.Write(ctx, conn); err != nil {
+		return nil, err
+	}
+	var events []StableResourceLifecycleEvent
+	if len(lifecycle) > 0 {
+		events = lifecycle[0]
+	}
+	if len(lifecycle) > 1 {
+		return nil, errors.New("invalid resource lifecycle batch")
+	}
+	if err = appendStableResourceLifecycle(ctx, conn, row, len(lifecycle) == 1, events); err != nil {
 		return nil, err
 	}
 	if err = updateStableLink(ctx, conn, row, "live", sequence); err != nil {
