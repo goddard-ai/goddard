@@ -1350,6 +1350,14 @@ func TestRustReloadsGoSubmittedPrompt(t *testing.T) {
 	if err = live.RecordPromptSubmitted(ctx, fixtureID, prompt, 100, 100000); err != nil {
 		t.Fatal(err)
 	}
+	// The experimental Go table must not prevent the older Rust daemon from
+	// opening the database or erase an intent it does not yet understand.
+	if _, err = db.ExecContext(ctx, `CREATE TABLE go_stable_submission_intents (submit_command_id TEXT PRIMARY KEY, permit_command_id TEXT NOT NULL UNIQUE, task_id TEXT NOT NULL, runtime_instance TEXT NOT NULL, runtime_session_id TEXT NOT NULL, generation INTEGER NOT NULL, message_id TEXT NOT NULL, submission_json TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('attempting','recorded')), receipt_json TEXT, UNIQUE(task_id,message_id))`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.ExecContext(ctx, `INSERT INTO go_stable_submission_intents VALUES(?,?,?,?,?,?,?,?,'attempting',NULL)`, "command", "permit", fixtureID, "instance", "runtime", 1, messageID, `{}`); err != nil {
+		t.Fatal(err)
+	}
 	if err = db.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -1399,5 +1407,14 @@ func TestRustReloadsGoSubmittedPrompt(t *testing.T) {
 	}
 	if queued, ok := session["queued_messages"].([]any); ok && len(queued) != 0 {
 		t.Fatalf("Rust read consumed queue: %+v", queued)
+	}
+	checkDB, err := sql.Open("sqlite3", filepath.Join(root, "app.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer checkDB.Close()
+	var count int
+	if err = checkDB.QueryRowContext(ctx, `SELECT count(*) FROM go_stable_submission_intents WHERE submit_command_id='command'`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("Rust did not preserve intent table: count=%d err=%v", count, err)
 	}
 }

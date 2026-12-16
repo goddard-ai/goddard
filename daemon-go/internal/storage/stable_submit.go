@@ -10,11 +10,8 @@ import (
 )
 
 // StableSubmission identifies a previously persisted prompt and the exact
-// provider delivery. Before calling SubmitSavedPrompt, the lifecycle owner
-// must durably retain this entire value, including both command IDs and input.
-// Command IDs must be unique across the host, and any earlier attempt must be
-// reconciled instead of receiving new IDs after a crash.
-// The Go daemon does not yet provide that durable intent owner.
+// provider delivery. Command IDs must be unique across the runtime host.
+// An earlier attempt must be reconciled rather than assigned new IDs.
 type StableSubmission struct {
 	MessageID, ProductTurnID         string
 	DeliveryID, RuntimeTurnID        string
@@ -23,8 +20,9 @@ type StableSubmission struct {
 }
 
 // SubmitSavedPrompt sends a prompt already committed to the task transcript.
-// It does not record the prompt, publish client events, or persist the command
-// intent. The caller must own those steps and coordinate all task lifecycles.
+// It records the command intent before host contact. The caller must record
+// the prompt, publish client events and coordinate all task lifecycles. The
+// intent store is experimental and Rust does not reconcile its pending rows.
 // A cancellation in progress holds dispatch until its terminal event; an
 // unconfirmed command stops this attachment for explicit reconciliation.
 func (a *ManagedStableAttachment) SubmitSavedPrompt(ctx context.Context, submission StableSubmission) (runtimeipc.CommandReceipt, error) {
@@ -97,19 +95,22 @@ func (a *ManagedStableAttachment) SubmitSavedPrompt(ctx context.Context, submiss
 		attachment.stopped = true
 		return empty, err
 	}
-	stored, err := LoadStableLink(ctx, conn, a.taskID)
-	if err != nil {
+	if _, err = conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		_ = conn.Close()
 		attachment.stopped = true
 		return empty, err
 	}
+	defer func() { _, _ = conn.ExecContext(context.Background(), "ROLLBACK"); _ = conn.Close() }()
+	stored, err := LoadStableLink(ctx, conn, a.taskID)
+	if err != nil {
+		attachment.stopped = true
+		return empty, err
+	}
 	if stored == nil || *stored != attachment.row {
-		_ = conn.Close()
 		attachment.stopped = true
 		return empty, errors.New("stable runtime attachment owner changed")
 	}
 	currentBaseline, err := sessionBaselineInTransaction(ctx, conn, a.taskID)
-	_ = conn.Close()
 	if err != nil {
 		attachment.stopped = true
 		return empty, err
@@ -117,6 +118,13 @@ func (a *ManagedStableAttachment) SubmitSavedPrompt(ctx context.Context, submiss
 	if currentBaseline.digest != baseline.digest {
 		attachment.stopped = true
 		return empty, ErrSessionWriteConflict
+	}
+	if err = insertStableSubmissionIntent(ctx, conn, attachment.row, submission); err != nil {
+		return empty, err
+	}
+	if _, err = conn.ExecContext(ctx, "COMMIT"); err != nil {
+		attachment.stopped = true
+		return empty, err
 	}
 	if a.submissions == nil {
 		a.submissions = make(map[string]struct{})
@@ -151,11 +159,20 @@ func (a *ManagedStableAttachment) SubmitSavedPrompt(ctx context.Context, submiss
 		attachment.stopped = true
 		return empty, err
 	}
+	receivedID, idErr := wireuuid.Normalize(receipt.CommandID)
+	if idErr != nil || receivedID != submission.SubmitCommandID {
+		attachment.stopped = true
+		return empty, errors.New("runtime submission receipt identity mismatch")
+	}
 	fields, err := strictFields(receipt.Disposition, "state")
 	state := jsonString(fields["state"])
 	if err != nil || !oneOf(state, "recorded", "dispatchPending", "dispatchAttempted", "providerAccepted", "rejected", "terminal", "uncertain") || (!closed && state == "dispatchPending") {
 		attachment.stopped = true
 		return empty, errors.New("runtime submission outcome requires reconciliation")
+	}
+	if err = recordStableSubmissionReceipt(ctx, conn, a.taskID, submission.SubmitCommandID, receipt); err != nil {
+		attachment.stopped = true
+		return empty, err
 	}
 	return receipt, nil
 }

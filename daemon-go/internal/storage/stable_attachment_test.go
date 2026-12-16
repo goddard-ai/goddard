@@ -199,6 +199,7 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 	value["messages"] = []any{
 		map[string]any{"id": "10000000-0000-4000-8000-000000000014", "turn_id": "10000000-0000-4000-8000-000000000015", "role": "user", "content": "prompt", "created_at": 1, "streaming": false},
 		map[string]any{"id": "10000000-0000-4000-8000-000000000034", "turn_id": "10000000-0000-4000-8000-000000000015", "role": "user", "content": "held", "created_at": 1, "streaming": false},
+		map[string]any{"id": "10000000-0000-4000-8000-000000000040", "turn_id": "10000000-0000-4000-8000-000000000015", "role": "user", "content": "unconfirmed", "created_at": 1, "streaming": false},
 	}
 	value["turns"] = []any{map[string]any{"id": "10000000-0000-4000-8000-000000000015", "turn_count": 1, "status": "running", "started_at": 1}}
 	encoded, _ := json.Marshal(value)
@@ -262,9 +263,60 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 	if _, err = second.SubmitSavedPrompt(ctx, missing); err == nil {
 		t.Fatal("unsaved prompt reached dispatch")
 	}
-	start, err := second.SubmitSavedPrompt(ctx, StableSubmission{MessageID: "10000000-0000-4000-8000-000000000014", ProductTurnID: "10000000-0000-4000-8000-000000000015", DeliveryID: "10000000-0000-4000-8000-000000000027", RuntimeTurnID: hostTurn, PermitCommandID: "10000000-0000-4000-8000-000000000035", SubmitCommandID: "10000000-0000-4000-8000-000000000026", Input: "first"})
-	if err != nil || !strings.Contains(string(start.Disposition), `"state":"providerAccepted"`) {
-		t.Fatalf("submit before cancel: %s %v", start.Disposition, err)
+	if _, err = conn.ExecContext(ctx, stableIntentSchema); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.ExecContext(ctx, `CREATE TRIGGER fail_intent_insert BEFORE INSERT ON go_stable_submission_intents BEGIN SELECT RAISE(ABORT, 'injected intent failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	blocked := StableSubmission{MessageID: "10000000-0000-4000-8000-000000000014", ProductTurnID: "10000000-0000-4000-8000-000000000015", DeliveryID: "10000000-0000-4000-8000-000000000041", RuntimeTurnID: hostTurn, PermitCommandID: "10000000-0000-4000-8000-000000000042", SubmitCommandID: "10000000-0000-4000-8000-000000000043", Input: "blocked"}
+	if _, err = second.SubmitSavedPrompt(ctx, blocked); err == nil || !strings.Contains(err.Error(), "injected intent failure") {
+		t.Fatalf("intent failure: %v", err)
+	}
+	if _, err = conn.ExecContext(ctx, `DROP TRIGGER fail_intent_insert`); err != nil {
+		t.Fatal(err)
+	}
+	blockedStream, err := owner.OpenStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blockedReceipt, err := blockedStream.Command(ctx, blocked.SubmitCommandID)
+	_ = blockedStream.Close()
+	if err != nil || blockedReceipt != nil {
+		t.Fatalf("failed intent reached host: %+v %v", blockedReceipt, err)
+	}
+	if _, err = conn.ExecContext(ctx, `CREATE TRIGGER fail_intent_receipt BEFORE UPDATE ON go_stable_submission_intents BEGIN SELECT RAISE(ABORT, 'injected receipt failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	_, err = second.SubmitSavedPrompt(ctx, StableSubmission{MessageID: "10000000-0000-4000-8000-000000000014", ProductTurnID: "10000000-0000-4000-8000-000000000015", DeliveryID: "10000000-0000-4000-8000-000000000027", RuntimeTurnID: hostTurn, PermitCommandID: "10000000-0000-4000-8000-000000000035", SubmitCommandID: "10000000-0000-4000-8000-000000000026", Input: "first"})
+	if err == nil || !strings.Contains(err.Error(), "injected receipt failure") {
+		t.Fatalf("expected lost receipt write: %v", err)
+	}
+	intent, err := LoadStableSubmissionIntent(ctx, conn, columns.ID, "10000000-0000-4000-8000-000000000026")
+	if err != nil || intent == nil || intent.State != "attempting" || intent.Receipt != nil || intent.Submission.Input != "first" {
+		t.Fatalf("lost durable intent: %+v %v", intent, err)
+	}
+	if _, err = conn.ExecContext(ctx, `DROP TRIGGER fail_intent_receipt`); err != nil {
+		t.Fatal(err)
+	}
+	if err = second.Close(); err != nil {
+		t.Fatal(err)
+	}
+	second, err = manager.Reattach(ctx, columns.ID, root, identity.Controller, runtimeipc.CurrentHello())
+	if err != nil {
+		t.Fatal(err)
+	}
+	intent, err = second.ReconcileSubmission(ctx, "10000000-0000-4000-8000-000000000026")
+	if err != nil || intent == nil || intent.Receipt == nil || !strings.Contains(string(intent.Receipt.Disposition), `"state":"providerAccepted"`) {
+		t.Fatalf("recover original receipt: %+v %v", intent, err)
+	}
+	unconfirmed := StableSubmission{MessageID: "10000000-0000-4000-8000-000000000040", ProductTurnID: "10000000-0000-4000-8000-000000000015", DeliveryID: "10000000-0000-4000-8000-000000000044", RuntimeTurnID: "10000000-0000-4000-8000-000000000045", PermitCommandID: "10000000-0000-4000-8000-000000000046", SubmitCommandID: "10000000-0000-4000-8000-000000000047", Input: "unconfirmed"}
+	if err = insertStableSubmissionIntent(ctx, conn, *link, unconfirmed); err != nil {
+		t.Fatal(err)
+	}
+	unresolved, err := second.ReconcileSubmission(ctx, unconfirmed.SubmitCommandID)
+	if err != nil || unresolved == nil || unresolved.State != "attempting" || unresolved.Receipt != nil {
+		t.Fatalf("missing receipt was not left unresolved: %+v %v", unresolved, err)
 	}
 	if _, err = second.SubmitSavedPrompt(ctx, StableSubmission{MessageID: "10000000-0000-4000-8000-000000000014", ProductTurnID: "10000000-0000-4000-8000-000000000015", DeliveryID: "10000000-0000-4000-8000-000000000027", RuntimeTurnID: hostTurn, PermitCommandID: "10000000-0000-4000-8000-000000000035", SubmitCommandID: "10000000-0000-4000-8000-000000000026", Input: "first"}); err == nil {
 		t.Fatal("duplicate local submission accepted")
@@ -346,6 +398,10 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 		if ctx.Err() != nil {
 			t.Fatalf("held command was not released: %+v", receipt)
 		}
+	}
+	updatedIntent, err := second.ReconcileSubmission(ctx, heldCommand)
+	if err != nil || updatedIntent == nil || updatedIntent.Receipt == nil || !strings.Contains(string(updatedIntent.Receipt.Disposition), `"state":"providerAccepted"`) {
+		t.Fatalf("held intent receipt: %+v %v", updatedIntent, err)
 	}
 	// Preserve the exit check for a newly active product turn.
 	if err = live.RecordPromptSubmitted(ctx, columns.ID, SubmittedPrompt{Message: "held", TurnID: "10000000-0000-4000-8000-000000000032", MessageID: "10000000-0000-4000-8000-000000000033"}, 2, 2000); err != nil {
