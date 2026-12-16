@@ -316,6 +316,8 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 		}
 		native("turn/started", map[string]any{"turn": map[string]any{"id": "native-turn"}})
 		inject(map[string]any{"kind": "turnStarted", "turnId": hostTurn, "deliveryId": "00000000-0000-4000-8000-000000000057"})
+		native("turn/plan/updated", map[string]any{"turnId": "native-turn", "plan": []any{}})
+		native("item/reasoning/summaryPartAdded", map[string]any{"turnId": "native-turn", "itemId": "reason"})
 		native("serverRequest/resolved", map[string]any{"requestId": 43})
 		native("thread/name/updated", map[string]any{"threadName": "Provider title"})
 		native("thread/goal/updated", map[string]any{"goal": map[string]any{"objective": "Finish task", "status": "active", "tokenBudget": 500}})

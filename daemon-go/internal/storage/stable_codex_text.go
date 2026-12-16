@@ -37,6 +37,24 @@ func projectCodexText(raw json.RawMessage, state *StableProjectionState) (codexD
 		return out, errors.New("unsupported Codex native request event")
 	}
 	method := jsonString(fields["method"])
+	if method == "" {
+		return out, errors.New("invalid Codex native notification method")
+	}
+	// The Rust native projector learns the active turn before dispatching any
+	// notification, including notifications with no transcript effect.
+	if params, err := strictFields(fields["params"], "threadId", "turnId"); err == nil {
+		var thread, turn *string
+		if json.Unmarshal(params["threadId"], &thread) != nil {
+			thread = nil
+		}
+		if json.Unmarshal(params["turnId"], &turn) != nil {
+			turn = nil
+		}
+		matching := (thread == nil && state.CodexThread == nil) || (thread != nil && state.CodexThread != nil && *thread == *state.CodexThread)
+		if matching && turn != nil && state.CodexTurn == nil {
+			state.CodexTurn = turn
+		}
+	}
 	if oneOf(method, "error", "warning", "mcpServer/startupStatus/updated") {
 		return codexDiagnostic(method, fields["params"]), nil
 	}
@@ -129,7 +147,10 @@ func projectCodexText(raw json.RawMessage, state *StableProjectionState) (codexD
 		return out, nil
 	}
 	if !strings.HasPrefix(method, "turn/") && !strings.HasPrefix(method, "item/") {
-		return out, errors.New("unsupported Codex native notification")
+		// Remaining methods fall through the Rust native handler without an
+		// event. Requests with IDs were rejected above and stay host-owned.
+		out.kind = "ignore"
+		return out, nil
 	}
 	params, err := strictFields(fields["params"], "threadId", "turnId", "turn", "itemId", "item", "delta", "summaryIndex", "contentIndex")
 	if err != nil {
@@ -140,26 +161,23 @@ func projectCodexText(raw json.RawMessage, state *StableProjectionState) (codexD
 		out.kind = "ignore"
 		return out, nil
 	}
-	if nativeTurn := jsonString(params["turnId"]); nativeTurn != "" && state.CodexTurn == nil {
-		state.CodexTurn = &nativeTurn
-	}
 	if strings.HasPrefix(method, "item/") {
-		if nativeTurn := jsonString(params["turnId"]); nativeTurn != "" && (state.CodexTurn == nil || *state.CodexTurn != nativeTurn) {
+		var nativeTurn *string
+		if json.Unmarshal(params["turnId"], &nativeTurn) != nil {
+			nativeTurn = nil
+		}
+		if nativeTurn != nil && (state.CodexTurn == nil || *state.CodexTurn != *nativeTurn) {
 			out.kind = "ignore"
 			return out, nil
 		}
 	}
 	switch method {
 	case "turn/started":
-		turn, err := strictFields(params["turn"], "id")
-		if err != nil {
-			return out, errors.New("invalid Codex turn identity")
+		turn, _ := strictFields(params["turn"], "id")
+		var native *string
+		if json.Unmarshal(turn["id"], &native) == nil && native != nil {
+			state.CodexTurn = native
 		}
-		native := jsonString(turn["id"])
-		if native == "" {
-			return out, errors.New("invalid Codex turn identity")
-		}
-		state.CodexTurn = &native
 		state.CodexMessageItem = nil
 		state.CodexReasoningItem = nil
 		state.CodexReasoningIndex = 0
@@ -169,6 +187,20 @@ func projectCodexText(raw json.RawMessage, state *StableProjectionState) (codexD
 		state.CodexCitationNext = 1
 		// The stable host emits the canonical turnStarted separately; the
 		// native notification only initializes the provider parser.
+		out.kind = "ignore"
+	case "turn/completed":
+		turn, err := strictFields(params["turn"], "id")
+		if err != nil {
+			out.kind = "ignore"
+			return out, nil
+		}
+		var native *string
+		if json.Unmarshal(turn["id"], &native) != nil || native == nil || state.CodexTurn == nil || *native != *state.CodexTurn {
+			out.kind = "ignore"
+			return out, nil
+		}
+		state.CodexTurn = nil
+		state.CodexCitationBuffer = ""
 		out.kind = "ignore"
 	case "item/started", "item/completed":
 		item, err := strictFields(params["item"], "type")
@@ -255,7 +287,7 @@ func projectCodexText(raw json.RawMessage, state *StableProjectionState) (codexD
 		}
 		out.kind, out.text = "reasoning", *text
 	default:
-		return out, errors.New("unsupported Codex native notification")
+		out.kind = "ignore"
 	}
 	return out, nil
 }

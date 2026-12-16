@@ -37,7 +37,7 @@ func TestStableCodexTextAcrossPagesAndForeignThreads(t *testing.T) {
 	if err != nil || !strings.Contains(string(session["messages"]), `"content":"alpha\n\nbeta"`) || !strings.Contains(string(session["transcript_blocks"]), `"content":"first\n\nsecond"`) {
 		t.Fatalf("second page: %s %s %v", session["messages"], session["transcript_blocks"], err)
 	}
-	bad := []json.RawMessage{json.RawMessage(`{"event":{"kind":"turnDelta","delta":{"method":"account/unknown","params":{}}}}`)}
+	bad := []json.RawMessage{json.RawMessage(`{"event":{"kind":"turnDelta","delta":{"method":"item/started","params":{"threadId":"thread-1","turnId":"turn-1","item":{"type":"unportedTool"}}}}}`)}
 	if _, _, _, err = ProjectStablePage(cols, session, bad, 7, 7000, id, state); err == nil {
 		t.Fatal("unsupported account notification was acknowledged")
 	}
@@ -57,5 +57,37 @@ func TestStableCodexUsageMergesPartialUpdatesAndFiltersThreads(t *testing.T) {
 	_, updated, err := projectStablePage(SessionColumns{Provider: "codex"}, session, events, 5, 5000, func() (string, error) { return "", nil }, &state, &emitted, nil)
 	if err != nil || string(updated["context_usage"]) != `{"tokens":321,"window":4096}` || len(emitted) != 2 {
 		t.Fatalf("usage merge: usage=%s emitted=%+v err=%v", updated["context_usage"], emitted, err)
+	}
+}
+
+func TestCodexIgnoredNotificationsAndNativeTurnState(t *testing.T) {
+	thread := "thread"
+	state := StableProjectionState{CodexThread: &thread}
+	for _, raw := range []string{
+		`{"method":"turn/plan/updated","params":{"threadId":"thread","turnId":"turn","plan":[]}}`,
+		`{"method":"item/reasoning/summaryPartAdded","params":{"threadId":"thread","turnId":"turn","itemId":"reason"}}`,
+		`{"method":"account/unknown","params":{}}`,
+	} {
+		result, err := projectCodexText(json.RawMessage(raw), &state)
+		if err != nil || result.kind != "ignore" {
+			t.Fatalf("ignored notification: %+v %v", result, err)
+		}
+	}
+	if state.CodexTurn == nil || *state.CodexTurn != "turn" {
+		t.Fatalf("turn not seeded: %+v", state)
+	}
+	state.CodexCitationBuffer = "partial"
+	result, err := projectCodexText(json.RawMessage(`{"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"other"}}}`), &state)
+	if err != nil || result.kind != "ignore" || state.CodexTurn == nil || state.CodexCitationBuffer != "partial" {
+		t.Fatalf("foreign turn completion changed state: %+v %v", state, err)
+	}
+	result, err = projectCodexText(json.RawMessage(`{"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"turn"}}}`), &state)
+	if err != nil || result.kind != "ignore" || state.CodexTurn != nil || state.CodexCitationBuffer != "" {
+		t.Fatalf("turn completion not cleared: %+v %v", state, err)
+	}
+	state.CodexCitationBuffer = "partial"
+	result, err = projectCodexText(json.RawMessage(`{"method":"turn/started","params":{"threadId":"thread","turn":{}}}`), &state)
+	if err != nil || result.kind != "ignore" || state.CodexCitationBuffer != "" {
+		t.Fatalf("turn start did not reset state: %+v %v", state, err)
 	}
 }
