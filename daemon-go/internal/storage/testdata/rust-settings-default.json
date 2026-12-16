@@ -1,0 +1,37 @@
+{
+  "computer_use_enabled": false,
+  "computer_use_experiment_enabled": true,
+  "computer_use_allowed_apps": [],
+  "agent_tools_enabled": false,
+  "agent_settings_enabled": true,
+  "disabled_providers": [],
+  "subagents_enabled": true,
+  "auto_prompts": [
+    {
+      "id": "161bb5c7-f758-410c-9d39-a93483d1ad38",
+      "name": "Sharpen complex answers",
+      "prompt": "Rewrite the answer to be more concise, direct, and focused on the user's request. Preserve the information needed to answer fully, and remove unnecessary detail or tangents.",
+      "questions": [
+        {
+          "id": "07cb3e33-a1f5-4c8c-a4d7-a2d3dac7ac6f",
+          "instructions": "Does the response materially overwhelm the user because it is much longer, denser, or broader than needed for their request? An answer that is already concise, direct, and sufficient must score near zero. Do not count minor edits or merely imaginable shortening.",
+          "weight": 1.0
+        }
+      ],
+      "threshold": 0.85,
+      "enabled": false
+    }
+  ],
+  "boss_experiment_enabled": true,
+  "counsel_experiment_enabled": false,
+  "boss_rotation_disabled": false,
+  "boss_rotation_context_threshold": 0.75,
+  "employee_chat_search_days": 3,
+  "composer_drafts_experiment_enabled": true,
+  "integrations_enabled": true,
+  "sandbox_experiment_enabled": true,
+  "sandbox_default_enabled": false,
+  "wireframes_experiment_enabled": true,
+  "qa_branch": "dev",
+  "keep_awake": false
+}

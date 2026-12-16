@@ -12,6 +12,10 @@ import (
 	"sync"
 )
 
+// ErrSettingsUnsupported marks valid data the current codec cannot yet handle.
+// It must never be treated as corruption or trigger a destructive fallback.
+var ErrSettingsUnsupported = errors.New("settings contain unsupported data")
+
 // SettingsCodec validates and normalizes a daemon settings document. Decode
 // must be deterministic and side-effect free. changed requests a rewrite on
 // open; startup-only migrations belong in SettingsStartupMigrator.
@@ -52,6 +56,9 @@ func OpenSettingsStore(path string, legacy []string, defaults []byte, codec Sett
 	switch {
 	case err == nil:
 		candidate, rewrite, decodeErr := codec.Decode(raw)
+		if errors.Is(decodeErr, ErrSettingsUnsupported) {
+			return nil, ErrSettingsUnsupported
+		}
 		if decodeErr != nil || !validSettingsObject(candidate) {
 			if err = quarantineSettings(path); err != nil {
 				return nil, err
@@ -73,6 +80,9 @@ func OpenSettingsStore(path string, legacy []string, defaults []byte, codec Sett
 				return nil, readErr
 			}
 			candidate, _, decodeErr := codec.Decode(raw)
+			if errors.Is(decodeErr, ErrSettingsUnsupported) {
+				return nil, ErrSettingsUnsupported
+			}
 			if decodeErr == nil && validSettingsObject(candidate) {
 				normalized, write = candidate, true
 				break
@@ -110,6 +120,9 @@ func (s *SettingsStore) Replace(raw []byte) error {
 	s.writer.Lock()
 	defer s.writer.Unlock()
 	candidate, _, err := s.codec.Decode(raw)
+	if errors.Is(err, ErrSettingsUnsupported) {
+		return ErrSettingsUnsupported
+	}
 	if err != nil {
 		return errors.New("invalid settings document")
 	}

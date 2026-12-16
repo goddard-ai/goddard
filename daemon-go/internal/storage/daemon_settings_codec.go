@@ -1,0 +1,227 @@
+package storage
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"math"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/wirejson"
+)
+
+// PartialDaemonSettingsCodec ports scalar settings and auto-prompt rules. It
+// refuses nonempty sections whose schemas are not yet ported. It must not be
+// wired as the production settings codec until those sections are supported.
+type PartialDaemonSettingsCodec struct{ Development bool }
+
+var daemonSettingsBooleans = map[string]bool{
+	"computer_use_enabled": false, "agent_tools_enabled": false, "agent_settings_enabled": true,
+	"counsel_experiment_enabled": false, "boss_rotation_disabled": false, "sandbox_default_enabled": false, "keep_awake": false,
+}
+var daemonSettingsExperiments = []string{"computer_use_experiment_enabled", "subagents_enabled", "boss_experiment_enabled", "composer_drafts_experiment_enabled", "integrations_enabled", "sandbox_experiment_enabled", "wireframes_experiment_enabled"}
+var daemonSettingsEmptyArrays = []string{"computer_use_allowed_apps", "custom_commands", "integrations", "mcp_servers"}
+var daemonSettingsEmptyMaps = []string{"inference", "route_classes", "provider_route_classes"}
+var daemonLegacyAppKeys = []string{"analytics_enabled", "favorite_models", "theme", "language", "sidebar_transparency", "sidebar_transparency_amount", "project_map_enabled", "boss_rotation_enabled", "boss_rotation_cache_ttl_secs"}
+
+func settingsRaw(v any) json.RawMessage { b, _ := json.Marshal(v); return b }
+func isSettingsNull(v []byte) bool      { return bytes.Equal(bytes.TrimSpace(v), []byte("null")) }
+func invalidSettings() error            { return errors.New("invalid settings document") }
+
+// DefaultDocument represents DaemonSettings::default(); decoding an existing
+// empty object differs for qa_branch because that field has its own default.
+func (c PartialDaemonSettingsCodec) DefaultDocument() []byte {
+	doc, _, _ := c.Decode([]byte(`{"qa_branch":"dev"}`))
+	return doc
+}
+
+func (c PartialDaemonSettingsCodec) Decode(raw []byte) ([]byte, bool, error) {
+	if !wirejson.ValidSurrogates(raw) {
+		return nil, false, invalidSettings()
+	}
+	names := []string{"disabled_providers", "provider_binary_overrides", "title_models", "eval", "auto_prompts", "boss_rotation_context_threshold", "employee_chat_search_days", "runtime_idle_timeout_secs", "agent_memory_limit_mb", "qa_branch", "integrations_proxy_token"}
+	for name := range daemonSettingsBooleans {
+		names = append(names, name)
+	}
+	names = append(names, daemonSettingsExperiments...)
+	names = append(names, daemonSettingsEmptyArrays...)
+	names = append(names, daemonSettingsEmptyMaps...)
+	fields, err := strictFields(raw, names...)
+	if err != nil {
+		return nil, false, invalidSettings()
+	}
+	var doc map[string]json.RawMessage
+	if json.Unmarshal(raw, &doc) != nil || doc == nil {
+		return nil, false, invalidSettings()
+	}
+	changed := false
+	if _, ok := doc["project_map_enabled"]; ok {
+		changed = true
+	}
+	for _, key := range daemonLegacyAppKeys {
+		delete(doc, key)
+	}
+	for key, def := range daemonSettingsBooleans {
+		value := def
+		if v, ok := fields[key]; ok {
+			var parsed *bool
+			if json.Unmarshal(v, &parsed) != nil || parsed == nil {
+				return nil, false, invalidSettings()
+			}
+			value = *parsed
+		}
+		doc[key] = settingsRaw(value)
+	}
+	for _, key := range daemonSettingsExperiments {
+		value := c.Development
+		if v, ok := fields[key]; ok {
+			var parsed *bool
+			if json.Unmarshal(v, &parsed) != nil || parsed == nil {
+				return nil, false, invalidSettings()
+			}
+			value = *parsed
+		}
+		doc[key] = settingsRaw(value)
+	}
+	for _, key := range daemonSettingsEmptyArrays {
+		if v, ok := fields[key]; ok {
+			var items []json.RawMessage
+			if json.Unmarshal(v, &items) != nil || items == nil {
+				return nil, false, invalidSettings()
+			}
+			if len(items) > 0 {
+				return nil, false, ErrSettingsUnsupported
+			}
+		}
+		if key == "computer_use_allowed_apps" {
+			doc[key] = json.RawMessage(`[]`)
+		} else {
+			delete(doc, key)
+		}
+	}
+	for _, key := range daemonSettingsEmptyMaps {
+		if v, ok := fields[key]; ok {
+			var entries map[string]json.RawMessage
+			if json.Unmarshal(v, &entries) != nil || entries == nil {
+				return nil, false, invalidSettings()
+			}
+			if len(entries) > 0 {
+				return nil, false, ErrSettingsUnsupported
+			}
+		}
+		delete(doc, key)
+	}
+	if v, ok := fields["eval"]; ok && !isSettingsNull(v) {
+		return nil, false, ErrSettingsUnsupported
+	}
+	delete(doc, "eval")
+	for _, key := range []string{"provider_binary_overrides", "title_models"} {
+		if v, ok := fields[key]; ok {
+			var entries map[string]json.RawMessage
+			if json.Unmarshal(v, &entries) != nil || entries == nil {
+				return nil, false, invalidSettings()
+			}
+			normalized := make(map[string]string, len(entries))
+			for name, rawValue := range entries {
+				provider, ok := canonicalProvider(name)
+				if !ok {
+					return nil, false, invalidSettings()
+				}
+				if _, duplicate := normalized[provider]; duplicate {
+					return nil, false, ErrSettingsUnsupported
+				}
+				var value *string
+				if json.Unmarshal(rawValue, &value) != nil || value == nil {
+					return nil, false, invalidSettings()
+				}
+				normalized[provider] = *value
+			}
+			if len(normalized) > 0 {
+				doc[key] = settingsRaw(normalized)
+			} else {
+				delete(doc, key)
+			}
+		} else {
+			delete(doc, key)
+		}
+	}
+	providers := []string{}
+	if v, ok := fields["disabled_providers"]; ok {
+		var values []json.RawMessage
+		if json.Unmarshal(v, &values) != nil || values == nil {
+			return nil, false, invalidSettings()
+		}
+		for _, item := range values {
+			var name *string
+			if json.Unmarshal(item, &name) != nil || name == nil {
+				return nil, false, invalidSettings()
+			}
+			normalized, ok := canonicalProvider(*name)
+			if !ok {
+				return nil, false, invalidSettings()
+			}
+			providers = append(providers, normalized)
+		}
+	}
+	doc["disabled_providers"] = settingsRaw(providers)
+	rules, err := DecodeAutoPromptRules(fields["auto_prompts"])
+	if err != nil {
+		return nil, false, invalidSettings()
+	}
+	doc["auto_prompts"] = settingsRaw(rules)
+	threshold := 0.75
+	if v, ok := fields["boss_rotation_context_threshold"]; ok {
+		if isSettingsNull(v) || json.Unmarshal(v, &threshold) != nil || math.IsNaN(threshold) || math.IsInf(threshold, 0) {
+			return nil, false, invalidSettings()
+		}
+	}
+	doc["boss_rotation_context_threshold"] = settingsRaw(threshold)
+	days := uint32(3)
+	if v, ok := fields["employee_chat_search_days"]; ok {
+		if isSettingsNull(v) || json.Unmarshal(v, &days) != nil {
+			return nil, false, invalidSettings()
+		}
+	}
+	doc["employee_chat_search_days"] = settingsRaw(days)
+	for _, key := range []string{"runtime_idle_timeout_secs", "agent_memory_limit_mb"} {
+		if v, ok := fields[key]; ok && !isSettingsNull(v) {
+			var value uint64
+			if json.Unmarshal(v, &value) != nil {
+				return nil, false, invalidSettings()
+			}
+			doc[key] = settingsRaw(value)
+		} else {
+			delete(doc, key)
+		}
+	}
+	branch := ""
+	if v, ok := fields["qa_branch"]; ok {
+		var value *string
+		if json.Unmarshal(v, &value) != nil || value == nil {
+			return nil, false, invalidSettings()
+		}
+		branch = *value
+	}
+	doc["qa_branch"] = settingsRaw(branch)
+	token := ""
+	if v, ok := fields["integrations_proxy_token"]; ok {
+		var value *string
+		if json.Unmarshal(v, &value) != nil || value == nil {
+			return nil, false, invalidSettings()
+		}
+		token = *value
+	}
+	if token == "" {
+		delete(doc, "integrations_proxy_token")
+	} else {
+		doc["integrations_proxy_token"] = settingsRaw(token)
+	}
+	normalized, err := json.Marshal(doc)
+	if err != nil {
+		return nil, false, invalidSettings()
+	}
+	return normalized, changed, nil
+}
+
+func (PartialDaemonSettingsCodec) MigrateOnOpen(raw []byte) ([]byte, bool, error) {
+	return RefreshAutoPromptSettingsOnOpen(raw)
+}
