@@ -21,6 +21,7 @@ import (
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/backend"
 	"github.com/goddard-ai/goddard/daemon-go/internal/boss"
+	"github.com/goddard-ai/goddard/daemon-go/internal/integrations"
 	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
@@ -51,11 +52,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	runtimeBinary := flags.String("runtime-host-bin", "", "optional fixture runtime host binary")
 	draftsEnabled := flags.Bool("composer-drafts-enabled", true, "enable the fixture composer drafts experiment")
 	partialSettings := flags.Bool("partial-settings", false, "enable the isolated partial settings service")
+	integrationProxy := flags.Bool("integration-proxy", false, "enable the isolated experimental integration proxy")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 || *fixtureDir == "" || *migrationDir == "" {
 		return errors.New("fixture-dir and migration-dir are required")
+	}
+	if *integrationProxy && !*partialSettings {
+		return errors.New("fixture integration proxy requires partial settings")
 	}
 	root, err := filepath.Abs(*fixtureDir)
 	if err != nil {
@@ -172,11 +177,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	blobs := &backend.BlobBackend{Store: storage.NewBlobStore(root), Sweep: func(ctx context.Context) { _ = storage.SweepAssets(ctx, db, root, time.Now()) }, Fallback: attachments}
 	drafts := &backend.ComposerDraftBackend{Store: storage.NewComposerDraftStore(root), Enabled: func(context.Context) bool { return *draftsEnabled }, Fallback: blobs}
 	var fallback transport.RequestBackend = drafts
+	var settingsOwner *storage.PartialSettingsOwner
 	if *partialSettings {
 		owner, err := storage.OpenPartialSettingsOwner(ctx, filepath.Join(root, "settings.json"), nil, storage.PartialDaemonSettingsCodec{Development: true}, storage.NewFileOnlySecretStore(root), nil)
 		if err != nil {
 			return fmt.Errorf("fixture settings: %w", err)
 		}
+		settingsOwner = owner
 		drafts.Enabled = func(context.Context) bool { return *draftsEnabled && backend.FixtureDraftsEnabled(owner) }
 		fallback = &backend.CustomCommandBackend{Owner: owner, Hub: hub, Managed: func(context.Context, string) (bool, error) { return false, nil }, Fallback: fallback}
 		fallback = &backend.PartialSettingsBackend{Owner: owner, Hub: hub, Fallback: fallback}
@@ -188,6 +195,33 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	runtimeCtx, cancelRuntime := context.WithCancel(ctx)
 	defer cancelRuntime()
 	runtimeErrors := make(chan error, 1)
+	var proxyAddress string
+	if *integrationProxy {
+		master, err := fixtureProxyToken(ctx, settingsOwner)
+		if err != nil {
+			return fmt.Errorf("fixture integration proxy: %w", err)
+		}
+		proxy, err := integrations.NewProxy(master, integrations.SettingsResolver(settingsOwner.Get, nil))
+		if err != nil {
+			return fmt.Errorf("fixture integration proxy: %w", err)
+		}
+		proxyListener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			return fmt.Errorf("fixture integration proxy: %w", err)
+		}
+		proxyAddress = proxyListener.Addr().String()
+		proxyServer := &http.Server{Handler: proxy, MaxHeaderBytes: 64 * 1024}
+		defer proxyServer.Close()
+		go func() {
+			if err := proxyServer.Serve(proxyListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				select {
+				case runtimeErrors <- fmt.Errorf("integration proxy listener: %w", err):
+				default:
+				}
+				cancelRuntime()
+			}
+		}()
+	}
 	if *runtimeRoot != "" {
 		manager := storage.NewStableRuntimeManager(live, &runtimeipc.ControllerRegistry{})
 		stableBackend.Start = &backend.StableStartConfig{
@@ -196,7 +230,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			OnExit: func(_, _ string, exit backend.RuntimePumpExit) {
 				if exit.Err != nil && runtimeCtx.Err() == nil {
 					select {
-					case runtimeErrors <- exit.Err:
+					case runtimeErrors <- fmt.Errorf("runtime event pump: %w", exit.Err):
 					default:
 					}
 					cancelRuntime()
@@ -215,7 +249,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	defer listener.Close()
 	server := &http.Server{Handler: handler}
-	if err := json.NewEncoder(stdout).Encode(map[string]any{"address": listener.Addr().String(), "protocolVersion": 21, "pid": os.Getpid(), "experimental": true}); err != nil {
+	ready := map[string]any{"address": listener.Addr().String(), "protocolVersion": 21, "pid": os.Getpid(), "experimental": true}
+	if proxyAddress != "" {
+		ready["integrationProxyAddress"] = proxyAddress
+	}
+	if err := json.NewEncoder(stdout).Encode(ready); err != nil {
 		return err
 	}
 	go func() { <-runtimeCtx.Done(); _ = server.Close() }()
@@ -224,7 +262,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	select {
 	case err := <-runtimeErrors:
-		return fmt.Errorf("fixture runtime event pump: %w", err)
+		return fmt.Errorf("fixture background service: %w", err)
 	default:
 		return nil
 	}
