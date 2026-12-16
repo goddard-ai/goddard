@@ -74,6 +74,14 @@ func (a *ManagedStableAttachment) submitSavedPromptLocked(ctx context.Context, s
 		live.mu.Unlock()
 		return empty, ErrSessionWriteConflict
 	}
+	if !precommitted {
+		input, err := providerSwitchInput(live.sessions[a.taskID], submission.Input)
+		if err != nil {
+			live.mu.Unlock()
+			return empty, err
+		}
+		submission.Input = input
+	}
 	if precommitted {
 		snapshot := live.sessions[a.taskID]
 		var turns []map[string]json.RawMessage

@@ -26,7 +26,7 @@ func TestFixtureProcessReconnectsStableRuntime(t *testing.T) {
 	if err := os.Mkdir(hostRoot, 0700); err != nil {
 		t.Fatal(err)
 	}
-	host := exec.Command(binary, "--root", hostRoot, "--namespace", "go-process-e2e", "--enable-fake-codex", "--event-stdin")
+	host := exec.Command(binary, "--root", hostRoot, "--namespace", "go-process-e2e", "--enable-fake-codex", "--enable-fake-devin", "--event-stdin")
 	stdin, err := host.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -84,9 +84,13 @@ func TestFixtureProcessReconnectsStableRuntime(t *testing.T) {
 	}
 	replies := bufio.NewReader(stdout)
 	const hostSession = "00000000-0000-4000-8000-000000000042"
-	inject := func(event any) {
+	inject := func(event any, selected ...string) {
 		t.Helper()
-		payload, err := json.Marshal(map[string]any{"sessionId": hostSession, "event": event})
+		target := hostSession
+		if len(selected) > 0 {
+			target = selected[0]
+		}
+		payload, err := json.Marshal(map[string]any{"sessionId": target, "event": event})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -274,7 +278,7 @@ func TestFixtureProcessReconnectsStableRuntime(t *testing.T) {
 	if history == nil {
 		history = 0
 	}
-	request("00000000-0000-4000-8000-000000000056", map[string]any{"type": "switchSessionProvider", "request": map[string]any{"source": "codex", "historyGeneration": history, "boundary": map[string]any{"messages": len(switchSession["messages"].([]any)), "blocks": len(switchSession["transcript_blocks"].([]any))}, "configuration": map[string]any{"provider": "claude", "options": map[string]any{"mode": "ask"}}, "handoff": "parent handoff"}}, switchTask)
+	request("00000000-0000-4000-8000-000000000056", map[string]any{"type": "switchSessionProvider", "request": map[string]any{"source": "codex", "historyGeneration": history, "boundary": map[string]any{"messages": len(switchSession["messages"].([]any)), "blocks": len(switchSession["transcript_blocks"].([]any))}, "configuration": map[string]any{"provider": "devin", "options": map[string]any{"mode": "ask"}}, "handoff": "parent handoff"}}, switchTask)
 	for !switchExited {
 		var msg map[string]any
 		if err := client.ReadJSON(&msg); err != nil {
@@ -296,9 +300,65 @@ func TestFixtureProcessReconnectsStableRuntime(t *testing.T) {
 	}
 	_ = checkSwitch.Close()
 	switchSession = request("00000000-0000-4000-8000-000000000057", map[string]any{"type": "hydrateSession", "sessionId": switchTask})["session"].(map[string]any)
-	if switchSession["provider"] != "claude" || switchSession["pending_provider_context"] != "parent handoff" {
+	if switchSession["provider"] != "devin" || switchSession["pending_provider_context"] != "parent handoff" {
 		t.Fatalf("provider switch was not saved: %+v", switchSession)
 	}
+	const newRuntime = "00000000-0000-4000-8000-000000000063"
+	const promptID = "00000000-0000-4000-8000-000000000064"
+	const turnID = "00000000-0000-4000-8000-000000000065"
+	requestRuntime := func(id string, command map[string]any) {
+		t.Helper()
+		if err := client.WriteJSON(map[string]any{"type": "request", "requestId": id, "sessionId": switchTask, "runtimeId": newRuntime, "command": command}); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			var msg map[string]any
+			if err := client.ReadJSON(&msg); err != nil {
+				t.Fatal(err)
+			}
+			if msg["type"] == "response" && msg["requestId"] == id {
+				if msg["outcome"].(map[string]any)["status"] != "ok" {
+					t.Fatalf("new provider request: %+v", msg)
+				}
+				return
+			}
+		}
+	}
+	requestRuntime("00000000-0000-4000-8000-000000000066", map[string]any{"type": "start", "options": map[string]any{"provider": "devin", "binary": "/fixture/provider", "cwd": root, "mode": "ask", "computerUseEnabled": false}})
+	requestRuntime("00000000-0000-4000-8000-000000000067", map[string]any{"type": "prompt", "prompt": "continue", "turnId": turnID, "messageId": promptID, "runtimeMode": "ask"})
+	checkHandoff, err := sql.Open("sqlite3", filepath.Join(root, "app.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var submissionJSON, promptText string
+	if err = checkHandoff.QueryRow(`SELECT submission_json FROM go_stable_submission_intents WHERE task_id=? AND message_id=?`, switchTask, promptID).Scan(&submissionJSON); err != nil {
+		t.Fatal(err)
+	}
+	var submission storage.StableSubmission
+	if err = json.Unmarshal([]byte(submissionJSON), &submission); err != nil || submission.Input != "parent handoff\n\ncontinue" {
+		t.Fatalf("provider handoff was not delivered: %+v %v", submission, err)
+	}
+	if err = checkHandoff.QueryRow(`SELECT content FROM messages WHERE session_id=? AND id=?`, switchTask, promptID).Scan(&promptText); err != nil || promptText != "continue" {
+		t.Fatalf("transcript contains handoff: %q %v", promptText, err)
+	}
+	before := request("00000000-0000-4000-8000-000000000068", map[string]any{"type": "hydrateSession", "sessionId": switchTask})["session"].(map[string]any)
+	if before["pending_provider_context"] != "parent handoff" {
+		t.Fatal("handoff cleared before provider accepted the turn")
+	}
+	inject(map[string]any{"kind": "turnStarted", "turnId": submission.RuntimeTurnID, "deliveryId": submission.DeliveryID}, newRuntime)
+	deadline = time.Now().Add(3 * time.Second)
+	for {
+		var detail string
+		err = checkHandoff.QueryRow(`SELECT data FROM session_details WHERE session_id=?`, switchTask).Scan(&detail)
+		if err == nil && !strings.Contains(detail, "pending_provider_context") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("accepted handoff was not cleared: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	_ = checkHandoff.Close()
 	sendStart(client, "00000000-0000-4000-8000-000000000052", "00000000-0000-4000-8000-000000000053", parentTask)
 	parent := request("00000000-0000-4000-8000-000000000049", map[string]any{"type": "hydrateSession", "sessionId": parentTask})["session"].(map[string]any)
 	parent["archived_at"] = uint64(time.Now().Unix())

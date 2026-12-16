@@ -105,6 +105,10 @@ func (a *ManagedStableAttachment) submitPromptAndEnqueue(ctx context.Context, pr
 	if metadataBool(snapshot, "boss_managed") {
 		return empty, errors.New("Boss prompt coordination is not yet supported")
 	}
+	delivery.Input, err = providerSwitchInput(snapshot, delivery.Input)
+	if err != nil {
+		return empty, err
+	}
 	// Refuse a suppressed echo before emitting an event or sending input. The
 	// full active-turn/agent queue path has additional coordination to port.
 	updated, candidate, err := projectPromptSubmission(columns, snapshot, prompt, nowSeconds, nowMillis)

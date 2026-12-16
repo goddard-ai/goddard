@@ -353,8 +353,12 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 			if columns.ArchivedAt != nil {
 				return columns, nil, errors.New("cannot start an archived session")
 			}
-			if raw := bytes.TrimSpace(candidate["pending_provider_context"]); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
-				return columns, nil, errors.New("provider switch handoff projection is not yet supported")
+			_, handoff, err := providerSwitchContext(candidate)
+			if err != nil {
+				return columns, nil, err
+			}
+			if handoff {
+				delete(candidate, "pending_provider_context")
 			}
 			if turnID == "" {
 				turnID, err = newMessageID()

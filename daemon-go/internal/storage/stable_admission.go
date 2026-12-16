@@ -28,8 +28,17 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 	if opts.ProviderCursor || opts.Sandbox || opts.ComputerUse || opts.MCPServers || opts.Subagents || opts.Agent || opts.Ephemeral || metadataBool(session, "sandboxed") || metadataBool(session, "incognito") || metadataBool(session, "boss_managed") {
 		return nil, errors.New("stable runtime launch feature is not yet supported")
 	}
-	for _, name := range []string{"provider_cursor", "agent_preset", "service_tier", "context_window", "pending_provider_context"} {
+	for _, name := range []string{"provider_cursor", "agent_preset", "service_tier", "context_window"} {
 		if raw := bytes.TrimSpace(session[name]); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
+			return nil, errors.New("stable runtime launch feature is not yet supported")
+		}
+	}
+	if saveNonNull(session["pending_provider_context"]) {
+		_, switchHandoff, err := providerSwitchContext(session)
+		if err != nil {
+			return nil, err
+		}
+		if !switchHandoff {
 			return nil, errors.New("stable runtime launch feature is not yet supported")
 		}
 	}
