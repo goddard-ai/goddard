@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 
@@ -12,8 +13,7 @@ import (
 // SubmitPromptAndNotify persists the product prompt, invokes notify while the
 // lifecycle gate is held, and then sends the provider delivery. The callback
 // is the daemon's ordered promptSubmitted event publication boundary. The
-// current store still has a crash gap between prompt and command-intent commits;
-// a complete daemon must recover that gap before production integration.
+// prompt and its delivery intent commit in the same SQLite transaction.
 func (a *ManagedStableAttachment) SubmitPromptAndNotify(ctx context.Context, prompt SubmittedPrompt, delivery StableSubmission, runtimeMode string, nowSeconds, nowMillis uint64, notify func()) (runtimeipc.CommandReceipt, error) {
 	var empty runtimeipc.CommandReceipt
 	if notify == nil {
@@ -38,15 +38,15 @@ func (a *ManagedStableAttachment) SubmitPromptAndNotify(ctx context.Context, pro
 	if productTurn != deliveryTurn || message != deliveryMessage {
 		return empty, errors.New("prompt and delivery identities differ")
 	}
-	// Validate every host identity before the product event is persisted.
-	for _, id := range []string{delivery.DeliveryID, delivery.RuntimeTurnID, delivery.PermitCommandID, delivery.SubmitCommandID} {
-		if _, err = wireuuid.Normalize(id); err != nil {
+	delivery.ProductTurnID, delivery.MessageID = deliveryTurn, deliveryMessage
+	// Normalize the exact payload before it is persisted as recovery evidence.
+	for _, id := range []*string{&delivery.DeliveryID, &delivery.RuntimeTurnID, &delivery.PermitCommandID, &delivery.SubmitCommandID} {
+		*id, err = wireuuid.Normalize(*id)
+		if err != nil {
 			return empty, err
 		}
 	}
-	permit, _ := wireuuid.Normalize(delivery.PermitCommandID)
-	command, _ := wireuuid.Normalize(delivery.SubmitCommandID)
-	if permit == command {
+	if delivery.PermitCommandID == delivery.SubmitCommandID {
 		return empty, errors.New("runtime command identities must differ")
 	}
 	a.mu.Lock()
@@ -99,39 +99,23 @@ func (a *ManagedStableAttachment) SubmitPromptAndNotify(ctx context.Context, pro
 	if !found {
 		return empty, errors.New("prompt could not be assigned to the requested turn")
 	}
-	live.writeMu.Lock()
-	conn, err := live.db.Conn(ctx)
-	if err != nil {
-		live.writeMu.Unlock()
-		return empty, err
-	}
-	stored, err := LoadStableLink(ctx, conn, a.taskID)
-	if err == nil && (stored == nil || *stored != row) {
-		err = errors.New("stable runtime attachment owner changed")
-	}
-	if err == nil {
-		err = ensureNoAmbiguousStableIntents(ctx, conn, a.taskID, &row)
-	}
-	if err == nil {
-		intents, e := ListStableSubmissionIntents(ctx, conn, a.taskID)
-		err = e
-		if err == nil {
-			for _, intent := range intents {
-				if intent.Submission.MessageID == message || intent.Submission.SubmitCommandID == command || intent.Submission.PermitCommandID == command || intent.Submission.SubmitCommandID == permit || intent.Submission.PermitCommandID == permit {
-					err = errors.New("prompt delivery was already attempted")
-					break
-				}
-			}
+	change := LiveSessionChange{Expected: snapshot, Candidate: candidate, Columns: updated}
+	err = live.applySessionChanges(ctx, []LiveSessionChange{change}, nil, func(ctx context.Context, conn *sql.Conn) error {
+		stored, err := LoadStableLink(ctx, conn, a.taskID)
+		if err != nil {
+			return err
 		}
-	}
-	_ = conn.Close()
-	live.writeMu.Unlock()
+		if stored == nil || *stored != row {
+			return errors.New("stable runtime attachment owner changed")
+		}
+		if err = ensureNoAmbiguousStableIntents(ctx, conn, a.taskID, &row); err != nil {
+			return err
+		}
+		return insertStableSubmissionIntent(ctx, conn, row, delivery)
+	})
 	if err != nil {
-		return empty, err
-	}
-	if err = live.ApplySessionUpdates(ctx, []LiveSessionChange{{Expected: snapshot, Candidate: candidate, Columns: updated}}); err != nil {
 		return empty, err
 	}
 	notify()
-	return a.submitSavedPromptLocked(ctx, delivery)
+	return a.submitSavedPromptLocked(ctx, delivery, true)
 }

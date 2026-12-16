@@ -254,11 +254,18 @@ func stableIntentAmbiguous(intent StableSubmissionIntent) bool {
 }
 
 func ensureNoAmbiguousStableIntents(ctx context.Context, conn *sql.Conn, taskID string, current *StableLink) error {
+	return ensureNoAmbiguousStableIntentsExcept(ctx, conn, taskID, current, "")
+}
+
+func ensureNoAmbiguousStableIntentsExcept(ctx context.Context, conn *sql.Conn, taskID string, current *StableLink, except string) error {
 	intents, err := ListStableSubmissionIntents(ctx, conn, taskID)
 	if err != nil {
 		return err
 	}
 	for _, intent := range intents {
+		if intent.Submission.SubmitCommandID == except {
+			continue
+		}
 		if stableIntentAmbiguous(intent) {
 			return errors.New("earlier runtime submission requires reconciliation")
 		}

@@ -394,6 +394,12 @@ func (s *LiveSessions) ApplySessionUpdates(ctx context.Context, changes []LiveSe
 // Each removal is an expected live snapshot; callers must validate the complete
 // removal set and perform runtime, terminal, and other service cleanup.
 func (s *LiveSessions) ApplySessionChanges(ctx context.Context, changes []LiveSessionChange, removals []map[string]json.RawMessage) error {
+	return s.applySessionChanges(ctx, changes, removals, nil)
+}
+
+// applySessionChanges runs an optional transaction participant before commit;
+// it must not mutate session rows, publish effects or acquire the live-session locks.
+func (s *LiveSessions) applySessionChanges(ctx context.Context, changes []LiveSessionChange, removals []map[string]json.RawMessage, beforeCommit func(context.Context, *sql.Conn) error) error {
 	type item struct {
 		id       string
 		change   LiveSessionChange
@@ -565,6 +571,11 @@ func (s *LiveSessions) ApplySessionChanges(ctx context.Context, changes []LiveSe
 		}
 		v.next, err = sessionBaselineInTransaction(ctx, conn, v.id)
 		if err != nil {
+			return err
+		}
+	}
+	if beforeCommit != nil {
+		if err = beforeCommit(ctx, conn); err != nil {
 			return err
 		}
 	}

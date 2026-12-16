@@ -28,10 +28,10 @@ type StableSubmission struct {
 func (a *ManagedStableAttachment) SubmitSavedPrompt(ctx context.Context, submission StableSubmission) (runtimeipc.CommandReceipt, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.submitSavedPromptLocked(ctx, submission)
+	return a.submitSavedPromptLocked(ctx, submission, false)
 }
 
-func (a *ManagedStableAttachment) submitSavedPromptLocked(ctx context.Context, submission StableSubmission) (runtimeipc.CommandReceipt, error) {
+func (a *ManagedStableAttachment) submitSavedPromptLocked(ctx context.Context, submission StableSubmission, precommitted bool) (runtimeipc.CommandReceipt, error) {
 	var empty runtimeipc.CommandReceipt
 	ids := []*string{&submission.MessageID, &submission.ProductTurnID, &submission.DeliveryID, &submission.RuntimeTurnID, &submission.PermitCommandID, &submission.SubmitCommandID}
 	for _, value := range ids {
@@ -123,11 +123,24 @@ func (a *ManagedStableAttachment) submitSavedPromptLocked(ctx context.Context, s
 		attachment.stopped = true
 		return empty, ErrSessionWriteConflict
 	}
-	if err = ensureNoAmbiguousStableIntents(ctx, conn, a.taskID, &attachment.row); err != nil {
-		return empty, err
-	}
-	if err = insertStableSubmissionIntent(ctx, conn, attachment.row, submission); err != nil {
-		return empty, err
+	if precommitted {
+		intent, err := LoadStableSubmissionIntent(ctx, conn, a.taskID, submission.SubmitCommandID)
+		if err != nil {
+			return empty, err
+		}
+		if intent == nil || intent.State != "attempting" || intent.Receipt != nil || intent.Submission != submission || intent.RuntimeInstance != attachment.row.RuntimeInstance || intent.RuntimeSessionID != attachment.row.RuntimeSessionID || intent.Generation != attachment.row.Generation {
+			return empty, errors.New("prepared runtime submission changed")
+		}
+		if err = ensureNoAmbiguousStableIntentsExcept(ctx, conn, a.taskID, &attachment.row, submission.SubmitCommandID); err != nil {
+			return empty, err
+		}
+	} else {
+		if err = ensureNoAmbiguousStableIntents(ctx, conn, a.taskID, &attachment.row); err != nil {
+			return empty, err
+		}
+		if err = insertStableSubmissionIntent(ctx, conn, attachment.row, submission); err != nil {
+			return empty, err
+		}
 	}
 	if _, err = conn.ExecContext(ctx, "COMMIT"); err != nil {
 		attachment.stopped = true
