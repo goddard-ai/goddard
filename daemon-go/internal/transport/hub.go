@@ -45,7 +45,7 @@ type hubSubscriber struct {
 }
 
 // Hub owns replay journals and bounded live-event subscriptions. Task-view
-// snapshot restoration and external feeds are not yet implemented by this type.
+// output restoration and external feeds are not yet implemented by this type.
 type Hub struct {
 	mu             sync.Mutex
 	epoch          string
@@ -55,6 +55,7 @@ type Hub struct {
 	journals       map[eventKey]*replayJournal
 	subscribers    map[uint64]*hubSubscriber
 	terminalOwners map[string]uint64
+	attention      map[string]*taskAttention
 }
 
 func NewHub() (*Hub, error) {
@@ -66,7 +67,7 @@ func NewHub() (*Hub, error) {
 	b[8] = (b[8] & 0x3f) | 0x80
 	v := hex.EncodeToString(b[:])
 	epoch := v[:8] + "-" + v[8:12] + "-" + v[12:16] + "-" + v[16:20] + "-" + v[20:]
-	return &Hub{epoch: epoch, active: make(map[string]string), sequences: make(map[eventKey]uint64), journals: make(map[eventKey]*replayJournal), subscribers: make(map[uint64]*hubSubscriber), terminalOwners: make(map[string]uint64)}, nil
+	return &Hub{epoch: epoch, active: make(map[string]string), sequences: make(map[eventKey]uint64), journals: make(map[eventKey]*replayJournal), subscribers: make(map[uint64]*hubSubscriber), terminalOwners: make(map[string]uint64), attention: make(map[string]*taskAttention)}, nil
 }
 
 func (h *Hub) BeginRuntime(session, runtime string) {
@@ -97,6 +98,7 @@ func (h *Hub) EndRuntime(session string, runtime *string) {
 	h.clearSession(session)
 }
 func (h *Hub) clearSession(session string) {
+	delete(h.attention, session)
 	for key := range h.sequences {
 		if key.session == session {
 			delete(h.sequences, key)
@@ -120,6 +122,12 @@ func (h *Hub) emitLocked(session, runtime string, event DriverEvent, replayable 
 	if active, ok := h.active[session]; !ok || active != runtime {
 		return
 	}
+	attention := h.attention[session]
+	if attention == nil {
+		attention = &taskAttention{}
+		h.attention[session] = attention
+	}
+	attention.apply(event)
 	key := eventKey{session, runtime}
 	item := h.sequenceEvent(key, event)
 	if replayable {
