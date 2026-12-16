@@ -37,6 +37,7 @@ type ManagedStableAttachment struct {
 	owner       stableCommandOwner
 	submissions map[string]struct{}
 	closed      bool
+	waiters     map[*StableEventWaiter]struct{}
 }
 
 // Reattach opens an already-recorded runtime under the shared controller
@@ -134,6 +135,9 @@ func (a *ManagedStableAttachment) Close() error {
 		return nil
 	}
 	a.closed = true
+	for waiter := range a.waiters {
+		waiter.cancel()
+	}
 	a.manager.mu.Lock()
 	if a.manager.attachments[a.taskID] == a {
 		delete(a.manager.attachments, a.taskID)

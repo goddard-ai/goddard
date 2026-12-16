@@ -1,0 +1,98 @@
+package backend
+
+import (
+	"context"
+	"errors"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
+	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
+)
+
+type stableEventWaiterOwner interface {
+	OpenEventWaiter(context.Context) (*storage.StableEventWaiter, error)
+}
+type runtimeEventPump struct{ cancel context.CancelFunc }
+
+// RuntimePumpExit distinguishes a committed provider exit from cancellation.
+type RuntimePumpExit struct {
+	Terminated bool
+	Err        error
+}
+
+// StartRuntimeEvents starts one supervised event pump for a bound runtime.
+// The caller owns the context and must consume the result. A failure requires
+// reconciliation; committed termination requires retiring the runtime owner.
+func (b *StableRuntimeBackend) StartRuntimeEvents(ctx context.Context, taskID, runtimeID string) (<-chan RuntimePumpExit, error) {
+	task, err := wireuuid.Normalize(taskID)
+	if err != nil {
+		return nil, err
+	}
+	runtime, err := wireuuid.Normalize(runtimeID)
+	if err != nil {
+		return nil, err
+	}
+	b.mu.Lock()
+	route := b.routes[task]
+	b.mu.Unlock()
+	if route == nil {
+		return nil, errors.New("daemon session is not running")
+	}
+	route.mu.Lock()
+	defer route.mu.Unlock()
+	b.mu.Lock()
+	current := b.routes[task] == route && route.runtime == runtime
+	b.mu.Unlock()
+	if !current {
+		return nil, errors.New("daemon runtime was replaced")
+	}
+	if route.pump != nil {
+		return nil, errors.New("runtime event pump is already running")
+	}
+	owner, ok := route.owner.(stableEventWaiterOwner)
+	if !ok {
+		return nil, errors.New("stable runtime cannot wait for events")
+	}
+	waiter, err := owner.OpenEventWaiter(ctx)
+	if err != nil {
+		return nil, err
+	}
+	pumpCtx, cancel := context.WithCancel(ctx)
+	pump := &runtimeEventPump{cancel: cancel}
+	route.pump = pump
+	result := make(chan RuntimePumpExit, 1)
+	go func() {
+		var exit RuntimePumpExit
+		defer func() {
+			cancel()
+			_ = waiter.Close()
+			route.mu.Lock()
+			if route.pump == pump {
+				route.pump = nil
+			}
+			route.mu.Unlock()
+			result <- exit
+			close(result)
+		}()
+		for {
+			if pumpCtx.Err() != nil {
+				return
+			}
+			page, err := b.pollRuntime(pumpCtx, task, runtime)
+			if err != nil {
+				exit.Err = err
+				return
+			}
+			if page.Terminated {
+				exit.Terminated = true
+				return
+			}
+			if err = waiter.Wait(pumpCtx); err != nil {
+				if pumpCtx.Err() == nil {
+					exit.Err = err
+				}
+				return
+			}
+		}
+	}()
+	return result, nil
+}

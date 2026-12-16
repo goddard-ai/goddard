@@ -18,19 +18,24 @@ type stablePoller interface {
 // runtime and publishes its committed events in order. The owner must schedule
 // polling and stop after any error; reattachment reconciles uncertain outcomes.
 func (b *StableRuntimeBackend) PollRuntime(ctx context.Context, taskID, runtimeID string) (bool, error) {
+	result, err := b.pollRuntime(ctx, taskID, runtimeID)
+	return result.Committed, err
+}
+
+func (b *StableRuntimeBackend) pollRuntime(ctx context.Context, taskID, runtimeID string) (storage.StablePageResult, error) {
 	task, err := wireuuid.Normalize(taskID)
 	if err != nil {
-		return false, err
+		return storage.StablePageResult{}, err
 	}
 	runtime, err := wireuuid.Normalize(runtimeID)
 	if err != nil {
-		return false, err
+		return storage.StablePageResult{}, err
 	}
 	b.mu.Lock()
 	route := b.routes[task]
 	b.mu.Unlock()
 	if route == nil {
-		return false, errors.New("daemon session is not running")
+		return storage.StablePageResult{}, errors.New("daemon session is not running")
 	}
 	route.mu.Lock()
 	defer route.mu.Unlock()
@@ -38,11 +43,11 @@ func (b *StableRuntimeBackend) PollRuntime(ctx context.Context, taskID, runtimeI
 	current := b.routes[task] == route && route.runtime == runtime
 	b.mu.Unlock()
 	if !current {
-		return false, errors.New("daemon runtime was replaced")
+		return storage.StablePageResult{}, errors.New("daemon runtime was replaced")
 	}
 	poller, ok := route.owner.(stablePoller)
 	if !ok {
-		return false, errors.New("stable runtime cannot poll events")
+		return storage.StablePageResult{}, errors.New("stable runtime cannot poll events")
 	}
 	newID := b.NewID
 	if newID == nil {
@@ -60,10 +65,10 @@ func (b *StableRuntimeBackend) PollRuntime(ctx context.Context, taskID, runtimeI
 		}
 	}, func() bool { return b.Hub.NeedsSettlementSnapshot(task) })
 	if err != nil {
-		return result.Committed, err
+		return result, err
 	}
 	if result.AckErr != nil {
-		return result.Committed, result.AckErr
+		return result, result.AckErr
 	}
-	return result.Committed, nil
+	return result, nil
 }

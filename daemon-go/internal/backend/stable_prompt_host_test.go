@@ -226,13 +226,18 @@ func TestStablePromptWebSocketThroughRustRuntime(t *testing.T) {
 	if err = json.Unmarshal([]byte(submissionJSON), &submission); err != nil {
 		t.Fatal(err)
 	}
+	pumpCtx, stopPump := context.WithCancel(ctx)
+	pump, err := backend.StartRuntimeEvents(pumpCtx, fixtureID, runtime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = backend.StartRuntimeEvents(pumpCtx, fixtureID, runtime); err == nil {
+		t.Fatal("duplicate event pump was accepted")
+	}
 	inject(map[string]any{"kind": "turnStarted", "turnId": submission.RuntimeTurnID, "deliveryId": submission.DeliveryID})
 	inject(map[string]any{"kind": "turnDelta", "turnId": submission.RuntimeTurnID, "delta": map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "hello from provider"}}})
 	inject(map[string]any{"kind": "turnCompleted", "turnId": submission.RuntimeTurnID, "result": map[string]any{"status": "done"}})
 	for {
-		if _, err = backend.PollRuntime(ctx, fixtureID, runtime); err != nil {
-			t.Fatal(err)
-		}
 		var status string
 		if err = db.QueryRowContext(ctx, `SELECT status FROM sessions WHERE id=?`, fixtureID).Scan(&status); err != nil {
 			t.Fatal(err)
@@ -339,6 +344,49 @@ func TestStablePromptWebSocketThroughRustRuntime(t *testing.T) {
 				t.Fatalf("unexpected view reply: %+v", item)
 			}
 		}
+	}
+	waiter, err := attachment.OpenEventWaiter(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waiting := make(chan error, 1)
+	go func() { waiting <- waiter.Wait(ctx) }()
+	if err = waiter.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err = <-waiting:
+		if err == nil {
+			t.Fatal("closed waiter continued waiting")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("closed waiter did not stop")
+	}
+	stopPump()
+	select {
+	case exit := <-pump:
+		if exit.Err != nil || exit.Terminated {
+			t.Fatalf("idle pump cancellation: %+v", exit)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("idle pump did not stop")
+	}
+	pump, err = backend.StartRuntimeEvents(ctx, fixtureID, runtime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inject(map[string]any{"kind": "terminated", "reason": map[string]any{"kind": "requested"}})
+	select {
+	case exit := <-pump:
+		if exit.Err != nil || !exit.Terminated {
+			t.Fatalf("termination pump result: %+v", exit)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("pump did not observe termination")
+	}
+	var exited map[string]any
+	if err = hidden.ReadJSON(&exited); err != nil || exited["event"].(map[string]any)["kind"] != "processExited" {
+		t.Fatalf("process exit: %+v %v", exited, err)
 	}
 	backend.Unbind(fixtureID, runtime)
 	if err = hidden.WriteJSON(map[string]any{"type": "request", "requestId": "00000000-0000-4000-8000-000000000029", "sessionId": fixtureID, "runtimeId": runtime, "command": map[string]any{"type": "setTaskView", "detail": false, "generation": 3}}); err != nil {

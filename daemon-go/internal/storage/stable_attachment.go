@@ -126,6 +126,7 @@ func (a *StableAttachment) poll(ctx context.Context, waitMS, nowSeconds, nowMill
 			}
 			if json.Unmarshal(raw, &event) == nil && event.Event.Kind == "terminated" {
 				a.stopped = true
+				result.Terminated = true
 			}
 		}
 	}

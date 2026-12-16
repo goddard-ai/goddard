@@ -23,6 +23,7 @@ type stableStopRoute struct {
 	mu      sync.Mutex
 	runtime string
 	owner   stableStopper
+	pump    *runtimeEventPump
 }
 
 // StableRuntimeBackend connects prompt and cancel commands to explicitly bound
@@ -83,6 +84,9 @@ func (b *StableRuntimeBackend) Bind(taskID, runtimeID string, owner stableStoppe
 			return errors.New("stable runtime identity is already bound")
 		}
 		b.routes[task] = next
+		if old.pump != nil {
+			old.pump.cancel()
+		}
 		b.Hub.BeginRuntime(task, runtime)
 		b.mu.Unlock()
 		old.mu.Unlock()
@@ -112,6 +116,9 @@ func (b *StableRuntimeBackend) Unbind(taskID, runtimeID string) {
 	defer b.mu.Unlock()
 	if b.routes[task] == route && route.runtime == runtime {
 		delete(b.routes, task)
+		if route.pump != nil {
+			route.pump.cancel()
+		}
 		b.Hub.EndRuntime(task, &runtime)
 	}
 }

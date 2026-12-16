@@ -26,10 +26,11 @@ type StableDriverEvent struct {
 }
 
 type StablePageResult struct {
-	Committed bool
-	Sequence  uint64
-	AckErr    error
-	Events    []StableDriverEvent
+	Committed  bool
+	Terminated bool
+	Sequence   uint64
+	AckErr     error
+	Events     []StableDriverEvent
 }
 
 // ApplyStablePage connects a validated replay page to the checkpoint and host
