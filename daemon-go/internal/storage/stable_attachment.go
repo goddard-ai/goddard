@@ -196,6 +196,9 @@ func reconcileStableInventory(raw json.RawMessage, epoch uint64, row StableLink,
 				return errors.New("duplicate runtime open turn")
 			}
 			gate.inherited[turn] = struct{}{}
+			if gate.active == "" {
+				gate.active = turn
+			}
 		}
 		if ackOut != nil {
 			*ackOut = *acknowledged

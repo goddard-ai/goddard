@@ -12,12 +12,13 @@ import (
 type stableDispatchGate struct {
 	inherited      map[string]struct{}
 	cancelling     map[string]struct{}
+	active         string
 	releasePending bool
 	terminated     bool
 }
 
 func (g stableDispatchGate) afterPage(events []json.RawMessage) (stableDispatchGate, error) {
-	next := stableDispatchGate{inherited: make(map[string]struct{}, len(g.inherited)), cancelling: make(map[string]struct{}, len(g.cancelling)), releasePending: g.releasePending, terminated: g.terminated}
+	next := stableDispatchGate{inherited: make(map[string]struct{}, len(g.inherited)), cancelling: make(map[string]struct{}, len(g.cancelling)), active: g.active, releasePending: g.releasePending, terminated: g.terminated}
 	for id := range g.inherited {
 		next.inherited[id] = struct{}{}
 	}
@@ -34,6 +35,12 @@ func (g stableDispatchGate) afterPage(events []json.RawMessage) (stableDispatchG
 			return g, err
 		}
 		switch jsonString(event["kind"]) {
+		case "turnStarted":
+			id, err := wireuuid.Normalize(jsonString(event["turnId"]))
+			if err != nil {
+				return g, errors.New("invalid runtime started turn identity")
+			}
+			next.active = id
 		case "turnCompleted", "turnCancelled":
 			id, err := wireuuid.Normalize(jsonString(event["turnId"]))
 			if err != nil {
@@ -41,7 +48,11 @@ func (g stableDispatchGate) afterPage(events []json.RawMessage) (stableDispatchG
 			}
 			delete(next.inherited, id)
 			delete(next.cancelling, id)
+			if next.active == id {
+				next.active = ""
+			}
 		case "terminated":
+			next.active = ""
 			next.terminated = true
 			next.releasePending = false
 			clear(next.inherited)

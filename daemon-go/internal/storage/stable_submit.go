@@ -157,6 +157,7 @@ func (a *ManagedStableAttachment) SubmitSavedPrompt(ctx context.Context, submiss
 		attachment.stopped = true
 		return empty, err
 	}
+	attachment.gate.active = submission.RuntimeTurnID
 	receipt, err := a.owner.Execute(ctx, submission.SubmitCommandID, ref, action)
 	if err != nil {
 		attachment.stopped = true

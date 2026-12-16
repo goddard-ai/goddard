@@ -173,3 +173,16 @@ func TestManagedReplayReleasesHeldCommandOnlyAfterCheckpoint(t *testing.T) {
 		})
 	}
 }
+
+func TestRuntimeActiveTurnTracksCommittedEvents(t *testing.T) {
+	const first = "00000000-0000-4000-8000-000000000001"
+	const second = "00000000-0000-4000-8000-000000000002"
+	gate := stableDispatchGate{active: first, inherited: map[string]struct{}{first: {}}}
+	next, err := gate.afterPage([]json.RawMessage{json.RawMessage(`{"event":{"kind":"turnStarted","turnId":"` + second + `"}}`), json.RawMessage(`{"event":{"kind":"turnCancelled","turnId":"` + first + `"}}`)})
+	if err != nil || next.active != second || gate.active != first || len(gate.inherited) != 1 {
+		t.Fatalf("turn tracking: next=%+v original=%+v err=%v", next, gate, err)
+	}
+	if _, err = gate.afterPage([]json.RawMessage{json.RawMessage(`{"event":{"kind":"turnStarted"}}`)}); err == nil {
+		t.Fatal("accepted started event without identity")
+	}
+}

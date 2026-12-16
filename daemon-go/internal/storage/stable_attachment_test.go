@@ -347,7 +347,24 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	_ = checkStream.Close()
-	cancelled, err := second.Stop(ctx, hostTurn, "10000000-0000-4000-8000-000000000028", 2, StopLabels{Stopped: "Stopped", BeforeStart: "Stopped before start"}, func() (string, error) { return "10000000-0000-4000-8000-000000000050", nil })
+	if err = second.Close(); err != nil {
+		t.Fatal(err)
+	}
+	second, err = manager.Reattach(ctx, columns.ID, root, identity.Controller, runtimeipc.CurrentHello())
+	if err != nil {
+		t.Fatal(err)
+	}
+	notified := false
+	cancelled, err := second.StopCurrentAndNotify(ctx, "10000000-0000-4000-8000-000000000028", 2, StopLabels{Stopped: "Stopped", BeforeStart: "Stopped before start"}, func() (string, error) { return "10000000-0000-4000-8000-000000000050", nil }, func(stopErr error) {
+		current, err := live.Get(columns.ID)
+		if stopErr != nil || err != nil || !strings.Contains(string(current["turns"]), `"interruption":"you"`) {
+			t.Fatalf("notified before stop persistence: %s %v %v", current["turns"], stopErr, err)
+		}
+		notified = true
+	})
+	if !notified {
+		t.Fatal("stop was not published")
+	}
 	if err != nil || !strings.Contains(string(cancelled.Disposition), `"state":"providerAccepted"`) {
 		t.Fatalf("cancel: %s %v", cancelled.Disposition, err)
 	}

@@ -132,6 +132,45 @@ func projectUserStop(columns SessionColumns, session map[string]json.RawMessage,
 func (a *ManagedStableAttachment) Stop(ctx context.Context, runtimeTurnID, commandID string, now uint64, labels StopLabels, newID func() (string, error)) (runtimeipc.CommandReceipt, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	return a.stopLocked(ctx, runtimeTurnID, commandID, now, labels, newID, nil)
+}
+
+// StopCurrent targets the runtime turn last submitted or observed by this
+// attachment. Reattachment restores it from the host inventory.
+func (a *ManagedStableAttachment) StopCurrent(ctx context.Context, commandID string, now uint64, labels StopLabels, newID func() (string, error)) (runtimeipc.CommandReceipt, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.attachment == nil {
+		return runtimeipc.CommandReceipt{}, errors.New("stable runtime attachment is closed")
+	}
+	a.attachment.mu.Lock()
+	turn := a.attachment.gate.active
+	a.attachment.mu.Unlock()
+	return a.stopLocked(ctx, turn, commandID, now, labels, newID, nil)
+}
+
+// StopCurrentAndNotify invokes notify under the lifecycle gate after the Stop
+// persistence attempt, even if that attempt fails. It is not invoked if the
+// attachment has already lost authority before cancellation starts.
+func (a *ManagedStableAttachment) StopCurrentAndNotify(ctx context.Context, commandID string, now uint64, labels StopLabels, newID func() (string, error), notify func(error)) (runtimeipc.CommandReceipt, error) {
+	if notify == nil {
+		return runtimeipc.CommandReceipt{}, errors.New("user stop notification is unavailable")
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.attachment == nil {
+		return runtimeipc.CommandReceipt{}, errors.New("stable runtime attachment is closed")
+	}
+	a.attachment.mu.Lock()
+	turn := a.attachment.gate.active
+	a.attachment.mu.Unlock()
+	return a.stopLocked(ctx, turn, commandID, now, labels, newID, notify)
+}
+
+// TaskID returns this attachment's immutable task identity.
+func (a *ManagedStableAttachment) TaskID() string { return a.taskID }
+
+func (a *ManagedStableAttachment) stopLocked(ctx context.Context, runtimeTurnID, commandID string, now uint64, labels StopLabels, newID func() (string, error), notify func(error)) (runtimeipc.CommandReceipt, error) {
 	var receipt runtimeipc.CommandReceipt
 	if a.closed || a.manager == nil || a.attachment == nil || a.owner == nil {
 		return receipt, errors.New("stable runtime attachment is closed")
@@ -175,5 +214,8 @@ func (a *ManagedStableAttachment) Stop(ctx context.Context, runtimeTurnID, comma
 		}
 	}
 	stopErr := a.attachment.live.RecordUserStop(context.WithoutCancel(ctx), a.taskID, now, labels, newID)
+	if notify != nil {
+		notify(stopErr)
+	}
 	return receipt, errors.Join(cancelErr, stopErr)
 }

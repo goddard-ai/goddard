@@ -100,7 +100,7 @@ func TestManagedStopPersistsAfterUnknownCancelAndStillCancelsOnWriteFailure(t *t
 			if _, _, err = live.BeginSessionUpdate(ctx, cols.ID); err != nil {
 				t.Fatal(err)
 			}
-			attachment := &StableAttachment{live: live, row: row}
+			attachment := &StableAttachment{live: live, row: row, gate: stableDispatchGate{active: "00000000-0000-4000-8000-000000000007"}}
 			owner := &cancellationCommander{attachment: attachment, receipt: `{"state":"providerAccepted"}`}
 			if tc.failHost {
 				owner.failure = errors.New("lost response")
@@ -113,7 +113,12 @@ func TestManagedStopPersistsAfterUnknownCancelAndStillCancelsOnWriteFailure(t *t
 					t.Fatal(err)
 				}
 			}
-			_, err = managed.Stop(ctx, "00000000-0000-4000-8000-000000000007", "00000000-0000-4000-8000-000000000008", 5, StopLabels{Stopped: "Stopped", BeforeStart: "Not started"}, func() (string, error) { return "00000000-0000-4000-8000-000000000009", nil })
+			notified := false
+			var notificationErr error
+			_, err = managed.StopCurrentAndNotify(ctx, "00000000-0000-4000-8000-000000000008", 5, StopLabels{Stopped: "Stopped", BeforeStart: "Not started"}, func() (string, error) { return "00000000-0000-4000-8000-000000000009", nil }, func(err error) { notified = true; notificationErr = err })
+			if !notified || (notificationErr != nil) != tc.failWrite {
+				t.Fatalf("wrong notification: called=%v err=%v", notified, notificationErr)
+			}
 			if err == nil || owner.calls != 1 {
 				t.Fatalf("stop did not report failure after cancel: calls=%d err=%v", owner.calls, err)
 			}

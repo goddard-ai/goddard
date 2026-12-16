@@ -1,0 +1,215 @@
+package backend
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"sync"
+	"time"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
+	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
+	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
+	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
+)
+
+type stableStopper interface {
+	TaskID() string
+	StopCurrentAndNotify(context.Context, string, uint64, storage.StopLabels, func() (string, error), func(error)) (runtimeipc.CommandReceipt, error)
+}
+type stableStopRoute struct {
+	mu      sync.Mutex
+	runtime string
+	owner   stableStopper
+}
+
+// StableStopBackend connects the cancel command to explicitly bound stable
+// runtimes. It is experimental: the owning daemon must bind and retire routes,
+// provide localized labels, and integrate the other runtime commands.
+type StableStopBackend struct {
+	Hub      *transport.Hub
+	Labels   storage.StopLabels
+	Fallback transport.RequestBackend
+	Now      func() uint64
+	NewID    func() (string, error)
+	mu       sync.Mutex
+	routes   map[string]*stableStopRoute
+}
+
+// Bind installs the task's current daemon runtime and sequences its events.
+// Replacement waits for an in-flight Stop on the previous route.
+func (b *StableStopBackend) Bind(taskID, runtimeID string, owner stableStopper) error {
+	task, err := wireuuid.Normalize(taskID)
+	if err != nil {
+		return err
+	}
+	runtime, err := wireuuid.Normalize(runtimeID)
+	if err != nil {
+		return err
+	}
+	if b.Hub == nil || owner == nil || owner.TaskID() != task {
+		return errors.New("stable stop route is invalid")
+	}
+	next := &stableStopRoute{runtime: runtime, owner: owner}
+	for {
+		b.mu.Lock()
+		old := b.routes[task]
+		if old == nil {
+			if b.routes == nil {
+				b.routes = make(map[string]*stableStopRoute)
+			}
+			b.routes[task] = next
+			b.Hub.BeginRuntime(task, runtime)
+			b.mu.Unlock()
+			return nil
+		}
+		b.mu.Unlock()
+		old.mu.Lock()
+		b.mu.Lock()
+		if b.routes[task] != old {
+			b.mu.Unlock()
+			old.mu.Unlock()
+			continue
+		}
+		if old.runtime == runtime {
+			b.mu.Unlock()
+			old.mu.Unlock()
+			return errors.New("stable runtime identity is already bound")
+		}
+		b.routes[task] = next
+		b.Hub.BeginRuntime(task, runtime)
+		b.mu.Unlock()
+		old.mu.Unlock()
+		return nil
+	}
+}
+
+// Unbind cannot retire a newer route with a different runtime identity.
+func (b *StableStopBackend) Unbind(taskID, runtimeID string) {
+	task, err := wireuuid.Normalize(taskID)
+	if err != nil {
+		return
+	}
+	runtime, err := wireuuid.Normalize(runtimeID)
+	if err != nil {
+		return
+	}
+	b.mu.Lock()
+	route := b.routes[task]
+	b.mu.Unlock()
+	if route == nil {
+		return
+	}
+	route.mu.Lock()
+	defer route.mu.Unlock()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.routes[task] == route && route.runtime == runtime {
+		delete(b.routes, task)
+		b.Hub.EndRuntime(task, &runtime)
+	}
+}
+
+func (b *StableStopBackend) Handle(ctx context.Context, request transport.Request, agent string) (json.RawMessage, error) {
+	fields, err := commandFields(request.Command, false)
+	if err != nil {
+		return nil, err
+	}
+	var kind string
+	if json.Unmarshal(fields["type"], &kind) != nil {
+		return nil, errors.New("invalid command type")
+	}
+	if kind != "cancel" {
+		if b.Fallback == nil {
+			return nil, errors.New("command is not implemented")
+		}
+		return b.Fallback.Handle(ctx, request, agent)
+	}
+	if agent != "" {
+		return nil, errors.New("an agent credential may only run agent commands")
+	}
+	if b.Hub == nil {
+		return nil, errors.New("stable stop backend is unavailable")
+	}
+	task, err := wireuuid.Normalize(request.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	runtime, err := wireuuid.Normalize(request.RuntimeID)
+	if err != nil {
+		return nil, err
+	}
+	if cancellation := transport.CancellationFromContext(ctx); cancellation != nil && cancellation.SignalledOperationSettled() {
+		return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil
+	}
+	b.mu.Lock()
+	route := b.routes[task]
+	b.mu.Unlock()
+	if route == nil {
+		return nil, errors.New("daemon session is not running")
+	}
+	route.mu.Lock()
+	defer route.mu.Unlock()
+	b.mu.Lock()
+	current := b.routes[task] == route && route.runtime == runtime
+	b.mu.Unlock()
+	if !current {
+		return nil, errors.New("daemon runtime was replaced")
+	}
+	newID := b.NewID
+	if newID == nil {
+		newID = runtimeUUID
+	}
+	commandID, err := newID()
+	if err != nil {
+		return nil, err
+	}
+	now := uint64(time.Now().Unix())
+	if b.Now != nil {
+		now = b.Now()
+	}
+	notified := false
+	var persistErr error
+	receipt, stopErr := route.owner.StopCurrentAndNotify(ctx, commandID, now, b.Labels, newID, func(err error) {
+		notified = true
+		persistErr = err
+		b.Hub.Emit(task, runtime, transport.DriverEvent{Kind: "turnCancelled", Payload: json.RawMessage("null")}, true)
+	})
+	if !notified {
+		if stopErr == nil {
+			return nil, errors.New("user stop did not complete")
+		}
+		return nil, stopErr
+	}
+	if persistErr != nil {
+		return nil, persistErr
+	}
+	if stopErr != nil {
+		payload, _ := json.Marshal("runtime cancellation outcome is uncertain: " + stopErr.Error())
+		b.Hub.Emit(task, runtime, transport.DriverEvent{Kind: "error", Payload: payload}, true)
+	} else {
+		var disposition struct {
+			State  string `json:"state"`
+			Code   string `json:"code"`
+			Detail string `json:"detail"`
+		}
+		if json.Unmarshal(receipt.Disposition, &disposition) == nil && (disposition.State == "rejected" || disposition.State == "uncertain") {
+			payload, _ := json.Marshal("runtime cancellation " + disposition.State + ": " + disposition.Detail)
+			b.Hub.Emit(task, runtime, transport.DriverEvent{Kind: "error", Payload: payload}, true)
+		}
+	}
+	return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil
+}
+
+func runtimeUUID() (string, error) {
+	var data [16]byte
+	if _, err := rand.Read(data[:]); err != nil {
+		return "", err
+	}
+	data[6] = (data[6] & 0x0f) | 0x40
+	data[8] = (data[8] & 0x3f) | 0x80
+	value := hex.EncodeToString(data[:])
+	return value[:8] + "-" + value[8:12] + "-" + value[12:16] + "-" + value[16:20] + "-" + value[20:], nil
+}

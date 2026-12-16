@@ -255,6 +255,9 @@ func (a *ManagedStableAttachment) cancelTurnLocked(ctx context.Context, turnID, 
 		attachment.gate.cancelling = make(map[string]struct{})
 	}
 	attachment.gate.cancelling[turn] = struct{}{}
+	if attachment.gate.active == turn {
+		attachment.gate.active = ""
+	}
 	action, _ := json.Marshal(map[string]string{"op": "cancelTurn", "turnId": turn})
 	session := &runtimeipc.SessionRef{SessionID: attachment.row.RuntimeSessionID, Generation: attachment.row.Generation}
 	receipt, err := a.owner.Execute(ctx, command, session, action)
