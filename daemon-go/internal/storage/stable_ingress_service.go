@@ -13,10 +13,63 @@ import (
 )
 
 // StableIngressRoute resolves one currently attached session generation. The
-// resolver must keep the route's ownership stable until release is called.
+// resolver must retain the selected attachment until release is called and
+// confirm its owner and generation before returning it. As in the Rust host,
+// an effect already selected can finish while the attachment is retiring.
 // Unknown or not-yet-attached sessions return nil and are left for a later
 // drain. execute must enforce agent command scope and return a host outcome.
 type StableIngressRoute func(runtimeipc.ForwardedRequest) (taskID string, session runtimeipc.SessionRef, execute func(context.Context, runtimeipc.ForwardedRequest) json.RawMessage, release func())
+
+// IngressRoute resolves requests only to a current, live attachment owned by
+// the given controller. The executor receives the task and runtime identities
+// from that attachment, never from the request subject. It must enforce agent
+// scope and return a ForwardedOutcome. Keeping a pointer to the attachment
+// mirrors Rust's retained link: detachment prevents later routing but does not
+// invalidate an effect already selected for execution.
+func (m *StableRuntimeManager) IngressRoute(controller *runtimeipc.SharedController, execute func(context.Context, string, string, runtimeipc.ForwardedRequest) json.RawMessage) StableIngressRoute {
+	return func(request runtimeipc.ForwardedRequest) (string, runtimeipc.SessionRef, func(context.Context, runtimeipc.ForwardedRequest) json.RawMessage, func()) {
+		if m == nil || controller == nil || execute == nil {
+			return "", runtimeipc.SessionRef{}, nil, nil
+		}
+		m.mu.Lock()
+		candidates := make([]*ManagedStableAttachment, 0, len(m.attachments))
+		for _, attachment := range m.attachments {
+			candidates = append(candidates, attachment)
+		}
+		m.mu.Unlock()
+		var selected *ManagedStableAttachment
+		var selectedRef runtimeipc.SessionRef
+		for _, candidate := range candidates {
+			candidate.mu.Lock()
+			if candidate.closed || candidate.manager != m || candidate.attachment == nil || candidate.owner != controller {
+				candidate.mu.Unlock()
+				continue
+			}
+			m.mu.Lock()
+			current := m.attachments[candidate.taskID] == candidate
+			m.mu.Unlock()
+			candidate.attachment.mu.Lock()
+			row := candidate.attachment.row
+			live := !candidate.attachment.stopped && !candidate.attachment.gate.terminated && row.Status == "live"
+			candidate.attachment.mu.Unlock()
+			candidate.mu.Unlock()
+			ref := runtimeipc.SessionRef{SessionID: row.RuntimeSessionID, Generation: row.Generation}
+			if current && live && ref == request.Session {
+				if selected != nil {
+					return "", runtimeipc.SessionRef{}, nil, nil
+				}
+				selected, selectedRef = candidate, ref
+			}
+		}
+		if selected == nil {
+			return "", runtimeipc.SessionRef{}, nil, nil
+		}
+		task := selected.taskID
+		return task, selectedRef, func(ctx context.Context, forwarded runtimeipc.ForwardedRequest) json.RawMessage {
+			return execute(ctx, task, selectedRef.SessionID, forwarded)
+		}, func() { _ = selected }
+	}
+}
 
 // ServiceStableIngress drains one page over a dedicated service connection.
 // All effects are serialized under the shared controller's ingress gate and

@@ -41,7 +41,7 @@ func TestStableIngressCLIThroughGoScratch(t *testing.T) {
 	if err := os.Mkdir(root, 0700); err != nil {
 		t.Fatal(err)
 	}
-	host := exec.Command(hostBinary, "--root", root, "--namespace", "go-cli-fixture", "--enable-fake-adapter")
+	host := exec.Command(hostBinary, "--root", root, "--namespace", "go-cli-fixture", "--enable-fake-codex")
 	if err := host.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,25 @@ func TestStableIngressCLIThroughGoScratch(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	owner, err := (&runtimeipc.ControllerRegistry{}).Get(ctx, root, identity.Controller, runtimeipc.CurrentHello())
+	db := seedHydrationDB(t, t.TempDir(), true, false, false, false)
+	defer db.Close()
+	configuration := `{"type":"configuration","configuration":{"provider":"codex","options":{"mode":"ask"}},"auto_route":false}`
+	if _, err := db.Exec(`UPDATE sessions SET task_configuration=? WHERE id=?`, configuration, fixtureID); err != nil {
+		t.Fatal(err)
+	}
+	live, err := storage.LoadLiveSessions(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := &runtimeipc.ControllerRegistry{}
+	manager := storage.NewStableRuntimeManager(live, registry)
+	const runtime = "10000000-0000-4000-8000-000000000001"
+	attachment, err := manager.Admit(ctx, fixtureID, runtime, root, identity.Controller, runtimeipc.CurrentHello(), storage.StableAdmissionOptions{Provider: "codex", Mode: "ask", CWD: t.TempDir(), Binary: "/fixture/codex"}, 1)
+	if err != nil {
+		t.Fatalf("managed admission: %v", err)
+	}
+	defer attachment.Close()
+	owner, err := registry.Get(ctx, root, identity.Controller, runtimeipc.CurrentHello())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,13 +121,7 @@ func TestStableIngressCLIThroughGoScratch(t *testing.T) {
 	if _, err = stream.Reconcile(ctx, owner.Grant().Epoch); err != nil {
 		t.Fatal(err)
 	}
-	const runtime = "10000000-0000-4000-8000-000000000001"
-	const requestID = "10000000-0000-4000-8000-000000000002"
 	session := runtimeipc.SessionRef{SessionID: runtime, Generation: 1}
-	receipt, err := owner.Execute(ctx, requestID, nil, json.RawMessage(`{"op":"admitSession","sessionId":"`+runtime+`","adapter":"fake","launch":null,"requested":{"options":null}}`))
-	if err != nil || !json.Valid(receipt.Disposition) {
-		t.Fatalf("host admission: %v", err)
-	}
 	prepared, err := runtimeipc.PrepareAgentIngress(root, filepath.Join(t.TempDir(), "agent"), agentBinary, fixtureID, "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -117,22 +129,11 @@ func TestStableIngressCLIThroughGoScratch(t *testing.T) {
 	if err = runtimeipc.ProvisionAgentIngress(ctx, stream, owner.Grant().Epoch, root, fixtureID, session, prepared, nil, false); err != nil {
 		t.Fatal(err)
 	}
-	db := seedHydrationDB(t, t.TempDir(), true, false, false, false)
-	defer db.Close()
-	live, err := storage.LoadLiveSessions(ctx, db)
-	if err != nil {
-		t.Fatal(err)
-	}
 	scratchRoot := t.TempDir()
 	backend := &countedIngressBackend{next: &ScratchBackend{Store: storage.NewScratchStore(scratchRoot, live)}}
-	route := func(request runtimeipc.ForwardedRequest) (string, runtimeipc.SessionRef, func(context.Context, runtimeipc.ForwardedRequest) json.RawMessage, func()) {
-		if request.Session != session {
-			return "", runtimeipc.SessionRef{}, nil, nil
-		}
-		return fixtureID, session, func(ctx context.Context, forwarded runtimeipc.ForwardedRequest) json.RawMessage {
-			return transport.ExecuteAgentIngress(ctx, backend, fixtureID, runtime, forwarded.RequestID, forwarded.Subject)
-		}, func() {}
-	}
+	route := manager.IngressRoute(owner, func(ctx context.Context, task, runtime string, forwarded runtimeipc.ForwardedRequest) json.RawMessage {
+		return transport.ExecuteAgentIngress(ctx, backend, task, runtime, forwarded.RequestID, forwarded.Subject)
+	})
 	serviceCtx, stopService := context.WithCancel(ctx)
 	done := make(chan error, 1)
 	go func() { done <- storage.RunStableIngressService(serviceCtx, owner, db, route) }()
@@ -162,5 +163,11 @@ func TestStableIngressCLIThroughGoScratch(t *testing.T) {
 	}
 	if again := runCLI(); string(again) != string(output) || backend.calls.Load() != 1 {
 		t.Fatalf("CLI replay changed result or executed again: calls=%d", backend.calls.Load())
+	}
+	if err := attachment.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, execute, _ := route(runtimeipc.ForwardedRequest{Session: session}); execute != nil {
+		t.Fatal("detached runtime still accepts agent ingress")
 	}
 }
