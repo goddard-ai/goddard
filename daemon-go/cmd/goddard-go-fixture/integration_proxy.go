@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"slices"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/integrations"
@@ -50,21 +51,26 @@ func fixtureProxyToken(ctx context.Context, owner *storage.PartialSettingsOwner)
 }
 
 // The home is freshly created inside a marked fixture. No real provider home
-// is read or written; Grok's TOML and provider launch delivery remain unported.
+// is read or written; provider launch delivery remains unported.
 func syncFixtureProviderFiles(home string, snapshot []byte, address, token string, capabilities *integrations.Capabilities) error {
-	providers := []string{"claude", "copilot", "cursor", "amp", "droid", "devin", "kimi", "fx", "antigravity", "ohMyPi", "muse"}
+	providers := []string{"claude", "copilot", "cursor", "amp", "droid", "devin", "kimi", "fx", "antigravity", "ohMyPi", "muse", "grok"}
 	var failures []error
 	for _, provider := range providers {
-		path, keys, ok := integrations.ProviderJSONTarget(home, provider)
-		if !ok {
-			return errors.New("unknown fixture provider target")
-		}
 		entries, err := integrations.ProviderFileEntries(snapshot, provider, address, token, capabilities.Supports(provider))
 		if err != nil {
 			failures = append(failures, err)
 			continue
 		}
-		if err = integrations.SyncJSONProviderConfig(path, keys, entries); err != nil {
+		if provider == "grok" {
+			err = integrations.SyncGrokProviderConfig(filepath.Join(home, ".grok", "config.toml"), entries)
+		} else {
+			path, keys, ok := integrations.ProviderJSONTarget(home, provider)
+			if !ok {
+				return errors.New("unknown fixture provider target")
+			}
+			err = integrations.SyncJSONProviderConfig(path, keys, entries)
+		}
+		if err != nil {
 			failures = append(failures, err)
 		}
 	}
