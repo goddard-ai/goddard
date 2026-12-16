@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"reflect"
 	"testing"
 	"time"
 
@@ -108,6 +109,14 @@ func TestFixtureSettingsMatchRustOverWebSocket(t *testing.T) {
 			doc["agent_settings_enabled"] = false
 			doc["composer_drafts_experiment_enabled"] = false
 			doc["qa_branch"] = "fixture-settings"
+			doc["computer_use_allowed_apps"] = []any{
+				map[string]any{"bundleId": "org.example.synthetic", "appName": "Fixture", "future": true},
+				map[string]any{"bundleId": "org.example.verified", "appName": "Verified", "verified": true},
+			}
+			expectedGrants := []any{
+				map[string]any{"bundleId": "org.example.synthetic", "appName": "Fixture", "verified": false},
+				map[string]any{"bundleId": "org.example.verified", "appName": "Verified", "verified": true},
+			}
 			out := send(2, map[string]any{"type": "updateSettings", "settings": doc})
 			body, ok := out["payload"].(map[string]any)
 			if out["status"] != "ok" || !ok || body["type"] != "ack" {
@@ -121,10 +130,16 @@ func TestFixtureSettingsMatchRustOverWebSocket(t *testing.T) {
 			if event["type"] != "settingsChanged" || !ok || changed["qa_branch"] != "fixture-settings" || changed["agent_settings_enabled"] != false || changed["composer_drafts_experiment_enabled"] != false {
 				t.Fatal("incorrect settings notification")
 			}
+			if !reflect.DeepEqual(changed["computer_use_allowed_apps"], expectedGrants) {
+				t.Fatal("notification changed computer app grants")
+			}
 			if out := send(4, map[string]any{"type": "loadComposerDrafts"}); out["status"] != "error" {
 				t.Fatal("disabled composer drafts remained available")
 			}
 			current := settings(send(3, map[string]any{"type": "getSettings"}))
+			if !reflect.DeepEqual(current["computer_use_allowed_apps"], expectedGrants) {
+				t.Fatal("computer app grants did not survive settings update")
+			}
 			if current["qa_branch"] != "fixture-settings" || current["agent_settings_enabled"] != false || current["composer_drafts_experiment_enabled"] != false {
 				t.Fatal("settings did not persist")
 			}

@@ -9,7 +9,7 @@ import (
 	"github.com/goddard-ai/goddard/daemon-go/internal/wirejson"
 )
 
-// PartialDaemonSettingsCodec ports scalar, inference, eval, routing, custom command and auto-prompt settings. It
+// PartialDaemonSettingsCodec ports scalar, inference, eval, routing, custom command, computer-app grant and auto-prompt settings. It
 // refuses nonempty sections whose schemas are not yet ported. It must not be
 // wired as the production settings codec until those sections are supported.
 type PartialDaemonSettingsCodec struct{ Development bool }
@@ -19,7 +19,7 @@ var daemonSettingsBooleans = map[string]bool{
 	"counsel_experiment_enabled": false, "boss_rotation_disabled": false, "sandbox_default_enabled": false, "keep_awake": false,
 }
 var daemonSettingsExperiments = []string{"computer_use_experiment_enabled", "subagents_enabled", "boss_experiment_enabled", "composer_drafts_experiment_enabled", "integrations_enabled", "sandbox_experiment_enabled", "wireframes_experiment_enabled"}
-var daemonSettingsEmptyArrays = []string{"computer_use_allowed_apps", "integrations", "mcp_servers"}
+var daemonSettingsEmptyArrays = []string{"integrations", "mcp_servers"}
 var daemonLegacyAppKeys = []string{"analytics_enabled", "favorite_models", "theme", "language", "sidebar_transparency", "sidebar_transparency_amount", "project_map_enabled", "boss_rotation_enabled", "boss_rotation_cache_ttl_secs"}
 
 func settingsRaw(v any) json.RawMessage { b, _ := json.Marshal(v); return b }
@@ -41,7 +41,7 @@ func (c PartialDaemonSettingsCodec) decode(raw []byte, allowStaged bool) ([]byte
 	if !wirejson.ValidSurrogates(raw) {
 		return nil, false, invalidSettings()
 	}
-	names := []string{"custom_commands", "route_classes", "provider_route_classes", "inference", "disabled_providers", "provider_binary_overrides", "title_models", "eval", "auto_prompts", "boss_rotation_context_threshold", "employee_chat_search_days", "runtime_idle_timeout_secs", "agent_memory_limit_mb", "qa_branch", "integrations_proxy_token"}
+	names := []string{"computer_use_allowed_apps", "custom_commands", "route_classes", "provider_route_classes", "inference", "disabled_providers", "provider_binary_overrides", "title_models", "eval", "auto_prompts", "boss_rotation_context_threshold", "employee_chat_search_days", "runtime_idle_timeout_secs", "agent_memory_limit_mb", "qa_branch", "integrations_proxy_token"}
 	for name := range daemonSettingsBooleans {
 		names = append(names, name)
 	}
@@ -94,12 +94,13 @@ func (c PartialDaemonSettingsCodec) decode(raw []byte, allowStaged bool) ([]byte
 				return nil, false, ErrSettingsUnsupported
 			}
 		}
-		if key == "computer_use_allowed_apps" {
-			doc[key] = json.RawMessage(`[]`)
-		} else {
-			delete(doc, key)
-		}
+		delete(doc, key)
 	}
+	grants, err := decodeComputerAppGrants(fields["computer_use_allowed_apps"])
+	if err != nil {
+		return nil, false, err
+	}
+	doc["computer_use_allowed_apps"] = settingsRaw(grants)
 	commands, err := decodeCustomCommandSettings(fields["custom_commands"])
 	if err != nil {
 		return nil, false, err
