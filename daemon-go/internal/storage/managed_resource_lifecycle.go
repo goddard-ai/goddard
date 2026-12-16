@@ -122,5 +122,9 @@ func (a *ManagedStableAttachment) drainResourceLifecycleLocked(ctx context.Conte
 	if state.StopCleanupPending || state.Pending.Sequence != 0 {
 		return errors.New("resource lifecycle requires reconciliation")
 	}
+	a.resourceObservedTurn = ""
+	if state.Phase == "open" {
+		a.resourceObservedTurn = state.TurnID
+	}
 	return nil
 }

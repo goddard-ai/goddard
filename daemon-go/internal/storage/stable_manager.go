@@ -55,6 +55,7 @@ type ManagedStableAttachment struct {
 	resourceCleanup          func(string, string) error
 	resourceCandidateCleanup func(string, string) error
 	resourceOwner            any
+	resourceObservedTurn     string
 	resourceAnchor           uint32
 	resourceRetired          bool
 	freshAdmission           bool

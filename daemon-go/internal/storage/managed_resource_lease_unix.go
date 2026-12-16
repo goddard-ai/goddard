@@ -124,7 +124,7 @@ func (m *StableRuntimeManager) LeaseResourceOwner(ctx context.Context, taskID, r
 		return fail(err)
 	}
 	a.attachment.mu.Lock()
-	row, stopped := a.attachment.row, a.attachment.stopped || a.attachment.gate.terminated
+	row, stopped, active := a.attachment.row, a.attachment.stopped || a.attachment.gate.terminated, a.attachment.gate.active
 	a.attachment.mu.Unlock()
 	if stopped {
 		return fail(errors.New("stable runtime attachment is stopped"))
@@ -170,6 +170,9 @@ func (m *StableRuntimeManager) LeaseResourceOwner(ctx context.Context, taskID, r
 		defer leaseMu.Unlock()
 		if released {
 			return "", errors.New("resource lease is released")
+		}
+		if active != "" && (state.Phase != "open" || state.TurnID != active) {
+			return "", errors.New("resource turn requires reconciliation")
 		}
 		return PrepareStableResourceCandidate(ctx, conn, row, id)
 	}

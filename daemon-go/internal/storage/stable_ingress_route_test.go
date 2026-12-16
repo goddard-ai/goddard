@@ -33,6 +33,27 @@ func TestIngressRouteRequiresCurrentControllerAndGeneration(t *testing.T) {
 	}
 	_ = run(context.Background(), request)
 	release()
+	turn := "10000000-0000-4000-8000-000000000007"
+	a.resourceOwner = struct{}{}
+	a.attachment.gate.active = turn
+	acquire := request
+	acquire.Subject = json.RawMessage(`{"type":"agentResources","operation":{"action":"acquire"}}`)
+	if _, _, run, _ := route(acquire); run != nil {
+		t.Fatal("resource acquisition routed before turn observation")
+	}
+	if _, _, run, release := route(request); run == nil || release == nil {
+		t.Fatal("unrelated ingress waited for resource turn observation")
+	} else {
+		release()
+	}
+	a.resourceObservedTurn = turn
+	if _, _, run, release := route(acquire); run == nil || release == nil {
+		t.Fatal("observed turn did not release resource acquisition")
+	} else {
+		release()
+	}
+	a.attachment.gate.active = ""
+	a.resourceOwner = nil
 	// A busy attachment must not block a service page or let an ambiguous
 	// duplicate session route to the other task.
 	a.mu.Lock()

@@ -135,6 +135,13 @@ func (m *StableRuntimeManager) IngressRoute(controller *runtimeipc.SharedControl
 		var selected *ManagedStableAttachment
 		var selectedRef runtimeipc.SessionRef
 		var selectedRuntime string
+		var subject struct {
+			Type      string `json:"type"`
+			Operation struct {
+				Action string `json:"action"`
+			} `json:"operation"`
+		}
+		subjectErr := json.Unmarshal(request.Subject, &subject)
 		for _, candidate := range candidates {
 			if !candidate.mu.TryLock() {
 				return "", runtimeipc.SessionRef{}, nil, nil
@@ -152,7 +159,12 @@ func (m *StableRuntimeManager) IngressRoute(controller *runtimeipc.SharedControl
 			}
 			row := candidate.attachment.row
 			live := !candidate.attachment.stopped && !candidate.attachment.gate.terminated && row.Status == "live"
+			activeTurn := candidate.attachment.gate.active
 			candidate.attachment.mu.Unlock()
+			if subjectErr == nil && subject.Type == "agentResources" && subject.Operation.Action == "acquire" && candidate.resourceOwner != nil && activeTurn != "" && candidate.resourceObservedTurn != activeTurn {
+				candidate.mu.Unlock()
+				return "", runtimeipc.SessionRef{}, nil, nil
+			}
 			runtime := candidate.ingressRuntime
 			candidate.mu.Unlock()
 			ref := runtimeipc.SessionRef{SessionID: row.RuntimeSessionID, Generation: row.Generation}

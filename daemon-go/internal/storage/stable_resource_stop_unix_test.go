@@ -299,6 +299,17 @@ func TestManagedResourceLifecycleRecoversStopBeforeServing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	managed.attachment.gate.active = "50000000-0000-4000-8000-000000000003"
+	_, _, earlyPrepare, earlyRelease, err := manager.LeaseResourceOwner(ctx, row.SessionID, runtimeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = earlyPrepare(ctx, lastID); err == nil {
+		earlyRelease()
+		t.Fatal("unobserved active turn acquired an unscoped candidate")
+	}
+	earlyRelease()
+	managed.attachment.gate.active = ""
 	leased, _, prepare, release, err = manager.LeaseResourceOwner(ctx, row.SessionID, runtimeID)
 	if err != nil {
 		t.Fatal(err)
