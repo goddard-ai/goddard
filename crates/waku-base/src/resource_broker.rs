@@ -1455,6 +1455,75 @@ mod tests {
         }
     }
 
+    #[test]
+    #[cfg(unix)]
+    fn go_broker_retention_compatibility_fixtures() {
+        #[derive(Deserialize)]
+        struct FixtureObservation {
+            devices: Vec<String>,
+            blind: Vec<String>,
+        }
+        #[derive(Deserialize)]
+        struct Fixture {
+            name: String,
+            row: Reservation,
+            observation: FixtureObservation,
+            kept: bool,
+            cancelled: bool,
+            resources: ResourceSet,
+        }
+        let fixtures: Vec<Fixture> = serde_json::from_str(include_str!(
+            "../../../daemon-go/internal/resourcebroker/testdata/retention.json"
+        ))
+        .unwrap();
+        let pid = |value| match value {
+            11 => std::process::id(),
+            12 => i32::MAX as u32,
+            13 => unsafe { libc::getpgrp() as u32 },
+            _ => panic!("unknown fixture process"),
+        };
+        for fixture in fixtures {
+            let h = Harness::new();
+            let mut row = fixture.row;
+            row.holder_pid = pid(row.holder_pid);
+            row.daemon_pid = pid(row.daemon_pid);
+            row.owner_pid = row.owner_pid.map(pid);
+            row.workload_pid = row.workload_pid.map(pid);
+            let task = row.task;
+            fs::create_dir_all(&h.broker.root).unwrap();
+            fs::write(
+                h.broker.root.join("state.json"),
+                serde_json::to_vec(&Ledger {
+                    reservations: vec![row],
+                })
+                .unwrap(),
+            )
+            .unwrap();
+            let status = h
+                .broker
+                .transaction(
+                    task,
+                    ResourceOperation::Status { id: None },
+                    Observation {
+                        devices: fixture.observation.devices,
+                        blind: fixture.observation.blind,
+                        errors: Vec::new(),
+                    },
+                )
+                .unwrap();
+            assert_eq!(
+                !status.reservations.is_empty(),
+                fixture.kept,
+                "{}",
+                fixture.name
+            );
+            if let Some(row) = status.reservations.first() {
+                assert_eq!(row.cancelled, fixture.cancelled, "{}", fixture.name);
+                assert_eq!(row.resources, fixture.resources, "{}", fixture.name);
+            }
+        }
+    }
+
     struct Harness {
         broker: Broker,
     }

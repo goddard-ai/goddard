@@ -19,11 +19,18 @@ type resourcePolicy struct {
 }
 
 type reservation struct {
-	Task      string      `json:"task"`
-	Resources resourceSet `json:"resources"`
-	GrantedAt *uint64     `json:"granted_at"`
-	Cancelled bool        `json:"cancelled"`
-	Released  bool        `json:"released"`
+	Task            string      `json:"task"`
+	Resources       resourceSet `json:"resources"`
+	GrantedAt       *uint64     `json:"granted_at"`
+	Cancelled       bool        `json:"cancelled"`
+	Released        bool        `json:"released"`
+	HolderPID       uint32      `json:"holder_pid"`
+	DaemonPID       uint32      `json:"daemon_pid"`
+	OwnerPID        *uint32     `json:"owner_pid"`
+	WorkloadPID     *uint32     `json:"workload_pid"`
+	WorkloadStarted *uint64     `json:"workload_started"`
+	ReapSignalledAt *uint64     `json:"reap_signalled_at"`
+	Deadline        uint64      `json:"deadline"`
 }
 
 type observation struct {
