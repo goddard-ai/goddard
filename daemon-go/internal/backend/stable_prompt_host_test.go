@@ -21,6 +21,12 @@ import (
 
 const runtimeIDForFixture = "00000000-0000-4000-8000-000000000020"
 
+type successorViewFixture struct{ stopFixture }
+
+func (s *successorViewFixture) TaskViewSnapshot(context.Context, bool, bool) (map[string]json.RawMessage, bool, error) {
+	return map[string]json.RawMessage{"status": json.RawMessage(`"idle"`)}, true, nil
+}
+
 func TestStablePromptWebSocketThroughRustRuntime(t *testing.T) {
 	binary := os.Getenv("GODDARD_RUNTIME_FIXTURE_BINARY")
 	if binary == "" {
@@ -149,6 +155,17 @@ func TestStablePromptWebSocketThroughRustRuntime(t *testing.T) {
 	var hello map[string]any
 	if err = client.ReadJSON(&hello); err != nil {
 		t.Fatal(err)
+	}
+	if err = client.WriteJSON(map[string]any{"type": "request", "requestId": "00000000-0000-4000-8000-000000000032", "sessionId": fixtureID, "runtimeId": "00000000-0000-0000-0000-000000000000", "command": map[string]any{"type": "attachSession"}}); err != nil {
+		t.Fatal(err)
+	}
+	var attached map[string]any
+	if err = client.ReadJSON(&attached); err != nil {
+		t.Fatal(err)
+	}
+	attachmentPayload := attached["outcome"].(map[string]any)["payload"].(map[string]any)
+	if attachmentPayload["runtimeId"] != runtime || attachmentPayload["supportsSteer"] != false || attachmentPayload["supportsUserInputActions"] != false {
+		t.Fatalf("attach: %+v", attached)
 	}
 	command := map[string]any{"type": "promptWithConfiguration", "prompt": "provider text", "turnId": turn, "messageId": message, "configuration": map[string]any{"provider": "devin", "options": map[string]any{"mode": "ask"}}, "presentation": map[string]any{"content": "human text"}}
 	if err = client.WriteJSON(map[string]any{"type": "request", "requestId": requestID, "sessionId": fixtureID, "runtimeId": runtime, "command": command}); err != nil {
@@ -376,6 +393,20 @@ func TestStablePromptWebSocketThroughRustRuntime(t *testing.T) {
 		t.Fatal(err)
 	}
 	inject(map[string]any{"kind": "terminated", "reason": map[string]any{"kind": "requested"}})
+	var exited map[string]any
+	if err = hidden.ReadJSON(&exited); err != nil || exited["event"].(map[string]any)["kind"] != "processExited" {
+		t.Fatalf("process exit: %+v %v", exited, err)
+	}
+	if err = hidden.WriteJSON(map[string]any{"type": "request", "requestId": "00000000-0000-4000-8000-000000000033", "sessionId": fixtureID, "runtimeId": runtime, "command": map[string]any{"type": "attachSession"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err = hidden.ReadJSON(&attached); err != nil {
+		t.Fatal(err)
+	}
+	attachmentPayload = attached["outcome"].(map[string]any)["payload"].(map[string]any)
+	if attachmentPayload["runtimeId"] != nil {
+		t.Fatalf("attach saw retired runtime: %+v", attached)
+	}
 	select {
 	case exit := <-pump:
 		if exit.Err != nil || !exit.Terminated {
@@ -383,10 +414,6 @@ func TestStablePromptWebSocketThroughRustRuntime(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("pump did not observe termination")
-	}
-	var exited map[string]any
-	if err = hidden.ReadJSON(&exited); err != nil || exited["event"].(map[string]any)["kind"] != "processExited" {
-		t.Fatalf("process exit: %+v %v", exited, err)
 	}
 	backend.Unbind(fixtureID, runtime)
 	if err = hidden.WriteJSON(map[string]any{"type": "request", "requestId": "00000000-0000-4000-8000-000000000029", "sessionId": fixtureID, "runtimeId": runtime, "command": map[string]any{"type": "setTaskView", "detail": false, "generation": 3}}); err != nil {
@@ -400,7 +427,7 @@ func TestStablePromptWebSocketThroughRustRuntime(t *testing.T) {
 		t.Fatal("retired-runtime release was not recorded")
 	}
 	const successor = "00000000-0000-4000-8000-000000000030"
-	if err = backend.Bind(fixtureID, successor, attachment); err != nil {
+	if err = backend.Bind(fixtureID, successor, &successorViewFixture{stopFixture: stopFixture{task: fixtureID}}); err != nil {
 		t.Fatal(err)
 	}
 	if err = hidden.WriteJSON(map[string]any{"type": "request", "requestId": "00000000-0000-4000-8000-000000000031", "sessionId": fixtureID, "runtimeId": successor, "command": map[string]any{"type": "setTaskView", "detail": true, "generation": 2}}); err != nil {

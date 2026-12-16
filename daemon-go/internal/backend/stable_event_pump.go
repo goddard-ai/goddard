@@ -21,7 +21,7 @@ type RuntimePumpExit struct {
 
 // StartRuntimeEvents starts one supervised event pump for a bound runtime.
 // The caller owns the context and must consume the result. A failure requires
-// reconciliation; committed termination requires retiring the runtime owner.
+// reconciliation; committed termination retires the bound runtime owner.
 func (b *StableRuntimeBackend) StartRuntimeEvents(ctx context.Context, taskID, runtimeID string) (<-chan RuntimePumpExit, error) {
 	task, err := wireuuid.Normalize(taskID)
 	if err != nil {

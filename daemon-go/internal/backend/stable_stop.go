@@ -132,6 +132,9 @@ func (b *StableRuntimeBackend) Handle(ctx context.Context, request transport.Req
 	if json.Unmarshal(fields["type"], &kind) != nil {
 		return nil, errors.New("invalid command type")
 	}
+	if kind == "attachSession" {
+		return b.handleAttachSession(request, agent)
+	}
 	if kind == "setTaskView" {
 		return b.handleTaskView(ctx, request, agent)
 	}

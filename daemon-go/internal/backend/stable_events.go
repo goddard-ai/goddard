@@ -70,5 +70,22 @@ func (b *StableRuntimeBackend) pollRuntime(ctx context.Context, taskID, runtimeI
 	if result.AckErr != nil {
 		return result, result.AckErr
 	}
+	if result.Terminated {
+		// Keep the route gate through local detachment and retirement. An
+		// attach triggered by processExited must not see this runtime again.
+		var closeErr error
+		if owner, ok := route.owner.(interface{ Close() error }); ok {
+			closeErr = owner.Close()
+		}
+		b.mu.Lock()
+		if b.routes[task] == route {
+			delete(b.routes, task)
+			b.Hub.EndRuntime(task, &runtime)
+		}
+		b.mu.Unlock()
+		if closeErr != nil {
+			return result, closeErr
+		}
+	}
 	return result, nil
 }
