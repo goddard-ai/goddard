@@ -146,7 +146,11 @@ func TestRemoveSessionTreeDetachesItsRuntime(t *testing.T) {
 	if err := os.MkdirAll(pool, 0755); err != nil {
 		t.Fatal(err)
 	}
-	b := &StableRuntimeBackend{Hub: hub, Sessions: sessions, Scratch: storage.NewScratchStore(root, sessions)}
+	generated := filepath.Join(root, "plan-delivery", task)
+	if err := os.MkdirAll(generated, 0755); err != nil {
+		t.Fatal(err)
+	}
+	b := &StableRuntimeBackend{Hub: hub, Sessions: sessions, Scratch: storage.NewScratchStore(root, sessions), Plans: storage.NewPlanDeliveryStore(root, sessions)}
 	owner := &retirementOwner{stopFixture: stopFixture{task: task}}
 	if err := b.Bind(task, runtime, owner); err != nil {
 		t.Fatal(err)
@@ -159,6 +163,9 @@ func TestRemoveSessionTreeDetachesItsRuntime(t *testing.T) {
 	}
 	if _, err := os.Stat(pool); !os.IsNotExist(err) {
 		t.Fatalf("removed task scratch remains: %v", err)
+	}
+	if _, err := os.Stat(generated); !os.IsNotExist(err) {
+		t.Fatalf("removed task generated plans remain: %v", err)
 	}
 	if removed, err := sessions.SessionRemoved(task); err != nil || !removed {
 		t.Fatalf("task was not fenced: %v", err)

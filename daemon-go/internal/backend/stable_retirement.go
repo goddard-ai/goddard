@@ -117,5 +117,8 @@ func (b *StableRuntimeBackend) RemoveSessionTreeAndDetachRuntimes(ctx context.Co
 	if b.Scratch != nil {
 		_ = b.Scratch.Drop(ids)
 	}
+	if b.Plans != nil {
+		_ = b.Plans.Cleanup(ids)
+	}
 	return nil
 }

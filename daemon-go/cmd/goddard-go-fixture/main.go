@@ -139,6 +139,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	metadata := &backend.FixtureMetadataBackend{Sessions: live, Fallback: find}
 	scratchStore := storage.NewScratchStore(root, live)
 	scratchStore.StartSweep()
+	planStore := storage.NewPlanDeliveryStore(root, live)
+	_ = planStore.Sweep()
 	catalog := &backend.CatalogBackend{Prepare: func(context.Context) error { scratchStore.StartSweep(); return nil }, Snapshot: source.Snapshot, Fallback: metadata}
 	hub, err := transport.NewHub()
 	if err != nil {
@@ -162,7 +164,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if *runtimeRoot != "" {
 		manager := storage.NewStableRuntimeManager(live, &runtimeipc.ControllerRegistry{})
 		stableBackend := &backend.StableRuntimeBackend{
-			Hub: hub, Sessions: live, Scratch: scratchStore, Fallback: drafts,
+			Hub: hub, Sessions: live, Scratch: scratchStore, Plans: planStore, Fallback: drafts,
 			Start: &backend.StableStartConfig{
 				Manager: manager, Root: *runtimeRoot, Credential: runtimeCredential,
 				Hello: runtimeipc.CurrentHello(), Context: runtimeCtx,

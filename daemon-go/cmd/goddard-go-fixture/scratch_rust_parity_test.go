@@ -30,6 +30,16 @@ func TestScratchWireMatchesRust(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		for _, id := range []string{fixtureSession, stalePool} {
+			for _, dir := range []string{filepath.Join(root, "plan-delivery", id), filepath.Join(root, "agent", id, "approved-plans")} {
+				if err := os.MkdirAll(dir, 0755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "plan.md"), []byte("synthetic"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
 	}
 	_, goOut := startFixture(t, goRoot, migrations)
 	cmd := exec.Command(binary, "--bind", "127.0.0.1:0", "--parent-pid", fmt.Sprint(os.Getpid()))
@@ -83,6 +93,18 @@ func TestScratchWireMatchesRust(t *testing.T) {
 	defer goClient.Close()
 	rustClient := connect(ready(json.NewDecoder(bufio.NewReader(rustOut))))
 	defer rustClient.Close()
+	for _, root := range []string{goRoot, rustRoot} {
+		for _, dir := range []string{filepath.Join(root, "plan-delivery", stalePool), filepath.Join(root, "agent", stalePool, "approved-plans")} {
+			if _, err := os.Stat(dir); !os.IsNotExist(err) {
+				t.Fatalf("stale generated plans retained: %v", err)
+			}
+		}
+		for _, dir := range []string{filepath.Join(root, "plan-delivery", fixtureSession), filepath.Join(root, "agent", fixtureSession, "approved-plans")} {
+			if _, err := os.Stat(filepath.Join(dir, "plan.md")); err != nil {
+				t.Fatalf("live generated plans lost: %v", err)
+			}
+		}
+	}
 	for _, root := range []string{goRoot, rustRoot} {
 		deadline := time.Now().Add(5 * time.Second)
 		for {

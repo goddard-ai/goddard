@@ -35,6 +35,7 @@ type StableRuntimeBackend struct {
 	Hub       *transport.Hub
 	Sessions  *storage.LiveSessions
 	Scratch   *storage.ScratchStore
+	Plans     *storage.PlanDeliveryStore
 	Start     *StableStartConfig
 	Labels    storage.StopLabels
 	Fallback  transport.RequestBackend
