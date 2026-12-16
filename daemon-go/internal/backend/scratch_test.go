@@ -3,9 +3,12 @@ package backend
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 )
@@ -44,4 +47,43 @@ func TestScratchBackendUsesCredentialOwner(t *testing.T) {
 		t.Fatal("agent credential could reclaim scratch")
 	}
 
+}
+
+func TestAgentIngressRunsScopedScratchThroughDurableReceipt(t *testing.T) {
+	ctx := context.Background()
+	db := seedHydrationDB(t, t.TempDir(), true, false, false, false)
+	defer db.Close()
+	live, err := storage.LoadLiveSessions(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	backend := &ScratchBackend{Store: storage.NewScratchStore(root, live)}
+	session := runtimeipc.SessionRef{SessionID: "10000000-0000-4000-8000-000000000002", Generation: 1}
+	request := runtimeipc.ForwardedRequest{RequestID: "10000000-0000-4000-8000-000000000003", Session: session, Class: "cli", Subject: json.RawMessage(`{"type":"agentScratch","operation":{"type":"get","name":"cache"}}`)}
+	calls := 0
+	execute := func(ctx context.Context, forwarded runtimeipc.ForwardedRequest) json.RawMessage {
+		calls++
+		return transport.ExecuteAgentIngress(ctx, backend, fixtureID, session.SessionID, forwarded.RequestID, forwarded.Subject)
+	}
+	first := storage.ServeStableIngress(ctx, db, fixtureID, session, request, 1, execute)
+	second := storage.ServeStableIngress(ctx, db, fixtureID, session, request, 2, execute)
+	var outcome struct {
+		Outcome string `json:"outcome"`
+		Result  struct {
+			Path string `json:"path"`
+		} `json:"result"`
+	}
+	if json.Unmarshal(first, &outcome) != nil || outcome.Outcome != "completed" || outcome.Result.Path != filepath.Join(root, "scratch", fixtureID, "cache") || string(first) != string(second) || calls != 1 {
+		t.Fatalf("scoped ingress result: %s, calls=%d", first, calls)
+	}
+	request.RequestID = "10000000-0000-4000-8000-000000000004"
+	request.Subject = json.RawMessage(`{"type":"workspace","operation":{"type":"reclaimTaskScratch","session_id":"` + fixtureID + `"}}`)
+	rejected := storage.ServeStableIngress(ctx, db, fixtureID, session, request, 3, execute)
+	if !strings.Contains(string(rejected), `"outcome":"failed"`) || !strings.Contains(string(rejected), "agent credential") {
+		t.Fatalf("non-agent command accepted: %s", rejected)
+	}
+	if _, err := os.Stat(filepath.Join(root, "scratch", fixtureID, "cache")); err != nil {
+		t.Fatal("rejected command changed scratch", err)
+	}
 }

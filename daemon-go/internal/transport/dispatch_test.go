@@ -14,6 +14,12 @@ type testBackend struct {
 	agent string
 }
 
+type malformedAgentBackend struct{}
+
+func (malformedAgentBackend) Handle(context.Context, Request, string) (json.RawMessage, error) {
+	return json.RawMessage(`{"status":"ok"}`), nil
+}
+
 func (b *testBackend) Handle(_ context.Context, _ Request, agent string) (json.RawMessage, error) {
 	b.calls++
 	b.agent = agent
@@ -54,6 +60,32 @@ func TestDispatcherScopeAndRetries(t *testing.T) {
 	result, err = d.Dispatch(context.Background(), request, Admission{Primary: true})
 	if err != nil || result.Respond || !result.Executed {
 		t.Fatalf("notification %+v %v", result, err)
+	}
+}
+
+func TestAgentIngressAuthorizesBeforeBackendAndReturnsPayload(t *testing.T) {
+	backend := &testBackend{}
+	const task = "10000000-0000-4000-8000-000000000001"
+	const runtime = "10000000-0000-4000-8000-000000000002"
+	const request = "10000000-0000-4000-8000-000000000003"
+	for _, subject := range []string{`{"type":"getSettings"}`, `{"type":"start","type":"agentScratch"}`, `null`} {
+		result := ExecuteAgentIngress(context.Background(), backend, task, runtime, request, json.RawMessage(subject))
+		if !strings.Contains(string(result), `"outcome":"failed"`) || backend.calls != 0 {
+			t.Fatalf("unauthorized command: %s", result)
+		}
+	}
+	result := ExecuteAgentIngress(context.Background(), backend, task, runtime, request, json.RawMessage(`{"type":"agentScratch"}`))
+	if string(result) != `{"outcome":"completed","result":{"type":"ack"}}` || backend.calls != 1 || backend.agent != task {
+		t.Fatalf("agent result: %s", result)
+	}
+	backend.fail = true
+	result = ExecuteAgentIngress(context.Background(), backend, task, runtime, request, json.RawMessage(`{"type":"agentScratch"}`))
+	if !strings.Contains(string(result), `"outcome":"failed"`) || !strings.Contains(string(result), "backend failed") {
+		t.Fatalf("agent failure: %s", result)
+	}
+	result = ExecuteAgentIngress(context.Background(), malformedAgentBackend{}, task, runtime, request, json.RawMessage(`{"type":"agentScratch"}`))
+	if !strings.Contains(string(result), `"outcome":"uncertain"`) {
+		t.Fatalf("invalid post-execution response was treated as definite: %s", result)
 	}
 }
 func TestDispatcherExposureRequiresPrimaryAndBypassesCache(t *testing.T) {
