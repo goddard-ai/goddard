@@ -101,6 +101,29 @@ func mustMarshalSave(fields sessionFields) []byte { encoded, _ := json.Marshal(f
 // decisions. Both inputs must be validated; the caller owns locks, hydration,
 // removal fencing, archive cascades, persistence and cross-service cleanup.
 func mergeExistingSessionSave(existing, incoming sessionFields, context sessionSaveContext) (sessionFields, bool, error) {
+	return mergeExistingSessionSaveWithHydration(existing, incoming, context, nil)
+}
+
+// hydrate is called only where the Rust save explicitly hydrates the resident
+// row, after tail verification and metadata reconciliation.
+func mergeExistingSessionSaveWithHydration(existing, incoming sessionFields, context sessionSaveContext, hydrate func(sessionFields) (sessionFields, error)) (sessionFields, bool, error) {
+	ensureDetail := func() error {
+		if sessionDetailLoaded(existing) {
+			return nil
+		}
+		if hydrate == nil {
+			return errors.New("full save requires hydrated session")
+		}
+		var err error
+		existing, err = hydrate(existing)
+		if err != nil {
+			return err
+		}
+		if existing == nil || !sessionDetailLoaded(existing) {
+			return errors.New("session hydration did not load detail")
+		}
+		return nil
+	}
 	candidate := cloneSession(incoming)
 	if context.bossChat && !context.employee && metadataBool(existing, "boss_managed") {
 		copySaveField(candidate, existing, "archived_at")
@@ -124,8 +147,8 @@ func mergeExistingSessionSave(existing, incoming sessionFields, context sessionS
 		}
 	}
 	if context.taskViews && sessionDetailLoaded(candidate) && !metadataBool(existing, "boss_managed") && !context.employee && !context.stable {
-		if !sessionDetailLoaded(existing) {
-			return nil, false, errors.New("task view save requires hydrated session")
+		if err := ensureDetail(); err != nil {
+			return nil, false, err
 		}
 		candidate, err = preserveTaskViewSave(existing, candidate)
 		if err != nil {
@@ -166,8 +189,8 @@ func mergeExistingSessionSave(existing, incoming sessionFields, context sessionS
 		merged, err := mergeManagedSessionSave(existing, candidate)
 		return merged, err == nil, err
 	}
-	if !sessionDetailLoaded(existing) {
-		return nil, false, errors.New("full save requires hydrated session")
+	if err := ensureDetail(); err != nil {
+		return nil, false, err
 	}
 	encoded, err := json.Marshal(existing)
 	if err != nil {

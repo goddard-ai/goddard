@@ -16,10 +16,42 @@ type sessionSavePlan struct {
 	sessions      map[string]sessionFields
 }
 
+// hydrateSessionSaveSnapshot applies detached stored detail to the current
+// cold row, preserving list changes made earlier in the same save.
+func hydrateSessionSaveSnapshot(current, stored sessionFields) (sessionFields, error) {
+	id, err := sessionID(current)
+	if err != nil {
+		return nil, err
+	}
+	storedID, err := sessionID(stored)
+	if err != nil || storedID != id || !sessionDetailLoaded(stored) {
+		return nil, errors.New("invalid stored session detail")
+	}
+	rows, err := savedObjects(stored, "messages")
+	if err != nil {
+		return nil, err
+	}
+	messages := make([]map[string]any, 0, len(rows))
+	for _, row := range rows {
+		message, ok := decodeEmbeddedMessage(mustMarshalSave(row))
+		if !ok {
+			return nil, errors.New("invalid stored session message")
+		}
+		messages = append(messages, message)
+	}
+	return mergeSessionDetail(current, stored, messages)
+}
+
 // planSessionSaves applies incoming rows in wire order, including duplicate
-// IDs. The owner supplies detached snapshots and any cold transcript bases;
-// resident sessions that need full-detail merging must already be hydrated.
+// IDs. The owner supplies detached snapshots and any cold transcript bases.
 func planSessionSaves(input *SessionSaveInput, residents, bases map[string]sessionFields, contexts map[string]sessionSaveContext, removed map[string]struct{}) (*sessionSavePlan, error) {
+	return planSessionSavesWithHydration(input, residents, bases, contexts, removed, nil)
+}
+
+// planSessionSavesWithHydration keeps cold snapshots cold until the merge calls
+// hydrate. The owner must bind the resulting changes to matching live write
+// baselines before commit and retry if the snapshot changes in the meantime.
+func planSessionSavesWithHydration(input *SessionSaveInput, residents, bases map[string]sessionFields, contexts map[string]sessionSaveContext, removed map[string]struct{}, hydrate func(sessionFields) (sessionFields, error)) (*sessionSavePlan, error) {
 	if input == nil {
 		return nil, errors.New("session save input is required")
 	}
@@ -60,7 +92,21 @@ func planSessionSaves(input *SessionSaveInput, residents, bases map[string]sessi
 		}
 		existing, exists := working[id]
 		if exists {
-			candidate, accepted, err := mergeExistingSessionSave(existing, candidate, contexts[id])
+			var load func(sessionFields) (sessionFields, error)
+			if hydrate != nil {
+				load = func(current sessionFields) (sessionFields, error) {
+					loaded, err := hydrate(cloneSession(current))
+					if err == nil {
+						loadedID, idErr := sessionID(loaded)
+						if idErr != nil || loadedID != id {
+							return nil, errors.New("hydrated session identity mismatch")
+						}
+						working[id] = cloneSession(loaded)
+					}
+					return loaded, err
+				}
+			}
+			candidate, accepted, err := mergeExistingSessionSaveWithHydration(existing, candidate, contexts[id], load)
 			if err != nil {
 				return nil, err
 			}

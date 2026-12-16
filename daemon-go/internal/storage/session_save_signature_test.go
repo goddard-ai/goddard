@@ -23,8 +23,15 @@ func TestSavedDetailPrefixSignatureAgainstRust(t *testing.T) {
 	seedProjectDatabase(t, root)
 	db, conn := sqliteConn(t, filepath.Join(root, "app.db"))
 	const task = "00000000-0000-4000-8000-000000000001"
+	const coldTask = "00000000-0000-4000-8000-000000000031"
 	const project = "67e55044-10b1-426f-9247-bb680e5fe0c8"
 	if _, err := conn.ExecContext(context.Background(), `INSERT INTO sessions(id,project_id,title,provider,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?)`, task, project, "test", "codex", "idle", 1, 2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(context.Background(), `INSERT INTO sessions(id,project_id,title,provider,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?)`, coldTask, project, "cold", "codex", "idle", 1, 2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(context.Background(), `INSERT INTO messages(id,session_id,position,role,content,created_at,streaming) VALUES(?,?,?,?,?,?,?)`, "00000000-0000-4000-8000-000000000032", coldTask, 0, "user", "stored", 1, 0); err != nil {
 		t.Fatal(err)
 	}
 	conn.Close()
@@ -88,8 +95,49 @@ func TestSavedDetailPrefixSignatureAgainstRust(t *testing.T) {
 			}
 		}
 	}
+	projected, err := ProjectSession(SessionColumns{ID: coldTask, ProjectID: project, Title: "cold", Provider: "codex", Status: "idle", CreatedAt: 1, UpdatedAt: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(projected)
+	var cold sessionFields
+	if err := json.Unmarshal(raw, &cold); err != nil {
+		t.Fatal(err)
+	}
+	coldInput := cloneSession(cold)
+	delete(coldInput, "detail_loaded")
+	coldInput["updated_at"] = json.RawMessage(`3`)
+	coldInput["messages"] = json.RawMessage(`[{"id":"00000000-0000-4000-8000-000000000033","role":"user","content":"cold replacement","created_at":3,"streaming":false}]`)
+	badEmptyTail := SessionSaveTail{SessionID: coldTask, PrefixSignature: 1}
+	hydrations := 0
+	coldPlan, err := planSessionSavesWithHydration(&SessionSaveInput{Sessions: []map[string]json.RawMessage{coldInput}, Tails: []SessionSaveTail{badEmptyTail}}, map[string]sessionFields{coldTask: cold}, nil, nil, nil, func(snapshot sessionFields) (sessionFields, error) {
+		hydrations++
+		delete(snapshot, "detail_loaded")
+		snapshot["messages"] = json.RawMessage(`[{"id":"00000000-0000-4000-8000-000000000032","role":"user","content":"stored","created_at":1,"streaming":false}]`)
+		return snapshot, nil
+	})
+	if err != nil || len(coldPlan.changes) != 1 || hydrations != 1 {
+		t.Fatalf("cold plan: %+v, hydrations %d, %v", coldPlan, hydrations, err)
+	}
+	coldSaved := send("00000000-0000-4000-8000-000000000034", map[string]any{"type": "saveTaskState", "projects": []any{}, "liveSessionIds": []any{}, "sessions": []any{coldInput}, "sessionTails": []any{map[string]any{"sessionId": coldTask, "messagesFrom": 0, "transcriptBlocksFrom": 0, "prefixSignature": 1}}})["sessions"].([]any)
+	raw, _ = json.Marshal(coldSaved[0])
+	var coldRust sessionFields
+	if err := json.Unmarshal(raw, &coldRust); err != nil {
+		t.Fatal(err)
+	}
+	goCold, err := savedObjects(coldPlan.changes[0].Candidate, "messages")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rustCold, err := savedObjects(coldRust, "messages")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(goCold) != 1 || len(rustCold) != 1 || metadataString(goCold[0], "content") != "cold replacement" || metadataString(rustCold[0], "content") != "cold replacement" {
+		t.Fatalf("cold empty prefix: Go %v Rust %v", goCold, rustCold)
+	}
 	row := send("00000000-0000-4000-8000-000000000010", map[string]any{"type": "hydrateSession", "sessionId": task})["session"]
-	raw, _ := json.Marshal(row)
+	raw, _ = json.Marshal(row)
 	var session sessionFields
 	if err := json.Unmarshal(raw, &session); err != nil {
 		t.Fatal(err)
