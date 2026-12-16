@@ -110,7 +110,7 @@ func (s *LiveSessions) CommitSessionRemoval(ctx context.Context, plan *SessionRe
 		s.removed[plan.root] = struct{}{}
 		return nil
 	}
-	return s.applySessionChangesWithTree(ctx, nil, plan.snapshots, nil, plan.root)
+	return s.applySessionChangesWithTree(ctx, nil, plan.snapshots, nil, plan.root, false)
 }
 
 // SessionRemoved reports whether a task was removed during this process. The

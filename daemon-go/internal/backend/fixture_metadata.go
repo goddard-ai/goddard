@@ -14,12 +14,12 @@ import (
 )
 
 // FixtureMetadataBackend serves metadata edits only in the marked, non-shipping
-// fixture. The fixture owns no provider runtimes, terminals, Boss state, or
-// automatic prompts. A production host must implement those lifecycle effects
-// and coordinate all state owners before using this command path.
+// fixture. It has no terminals, Boss state, or automatic prompts. A production
+// host must implement those effects and coordinate all state owners.
 type FixtureMetadataBackend struct {
 	Sessions *storage.LiveSessions
 	Fallback transport.RequestBackend
+	Retire   func([]string, func() error) error
 	Now      func() uint64
 	mu       sync.Mutex
 }
@@ -189,7 +189,13 @@ func (b *FixtureMetadataBackend) Handle(ctx context.Context, request transport.R
 		}
 		changes = append(changes, storage.LiveSessionChange{Expected: original, Candidate: candidate, Columns: col})
 	}
-	if err = b.Sessions.ApplySessionChanges(ctx, changes, removals); err != nil {
+	commit := func() error { return b.Sessions.ApplyTaskMetadataChanges(ctx, changes, removals) }
+	if b.Retire != nil && len(plan.CascadedIDs) > 0 {
+		err = b.Retire(plan.CascadedIDs, commit)
+	} else {
+		err = commit()
+	}
+	if err != nil {
 		return nil, err
 	}
 	reply := make([]map[string]json.RawMessage, 0, len(plan.SavedIDs))

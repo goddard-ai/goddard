@@ -1171,6 +1171,14 @@ func TestColdMetadataDoesNotReadOrRewriteStoredDetail(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			const childID = "00000000-0000-4000-8000-000000000007"
+			const childRuntime = "00000000-0000-4000-8000-000000000008"
+			childOwner := &retirementOwner{stopFixture: stopFixture{task: childID}}
+			runtimeBackend := &StableRuntimeBackend{Hub: hub, Sessions: live}
+			if err := runtimeBackend.Bind(childID, childRuntime, childOwner); err != nil {
+				t.Fatal(err)
+			}
+			metadata.Retire = runtimeBackend.RetireRuntimeSet
 			dispatcher := &transport.Dispatcher{Hub: hub, Cache: &transport.ResponseCache{}, Backend: metadata}
 			connection := &transport.ExperimentalConnection{Dispatcher: dispatcher, Runtime: transport.NewRuntimeQueues(dispatcher)}
 			server := httptest.NewServer(&transport.Server{ProtocolVersion: 21, PrimaryToken: "fixture-token", Pair: func(context.Context, string) transport.PairDecision { return transport.PairDecision{} }, Handle: connection.Handle})
@@ -1321,6 +1329,15 @@ func TestColdMetadataDoesNotReadOrRewriteStoredDetail(t *testing.T) {
 			got = read(candidate)
 			if !reflect.DeepEqual(want, got) {
 				t.Fatalf("cold archive Rust=%+v Go=%+v", want, got)
+			}
+			if childOwner.closed.Load() != 1 {
+				t.Fatal("side chat runtime was not detached")
+			}
+			if err := runtimeBackend.Bind(childID, childRuntime, &retirementOwner{stopFixture: stopFixture{task: childID}}); err == nil {
+				t.Fatal("removed side chat runtime was rebound")
+			}
+			if removed, err := live.SessionRemoved("00000000-0000-4000-8000-000000000007"); err != nil || !removed {
+				t.Fatalf("side chat not fenced: %v", err)
 			}
 			for _, target := range []*websocket.Conn{rust, candidate} {
 				child := requestHydration(t, target, "00000000-0000-4000-8000-000000000007", "00000000-0000-4000-8006-000000000006")

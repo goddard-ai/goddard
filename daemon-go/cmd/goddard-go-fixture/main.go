@@ -161,7 +161,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	runtimeErrors := make(chan error, 1)
 	if *runtimeRoot != "" {
 		manager := storage.NewStableRuntimeManager(live, &runtimeipc.ControllerRegistry{})
-		requestBackend = &backend.StableRuntimeBackend{
+		stableBackend := &backend.StableRuntimeBackend{
 			Hub: hub, Sessions: live, Scratch: scratchStore, Fallback: drafts,
 			Start: &backend.StableStartConfig{
 				Manager: manager, Root: *runtimeRoot, Credential: runtimeCredential,
@@ -177,6 +177,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 				},
 			},
 		}
+		metadata.Retire = stableBackend.RetireRuntimeSet
+		requestBackend = stableBackend
 	}
 	dispatcher := &transport.Dispatcher{Hub: hub, Cache: &transport.ResponseCache{}, Backend: requestBackend}
 	connection := &transport.ExperimentalConnection{Dispatcher: dispatcher, Runtime: transport.NewRuntimeQueues(dispatcher)}

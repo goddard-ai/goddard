@@ -71,6 +71,18 @@ func TestSessionRemovalAtomicTreeAndMembershipFence(t *testing.T) {
 	if err = live.CommitSessionRemoval(ctx, plan); !errors.Is(err, ErrSessionWriteConflict) {
 		t.Fatalf("new descendant accepted: %v", err)
 	}
+	parent, columns, err := live.BeginColdSessionUpdate(ctx, ids[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	archived := cloneSession(parent)
+	archived["archived_at"] = json.RawMessage(`42`)
+	timestamp := uint64(42)
+	columns.ArchivedAt = &timestamp
+	err = live.ApplyTaskMetadataChanges(ctx, []LiveSessionChange{{Expected: parent, Candidate: archived, Columns: columns}}, plan.snapshots[1:])
+	if !errors.Is(err, ErrSessionWriteConflict) {
+		t.Fatalf("archive accepted newly added side chat: %v", err)
+	}
 	if err = live.Remove(extraID); err != nil {
 		t.Fatal(err)
 	}

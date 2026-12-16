@@ -273,7 +273,11 @@ func (s *LiveSessions) StageSessionUpdates(changes []LiveSessionChange) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.removalInProgress {
-		return ErrSessionWriteConflict
+		for _, item := range items {
+			if !reflect.DeepEqual(item.change.Expected["side_chat_of"], item.change.Candidate["side_chat_of"]) || !reflect.DeepEqual(item.change.Expected["archived_at"], item.change.Candidate["archived_at"]) {
+				return ErrSessionWriteConflict
+			}
+		}
 	}
 	for _, item := range items {
 		track := s.updates[item.id]
@@ -403,10 +407,16 @@ func (s *LiveSessions) ApplySessionChanges(ctx context.Context, changes []LiveSe
 // applySessionChanges runs an optional transaction participant before commit;
 // it must not mutate session rows, publish effects or acquire the live-session locks.
 func (s *LiveSessions) applySessionChanges(ctx context.Context, changes []LiveSessionChange, removals []map[string]json.RawMessage, beforeCommit func(context.Context, *sql.Conn) error) error {
-	return s.applySessionChangesWithTree(ctx, changes, removals, beforeCommit, "")
+	return s.applySessionChangesWithTree(ctx, changes, removals, beforeCommit, "", false)
 }
 
-func (s *LiveSessions) applySessionChangesWithTree(ctx context.Context, changes []LiveSessionChange, removals []map[string]json.RawMessage, beforeCommit func(context.Context, *sql.Conn) error, removalRoot string) error {
+// ApplyTaskMetadataChanges also fences the full archive cascade against
+// concurrent additions and metadata changes before committing its snapshot.
+func (s *LiveSessions) ApplyTaskMetadataChanges(ctx context.Context, changes []LiveSessionChange, removals []map[string]json.RawMessage) error {
+	return s.applySessionChangesWithTree(ctx, changes, removals, nil, "", true)
+}
+
+func (s *LiveSessions) applySessionChangesWithTree(ctx context.Context, changes []LiveSessionChange, removals []map[string]json.RawMessage, beforeCommit func(context.Context, *sql.Conn) error, removalRoot string, archiveCascade bool) error {
 	type item struct {
 		id       string
 		change   LiveSessionChange
@@ -467,6 +477,31 @@ func (s *LiveSessions) applySessionChangesWithTree(ctx context.Context, changes 
 			}
 		}
 	}
+	if archiveCascade {
+		effective := make(map[string]sessionFields, len(s.sessions))
+		for id, session := range s.sessions {
+			effective[id] = session
+		}
+		removedSet := make(map[string]bool, len(removals))
+		for _, item := range items {
+			if item.remove {
+				removedSet[item.id] = true
+			} else {
+				effective[item.id] = item.change.Candidate
+			}
+		}
+		expected := archivedDescendants(effective)
+		if len(expected) != len(removedSet) {
+			s.mu.Unlock()
+			return ErrSessionWriteConflict
+		}
+		for id := range expected {
+			if !removedSet[id] {
+				s.mu.Unlock()
+				return ErrSessionWriteConflict
+			}
+		}
+	}
 	for i := range items {
 		v := &items[i]
 		v.track = s.updates[v.id]
@@ -479,14 +514,14 @@ func (s *LiveSessions) applySessionChangesWithTree(ctx context.Context, changes 
 	for _, v := range items {
 		v.track.reserved = true
 	}
-	if removalRoot != "" {
+	if removalRoot != "" || archiveCascade {
 		s.removalInProgress = true
 	}
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if removalRoot != "" {
+		if removalRoot != "" || archiveCascade {
 			s.removalInProgress = false
 		}
 		for _, v := range items {
@@ -615,9 +650,7 @@ func (s *LiveSessions) applySessionChangesWithTree(ctx context.Context, changes 
 	removed := make(map[string]bool, len(removals))
 	for _, v := range items {
 		if v.remove {
-			if removalRoot != "" {
-				s.removed[v.id] = struct{}{}
-			}
+			s.removed[v.id] = struct{}{}
 			delete(s.sessions, v.id)
 			delete(s.updates, v.id)
 			removed[v.id] = true
@@ -664,4 +697,29 @@ func deleteStoredSessionRows(ctx context.Context, conn *sql.Conn, id string) err
 		}
 	}
 	return nil
+}
+
+// archivedDescendants mirrors metadata planning on the current candidate set.
+// The caller holds s.mu and has not yet released the membership write gate.
+func archivedDescendants(sessions map[string]sessionFields) map[string]bool {
+	children := make(map[string][]string)
+	queue := make([]string, 0)
+	for id, session := range sessions {
+		if metadataPresent(session, "archived_at") {
+			queue = append(queue, id)
+		}
+		if parent := metadataString(session, "side_chat_of"); parent != "" {
+			children[parent] = append(children[parent], id)
+		}
+	}
+	removed := make(map[string]bool)
+	for i := 0; i < len(queue); i++ {
+		for _, id := range children[queue[i]] {
+			if !removed[id] {
+				removed[id] = true
+				queue = append(queue, id)
+			}
+		}
+	}
+	return removed
 }
