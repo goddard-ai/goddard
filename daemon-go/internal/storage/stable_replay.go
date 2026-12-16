@@ -32,6 +32,13 @@ type StablePageResult struct {
 // return its prepared write without publishing effects. Unsupported events must
 // fail instead of being ignored. This does not implement provider projection.
 func ApplyStablePage(ctx context.Context, conn *sql.Conn, host StableAcknowledger, epoch uint64, expected StableLink, page runtimeipc.EventPage, project func([]json.RawMessage) (*ExistingSessionWrite, error), publish func()) (StablePageResult, error) {
+	if publish == nil {
+		return StablePageResult{}, errors.New("stable runtime page handler is not initialized")
+	}
+	return applyStablePage(ctx, conn, host, epoch, expected, page, project, func(*SessionWriteBaseline) { publish() })
+}
+
+func applyStablePage(ctx context.Context, conn *sql.Conn, host StableAcknowledger, epoch uint64, expected StableLink, page runtimeipc.EventPage, project func([]json.RawMessage) (*ExistingSessionWrite, error), publish func(*SessionWriteBaseline)) (StablePageResult, error) {
 	var result StablePageResult
 	if host == nil || project == nil || publish == nil {
 		return result, errors.New("stable runtime page handler is not initialized")
@@ -58,11 +65,12 @@ func ApplyStablePage(ctx context.Context, conn *sql.Conn, host StableAcknowledge
 	if err != nil {
 		return result, err
 	}
-	if err = CommitStableCheckpoint(ctx, conn, applying, last, write); err != nil {
+	baseline, err := commitStableCheckpoint(ctx, conn, applying, last, write)
+	if err != nil {
 		return result, err
 	}
 	result.Committed, result.Sequence = true, last
-	publish()
+	publish(baseline)
 	result.AckErr = host.Acknowledge(ctx, epoch, runtimeipc.EventCursor{SessionID: row.RuntimeSessionID, Generation: row.Generation, Applied: last})
 	return result, nil
 }

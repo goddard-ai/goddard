@@ -119,26 +119,37 @@ func BeginStableCheckpoint(ctx context.Context, conn *sql.Conn, row StableLink) 
 // On any error, including an uncertain COMMIT result, stop and reconcile the
 // stored link and transcript before attempting further application or ack.
 func CommitStableCheckpoint(ctx context.Context, conn *sql.Conn, applying StableLink, sequence uint64, write *ExistingSessionWrite) error {
+	_, err := commitStableCheckpoint(ctx, conn, applying, sequence, write)
+	return err
+}
+
+func commitStableCheckpoint(ctx context.Context, conn *sql.Conn, applying StableLink, sequence uint64, write *ExistingSessionWrite) (*SessionWriteBaseline, error) {
 	row, err := applying.normalized()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if row.Status != "applying" || sequence <= row.AppliedSeq || sequence > math.MaxInt64 || write == nil || write.baseline.id != row.SessionID {
-		return errors.New("invalid stable runtime checkpoint")
+		return nil, errors.New("invalid stable runtime checkpoint")
 	}
 	if !sessionDetailLoaded(write.session) || !sessionStarted(write.session) {
-		return errors.New("stable runtime checkpoint requires a loaded, persistent session")
+		return nil, errors.New("stable runtime checkpoint requires a loaded, persistent session")
 	}
 	if _, err = conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
-		return err
+		return nil, err
 	}
 	defer conn.ExecContext(context.Background(), "ROLLBACK")
 	if err = write.Write(ctx, conn); err != nil {
-		return err
+		return nil, err
 	}
 	if err = updateStableLink(ctx, conn, row, "live", sequence); err != nil {
-		return err
+		return nil, err
 	}
-	_, err = conn.ExecContext(ctx, "COMMIT")
-	return err
+	baseline, err := sessionBaselineInTransaction(ctx, conn, row.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	if _, err = conn.ExecContext(ctx, "COMMIT"); err != nil {
+		return nil, err
+	}
+	return baseline, nil
 }
