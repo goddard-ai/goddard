@@ -32,12 +32,13 @@ type ResourceClaim struct {
 	Detail    json.RawMessage `json:"detail"`
 }
 
-// AgentIngressEvidence contains only the non-secret identities needed to
-// reconcile a provisioned session's durable claim.
+// AgentIngressEvidence contains the claim identities and a grant fingerprint
+// used to detect descriptor replacement while attaching. Do not log it.
 type AgentIngressEvidence struct {
-	Session SessionRef
-	ClaimID string
-	GrantID string
+	Session          SessionRef
+	ClaimID          string
+	GrantID          string
+	GrantFingerprint [32]byte
 }
 
 // IssueGrant creates a new scoped credential. An I/O failure may follow a

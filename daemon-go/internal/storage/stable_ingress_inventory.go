@@ -19,9 +19,10 @@ func validAgentIngressInventory(row StableLink, ingress, claims []json.RawMessag
 	}
 	var claim runtimeipc.ResourceClaim
 	var detail struct {
-		GrantID string `json:"grantId"`
+		GrantID      string   `json:"grantId"`
+		Reservations []string `json:"reservations"`
 	}
-	if json.Unmarshal(claims[0], &claim) != nil || claim.ClaimID != agent.ClaimID || claim.Session != agent.Session || json.Unmarshal(claim.Detail, &detail) != nil || detail.GrantID != agent.GrantID {
+	if json.Unmarshal(claims[0], &claim) != nil || claim.ClaimID != agent.ClaimID || claim.Session != agent.Session || json.Unmarshal(claim.Detail, &detail) != nil || detail.GrantID != agent.GrantID || detail.Reservations == nil || len(detail.Reservations) != 0 {
 		return false
 	}
 	seen := make(map[string]bool, len(ingress))

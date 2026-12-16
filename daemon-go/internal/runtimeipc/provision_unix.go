@@ -310,7 +310,7 @@ func checkAgentGrant(ctx context.Context, root string, grant SessionGrant) error
 	return err
 }
 
-// AgentEvidence reads the non-secret identities after provisioning succeeds.
+// AgentEvidence reads claim identities and fingerprints the private grant.
 // It does not replace host grant and claim verification during reattachment.
 func AgentEvidence(root, task string, session SessionRef, prepared AgentProvisioning) (AgentIngressEvidence, error) {
 	var evidence AgentIngressEvidence
@@ -333,7 +333,11 @@ func AgentEvidence(root, task string, session SessionRef, prepared AgentProvisio
 	if descriptor.Version != 1 || descriptor.Root != root || taskErr != nil || descriptorTask != task || sessionErr != nil || descriptorSession != session.SessionID || descriptor.Grant.Generation != session.Generation || grantErr != nil || claimErr != nil {
 		return evidence, errors.New("agent ingress evidence scope mismatch")
 	}
-	return AgentIngressEvidence{Session: session, ClaimID: claimID, GrantID: grantID}, nil
+	grantBytes, err := json.Marshal(descriptor.Grant)
+	if err != nil {
+		return evidence, err
+	}
+	return AgentIngressEvidence{Session: session, ClaimID: claimID, GrantID: grantID, GrantFingerprint: sha256.Sum256(grantBytes)}, nil
 }
 
 // ProvisionAgentIngress issues a fresh grant after admission or restores the
@@ -393,9 +397,10 @@ func ProvisionAgentIngress(ctx context.Context, client *Client, epoch uint64, ro
 				for _, claim := range item.Claims {
 					if claim.ClaimID == claimID {
 						var detail struct {
-							GrantID string `json:"grantId"`
+							GrantID      string   `json:"grantId"`
+							Reservations []string `json:"reservations"`
 						}
-						if json.Unmarshal(claim.Detail, &detail) == nil && detail.GrantID == descriptor.Grant.GrantID {
+						if json.Unmarshal(claim.Detail, &detail) == nil && detail.GrantID == descriptor.Grant.GrantID && detail.Reservations != nil && equalAgentReservations(detail.Reservations, anchored) {
 							found = true
 						}
 					}
@@ -423,4 +428,17 @@ func ProvisionAgentIngress(ctx context.Context, client *Client, epoch uint64, ro
 		return err
 	}
 	return client.RegisterClaim(ctx, epoch, ResourceClaim{ClaimID: claimID, Session: session, Resources: []string{"agent-ingress", "cli-helper"}, Detail: detail})
+}
+
+func equalAgentReservations(existing, anchored []string) bool {
+	if len(existing) != len(anchored) {
+		return false
+	}
+	for i, id := range existing {
+		normalized, err := wireuuid.Normalize(id)
+		if err != nil || normalized != anchored[i] {
+			return false
+		}
+	}
+	return true
 }

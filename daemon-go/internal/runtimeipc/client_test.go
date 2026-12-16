@@ -385,6 +385,29 @@ func TestControllerAgainstRustRuntimeFixture(t *testing.T) {
 	if err != nil || restored.Grant != original.Grant {
 		t.Fatal("reattachment changed the grant")
 	}
+	leaseID, err := agentIngressClaimID(*envelope.Session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	detail, err := json.Marshal(map[string]any{"grantId": original.Grant.GrantID, "reservations": []string{"10000000-0000-4000-8000-000000000022"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease := ResourceClaim{ClaimID: leaseID, Session: *envelope.Session, Resources: []string{"agent-ingress", "cli-helper"}, Detail: detail}
+	if err = first.RegisterClaim(ctx, grant.Epoch, lease); err != nil {
+		t.Fatal(err)
+	}
+	if err = ProvisionAgentIngress(ctx, first, grant.Epoch, root, sessionID, *envelope.Session, prepared, nil, true); err == nil {
+		t.Fatal("reattachment discarded existing reservation evidence")
+	}
+	detail, err = json.Marshal(map[string]any{"grantId": original.Grant.GrantID, "reservations": []string{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease.Detail = detail
+	if err = first.RegisterClaim(ctx, grant.Epoch, lease); err != nil {
+		t.Fatal(err)
+	}
 	substituted := original
 	substituted.Grant = scoped
 	if err = writeAgentDescriptor(prepared.Descriptor, substituted); err != nil {

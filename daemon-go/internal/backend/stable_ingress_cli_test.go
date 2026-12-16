@@ -105,7 +105,8 @@ func TestStableIngressCLIThroughGoScratch(t *testing.T) {
 	manager := storage.NewStableRuntimeManager(live, registry)
 	const runtime = "10000000-0000-4000-8000-000000000001"
 	agentDir := filepath.Join(t.TempDir(), "agent")
-	attachment, err := manager.Admit(ctx, fixtureID, runtime, root, identity.Controller, runtimeipc.CurrentHello(), storage.StableAdmissionOptions{Provider: "codex", Mode: "ask", CWD: t.TempDir(), Binary: "/fixture/codex", Agent: true, AgentLaunch: &storage.StableAgentLaunch{HelperPath: agentBinary, DescriptorDir: agentDir, DeveloperInstructions: "Use goddard-agent for scoped commands."}}, 1)
+	opts := storage.StableAdmissionOptions{Provider: "codex", Mode: "ask", CWD: t.TempDir(), Binary: "/fixture/codex", Agent: true, AgentLaunch: &storage.StableAgentLaunch{HelperPath: agentBinary, DescriptorDir: agentDir, DeveloperInstructions: "Use goddard-agent for scoped commands."}}
+	attachment, err := manager.Admit(ctx, fixtureID, runtime, root, identity.Controller, runtimeipc.CurrentHello(), opts, 1)
 	if err != nil {
 		t.Fatalf("managed admission: %v", err)
 	}
@@ -157,10 +158,10 @@ func TestStableIngressCLIThroughGoScratch(t *testing.T) {
 	}
 	defer attachment.Close()
 	cliHome := t.TempDir()
-	runCLI := func() []byte {
+	runCLI := func(requestID, name string) []byte {
 		t.Helper()
-		cli := exec.CommandContext(ctx, filepath.Join(launch.Agent.CLIDir, "goddard-agent"), "scratch", "fixtures")
-		cli.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + cliHome, "GODDARD_RUNTIME_INGRESS=" + launch.Agent.Env["GODDARD_RUNTIME_INGRESS"], "GODDARD_TASK_ID=" + fixtureID, "GODDARD_RUNTIME_REQUEST_ID=10000000-0000-4000-8000-000000000003"}
+		cli := exec.CommandContext(ctx, filepath.Join(launch.Agent.CLIDir, "goddard-agent"), "scratch", name)
+		cli.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + cliHome, "GODDARD_RUNTIME_INGRESS=" + launch.Agent.Env["GODDARD_RUNTIME_INGRESS"], "GODDARD_TASK_ID=" + fixtureID, "GODDARD_RUNTIME_REQUEST_ID=" + requestID}
 		output, err := cli.Output()
 		if err != nil {
 			var exit *exec.ExitError
@@ -171,7 +172,8 @@ func TestStableIngressCLIThroughGoScratch(t *testing.T) {
 		}
 		return output
 	}
-	output := runCLI()
+	const firstRequest = "10000000-0000-4000-8000-000000000003"
+	output := runCLI(firstRequest, "fixtures")
 	expected := filepath.Join(scratchRoot, "scratch", fixtureID, "fixtures")
 	if strings.TrimSpace(string(output)) != "path: "+expected {
 		t.Fatalf("unexpected CLI result: %s", output)
@@ -179,7 +181,7 @@ func TestStableIngressCLIThroughGoScratch(t *testing.T) {
 	if _, err = os.Stat(expected); err != nil {
 		t.Fatal(err)
 	}
-	if again := runCLI(); string(again) != string(output) || backend.calls.Load() != 1 {
+	if again := runCLI(firstRequest, "fixtures"); string(again) != string(output) || backend.calls.Load() != 1 {
 		t.Fatalf("CLI replay changed result or executed again: calls=%d", backend.calls.Load())
 	}
 	if _, err := attachment.StopProviderSessionForSwitch(ctx, "10000000-0000-4000-8000-000000000004"); err == nil {
@@ -200,5 +202,77 @@ func TestStableIngressCLIThroughGoScratch(t *testing.T) {
 	}
 	if _, err := manager.Reattach(ctx, fixtureID, root, identity.Controller, runtimeipc.CurrentHello()); err == nil {
 		t.Fatal("agent lease reattached without restoration")
+	}
+	descriptorPath := launch.Agent.Env["GODDARD_RUNTIME_INGRESS"]
+	original, err := os.ReadFile(descriptorPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreignGrant, err := stream.IssueGrant(ctx, owner.Grant().Epoch, session, 60000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var swapped map[string]json.RawMessage
+	if json.Unmarshal(original, &swapped) != nil {
+		t.Fatal("invalid descriptor fixture")
+	}
+	swapped["grant"], err = json.Marshal(foreignGrant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	substituted, err := json.Marshal(swapped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	corrupt := strings.Replace(string(original), `"version":1`, `"version":2`, 1)
+	if corrupt == string(original) {
+		t.Fatal("descriptor fixture missing version")
+	}
+	if err = os.WriteFile(descriptorPath, []byte(corrupt), 0600); err != nil {
+		t.Fatal(err)
+	}
+	live2, err := storage.LoadLiveSessions(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager2 := storage.NewStableRuntimeManager(live2, &runtimeipc.ControllerRegistry{})
+	const replacement = "10000000-0000-4000-8000-000000000005"
+	if _, _, err = manager2.StartOrReattach(ctx, fixtureID, replacement, root, identity.Controller, runtimeipc.CurrentHello(), opts, 2); err == nil {
+		t.Fatal("invalid original grant descriptor attached")
+	}
+	if err = os.WriteFile(descriptorPath, substituted, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = manager2.StartOrReattach(ctx, fixtureID, replacement, root, identity.Controller, runtimeipc.CurrentHello(), opts, 2); err == nil {
+		t.Fatal("substituted valid grant attached")
+	}
+	if err = os.WriteFile(descriptorPath, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	reattached, wasReattached, err := manager2.StartOrReattach(ctx, fixtureID, replacement, root, identity.Controller, runtimeipc.CurrentHello(), opts, 2)
+	if err != nil || !wasReattached {
+		t.Fatalf("agent reattachment: %v", err)
+	}
+	defer reattached.Close()
+	after, err := os.ReadFile(descriptorPath)
+	if err != nil || string(after) != string(original) {
+		t.Fatal("reattachment changed the original grant")
+	}
+	done2, err := reattached.StartIngressService(ctx, replacement, execute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again := runCLI(firstRequest, "fixtures"); string(again) != string(output) || backend.calls.Load() != 1 {
+		t.Fatal("reattached CLI replay reexecuted")
+	}
+	newOutput := runCLI("10000000-0000-4000-8000-000000000006", "after")
+	if strings.TrimSpace(string(newOutput)) != "path: "+filepath.Join(scratchRoot, "scratch", fixtureID, "after") || backend.calls.Load() != 2 {
+		t.Fatal("reattached CLI did not execute new request")
+	}
+	if err = reattached.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err = <-done2; !errors.Is(err, context.Canceled) {
+		t.Fatalf("reattached service did not stop: %v", err)
 	}
 }

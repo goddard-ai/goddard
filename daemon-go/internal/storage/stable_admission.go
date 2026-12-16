@@ -109,8 +109,8 @@ func sameOptionalString(a, b *string) bool {
 // supplies a unique attempt ID, used for both runtime session and command.
 // Before contacting the host it writes an existing-schema applying fence; any
 // ambiguous failure leaves that fence for explicit reconciliation. The manager
-// supports explicitly provisioned fresh agent ingress; reattachment and lease
-// retirement remain fenced. Boss tasks and other runtime owners are unsupported.
+// supports explicitly provisioned agent ingress; lease retirement remains
+// fenced. Boss tasks and other runtime owners are unsupported.
 func (m *StableRuntimeManager) Admit(ctx context.Context, taskID, attemptID, root, credential string, hello runtimeipc.ClientHello, opts StableAdmissionOptions, now uint64) (*ManagedStableAttachment, error) {
 	if m == nil || m.live == nil || m.live.db == nil || m.controllers == nil {
 		return nil, errors.New("stable runtime manager is not initialized")

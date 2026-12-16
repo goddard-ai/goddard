@@ -13,7 +13,7 @@ func TestAgentInventoryRequiresOriginalLeaseEvidence(t *testing.T) {
 	const grant = "10000000-0000-4000-8000-000000000003"
 	row := StableLink{RuntimeSessionID: runtime, Generation: 1}
 	agent := &runtimeipc.AgentIngressEvidence{Session: runtimeipc.SessionRef{SessionID: runtime, Generation: 1}, ClaimID: claim, GrantID: grant}
-	owned, _ := json.Marshal(runtimeipc.ResourceClaim{ClaimID: claim, Session: agent.Session, Resources: []string{"agent-ingress", "cli-helper"}, Detail: json.RawMessage(`{"grantId":"` + grant + `"}`)})
+	owned, _ := json.Marshal(runtimeipc.ResourceClaim{ClaimID: claim, Session: agent.Session, Resources: []string{"agent-ingress", "cli-helper"}, Detail: json.RawMessage(`{"grantId":"` + grant + `","reservations":[]}`)})
 	pending := []json.RawMessage{json.RawMessage(`"10000000-0000-4000-8000-000000000004"`)}
 	claims := []json.RawMessage{owned}
 	if !validAgentIngressInventory(row, pending, claims, agent) {
@@ -24,6 +24,10 @@ func TestAgentInventoryRequiresOriginalLeaseEvidence(t *testing.T) {
 	}
 	if validAgentIngressInventory(row, pending, append(claims, owned), agent) {
 		t.Fatal("extra claim accepted")
+	}
+	withReservation, _ := json.Marshal(runtimeipc.ResourceClaim{ClaimID: claim, Session: agent.Session, Detail: json.RawMessage(`{"grantId":"` + grant + `","reservations":["10000000-0000-4000-8000-000000000006"]}`)})
+	if validAgentIngressInventory(row, pending, []json.RawMessage{withReservation}, agent) {
+		t.Fatal("unanchored reservation accepted")
 	}
 	foreign := *agent
 	foreign.GrantID = "10000000-0000-4000-8000-000000000005"
