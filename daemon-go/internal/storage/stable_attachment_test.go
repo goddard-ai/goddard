@@ -128,9 +128,29 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	row := StableLink{RuntimeInstance: hello.RuntimeInstance, RuntimeSessionID: session, Generation: 1}
+	row := StableLink{SessionID: "10000000-0000-4000-8000-000000000003", Namespace: hello.Namespace, RuntimeInstance: hello.RuntimeInstance, RuntimeSessionID: session, Generation: 1, Status: "live"}
 	if err = validateStableInventory(inventory, grant.Epoch, row, "fake", nil); err != nil {
 		t.Fatalf("Rust inventory rejected: %v", err)
+	}
+	resolution, err := StableApprovalResolution("devin", "deny")
+	if err != nil {
+		t.Fatal(err)
+	}
+	envelope, err := StableResolveEnvelope(row, grant.Epoch, grant.RetryWindowID, "10000000-0000-4000-8000-000000000004", "unknown-request", resolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := client.Execute(ctx, envelope)
+	if err != nil || !strings.Contains(string(receipt.Disposition), `"code":"unknownRequest"`) {
+		t.Fatalf("unknown request resolution: %s %v", receipt.Disposition, err)
+	}
+	recovered, err := client.Command(ctx, envelope.CommandID)
+	if err != nil || recovered == nil || string(recovered.Disposition) != string(receipt.Disposition) {
+		t.Fatalf("resolution receipt recovery: %+v %v", recovered, err)
+	}
+	repeated, err := client.Execute(ctx, envelope)
+	if err != nil || string(repeated.Disposition) != string(receipt.Disposition) {
+		t.Fatalf("resolution command deduplication: %s %v", repeated.Disposition, err)
 	}
 }
 
