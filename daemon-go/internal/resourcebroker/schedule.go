@@ -29,6 +29,7 @@ type reservation struct {
 	HolderPID       uint32      `json:"holder_pid"`
 	DaemonPID       uint32      `json:"daemon_pid"`
 	OwnerPID        *uint32     `json:"owner_pid"`
+	TurnID          *string     `json:"turn_id"`
 	WorkloadPID     *uint32     `json:"workload_pid"`
 	WorkloadStarted *uint64     `json:"workload_started"`
 	ReapSignalledAt *uint64     `json:"reap_signalled_at"`

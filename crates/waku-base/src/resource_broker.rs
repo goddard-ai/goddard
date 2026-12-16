@@ -1621,6 +1621,77 @@ mod tests {
         }
     }
 
+    #[test]
+    #[cfg(unix)]
+    fn go_broker_operations_compatibility_fixtures() {
+        #[derive(Deserialize)]
+        struct Fixture {
+            name: String,
+            kind: String,
+            task: Uuid,
+            id: Uuid,
+            owner_pid: u32,
+            row: Reservation,
+            ok: bool,
+            expect_owner: Option<u32>,
+            cancelled: bool,
+            released: bool,
+        }
+        let fixtures: Vec<Fixture> = serde_json::from_str(include_str!(
+            "../../../daemon-go/internal/resourcebroker/testdata/operations.json"
+        ))
+        .unwrap();
+        let pid = |value| match value {
+            11 => std::process::id(),
+            12 => i32::MAX as u32,
+            _ => value,
+        };
+        for fixture in fixtures {
+            let h = Harness::new();
+            let mut row = fixture.row;
+            row.holder_pid = pid(row.holder_pid);
+            row.daemon_pid = pid(row.daemon_pid);
+            let operation = match fixture.kind.as_str() {
+                "status" => ResourceOperation::Status {
+                    id: Some(fixture.id),
+                },
+                "lease_status" => ResourceOperation::LeaseStatus { id: fixture.id },
+                "reanchor" => ResourceOperation::Reanchor {
+                    id: fixture.id,
+                    owner_pid: pid(fixture.owner_pid),
+                },
+                "release" => ResourceOperation::Release { id: fixture.id },
+                "cancel" => ResourceOperation::Cancel { id: fixture.id },
+                _ => panic!("unknown operation"),
+            };
+            fs::create_dir_all(&h.broker.root).unwrap();
+            fs::write(
+                h.broker.root.join("state.json"),
+                serde_json::to_vec(&Ledger {
+                    reservations: vec![row],
+                })
+                .unwrap(),
+            )
+            .unwrap();
+            let result = h
+                .broker
+                .transaction(fixture.task, operation, Observation::default());
+            assert_eq!(result.is_ok(), fixture.ok, "{}", fixture.name);
+            if let Ok(status) = result {
+                assert_eq!(status.reservations.len(), 1, "{}", fixture.name);
+                let row = &status.reservations[0];
+                assert_eq!(
+                    row.owner_pid,
+                    fixture.expect_owner.map(pid),
+                    "{}",
+                    fixture.name
+                );
+                assert_eq!(row.cancelled, fixture.cancelled, "{}", fixture.name);
+                assert_eq!(row.released, fixture.released, "{}", fixture.name);
+            }
+        }
+    }
+
     struct Harness {
         broker: Broker,
     }
