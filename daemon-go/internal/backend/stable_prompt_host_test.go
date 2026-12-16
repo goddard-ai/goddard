@@ -171,6 +171,19 @@ func TestStablePromptWebSocketThroughRustRuntime(t *testing.T) {
 	if err = client.WriteJSON(map[string]any{"type": "request", "requestId": requestID, "sessionId": fixtureID, "runtimeId": runtime, "command": command}); err != nil {
 		t.Fatal(err)
 	}
+	deadline = time.Now().Add(3 * time.Second)
+	for {
+		var pending int
+		err = db.QueryRowContext(ctx, `SELECT count(*) FROM go_stable_config_intents WHERE task_id=? AND revision=1 AND resolved=0`, fixtureID).Scan(&pending)
+		if err == nil && pending == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("configuration intent not pending: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	inject(map[string]any{"kind": "configActivated", "revision": 1, "boundary": "immediate", "effective": map[string]any{"provider": "devin", "options": nil}})
 	eventSeen, responseSeen := false, false
 	for !eventSeen || !responseSeen {
 		var item map[string]any
@@ -274,7 +287,7 @@ func TestStablePromptWebSocketThroughRustRuntime(t *testing.T) {
 				t.Fatal(err)
 			}
 			event := item["event"].(map[string]any)
-			if event["kind"] == "connected" {
+			if event["kind"] == "connected" || event["kind"] == "configActivated" {
 				continue
 			}
 			if event["kind"] != kind {

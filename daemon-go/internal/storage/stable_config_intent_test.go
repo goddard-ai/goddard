@@ -53,11 +53,11 @@ func TestStableConfigurationIntentsFenceUncertainDelivery(t *testing.T) {
 		t.Fatal("foreign owner reused pending intent")
 	}
 	resolved, err = recordStableConfigReceipt(ctx, conn, row.SessionID, runtimeipc.CommandReceipt{CommandID: command, Disposition: json.RawMessage(`{"state":"providerAccepted"}`)})
-	if err != nil || !resolved {
+	if err != nil || resolved {
 		t.Fatalf("accepted receipt: resolved=%v err=%v", resolved, err)
 	}
-	if err = ensureNoAmbiguousStableIntents(ctx, conn, row.SessionID, &row); err != nil {
-		t.Fatal(err)
+	if err = ensureNoAmbiguousStableIntents(ctx, conn, row.SessionID, &row); err == nil {
+		t.Fatal("accepted configuration was not fenced before activation")
 	}
 	submission := StableSubmission{MessageID: "00000000-0000-4000-8000-000000000010", ProductTurnID: "00000000-0000-4000-8000-000000000011", DeliveryID: "00000000-0000-4000-8000-000000000012", RuntimeTurnID: "00000000-0000-4000-8000-000000000013", PermitCommandID: "00000000-0000-4000-8000-000000000014", SubmitCommandID: command, Input: "test"}
 	if err = insertStableSubmissionIntent(ctx, conn, row, submission); err == nil {
@@ -90,8 +90,11 @@ func TestStableConfigurationActivationResolvesOnlyMatchingOwnerAndTarget(t *test
 	if err := insertStableConfigIntent(ctx, conn, row, command, 2, action); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := recordStableConfigReceipt(ctx, conn, row.SessionID, runtimeipc.CommandReceipt{CommandID: command, Disposition: json.RawMessage(`{"state":"uncertain"}`)}); err != nil {
+	if _, err := recordStableConfigReceipt(ctx, conn, row.SessionID, runtimeipc.CommandReceipt{CommandID: command, Disposition: json.RawMessage(`{"state":"providerAccepted"}`)}); err != nil {
 		t.Fatal(err)
+	}
+	if resolved, err := recordStableConfigReceipt(ctx, conn, row.SessionID, runtimeipc.CommandReceipt{CommandID: command, Disposition: json.RawMessage(`{"state":"terminal","outcome":{"kind":"completed"},"eventSequence":7}`)}); err != nil || resolved {
+		t.Fatalf("terminal receipt cleared fence before activation: resolved=%v err=%v", resolved, err)
 	}
 	for _, effective := range []string{`{"revision":1,"config":{"provider":"codex","model":"expected"}}`, `{"revision":2,"config":{"provider":"codex","model":"other"}}`} {
 		if err := resolveActivatedStableConfigs(ctx, conn, row, "codex", stableInventoryRequests{Effective: json.RawMessage(effective)}); err != nil {

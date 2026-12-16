@@ -112,7 +112,9 @@ func recordStableConfigReceipt(ctx context.Context, conn *sql.Conn, task string,
 		return false, errors.New("invalid runtime configuration receipt")
 	}
 	state := jsonString(fields["state"])
-	resolved := state == "providerAccepted"
+	// Acceptance is not activation: the adapter may defer a setting until a
+	// later turn. Keep the durable fence until the effective revision matches.
+	resolved := false
 	if state == "rejected" {
 		var code, detail string
 		if json.Unmarshal(fields["code"], &code) != nil || code == "" || json.Unmarshal(fields["detail"], &detail) != nil {
@@ -125,8 +127,8 @@ func recordStableConfigReceipt(ctx context.Context, conn *sql.Conn, task string,
 		if err != nil || !oneOf(jsonString(outcome["kind"]), "completed", "cancelled", "interrupted", "refused") {
 			return false, errors.New("invalid runtime configuration receipt")
 		}
-		resolved = true
-	} else if !resolved && !oneOf(state, "uncertain", "dispatchPending", "recorded", "dispatchAttempted") {
+		resolved = jsonString(outcome["kind"]) != "completed"
+	} else if !resolved && !oneOf(state, "uncertain", "dispatchPending", "recorded", "dispatchAttempted", "providerAccepted") {
 		return false, errors.New("invalid runtime configuration receipt")
 	}
 	encoded, err := json.Marshal(receipt)

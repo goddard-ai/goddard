@@ -432,8 +432,8 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = ensureNoAmbiguousStableIntents(ctx, conn, columns.ID, link); err != nil {
-		t.Fatalf("configuration receipt was not recovered: %v", err)
+	if err = ensureNoAmbiguousStableIntents(ctx, conn, columns.ID, link); err == nil {
+		t.Fatal("accepted configuration cleared the fence before activation")
 	}
 	checkConfig, err := owner.OpenStream(ctx)
 	if err != nil {
@@ -443,6 +443,13 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 	_ = checkConfig.Close()
 	if err != nil || recoveredConfig == nil || !strings.Contains(string(recoveredConfig.Disposition), `"state":"providerAccepted"`) || lostConfig.calls != 1 {
 		t.Fatalf("configuration recovery: %+v %v calls=%d", recoveredConfig, err, lostConfig.calls)
+	}
+	inject(`{"sessionId":"` + runtimeSession + `","event":{"kind":"configActivated","revision":2,"boundary":"immediate","effective":{"provider":"devin","model":"fixture-selected-model","effort":null,"options":null}}}`)
+	if applied, err := second.ConfirmStableOptions(ctx, ctx, StableSessionOptions{Mode: "ask", Model: &model}, func() (string, error) { t.Fatal("resent recovered configuration"); return "", nil }, nil); err != nil || !applied {
+		t.Fatalf("recovered configuration activation: applied=%v err=%v", applied, err)
+	}
+	if err = ensureNoAmbiguousStableIntents(ctx, conn, columns.ID, link); err != nil {
+		t.Fatalf("activation did not clear recovered configuration fence: %v", err)
 	}
 	rejected, err := second.CancelTurn(ctx, "10000000-0000-4000-8000-000000000015", "10000000-0000-4000-8000-000000000018")
 	if err != nil || !strings.Contains(string(rejected.Disposition), `"state":"rejected"`) || len(second.attachment.gate.cancelling) != 0 {

@@ -264,7 +264,7 @@ func (a *ManagedStableAttachment) beginStableOptions(ctx context.Context, opts S
 		return false, errors.New("invalid runtime configuration receipt")
 	}
 	if !resolved {
-		if disposition.State == "uncertain" {
+		if disposition.State == "uncertain" || disposition.State == "providerAccepted" || (disposition.State == "terminal" && disposition.Outcome.Kind == "completed") {
 			return false, &stableConfigurationWait{revision: revision, commandID: commandID}
 		}
 		attachment.stopped = true
