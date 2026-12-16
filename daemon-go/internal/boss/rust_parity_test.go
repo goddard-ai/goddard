@@ -1,0 +1,122 @@
+package boss
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"os"
+	osexec "os/exec"
+	"path/filepath"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+// This oracle uses an isolated Rust daemon to write its own Boss database,
+// then compares the reconstructed store with the daemon's human Boss view.
+func TestSnapshotMatchesRustBossView(t *testing.T) {
+	binary := os.Getenv("GODDARD_COMPAT_DAEMON")
+	if binary == "" {
+		t.Skip("set GODDARD_COMPAT_DAEMON to the Rust daemon executable")
+	}
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "settings.json"), []byte(`{"boss_experiment_enabled":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := osexec.Command(binary, "--bind", "127.0.0.1:0", "--parent-pid", fmt.Sprint(os.Getpid()))
+	cmd.Env = []string{"HOME=" + root, "GODDARD_DATA_DIR=" + root, "GODDARD_DEV_DATA_DIR=" + root, "GODDARD_DAEMON_TOKEN=fixture-token", "PATH=" + os.Getenv("PATH")}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	ready := make(chan string, 1)
+	go func() {
+		var message struct {
+			Address string `json:"address"`
+		}
+		if json.NewDecoder(stdout).Decode(&message) != nil {
+			ready <- ""
+			return
+		}
+		ready <- message.Address
+	}()
+	var address string
+	select {
+	case address = <-ready:
+		if address == "" {
+			t.Fatal("Rust daemon failed to start")
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("Rust daemon startup timed out")
+	}
+	conn, _, err := websocket.DefaultDialer.Dial("ws://"+address+"/v1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	const id = "00000000-0000-4000-8000-000000000001"
+	if err = conn.WriteJSON(map[string]any{"type": "hello", "protocolVersion": 21, "token": "fixture-token", "clientId": id}); err != nil {
+		t.Fatal(err)
+	}
+	var hello map[string]any
+	if err = conn.ReadJSON(&hello); err != nil || hello["type"] != "hello" {
+		t.Fatalf("hello: %v %v", hello, err)
+	}
+	request := func(operation map[string]any, requestID string) map[string]any {
+		t.Helper()
+		if err := conn.WriteJSON(map[string]any{"type": "request", "requestId": requestID, "sessionId": id, "runtimeId": id, "command": map[string]any{"type": "boss", "operation": operation}}); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			var response map[string]any
+			if err := conn.ReadJSON(&response); err != nil {
+				t.Fatal(err)
+			}
+			if response["type"] == "response" && response["requestId"] == requestID {
+				outcome, ok := response["outcome"].(map[string]any)
+				if !ok || outcome["status"] != "ok" {
+					t.Fatalf("Boss request %s: %v", requestID, response)
+				}
+				return outcome["payload"].(map[string]any)
+			}
+		}
+	}
+	request(map[string]any{"type": "instructionPin", "action": map[string]any{"type": "pin", "instruction": "Keep the fixture deterministic.", "retireWhen": "The test finishes."}}, "00000000-0000-4000-8000-000000000002")
+	view := request(map[string]any{"type": "view"}, "00000000-0000-4000-8000-000000000003")
+	result, ok := view["result"].(map[string]any)
+	if !ok {
+		t.Fatalf("unexpected Boss view: %v", view)
+	}
+	state, ok := result["state"].(map[string]any)
+	if !ok {
+		t.Fatalf("unexpected Boss state: %v", result)
+	}
+	if len(state["personas"].([]any)) == 0 || len(state["instructionPins"].([]any)) != 1 {
+		t.Fatalf("Rust fixture missing expected records: %v", state)
+	}
+	db, err := sql.Open("sqlite3", filepath.Join(root, "app.db")+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	raw, _, err := ReadSnapshot(context.Background(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var actual map[string]any
+	if err = json.Unmarshal(raw, &actual); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(actual, state) {
+		want, _ := json.Marshal(state)
+		t.Fatalf("snapshot differs from Rust view\nGo: %s\nRust: %s", raw, want)
+	}
+}

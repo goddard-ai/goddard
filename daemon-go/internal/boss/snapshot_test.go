@@ -117,3 +117,47 @@ func TestReadSnapshotRejectsCorruptStores(t *testing.T) {
 		})
 	}
 }
+
+func TestReadSnapshotRejectsInvalidUnicodeInStoredJSON(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func(*testing.T, *sql.DB, string)
+	}{
+		{"coordinator", func(t *testing.T, db *sql.DB, invalid string) {
+			exec(t, db, "INSERT INTO boss_coordinator VALUES (1,1,0,?)", invalid)
+		}},
+		{"record", func(t *testing.T, db *sql.DB, invalid string) {
+			exec(t, db, "INSERT INTO boss_coordinator VALUES (1,1,0,?)", `{"employees":[]}`)
+			addRecord(t, db, "employees", "", `"e"`, 0, invalid)
+		}},
+		{"payload", func(t *testing.T, db *sql.DB, invalid string) {
+			exec(t, db, "INSERT INTO boss_coordinator VALUES (1,1,0,?)", `{"employees":[]}`)
+			digest := payload(t, db, invalid)
+			addRecord(t, db, "employees", "", `"e"`, 0, `{"requestFingerprint":{"payload":"`+digest+`"}}`)
+		}},
+	}
+	for _, tt := range tests {
+		for _, invalid := range []string{`{"value":"\ud800"}`, `{"value":"\udc00"}`, "{\"value\":\"\xff\"}"} {
+			t.Run(tt.name, func(t *testing.T) {
+				db := testDB(t)
+				tt.setup(t, db, invalid)
+				if _, _, err := ReadSnapshot(context.Background(), db); err == nil {
+					t.Fatalf("accepted invalid Unicode %q", invalid)
+				}
+			})
+		}
+	}
+}
+
+func TestReadSnapshotAcceptsPairedSurrogates(t *testing.T) {
+	db := testDB(t)
+	exec(t, db, "INSERT INTO boss_coordinator VALUES (1,1,0,?)", `{"value":"\ud83d\ude00"}`)
+	raw, _, err := ReadSnapshot(context.Background(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result map[string]string
+	if err := json.Unmarshal(raw, &result); err != nil || result["value"] != "😀" {
+		t.Fatalf("unexpected value %s: %v", raw, err)
+	}
+}

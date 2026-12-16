@@ -11,6 +11,9 @@ import (
 	"io"
 	"sort"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/wirejson"
 )
 
 type collection struct {
@@ -146,6 +149,9 @@ func ReadSnapshot(ctx context.Context, db *sql.DB) (json.RawMessage, int64, erro
 }
 
 func decode(data string) (any, error) {
+	if !utf8.ValidString(data) || !wirejson.ValidSurrogates([]byte(data)) {
+		return nil, fmt.Errorf("invalid Unicode in Boss JSON")
+	}
 	dec := json.NewDecoder(strings.NewReader(data))
 	dec.UseNumber()
 	var value any
