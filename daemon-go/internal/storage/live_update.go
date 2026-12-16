@@ -712,6 +712,9 @@ func (s *LiveSessions) applySessionChangesWithTree(ctx context.Context, changes 
 			if current.digest != v.baseline.digest {
 				return ErrSessionWriteConflict
 			}
+			if err = recordStableResourceRemoval(ctx, conn, v.id); err != nil {
+				return err
+			}
 			if err = deleteStoredSessionRows(ctx, conn, v.id); err != nil {
 				return err
 			}

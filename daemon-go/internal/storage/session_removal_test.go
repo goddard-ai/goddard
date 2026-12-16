@@ -55,6 +55,12 @@ func TestSessionRemovalAtomicTreeAndMembershipFence(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if _, err := conn.ExecContext(ctx, stableResourceWatchSchema); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, `INSERT INTO go_stable_resource_watches VALUES(?,?,?,?,?)`, ids[0], ids[0], ids[0], 1, 0); err != nil {
+		t.Fatal(err)
+	}
 	plan, err := live.BeginSessionRemoval(ctx, ids[0])
 	if err != nil {
 		t.Fatal(err)
@@ -91,6 +97,10 @@ func TestSessionRemovalAtomicTreeAndMembershipFence(t *testing.T) {
 	}
 	if err = live.CommitSessionRemoval(ctx, plan); err == nil {
 		t.Fatal("failed delete committed")
+	}
+	var markerTable bool
+	if err = conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='go_stable_resource_removals')`).Scan(&markerTable); err != nil || markerTable {
+		t.Fatalf("failed deletion retained resource removal marker: %v", err)
 	}
 	for _, id := range ids {
 		var n int
@@ -156,6 +166,16 @@ func TestSessionRemovalAtomicTreeAndMembershipFence(t *testing.T) {
 	}
 	if err = <-done; err != nil {
 		t.Fatal(err)
+	}
+	var markerCount int
+	if err = conn.QueryRowContext(ctx, `SELECT count(*) FROM go_stable_resource_removals WHERE task_id=?`, ids[0]).Scan(&markerCount); err != nil || markerCount != 1 {
+		t.Fatalf("committed deletion missing resource removal marker: %d %v", markerCount, err)
+	}
+	if _, err = conn.ExecContext(ctx, `INSERT INTO go_stable_resource_removals VALUES(?)`, ids[3]); err != nil {
+		t.Fatal(err)
+	}
+	if err = DrainRemovedResourceCandidates(ctx, conn, func(string, string) error { return nil }); err == nil {
+		t.Fatal("resource cleanup accepted a task that exists again")
 	}
 	if err = <-stalePut; !errors.Is(err, ErrSessionRemoved) {
 		t.Fatalf("concurrent stale snapshot revived task: %v", err)
