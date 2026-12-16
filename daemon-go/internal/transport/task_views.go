@@ -1,0 +1,140 @@
+package transport
+
+import "encoding/json"
+
+// TaskViewInterest controls a connection's live task detail and payload size.
+type TaskViewInterest struct {
+	Generation uint64
+	Detail     bool
+	Compact    bool
+}
+
+// SetTaskView updates only the target connection. Older or repeated generations
+// are ignored so delayed interest changes cannot undo a newer selection.
+func (h *Hub) SetTaskView(target *Subscription, session string, interest TaskViewInterest) bool {
+	if target == nil || target.owner != h {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	sub, ok := h.subscribers[target.id]
+	if !ok {
+		return false
+	}
+	if sub.views == nil {
+		sub.views = make(map[string]TaskViewInterest)
+	}
+	if session != nilRequestID {
+		if current, ok := sub.views[session]; ok && current.Generation >= interest.Generation {
+			return false
+		}
+		sub.views[session] = interest
+	}
+	return true
+}
+
+func isTaskDetail(event DriverEvent) bool {
+	switch event.Kind {
+	case "textDelta", "reasoningDelta", "activity", "usageUpdated":
+		return true
+	case "richActivity":
+		var obj map[string]json.RawMessage
+		_ = json.Unmarshal(event.Payload, &obj)
+		var tool string
+		_ = json.Unmarshal(obj["tool_name"], &tool)
+		return tool != "boss_summon" && tool != "memory_record"
+	case "backgroundWork":
+		var obj struct {
+			Type string `json:"type"`
+		}
+		_ = json.Unmarshal(event.Payload, &obj)
+		return obj.Type == "outputDelta"
+	default:
+		return false
+	}
+}
+func (s *hubSubscriber) accepts(item SequencedEvent) bool {
+	if s.filter != "" {
+		return s.filter == item.SessionID
+	}
+	if s.views != nil && isTaskDetail(item.Event) {
+		view, ok := s.views[item.SessionID]
+		return ok && view.Detail
+	}
+	return true
+}
+
+// projectBroadcast mirrors Rust's ordered projection branches. Targeted and
+// terminal-owner delivery use only accepts, matching the original hub.
+func (s *hubSubscriber) projectBroadcast(item SequencedEvent) SequencedEvent {
+	view, hasView := s.views[item.SessionID]
+	switch {
+	case s.views != nil && item.Event.Kind == "backgroundWork" && (!hasView || !view.Detail):
+		item.Event.Payload = redactOutput(item.Event.Payload)
+	case s.views != nil && (item.Event.Kind == "activity" || item.Event.Kind == "richActivity") && hasView && view.Detail && view.Compact:
+		item.Event.Payload = removePayloadFields(item.Event.Payload, "output", "arguments", "detail", "reasoning", "fileChanges", "imageUrls")
+	case !hasView || s.views == nil || view.Detail:
+		item.Event.Payload = withoutSnapshot(item.Event.Payload)
+	}
+	return item
+}
+func removePayloadFields(raw json.RawMessage, keys ...string) json.RawMessage {
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(raw, &obj) != nil || obj == nil {
+		return raw
+	}
+	changed := false
+	for _, key := range keys {
+		if _, ok := obj[key]; ok {
+			delete(obj, key)
+			changed = true
+		}
+	}
+	if !changed {
+		return raw
+	}
+	out, err := json.Marshal(obj)
+	if err != nil {
+		return raw
+	}
+	return out
+}
+func redactOutput(raw json.RawMessage) json.RawMessage {
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(raw, &obj) != nil || obj == nil {
+		return raw
+	}
+	changed := false
+	if _, ok := obj["output"]; ok {
+		obj["output"] = json.RawMessage("null")
+		changed = true
+	}
+	if items, ok := obj["items"]; ok {
+		var array []json.RawMessage
+		if json.Unmarshal(items, &array) == nil && array != nil {
+			for i, item := range array {
+				var entry map[string]json.RawMessage
+				if json.Unmarshal(item, &entry) != nil || entry == nil {
+					continue
+				}
+				entry["output"] = json.RawMessage("null")
+				encoded, err := json.Marshal(entry)
+				if err == nil {
+					array[i] = encoded
+					changed = true
+				}
+			}
+			if encoded, err := json.Marshal(array); err == nil {
+				obj["items"] = encoded
+			}
+		}
+	}
+	if !changed {
+		return raw
+	}
+	out, err := json.Marshal(obj)
+	if err != nil {
+		return raw
+	}
+	return out
+}

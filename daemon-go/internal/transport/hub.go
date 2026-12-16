@@ -41,10 +41,11 @@ type hubSubscriber struct {
 	events chan SequencedEvent
 	kicked chan struct{}
 	filter string
+	views  map[string]TaskViewInterest
 }
 
 // Hub owns replay journals and bounded live-event subscriptions. Task-view
-// projection and external feeds are not yet implemented by this type.
+// snapshot restoration and external feeds are not yet implemented by this type.
 type Hub struct {
 	mu             sync.Mutex
 	epoch          string
@@ -90,6 +91,9 @@ func (h *Hub) EndRuntime(session string, runtime *string) {
 		}
 	}
 	delete(h.active, session)
+	for _, sub := range h.subscribers {
+		delete(sub.views, session)
+	}
 	h.clearSession(session)
 }
 func (h *Hub) clearSession(session string) {
@@ -136,8 +140,10 @@ func (h *Hub) emitLocked(session, runtime string, event DriverEvent, replayable 
 	if owner, ok := h.terminalOwners[session]; ok {
 		h.deliver(owner, item)
 	} else {
-		for id := range h.subscribers {
-			h.deliver(id, item)
+		for id, sub := range h.subscribers {
+			if sub.accepts(item) {
+				h.deliver(id, sub.projectBroadcast(item))
+			}
 		}
 	}
 }
@@ -164,7 +170,7 @@ func (h *Hub) removeSubscriber(id uint64) {
 
 func (h *Hub) deliver(id uint64, item SequencedEvent) {
 	sub, ok := h.subscribers[id]
-	if !ok || (sub.filter != "" && sub.filter != item.SessionID) {
+	if !ok || !sub.accepts(item) {
 		return
 	}
 	select {
