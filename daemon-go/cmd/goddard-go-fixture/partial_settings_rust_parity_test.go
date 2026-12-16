@@ -13,11 +13,12 @@ import (
 )
 
 func TestFixtureSettingsMatchRustOverWebSocket(t *testing.T) {
+	catalogs := map[string]any{}
 
 	for _, kind := range []string{"go", "rust"} {
 		t.Run(kind, func(t *testing.T) {
 			root, migrations := prepareFixture(t)
-			initial := `{"integrations":[{"id":"synthetic-one","variantId":"read","providers":["openCode2"]},{"id":"synthetic-two","variantId":"write","auth":"connected"},{"id":"synthetic-three","variantId":"none","auth":"ready"}],"mcp_servers":[{"id":"synthetic-stdio","transport":"stdio","command":"fixture-command","args":["hello"],"env":{"EXAMPLE":"synthetic"},"providers":["openCode2"]},{"id":"synthetic-http","name":"Remote","transport":"http","url":"https://example.invalid/mcp","headers":{"Authorization":"synthetic"}}]}`
+			initial := `{"integrations":[{"id":"linear","variantId":"read","providers":["openCode2"]},{"id":"github","variantId":"write","auth":"connected"},{"id":"synthetic-three","variantId":"none","auth":"ready"}],"mcp_servers":[{"id":"synthetic-stdio","transport":"stdio","command":"fixture-command","args":["hello"],"env":{"EXAMPLE":"synthetic"},"providers":["openCode2"]},{"id":"synthetic-http","name":"Remote","transport":"http","url":"https://example.invalid/mcp","headers":{"Authorization":"synthetic"}}]}`
 			if err := os.WriteFile(filepath.Join(root, "settings.json"), []byte(initial), 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -96,6 +97,12 @@ func TestFixtureSettingsMatchRustOverWebSocket(t *testing.T) {
 				}
 				return outcome
 			}
+			catalogOutcome := send(8, map[string]any{"type": "listIntegrations"})
+			catalogPayload, ok := catalogOutcome["payload"].(map[string]any)
+			if catalogOutcome["status"] != "ok" || !ok || catalogPayload["type"] != "integrations" {
+				t.Fatal("integration catalog unavailable")
+			}
+			catalogs[kind] = catalogPayload["snapshots"]
 			settings := func(outcome map[string]any) map[string]any {
 				t.Helper()
 				body, ok := outcome["payload"].(map[string]any)
@@ -117,8 +124,8 @@ func TestFixtureSettingsMatchRustOverWebSocket(t *testing.T) {
 				map[string]any{"id": "synthetic-http", "name": "Remote", "transport": "http", "url": "https://example.invalid/mcp", "headers": map[string]any{"Authorization": "synthetic"}},
 			}
 			expectedIntegrations := []any{
-				map[string]any{"id": "synthetic-one", "variantId": "read", "providers": []any{"openCode"}, "auth": "needsAuth"},
-				map[string]any{"id": "synthetic-two", "variantId": "write", "auth": "connected"},
+				map[string]any{"id": "linear", "variantId": "read", "providers": []any{"openCode"}, "auth": "needsAuth"},
+				map[string]any{"id": "github", "variantId": "write", "auth": "connected"},
 				map[string]any{"id": "synthetic-three", "variantId": "none", "auth": "ready"},
 			}
 			if !reflect.DeepEqual(doc["integrations"], expectedIntegrations) {
@@ -166,5 +173,8 @@ func TestFixtureSettingsMatchRustOverWebSocket(t *testing.T) {
 				t.Fatal("settings did not persist")
 			}
 		})
+	}
+	if catalogs["go"] != nil && catalogs["rust"] != nil && !reflect.DeepEqual(catalogs["go"], catalogs["rust"]) {
+		t.Fatal("integration catalog differs from Rust")
 	}
 }

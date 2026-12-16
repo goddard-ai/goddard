@@ -108,3 +108,21 @@ func TestPartialSettingsSyncFailureDoesNotRollbackPersistedUpdate(t *testing.T) 
 		t.Fatal("failed provider sync rolled back or hid the update")
 	}
 }
+
+func TestIntegrationCatalogRejectsAgentCredential(t *testing.T) {
+	root := t.TempDir()
+	ctx := context.Background()
+	owner, err := storage.OpenPartialSettingsOwner(ctx, filepath.Join(root, "settings.json"), nil, storage.PartialDaemonSettingsCodec{}, storage.NewFileOnlySecretStore(root), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub, err := transport.NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &PartialSettingsBackend{Owner: owner, Hub: hub}
+	request := transport.Request{Command: json.RawMessage(`{"type":"listIntegrations"}`)}
+	if _, err = b.Handle(ctx, request, "00000000-0000-4000-8000-000000000001"); err == nil {
+		t.Fatal("agent accessed the integration catalog")
+	}
+}

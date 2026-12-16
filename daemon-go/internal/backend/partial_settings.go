@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 
+	"github.com/goddard-ai/goddard/daemon-go/internal/integrations"
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 )
@@ -30,7 +31,7 @@ func (b *PartialSettingsBackend) Handle(ctx context.Context, request transport.R
 	if json.Unmarshal(header["type"], &kind) != nil {
 		return nil, errors.New("invalid command type")
 	}
-	if kind != "getSettings" && kind != "updateSettings" {
+	if kind != "getSettings" && kind != "updateSettings" && kind != "listIntegrations" {
 		if b.Fallback == nil {
 			return nil, errors.New("command is not implemented")
 		}
@@ -39,12 +40,23 @@ func (b *PartialSettingsBackend) Handle(ctx context.Context, request transport.R
 	if agent != "" {
 		return nil, errors.New("an agent credential may only run agent commands")
 	}
-	fields, err := exactObject(request.Command, "type", "settings")
+	names := []string{"type"}
+	if kind == "updateSettings" {
+		names = append(names, "settings")
+	}
+	fields, err := exactObject(request.Command, names...)
 	if err != nil {
 		return nil, err
 	}
 	if b.Owner == nil || b.Hub == nil {
 		return nil, errors.New("settings service is unavailable")
+	}
+	if kind == "listIntegrations" {
+		snapshots, err := integrations.CatalogSnapshots(b.Owner.Get())
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "integrations", "snapshots": snapshots}})
 	}
 	if kind == "getSettings" {
 		return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "settings", "settings": json.RawMessage(b.Owner.Get())}})
