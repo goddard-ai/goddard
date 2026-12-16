@@ -256,5 +256,37 @@ func TestScratchWireMatchesRust(t *testing.T) {
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
-
+	request := func(c *websocket.Conn, id string, command map[string]any) map[string]any {
+		t.Helper()
+		if err := c.WriteJSON(map[string]any{"type": "request", "requestId": id, "sessionId": fixtureSession, "runtimeId": fixtureSession, "command": command}); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			var msg map[string]any
+			if err := c.ReadJSON(&msg); err != nil {
+				t.Fatal(err)
+			}
+			if msg["type"] == "response" && msg["requestId"] == id {
+				return msg["outcome"].(map[string]any)
+			}
+		}
+	}
+	for i, command := range []map[string]any{
+		{"type": "removeSession"},
+		{"type": "removeSession"},
+		{"type": "hydrateSession", "sessionId": fixtureSession},
+	} {
+		id := fmt.Sprintf("00000000-0000-4000-8000-%012d", 950+i)
+		want, got := request(rustClient, id, command), request(goClient, id, command)
+		if !reflect.DeepEqual(want, got) {
+			t.Fatalf("%s Rust=%+v Go=%+v", command["type"], want, got)
+		}
+	}
+	for _, root := range []string{goRoot, rustRoot} {
+		for _, path := range []string{filepath.Join(root, "scratch", fixtureSession), filepath.Join(root, "plan-delivery", fixtureSession), filepath.Join(root, "agent", fixtureSession, "approved-plans")} {
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Fatalf("task-owned data remains at %s: %v", path, err)
+			}
+		}
+	}
 }

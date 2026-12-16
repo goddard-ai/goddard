@@ -159,32 +159,28 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	attachments := &backend.AttachmentBackend{Store: storage.NewAttachmentStore(root), Fallback: scratch}
 	blobs := &backend.BlobBackend{Store: storage.NewBlobStore(root), Sweep: func(ctx context.Context) { _ = storage.SweepAssets(ctx, db, root, time.Now()) }, Fallback: attachments}
 	drafts := &backend.ComposerDraftBackend{Store: storage.NewComposerDraftStore(root), Enabled: func(context.Context) bool { return *draftsEnabled }, Fallback: blobs}
-	var requestBackend transport.RequestBackend = drafts
+	stableBackend := &backend.StableRuntimeBackend{Hub: hub, Sessions: live, Scratch: scratchStore, Plans: planStore, Projectless: projectlessStore, Fallback: drafts}
+	metadata.Retire = stableBackend.RetireRuntimeSet
 	runtimeCtx, cancelRuntime := context.WithCancel(ctx)
 	defer cancelRuntime()
 	runtimeErrors := make(chan error, 1)
 	if *runtimeRoot != "" {
 		manager := storage.NewStableRuntimeManager(live, &runtimeipc.ControllerRegistry{})
-		stableBackend := &backend.StableRuntimeBackend{
-			Hub: hub, Sessions: live, Scratch: scratchStore, Plans: planStore, Projectless: projectlessStore, Fallback: drafts,
-			Start: &backend.StableStartConfig{
-				Manager: manager, Root: *runtimeRoot, Credential: runtimeCredential,
-				Hello: runtimeipc.CurrentHello(), Context: runtimeCtx,
-				OnExit: func(_, _ string, exit backend.RuntimePumpExit) {
-					if exit.Err != nil && runtimeCtx.Err() == nil {
-						select {
-						case runtimeErrors <- exit.Err:
-						default:
-						}
-						cancelRuntime()
+		stableBackend.Start = &backend.StableStartConfig{
+			Manager: manager, Root: *runtimeRoot, Credential: runtimeCredential,
+			Hello: runtimeipc.CurrentHello(), Context: runtimeCtx,
+			OnExit: func(_, _ string, exit backend.RuntimePumpExit) {
+				if exit.Err != nil && runtimeCtx.Err() == nil {
+					select {
+					case runtimeErrors <- exit.Err:
+					default:
 					}
-				},
+					cancelRuntime()
+				}
 			},
 		}
-		metadata.Retire = stableBackend.RetireRuntimeSet
-		requestBackend = stableBackend
 	}
-	dispatcher := &transport.Dispatcher{Hub: hub, Cache: &transport.ResponseCache{}, Backend: requestBackend}
+	dispatcher := &transport.Dispatcher{Hub: hub, Cache: &transport.ResponseCache{}, Backend: stableBackend}
 	connection := &transport.ExperimentalConnection{Dispatcher: dispatcher, Runtime: transport.NewRuntimeQueues(dispatcher)}
 	handler := &transport.Server{ProtocolVersion: 21, PrimaryToken: token, Capabilities: transport.HelloCapabilities{DaemonVersion: "go-fixture"}, Pair: func(context.Context, string) transport.PairDecision {
 		return transport.PairDecision{DeclineMessage: "fixture pairing is unavailable"}

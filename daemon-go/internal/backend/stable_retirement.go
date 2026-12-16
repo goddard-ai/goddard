@@ -65,6 +65,7 @@ func (b *StableRuntimeBackend) RetireRuntimeSet(tasks []string, commit func() er
 	for _, id := range ids {
 		r := routes[id]
 		if r == nil {
+			b.Hub.EndRuntime(id, nil)
 			continue
 		}
 		delete(b.routes, id)

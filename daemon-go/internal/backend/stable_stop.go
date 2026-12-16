@@ -155,6 +155,15 @@ func (b *StableRuntimeBackend) Handle(ctx context.Context, request transport.Req
 	if kind == "setTaskView" {
 		return b.handleTaskView(ctx, request, agent)
 	}
+	if kind == "removeSession" {
+		if agent != "" {
+			return nil, errors.New("an agent credential may only run agent commands")
+		}
+		if err := b.RemoveSessionTreeAndDetachRuntimes(ctx, request.SessionID); err != nil {
+			return nil, err
+		}
+		return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil
+	}
 	if kind != "applyOptions" && kind != "cancel" && kind != "prompt" && kind != "promptWithConfiguration" && kind != "respond" && kind != "respondUserInput" && kind != "cancelUserInput" {
 		if b.Fallback == nil {
 			return nil, errors.New("command is not implemented")

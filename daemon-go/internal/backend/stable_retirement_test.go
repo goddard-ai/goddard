@@ -155,8 +155,16 @@ func TestRemoveSessionTreeDetachesItsRuntime(t *testing.T) {
 	if err := b.Bind(task, runtime, owner); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.RemoveSessionTreeAndDetachRuntimes(context.Background(), task); err != nil {
-		t.Fatal(err)
+	request := transport.Request{SessionID: task, RuntimeID: runtime, Command: json.RawMessage(`{"type":"removeSession"}`)}
+	if _, err := b.Handle(context.Background(), request, task); err == nil {
+		t.Fatal("scoped agent removed a task")
+	}
+	if owner.closed.Load() != 0 {
+		t.Fatal("rejected removal detached the runtime")
+	}
+	response, err := b.Handle(context.Background(), request, "")
+	if err != nil || string(response) != `{"status":"ok","payload":{"type":"ack"}}` {
+		t.Fatalf("removeSession: %s %v", response, err)
 	}
 	if owner.closed.Load() != 1 {
 		t.Fatal("runtime stream was not detached")
