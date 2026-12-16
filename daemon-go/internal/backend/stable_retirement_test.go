@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -139,7 +141,12 @@ func TestRemoveSessionTreeDetachesItsRuntime(t *testing.T) {
 		t.Fatal(err)
 	}
 	sessions := storage.NewLiveSessions(nil)
-	b := &StableRuntimeBackend{Hub: hub, Sessions: sessions}
+	root := t.TempDir()
+	pool := filepath.Join(root, "scratch", task)
+	if err := os.MkdirAll(pool, 0755); err != nil {
+		t.Fatal(err)
+	}
+	b := &StableRuntimeBackend{Hub: hub, Sessions: sessions, Scratch: storage.NewScratchStore(root, sessions)}
 	owner := &retirementOwner{stopFixture: stopFixture{task: task}}
 	if err := b.Bind(task, runtime, owner); err != nil {
 		t.Fatal(err)
@@ -149,6 +156,9 @@ func TestRemoveSessionTreeDetachesItsRuntime(t *testing.T) {
 	}
 	if owner.closed.Load() != 1 {
 		t.Fatal("runtime stream was not detached")
+	}
+	if _, err := os.Stat(pool); !os.IsNotExist(err) {
+		t.Fatalf("removed task scratch remains: %v", err)
 	}
 	if removed, err := sessions.SessionRemoved(task); err != nil || !removed {
 		t.Fatalf("task was not fenced: %v", err)

@@ -14,3 +14,5 @@ func (b *HydrationBackend) ManagesRuntimeStart() bool         { return runtimeSt
 func (b *TranscriptFindBackend) ManagesRuntimeStart() bool    { return runtimeStartManaged(b.Fallback) }
 func (b *TranscriptPayloadBackend) ManagesRuntimeStart() bool { return runtimeStartManaged(b.Fallback) }
 func (b *TranscriptWindowBackend) ManagesRuntimeStart() bool  { return runtimeStartManaged(b.Fallback) }
+
+func (b *ScratchBackend) ManagesRuntimeStart() bool { return runtimeStartManaged(b.Fallback) }

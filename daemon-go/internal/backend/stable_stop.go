@@ -34,6 +34,7 @@ type stableStopRoute struct {
 type StableRuntimeBackend struct {
 	Hub       *transport.Hub
 	Sessions  *storage.LiveSessions
+	Scratch   *storage.ScratchStore
 	Start     *StableStartConfig
 	Labels    storage.StopLabels
 	Fallback  transport.RequestBackend

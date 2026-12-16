@@ -1,0 +1,120 @@
+package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+func TestScratchWireMatchesRust(t *testing.T) {
+	binary := os.Getenv("GODDARD_COMPAT_DAEMON")
+	if binary == "" {
+		t.Skip("set GODDARD_COMPAT_DAEMON to Rust daemon")
+	}
+	goRoot, migrations := prepareFixture(t)
+	rustRoot, _ := prepareFixture(t)
+	_, goOut := startFixture(t, goRoot, migrations)
+	cmd := exec.Command(binary, "--bind", "127.0.0.1:0", "--parent-pid", fmt.Sprint(os.Getpid()))
+	cmd.Env = []string{"HOME=" + rustRoot, "GODDARD_DATA_DIR=" + rustRoot, "GODDARD_DEV_DATA_DIR=" + rustRoot, "GODDARD_DAEMON_TOKEN=fixture-secret", "PATH=" + os.Getenv("PATH")}
+	rustOut, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	ready := func(decoder *json.Decoder) string {
+		t.Helper()
+		ch := make(chan string, 1)
+		go func() {
+			var v struct {
+				Address string `json:"address"`
+			}
+			_ = decoder.Decode(&v)
+			ch <- v.Address
+		}()
+		select {
+		case address := <-ch:
+			if address == "" {
+				t.Fatal("daemon did not start")
+			}
+			return address
+		case <-time.After(15 * time.Second):
+			t.Fatal("daemon readiness timeout")
+			return ""
+		}
+	}
+	connect := func(address string) *websocket.Conn {
+		t.Helper()
+		c, _, err := websocket.DefaultDialer.Dial("ws://"+address+"/v1", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
+		if err = c.WriteJSON(map[string]any{"type": "hello", "protocolVersion": 21, "token": "fixture-secret", "clientId": fixtureSession}); err != nil {
+			t.Fatal(err)
+		}
+		var msg map[string]any
+		if err = c.ReadJSON(&msg); err != nil || msg["type"] != "hello" {
+			t.Fatalf("hello: %+v %v", msg, err)
+		}
+		return c
+	}
+	goClient := connect(ready(json.NewDecoder(bufio.NewReader(goOut))))
+	defer goClient.Close()
+	rustClient := connect(ready(json.NewDecoder(bufio.NewReader(rustOut))))
+	defer rustClient.Close()
+	send := func(c *websocket.Conn, id string, operation map[string]any) map[string]any {
+		t.Helper()
+		if err := c.WriteJSON(map[string]any{"type": "request", "requestId": id, "sessionId": fixtureSession, "runtimeId": fixtureSession, "command": map[string]any{"type": "agentScratch", "operation": operation}}); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			var msg map[string]any
+			if err := c.ReadJSON(&msg); err != nil {
+				t.Fatal(err)
+			}
+			if msg["type"] == "response" && msg["requestId"] == id {
+				return msg["outcome"].(map[string]any)
+			}
+		}
+	}
+	for i, operation := range []map[string]any{{"type": "list"}, {"type": "get", "name": "cache"}, {"type": "get", "name": "fixtures"}, {"type": "list"}, {"type": "get"}, {"type": "get", "name": "../escape"}} {
+		id := fmt.Sprintf("00000000-0000-4000-8000-%012d", 700+i)
+		want, got := send(rustClient, id, operation), send(goClient, id, operation)
+		if want["status"] != got["status"] {
+			t.Fatalf("operation %+v: Rust=%+v Go=%+v", operation, want, got)
+		}
+		if want["status"] != "ok" {
+			continue
+		}
+		wp, gp := want["payload"].(map[string]any), got["payload"].(map[string]any)
+		if wp["type"] != gp["type"] {
+			t.Fatalf("payload: %v %v", wp, gp)
+		}
+		wr, e1 := filepath.Rel(rustRoot, wp["path"].(string))
+		gr, e2 := filepath.Rel(goRoot, gp["path"].(string))
+		if e1 != nil || e2 != nil || wr != gr {
+			t.Fatalf("paths Rust=%q Go=%q errors=%v %v", wr, gr, e1, e2)
+		}
+		names := func(p map[string]any) []string {
+			result := []string{}
+			for _, entry := range p["entries"].([]any) {
+				result = append(result, entry.(map[string]any)["name"].(string))
+			}
+			return result
+		}
+		if !reflect.DeepEqual(names(wp), names(gp)) {
+			t.Fatalf("entries Rust=%v Go=%v", wp, gp)
+		}
+	}
+}

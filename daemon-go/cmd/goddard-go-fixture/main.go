@@ -149,7 +149,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		}
 		*runtimeRoot, runtimeCredential = host.Root, host.Controller
 	}
-	attachments := &backend.AttachmentBackend{Store: storage.NewAttachmentStore(root), Fallback: catalog}
+	scratchStore := storage.NewScratchStore(root, live)
+	scratch := &backend.ScratchBackend{Store: scratchStore, Fallback: catalog}
+	attachments := &backend.AttachmentBackend{Store: storage.NewAttachmentStore(root), Fallback: scratch}
 	blobs := &backend.BlobBackend{Store: storage.NewBlobStore(root), Sweep: func(ctx context.Context) { _ = storage.SweepAssets(ctx, db, root, time.Now()) }, Fallback: attachments}
 	drafts := &backend.ComposerDraftBackend{Store: storage.NewComposerDraftStore(root), Enabled: func(context.Context) bool { return *draftsEnabled }, Fallback: blobs}
 	var requestBackend transport.RequestBackend = drafts
@@ -159,7 +161,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if *runtimeRoot != "" {
 		manager := storage.NewStableRuntimeManager(live, &runtimeipc.ControllerRegistry{})
 		requestBackend = &backend.StableRuntimeBackend{
-			Hub: hub, Sessions: live, Fallback: drafts,
+			Hub: hub, Sessions: live, Scratch: scratchStore, Fallback: drafts,
 			Start: &backend.StableStartConfig{
 				Manager: manager, Root: *runtimeRoot, Credential: runtimeCredential,
 				Hello: runtimeipc.CurrentHello(), Context: runtimeCtx,
