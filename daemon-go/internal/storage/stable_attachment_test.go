@@ -102,6 +102,47 @@ func testStableIngressServiceAgainstHost(t *testing.T, ctx context.Context, root
 	if !strings.Contains(string(reply), `"state":"completed"`) {
 		t.Fatalf("agent did not receive completion: %s", reply)
 	}
+	const loopID = "10000000-0000-4000-8000-000000000093"
+	call(map[string]any{"op": "ingress", "request": map[string]any{"requestId": loopID, "class": "cli", "subject": map[string]any{"type": "fixture"}, "deadlineMs": time.Now().Add(time.Minute).UnixMilli()}})
+	loopCtx, stopLoop := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	executed := make(chan struct{}, 1)
+	loopRoute := func(runtimeipc.ForwardedRequest) (string, runtimeipc.SessionRef, func(context.Context, runtimeipc.ForwardedRequest) json.RawMessage, func()) {
+		return "10000000-0000-4000-8000-000000000092", session, func(context.Context, runtimeipc.ForwardedRequest) json.RawMessage {
+			executed <- struct{}{}
+			return json.RawMessage(`{"outcome":"completed","result":{"ok":true}}`)
+		}, func() {}
+	}
+	go func() { done <- RunStableIngressService(loopCtx, owner, db, loopRoute) }()
+	select {
+	case <-executed:
+	case err := <-done:
+		stopLoop()
+		t.Fatalf("service stopped before execution: %v", err)
+	case <-ctx.Done():
+		stopLoop()
+		t.Fatal("service did not execute")
+	}
+	for {
+		reply = call(map[string]any{"op": "ingressQuery", "requestId": loopID})
+		if strings.Contains(string(reply), `"state":"completed"`) {
+			break
+		}
+		if ctx.Err() != nil {
+			stopLoop()
+			t.Fatal("service did not report completion")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	stopLoop()
+	if err = <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("service cancellation: %v", err)
+	}
+	select {
+	case <-executed:
+		t.Fatal("service executed the request twice")
+	default:
+	}
 }
 
 type lostApprovalReceipt struct {
@@ -1112,6 +1153,19 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 		if err = recovered.Close(); err != nil {
 			t.Fatal(err)
 		}
+	}
+	staleOwner := owner
+	if _, err = (&runtimeipc.ControllerRegistry{}).Get(ctx, root, identity.Controller, runtimeipc.CurrentHello()); err != nil {
+		t.Fatal(err)
+	}
+	neverRoute := func(runtimeipc.ForwardedRequest) (string, runtimeipc.SessionRef, func(context.Context, runtimeipc.ForwardedRequest) json.RawMessage, func()) {
+		t.Error("stale service attempted to route a request")
+		return "", runtimeipc.SessionRef{}, nil, nil
+	}
+	err = RunStableIngressService(ctx, staleOwner, db, neverRoute)
+	var host *runtimeipc.HostError
+	if !errors.As(err, &host) || (host.Code != "staleEpoch" && host.Code != "unauthorized") {
+		t.Fatalf("stale service did not stop: %v", err)
 	}
 }
 
