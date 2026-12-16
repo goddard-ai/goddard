@@ -32,3 +32,58 @@ func TestStableTextProjectionRespectsActivityBoundaryAndStopsOnUnknown(t *testin
 		t.Fatal("unsupported event produced an applicable candidate")
 	}
 }
+
+func TestStableTurnLifecycleProjectsCompletionAndFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name, event, wantStatus, wantTurn string
+		wantSummary                       bool
+	}{
+		{"completed", `{"kind":"turnCompleted","result":{"turn":{"status":"completed"}}}`, "idle", "completed", false},
+		{"provider error", `{"kind":"turnCompleted","result":{"turn":{"status":"failed","error":{"message":"provider failed"}}}}`, "failed", "failed", true},
+		{"cancelled", `{"kind":"turnCancelled"}`, "failed", "failed", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			session := map[string]json.RawMessage{"turns": json.RawMessage(`[]`), "messages": json.RawMessage(`[]`), "transcript_blocks": json.RawMessage(`[]`), "work_activity": json.RawMessage(`{"at":6000,"landed":false,"land_conflict":"pending"}`)}
+			ids := []string{"00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002", "00000000-0000-4000-8000-000000000003"}
+			next := 0
+			newID := func() (string, error) { id := ids[next]; next++; return id, nil }
+			events := []json.RawMessage{json.RawMessage(`{"event":{"kind":"turnStarted"}}`), json.RawMessage(`{"event":{"kind":"turnDelta","delta":"hello"}}`), json.RawMessage(`{"event":` + tc.event + `}`)}
+			columns, got, err := ProjectStableTextPage(SessionColumns{}, session, events, 5, 5000, newID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if columns.Status != tc.wantStatus || columns.LastReplyAt == nil || *columns.LastReplyAt != 5 {
+				t.Fatalf("columns: %+v", columns)
+			}
+			var turns []map[string]any
+			if err := json.Unmarshal(got["turns"], &turns); err != nil || len(turns) != 1 {
+				t.Fatalf("turns: %s %v", got["turns"], err)
+			}
+			if turns[0]["status"] != tc.wantTurn || turns[0]["provider_turn_started"] != true || turns[0]["provider_started_at"] != float64(5) || turns[0]["completed_at"] != float64(5) {
+				t.Fatalf("turn: %+v", turns[0])
+			}
+			if !strings.Contains(string(got["messages"]), `"content":"hello"`) || !strings.Contains(string(got["messages"]), `"streaming":false`) || strings.Contains(string(got["messages"]), "provider failed") != tc.wantSummary {
+				t.Fatalf("messages: %s", got["messages"])
+			}
+			if !strings.Contains(string(got["work_activity"]), `"at":6001`) || !strings.Contains(string(got["work_activity"]), `"land_conflict":"resolving"`) {
+				t.Fatalf("work activity: %s", got["work_activity"])
+			}
+		})
+	}
+}
+
+func TestStableTurnStartReusesSubmittedTurnAndHonorsStop(t *testing.T) {
+	turn := "00000000-0000-4000-8000-000000000001"
+	session := map[string]json.RawMessage{"turns": json.RawMessage(`[{"id":"` + turn + `","turn_count":1,"status":"running","started_at":1}]`), "messages": json.RawMessage(`[]`), "transcript_blocks": json.RawMessage(`[]`)}
+	newID := func() (string, error) { t.Fatal("created a second turn"); return "", nil }
+	events := []json.RawMessage{json.RawMessage(`{"event":{"kind":"turnStarted"}}`)}
+	columns, got, err := ProjectStableTextPage(SessionColumns{}, session, events, 5, 5000, newID)
+	if err != nil || columns.Status != "working" || !strings.Contains(string(got["turns"]), `"provider_started_at":5`) {
+		t.Fatalf("existing turn: %s %+v %v", got["turns"], columns, err)
+	}
+	session["turns"] = json.RawMessage(`[{"id":"` + turn + `","turn_count":1,"status":"interrupted","interruption":"you","started_at":1}]`)
+	columns, got, err = ProjectStableTextPage(SessionColumns{Status: "idle"}, session, events, 5, 5000, newID)
+	if err != nil || columns.Status != "idle" || strings.Contains(string(got["turns"]), "provider_started_at") {
+		t.Fatalf("stopped turn: %s %+v %v", got["turns"], columns, err)
+	}
+}

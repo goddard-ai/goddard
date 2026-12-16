@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"math"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -11,11 +12,12 @@ import (
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
-// ProjectStableTextPage applies the currently ported plain-text runtime events
+// ProjectStableTextPage applies the currently ported runtime lifecycle and text events
 // to a detached hydrated session. Unsupported event kinds and native object
 // deltas fail so their page cannot be acknowledged as applied. Callers must
 // retain the returned columns and session for publication only after commit.
-// nowSeconds, nowMillis and newMessageID supply the daemon's clock and UUID.
+// nowSeconds, nowMillis and newMessageID supply the daemon's clock and UUIDs
+// for provider-created turns and transcript messages.
 func ProjectStableTextPage(columns SessionColumns, session map[string]json.RawMessage, events []json.RawMessage, nowSeconds, nowMillis uint64, newMessageID func() (string, error)) (SessionColumns, map[string]json.RawMessage, error) {
 	candidate := cloneSession(session)
 	columns = cloneColumns(columns)
@@ -49,13 +51,79 @@ func ProjectStableTextPage(columns SessionColumns, session map[string]json.RawMe
 		if err != nil {
 			return columns, nil, err
 		}
-		body, err := strictFields(fields["event"], "kind", "delta")
+		body, err := strictFields(fields["event"], "kind", "delta", "result")
 		if err != nil {
 			return columns, nil, err
 		}
 		switch jsonString(body["kind"]) {
 		case "sessionLive":
 			continue
+		case "turnStarted":
+			if stopped {
+				continue
+			}
+			if columns.ArchivedAt != nil {
+				return columns, nil, errors.New("cannot start an archived session")
+			}
+			if raw := bytes.TrimSpace(candidate["pending_provider_context"]); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
+				return columns, nil, errors.New("provider switch handoff projection is not yet supported")
+			}
+			if turnID == "" {
+				turnID, err = newMessageID()
+				if err != nil {
+					return columns, nil, err
+				}
+				turnID, err = wireuuid.Normalize(turnID)
+				if err != nil {
+					return columns, nil, err
+				}
+				for _, turn := range turns {
+					if jsonString(turn["id"]) == turnID {
+						return columns, nil, errors.New("duplicate projected turn identity")
+					}
+				}
+				created, _ := json.Marshal(map[string]any{"id": turnID, "turn_count": len(turns) + 1, "status": "running", "provider_turn_started": false, "started_at": nowSeconds, "completed_at": nil, "checkpoint": nil})
+				var turn map[string]json.RawMessage
+				_ = json.Unmarshal(created, &turn)
+				turns = append(turns, turn)
+				columns.LastReplyAt = clonePtr(&nowSeconds)
+				candidate["last_reply_at"], _ = json.Marshal(nowSeconds)
+				activity := map[string]any{"at": nowMillis, "landed": false}
+				if raw := candidate["work_activity"]; len(raw) > 0 && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+					var old struct {
+						At           uint64 `json:"at"`
+						LandConflict string `json:"land_conflict"`
+					}
+					if json.Unmarshal(raw, &old) != nil {
+						return columns, nil, errors.New("invalid work activity")
+					}
+					next := old.At
+					if next < math.MaxUint64 {
+						next++
+					}
+					if next > nowMillis {
+						activity["at"] = next
+					}
+					if old.LandConflict == "pending" {
+						activity["land_conflict"] = "resolving"
+					}
+				}
+				encoded, _ := json.Marshal(activity)
+				candidate["work_activity"] = encoded
+				activityColumn := string(encoded)
+				columns.WorkActivity = &activityColumn
+			}
+			turn := turns[len(turns)-1]
+			var started bool
+			_ = json.Unmarshal(turn["provider_turn_started"], &started)
+			if !started {
+				turn["provider_turn_started"] = json.RawMessage("true")
+				turn["provider_started_at"], _ = json.Marshal(nowSeconds)
+			}
+			columns.Status = "working"
+			candidate["status"], _ = json.Marshal(columns.Status)
+			columns.UpdatedAt = nowSeconds
+			candidate["updated_at"], _ = json.Marshal(nowSeconds)
 		case "turnDelta":
 			if stopped {
 				continue
@@ -127,11 +195,102 @@ func ProjectStableTextPage(columns SessionColumns, session map[string]json.RawMe
 			}
 			columns.UpdatedAt = nowSeconds
 			candidate["updated_at"], _ = json.Marshal(nowSeconds)
+		case "turnCompleted", "turnCancelled":
+			if stopped {
+				continue
+			}
+			success := false
+			var summary string
+			hasSummary := false
+			if jsonString(body["kind"]) == "turnCompleted" {
+				if len(body["result"]) == 0 {
+					return columns, nil, errors.New("runtime completion is missing its result")
+				}
+				var rawResult any
+				if json.Unmarshal(body["result"], &rawResult) != nil {
+					return columns, nil, errors.New("invalid runtime completion result")
+				}
+				switch result := rawResult.(type) {
+				case string:
+					success = true
+					summary = result
+					hasSummary = true
+				case map[string]any:
+					success = result["status"] == "done" || result["stopReason"] == "end_turn"
+					if turn, ok := result["turn"].(map[string]any); ok {
+						success = success || turn["status"] == "completed"
+						if failure, ok := turn["error"].(map[string]any); ok {
+							summary, hasSummary = failure["message"].(string)
+						}
+					}
+				}
+			}
+			for _, message := range messages {
+				message["streaming"] = json.RawMessage("false")
+			}
+			columns.LastReplyAt = clonePtr(&nowSeconds)
+			candidate["last_reply_at"], _ = json.Marshal(nowSeconds)
+			if turnID != "" {
+				turn := turns[len(turns)-1]
+				if success {
+					turn["status"] = json.RawMessage(`"completed"`)
+				} else {
+					turn["status"] = json.RawMessage(`"failed"`)
+				}
+				turn["completed_at"], _ = json.Marshal(nowSeconds)
+				turnID = ""
+			}
+			if success {
+				columns.Status = "idle"
+			} else {
+				columns.Status = "failed"
+			}
+			candidate["status"], _ = json.Marshal(columns.Status)
+			if !success && hasSummary {
+				id, err := newMessageID()
+				if err != nil {
+					return columns, nil, err
+				}
+				id, err = wireuuid.Normalize(id)
+				if err != nil {
+					return columns, nil, err
+				}
+				for _, message := range messages {
+					if jsonString(message["id"]) == id {
+						return columns, nil, errors.New("duplicate projected message identity")
+					}
+				}
+				encoded, _ := json.Marshal(map[string]any{"id": id, "role": "system", "content": summary, "created_at": nowSeconds, "streaming": false})
+				var message map[string]json.RawMessage
+				_ = json.Unmarshal(encoded, &message)
+				messages = append(messages, message)
+			}
+			for _, block := range blocks {
+				var activities []map[string]json.RawMessage
+				if err := json.Unmarshal(block["activities"], &activities); err != nil {
+					return columns, nil, err
+				}
+				for _, item := range activities {
+					item["complete"] = json.RawMessage("true")
+					if raw := bytes.TrimSpace(item["reasoning"]); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
+						var reasoning map[string]json.RawMessage
+						if json.Unmarshal(raw, &reasoning) != nil || reasoning == nil {
+							return columns, nil, errors.New("invalid reasoning block")
+						}
+						reasoning["finished_at_ms"], _ = json.Marshal(nowSeconds * 1000)
+						item["reasoning"], _ = json.Marshal(reasoning)
+					}
+				}
+				block["activities"], _ = json.Marshal(activities)
+			}
+			columns.UpdatedAt = nowSeconds
+			candidate["updated_at"], _ = json.Marshal(nowSeconds)
 		default:
 			return columns, nil, errors.New("unsupported stable runtime event")
 		}
 	}
 	candidate["messages"], _ = json.Marshal(messages)
+	candidate["turns"], _ = json.Marshal(turns)
 	if blocks != nil {
 		candidate["transcript_blocks"], _ = json.Marshal(blocks)
 	}
