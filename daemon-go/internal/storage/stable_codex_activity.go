@@ -9,8 +9,8 @@ import (
 	"unicode"
 )
 
-// codexMCPActivity projects generic MCP calls. Calls classified as file,
-// command, search, or planning work require additional derived metadata.
+// codexMCPActivity projects generic, read, search, list and plan MCP calls.
+// File changes and commands require additional derived metadata.
 func codexMCPActivity(raw json.RawMessage, complete bool) (map[string]any, error) {
 	var item map[string]any
 	decoder := json.NewDecoder(bytes.NewReader(raw))
@@ -37,6 +37,10 @@ func codexMCPActivity(raw json.RawMessage, complete bool) (map[string]any, error
 	leaf = strings.ReplaceAll(leaf, "_", "")
 	kind := "tool"
 	switch {
+	case oneOf(leaf, "todo", "todowrite", "updateplan", "plan"):
+		kind = "plan"
+	case oneOf(leaf, "search", "searchtool", "webfetch", "websearch"):
+		kind = "search"
 	case oneOf(leaf, "read", "fileread", "readfile", "readtextfile", "viewfile"):
 		kind = "fileRead"
 	case oneOf(leaf, "filesearch", "find", "findfiles", "glob", "grep", "ripgrep", "searchfiles", "searchinfiles"):
@@ -56,13 +60,16 @@ func codexMCPActivity(raw json.RawMessage, complete bool) (map[string]any, error
 			title = strings.TrimSpace(value)
 		}
 	}
-	if query, ok := item["query"].(string); ok && strings.TrimSpace(query) != "" {
-		return nil, errors.New("Codex MCP search title is not yet supported")
-	}
+	var translation map[string]any
 	if command, ok := item["command"].(string); ok {
 		title = command
+	} else if query, ok := item["query"].(string); ok && strings.TrimSpace(query) != "" {
+		title, translation = codexSearchTitle(item)
 	}
 	activity := map[string]any{"source_id": nil, "kind": kind, "title": title, "detail": nil, "failed": false, "complete": complete}
+	if translation != nil {
+		activity["title_i18n"] = translation
+	}
 	if id, ok := item["id"].(string); ok {
 		activity["source_id"] = id
 	}
@@ -93,10 +100,15 @@ func codexMCPActivity(raw json.RawMessage, complete bool) (map[string]any, error
 		targetKeys = []string{"pattern", "query", "regex", "glob"}
 	case "fileList":
 		targetKeys = []string{"path", "directory", "dir", "root"}
+	case "search":
+		targetKeys = []string{"query", "queries"}
 	}
-	target := codexFindActivityString(item["arguments"], targetKeys, 0)
-	if fromItem := codexFindActivityString(item, targetKeys, 0); fromItem != "" {
-		target = fromItem
+	var target string
+	if len(targetKeys) > 0 {
+		target = codexFindActivityString(item["arguments"], targetKeys, 0)
+		if fromItem := codexFindActivityString(item, targetKeys, 0); fromItem != "" {
+			target = fromItem
+		}
 	}
 	if target == "" && (kind == "fileRead" || kind == "fileList") && (strings.ContainsAny(title, `/\`) || (filepath.Ext(title) != "" && filepath.Ext(title) != filepath.Base(title))) {
 		target = title

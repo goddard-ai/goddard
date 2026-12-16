@@ -58,3 +58,16 @@ func TestClassifiedMCPReadReplaysIntoTranscript(t *testing.T) {
 		t.Fatalf("file read activity not projected: %v", err)
 	}
 }
+
+func TestClassifiedMCPPlanReplaysIntoTranscript(t *testing.T) {
+	turn := "00000000-0000-4000-8000-000000000001"
+	session := map[string]json.RawMessage{"turns": json.RawMessage(`[{"id":"` + turn + `","status":"running"}]`), "messages": json.RawMessage(`[]`), "transcript_blocks": json.RawMessage(`[]`)}
+	thread := "thread"
+	state := StableProjectionState{CodexThread: &thread}
+	events := []json.RawMessage{json.RawMessage(`{"event":{"kind":"turnDelta","delta":{"method":"item/completed","params":{"threadId":"thread","turnId":"native","item":{"id":"plan","type":"mcpToolCall","tool":"todo_write","arguments":{"title":"Update plan"}}}}}}`)}
+	_, session, _, err := ProjectStablePage(SessionColumns{Provider: "codex"}, session, events, 5, 5000, func() (string, error) { return "00000000-0000-4000-8000-000000000002", nil }, state)
+	blocks := string(session["transcript_blocks"])
+	if err != nil || !strings.Contains(blocks, `"kind":"plan"`) || !strings.Contains(blocks, `"title":"Update plan"`) {
+		t.Fatalf("plan activity not projected: %v", err)
+	}
+}

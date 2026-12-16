@@ -15,6 +15,10 @@ func TestCodexMCPActivityMatchesRustProjection(t *testing.T) {
 		t.Skip("set GODDARD_PROJECTION_ORACLE to the Rust projection oracle")
 	}
 	for _, tc := range []struct{ name, item string }{
+		{"plan", `{"id":"plan","type":"mcpToolCall","tool":"todo_write","arguments":"outline steps"}`},
+		{"web search", `{"id":"search","type":"mcpToolCall","tool":"web_search","arguments":{"query":"needle"}}`},
+		{"query title", `{"id":"search","type":"mcpToolCall","tool":"web_search","query":"needle","arguments":{"query":"different"}}`},
+		{"command title priority", `{"id":"search","type":"mcpToolCall","tool":"web_search","command":"example","query":"needle"}`},
 		{"file read", `{"id":"read","type":"mcpToolCall","server":"filesystem","tool":"read_file","arguments":{"path":"/tmp/project/file.rs"},"status":"inProgress"}`},
 		{"file read title fallback", `{"id":"read","type":"mcpToolCall","tool":"read_file","arguments":{"title":"src/lib.rs"}}`},
 		{"file read dotfile title", `{"id":"read","type":"mcpToolCall","tool":"read_file","arguments":{"title":".env"}}`},
@@ -56,7 +60,7 @@ func TestCodexMCPActivityMatchesRustProjection(t *testing.T) {
 			raw, _ := json.Marshal(activity)
 			var goActivity map[string]any
 			_ = json.Unmarshal(raw, &goActivity)
-			for _, key := range []string{"kind", "title", "complete", "failed", "source_id", "arguments", "output", "display_target", "tool_name", "mcp_server", "detail"} {
+			for _, key := range []string{"kind", "title", "complete", "failed", "source_id", "arguments", "output", "display_target", "tool_name", "mcp_server", "detail", "title_i18n"} {
 				if !reflect.DeepEqual(rust[key], goActivity[key]) {
 					t.Errorf("activity field %s differs: Rust %#v, Go %#v", key, rust[key], goActivity[key])
 				}
