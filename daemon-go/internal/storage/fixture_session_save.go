@@ -10,7 +10,7 @@ import (
 // non-shipping fixture. Production must supply all runtime and Boss owners.
 type FixtureTaskStateSave struct{ plan *preparedTaskStateSave }
 
-func (s *LiveSessions) PrepareFixtureTaskStateSave(ctx context.Context, input *SessionSaveInput, taskViews bool, store *ProjectlessStore, now uint64) (*FixtureTaskStateSave, error) {
+func (s *LiveSessions) PrepareFixtureTaskStateSave(ctx context.Context, input *SessionSaveInput, taskViews bool, store *ProjectlessStore, blobs *BlobStore, now uint64) (*FixtureTaskStateSave, error) {
 	if input == nil || s.db == nil {
 		return nil, errors.New("fixture save is unavailable")
 	}
@@ -37,6 +37,9 @@ func (s *LiveSessions) PrepareFixtureTaskStateSave(ctx context.Context, input *S
 	}
 	plan, err := s.prepareTaskStateSave(ctx, input, contexts, store, now)
 	if err != nil {
+		return nil, err
+	}
+	if err := externalizePreparedTaskStateSave(plan, blobs); err != nil {
 		return nil, err
 	}
 	return &FixtureTaskStateSave{plan: plan}, nil

@@ -2,6 +2,7 @@ package storage
 
 import (
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -113,4 +114,25 @@ func (s *BlobStore) Read(reference string) ([]byte, error) {
 		return nil, err
 	}
 	return os.ReadFile(path)
+}
+
+// storeDataURL keeps invalid, small or unwritable data inline, as Rust does.
+func (s *BlobStore) storeDataURL(value string) string {
+	if s == nil || strings.HasPrefix(value, "waku-blob:") {
+		return value
+	}
+	header, encoded, ok := strings.Cut(value, ",")
+	if !ok || !strings.HasPrefix(header, "data:") || !strings.Contains(header, ";base64") || strings.ContainsAny(encoded, "\r\n") {
+		return value
+	}
+	mime, _, _ := strings.Cut(strings.TrimPrefix(header, "data:"), ";")
+	data, err := base64.StdEncoding.Strict().DecodeString(encoded)
+	if err != nil || len(data) < 8*1024 {
+		return value
+	}
+	reference, _, err := s.Store(mime, data)
+	if err != nil || len(reference) >= len(value) {
+		return value
+	}
+	return reference
 }

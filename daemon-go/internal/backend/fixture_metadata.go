@@ -23,6 +23,7 @@ type FixtureMetadataBackend struct {
 	Now         func() uint64
 	Hub         *transport.Hub
 	Projectless *storage.ProjectlessStore
+	Blobs       *storage.BlobStore
 	SaveEnabled bool
 	mu          sync.Mutex
 }
@@ -241,7 +242,7 @@ func (b *FixtureMetadataBackend) saveTaskState(ctx context.Context, request tran
 		now = b.Now()
 	}
 	views := b.Hub.TaskViewsEnabled(transport.SubscriptionFromContext(ctx))
-	plan, err := b.Sessions.PrepareFixtureTaskStateSave(ctx, input, views, b.Projectless, now)
+	plan, err := b.Sessions.PrepareFixtureTaskStateSave(ctx, input, views, b.Projectless, b.Blobs, now)
 	if err != nil {
 		return nil, err
 	}

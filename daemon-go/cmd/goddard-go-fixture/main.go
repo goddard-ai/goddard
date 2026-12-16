@@ -149,6 +149,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	metadata.Hub = hub
+	metadata.Blobs = storage.NewBlobStore(root)
 	metadata.SaveEnabled = *runtimeRoot == "" && !*runtimeDiscover
 	metadata.Projectless = projectlessStore
 	if metadata.Projectless == nil {

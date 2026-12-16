@@ -2,8 +2,10 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -107,10 +109,26 @@ func TestFixtureTaskStateSaveOverWebSocket(t *testing.T) {
 			session = saved[0].(map[string]any)
 			session["updated_at"] = 11
 			largeOutput := strings.Repeat("x", 64*1024)
-			session["transcript_blocks"] = []any{map[string]any{"after_message": 2, "content": map[string]any{"kind": "activities", "data": []any{map[string]any{"id": "00000000-0000-4000-8000-000000000017", "kind": "tool", "title": "work", "detail": "small", "output": largeOutput, "complete": true}}}}}
+			syntheticBytes := bytes.Repeat([]byte{0x5a}, 8192)
+			dataURL := "data:image/png;base64," + base64.StdEncoding.EncodeToString(syntheticBytes)
+			session["transcript_blocks"] = []any{map[string]any{"after_message": 2, "content": map[string]any{"kind": "activities", "data": []any{map[string]any{"id": "00000000-0000-4000-8000-000000000017", "kind": "tool", "title": "work", "detail": "small", "output": largeOutput, "image_urls": []any{dataURL}, "complete": true}}}}}
 			largeSaved := payload(send(17, map[string]any{"type": "saveTaskState", "projects": []any{}, "liveSessionIds": []any{}, "sessions": []any{session}}))["sessions"].([]any)
 			if len(largeSaved) != 1 {
 				t.Fatalf("large save: %+v", largeSaved)
+			}
+			savedBlocks := largeSaved[0].(map[string]any)["transcript_blocks"].([]any)
+			savedActivities := savedBlocks[0].(map[string]any)["content"].(map[string]any)["data"].([]any)
+			ref := savedActivities[0].(map[string]any)["image_urls"].([]any)[0].(string)
+			if !strings.HasPrefix(ref, "waku-blob:") {
+				t.Fatal("synthetic payload was not externalized")
+			}
+			expectedRef, _, err := storage.NewBlobStore(t.TempDir()).Store("image/png", syntheticBytes)
+			if err != nil || ref != expectedRef {
+				t.Fatalf("synthetic payload reference mismatch: %v", err)
+			}
+			storedBytes, err := storage.NewBlobStore(root).Read(ref)
+			if err != nil || !bytes.Equal(storedBytes, syntheticBytes) {
+				t.Fatalf("stored synthetic payload differs: %v", err)
 			}
 			db, err := sql.Open("sqlite3", filepath.Join(root, "app.db"))
 			if err != nil {
@@ -190,6 +208,36 @@ func TestFixtureTaskStateSaveOverWebSocket(t *testing.T) {
 			activities := blocks[0].(map[string]any)["content"].(map[string]any)["data"].([]any)
 			if activities[0].(map[string]any)["output"] != largeOutput {
 				t.Fatal("hydration did not restore external tool output")
+			}
+			privateBytes := bytes.Repeat([]byte{0x7b}, 8192)
+			privateURL := "data:image/png;base64," + base64.StdEncoding.EncodeToString(privateBytes)
+			private := make(map[string]any, len(session))
+			for key, value := range session {
+				private[key] = value
+			}
+			private["id"] = "00000000-0000-4000-8000-000000000019"
+			private["incognito"] = true
+			private["messages"] = []any{map[string]any{"id": "00000000-0000-4000-8000-000000000020", "role": "user", "content": "private", "created_at": 1, "streaming": false}}
+			private["transcript_blocks"] = []any{map[string]any{"after_message": 1, "content": map[string]any{"kind": "activities", "data": []any{map[string]any{"id": "00000000-0000-4000-8000-000000000021", "kind": "tool", "title": "private", "image_urls": []any{privateURL}, "complete": true}}}}}
+			privateSaved := payload(send(18, map[string]any{"type": "saveTaskState", "projects": []any{}, "liveSessionIds": []any{}, "sessions": []any{private}}))["sessions"].([]any)
+			if len(privateSaved) != 1 {
+				t.Fatal("private session was not saved in memory")
+			}
+			privateBlocks := privateSaved[0].(map[string]any)["transcript_blocks"].([]any)
+			privateImages := privateBlocks[0].(map[string]any)["content"].(map[string]any)["data"].([]any)[0].(map[string]any)["image_urls"].([]any)
+			if len(privateImages) != 1 || privateImages[0] != privateURL {
+				t.Fatal("private payload was externalized")
+			}
+			privateRef, _, err := storage.NewBlobStore(t.TempDir()).Store("image/png", privateBytes)
+			if err != nil {
+				t.Fatal(err)
+			}
+			privatePath, err := storage.NewBlobStore(root).PathFor(privateRef)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(privatePath); !os.IsNotExist(err) {
+				t.Fatalf("private payload touched blob store: %v", err)
 			}
 		})
 	}
