@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/integrations"
+	"github.com/pelletier/go-toml/v2"
 )
 
 func TestIntegrationProxyMatchesRust(t *testing.T) {
@@ -38,7 +39,15 @@ func TestIntegrationProxyMatchesRust(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	providers := []string{"claude", "cursor", "kimi", "fx", "antigravity", "muse", "amp"}
+	initialGrok := []byte("model = 'synthetic-model'\n[mcp_servers.manual]\ncommand = 'keep'\n[mcp_servers.goddard_old]\nurl = 'old'\n")
+	grokPath := filepath.Join(root, ".grok", "config.toml")
+	if err := os.MkdirAll(filepath.Dir(grokPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(grokPath, initialGrok, 0600); err != nil {
+		t.Fatal(err)
+	}
+	providers := []string{"claude", "cursor", "kimi", "fx", "antigravity", "muse", "amp", "grok"}
 	config := map[string]any{"integrations_enabled": true, "integrations_proxy_token": "synthetic-master", "integrations": []any{map[string]any{"id": "catalog-synthetic", "variantId": "default", "providers": providers}}, "mcp_servers": []any{map[string]any{"id": "synthetic", "transport": "http", "url": upstream.URL, "headers": map[string]string{"Authorization": "Bearer synthetic-upstream"}, "providers": providers}, map[string]any{"id": "stdio-synthetic", "transport": "stdio", "command": "fixture-command", "args": []string{"hello"}, "env": map[string]string{"EXAMPLE": "synthetic"}, "providers": providers}}}
 	data, err := json.Marshal(config)
 	if err != nil {
@@ -76,6 +85,9 @@ func TestIntegrationProxyMatchesRust(t *testing.T) {
 		t.Fatal("unexpected proxy endpoint")
 	}
 	for _, name := range providers {
+		if name == "grok" {
+			continue
+		}
 		path, keys, ok := integrations.ProviderJSONTarget(root, name)
 		if !ok {
 			t.Fatal("provider target missing")
@@ -111,6 +123,29 @@ func TestIntegrationProxyMatchesRust(t *testing.T) {
 		if !reflect.DeepEqual(node, expected) {
 			t.Fatalf("Rust and Go integration entries differ for %s", name)
 		}
+	}
+	rustGrok, err := os.ReadFile(grokPath)
+	if err != nil {
+		t.Fatal("Rust Grok config missing")
+	}
+	goGrokPath := filepath.Join(root, "synthetic-go-grok.toml")
+	if err := os.WriteFile(goGrokPath, initialGrok, 0600); err != nil {
+		t.Fatal(err)
+	}
+	grokEntries, err := integrations.ProviderFileEntries(data, "grok", parsed.Host, "synthetic-master", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := integrations.SyncGrokProviderConfig(goGrokPath, grokEntries); err != nil {
+		t.Fatal(err)
+	}
+	goGrok, err := os.ReadFile(goGrokPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rustGrokDoc, goGrokDoc map[string]any
+	if toml.Unmarshal(rustGrok, &rustGrokDoc) != nil || toml.Unmarshal(goGrok, &goGrokDoc) != nil || !reflect.DeepEqual(rustGrokDoc, goGrokDoc) {
+		t.Fatal("Rust and Go Grok provider config merges differ")
 	}
 	goProviderPath := filepath.Join(root, "synthetic-go-provider.json")
 	if err := os.WriteFile(goProviderPath, initialProvider, 0600); err != nil {
@@ -196,5 +231,55 @@ func TestIntegrationProxyMatchesRust(t *testing.T) {
 	case <-upstreamRequests:
 		t.Fatal("denied request reached upstream")
 	default:
+	}
+}
+
+func TestGrokDisabledCleanupMatchesRust(t *testing.T) {
+	binary := os.Getenv("GODDARD_COMPAT_DAEMON")
+	if binary == "" {
+		t.Skip("set GODDARD_COMPAT_DAEMON to Rust daemon")
+	}
+	root, _ := prepareFixture(t)
+	initial := []byte("model = 'synthetic-model'\n[mcp_servers.manual]\ncommand = 'keep'\n[mcp_servers.goddard_old]\nurl = 'http://127.0.0.1/old'\nhttp_headers = { Authorization = 'Bearer synthetic' }\n")
+	rustPath := filepath.Join(root, ".grok", "config.toml")
+	if err := os.MkdirAll(filepath.Dir(rustPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rustPath, initial, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(binary, "--bind", "127.0.0.1:0", "--parent-pid", fmt.Sprint(os.Getpid()))
+	cmd.Env = []string{"HOME=" + root, "GODDARD_DATA_DIR=" + root, "GODDARD_DEV_DATA_DIR=" + root, "GODDARD_DAEMON_TOKEN=fixture-secret", "PATH=" + os.Getenv("PATH")}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	_ = awaitCommandFixtureAddress(t, stdout)
+	rustBytes, err := os.ReadFile(rustPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	goPath := filepath.Join(root, "synthetic-go-grok.toml")
+	if err := os.WriteFile(goPath, initial, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := integrations.SyncGrokProviderConfig(goPath, nil); err != nil {
+		t.Fatal(err)
+	}
+	goBytes, err := os.ReadFile(goPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rustDoc, goDoc map[string]any
+	if toml.Unmarshal(rustBytes, &rustDoc) != nil || toml.Unmarshal(goBytes, &goDoc) != nil || !reflect.DeepEqual(rustDoc, goDoc) {
+		t.Fatal("disabled Grok cleanup differs from Rust")
+	}
+	servers, ok := rustDoc["mcp_servers"].(map[string]any)
+	if !ok || servers["manual"] == nil || servers["goddard_old"] != nil {
+		t.Fatal("disabled cleanup did not preserve manual and remove managed server")
 	}
 }
