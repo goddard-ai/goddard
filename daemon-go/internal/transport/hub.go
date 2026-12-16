@@ -45,7 +45,7 @@ type hubSubscriber struct {
 }
 
 // Hub owns replay journals and bounded live-event subscriptions. Task-view
-// External feeds and localized output errors are not yet implemented by this type.
+// Friend-session closure notifications and localized output errors remain unimplemented.
 type Hub struct {
 	mu             sync.Mutex
 	epoch          string
@@ -57,6 +57,7 @@ type Hub struct {
 	terminalOwners map[string]uint64
 	attention      map[string]*taskAttention
 	taskOutput     map[string]*taskOutput
+	external       map[string]bool
 }
 
 func NewHub() (*Hub, error) {
@@ -68,7 +69,7 @@ func NewHub() (*Hub, error) {
 	b[8] = (b[8] & 0x3f) | 0x80
 	v := hex.EncodeToString(b[:])
 	epoch := v[:8] + "-" + v[8:12] + "-" + v[12:16] + "-" + v[16:20] + "-" + v[20:]
-	return &Hub{epoch: epoch, active: make(map[string]string), sequences: make(map[eventKey]uint64), journals: make(map[eventKey]*replayJournal), subscribers: make(map[uint64]*hubSubscriber), terminalOwners: make(map[string]uint64), attention: make(map[string]*taskAttention), taskOutput: make(map[string]*taskOutput)}, nil
+	return &Hub{epoch: epoch, active: make(map[string]string), sequences: make(map[eventKey]uint64), journals: make(map[eventKey]*replayJournal), subscribers: make(map[uint64]*hubSubscriber), terminalOwners: make(map[string]uint64), attention: make(map[string]*taskAttention), taskOutput: make(map[string]*taskOutput), external: make(map[string]bool)}, nil
 }
 
 func (h *Hub) BeginRuntime(session, runtime string) {
@@ -81,6 +82,7 @@ func (h *Hub) BeginRuntime(session, runtime string) {
 		h.emitLocked(session, previous, DriverEvent{Kind: "processExited", Payload: json.RawMessage("null")}, false)
 	}
 	h.active[session] = runtime
+	delete(h.external, session)
 	h.clearSession(session)
 }
 func (h *Hub) EndRuntime(session string, runtime *string) {
@@ -93,6 +95,7 @@ func (h *Hub) EndRuntime(session string, runtime *string) {
 		}
 	}
 	delete(h.active, session)
+	delete(h.external, session)
 	for _, sub := range h.subscribers {
 		delete(sub.views, session)
 	}
@@ -101,6 +104,9 @@ func (h *Hub) EndRuntime(session string, runtime *string) {
 func (h *Hub) clearSession(session string) {
 	delete(h.attention, session)
 	delete(h.taskOutput, session)
+	h.clearJournals(session)
+}
+func (h *Hub) clearJournals(session string) {
 	for key := range h.sequences {
 		if key.session == session {
 			delete(h.sequences, key)
@@ -143,26 +149,75 @@ func (h *Hub) emitLocked(session, runtime string, event DriverEvent, replayable 
 	if replayable {
 		stored := item
 		stored.Event.Payload = withoutSnapshot(item.Event.Payload)
-		journal := h.journals[key]
-		if journal == nil {
-			journal = &replayJournal{}
-			h.journals[key] = journal
-		}
-		if len(journal.events) < maxReplayEvents {
-			journal.events = append(journal.events, stored)
-		} else {
-			journal.events[journal.start] = stored
-			journal.start = (journal.start + 1) % maxReplayEvents
-		}
+		h.appendJournal(key, stored)
 	}
 	if owner, ok := h.terminalOwners[session]; ok {
 		h.deliver(owner, item)
 	} else {
-		for id, sub := range h.subscribers {
-			if sub.accepts(item) {
-				h.deliver(id, sub.projectBroadcast(item))
-			}
+		h.broadcast(item, h.external[session])
+	}
+}
+
+func (h *Hub) appendJournal(key eventKey, event SequencedEvent) {
+	journal := h.journals[key]
+	if journal == nil {
+		journal = &replayJournal{}
+		h.journals[key] = journal
+	}
+	if len(journal.events) < maxReplayEvents {
+		journal.events = append(journal.events, event)
+	} else {
+		journal.events[journal.start] = event
+		journal.start = (journal.start + 1) % maxReplayEvents
+	}
+}
+
+// EmitExternal retains the sharer's epoch and sequence and applies its replay
+// classification. Friend close control messages still require the common
+// message queue used by the eventual dispatcher.
+func (h *Hub) EmitExternal(item SequencedEvent) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.external[item.SessionID] = true
+	if active, ok := h.active[item.SessionID]; !ok || active != item.RuntimeID {
+		h.active[item.SessionID] = item.RuntimeID
+		h.clearJournals(item.SessionID)
+	}
+	item.Event.Payload = append(json.RawMessage(nil), item.Event.Payload...)
+	if externalReplayable(item.Event) {
+		h.appendJournal(eventKey{item.SessionID, item.RuntimeID}, item)
+	}
+	h.broadcast(item, true)
+}
+func (h *Hub) broadcast(item SequencedEvent, external bool) {
+	for id, sub := range h.subscribers {
+		if !sub.accepts(item) && !(external && sub.filter == "") {
+			continue
 		}
+		if !external {
+			h.deliver(id, sub.projectBroadcast(item))
+			continue
+		}
+		view, hasView := sub.views[item.SessionID]
+		projected := item
+		if !hasView || sub.views == nil || view.Detail {
+			projected.Event.Payload = withoutSnapshot(item.Event.Payload)
+		}
+		h.deliverUnchecked(id, projected)
+	}
+}
+func externalReplayable(event DriverEvent) bool {
+	switch event.Kind {
+	case "textDelta", "reasoningDelta", "terminalOutput", "terminalExited", "terminalError", "sandboxSetup":
+		return false
+	case "backgroundWork":
+		var payload struct {
+			Type string `json:"type"`
+		}
+		_ = json.Unmarshal(event.Payload, &payload)
+		return payload.Type != "outputDelta"
+	default:
+		return true
 	}
 }
 
@@ -189,6 +244,13 @@ func (h *Hub) removeSubscriber(id uint64) {
 func (h *Hub) deliver(id uint64, item SequencedEvent) {
 	sub, ok := h.subscribers[id]
 	if !ok || !sub.accepts(item) {
+		return
+	}
+	h.deliverUnchecked(id, item)
+}
+func (h *Hub) deliverUnchecked(id uint64, item SequencedEvent) {
+	sub, ok := h.subscribers[id]
+	if !ok {
 		return
 	}
 	select {
