@@ -17,7 +17,36 @@ const stableConfigIntentSchema = `CREATE TABLE IF NOT EXISTS go_stable_config_in
  command_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, runtime_instance TEXT NOT NULL,
  runtime_session_id TEXT NOT NULL, generation INTEGER NOT NULL, revision INTEGER NOT NULL,
  action_json TEXT NOT NULL, receipt_json TEXT, resolved INTEGER NOT NULL DEFAULT 0 CHECK(resolved IN (0,1)),
+ activation_verified INTEGER NOT NULL DEFAULT 0 CHECK(activation_verified IN (0,1)),
  UNIQUE(runtime_instance,runtime_session_id,generation,revision))`
+
+func ensureStableConfigIntentSchema(ctx context.Context, conn *sql.Conn) error {
+	if _, err := conn.ExecContext(ctx, stableConfigIntentSchema); err != nil {
+		return err
+	}
+	rows, err := conn.QueryContext(ctx, `PRAGMA table_info(go_stable_config_intents)`)
+	if err != nil {
+		return err
+	}
+	found := false
+	for rows.Next() {
+		var cid, notnull, pk int
+		var name, kind string
+		var defaultValue sql.NullString
+		if err = rows.Scan(&cid, &name, &kind, &notnull, &defaultValue, &pk); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		found = found || name == "activation_verified"
+	}
+	err = rows.Err()
+	_ = rows.Close()
+	if err != nil || found {
+		return err
+	}
+	_, err = conn.ExecContext(ctx, `ALTER TABLE go_stable_config_intents ADD COLUMN activation_verified INTEGER NOT NULL DEFAULT 0 CHECK(activation_verified IN (0,1))`)
+	return err
+}
 
 type stableConfigIntent struct {
 	CommandID, Instance, Session string
@@ -38,7 +67,7 @@ func insertStableConfigIntent(ctx context.Context, conn *sql.Conn, row StableLin
 	if err != nil || jsonString(fields["op"]) != "reconfigure" || json.Unmarshal(fields["revision"], &actionRevision) != nil || actionRevision == nil || *actionRevision != revision || json.Unmarshal(fields["target"], &target) != nil || target == nil {
 		return errors.New("invalid runtime configuration intent")
 	}
-	if _, err = conn.ExecContext(ctx, stableConfigIntentSchema); err != nil {
+	if err = ensureStableConfigIntentSchema(ctx, conn); err != nil {
 		return err
 	}
 	var submissionTable bool
@@ -116,8 +145,8 @@ func recordStableConfigReceipt(ctx context.Context, conn *sql.Conn, task string,
 	// later turn. Keep the durable fence until the effective revision matches.
 	resolved := false
 	if state == "rejected" {
-		var code, detail string
-		if json.Unmarshal(fields["code"], &code) != nil || code == "" || json.Unmarshal(fields["detail"], &detail) != nil {
+		var code, detail *string
+		if json.Unmarshal(fields["code"], &code) != nil || code == nil || *code == "" || json.Unmarshal(fields["detail"], &detail) != nil || detail == nil {
 			return false, errors.New("invalid runtime configuration receipt")
 		}
 		resolved = true
@@ -174,6 +203,12 @@ func lastStableConfigRevision(ctx context.Context, conn *sql.Conn, row StableLin
 // Reconciliation reads the original command only; missing or uncertain truth
 // stays fenced and is never dispatched again.
 func reconcileStableConfigIntents(ctx context.Context, conn *sql.Conn, stream *runtimeipc.Client, row StableLink) error {
+	if err := ensureStableConfigIntentSchema(ctx, conn); err != nil {
+		return err
+	}
+	if err := reopenUnverifiedStableConfigs(ctx, conn, row.SessionID); err != nil {
+		return err
+	}
 	intents, err := listUnresolvedStableConfigs(ctx, conn, row.SessionID)
 	if err != nil {
 		return err
@@ -190,6 +225,59 @@ func reconcileStableConfigIntents(ctx context.Context, conn *sql.Conn, stream *r
 			if _, err = recordStableConfigReceipt(ctx, conn, row.SessionID, *receipt); err != nil {
 				return err
 			}
+			// A later configuration may already have replaced this target. A
+			// checkpointed terminal receipt still proves this older command's
+			// activation was recorded, independent of the current settings.
+			intent.Receipt = receipt
+			if stableConfigReceiptApplied(intent, row) {
+				if _, err = conn.ExecContext(ctx, `UPDATE go_stable_config_intents SET resolved=1,activation_verified=1 WHERE task_id=? AND command_id=? AND resolved=0`, row.SessionID, intent.CommandID); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// Older daemons marked acceptance or inventory-only activation as resolved.
+// Reopen those records so only the original host command can settle them.
+func reopenUnverifiedStableConfigs(ctx context.Context, conn *sql.Conn, task string) error {
+	rows, err := conn.QueryContext(ctx, `SELECT command_id,receipt_json FROM go_stable_config_intents WHERE task_id=? AND resolved=1 AND activation_verified=0`, task)
+	if err != nil {
+		return err
+	}
+	var reopen []string
+	for rows.Next() {
+		var command string
+		var raw sql.NullString
+		if err = rows.Scan(&command, &raw); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		var receipt runtimeipc.CommandReceipt
+		settled := false
+		if raw.Valid && json.Unmarshal([]byte(raw.String), &receipt) == nil && receipt.CommandID == command {
+			fields, e := strictFields(receipt.Disposition, "state", "outcome", "code", "detail")
+			if e == nil && jsonString(fields["state"]) == "rejected" {
+				var code, detail *string
+				settled = json.Unmarshal(fields["code"], &code) == nil && code != nil && *code != "" && json.Unmarshal(fields["detail"], &detail) == nil && detail != nil
+			} else if e == nil && jsonString(fields["state"]) == "terminal" {
+				outcome, e := strictFields(fields["outcome"], "kind")
+				settled = e == nil && oneOf(jsonString(outcome["kind"]), "cancelled", "interrupted", "refused")
+			}
+		}
+		if !settled {
+			reopen = append(reopen, command)
+		}
+	}
+	err = rows.Err()
+	_ = rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, command := range reopen {
+		if _, err = conn.ExecContext(ctx, `UPDATE go_stable_config_intents SET resolved=0 WHERE task_id=? AND command_id=? AND resolved=1 AND activation_verified=0`, task, command); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -294,7 +382,7 @@ func resolveStableConfigActivation(ctx context.Context, conn *sql.Conn, row Stab
 		return errors.New("runtime configuration intent changed")
 	}
 	if !resolved {
-		result, err := conn.ExecContext(ctx, `UPDATE go_stable_config_intents SET resolved=1 WHERE task_id=? AND command_id=? AND resolved=0`, row.SessionID, command)
+		result, err := conn.ExecContext(ctx, `UPDATE go_stable_config_intents SET resolved=1,activation_verified=1 WHERE task_id=? AND command_id=? AND resolved=0`, row.SessionID, command)
 		if err != nil {
 			return err
 		}

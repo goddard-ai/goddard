@@ -4701,7 +4701,7 @@ fn go_runtime_work_fences_rust_provider_launch_until_settled() {
     }));
     let db = rusqlite::Connection::open(backend.task_store.path()).unwrap();
     assert!(!backend.task_store.has_unreconciled_go_runtime_work(session_id).unwrap());
-    db.execute_batch("CREATE TABLE go_stable_submission_intents (submit_command_id TEXT, task_id TEXT, state TEXT, receipt_json TEXT, runtime_instance TEXT, runtime_session_id TEXT, generation INTEGER); CREATE TABLE go_stable_config_intents (task_id TEXT, resolved INTEGER);").unwrap();
+    db.execute_batch("CREATE TABLE go_stable_submission_intents (submit_command_id TEXT, task_id TEXT, state TEXT, receipt_json TEXT, runtime_instance TEXT, runtime_session_id TEXT, generation INTEGER); CREATE TABLE go_stable_config_intents (command_id TEXT, task_id TEXT, resolved INTEGER, receipt_json TEXT);").unwrap();
     let command = Uuid::new_v4().to_string();
     let task = session_id.to_string();
     let instance = Uuid::new_v4().to_string();
@@ -4734,8 +4734,8 @@ fn go_runtime_work_fences_rust_provider_launch_until_settled() {
     db.execute("UPDATE stable_runtime_links SET applied_seq=7 WHERE session_id=?1", [&task]).unwrap();
     assert!(!backend.task_store.has_unreconciled_go_runtime_work(session_id).unwrap());
     db.execute(
-        "INSERT INTO go_stable_config_intents VALUES (?1, 0)",
-        [&task],
+        "INSERT INTO go_stable_config_intents VALUES (?1, ?2, 0, ?3)",
+        [&command, &task, &accepted],
     )
     .unwrap();
     assert!(
@@ -4744,6 +4744,11 @@ fn go_runtime_work_fences_rust_provider_launch_until_settled() {
     assert!(launched.try_recv().is_err());
     db.execute("UPDATE go_stable_config_intents SET resolved=1", [])
         .unwrap();
+    assert!(backend.task_store.has_unreconciled_go_runtime_work(session_id).unwrap());
+    db.execute("ALTER TABLE go_stable_config_intents ADD COLUMN activation_verified INTEGER NOT NULL DEFAULT 0", []).unwrap();
+    db.execute("UPDATE go_stable_config_intents SET receipt_json=?1", [&receipt]).unwrap();
+    assert!(backend.task_store.has_unreconciled_go_runtime_work(session_id).unwrap());
+    db.execute("UPDATE go_stable_config_intents SET activation_verified=1", []).unwrap();
     runtime_generation_start(&backend, session_id, Uuid::new_v4(), &events, false).unwrap();
     launched.try_recv().unwrap();
     drop_detached(backend.remove_runtime(session_id, None, false));

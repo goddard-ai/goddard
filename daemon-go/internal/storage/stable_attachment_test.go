@@ -436,6 +436,12 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 	if err = ensureNoAmbiguousStableIntents(ctx, conn, columns.ID, link); err == nil {
 		t.Fatal("unknown configuration did not fence prompt delivery")
 	}
+	// Simulate a journal written by the earlier Go daemon, which marked the
+	// provider's acceptance as resolved before activation had been replayed.
+	legacyReceipt, _ := json.Marshal(runtimeipc.CommandReceipt{CommandID: configCommand, Disposition: json.RawMessage(`{"state":"providerAccepted"}`)})
+	if _, err = conn.ExecContext(ctx, `UPDATE go_stable_config_intents SET resolved=1,receipt_json=? WHERE command_id=?`, string(legacyReceipt), configCommand); err != nil {
+		t.Fatal(err)
+	}
 	if err = second.Close(); err != nil {
 		t.Fatal(err)
 	}

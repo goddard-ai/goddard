@@ -1947,13 +1947,31 @@ impl StateStore {
             };
             let id = session_id.to_string();
             if exists("go_stable_config_intents")? {
-                let unresolved: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM go_stable_config_intents WHERE task_id=?1 AND (resolved IS NULL OR resolved != 1))",
-                    [&id],
-                    |row| row.get(0),
-                ).map_err(to_io_error)?;
-                if unresolved {
-                    return Ok(true);
+                let mut columns = tx.prepare("PRAGMA table_info(go_stable_config_intents)").map_err(to_io_error)?;
+                let names = columns.query_map([], |row| row.get::<_, String>(1)).map_err(to_io_error)?;
+                let mut has_verification = false;
+                for name in names {
+                    has_verification |= name.map_err(to_io_error)? == "activation_verified";
+                }
+                let verified = if has_verification { "activation_verified" } else { "0" };
+                let mut statement = tx.prepare(&format!("SELECT command_id, resolved, receipt_json, {verified} FROM go_stable_config_intents WHERE task_id=?1")).map_err(to_io_error)?;
+                let rows = statement.query_map([&id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, Option<String>>(2)?, row.get::<_, i64>(3)?))).map_err(to_io_error)?;
+                for row in rows {
+                    let (command, resolved, receipt, verified) = row.map_err(to_io_error)?;
+                    if resolved != 1 { return Ok(true); }
+                    let Some(receipt) = receipt.and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok()) else { return Ok(true); };
+                    if receipt.get("commandId").and_then(|v| v.as_str()) != Some(command.as_str()) { return Ok(true); }
+                    let disposition = &receipt["disposition"];
+                    let settled = match disposition["state"].as_str() {
+                        Some("rejected") => disposition["code"].as_str().is_some_and(|code| !code.is_empty()) && disposition["detail"].is_string(),
+                        Some("terminal") => match disposition["outcome"]["kind"].as_str() {
+                            Some("completed") => verified == 1 && disposition["eventSequence"].as_u64().is_some_and(|seq| seq > 0),
+                            Some("cancelled" | "interrupted" | "refused") => true,
+                            _ => false,
+                        },
+                        _ => false,
+                    };
+                    if !settled { return Ok(true); }
                 }
             }
             if !exists("go_stable_submission_intents")? {
