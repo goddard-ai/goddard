@@ -1,8 +1,10 @@
 package storage
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -63,7 +65,26 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 	if err := os.Mkdir(root, 0700); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(binary, "--root", root, "--namespace", "go-attach-fixture", "--enable-fake-adapter", "--enable-fake-devin")
+	cmd := exec.Command(binary, "--root", root, "--namespace", "go-attach-fixture", "--enable-fake-adapter", "--enable-fake-devin", "--event-stdin")
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventReplies := bufio.NewReader(stdout)
+	inject := func(event string) {
+		t.Helper()
+		if _, err := fmt.Fprintln(stdin, event); err != nil {
+			t.Fatal(err)
+		}
+		line, err := eventReplies.ReadString('\n')
+		if err != nil || strings.TrimSpace(line) != `{"accepted":true}` {
+			t.Fatalf("fixture event: %q %v", line, err)
+		}
+	}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -229,6 +250,88 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 	rejected, err := second.CancelTurn(ctx, "10000000-0000-4000-8000-000000000015", "10000000-0000-4000-8000-000000000018")
 	if err != nil || !strings.Contains(string(rejected.Disposition), `"state":"rejected"`) || len(second.attachment.gate.cancelling) != 0 {
 		t.Fatalf("Rust host cancellation rejection: %s %v", rejected.Disposition, err)
+	}
+	// Exercise a real held submission across attachment replacement. The fake
+	// provider's events are injected explicitly; host journaling and gating are real.
+	const hostTurn = "10000000-0000-4000-8000-000000000024"
+	const heldCommand = "10000000-0000-4000-8000-000000000025"
+	ref := &runtimeipc.SessionRef{SessionID: runtimeSession, Generation: 1}
+	start, err := owner.Execute(ctx, "10000000-0000-4000-8000-000000000026", ref, json.RawMessage(`{"op":"submit","deliveryId":"10000000-0000-4000-8000-000000000027","turnId":"`+hostTurn+`","input":"first"}`))
+	if err != nil || !strings.Contains(string(start.Disposition), `"state":"providerAccepted"`) {
+		t.Fatalf("submit before cancel: %s %v", start.Disposition, err)
+	}
+	inject(`{"sessionId":"` + runtimeSession + `","event":{"kind":"turnStarted","turnId":"` + hostTurn + `","deliveryId":"10000000-0000-4000-8000-000000000027"}}`)
+	checkStream, err := owner.OpenStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for {
+		inventory, err := checkStream.Reconcile(ctx, owner.Grant().Epoch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(inventory), hostTurn) {
+			break
+		}
+		if ctx.Err() != nil {
+			t.Fatal("runtime did not record started turn")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	_ = checkStream.Close()
+	cancelled, err := second.CancelTurn(ctx, hostTurn, "10000000-0000-4000-8000-000000000028")
+	if err != nil || !strings.Contains(string(cancelled.Disposition), `"state":"providerAccepted"`) {
+		t.Fatalf("cancel: %s %v", cancelled.Disposition, err)
+	}
+	held, err := owner.Execute(ctx, heldCommand, ref, json.RawMessage(`{"op":"submit","deliveryId":"10000000-0000-4000-8000-000000000029","turnId":"10000000-0000-4000-8000-000000000030","input":"held"}`))
+	if err != nil || !strings.Contains(string(held.Disposition), `"state":"dispatchPending"`) {
+		t.Fatalf("held submit: %s %v", held.Disposition, err)
+	}
+	if err = second.Close(); err != nil {
+		t.Fatal(err)
+	}
+	second, err = manager.Reattach(ctx, columns.ID, root, identity.Controller, runtimeipc.CurrentHello())
+	if err != nil {
+		t.Fatalf("reattach held command: %v", err)
+	}
+	before, err := second.Poll(ctx, 0, 2, 2000, func() (string, error) { return "10000000-0000-4000-8000-000000000031", nil })
+	if err != nil || before.AckErr != nil {
+		t.Fatalf("pre-settlement replay: %+v %v", before, err)
+	}
+	checkStream, err = owner.OpenStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, err := checkStream.Command(ctx, heldCommand)
+	_ = checkStream.Close()
+	if err != nil || pending == nil || !strings.Contains(string(pending.Disposition), `"state":"dispatchPending"`) {
+		t.Fatalf("held command dispatched before settlement: %+v %v", pending, err)
+	}
+	inject(`{"sessionId":"` + runtimeSession + `","event":{"kind":"turnCancelled","turnId":"` + hostTurn + `"}}`)
+	for {
+		page, err := second.Poll(ctx, 100, 2, 2000, func() (string, error) { return "10000000-0000-4000-8000-000000000031", nil })
+		if err != nil || page.AckErr != nil {
+			t.Fatalf("cancel replay: %+v %v", page, err)
+		}
+		stream, err := owner.OpenStream(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		receipt, err := stream.Command(ctx, heldCommand)
+		_ = stream.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if receipt != nil && strings.Contains(string(receipt.Disposition), `"state":"providerAccepted"`) {
+			break
+		}
+		if ctx.Err() != nil {
+			t.Fatalf("held command was not released: %+v", receipt)
+		}
+	}
+	// Preserve the exit check for a newly active product turn.
+	if err = live.RecordPromptSubmitted(ctx, columns.ID, SubmittedPrompt{Message: "held", TurnID: "10000000-0000-4000-8000-000000000032", MessageID: "10000000-0000-4000-8000-000000000033"}, 2, 2000); err != nil {
+		t.Fatal(err)
 	}
 	_, err = owner.Execute(ctx, "10000000-0000-4000-8000-000000000016", &runtimeipc.SessionRef{SessionID: runtimeSession, Generation: 1}, json.RawMessage(`{"op":"stopSession"}`))
 	if err != nil {
