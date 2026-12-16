@@ -222,6 +222,18 @@ func TestStablePromptWebSocketThroughRustRuntime(t *testing.T) {
 		}
 	}
 	inject(map[string]any{"kind": "configActivated", "revision": 1, "boundary": "immediate", "effective": map[string]any{"provider": "devin", "model": "prompt-model", "options": nil}})
+	deadline = time.Now().Add(3 * time.Second)
+	for {
+		var verified int
+		err = db.QueryRowContext(ctx, `SELECT count(*) FROM go_stable_config_intents WHERE task_id=? AND revision=1 AND resolved=1 AND activation_verified=1`, fixtureID).Scan(&verified)
+		if err == nil && verified == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("activation was not verified by background replay: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	hidden, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/v1", nil)
 	if err != nil {
 		t.Fatal(err)

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"sync"
+	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
@@ -29,17 +30,19 @@ type stableCommandOwner interface {
 }
 
 type ManagedStableAttachment struct {
-	mu              sync.Mutex
-	manager         *StableRuntimeManager
-	taskID          string
-	stream          *runtimeipc.Client
-	attachment      *StableAttachment
-	owner           stableCommandOwner
-	appliedOptions  *StableSessionOptions
-	optionsSequence uint64
-	submissions     map[string]struct{}
-	closed          bool
-	waiters         map[*StableEventWaiter]struct{}
+	mu                     sync.Mutex
+	manager                *StableRuntimeManager
+	taskID                 string
+	stream                 *runtimeipc.Client
+	attachment             *StableAttachment
+	owner                  stableCommandOwner
+	appliedOptions         *StableSessionOptions
+	optionsSequence        uint64
+	configReconcileRunning bool
+	configReconcilePending bool
+	submissions            map[string]struct{}
+	closed                 bool
+	waiters                map[*StableEventWaiter]struct{}
 }
 
 // Reattach opens an already-recorded runtime under the shared controller
@@ -171,7 +174,117 @@ func (a *ManagedStableAttachment) PollAndNotify(ctx context.Context, waitMS, now
 	if err = a.releaseHeld(ctx, newID); err != nil {
 		return result, err
 	}
+	if result.Committed {
+		for _, event := range result.Events {
+			if event.Kind == "configActivated" {
+				a.scheduleConfigReconciliation(ctx)
+				break
+			}
+		}
+	}
 	return result, nil
+}
+
+// The managed gate is held by the caller. Reconciliation uses a separate
+// stream and never holds that gate while contacting the host, so Stop is not
+// delayed. A failed attempt leaves the durable intent fenced for reattachment.
+func (a *ManagedStableAttachment) scheduleConfigReconciliation(ctx context.Context) {
+	if a.configReconcileRunning {
+		a.configReconcilePending = true
+		return
+	}
+	if a.attachment == nil {
+		return
+	}
+	opener, ok := a.owner.(stableStreamOpener)
+	if !ok {
+		return
+	}
+	a.attachment.mu.Lock()
+	expected := a.attachment.row
+	live := a.attachment.live
+	a.attachment.mu.Unlock()
+	a.configReconcileRunning = true
+	go func() {
+		defer func() {
+			a.mu.Lock()
+			a.configReconcileRunning = false
+			if a.configReconcilePending && !a.closed && ctx.Err() == nil {
+				a.configReconcilePending = false
+				a.scheduleConfigReconciliation(ctx)
+			}
+			a.mu.Unlock()
+		}()
+		workCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		stream, err := opener.OpenStream(workCtx)
+		if err != nil {
+			return
+		}
+		defer stream.Close()
+		conn, err := live.db.Conn(workCtx)
+		if err != nil {
+			return
+		}
+		intents, err := listUnresolvedStableConfigs(workCtx, conn, expected.SessionID)
+		_ = conn.Close()
+		if err != nil {
+			return
+		}
+		for _, intent := range intents {
+			if intent.Instance != expected.RuntimeInstance || intent.Session != expected.RuntimeSessionID || intent.Generation != expected.Generation {
+				continue
+			}
+			receipt, err := stream.Command(workCtx, intent.CommandID)
+			if err != nil {
+				return
+			}
+			if receipt == nil {
+				continue
+			}
+			intent.Receipt = receipt
+			encoded, err := json.Marshal(receipt)
+			if err != nil {
+				return
+			}
+			// The host read above does not hold the lifecycle or write gate.
+			// Recheck the durable owner and cursor immediately before writing.
+			a.mu.Lock()
+			if a.closed || a.manager == nil {
+				a.mu.Unlock()
+				return
+			}
+			a.manager.mu.Lock()
+			current := a.manager.attachments[a.taskID] == a
+			a.manager.mu.Unlock()
+			if !current {
+				a.mu.Unlock()
+				return
+			}
+			live.writeMu.Lock()
+			if workCtx.Err() != nil {
+				live.writeMu.Unlock()
+				a.mu.Unlock()
+				return
+			}
+			conn, err = live.db.Conn(workCtx)
+			if err != nil {
+				live.writeMu.Unlock()
+				a.mu.Unlock()
+				return
+			}
+			row, err := LoadStableLink(workCtx, conn, expected.SessionID)
+			if err == nil && row != nil && row.Status == "live" && row.Namespace == expected.Namespace && row.RuntimeInstance == expected.RuntimeInstance && row.RuntimeSessionID == expected.RuntimeSessionID && row.Generation == expected.Generation && stableConfigReceiptApplied(intent, *row) {
+				_, err = conn.ExecContext(workCtx, `UPDATE go_stable_config_intents SET receipt_json=?,resolved=1,activation_verified=1 WHERE task_id=? AND command_id=? AND runtime_instance=? AND runtime_session_id=? AND generation=? AND revision=? AND resolved=0`, string(encoded), row.SessionID, intent.CommandID, intent.Instance, intent.Session, intent.Generation, intent.Revision)
+			}
+			_ = conn.Close()
+			live.writeMu.Unlock()
+			a.mu.Unlock()
+			if err != nil {
+				return
+			}
+		}
+	}()
 }
 
 // Close detaches only this local stream. It never stops or replaces the host

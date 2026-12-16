@@ -491,6 +491,13 @@ func (a *ManagedStableAttachment) checkStableActivation(ctx context.Context, opt
 		return reached, false, err
 	}
 	if matches && wait.commandID != "" {
+		var verified bool
+		if err = conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM go_stable_config_intents WHERE task_id=? AND command_id=? AND runtime_instance=? AND runtime_session_id=? AND generation=? AND revision=? AND resolved=1 AND activation_verified=1)`, row.SessionID, wait.commandID, row.RuntimeInstance, row.RuntimeSessionID, row.Generation, wait.revision).Scan(&verified); err != nil {
+			return false, false, err
+		}
+		if verified {
+			return true, true, nil
+		}
 		receipt, err := a.stream.Command(ctx, wait.commandID)
 		if err != nil {
 			return false, false, err
