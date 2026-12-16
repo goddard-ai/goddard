@@ -121,3 +121,51 @@ func TestNewSessionWriteRejectsOrphanedHistory(t *testing.T) {
 		t.Fatalf("orphan changed: %s %v", got, err)
 	}
 }
+
+func TestIndexedNewSessionWriteRollsBackOnIndexFailure(t *testing.T) {
+	ctx := context.Background()
+	db, conn := sqliteConn(t, filepath.Join(t.TempDir(), "app.db"))
+	defer db.Close()
+	defer conn.Close()
+	if _, err := ApplyMigrations(ctx, conn, repositoryMigrations(t)); err != nil {
+		t.Fatal(err)
+	}
+	columns := SessionColumns{ID: "00000000-0000-4000-8000-000000000001", ProjectID: "00000000-0000-4000-8000-000000000002", Title: "task", Provider: "codex", Status: "idle", CreatedAt: 1, UpdatedAt: 2}
+	value, err := ProjectSession(columns)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(value, "detail_loaded")
+	value["messages"] = []any{map[string]any{"id": "00000000-0000-4000-8000-000000000003", "role": "user", "content": "first", "created_at": 3, "streaming": false}}
+	encoded, _ := json.Marshal(value)
+	var fields map[string]json.RawMessage
+	if err = json.Unmarshal(encoded, &fields); err != nil {
+		t.Fatal(err)
+	}
+	write, err := PrepareIndexedNewSessionWrite(columns, fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields["detail_loaded"] = json.RawMessage(`false`)
+	if _, err := PrepareIndexedNewSessionWrite(columns, fields); err == nil {
+		t.Fatal("unhydrated session was indexed")
+	}
+	if _, err = conn.ExecContext(ctx, `CREATE TRIGGER reject_index BEFORE INSERT ON transcript_heads BEGIN SELECT RAISE(ABORT,'index failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	if err = write.Write(ctx, conn); err == nil {
+		t.Fatal("expected index failure")
+	}
+	if _, err = conn.ExecContext(ctx, "ROLLBACK"); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{"sessions", "session_details", "messages", "transcript_entries", "transcript_heads"} {
+		var count int
+		if err = conn.QueryRowContext(ctx, "SELECT count(*) FROM "+table).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("partial %s: %d %v", table, count, err)
+		}
+	}
+}

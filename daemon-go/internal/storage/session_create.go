@@ -29,13 +29,14 @@ type newMessage struct {
 }
 
 // NewSessionWrite is a detached, insert-only session. Its transcript is stored
-// inline and its index is left unconverted for the existing Rust conversion
-// path. Go index generation is not yet connected to this write.
+// inline. PrepareIndexedNewSessionWrite adds an index to the same transaction;
+// the unindexed form remains available for Rust's legacy conversion path.
 type NewSessionWrite struct {
 	columns  *SessionColumnBatch
 	id       string
 	detail   string
 	messages []newMessage
+	index    *TranscriptIndexBatch
 }
 
 // PrepareNewSessionWrite prepares a validated, non-incognito AgentSession for
@@ -136,6 +137,21 @@ func PrepareNewSessionWrite(columns SessionColumns, session map[string]json.RawM
 	return prepared, nil
 }
 
+// PrepareIndexedNewSessionWrite also prepares the transcript index so that
+// canonical detail, messages and index are committed in the same transaction.
+// The session must be hydrated and its nested JSON values normalized.
+func PrepareIndexedNewSessionWrite(columns SessionColumns, session map[string]json.RawMessage) (*NewSessionWrite, error) {
+	write, err := PrepareNewSessionWrite(columns, session)
+	if err != nil {
+		return nil, err
+	}
+	write.index, err = PrepareSessionTranscriptIndex(session)
+	if err != nil {
+		return nil, err
+	}
+	return write, nil
+}
+
 func optionalJSON(raw json.RawMessage) any {
 	if len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 		return nil
@@ -171,6 +187,11 @@ func (p *NewSessionWrite) Write(ctx context.Context, conn *sql.Conn) error {
 	for i, m := range p.messages {
 		_, err = conn.ExecContext(ctx, `INSERT INTO messages(id,session_id,turn_id,position,role,content,display_content,attachments,atoms,created_at,streaming,sent_by_task,hidden,notice,report_trigger,reference_context) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, m.ID, p.id, m.TurnID, i, m.Role, m.Content, m.DisplayContent, string(m.Attachments), string(m.Atoms), int64(m.CreatedAt), m.Streaming, m.SentByTask, m.Hidden, optionalJSON(m.Notice), optionalJSON(m.ReportTrigger), optionalJSON(m.ReferenceContext))
 		if err != nil {
+			return err
+		}
+	}
+	if p.index != nil {
+		if _, err = p.index.Write(ctx, conn); err != nil {
 			return err
 		}
 	}

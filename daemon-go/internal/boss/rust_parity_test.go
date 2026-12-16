@@ -155,6 +155,7 @@ func TestSnapshotMatchesRustBossView(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	delete(session, "detail_loaded")
 	session["messages"] = []any{map[string]any{"id": "00000000-0000-4000-8000-000000000007", "role": "user", "content": "Go-written message", "created_at": 3, "streaming": false}}
 	sessionJSON, err := json.Marshal(session)
 	if err != nil {
@@ -164,7 +165,7 @@ func TestSnapshotMatchesRustBossView(t *testing.T) {
 	if err = json.Unmarshal(sessionJSON, &sessionFields); err != nil {
 		t.Fatal(err)
 	}
-	batch, err := storage.PrepareNewSessionWrite(columns, sessionFields)
+	batch, err := storage.PrepareIndexedNewSessionWrite(columns, sessionFields)
 	if err != nil {
 		t.Fatal(err)
 	}
