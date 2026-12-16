@@ -41,6 +41,10 @@ func newReservationID() (string, error) {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
 }
 
+// NewReservationID prepares a broker acquisition identity for durable intent
+// recording. It is not a reservation until the broker commits an acquisition.
+func NewReservationID() (string, error) { return newReservationID() }
+
 func applyAcquire(rows []reservation, op brokerOperation, policy resourcePolicy, now uint64, processes processState) ([]reservation, acquireOutcome, error) {
 	var outcome acquireOutcome
 	task, err := wireuuid.Normalize(op.task)
@@ -52,6 +56,18 @@ func applyAcquire(rows []reservation, op brokerOperation, policy resourcePolicy,
 		turn, err = wireuuid.Normalize(op.turnID)
 		if err != nil {
 			return nil, outcome, err
+		}
+	}
+	id := op.id
+	if id != "" {
+		id, err = wireuuid.Normalize(id)
+		if err != nil {
+			return nil, outcome, err
+		}
+		for _, row := range rows {
+			if row.ID == id {
+				return nil, outcome, errors.New("reservation identity is already in use")
+			}
 		}
 	}
 	resources, err := validateResources(op.resources, policy, false)
@@ -107,9 +123,11 @@ func applyAcquire(rows []reservation, op brokerOperation, policy resourcePolicy,
 			return nil, outcome, errors.New("task already holds resources; pass parent for subset reuse or release before acquiring a new set")
 		}
 	}
-	id, err := newReservationID()
-	if err != nil {
-		return nil, outcome, err
+	if id == "" {
+		id, err = newReservationID()
+		if err != nil {
+			return nil, outcome, err
+		}
 	}
 	var turnID *string
 	if turn != "" {

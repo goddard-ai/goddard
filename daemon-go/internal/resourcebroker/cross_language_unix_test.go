@@ -342,3 +342,31 @@ func TestRustGoAdmissionWireIgnoresUnknownCaseVariants(t *testing.T) {
 	}
 	t.Fatalf("Rust did not return the admission claim: %s", status.raw)
 }
+
+func TestRustRecognizesPreparedGoAcquisition(t *testing.T) {
+	const task = "20000000-0000-4000-8000-000000000001"
+	root := filepath.Join(t.TempDir(), "broker")
+	oracle := startRustBroker(t, root)
+	broker, err := New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := NewReservationID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, err := broker.Operate(task, "", Operation{Action: "acquire", ID: id, Resources: ResourceSet{NativeBuilds: 1}, Purpose: "interop", HolderPID: uint32(os.Getpid()), WaitSeconds: 60})
+	if err != nil || status.RequestID == nil || *status.RequestID != id {
+		t.Fatalf("Go acquire: %+v %v", status, err)
+	}
+	rust := oracle.call(t, task, map[string]any{"action": "lease_status", "id": id})
+	if !rustGranted(rust, id) {
+		t.Fatalf("Rust could not read Go reservation: %s", rust.raw)
+	}
+	if err = broker.CancelPrepared(task, id); err != nil {
+		t.Fatal(err)
+	}
+	if err = broker.CancelPrepared(task, id); err != nil {
+		t.Fatal(err)
+	}
+}

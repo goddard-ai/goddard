@@ -20,6 +20,7 @@ func TestDecodeOperationWireContract(t *testing.T) {
 		{"missing required", `{"action":"acquire","resources":{},"purpose":"build"}`, false, nil},
 		{"unknown operation field", `{"action":"status","holder_pid":1}`, false, nil},
 		{"unknown resource field", `{"action":"acquire","resources":{"gpu":1},"purpose":"build","holder_pid":1}`, false, nil},
+		{"acquire identity is daemon-owned", `{"action":"acquire","id":"` + id + `","resources":{},"purpose":"build","holder_pid":1}`, false, nil},
 		{"duplicate field", `{"action":"status","action":"status"}`, false, nil},
 		{"null required number", `{"action":"finish","id":"` + id + `","holder_pid":null}`, false, nil},
 		{"negative number", `{"action":"finish","id":"` + id + `","holder_pid":-1}`, false, nil},

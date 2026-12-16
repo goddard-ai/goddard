@@ -25,7 +25,7 @@ type AdmissionBlocker = admissionBlocker
 
 type Operation struct {
 	Action      string
-	ID          string
+	ID          string // For acquire, an optional daemon-prepared identity, never agent wire input.
 	Resources   ResourceSet
 	Purpose     string
 	HolderPID   uint32
@@ -58,6 +58,8 @@ func New(root string) (*Broker, error) {
 
 // Operate performs a single Rust-compatible ledger transaction. The operation
 // identity and optional turn ID must come from the authenticated daemon owner.
+// An acquire with a prepared ID is not retryable as a new operation; after an
+// uncertain outcome the owner must reconcile or cancel that exact identity.
 func (b *Broker) Operate(task, turnID string, operation Operation) (Status, error) {
 	var result Status
 	if b == nil || b.root == "" || b.observe == nil {
