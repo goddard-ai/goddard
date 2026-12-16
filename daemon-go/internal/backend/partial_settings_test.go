@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -80,5 +81,30 @@ func TestPartialSettingsBackendFencesEffectsBeforeCredentialWrites(t *testing.T)
 	}
 	if FixtureDraftsEnabled(owner) {
 		t.Fatal("drafts flag did not change")
+	}
+}
+
+func TestPartialSettingsSyncFailureDoesNotRollbackPersistedUpdate(t *testing.T) {
+	root := t.TempDir()
+	ctx := context.Background()
+	owner, err := storage.OpenPartialSettingsOwner(ctx, filepath.Join(root, "settings.json"), nil, storage.PartialDaemonSettingsCodec{}, storage.NewFileOnlySecretStore(root), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub, err := transport.NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	synced, reported := false, false
+	b := &PartialSettingsBackend{Owner: owner, Hub: hub, SyncProviderFiles: func(snapshot []byte) error {
+		synced = true
+		if !bytes.Equal(snapshot, owner.Get()) {
+			t.Error("sync ran before persistence")
+		}
+		return errors.New("synthetic sync failure")
+	}, OnProviderSyncError: func(error) { reported = true }}
+	response, err := b.Handle(ctx, transport.Request{Command: json.RawMessage(`{"type":"updateSettings","settings":{"qa_branch":"fixture"}}`)}, "")
+	if err != nil || !synced || !reported || !bytes.Contains(response, []byte(`"ack"`)) || !bytes.Contains(owner.Get(), []byte(`"fixture"`)) {
+		t.Fatal("failed provider sync rolled back or hid the update")
 	}
 }

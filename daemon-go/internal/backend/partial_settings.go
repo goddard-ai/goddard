@@ -13,9 +13,12 @@ import (
 // PartialSettingsBackend exposes the supported settings subset only in the
 // isolated fixture. Runtime services absent from the fixture remain fenced.
 type PartialSettingsBackend struct {
-	Owner    *storage.PartialSettingsOwner
-	Hub      *transport.Hub
-	Fallback transport.RequestBackend
+	Owner               *storage.PartialSettingsOwner
+	Hub                 *transport.Hub
+	Fallback            transport.RequestBackend
+	ValidateMCPUpdate   func(current, proposed []byte) error
+	SyncProviderFiles   func(settings []byte) error
+	OnProviderSyncError func(error)
 }
 
 func (b *PartialSettingsBackend) Handle(ctx context.Context, request transport.Request, agent string) (json.RawMessage, error) {
@@ -49,7 +52,14 @@ func (b *PartialSettingsBackend) Handle(ctx context.Context, request transport.R
 	if len(fields["settings"]) == 0 {
 		return nil, errors.New("invalid settings document")
 	}
-	err = b.Owner.ReplaceChecked(ctx, fields["settings"], checkFixtureSettingsEffects, func(settings []byte) {
+	err = b.Owner.ReplaceChecked(ctx, fields["settings"], func(current, proposed []byte) error {
+		return checkFixtureSettingsEffects(current, proposed, b.ValidateMCPUpdate)
+	}, func(settings []byte) {
+		if b.SyncProviderFiles != nil {
+			if err := b.SyncProviderFiles(settings); err != nil && b.OnProviderSyncError != nil {
+				b.OnProviderSyncError(err)
+			}
+		}
 		_ = b.Hub.BroadcastSettingsChanged(settings, transport.SubscriptionFromContext(ctx))
 	})
 	if err != nil {
@@ -60,13 +70,21 @@ func (b *PartialSettingsBackend) Handle(ctx context.Context, request transport.R
 
 // The fixture has no host-wake, agent admission, sandbox or auto-prompt owner.
 // Reject activating them before any credential write or settings publication.
-func checkFixtureSettingsEffects(current, proposed []byte) error {
+func checkFixtureSettingsEffects(current, proposed []byte, validateMCP func([]byte, []byte) error) error {
 	var oldFields, newFields map[string]json.RawMessage
 	if json.Unmarshal(current, &oldFields) != nil || json.Unmarshal(proposed, &newFields) != nil {
 		return errors.New("invalid settings document")
 	}
-	if !bytes.Equal(oldFields["mcp_servers"], newFields["mcp_servers"]) || !bytes.Equal(oldFields["integrations"], newFields["integrations"]) || !bytes.Equal(oldFields["integrations_enabled"], newFields["integrations_enabled"]) || !bytes.Equal(oldFields["integrations_proxy_token"], newFields["integrations_proxy_token"]) {
+	if !bytes.Equal(oldFields["integrations"], newFields["integrations"]) || !bytes.Equal(oldFields["integrations_enabled"], newFields["integrations_enabled"]) || !bytes.Equal(oldFields["integrations_proxy_token"], newFields["integrations_proxy_token"]) {
 		return errors.New("fixture does not support requested settings effects")
+	}
+	if !bytes.Equal(oldFields["mcp_servers"], newFields["mcp_servers"]) {
+		if validateMCP == nil {
+			return errors.New("fixture does not support requested settings effects")
+		}
+		if err := validateMCP(current, proposed); err != nil {
+			return err
+		}
 	}
 	var settings struct {
 		KeepAwake      bool    `json:"keep_awake"`

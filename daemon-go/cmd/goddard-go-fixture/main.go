@@ -182,6 +182,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	drafts := &backend.ComposerDraftBackend{Store: storage.NewComposerDraftStore(root), Enabled: func(context.Context) bool { return *draftsEnabled }, Fallback: blobs}
 	var fallback transport.RequestBackend = drafts
 	var settingsOwner *storage.PartialSettingsOwner
+	var settingsBackend *backend.PartialSettingsBackend
 	if *partialSettings {
 		owner, err := storage.OpenPartialSettingsOwner(ctx, filepath.Join(root, "settings.json"), nil, storage.PartialDaemonSettingsCodec{Development: true}, storage.NewFileOnlySecretStore(root), nil)
 		if err != nil {
@@ -190,7 +191,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		settingsOwner = owner
 		drafts.Enabled = func(context.Context) bool { return *draftsEnabled && backend.FixtureDraftsEnabled(owner) }
 		fallback = &backend.CustomCommandBackend{Owner: owner, Hub: hub, Managed: func(context.Context, string) (bool, error) { return false, nil }, Fallback: fallback}
-		fallback = &backend.PartialSettingsBackend{Owner: owner, Hub: hub, Fallback: fallback}
+		settingsBackend = &backend.PartialSettingsBackend{Owner: owner, Hub: hub, Fallback: fallback}
+		fallback = settingsBackend
 	}
 	stableBackend := &backend.StableRuntimeBackend{Hub: hub, Sessions: live, Scratch: scratchStore, Plans: planStore, Projectless: projectlessStore, Fallback: fallback}
 	metadata.Retire = stableBackend.RetireRuntimeSet
@@ -225,6 +227,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 				_ = proxyListener.Close()
 				return fmt.Errorf("fixture provider files: %w", err)
 			}
+			settingsBackend.ValidateMCPUpdate = validateFixtureMCPUpdate
+			settingsBackend.SyncProviderFiles = func(snapshot []byte) error {
+				return syncFixtureProviderFiles(providerHome, snapshot, proxyAddress, master, capabilities)
+			}
+			settingsBackend.OnProviderSyncError = func(error) { fmt.Fprintln(stderr, "fixture provider synchronization failed") }
+
 		}
 
 		proxyServer := &http.Server{Handler: proxy, MaxHeaderBytes: 64 * 1024}

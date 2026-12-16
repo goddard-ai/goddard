@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/integrations"
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
@@ -52,6 +53,7 @@ func fixtureProxyToken(ctx context.Context, owner *storage.PartialSettingsOwner)
 // is read or written; Grok's TOML and provider launch delivery remain unported.
 func syncFixtureProviderFiles(home string, snapshot []byte, address, token string, capabilities *integrations.Capabilities) error {
 	providers := []string{"claude", "copilot", "cursor", "amp", "droid", "devin", "kimi", "fx", "antigravity", "ohMyPi", "muse"}
+	var failures []error
 	for _, provider := range providers {
 		path, keys, ok := integrations.ProviderJSONTarget(home, provider)
 		if !ok {
@@ -59,10 +61,33 @@ func syncFixtureProviderFiles(home string, snapshot []byte, address, token strin
 		}
 		entries, err := integrations.ProviderFileEntries(snapshot, provider, address, token, capabilities.Supports(provider))
 		if err != nil {
-			return err
+			failures = append(failures, err)
+			continue
 		}
 		if err = integrations.SyncJSONProviderConfig(path, keys, entries); err != nil {
-			return err
+			failures = append(failures, err)
+		}
+	}
+	return errors.Join(failures...)
+}
+
+// Only non-ACP JSON file providers are currently delivered by this fixture.
+// Inspect both snapshots so removing an unsupported server is fenced as well.
+func validateFixtureMCPUpdate(current, proposed []byte) error {
+	supported := []string{"claude", "copilot", "amp", "antigravity", "ohMyPi", "muse"}
+	for _, snapshot := range [][]byte{current, proposed} {
+		var settings struct {
+			Servers []storage.MCPServerSetting `json:"mcp_servers"`
+		}
+		if json.Unmarshal(snapshot, &settings) != nil {
+			return errors.New("invalid settings document")
+		}
+		for _, server := range settings.Servers {
+			for _, provider := range server.Providers {
+				if !slices.Contains(supported, provider) {
+					return errors.New("fixture does not support requested settings effects")
+				}
+			}
 		}
 	}
 	return nil
