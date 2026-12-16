@@ -54,11 +54,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	partialSettings := flags.Bool("partial-settings", false, "enable the isolated partial settings service")
 	integrationProxy := flags.Bool("integration-proxy", false, "enable the isolated experimental integration proxy")
 	providerFiles := flags.Bool("integration-json-provider-files", false, "write isolated fixture provider JSON files at startup")
+	integrationOAuth := flags.Bool("integration-oauth", false, "enable browser authorization in the isolated fixture")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 || *fixtureDir == "" || *migrationDir == "" {
 		return errors.New("fixture-dir and migration-dir are required")
+	}
+	if *integrationOAuth && !*providerFiles {
+		return errors.New("fixture OAuth requires integration provider files")
 	}
 	if *providerFiles && !*integrationProxy {
 		return errors.New("fixture provider files require integration proxy")
@@ -237,6 +241,24 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 				return syncFixtureProviderFiles(providerHome, snapshot, proxyAddress, master, capabilities)
 			}
 			settingsBackend.OnProviderSyncError = func(error) { fmt.Fprintln(stderr, "fixture provider synchronization failed") }
+			if *integrationOAuth {
+				authorizer := &integrations.OAuthAuthorizer{OpenURL: openIntegrationBrowser}
+				coordinator, err := integrations.NewOAuthCoordinator(runtimeCtx, func(ctx context.Context, id string) ([]byte, error) {
+					target, scope, err := integrations.CatalogAuthorizationTarget(settingsOwner.Get(), id)
+					if err != nil {
+						return nil, err
+					}
+					return authorizer.Authorize(ctx, target, scope, nil, nil)
+				}, func(ctx context.Context, id string, credential []byte) error {
+					return settingsOwner.CompleteIntegrationAuth(id, func() error { return credentials.StoreOAuth(ctx, id, credential) })
+				}, func() { _ = hub.BroadcastSettingsChanged(settingsOwner.Get(), nil) }, func(string, error) { fmt.Fprintln(stderr, "fixture integration authorization failed") })
+				if err != nil {
+					_ = proxyListener.Close()
+					return fmt.Errorf("fixture OAuth: %w", err)
+				}
+				defer coordinator.Close()
+				settingsBackend.BeginIntegrationOAuth = coordinator.Begin
+			}
 
 		}
 

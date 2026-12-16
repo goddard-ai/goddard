@@ -23,6 +23,7 @@ type PartialSettingsBackend struct {
 	ValidateIntegrationDisconnect func(id string, current, proposed []byte) error
 	RemoveIntegrationCredential   func(context.Context, string) error
 	StoreIntegrationAPIKey        func(context.Context, string, string) error
+	BeginIntegrationOAuth         func(string) error
 	SyncProviderFiles             func(settings []byte) error
 	OnProviderSyncError           func(error)
 }
@@ -36,7 +37,7 @@ func (b *PartialSettingsBackend) Handle(ctx context.Context, request transport.R
 	if json.Unmarshal(header["type"], &kind) != nil {
 		return nil, errors.New("invalid command type")
 	}
-	if kind != "getSettings" && kind != "updateSettings" && kind != "listIntegrations" && kind != "setIntegrationProviders" && kind != "disconnectIntegration" && kind != "connectIntegration" {
+	if kind != "getSettings" && kind != "updateSettings" && kind != "listIntegrations" && kind != "setIntegrationProviders" && kind != "disconnectIntegration" && kind != "connectIntegration" && kind != "startIntegrationAuth" {
 		if b.Fallback == nil {
 			return nil, errors.New("command is not implemented")
 		}
@@ -52,7 +53,7 @@ func (b *PartialSettingsBackend) Handle(ctx context.Context, request transport.R
 	if kind == "setIntegrationProviders" {
 		names = append(names, "id", "providers")
 	}
-	if kind == "disconnectIntegration" {
+	if kind == "disconnectIntegration" || kind == "startIntegrationAuth" {
 		names = append(names, "id")
 	}
 	if kind == "connectIntegration" {
@@ -73,6 +74,19 @@ func (b *PartialSettingsBackend) Handle(ctx context.Context, request transport.R
 		}
 		return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "integrations", "snapshots": snapshots}})
 	}
+	if kind == "startIntegrationAuth" {
+		if b.BeginIntegrationOAuth == nil {
+			return nil, errors.New("fixture browser authorization is not yet supported")
+		}
+		var id *string
+		if json.Unmarshal(fields["id"], &id) != nil || id == nil {
+			return nil, errors.New("invalid integration authorization request")
+		}
+		if err := b.BeginIntegrationOAuth(*id); err != nil {
+			return nil, err
+		}
+		return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil
+	}
 	if kind == "connectIntegration" {
 		if b.ValidateIntegrationDisconnect == nil || b.ValidateIntegrationProviders == nil || b.StoreIntegrationAPIKey == nil || b.SyncProviderFiles == nil {
 			return nil, errors.New("fixture does not support requested settings effects")
@@ -88,20 +102,37 @@ func (b *PartialSettingsBackend) Handle(ctx context.Context, request transport.R
 		if err != nil {
 			return nil, err
 		}
-		if key == nil || strings.TrimSpace(*key) == "" {
+		useOAuth := key == nil || strings.TrimSpace(*key) == ""
+		if useOAuth && b.BeginIntegrationOAuth == nil {
 			return nil, errors.New("fixture browser authorization is not yet supported")
 		}
-		err = b.Owner.ConnectIntegration(*id, selected, fields["providers"], func(current, proposed []byte) error {
+		validate := func(current, proposed []byte) error {
 			if err := b.ValidateIntegrationDisconnect(*id, current, proposed); err != nil {
 				return err
 			}
 			return b.ValidateIntegrationProviders(*id, current, proposed)
-		}, func() error { return b.StoreIntegrationAPIKey(ctx, *id, *key) }, func(settings []byte) {
+		}
+		var launchErr error
+		publish := func(settings []byte) {
 			_ = b.Hub.BroadcastSettingsChanged(settings, transport.SubscriptionFromContext(ctx))
+			if useOAuth {
+				launchErr = b.BeginIntegrationOAuth(*id)
+				if launchErr != nil {
+					return
+				}
+			}
 			if err := b.SyncProviderFiles(settings); err != nil && b.OnProviderSyncError != nil {
 				b.OnProviderSyncError(err)
 			}
-		})
+		}
+		if useOAuth {
+			err = b.Owner.ConnectOAuthIntegration(*id, selected, fields["providers"], validate, publish)
+		} else {
+			err = b.Owner.ConnectIntegration(*id, selected, fields["providers"], validate, func() error { return b.StoreIntegrationAPIKey(ctx, *id, *key) }, publish)
+		}
+		if err == nil && launchErr != nil {
+			err = launchErr
+		}
 		if err != nil {
 			return nil, err
 		}

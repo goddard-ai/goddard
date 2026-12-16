@@ -61,7 +61,7 @@ func TestFixtureIntegrationProxyLifecycle(t *testing.T) {
 	}
 	var previousToken string
 	for i := 0; i < 2; i++ {
-		args := []string{"--fixture-dir", root, "--migration-dir", migrations, "--default-cwd", root, "--partial-settings", "--integration-proxy", "--integration-json-provider-files"}
+		args := []string{"--fixture-dir", root, "--migration-dir", migrations, "--default-cwd", root, "--partial-settings", "--integration-proxy", "--integration-json-provider-files", "--integration-oauth"}
 		var cmd *exec.Cmd
 		if binary := os.Getenv("GODDARD_GO_FIXTURE_BINARY"); binary != "" {
 			cmd = exec.Command(binary, args...)

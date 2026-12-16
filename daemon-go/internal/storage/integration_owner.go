@@ -135,7 +135,19 @@ func decodeIntegrationProviders(raw json.RawMessage) ([]string, error) {
 // stores the credential before settings, matching Rust; a later file-write
 // failure can leave the credential stored without publishing new settings.
 func (s *PartialSettingsOwner) ConnectIntegration(id, variant string, rawProviders json.RawMessage, validate func(current, proposed []byte) error, storeCredential func() error, notify func([]byte)) error {
-	if s == nil || s.store == nil || storeCredential == nil {
+	if storeCredential == nil {
+		return errors.New("integration credential store is unavailable")
+	}
+	return s.connectIntegration(id, variant, "connected", rawProviders, validate, storeCredential, notify)
+}
+
+// ConnectOAuthIntegration publishes the pending selection before background authorization.
+func (s *PartialSettingsOwner) ConnectOAuthIntegration(id, variant string, rawProviders json.RawMessage, validate func(current, proposed []byte) error, notify func([]byte)) error {
+	return s.connectIntegration(id, variant, "needsAuth", rawProviders, validate, nil, notify)
+}
+
+func (s *PartialSettingsOwner) connectIntegration(id, variant, auth string, rawProviders json.RawMessage, validate func(current, proposed []byte) error, storeCredential func() error, notify func([]byte)) error {
+	if s == nil || s.store == nil {
 		return errors.New("settings owner is not initialized")
 	}
 	providers, err := decodeIntegrationProviders(rawProviders)
@@ -159,7 +171,7 @@ func (s *PartialSettingsOwner) ConnectIntegration(id, variant string, rawProvide
 			filtered = append(filtered, item)
 		}
 	}
-	filtered = append(filtered, IntegrationSetting{ID: id, VariantID: variant, Providers: providers, Auth: "connected"})
+	filtered = append(filtered, IntegrationSetting{ID: id, VariantID: variant, Providers: providers, Auth: auth})
 	doc["integrations"] = settingsRaw(filtered)
 	proposed, err := json.Marshal(doc)
 	if err != nil {
@@ -170,8 +182,10 @@ func (s *PartialSettingsOwner) ConnectIntegration(id, variant string, rawProvide
 			return err
 		}
 	}
-	if err = storeCredential(); err != nil {
-		return err
+	if storeCredential != nil {
+		if err = storeCredential(); err != nil {
+			return err
+		}
 	}
 	if err = s.store.Replace(proposed); err != nil {
 		return err
