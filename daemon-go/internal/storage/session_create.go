@@ -32,11 +32,12 @@ type newMessage struct {
 // inline. PrepareIndexedNewSessionWrite adds an index to the same transaction;
 // the unindexed form remains available for Rust's legacy conversion path.
 type NewSessionWrite struct {
-	columns  *SessionColumnBatch
-	id       string
-	detail   string
-	messages []newMessage
-	index    *TranscriptIndexBatch
+	columns        *SessionColumnBatch
+	id             string
+	detail         string
+	messages       []newMessage
+	index          *TranscriptIndexBatch
+	toolTextFields int
 }
 
 // PrepareNewSessionWrite prepares a validated, non-incognito AgentSession for
@@ -149,6 +150,10 @@ func PrepareIndexedNewSessionWrite(columns SessionColumns, session map[string]js
 	if err != nil {
 		return nil, err
 	}
+	write.detail, write.toolTextFields, err = splitSessionToolText(write.detail, len(write.messages))
+	if err != nil {
+		return nil, err
+	}
 	return write, nil
 }
 
@@ -181,7 +186,7 @@ func (p *NewSessionWrite) Write(ctx context.Context, conn *sql.Conn) error {
 	if len(written) != 1 {
 		return errors.New("session column insert was skipped")
 	}
-	if _, err = conn.ExecContext(ctx, `INSERT INTO session_details(session_id,data,tool_text_fields) VALUES(?,?,0)`, p.id, p.detail); err != nil {
+	if _, err = conn.ExecContext(ctx, `INSERT INTO session_details(session_id,data,tool_text_fields) VALUES(?,?,?)`, p.id, p.detail, p.toolTextFields); err != nil {
 		return err
 	}
 	for i, m := range p.messages {

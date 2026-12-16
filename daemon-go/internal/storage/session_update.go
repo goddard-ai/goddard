@@ -325,7 +325,7 @@ func (w *ExistingSessionWrite) Write(ctx context.Context, conn *sql.Conn) error 
 	if len(written) != 1 {
 		return ErrSessionWriteConflict
 	}
-	if _, err = conn.ExecContext(ctx, `INSERT INTO session_details(session_id,data,tool_text_fields) VALUES(?,?,0) ON CONFLICT(session_id) DO UPDATE SET data=excluded.data,tool_text_fields=0`, p.id, p.detail); err != nil {
+	if _, err = conn.ExecContext(ctx, `INSERT INTO session_details(session_id,data,tool_text_fields) VALUES(?,?,?) ON CONFLICT(session_id) DO UPDATE SET data=excluded.data,tool_text_fields=excluded.tool_text_fields`, p.id, p.detail, p.toolTextFields); err != nil {
 		return err
 	}
 	wanted := map[string]bool{}

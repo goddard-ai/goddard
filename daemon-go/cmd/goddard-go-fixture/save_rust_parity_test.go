@@ -2,14 +2,19 @@ package main
 
 import (
 	"bufio"
+	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"github.com/gorilla/websocket"
 )
 
@@ -99,17 +104,72 @@ func TestFixtureTaskStateSaveOverWebSocket(t *testing.T) {
 			if len(saved) != 1 || saved[0].(map[string]any)["title"] != "renamed" || len(saved[0].(map[string]any)["messages"].([]any)) != 2 {
 				t.Fatalf("save reply: %+v", saved)
 			}
+			session = saved[0].(map[string]any)
+			session["updated_at"] = 11
+			largeOutput := strings.Repeat("x", 64*1024)
+			session["transcript_blocks"] = []any{map[string]any{"after_message": 2, "content": map[string]any{"kind": "activities", "data": []any{map[string]any{"id": "00000000-0000-4000-8000-000000000017", "kind": "tool", "title": "work", "detail": "small", "output": largeOutput, "complete": true}}}}}
+			largeSaved := payload(send(17, map[string]any{"type": "saveTaskState", "projects": []any{}, "liveSessionIds": []any{}, "sessions": []any{session}}))["sessions"].([]any)
+			if len(largeSaved) != 1 {
+				t.Fatalf("large save: %+v", largeSaved)
+			}
+			db, err := sql.Open("sqlite3", filepath.Join(root, "app.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var detail string
+			var split, payloadCount int
+			if err := db.QueryRow(`SELECT data, tool_text_fields FROM session_details WHERE session_id=?`, fixtureSession).Scan(&detail, &split); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.QueryRow(`SELECT count(*) FROM transcript_payloads WHERE session_id=? AND field IN ('detail','output')`, fixtureSession).Scan(&payloadCount); err != nil {
+				t.Fatal(err)
+			}
+			rawSession, err := json.Marshal(largeSaved[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			var cold map[string]json.RawMessage
+			if err := json.Unmarshal(rawSession, &cold); err != nil {
+				t.Fatal(err)
+			}
+			cold["detail_loaded"] = json.RawMessage(`false`)
+			cold["messages"] = json.RawMessage(`[]`)
+			cold["transcript_blocks"] = json.RawMessage(`[]`)
+			conn, err := db.Conn(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			restored, err := storage.HydrateStoredSession(context.Background(), conn, cold)
+			_ = conn.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var restoredBlocks []struct {
+				Content struct {
+					Data []struct {
+						Output string `json:"output"`
+					} `json:"data"`
+				} `json:"content"`
+			}
+			if err := json.Unmarshal(restored["transcript_blocks"], &restoredBlocks); err != nil || len(restoredBlocks) != 1 || len(restoredBlocks[0].Content.Data) != 1 || restoredBlocks[0].Content.Data[0].Output != largeOutput {
+				t.Fatalf("stored tool text was not restored: %v", err)
+			}
+			_ = db.Close()
+			if split != 2 || payloadCount != 2 || strings.Contains(detail, largeOutput) {
+				t.Fatalf("tool text split=%d payloads=%d detail-bytes=%d", split, payloadCount, len(detail))
+			}
+			session = largeSaved[0].(map[string]any)
 			payload(send(15, map[string]any{"type": "setTaskView", "detail": false, "generation": 1}))
 			filtered := make(map[string]any, len(session))
 			for key, value := range session {
 				filtered[key] = value
 			}
 			filtered["title"] = "view update"
-			filtered["updated_at"] = 11
+			filtered["updated_at"] = 12
 			filtered["messages"] = session["messages"].([]any)[:1]
 			viewSaved := payload(send(16, map[string]any{"type": "saveTaskState", "projects": []any{}, "liveSessionIds": []any{}, "sessions": []any{filtered}}))["sessions"].([]any)
-			if len(viewSaved) != 1 || viewSaved[0].(map[string]any)["title"] != "renamed" || len(viewSaved[0].(map[string]any)["messages"].([]any)) != 2 {
-				t.Fatalf("filtered save: %+v", viewSaved)
+			if len(viewSaved) != 1 || viewSaved[0].(map[string]any)["title"] != "view update" || len(viewSaved[0].(map[string]any)["messages"].([]any)) != 2 {
+				t.Fatal("filtered save did not preserve the transcript and title")
 			}
 			bad := make(map[string]any, len(session))
 			for key, value := range session {
@@ -123,8 +183,13 @@ func TestFixtureTaskStateSaveOverWebSocket(t *testing.T) {
 			}
 			hydrated := payload(send(14, map[string]any{"type": "hydrateSession", "sessionId": fixtureSession}))["session"].(map[string]any)
 			messages := hydrated["messages"].([]any)
-			if hydrated["title"] != "renamed" || len(messages) != 2 || messages[1].(map[string]any)["content"] != "reply" {
-				t.Fatalf("hydrated save: %+v", hydrated)
+			if hydrated["title"] != "view update" || len(messages) != 2 || messages[1].(map[string]any)["content"] != "reply" {
+				t.Fatal("hydrated save lost transcript or title")
+			}
+			blocks := hydrated["transcript_blocks"].([]any)
+			activities := blocks[0].(map[string]any)["content"].(map[string]any)["data"].([]any)
+			if activities[0].(map[string]any)["output"] != largeOutput {
+				t.Fatal("hydration did not restore external tool output")
 			}
 		})
 	}
