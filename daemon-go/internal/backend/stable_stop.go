@@ -32,18 +32,19 @@ type stableStopRoute struct {
 // stable runtimes. It is experimental: the owning daemon must bind and retire routes,
 // provide localized labels, and integrate the other runtime commands.
 type StableRuntimeBackend struct {
-	Hub       *transport.Hub
-	Sessions  *storage.LiveSessions
-	Scratch   *storage.ScratchStore
-	Plans     *storage.PlanDeliveryStore
-	Start     *StableStartConfig
-	Labels    storage.StopLabels
-	Fallback  transport.RequestBackend
-	Now       func() uint64
-	NewID     func() (string, error)
-	lifecycle sync.RWMutex
-	mu        sync.Mutex
-	routes    map[string]*stableStopRoute
+	Hub         *transport.Hub
+	Sessions    *storage.LiveSessions
+	Scratch     *storage.ScratchStore
+	Plans       *storage.PlanDeliveryStore
+	Projectless *storage.ProjectlessStore
+	Start       *StableStartConfig
+	Labels      storage.StopLabels
+	Fallback    transport.RequestBackend
+	Now         func() uint64
+	NewID       func() (string, error)
+	lifecycle   sync.RWMutex
+	mu          sync.Mutex
+	routes      map[string]*stableStopRoute
 }
 
 // StableStopBackend retains the earlier experimental name.

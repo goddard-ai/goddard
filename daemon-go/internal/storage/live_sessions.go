@@ -20,6 +20,7 @@ type LiveSessions struct {
 	writeMu           sync.Mutex
 	removalInProgress bool
 	removed           map[string]struct{}
+	removedProjects   map[string]struct{}
 	db                *sql.DB
 	updates           map[string]*liveUpdate
 	sessions          map[string]sessionFields
@@ -31,7 +32,7 @@ type LiveSessions struct {
 // NewLiveSessions uses a fresh database connection for each hydration, keeping
 // SQLite reads outside the session lock and off the store's write connection.
 func NewLiveSessions(db *sql.DB) *LiveSessions {
-	return &LiveSessions{db: db, updates: make(map[string]*liveUpdate), sessions: make(map[string]sessionFields), removed: make(map[string]struct{}), read: func(ctx context.Context, skeleton sessionFields) (sessionFields, error) {
+	return &LiveSessions{db: db, updates: make(map[string]*liveUpdate), sessions: make(map[string]sessionFields), removed: make(map[string]struct{}), removedProjects: make(map[string]struct{}), read: func(ctx context.Context, skeleton sessionFields) (sessionFields, error) {
 		if db == nil {
 			return nil, errors.New("session database is unavailable")
 		}
@@ -78,6 +79,9 @@ func (s *LiveSessions) Put(session map[string]json.RawMessage) error {
 	defer s.mu.Unlock()
 	if _, removed := s.removed[id]; removed {
 		return ErrSessionRemoved
+	}
+	if _, removed := s.removedProjects[jsonString(copy["project_id"])]; removed {
+		return ErrSessionWriteConflict
 	}
 	if update := s.updates[id]; update != nil && update.dirty {
 		return ErrSessionWriteConflict

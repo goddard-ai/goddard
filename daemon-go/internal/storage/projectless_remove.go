@@ -95,6 +95,30 @@ func isStrictDescendant(base, path string) bool {
 	return ok && rel != "."
 }
 
+// isProjectlessPath mirrors the protocol's classification, which includes
+// managed roots even though RemoveWorkspace refuses to trash the roots.
+func (s *ProjectlessStore) isProjectlessPath(path string) bool {
+	if s == nil || !filepath.IsAbs(s.root) || !filepath.IsAbs(path) || containsParentComponent(path) {
+		return false
+	}
+	root, path := filepath.Clean(s.root), filepath.Clean(path)
+	home := filepath.Dir(root)
+	legacy := filepath.Join(filepath.Dir(home), ".waku")
+	if _, ok := pathWithin(root, path); ok {
+		return true
+	}
+	if _, ok := pathWithin(filepath.Join(legacy, "projects"), path); ok {
+		return true
+	}
+	for _, base := range []string{home, legacy} {
+		rel, ok := pathWithin(base, path)
+		if ok && (rel == "." || projectlessDate(strings.Split(rel, string(filepath.Separator))[0])) {
+			return true
+		}
+	}
+	return false
+}
+
 // RemoveWorkspace removes the internal ZIP first, then moves the real live
 // directory to Trash. A missing live directory is successful and idempotent.
 func (s *ProjectlessStore) RemoveWorkspace(path string) error {

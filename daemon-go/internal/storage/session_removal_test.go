@@ -140,6 +140,15 @@ func TestSessionRemovalAtomicTreeAndMembershipFence(t *testing.T) {
 		_, _ = conn.ExecContext(ctx, "ROLLBACK")
 		t.Fatalf("membership changed during deletion: %v", err)
 	}
+	moved := cloneSession(sibling)
+	moved["project_id"] = json.RawMessage(`"00000000-0000-4000-8000-000000000099"`)
+	movedColumns := columns
+	movedColumns.SideChatOf = nil
+	movedColumns.ProjectID = "00000000-0000-4000-8000-000000000099"
+	if err = live.StageSessionUpdate(sibling, moved, movedColumns); !errors.Is(err, ErrSessionWriteConflict) {
+		_, _ = conn.ExecContext(ctx, "ROLLBACK")
+		t.Fatalf("project membership changed during deletion: %v", err)
+	}
 	stalePut := make(chan error, 1)
 	go func() { stalePut <- live.Put(plan.snapshots[0]) }()
 	if _, err = conn.ExecContext(ctx, "COMMIT"); err != nil {
@@ -185,4 +194,99 @@ func TestSessionRemovalAtomicTreeAndMembershipFence(t *testing.T) {
 		t.Fatalf("missing task revived: %v", err)
 	}
 
+}
+
+func TestProjectlessProjectRemovalIsAtomicAndKeepsSharedProjects(t *testing.T) {
+	ctx := context.Background()
+	db, conn := sqliteConn(t, filepath.Join(t.TempDir(), "app.db"))
+	defer db.Close()
+	defer conn.Close()
+	if _, err := ApplyMigrations(ctx, conn, repositoryMigrations(t)); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(t.TempDir(), ".goddard", "projects")
+	path := filepath.Join(root, "2026-12-16", "task")
+	const projectID = "00000000-0000-4000-8000-000000000002"
+	ids := []string{"00000000-0000-4000-8000-000000000011", "00000000-0000-4000-8000-000000000012"}
+	if _, err := conn.ExecContext(ctx, `INSERT INTO projects(id,name,path,position,created_at) VALUES(?,?,?,0,1)`, projectID, "No project", path); err != nil {
+		t.Fatal(err)
+	}
+	live := NewLiveSessions(db)
+	live.ReplaceProjects([]Project{{ID: projectID, Name: "No project", Path: path}})
+	for _, id := range ids {
+		columns := SessionColumns{ID: id, ProjectID: projectID, Title: "task", Provider: "codex", Status: "idle", CreatedAt: 1, UpdatedAt: 2}
+		projection, err := ProjectSession(columns)
+		if err != nil {
+			t.Fatal(err)
+		}
+		encoded, err := json.Marshal(projection)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var skeleton sessionFields
+		if err := json.Unmarshal(encoded, &skeleton); err != nil {
+			t.Fatal(err)
+		}
+		full := cloneSession(skeleton)
+		delete(full, "detail_loaded")
+		insert, err := PrepareIndexedNewSessionWrite(columns, full)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+			t.Fatal(err)
+		}
+		if err := insert.Write(ctx, conn); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+			t.Fatal(err)
+		}
+		if err := live.Put(skeleton); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store := NewProjectlessStore(root)
+	first, err := live.BeginSessionRemoval(ctx, ids[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := live.CommitSessionRemovalWithProjectless(ctx, first, store); err != nil || got != "" {
+		t.Fatalf("shared project removed: %q %v", got, err)
+	}
+	second, err := live.BeginSessionRemoval(ctx, ids[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, `CREATE TRIGGER reject_project_delete BEFORE DELETE ON projects BEGIN SELECT RAISE(ABORT,'injected'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := live.CommitSessionRemovalWithProjectless(ctx, second, store); err == nil || got != "" {
+		t.Fatalf("failed transaction exposed workspace: %q %v", got, err)
+	}
+	var count int
+	if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM sessions WHERE id=?`, ids[1]).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("session did not roll back: %d %v", count, err)
+	}
+	projects, _ := live.CatalogSnapshot()
+	if len(projects) != 1 {
+		t.Fatal("live project did not roll back")
+	}
+	if _, err := conn.ExecContext(ctx, `DROP TRIGGER reject_project_delete`); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := live.CommitSessionRemovalWithProjectless(ctx, second, store); err != nil || got != path {
+		t.Fatalf("last removal: %q %v", got, err)
+	}
+	if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM projects WHERE id=?`, projectID).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("project persisted: %d %v", count, err)
+	}
+	projects, _ = live.CatalogSnapshot()
+	if len(projects) != 0 {
+		t.Fatal("project still in live catalog")
+	}
+	stale := sessionFields{"id": json.RawMessage(`"00000000-0000-4000-8000-000000000013"`), "project_id": json.RawMessage(`"` + projectID + `"`)}
+	if err := live.Put(stale); !errors.Is(err, ErrSessionWriteConflict) {
+		t.Fatalf("task admitted into removed project: %v", err)
+	}
 }

@@ -33,6 +33,8 @@ func (s *LiveSessions) ReplaceProjects(projects []Project) {
 	for i, project := range projects {
 		copy[i] = cloneProject(project)
 	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.projects = copy

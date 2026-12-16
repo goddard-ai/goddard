@@ -125,8 +125,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		}
 	}
 	var projectless *string
+	var projectlessStore *storage.ProjectlessStore
 	if *projectlessRoot != "" {
 		projectless = projectlessRoot
+		projectlessStore = storage.NewProjectlessStore(*projectlessRoot)
 	}
 	// A marked fixture explicitly has no Boss state.
 	boss := func(context.Context) (backend.BossCatalogView, error) { return backend.BossCatalogView{}, nil }
@@ -164,7 +166,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if *runtimeRoot != "" {
 		manager := storage.NewStableRuntimeManager(live, &runtimeipc.ControllerRegistry{})
 		stableBackend := &backend.StableRuntimeBackend{
-			Hub: hub, Sessions: live, Scratch: scratchStore, Plans: planStore, Fallback: drafts,
+			Hub: hub, Sessions: live, Scratch: scratchStore, Plans: planStore, Projectless: projectlessStore, Fallback: drafts,
 			Start: &backend.StableStartConfig{
 				Manager: manager, Root: *runtimeRoot, Credential: runtimeCredential,
 				Hello: runtimeipc.CurrentHello(), Context: runtimeCtx,

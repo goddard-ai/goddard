@@ -111,8 +111,16 @@ func (b *StableRuntimeBackend) RemoveSessionTreeAndDetachRuntimes(ctx context.Co
 		return err
 	}
 	ids := append(plan.IDs(), task)
-	if err := b.RetireRuntimeSet(ids, func() error { return b.Sessions.CommitSessionRemoval(ctx, plan) }); err != nil {
+	var workspace string
+	if err := b.RetireRuntimeSet(ids, func() error {
+		var err error
+		workspace, err = b.Sessions.CommitSessionRemovalWithProjectless(ctx, plan, b.Projectless)
 		return err
+	}); err != nil {
+		return err
+	}
+	if workspace != "" {
+		_ = b.Projectless.RemoveWorkspace(workspace)
 	}
 	if b.Scratch != nil {
 		_ = b.Scratch.Drop(ids)

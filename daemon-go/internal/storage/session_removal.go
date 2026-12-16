@@ -19,6 +19,11 @@ type SessionRemoval struct {
 	snapshots []map[string]json.RawMessage
 }
 
+type projectlessRemoval struct {
+	store   *ProjectlessStore
+	project Project
+}
+
 // IDs returns a detached ordered list, with the parent before its descendants.
 func (p *SessionRemoval) IDs() []string {
 	result := make([]string, 0, len(p.snapshots))
@@ -110,7 +115,24 @@ func (s *LiveSessions) CommitSessionRemoval(ctx context.Context, plan *SessionRe
 		s.removed[plan.root] = struct{}{}
 		return nil
 	}
-	return s.applySessionChangesWithTree(ctx, nil, plan.snapshots, nil, plan.root, false)
+	return s.applySessionChangesWithTree(ctx, nil, plan.snapshots, nil, plan.root, false, nil)
+}
+
+// CommitSessionRemovalWithProjectless also removes an unreferenced projectless
+// project in the same transaction. It returns the path for best-effort Trash
+// cleanup only after the transaction has committed.
+func (s *LiveSessions) CommitSessionRemovalWithProjectless(ctx context.Context, plan *SessionRemoval, store *ProjectlessStore) (string, error) {
+	if plan == nil {
+		return "", errors.New("session removal plan is required")
+	}
+	if len(plan.snapshots) == 0 || store == nil {
+		return "", s.CommitSessionRemoval(ctx, plan)
+	}
+	removal := &projectlessRemoval{store: store}
+	if err := s.applySessionChangesWithTree(ctx, nil, plan.snapshots, nil, plan.root, false, removal); err != nil {
+		return "", err
+	}
+	return removal.project.Path, nil
 }
 
 // SessionRemoved reports whether a task was removed during this process. The
