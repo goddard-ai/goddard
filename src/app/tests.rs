@@ -9196,6 +9196,8 @@ mod live_employee_approvals {
 
     struct FakeDaemon {
         address: String,
+        stopping: Arc<AtomicBool>,
+        listener_thread: Option<std::thread::JoinHandle<()>>,
         commands: Arc<Mutex<Vec<RecordedCommand>>>,
         sockets: Arc<Mutex<Vec<Arc<Mutex<tungstenite::WebSocket<std::net::TcpStream>>>>>>,
         sessions: Arc<Mutex<Vec<AgentSession>>>,
@@ -9224,8 +9226,11 @@ mod live_employee_approvals {
         ) -> Self {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let address = listener.local_addr().unwrap().to_string();
-            let daemon = Self {
+            listener.set_nonblocking(true).unwrap();
+            let mut daemon = Self {
                 address,
+                stopping: Arc::new(AtomicBool::new(false)),
+                listener_thread: None,
                 commands: Arc::new(Mutex::new(Vec::new())),
                 sockets: Arc::new(Mutex::new(Vec::new())),
                 sessions: Arc::new(Mutex::new(sessions)),
@@ -9241,19 +9246,27 @@ mod live_employee_approvals {
             let boss = daemon.boss.clone();
             let response_hook = daemon.response_hook.clone();
             let reject_configured_prompts = daemon.reject_configured_prompts.clone();
-            std::thread::Builder::new()
+            let stopping = daemon.stopping.clone();
+            daemon.listener_thread = Some(std::thread::Builder::new()
                 .name("waku-test-fake-daemon".into())
                 .spawn(move || {
-                    for stream in listener.incoming() {
-                        let Ok(stream) = stream else {
-                            break;
+                    while !stopping.load(Ordering::Acquire) {
+                        let stream = match listener.accept() {
+                            Ok((stream, _)) => stream,
+                            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                                std::thread::sleep(Duration::from_millis(10));
+                                continue;
+                            }
+                            Err(_) => break,
                         };
+                        // Accepted sockets inherit nonblocking mode on some hosts.
+                        stream.set_nonblocking(false).unwrap();
+                        // Bound a client that connects but never finishes its handshake.
+                        stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
                         let Ok(mut socket) = tungstenite::accept(stream) else {
                             continue;
                         };
-                        // The accept above must finish its blocking read
-                        // before the timeout exists, or a slow client
-                        // handshake resets the connection.
+                        // Use a short read timeout only after the handshake.
                         socket
                             .get_mut()
                             .set_read_timeout(Some(Duration::from_millis(20)))
@@ -9371,7 +9384,7 @@ mod live_employee_approvals {
                             .ok();
                     }
                 })
-                .ok();
+                .expect("start fake daemon listener"));
             daemon
         }
 
@@ -9423,6 +9436,28 @@ mod live_employee_approvals {
                 })
                 .collect()
         }
+    }
+
+    impl Drop for FakeDaemon {
+        fn drop(&mut self) {
+            self.stopping.store(true, Ordering::Release);
+            if let Some(thread) = self.listener_thread.take() {
+                let _ = thread.join();
+            }
+            for socket in self.sockets.lock().iter() {
+                let _ = socket.lock().get_ref().shutdown(std::net::Shutdown::Both);
+            }
+        }
+    }
+
+    #[test]
+    fn fake_daemon_releases_its_listener_on_drop() {
+        let directory = std::env::temp_dir();
+        let project = Project::from_path(directory.clone());
+        let daemon = FakeDaemon::start(directory, project, Vec::new(), boss_state(None, Vec::new()));
+        let address = daemon.address.clone();
+        drop(daemon);
+        TcpListener::bind(address).unwrap();
     }
 
     fn response_payload(
