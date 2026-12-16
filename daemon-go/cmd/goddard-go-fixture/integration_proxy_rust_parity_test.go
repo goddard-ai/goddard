@@ -33,6 +33,11 @@ func TestIntegrationProxyMatchesRust(t *testing.T) {
 	}))
 	defer upstream.Close()
 	root, _ := prepareFixture(t)
+	initialProvider := []byte(`{"other":{"keep":true},"mcpServers":{"custom":{"command":"keep"},"goddard_old":{"command":"old"}}}`)
+	if err := os.WriteFile(filepath.Join(root, ".claude.json"), initialProvider, 0600); err != nil {
+		t.Fatal(err)
+	}
+
 	config := map[string]any{"integrations_enabled": true, "integrations_proxy_token": "synthetic-master", "mcp_servers": []any{map[string]any{"id": "synthetic", "transport": "http", "url": upstream.URL, "headers": map[string]string{"Authorization": "Bearer synthetic-upstream"}, "providers": []string{"claude"}}}}
 	data, err := json.Marshal(config)
 	if err != nil {
@@ -63,6 +68,29 @@ func TestIntegrationProxyMatchesRust(t *testing.T) {
 	}
 	if json.Unmarshal(file, &provider) != nil {
 		t.Fatal("invalid isolated provider config")
+	}
+	var rustDocument map[string]json.RawMessage
+	if json.Unmarshal(file, &rustDocument) != nil {
+		t.Fatal("invalid Rust provider document")
+	}
+	var rustServers map[string]json.RawMessage
+	if json.Unmarshal(rustDocument["mcpServers"], &rustServers) != nil || rustServers["goddard_synthetic"] == nil {
+		t.Fatal("Rust managed entry missing")
+	}
+	goProviderPath := filepath.Join(root, "synthetic-go-provider.json")
+	if err := os.WriteFile(goProviderPath, initialProvider, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := integrations.SyncJSONProviderConfig(goProviderPath, []string{"mcpServers"}, map[string]json.RawMessage{"goddard_synthetic": rustServers["goddard_synthetic"]}); err != nil {
+		t.Fatal(err)
+	}
+	goFile, err := os.ReadFile(goProviderPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rustJSON, goJSON any
+	if json.Unmarshal(file, &rustJSON) != nil || json.Unmarshal(goFile, &goJSON) != nil || !reflect.DeepEqual(rustJSON, goJSON) {
+		t.Fatal("Rust and Go provider config merges differ")
 	}
 	endpoint := provider.Servers["goddard_synthetic"].URL
 	parsed, err := url.Parse(endpoint)
