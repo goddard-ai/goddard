@@ -122,6 +122,26 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 			if codex.kind == "ignore" {
 				continue
 			}
+			if codex.kind == "title" {
+				emit("autoTitleUpdated", codex.title, true)
+				var prompt bool
+				_ = json.Unmarshal(candidate["auto_title_is_prompt"], &prompt)
+				display := "New task"
+				if columns.AutoTitle != nil && strings.TrimSpace(*columns.AutoTitle) != "" {
+					display = *columns.AutoTitle
+				}
+				if (columns.Title == "New task" || strings.TrimSpace(columns.Title) == "") && (display == "New task" || prompt) && codex.title != nil {
+					title := stripInjectedPromptBlocks(*codex.title)
+					if title != "" && title != "New task" {
+						columns.AutoTitle = &title
+						candidate["auto_title"], _ = json.Marshal(title)
+						delete(candidate, "auto_title_is_prompt")
+					}
+				}
+				columns.UpdatedAt = nowSeconds
+				candidate["updated_at"], _ = json.Marshal(nowSeconds)
+				continue
+			}
 			if codex.kind == "background" {
 				emit("backgroundWork", codex.background, false)
 				continue

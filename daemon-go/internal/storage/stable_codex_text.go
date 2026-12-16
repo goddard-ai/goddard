@@ -16,6 +16,7 @@ type codexDelta struct {
 	command    json.RawMessage
 	complete   bool
 	background map[string]any
+	title      *string
 }
 
 // projectCodexText handles the native stream shapes whose full transcript
@@ -37,6 +38,25 @@ func projectCodexText(raw json.RawMessage, state *StableProjectionState) (codexD
 	// native projector produces no driver event for it.
 	if method == "serverRequest/resolved" {
 		out.kind = "ignore"
+		return out, nil
+	}
+	if method == "thread/name/updated" {
+		params, err := strictFields(fields["params"], "threadId", "threadName")
+		if err != nil {
+			return out, errors.New("invalid Codex title notification")
+		}
+		var thread *string
+		if json.Unmarshal(params["threadId"], &thread) != nil {
+			thread = nil
+		}
+		if (thread == nil) != (state.CodexThread == nil) || (thread != nil && *thread != *state.CodexThread) {
+			out.kind = "ignore"
+			return out, nil
+		}
+		if json.Unmarshal(params["threadName"], &out.title) != nil {
+			out.title = nil
+		}
+		out.kind = "title"
 		return out, nil
 	}
 	if method == "thread/tokenUsage/updated" {

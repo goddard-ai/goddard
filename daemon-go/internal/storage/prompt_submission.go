@@ -291,6 +291,20 @@ func projectPromptSubmission(columns SessionColumns, session map[string]json.Raw
 }
 
 func promptTitle(input string) string {
+	cleaned := stripInjectedPromptBlocks(input)
+	words := strings.Fields(cleaned)
+	if len(words) > 7 {
+		words = words[:7]
+	}
+	title := strings.Join(words, " ")
+	runes := []rune(title)
+	if len(runes) > 54 {
+		title = string(runes[:53]) + "…"
+	}
+	return title
+}
+
+func stripInjectedPromptBlocks(input string) string {
 	cleaned := input
 	for {
 		before := len(cleaned)
@@ -315,16 +329,7 @@ func promptTitle(input string) string {
 			break
 		}
 	}
-	words := strings.Fields(cleaned)
-	if len(words) > 7 {
-		words = words[:7]
-	}
-	title := strings.Join(words, " ")
-	runes := []rune(title)
-	if len(runes) > 54 {
-		title = string(runes[:53]) + "…"
-	}
-	return title
+	return strings.TrimSpace(cleaned)
 }
 
 func promptAttachmentBody(body string, attachments []map[string]any) string {
