@@ -192,8 +192,11 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 	}()
 	select {
 	case result := <-completed:
-		t.Fatalf("accepted settings returned before activation: %+v", result)
-	case <-time.After(100 * time.Millisecond):
+		if payload, ok := result["outcome"].(map[string]any)["payload"].(map[string]any); !ok || payload["applied"] != true {
+			t.Fatalf("accepted options: %+v", result)
+		}
+	case <-ctx.Done():
+		t.Fatal("accepted settings did not return before activation")
 	}
 	var configIntents int
 	deadline = time.Now().Add(3 * time.Second)
@@ -213,17 +216,6 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 	}
 	{
 		inject(map[string]any{"kind": "configActivated", "revision": 2, "boundary": "immediate", "effective": map[string]any{"provider": provider, "model": "changed-model", "effort": "high", "options": map[string]any{"codexThreadId": "thread-1"}}})
-		select {
-		case result := <-completed:
-			if payload, ok := result["outcome"].(map[string]any)["payload"].(map[string]any); !ok || payload["applied"] != true {
-				t.Fatalf("activated options: %+v", result)
-			}
-		case <-ctx.Done():
-			t.Fatal("pending settings did not observe activation")
-		}
-		if err = db.QueryRowContext(ctx, `SELECT count(*) FROM go_stable_config_intents WHERE task_id=? AND revision=2 AND resolved=1`, fixtureID).Scan(&configIntents); err != nil || configIntents != 1 {
-			t.Fatalf("resolved configuration intent: %d %v", configIntents, err)
-		}
 		sawActivation := false
 		for _, item := range observed {
 			event, _ := item["event"].(map[string]any)
@@ -240,6 +232,13 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 				event, _ := item["event"].(map[string]any)
 				sawActivation = event["kind"] == "configActivated"
 			}
+		}
+		confirmed = send("00000000-0000-4000-8000-000000000094", runtime, map[string]any{"type": "applyOptions", "options": map[string]any{"mode": "ask", "model": "changed-model"}})
+		if payload, ok := confirmed["outcome"].(map[string]any)["payload"].(map[string]any); !ok || payload["applied"] != true {
+			t.Fatalf("activated options: %+v", confirmed)
+		}
+		if err = db.QueryRowContext(ctx, `SELECT count(*) FROM go_stable_config_intents WHERE task_id=? AND revision=2 AND resolved=1 AND activation_verified=1`, fixtureID).Scan(&configIntents); err != nil || configIntents != 1 {
+			t.Fatalf("resolved configuration intent: %d %v", configIntents, err)
 		}
 	}
 	var hostSession string

@@ -89,8 +89,14 @@ func TestStableConfigurationIntentsFenceUncertainDelivery(t *testing.T) {
 	if err != nil || resolved {
 		t.Fatalf("accepted receipt: resolved=%v err=%v", resolved, err)
 	}
-	if err = ensureNoAmbiguousStableIntents(ctx, conn, row.SessionID, &row); err == nil {
-		t.Fatal("accepted configuration was not fenced before activation")
+	if err = ensureNoAmbiguousStableIntents(ctx, conn, row.SessionID, &row); err != nil {
+		t.Fatalf("same owner could not continue after acceptance: %v", err)
+	}
+	if err = ensureNoAmbiguousStableIntents(ctx, conn, row.SessionID, nil); err == nil {
+		t.Fatal("accepted configuration permitted a replacement owner")
+	}
+	if err = ensureNoUnresolvedStableConfig(ctx, conn, row.SessionID); err == nil {
+		t.Fatal("accepted configuration was resolved before activation")
 	}
 	submission := StableSubmission{MessageID: "00000000-0000-4000-8000-000000000010", ProductTurnID: "00000000-0000-4000-8000-000000000011", DeliveryID: "00000000-0000-4000-8000-000000000012", RuntimeTurnID: "00000000-0000-4000-8000-000000000013", PermitCommandID: "00000000-0000-4000-8000-000000000014", SubmitCommandID: command, Input: "test"}
 	if err = insertStableSubmissionIntent(ctx, conn, row, submission); err == nil {

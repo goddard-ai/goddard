@@ -323,7 +323,7 @@ func ensureNoAmbiguousStableIntents(ctx context.Context, conn *sql.Conn, taskID 
 }
 
 func ensureNoAmbiguousStableIntentsExcept(ctx context.Context, conn *sql.Conn, taskID string, current *StableLink, except string) error {
-	if err := ensureNoUnresolvedStableConfig(ctx, conn, taskID); err != nil {
+	if err := ensureNoAmbiguousStableConfig(ctx, conn, taskID, current); err != nil {
 		return err
 	}
 	return ensureNoAmbiguousStableSubmissionsExcept(ctx, conn, taskID, current, except)

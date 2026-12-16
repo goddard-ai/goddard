@@ -191,7 +191,6 @@ func TestStablePromptWebSocketThroughRustRuntime(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	inject(map[string]any{"kind": "configActivated", "revision": 1, "boundary": "immediate", "effective": map[string]any{"provider": "devin", "options": nil}})
 	eventSeen, responseSeen := false, false
 	for !eventSeen || !responseSeen {
 		var item map[string]any
@@ -222,6 +221,7 @@ func TestStablePromptWebSocketThroughRustRuntime(t *testing.T) {
 			t.Fatalf("unexpected message: %+v", item)
 		}
 	}
+	inject(map[string]any{"kind": "configActivated", "revision": 1, "boundary": "immediate", "effective": map[string]any{"provider": "devin", "options": nil}})
 	hidden, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/v1", nil)
 	if err != nil {
 		t.Fatal(err)

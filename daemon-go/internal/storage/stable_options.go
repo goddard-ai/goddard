@@ -263,8 +263,11 @@ func (a *ManagedStableAttachment) beginStableOptions(ctx context.Context, opts S
 	if json.Unmarshal(receipt.Disposition, &disposition) != nil {
 		return false, errors.New("invalid runtime configuration receipt")
 	}
+	if disposition.State == "providerAccepted" || (disposition.State == "terminal" && disposition.Outcome.Kind == "completed") {
+		return true, nil
+	}
 	if !resolved {
-		if disposition.State == "uncertain" || disposition.State == "providerAccepted" || (disposition.State == "terminal" && disposition.Outcome.Kind == "completed") {
+		if disposition.State == "uncertain" {
 			return false, &stableConfigurationWait{revision: revision, commandID: commandID}
 		}
 		attachment.stopped = true

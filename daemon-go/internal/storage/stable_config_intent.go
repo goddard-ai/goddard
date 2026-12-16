@@ -186,6 +186,33 @@ func ensureNoUnresolvedStableConfig(ctx context.Context, conn *sql.Conn, task st
 	return nil
 }
 
+// An accepted command may be followed by work on the same runtime, matching
+// the Rust driver. It is still unresolved for rollback and owner replacement.
+func ensureNoAmbiguousStableConfig(ctx context.Context, conn *sql.Conn, task string, current *StableLink) error {
+	intents, err := listUnresolvedStableConfigs(ctx, conn, task)
+	if err != nil {
+		return err
+	}
+	for _, intent := range intents {
+		if current == nil || intent.Instance != current.RuntimeInstance || intent.Session != current.RuntimeSessionID || intent.Generation != current.Generation || intent.Receipt == nil {
+			return errors.New("earlier runtime configuration requires reconciliation")
+		}
+		fields, err := strictFields(intent.Receipt.Disposition, "state", "outcome")
+		if err != nil {
+			return errors.New("earlier runtime configuration requires reconciliation")
+		}
+		state := jsonString(fields["state"])
+		if state == "providerAccepted" {
+			continue
+		}
+		outcome, err := strictFields(fields["outcome"], "kind")
+		if state != "terminal" || err != nil || jsonString(outcome["kind"]) != "completed" {
+			return errors.New("earlier runtime configuration requires reconciliation")
+		}
+	}
+	return nil
+}
+
 func lastStableConfigRevision(ctx context.Context, conn *sql.Conn, row StableLink) (uint64, error) {
 	if _, err := conn.ExecContext(ctx, stableConfigIntentSchema); err != nil {
 		return 0, err

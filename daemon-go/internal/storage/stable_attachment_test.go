@@ -381,7 +381,7 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 		t.Fatalf("configuration returned before activation replay: %+v", result)
 	case <-time.After(100 * time.Millisecond):
 	}
-	if err = ensureNoAmbiguousStableIntents(ctx, conn, columns.ID, link); err == nil {
+	if err = ensureNoUnresolvedStableConfig(ctx, conn, columns.ID); err == nil {
 		t.Fatal("unreplayed activation cleared the configuration fence")
 	}
 	if _, err = second.Poll(ctx, 100, 1, 1000, newID); err != nil {
@@ -449,7 +449,7 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = ensureNoAmbiguousStableIntents(ctx, conn, columns.ID, link); err == nil {
+	if err = ensureNoUnresolvedStableConfig(ctx, conn, columns.ID); err == nil {
 		t.Fatal("accepted configuration cleared the fence before activation")
 	}
 	checkConfig, err := owner.OpenStream(ctx)
