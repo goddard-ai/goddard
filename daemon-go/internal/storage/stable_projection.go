@@ -122,6 +122,10 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 			if codex.kind == "ignore" {
 				continue
 			}
+			if codex.kind == "error" {
+				body["kind"] = json.RawMessage(`"providerFailed"`)
+				body["detail"], _ = json.Marshal(codex.text)
+			}
 			if codex.kind == "planUsage" {
 				emit("planUsageUpdated", codex.planUsage, true)
 				continue
@@ -616,7 +620,11 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 				}
 				message = fmt.Sprintf("the runtime dropped an oversized provider message (Oversize, %d bytes)", *size)
 			}
-			emit("error", message, true)
+			if codex.localizedError {
+				emit("localizedError", map[string]any{"message": message, "i18n": map[string]any{"key": "errors.codex_thread_active_writer"}}, true)
+			} else {
+				emit("error", message, true)
+			}
 			id, err := newMessageID()
 			if err != nil {
 				return columns, nil, err

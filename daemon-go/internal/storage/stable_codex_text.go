@@ -8,17 +8,18 @@ import (
 )
 
 type codexDelta struct {
-	kind, text string
-	boundary   bool
-	tokens     *uint64
-	window     *uint64
-	activity   map[string]any
-	command    json.RawMessage
-	complete   bool
-	background map[string]any
-	title      *string
-	planUsage  map[string]any
-	goal       map[string]any
+	kind, text     string
+	boundary       bool
+	tokens         *uint64
+	window         *uint64
+	activity       map[string]any
+	command        json.RawMessage
+	complete       bool
+	background     map[string]any
+	title          *string
+	planUsage      map[string]any
+	goal           map[string]any
+	localizedError bool
 }
 
 // projectCodexText handles the native stream shapes whose full transcript
@@ -36,6 +37,9 @@ func projectCodexText(raw json.RawMessage, state *StableProjectionState) (codexD
 		return out, errors.New("unsupported Codex native request event")
 	}
 	method := jsonString(fields["method"])
+	if oneOf(method, "error", "warning", "mcpServer/startupStatus/updated") {
+		return codexDiagnostic(method, fields["params"]), nil
+	}
 	// The host retains this notice as reconciliation evidence. The Rust
 	// native projector produces no driver event for it.
 	if method == "serverRequest/resolved" {

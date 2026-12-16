@@ -320,6 +320,9 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 		native("thread/name/updated", map[string]any{"threadName": "Provider title"})
 		native("thread/goal/updated", map[string]any{"goal": map[string]any{"objective": "Finish task", "status": "active", "tokenBudget": 500}})
 		native("account/rateLimits/updated", map[string]any{"rateLimits": map[string]any{"planType": "plus", "primary": map[string]any{"usedPercent": 37.5, "windowDurationMins": 300, "resetsAt": 12345}}})
+		native("error", map[string]any{"turnId": "native-turn", "error": map[string]any{"message": "retry 1", "additionalDetails": "disconnected"}, "willRetry": true})
+		native("error", map[string]any{"turnId": "native-turn", "error": map[string]any{"message": "retry 2", "additionalDetails": "disconnected"}, "willRetry": true})
+		native("warning", map[string]any{"message": "Transport fallback"})
 		native("thread/tokenUsage/updated", map[string]any{"tokenUsage": map[string]any{"last": map[string]any{"totalTokens": 321}}})
 		native("thread/tokenUsage/updated", map[string]any{"tokenUsage": map[string]any{"modelContextWindow": 4096}})
 		tool := map[string]any{"id": "mcp-1", "type": "mcpToolCall", "server": "desktop", "tool": "js", "arguments": map[string]any{"title": "List apps", "code": "list()"}}
@@ -349,12 +352,13 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 		native("item/agentMessage/delta", map[string]any{"turnId": "native-turn", "itemId": "b", "delta": "te\ue202r1\ue201"})
 		native("item/reasoning/textDelta", map[string]any{"turnId": "native-turn", "itemId": "r", "contentIndex": 0, "delta": "first"})
 		native("item/reasoning/textDelta", map[string]any{"turnId": "native-turn", "itemId": "r", "contentIndex": 1, "delta": "second"})
+		native("error", map[string]any{"message": "stream closed", "willRetry": false})
 		inject(map[string]any{"kind": "turnCompleted", "turnId": hostTurn, "result": map[string]any{"status": "done"}})
 		var textParts, reasoningParts []string
 		starts := 0
 		usages := 0
 		activities := 0
-		commands, background, changes, patches, patchBackground, searches, titles, planUsage, goals := 0, 0, 0, 0, 0, 0, 0, 0, 0
+		commands, background, changes, patches, patchBackground, searches, titles, planUsage, goals, retries, warnings, errorsSeen := 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
 		for {
 			var event map[string]any
 			if err = client.ReadJSON(&event); err != nil {
@@ -383,6 +387,11 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 				payload := wire["payload"].(map[string]any)
 				if payload["objective"] != "Finish task" || payload["status"] != "active" || payload["tokenBudget"] != float64(500) {
 					t.Fatalf("provider goal: %+v", wire)
+				}
+			case "error":
+				errorsSeen++
+				if wire["payload"] != "stream closed" {
+					t.Fatalf("terminal error: %+v", wire)
 				}
 			case "planUsageUpdated":
 				planUsage++
@@ -423,6 +432,16 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 					if payload["kind"] != "search" || payload["title"] != "Search for cats" || payload["display_target"] != "cats" || payload["complete"] != (searches == 2) {
 						t.Fatalf("search activity: %+v", wire)
 					}
+				} else if payload["source_id"] == "codex-retry:native-turn" {
+					retries++
+					if payload["complete"] != false || payload["detail"] != fmt.Sprintf("retry %d: disconnected", retries) {
+						t.Fatalf("retry activity: %+v", wire)
+					}
+				} else if payload["source_id"] == "codex-warning:thread-1" {
+					warnings++
+					if payload["title"] != "Transport fallback" || payload["complete"] != true {
+						t.Fatalf("warning activity: %+v", wire)
+					}
 				} else {
 					t.Fatalf("unexpected activity: %+v", wire)
 				}
@@ -447,7 +466,7 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 			case "reasoningDelta":
 				reasoningParts = append(reasoningParts, wire["payload"].(string))
 			case "turnFinished":
-				if starts != 1 || usages != 2 || activities != 2 || commands != 2 || changes != 2 || patches != 2 || patchBackground != 2 || background != 3 || searches != 2 || titles != 1 || planUsage != 1 || goals != 1 || strings.Join(textParts, "") != "alpha\n\nbeta [1](https://example.test/cats)" || strings.Join(reasoningParts, "") != "first\n\nsecond" {
+				if starts != 1 || usages != 2 || activities != 2 || commands != 2 || changes != 2 || patches != 2 || patchBackground != 2 || background != 3 || searches != 2 || titles != 1 || planUsage != 1 || goals != 1 || retries != 2 || warnings != 1 || errorsSeen != 1 || strings.Join(textParts, "") != "alpha\n\nbeta [1](https://example.test/cats)" || strings.Join(reasoningParts, "") != "first\n\nsecond" {
 					t.Fatalf("native stream: starts=%d usages=%d activities=%d commands=%d changes=%d patches=%d patchBackground=%d background=%d searches=%d text=%q reasoning=%q", starts, usages, activities, commands, changes, patches, patchBackground, background, searches, textParts, reasoningParts)
 				}
 				var count int
@@ -481,6 +500,12 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 				}
 				if strings.Count(detail, `"source_id":"search-1"`) != 1 {
 					t.Fatalf("persisted search activity: %s", detail)
+				}
+				if strings.Count(detail, `"source_id":"codex-retry:native-turn"`) != 1 || !strings.Contains(detail, `"detail":"retry 2: disconnected"`) {
+					t.Fatalf("persisted retry activity: %s", detail)
+				}
+				if err = db.QueryRowContext(ctx, `SELECT count(*) FROM messages WHERE session_id=? AND content=?`, fixtureID, "stream closed").Scan(&count); err != nil || count != 1 {
+					t.Fatalf("persisted terminal error: count=%d %v", count, err)
 				}
 				goto codexFinished
 			}
