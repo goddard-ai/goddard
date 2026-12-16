@@ -27,6 +27,7 @@ test.skipIf(!executable)('desktop client persists a project and prepared task ac
       const child = spawn(executable!, [
         '--fixture-dir', root, '--migration-dir', migrations, '--default-cwd', root,
         '--bind', '127.0.0.1:0', '--parent-pid', String(process.pid),
+        '--partial-provider-probe',
         ...allowedOrigins.flatMap((origin) => ['--allow-origin', origin]),
       ], {
         env: { HOME: root, PATH: process.env.PATH, GODDARD_DAEMON_TOKEN: token },
@@ -86,6 +87,17 @@ test.skipIf(!executable)('desktop client persists a project and prepared task ac
     const first = await client.request({ type: 'loadTaskState' })
     expect(first.type).toBe('taskState')
     if (first.type === 'taskState') expect(first.sessions).toEqual([])
+    const probe = await client.request({
+      type: 'probeProvider', provider: 'codex', binaryOverride: executable!,
+      discoverModels: false, probeVersion: false,
+    })
+    expect(probe.type).toBe('providerProbe')
+    if (probe.type === 'providerProbe') {
+      expect(probe.probe.installed).toBe(true)
+      expect(probe.probe.path).toBe(executable)
+      expect(probe.probe.models[0]?.id).toBe('gpt-5.6-sol')
+      expect(probe.version).toBeNull()
+    }
     const project = await addProject(client, root)
     const prepared = prepareNewTask(newTask(project.id), 'A persisted desktop prompt')
     await activateNewTask(client, prepared)

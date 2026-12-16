@@ -23,6 +23,7 @@ import (
 	"github.com/goddard-ai/goddard/daemon-go/internal/backend"
 	"github.com/goddard-ai/goddard/daemon-go/internal/boss"
 	"github.com/goddard-ai/goddard/daemon-go/internal/integrations"
+	"github.com/goddard-ai/goddard/daemon-go/internal/providers"
 	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
@@ -77,6 +78,7 @@ func runWithDependencies(ctx context.Context, args []string, stdout, stderr io.W
 	runtimeBinary := flags.String("runtime-host-bin", "", "optional fixture runtime host binary")
 	draftsEnabled := flags.Bool("composer-drafts-enabled", true, "enable the fixture composer drafts experiment")
 	partialSettings := flags.Bool("partial-settings", false, "enable the isolated partial settings service")
+	partialProviderProbe := flags.Bool("partial-provider-probe", false, "enable isolated cached provider probes for absolute overrides")
 	integrationProxy := flags.Bool("integration-proxy", false, "enable the isolated experimental integration proxy")
 	providerFiles := flags.Bool("integration-json-provider-files", false, "write isolated fixture provider JSON files at startup")
 	integrationOAuth := flags.Bool("integration-oauth", false, "enable browser authorization in the isolated fixture")
@@ -222,6 +224,9 @@ func runWithDependencies(ctx context.Context, args []string, stdout, stderr io.W
 	blobs := &backend.BlobBackend{Store: storage.NewBlobStore(root), Sweep: func(ctx context.Context) { _ = storage.SweepAssets(ctx, db, root, time.Now()) }, Fallback: attachments}
 	drafts := &backend.ComposerDraftBackend{Store: storage.NewComposerDraftStore(root), Enabled: func(context.Context) bool { return *draftsEnabled }, Fallback: blobs}
 	var fallback transport.RequestBackend = drafts
+	if *partialProviderProbe {
+		fallback = &backend.FixtureProviderProbeBackend{Config: providers.FastProbeConfig{CacheDir: filepath.Join(root, "model-cache"), Translate: fixtureProviderTranslation}, Fallback: fallback}
+	}
 	var settingsOwner *storage.PartialSettingsOwner
 	var settingsBackend *backend.PartialSettingsBackend
 	if *partialSettings {
