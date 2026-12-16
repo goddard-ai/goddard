@@ -561,3 +561,27 @@ func TestStableRecoveredAckFencesReplacedOwner(t *testing.T) {
 		t.Fatalf("replaced owner acknowledged: %v", err)
 	}
 }
+
+func TestStableReattachmentChecksSurvivingLaunchPolicy(t *testing.T) {
+	row := StableLink{RuntimeSessionID: "00000000-0000-4000-8000-000000000005"}
+	for _, tc := range []struct {
+		name, provider, mode, launch string
+		valid                        bool
+	}{
+		{"matching codex", "codex", "ask", `{"approvalPolicy":"untrusted","sandbox":"read-only"}`, true},
+		{"different approval", "codex", "ask", `{"approvalPolicy":"never","sandbox":"read-only"}`, false},
+		{"different sandbox", "codex", "ask", `{"approvalPolicy":"untrusted","sandbox":"danger-full-access"}`, false},
+		{"missing sandbox", "codex", "ask", `{"approvalPolicy":"untrusted"}`, false},
+		{"missing launch", "codex", "ask", `null`, false},
+		{"devin launch", "devin", "ask", `{"cwd":"/work"}`, true},
+		{"devin missing launch", "devin", "ask", `null`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inventory := json.RawMessage(`{"sessions":[{"session":{"sessionId":"` + row.RuntimeSessionID + `"},"launch":` + tc.launch + `}]}`)
+			err := validateStableLaunch(inventory, row, tc.provider, tc.mode)
+			if (err == nil) != tc.valid {
+				t.Fatalf("policy validation: %v", err)
+			}
+		})
+	}
+}

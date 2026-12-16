@@ -53,6 +53,10 @@ func (m *StableRuntimeManager) Reattach(ctx context.Context, taskID, root, crede
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.reattachLocked(ctx, id, root, credential, hello, nil)
+}
+
+func (m *StableRuntimeManager) reattachLocked(ctx context.Context, id, root, credential string, hello runtimeipc.ClientHello, opts *StableAdmissionOptions) (*ManagedStableAttachment, error) {
 	if m.attachments[id] != nil {
 		return nil, errors.New("stable runtime task is already attached")
 	}
@@ -80,7 +84,7 @@ func (m *StableRuntimeManager) Reattach(ctx context.Context, taskID, root, crede
 	if err != nil {
 		return nil, err
 	}
-	attachment, err := m.live.reattachStableRuntime(ctx, stream, owner.Grant().Epoch, *row, true)
+	attachment, err := m.live.reattachStableRuntime(ctx, stream, owner.Grant().Epoch, *row, true, opts)
 	if err != nil {
 		_ = stream.Close()
 		return nil, err
@@ -92,6 +96,42 @@ func (m *StableRuntimeManager) Reattach(ctx context.Context, taskID, root, crede
 	handle := &ManagedStableAttachment{manager: m, taskID: id, stream: stream, attachment: attachment, owner: owner}
 	m.attachments[id] = handle
 	return handle, nil
+}
+
+// StartOrReattach selects the durable link under the manager gate. Existing
+// providers are reconciled and policy-checked; they are never admitted again.
+func (m *StableRuntimeManager) StartOrReattach(ctx context.Context, taskID, attemptID, root, credential string, hello runtimeipc.ClientHello, opts StableAdmissionOptions, now uint64) (*ManagedStableAttachment, bool, error) {
+	if m == nil || m.live == nil || m.live.db == nil || m.controllers == nil {
+		return nil, false, errors.New("stable runtime manager is not initialized")
+	}
+	id, err := wireuuid.Normalize(taskID)
+	if err != nil {
+		return nil, false, err
+	}
+	attempt, err := wireuuid.Normalize(attemptID)
+	if err != nil {
+		return nil, false, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.attachments[id] != nil {
+		return nil, false, errors.New("stable runtime task is already attached")
+	}
+	conn, err := m.live.db.Conn(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	row, err := LoadStableLink(ctx, conn, id)
+	_ = conn.Close()
+	if err != nil {
+		return nil, false, err
+	}
+	if row == nil {
+		owner, err := m.admitLocked(ctx, id, attempt, root, credential, hello, opts, now)
+		return owner, false, err
+	}
+	owner, err := m.reattachLocked(ctx, id, root, credential, hello, &opts)
+	return owner, true, err
 }
 
 // Poll keeps the task ownership gate through replay, checkpoint and ack.

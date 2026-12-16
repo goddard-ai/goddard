@@ -156,6 +156,61 @@ func TestStableStartWebSocketAdmitsAndSupervisesRustRuntime(t *testing.T) {
 	if attached["outcome"].(map[string]any)["payload"].(map[string]any)["runtimeId"] != runtime {
 		t.Fatalf("failed start retired runtime: %+v", attached)
 	}
+	// Simulate daemon shutdown while leaving the Rust host and provider alive.
+	backend.mu.Lock()
+	previous := backend.routes[fixtureID].owner.(*storage.ManagedStableAttachment)
+	backend.mu.Unlock()
+	backend.Unbind(fixtureID, runtime)
+	select {
+	case exit := <-exits:
+		if exit.Err != nil || exit.Terminated {
+			t.Fatalf("old pump exit: %+v", exit)
+		}
+	case <-ctx.Done():
+		t.Fatal("old pump did not stop")
+	}
+	if err = previous.Close(); err != nil {
+		t.Fatal(err)
+	}
+	live2, err := storage.LoadLiveSessions(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry2 := &runtimeipc.ControllerRegistry{}
+	backend.Sessions = live2
+	backend.Start.Manager = storage.NewStableRuntimeManager(live2, registry2)
+	opts["computerUseEnabled"] = false
+	opts["mode"] = "fullAccess"
+	const nextRuntime = "00000000-0000-4000-8000-000000000048"
+	mismatch := send("00000000-0000-4000-8000-000000000049", nextRuntime, map[string]any{"type": "start", "options": opts})
+	if mismatch["outcome"].(map[string]any)["status"] != "error" {
+		t.Fatalf("mismatched policy attached: %+v", mismatch)
+	}
+	opts["mode"] = "ask"
+	restarted := send("00000000-0000-4000-8000-000000000050", nextRuntime, map[string]any{"type": "start", "options": opts})
+	if restarted["outcome"].(map[string]any)["status"] != "ok" {
+		t.Fatalf("reattach start: %+v", restarted)
+	}
+	if err = db.QueryRowContext(ctx, `SELECT runtime_session_id FROM stable_runtime_links WHERE session_id=?`, fixtureID).Scan(&hostSession); err != nil || hostSession != runtime {
+		t.Fatalf("replaced surviving host: %q %v", hostSession, err)
+	}
+	controller, err := registry2.Get(ctx, root, identity.Controller, runtimeipc.CurrentHello())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := controller.OpenStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := stream.Command(ctx, nextRuntime)
+	_ = stream.Close()
+	if err != nil || receipt != nil {
+		t.Fatalf("reattach created a second admission: %+v %v", receipt, err)
+	}
+	attached = send("00000000-0000-4000-8000-000000000051", runtime, map[string]any{"type": "attachSession"})
+	if attached["outcome"].(map[string]any)["payload"].(map[string]any)["runtimeId"] != nextRuntime {
+		t.Fatalf("reattached daemon runtime: %+v", attached)
+	}
 	payload, _ := json.Marshal(map[string]any{"sessionId": runtime, "event": map[string]any{"kind": "terminated", "reason": map[string]any{"kind": "requested"}}})
 	if _, err = fmt.Fprintln(in, string(payload)); err != nil {
 		t.Fatal(err)
@@ -172,7 +227,7 @@ func TestStableStartWebSocketAdmitsAndSupervisesRustRuntime(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("pump did not retire runtime")
 	}
-	attached = send("00000000-0000-4000-8000-000000000047", runtime, map[string]any{"type": "attachSession"})
+	attached = send("00000000-0000-4000-8000-000000000047", nextRuntime, map[string]any{"type": "attachSession"})
 	if attached["outcome"].(map[string]any)["payload"].(map[string]any)["runtimeId"] != nil {
 		t.Fatalf("terminated runtime retained: %+v", attached)
 	}

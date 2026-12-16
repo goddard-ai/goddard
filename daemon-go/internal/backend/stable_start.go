@@ -129,19 +129,19 @@ func (b *StableRuntimeBackend) handleStart(ctx context.Context, request transpor
 	if b.Now != nil {
 		now = b.Now()
 	}
-	owner, err := cfg.Manager.Admit(ctx, task, runtime, cfg.Root, cfg.Credential, cfg.Hello, opts, now)
+	owner, _, err := cfg.Manager.StartOrReattach(ctx, task, runtime, cfg.Root, cfg.Credential, cfg.Hello, opts, now)
 	if err != nil {
 		return nil, err
 	}
 	if err = b.bindFresh(task, runtime, owner); err != nil {
 		_ = owner.Close()
-		return nil, errors.New("runtime was admitted but ownership requires reconciliation: " + err.Error())
+		return nil, errors.New("runtime is live but ownership requires reconciliation: " + err.Error())
 	}
 	pump, err := b.StartRuntimeEvents(cfg.Context, task, runtime)
 	if err != nil {
 		b.Unbind(task, runtime)
 		_ = owner.Close()
-		return nil, errors.New("runtime was admitted but event supervision requires reconciliation: " + err.Error())
+		return nil, errors.New("runtime is live but event supervision requires reconciliation: " + err.Error())
 	}
 	go func() { exit := <-pump; cfg.OnExit(task, runtime, exit) }()
 	return json.RawMessage(`{"status":"ok","payload":{"type":"started","supportsSteer":false,"supportsUserInputActions":false}}`), nil

@@ -137,7 +137,7 @@ func TestManagedReplayReleasesHeldCommandOnlyAfterCheckpoint(t *testing.T) {
 				t.Fatal(err)
 			}
 			const turn = "00000000-0000-4000-8000-000000000007"
-			inventory := json.RawMessage(`{"runtimeInstance":"00000000-0000-4000-8000-000000000006","epoch":1,"sessions":[{"session":{"sessionId":"00000000-0000-4000-8000-000000000005","generation":1},"adapter":"devin","status":{"state":"live"},"highWater":1,"acknowledged":0,"openTurns":["` + turn + `"],"pendingRequests":[],"heldCommands":1,"pendingIngress":[],"claims":[]}]}`)
+			inventory := json.RawMessage(`{"runtimeInstance":"00000000-0000-4000-8000-000000000006","epoch":1,"sessions":[{"session":{"sessionId":"00000000-0000-4000-8000-000000000005","generation":1},"adapter":"devin","launch":{"cwd":"/fixture"},"status":{"state":"live"},"highWater":1,"acknowledged":0,"openTurns":["` + turn + `"],"pendingRequests":[],"heldCommands":1,"pendingIngress":[],"claims":[]}]}`)
 			page := runtimeipc.EventPage{HighWater: 1, RetainedFloor: 1, Events: []json.RawMessage{json.RawMessage(`{"runtimeInstance":"00000000-0000-4000-8000-000000000006","sessionId":"00000000-0000-4000-8000-000000000005","generation":1,"sequence":1,"event":{"kind":"turnCancelled","turnId":"` + turn + `"}}`)}}
 			commander := &dispatchGateCommander{disposition: `{"state":"terminal","outcome":{"kind":"completed"}}`}
 			host := &replayHost{inventory: inventory, page: page, ack: func(_ context.Context, _ uint64, cursor runtimeipc.EventCursor) error {
@@ -152,7 +152,7 @@ func TestManagedReplayReleasesHeldCommandOnlyAfterCheckpoint(t *testing.T) {
 			if err = validateStableInventory(inventory, 1, row, "devin", nil); err == nil {
 				t.Fatal("unmanaged reader accepted held command")
 			}
-			attachment, err := live.reattachStableRuntime(ctx, host, 1, row, true)
+			attachment, err := live.reattachStableRuntime(ctx, host, 1, row, true, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

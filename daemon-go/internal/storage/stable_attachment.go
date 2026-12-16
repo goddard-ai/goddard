@@ -37,10 +37,10 @@ type StableAttachment struct {
 // owns the task lifecycle gate and shared controller epoch; no provider is
 // admitted or replaced. Unhandled outstanding resources block attachment.
 func (s *LiveSessions) ReattachStableRuntime(ctx context.Context, host StableRuntimeReader, epoch uint64, expected StableLink) (*StableAttachment, error) {
-	return s.reattachStableRuntime(ctx, host, epoch, expected, false)
+	return s.reattachStableRuntime(ctx, host, epoch, expected, false, nil)
 }
 
-func (s *LiveSessions) reattachStableRuntime(ctx context.Context, host StableRuntimeReader, epoch uint64, expected StableLink, allowHeld bool) (*StableAttachment, error) {
+func (s *LiveSessions) reattachStableRuntime(ctx context.Context, host StableRuntimeReader, epoch uint64, expected StableLink, allowHeld bool, opts *StableAdmissionOptions) (*StableAttachment, error) {
 	if host == nil || s.db == nil {
 		return nil, errors.New("stable runtime attachment is not initialized")
 	}
@@ -63,9 +63,38 @@ func (s *LiveSessions) reattachStableRuntime(ctx context.Context, host StableRun
 	if stored == nil || *stored != row {
 		return nil, errors.New("stable runtime attachment owner changed")
 	}
-	_, columns, err := s.BeginSessionUpdate(ctx, row.SessionID)
+	if _, _, err := s.BeginSessionUpdate(ctx, row.SessionID); err != nil {
+		return nil, err
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	conn, err = s.db.Conn(ctx)
 	if err != nil {
 		return nil, err
+	}
+	stored, err = LoadStableLink(ctx, conn, row.SessionID)
+	_ = conn.Close()
+	if err != nil {
+		return nil, err
+	}
+	if stored == nil || *stored != row {
+		return nil, errors.New("stable runtime attachment owner changed")
+	}
+	s.mu.Lock()
+	track := s.updates[row.SessionID]
+	if track == nil || track.reserved || track.cold || track.missingDetail || track.ephemeral {
+		s.mu.Unlock()
+		return nil, ErrSessionWriteConflict
+	}
+	snapshot, columns := cloneSession(s.sessions[row.SessionID]), cloneColumns(track.columns)
+	s.mu.Unlock()
+	if opts != nil {
+		if !sessionDetailLoaded(snapshot) || !sessionStarted(snapshot) || columns.ArchivedAt != nil {
+			return nil, errors.New("stable runtime requires a saved active task")
+		}
+		if _, err := stableLaunchPayload(*opts, snapshot, columns); err != nil {
+			return nil, err
+		}
 	}
 	inventory, err := host.Reconcile(ctx, epoch)
 	if err != nil {
@@ -74,6 +103,9 @@ func (s *LiveSessions) reattachStableRuntime(ctx context.Context, host StableRun
 	var acknowledged uint64
 	var gate stableDispatchGate
 	if err = reconcileStableInventory(inventory, epoch, row, columns.Provider, &acknowledged, &gate, allowHeld); err != nil {
+		return nil, err
+	}
+	if err = validateStableLaunch(inventory, row, columns.Provider, jsonString(snapshot["runtime_mode"])); err != nil {
 		return nil, err
 	}
 	return &StableAttachment{live: s, host: host, epoch: epoch, row: row, needsAck: acknowledged < row.AppliedSeq, gate: gate}, nil
@@ -216,6 +248,48 @@ func reconcileStableInventory(raw json.RawMessage, epoch uint64, row StableLink,
 		return errors.New("recorded runtime session is unavailable")
 	}
 	return nil
+}
+
+// validateStableLaunch refuses to relabel a surviving provider's immutable
+// permission policy. Inventory identity and uniqueness are validated first.
+func validateStableLaunch(inventory json.RawMessage, row StableLink, provider, mode string) error {
+	fields, err := strictFields(inventory, "sessions")
+	if err != nil {
+		return errors.New("invalid runtime inventory")
+	}
+	var sessions []json.RawMessage
+	if json.Unmarshal(fields["sessions"], &sessions) != nil || sessions == nil {
+		return errors.New("invalid runtime inventory")
+	}
+	for _, raw := range sessions {
+		entry, err := strictFields(raw, "session", "launch")
+		if err != nil {
+			return errors.New("invalid runtime inventory")
+		}
+		identity, err := strictFields(entry["session"], "sessionId")
+		if err != nil {
+			return errors.New("invalid runtime inventory")
+		}
+		id, err := wireuuid.Normalize(jsonString(identity["sessionId"]))
+		if err != nil {
+			return errors.New("invalid runtime inventory")
+		}
+		if id != row.RuntimeSessionID {
+			continue
+		}
+		launch, err := strictFields(entry["launch"], "approvalPolicy", "sandbox")
+		if err != nil {
+			return errors.New("surviving runtime launch permissions are unavailable")
+		}
+		if provider == "codex" {
+			approval, sandbox, err := stableCodexPolicy(mode)
+			if err != nil || jsonString(launch["approvalPolicy"]) != approval || jsonString(launch["sandbox"]) != sandbox {
+				return errors.New("surviving runtime has different permissions; confirmed stop is required")
+			}
+		}
+		return nil
+	}
+	return errors.New("recorded runtime session is unavailable")
 }
 
 // The caller holds the task lifecycle gate across attachment replacement. The

@@ -47,22 +47,28 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 		if opts.Binary == "" {
 			return nil, errors.New("stable Codex binary is required")
 		}
-		var approval, sandbox string
-		switch opts.Mode {
-		case "ask":
-			approval, sandbox = "untrusted", "read-only"
-		case "autoAcceptEdits":
-			approval, sandbox = "on-request", "workspace-write"
-		case "fullAccess":
-			approval, sandbox = "never", "danger-full-access"
-		default:
-			return nil, errors.New("stable Codex permission mode is not supported")
+		approval, sandbox, err := stableCodexPolicy(opts.Mode)
+		if err != nil {
+			return nil, err
 		}
 		launch = map[string]any{"binary": opts.Binary, "cwd": opts.CWD, "approvalPolicy": approval, "sandbox": sandbox}
 	default:
 		return nil, errors.New("stable provider is not supported")
 	}
 	return json.Marshal(launch)
+}
+
+func stableCodexPolicy(mode string) (string, string, error) {
+	switch mode {
+	case "ask":
+		return "untrusted", "read-only", nil
+	case "autoAcceptEdits":
+		return "on-request", "workspace-write", nil
+	case "fullAccess":
+		return "never", "danger-full-access", nil
+	default:
+		return "", "", errors.New("stable Codex permission mode is not supported")
+	}
 }
 
 func sameOptionalString(a, b *string) bool {
@@ -88,6 +94,11 @@ func (m *StableRuntimeManager) Admit(ctx context.Context, taskID, attemptID, roo
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.admitLocked(ctx, id, attempt, root, credential, hello, opts, now)
+}
+
+func (m *StableRuntimeManager) admitLocked(ctx context.Context, id, attempt, root, credential string, hello runtimeipc.ClientHello, opts StableAdmissionOptions, now uint64) (*ManagedStableAttachment, error) {
+	var err error
 	if m.attachments[id] != nil {
 		return nil, errors.New("stable runtime task is already attached")
 	}
