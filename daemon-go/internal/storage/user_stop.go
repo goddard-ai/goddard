@@ -18,6 +18,10 @@ type StopLabels struct{ Stopped, BeforeStart string }
 // TurnCancelled event. Its caller must hold the task lifecycle owner and
 // publish the corresponding client event separately.
 func (s *LiveSessions) RecordUserStop(ctx context.Context, taskID string, now uint64, labels StopLabels, newID func() (string, error)) error {
+	return s.recordUserStop(ctx, taskID, now, labels, newID, nil)
+}
+
+func (s *LiveSessions) recordUserStop(ctx context.Context, taskID string, now uint64, labels StopLabels, newID func() (string, error), resourceStop func(context.Context, *sql.Conn) error) error {
 	var err error
 	taskID, err = wireuuid.Normalize(taskID)
 	if err != nil {
@@ -32,6 +36,11 @@ func (s *LiveSessions) RecordUserStop(ctx context.Context, taskID string, now ui
 		return err
 	}
 	return s.applySessionChanges(ctx, []LiveSessionChange{{Expected: snapshot, Candidate: candidate, Columns: updated}}, nil, func(ctx context.Context, conn *sql.Conn) error {
+		if resourceStop != nil {
+			if err := resourceStop(ctx, conn); err != nil {
+				return err
+			}
+		}
 		var present bool
 		if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='go_stable_submission_intents')`).Scan(&present); err != nil || !present {
 			return err
@@ -229,7 +238,9 @@ func (a *ManagedStableAttachment) stopLocked(ctx context.Context, runtimeTurnID,
 			return receipt, errors.New("stable runtime attachment owner changed")
 		}
 	}
-	stopErr := a.attachment.live.RecordUserStop(context.WithoutCancel(ctx), a.taskID, now, labels, newID)
+	stopErr := a.attachment.live.recordUserStop(context.WithoutCancel(ctx), a.taskID, now, labels, newID, func(ctx context.Context, conn *sql.Conn) error {
+		return recordStableResourceStop(ctx, conn, a.attachment.row, runtimeTurnID)
+	})
 	if notify != nil {
 		notify(stopErr)
 	}

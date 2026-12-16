@@ -50,9 +50,9 @@ func TestUserStopFinalizesTurnAndIgnoresLateSettlement(t *testing.T) {
 
 func TestManagedStopPersistsAfterUnknownCancelAndStillCancelsOnWriteFailure(t *testing.T) {
 	for _, tc := range []struct {
-		name                string
-		failHost, failWrite bool
-	}{{"lost cancel response", true, false}, {"stop persistence fails", false, true}} {
+		name                           string
+		failHost, failWrite, failFence bool
+	}{{"lost cancel response", true, false, false}, {"stop persistence fails", false, true, false}, {"resource fence persistence fails", false, true, true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			db, conn := sqliteConn(t, filepath.Join(t.TempDir(), "app.db"))
@@ -89,6 +89,9 @@ func TestManagedStopPersistsAfterUnknownCancelAndStillCancelsOnWriteFailure(t *t
 			if err = SaveStableLink(ctx, conn, row); err != nil {
 				t.Fatal(err)
 			}
+			if err = WatchStableResourceLifecycle(ctx, conn, row); err != nil {
+				t.Fatal(err)
+			}
 			projection, _ := ProjectSession(cols)
 			raw, _ = json.Marshal(projection)
 			fields = nil
@@ -108,7 +111,14 @@ func TestManagedStopPersistsAfterUnknownCancelAndStillCancelsOnWriteFailure(t *t
 			manager := NewStableRuntimeManager(live, nil)
 			managed := &ManagedStableAttachment{manager: manager, taskID: cols.ID, attachment: attachment, owner: owner}
 			manager.attachments[cols.ID] = managed
-			if tc.failWrite {
+			if tc.failFence {
+				if _, err = conn.ExecContext(ctx, stableResourceStopSchema); err != nil {
+					t.Fatal(err)
+				}
+				if _, err = conn.ExecContext(ctx, `CREATE TRIGGER reject_resource_stop BEFORE INSERT ON go_stable_resource_stops BEGIN SELECT RAISE(ABORT,'injected fence failure'); END`); err != nil {
+					t.Fatal(err)
+				}
+			} else if tc.failWrite {
 				if _, err = conn.ExecContext(ctx, `CREATE TRIGGER reject_user_stop BEFORE UPDATE ON transcript_heads BEGIN SELECT RAISE(ABORT,'injected stop failure'); END`); err != nil {
 					t.Fatal(err)
 				}
@@ -135,6 +145,10 @@ func TestManagedStopPersistsAfterUnknownCancelAndStillCancelsOnWriteFailure(t *t
 			}
 			if strings.Contains(stored, `"interruption":"you"`) == tc.failWrite {
 				t.Fatalf("wrong durable stop: %s", stored)
+			}
+			stop, err := loadStableResourceStop(ctx, conn, row)
+			if err != nil || (stop == nil) != tc.failWrite || (stop != nil && (stop.turn != "00000000-0000-4000-8000-000000000007" || stop.cleaned)) {
+				t.Fatalf("resource stop did not commit atomically: %+v %v", stop, err)
 			}
 		})
 	}

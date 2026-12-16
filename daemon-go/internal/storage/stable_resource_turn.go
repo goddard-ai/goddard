@@ -16,17 +16,20 @@ const stableResourceTurnSchema = `CREATE TABLE IF NOT EXISTS go_stable_resource_
  PRIMARY KEY(task_id,runtime_instance,runtime_session_id,generation))`
 
 // StableResourceTurnState is tied to one runtime generation. A nonzero pending
-// sequence fences resource commands until its event has been completed.
+// sequence or StopCleanupPending fences resource commands. Once stop cleanup
+// succeeds, StopTurnID still fences that turn until its terminal host event.
 type StableResourceTurnState struct {
-	Phase        string
-	TurnID       string
-	Pending      StableResourceLifecycleEvent
-	TargetPhase  string
-	CleanupScope string
+	Phase              string
+	TurnID             string
+	Pending            StableResourceLifecycleEvent
+	TargetPhase        string
+	CleanupScope       string
+	StopTurnID         string
+	StopCleanupPending bool
 }
 
 func resourceTurnValid(state StableResourceTurnState) bool {
-	if state.Phase != "idle" && state.Phase != "open" && state.Phase != "closing" && state.Phase != "stopping" && state.Phase != "terminated" {
+	if state.Phase != "idle" && state.Phase != "open" && state.Phase != "closing" && state.Phase != "stopping" && state.Phase != "interrupted" && state.Phase != "terminated" {
 		return false
 	}
 	if state.TurnID != "" {
@@ -38,7 +41,7 @@ func resourceTurnValid(state StableResourceTurnState) bool {
 	if (state.Phase == "idle" || state.Phase == "terminated") && state.TurnID != "" {
 		return false
 	}
-	if (state.Phase == "open" || state.Phase == "stopping") && state.TurnID == "" {
+	if (state.Phase == "open" || state.Phase == "stopping" || state.Phase == "interrupted") && state.TurnID == "" {
 		return false
 	}
 	if state.Pending.Sequence == 0 {
@@ -57,7 +60,7 @@ func resourceTurnValid(state StableResourceTurnState) bool {
 			return false
 		}
 	}
-	if state.TargetPhase != "idle" && state.TargetPhase != "open" && state.TargetPhase != "stopping" && state.TargetPhase != "terminated" {
+	if state.TargetPhase != "idle" && state.TargetPhase != "open" && state.TargetPhase != "stopping" && state.TargetPhase != "interrupted" && state.TargetPhase != "terminated" {
 		return false
 	}
 	if state.CleanupScope != "" {
@@ -90,7 +93,7 @@ func resourceTurnValid(state StableResourceTurnState) bool {
 			return false
 		}
 		if state.Pending.Kind == "turnStarted" {
-			if (state.Phase != "open" && state.Phase != "stopping") || state.TurnID != state.Pending.TurnID {
+			if (state.Phase != "open" && state.Phase != "stopping" && state.Phase != "interrupted") || state.TurnID != state.Pending.TurnID {
 				return false
 			}
 		} else if state.Pending.Kind == "terminated" || state.TurnID == state.Pending.TurnID {
@@ -124,6 +127,16 @@ func LoadStableResourceTurn(ctx context.Context, conn *sql.Conn, owner StableLin
 	// that settled phase, so recover it as idle without inventing an event.
 	if state.Phase == "stopping" && state.Pending.Sequence == 0 {
 		state.Phase, state.TurnID = "idle", ""
+	}
+	stop, err := loadStableResourceStop(ctx, conn, row)
+	if err != nil {
+		return state, err
+	}
+	if stop != nil {
+		state.StopTurnID, state.StopCleanupPending = stop.turn, !stop.cleaned
+		if stop.cleaned && state.Pending.Sequence == 0 && state.Phase == "open" && state.TurnID == stop.turn {
+			state.Phase = "interrupted"
+		}
 	}
 	return state, nil
 }
@@ -167,6 +180,9 @@ func BeginStableResourceLifecycle(ctx context.Context, conn *sql.Conn, owner Sta
 	if err != nil {
 		return empty, err
 	}
+	if state.StopCleanupPending {
+		return empty, errors.New("resource stop cleanup is pending")
+	}
 	var head StableResourceLifecycleEvent
 	var seq int64
 	err = conn.QueryRowContext(ctx, `SELECT sequence,kind,turn_id FROM go_stable_resource_events WHERE task_id=? AND runtime_instance=? AND runtime_session_id=? AND generation=? ORDER BY sequence LIMIT 1`, row.SessionID, row.RuntimeInstance, row.RuntimeSessionID, int64(row.Generation)).Scan(&seq, &head.Kind, &head.TurnID)
@@ -197,14 +213,20 @@ func BeginStableResourceLifecycle(ctx context.Context, conn *sql.Conn, owner Sta
 	switch event.Kind {
 	case "turnStarted":
 		if state.Phase == "idle" {
+			if state.StopTurnID != "" && state.StopTurnID != event.TurnID {
+				return empty, errors.New("resource stop requires terminal evidence")
+			}
 			state.Phase = "open"
+			if state.StopTurnID == event.TurnID {
+				state.Phase = "interrupted"
+			}
 			state.TurnID = event.TurnID
-			state.TargetPhase = "open"
+			state.TargetPhase = state.Phase
 		} else if state.TurnID != event.TurnID {
 			return empty, errors.New("overlapping resource turns require reconciliation")
 		}
 	case "turnCompleted", "turnCancelled":
-		if state.TurnID == event.TurnID && (state.Phase == "open" || state.Phase == "stopping") {
+		if state.TurnID == event.TurnID && (state.Phase == "open" || state.Phase == "stopping" || state.Phase == "interrupted") {
 			if state.Phase == "open" {
 				state.CleanupScope = state.TurnID
 			}
@@ -247,6 +269,9 @@ func CompleteStableResourceLifecycle(ctx context.Context, conn *sql.Conn, owner 
 	if err != nil {
 		return err
 	}
+	if state.StopCleanupPending {
+		return errors.New("resource stop cleanup is pending")
+	}
 	if state.Pending != event || event.Sequence == 0 {
 		return ErrSessionWriteConflict
 	}
@@ -268,6 +293,11 @@ func CompleteStableResourceLifecycle(ctx context.Context, conn *sql.Conn, owner 
 	}
 	if err = ackStableResourceLifecycle(ctx, conn, row, event); err != nil {
 		return err
+	}
+	if state.StopTurnID != "" && (event.Kind == "terminated" || ((event.Kind == "turnCancelled" || event.Kind == "turnCompleted") && event.TurnID == state.StopTurnID)) {
+		if _, err = conn.ExecContext(ctx, `DELETE FROM go_stable_resource_stops WHERE task_id=? AND runtime_instance=? AND runtime_session_id=? AND generation=? AND turn_id=? AND cleaned=1`, row.SessionID, row.RuntimeInstance, row.RuntimeSessionID, row.Generation, state.StopTurnID); err != nil {
+			return err
+		}
 	}
 	_, err = conn.ExecContext(ctx, "COMMIT")
 	return err
