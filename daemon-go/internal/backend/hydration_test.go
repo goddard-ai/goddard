@@ -24,10 +24,10 @@ import (
 const fixtureID = "00000000-0000-4000-8000-000000000001"
 const fixtureProject = "00000000-0000-4000-8000-000000000002"
 
-func fixtureMessage(updated bool) map[string]any {
+func fixtureMessage(updated, long bool) map[string]any {
 	result := map[string]any{
 		"id": "00000000-0000-4000-8000-000000000003", "role": "user", "content": "hello <世界> 😀", "created_at": 3, "streaming": false,
-		"display_content": "visible & literal", "hidden": true,
+		"display_content": "visible & literal", "hidden": true, "turn_id": "00000000-0000-4000-8000-000000000009",
 		"sent_by_task":      "00000000-0000-4000-8000-000000000005",
 		"notice":            map[string]any{"type": "status", "kind": "goal"},
 		"report_trigger":    map[string]any{"eventId": "00000000-0000-4000-8000-000000000006", "employee": "00000000-0000-4000-8000-000000000005", "employeeName": "T", "jobTitle": "Researcher", "kind": "finished", "boundary": "opening", "referenceContext": map[string]any{"projectRoot": "/repo", "worktree": "/work"}},
@@ -38,21 +38,24 @@ func fixtureMessage(updated bool) map[string]any {
 	if updated {
 		result["content"] = "hello updated by Go"
 	}
+	if long {
+		result["content"] = "hello " + strings.Repeat("界a", 12000)
+	}
 	return result
 }
 
-func fixtureMessages(updated bool) []any {
-	return []any{fixtureMessage(updated), map[string]any{"id": "00000000-0000-4000-8000-000000000011", "role": "assistant", "content": "second", "created_at": 4, "streaming": false}}
+func fixtureMessages(updated, long bool) []any {
+	return []any{fixtureMessage(updated, long), map[string]any{"id": "00000000-0000-4000-8000-000000000011", "role": "assistant", "content": "second", "created_at": 4, "streaming": false}, map[string]any{"id": "00000000-0000-4000-8000-000000000012", "role": "user", "content": "visible prompt", "created_at": 5, "streaming": false, "turn_id": "00000000-0000-4000-8000-000000000009"}}
 }
 
 func fixtureTranscriptBlocks() []any {
 	return []any{
-		map[string]any{"after_message": 1, "turn_id": nil, "content": map[string]any{"kind": "activities", "data": []any{map[string]any{"id": "00000000-0000-4000-8000-000000000008", "kind": "tool", "title": "Image \u2028 result", "title_i18n": map[string]any{"key": "image.title", "args": map[string]string{"name": "x"}}, "tool_name": "image_gen", "detail": nil, "failed": false, "complete": true, "image_urls": []string{"waku-blob:fixture.png", "data:image/png;base64,YQ==", "https://example.test/image"}}}}},
+		map[string]any{"after_message": 1, "turn_id": "00000000-0000-4000-8000-000000000009", "content": map[string]any{"kind": "activities", "data": []any{map[string]any{"id": "00000000-0000-4000-8000-000000000008", "kind": "tool", "title": "Image \u2028 result", "title_i18n": map[string]any{"key": "image.title", "args": map[string]string{"name": "x"}}, "tool_name": "image_gen", "detail": nil, "failed": false, "complete": true, "image_urls": []string{"waku-blob:fixture.png", "data:image/png;base64,YQ==", "https://example.test/image"}}}}},
 		map[string]any{"after_message": 0, "turn_id": nil, "content": map[string]any{"kind": "activities", "data": []any{map[string]any{"id": "00000000-0000-4000-8000-000000000004", "kind": "command", "title": "Inspect <fixture>", "detail": "work", "arguments": "ls", "output": "result", "output_truncated": true, "failed": false, "complete": true, "file_changes": []any{map[string]any{"path": "a.go", "status": "modified", "additions": 2}}, "reasoning": map[string]any{"content": "think", "started_at_ms": 1, "finished_at_ms": 2}, "image_urls": []string{"waku-blob:fixture.png"}}}}},
 	}
 }
 
-func seedHydrationDB(t *testing.T, root string, indexed, updated bool) *sql.DB {
+func seedHydrationDB(t *testing.T, root string, indexed, updated, long bool) *sql.DB {
 	t.Helper()
 	db, err := sql.Open("sqlite3", filepath.Join(root, "app.db")+"?_journal_mode=WAL&_busy_timeout=5000")
 	if err != nil {
@@ -78,7 +81,7 @@ func seedHydrationDB(t *testing.T, root string, indexed, updated bool) *sql.DB {
 		t.Fatal(err)
 	}
 	delete(detail, "detail_loaded")
-	detail["messages"] = fixtureMessages(false)
+	detail["messages"] = fixtureMessages(false, long)
 	detail["transcript_blocks"] = fixtureTranscriptBlocks()
 	detail["turns"] = []any{map[string]any{"id": "00000000-0000-4000-8000-000000000009", "turn_count": 1, "status": "completed", "provider_turn_started": true, "started_at": 2, "completed_at": 4, "checkpoint": map[string]any{"turn_count": 1, "git_ref": "refs/waku/test", "status": "ready", "files": []any{map[string]any{"path": "a.go", "additions": 2, "deletions": 1}}, "additions": 2, "deletions": 1, "created_at": 4}}}
 	detail["queued_messages"] = []any{map[string]any{"id": "00000000-0000-4000-8000-000000000010", "content": "queued follow-up", "created_at": 5,
@@ -132,7 +135,7 @@ func seedHydrationDB(t *testing.T, root string, indexed, updated bool) *sql.DB {
 		if err != nil {
 			t.Fatal(err)
 		}
-		messages, err := json.Marshal(fixtureMessages(true))
+		messages, err := json.Marshal(fixtureMessages(true, long))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -190,20 +193,21 @@ func requestHydration(t *testing.T, conn *websocket.Conn, id, requestID string) 
 }
 
 func TestHydrationBackendOverWebSocketMatchesRust(t *testing.T) {
-	t.Run("unconverted", func(t *testing.T) { testHydrationBackendOverWebSocketMatchesRust(t, false, false) })
-	t.Run("go_index", func(t *testing.T) { testHydrationBackendOverWebSocketMatchesRust(t, true, false) })
-	t.Run("go_update", func(t *testing.T) { testHydrationBackendOverWebSocketMatchesRust(t, true, true) })
+	t.Run("unconverted", func(t *testing.T) { testHydrationBackendOverWebSocketMatchesRust(t, false, false, false) })
+	t.Run("go_index", func(t *testing.T) { testHydrationBackendOverWebSocketMatchesRust(t, true, false, false) })
+	t.Run("go_update", func(t *testing.T) { testHydrationBackendOverWebSocketMatchesRust(t, true, true, false) })
+	t.Run("long_message", func(t *testing.T) { testHydrationBackendOverWebSocketMatchesRust(t, true, false, true) })
 }
 
-func testHydrationBackendOverWebSocketMatchesRust(t *testing.T, goIndex, updated bool) {
+func testHydrationBackendOverWebSocketMatchesRust(t *testing.T, goIndex, updated, long bool) {
 	binary := os.Getenv("GODDARD_COMPAT_DAEMON")
 	if binary == "" {
 		t.Skip("set GODDARD_COMPAT_DAEMON to Rust daemon executable")
 	}
 	goRoot, rustRoot := t.TempDir(), t.TempDir()
-	goDB := seedHydrationDB(t, goRoot, updated, updated)
+	goDB := seedHydrationDB(t, goRoot, updated, updated, long)
 	defer goDB.Close()
-	rustDB := seedHydrationDB(t, rustRoot, goIndex, updated)
+	rustDB := seedHydrationDB(t, rustRoot, goIndex, updated, long)
 	if err := rustDB.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +223,8 @@ func testHydrationBackendOverWebSocketMatchesRust(t *testing.T, goIndex, updated
 	}
 	source := &LiveCatalogSource{Sessions: live, Boss: func(context.Context) (BossCatalogView, error) { return BossCatalogView{}, nil }}
 	payloadBackend := &TranscriptPayloadBackend{DB: goDB, Convert: func(ctx context.Context, id string) (bool, error) { return storage.ConvertTranscript(ctx, goDB, id) }, Fallback: backend}
-	catalogBackend := &CatalogBackend{Prepare: func(context.Context) error { return nil }, Snapshot: source.Snapshot, Fallback: payloadBackend}
+	windowBackend := &TranscriptWindowBackend{DB: goDB, Flush: func(context.Context, string) error { return nil }, Convert: func(ctx context.Context, id string) (bool, error) { return storage.ConvertTranscript(ctx, goDB, id) }, Fallback: payloadBackend}
+	catalogBackend := &CatalogBackend{Prepare: func(context.Context) error { return nil }, Snapshot: source.Snapshot, Fallback: windowBackend}
 	dispatcher := &transport.Dispatcher{Hub: hub, Cache: &transport.ResponseCache{}, Backend: catalogBackend}
 	connection := &transport.ExperimentalConnection{Dispatcher: dispatcher, Runtime: transport.NewRuntimeQueues(dispatcher)}
 	server := httptest.NewServer(&transport.Server{ProtocolVersion: 21, PrimaryToken: "fixture-token", Pair: func(context.Context, string) transport.PairDecision { return transport.PairDecision{} }, Handle: connection.Handle})
@@ -281,32 +286,49 @@ func testHydrationBackendOverWebSocketMatchesRust(t *testing.T, goIndex, updated
 			t.Fatalf("Rust %+v Go %+v", expected, actual)
 		}
 	}
-	if err := rust.WriteJSON(map[string]any{"type": "request", "requestId": "00000000-0000-4000-8000-000000000022", "sessionId": fixtureID, "runtimeId": fixtureID, "command": map[string]any{"type": "readTranscriptWindow", "request": map[string]any{"sessionId": fixtureID, "target": map[string]any{"kind": "latest"}}}}); err != nil {
-		t.Fatal(err)
-	}
-	for {
-		var response map[string]any
-		if err := rust.ReadJSON(&response); err != nil {
+	requestWindow := func(client *websocket.Conn, target map[string]any, id string, options map[string]any) map[string]any {
+		t.Helper()
+		r := map[string]any{"sessionId": fixtureID, "target": target}
+		for k, v := range options {
+			r[k] = v
+		}
+		if err := client.WriteJSON(map[string]any{"type": "request", "requestId": id, "sessionId": fixtureID, "runtimeId": fixtureID, "command": map[string]any{"type": "readTranscriptWindow", "request": r}}); err != nil {
 			t.Fatal(err)
 		}
-		if response["type"] != "response" || response["requestId"] != "00000000-0000-4000-8000-000000000022" {
-			continue
+		for {
+			var response map[string]any
+			if err := client.ReadJSON(&response); err != nil {
+				t.Fatal(err)
+			}
+			if response["type"] == "response" && response["requestId"] == id {
+				return response["outcome"].(map[string]any)
+			}
 		}
-		outcome := response["outcome"].(map[string]any)
-		if outcome["status"] != "ok" {
-			t.Fatalf("Rust transcript conversion: %v", outcome)
-		}
-		payload := outcome["payload"].(map[string]any)
-		window, ok := payload["window"].(map[string]any)
-		if !ok || window["converted"] != true || window["messageCount"] != float64(2) || window["entryCount"] != float64(4) {
-			t.Fatalf("Rust transcript conversion: %v", payload)
-		}
-		entries, _ := json.Marshal(window["entries"])
-		if !strings.Contains(string(entries), "hello") {
-			t.Fatalf("Rust transcript lost message: %s", entries)
-		}
-		break
 	}
+	windowCases := []struct{ target, options map[string]any }{
+		{map[string]any{"kind": "latest"}, nil},
+		{map[string]any{"kind": "latest"}, map[string]any{"maxBytes": 4096}},
+		{map[string]any{"kind": "latest"}, map[string]any{"deferNavigation": true, "maxEntries": 2}},
+		{map[string]any{"kind": "navigation"}, nil},
+		{map[string]any{"kind": "around", "entryId": "00000000-0000-4000-8000-000000000003"}, map[string]any{"maxEntries": 2}},
+		{map[string]any{"kind": "before", "cursor": map[string]any{"seq": 2, "entryId": "00000000-0000-4000-8000-000000000008"}}, nil},
+		{map[string]any{"kind": "after", "cursor": map[string]any{"seq": 1, "entryId": "00000000-0000-4000-8000-000000000003"}}, nil},
+		{map[string]any{"kind": "after", "cursor": map[string]any{"seq": 1, "entryId": "00000000-0000-4000-8000-000000000099"}}, nil},
+		{map[string]any{"kind": "turn", "turnId": "00000000-0000-4000-8000-000000000009"}, nil},
+		{map[string]any{"kind": "turn", "turnId": "00000000-0000-4000-8000-000000000009", "after": 1}, map[string]any{"maxEntries": 2}},
+		{map[string]any{"kind": "latest"}, map[string]any{"knownRevision": 1}},
+	}
+	for i, c := range windowCases {
+		id := fmt.Sprintf("00000000-0000-4000-8002-%012d", i)
+		want := requestWindow(rust, c.target, id, c.options)
+		got := requestWindow(candidate, c.target, id, c.options)
+		if !reflect.DeepEqual(want, got) {
+			a, _ := json.Marshal(want)
+			b, _ := json.Marshal(got)
+			t.Fatalf("window case %d Rust %s Go %s", i, a, b)
+		}
+	}
+
 	rangeCases := []map[string]any{
 		{"sessionId": fixtureID, "entryId": "00000000-0000-4000-8000-000000000011", "field": "displayContent", "offset": 0, "limit": 10},
 		{"sessionId": "00000000-0000-4000-8000-000000000099", "entryId": "00000000-0000-4000-8000-000000000003", "field": "content", "offset": 0, "limit": 1},
@@ -345,7 +367,7 @@ func testHydrationBackendOverWebSocketMatchesRust(t *testing.T, goIndex, updated
 	// The Rust daemon either converted the detail or read the Go index.
 	// Compare both entry fingerprints and serialized payloads against the
 	// Go projection, not merely the resulting window shape.
-	fixture := map[string]any{"messages": fixtureMessages(updated), "transcript_blocks": fixtureTranscriptBlocks()}
+	fixture := map[string]any{"messages": fixtureMessages(updated, long), "transcript_blocks": fixtureTranscriptBlocks()}
 	fixtureJSON, _ := json.Marshal(fixture)
 	var fixtureFields map[string]json.RawMessage
 	_ = json.Unmarshal(fixtureJSON, &fixtureFields)

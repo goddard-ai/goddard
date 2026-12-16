@@ -204,6 +204,27 @@ func TestFixtureProcessServesCatalogAndHydration(t *testing.T) {
 		}
 	}
 
+	if err := ws.WriteJSON(map[string]any{"type": "request", "requestId": "00000000-0000-4000-8000-000000000008", "sessionId": fixtureSession, "runtimeId": fixtureSession, "command": map[string]any{"type": "readTranscriptWindow", "request": map[string]any{"sessionId": fixtureSession, "target": map[string]any{"kind": "latest"}}}}); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		var response map[string]any
+		if err := ws.ReadJSON(&response); err != nil {
+			t.Fatal(err)
+		}
+		if response["type"] != "response" {
+			continue
+		}
+		outcome := response["outcome"].(map[string]any)
+		if outcome["status"] != "ok" {
+			t.Fatalf("window request: %+v", outcome)
+		}
+		window := outcome["payload"].(map[string]any)["window"].(map[string]any)
+		if window["converted"] != true || window["messageCount"] != float64(1) || window["entryCount"] != float64(1) {
+			t.Fatalf("window response: %+v", window)
+		}
+		break
+	}
 	if err := ws.WriteJSON(map[string]any{"type": "request", "requestId": "00000000-0000-4000-8000-000000000009", "sessionId": fixtureSession, "runtimeId": fixtureSession, "command": map[string]any{"type": "readTranscriptPayload", "request": map[string]any{"sessionId": fixtureSession, "entryId": "00000000-0000-4000-8000-000000000003", "field": "content", "offset": 1, "limit": 3}}}); err != nil {
 		t.Fatal(err)
 	}

@@ -26,7 +26,17 @@ type SessionColumns struct {
 // it never loads session_details, messages, turns or transcript blocks.
 // Wire enum and JSON interpretation is deferred to the session projection.
 func LoadSessionColumns(ctx context.Context, conn *sql.Conn) ([]SessionColumns, error) {
-	rows, err := conn.QueryContext(ctx, `SELECT id, project_id, title, auto_title, provider, model, status, created_at, updated_at, last_reply_at, archived_at, pinned_at, dormant_at, dormant_exempt_until, landed_at, workspace, side_chat_of, agent_rename_allowed, boss_managed, planning, runtime_event_cursor, friend_peer_id, friend_peer_name, reasoning_effort, config_activation, metadata_revision, history_generation, task_configuration, work_activity, spawn_group_root FROM sessions ORDER BY updated_at`)
+	return querySessionColumns(ctx, conn, "")
+}
+func querySessionColumns(ctx context.Context, conn *sql.Conn, id string) ([]SessionColumns, error) {
+	query := `SELECT id, project_id, title, auto_title, provider, model, status, created_at, updated_at, last_reply_at, archived_at, pinned_at, dormant_at, dormant_exempt_until, landed_at, workspace, side_chat_of, agent_rename_allowed, boss_managed, planning, runtime_event_cursor, friend_peer_id, friend_peer_name, reasoning_effort, config_activation, metadata_revision, history_generation, task_configuration, work_activity, spawn_group_root FROM sessions`
+	var rows *sql.Rows
+	var err error
+	if id == "" {
+		rows, err = conn.QueryContext(ctx, query+" ORDER BY updated_at")
+	} else {
+		rows, err = conn.QueryContext(ctx, query+" WHERE id=?", id)
+	}
 	if err != nil {
 		return nil, err
 	}
