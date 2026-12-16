@@ -158,11 +158,7 @@ func TestSessionListSaveMatchesRust(t *testing.T) {
 	skeleton["title"] = json.RawMessage(`"after"`)
 	skeleton["updated_at"] = json.RawMessage(`10`)
 	skeleton["pinned_at"] = json.RawMessage(`5`)
-	prepared, accepted, err := reconcileSessionSaveMetadata(old, skeleton)
-	if err != nil || !accepted {
-		t.Fatalf("Go metadata reconciliation: %v %v", accepted, err)
-	}
-	expected, applied, err := mergeSessionListSave(old, prepared, false)
+	expected, applied, err := mergeExistingSessionSave(old, skeleton, sessionSaveContext{})
 	if err != nil || !applied {
 		t.Fatalf("Go merge: %v %v", applied, err)
 	}
@@ -199,11 +195,7 @@ func TestSessionListSaveMatchesRust(t *testing.T) {
 	stale["title"] = json.RawMessage(`"stale title"`)
 	stale["updated_at"] = json.RawMessage(`20`)
 	delete(stale, "pinned_at")
-	prepared, accepted, err = reconcileSessionSaveMetadata(rust, stale)
-	if err != nil || !accepted {
-		t.Fatalf("Go stale metadata reconciliation: %v %v", accepted, err)
-	}
-	expected, applied, err = mergeSessionListSave(rust, prepared, false)
+	expected, applied, err = mergeExistingSessionSave(rust, stale, sessionSaveContext{})
 	if err != nil || !applied {
 		t.Fatalf("Go stale merge: %v %v", applied, err)
 	}
@@ -242,13 +234,9 @@ func TestSessionListSaveMatchesRust(t *testing.T) {
 	fullMessages = append(fullMessages, json.RawMessage(`{"id":"00000000-0000-4000-8000-000000000022","turn_id":"00000000-0000-4000-8000-000000000030","role":"user","content":"durable","created_at":3,"streaming":false}`))
 	fullQueue["messages"], _ = json.Marshal(fullMessages)
 	fullQueue["turns"] = json.RawMessage(`[{"id":"00000000-0000-4000-8000-000000000030","turn_count":1,"status":"running","started_at":3}]`)
-	prepared, accepted, err = reconcileSessionSaveMetadata(rust, fullQueue)
-	if err != nil || !accepted {
-		t.Fatalf("full queue metadata reconciliation: %v %v", accepted, err)
-	}
-	expected, err = preserveDaemonQueueFull(rust, prepared)
-	if err != nil {
-		t.Fatal(err)
+	expected, applied, err = mergeExistingSessionSave(rust, fullQueue, sessionSaveContext{})
+	if err != nil || !applied {
+		t.Fatalf("full queue save: %v %v", applied, err)
 	}
 	payload = send("00000000-0000-4000-8000-000000000015", map[string]any{"type": "saveTaskState", "projects": []any{}, "liveSessionIds": []any{}, "sessions": []any{fullQueue}})
 	rows = payload["sessions"].([]any)
@@ -276,17 +264,9 @@ func TestSessionListSaveMatchesRust(t *testing.T) {
 	filtered := cloneSession(rust)
 	filtered["messages"] = json.RawMessage(`[]`)
 	filtered["updated_at"] = json.RawMessage(`26`)
-	prepared, accepted, err = reconcileSessionSaveMetadata(rust, filtered)
-	if err != nil || !accepted {
-		t.Fatalf("task-view metadata reconciliation: %v %v", accepted, err)
-	}
-	expected, err = preserveTaskViewSave(rust, prepared)
-	if err != nil {
-		t.Fatal(err)
-	}
-	expected, err = preserveDaemonQueueFull(rust, expected)
-	if err != nil {
-		t.Fatal(err)
+	expected, applied, err = mergeExistingSessionSave(rust, filtered, sessionSaveContext{taskViews: true})
+	if err != nil || !applied {
+		t.Fatalf("task-view save: %v %v", applied, err)
 	}
 	payload = send("00000000-0000-4000-8000-000000000017", map[string]any{"type": "saveTaskState", "projects": []any{}, "liveSessionIds": []any{}, "sessions": []any{filtered}})
 	rows = payload["sessions"].([]any)
@@ -329,13 +309,9 @@ func TestSessionListSaveMatchesRust(t *testing.T) {
 	full := cloneSession(managed)
 	full["updated_at"] = json.RawMessage(`40`)
 	full["queued_messages"] = json.RawMessage(`[{"id":"00000000-0000-4000-8000-000000000023","content":"new user","created_at":4},{"id":"00000000-0000-4000-8000-000000000024","content":"stale agent","created_at":5,"source":{"agent":{"sentBy":null}}}]`)
-	prepared, accepted, err = reconcileSessionSaveMetadata(managed, full)
-	if err != nil || !accepted {
-		t.Fatalf("managed metadata reconciliation: %v %v", accepted, err)
-	}
-	expected, err = mergeManagedSessionSave(managed, prepared)
-	if err != nil {
-		t.Fatal(err)
+	expected, applied, err = mergeExistingSessionSave(managed, full, sessionSaveContext{taskViews: true})
+	if err != nil || !applied {
+		t.Fatalf("managed save: %v %v", applied, err)
 	}
 	payload = send("00000000-0000-4000-8000-000000000014", map[string]any{"type": "saveTaskState", "projects": []any{}, "liveSessionIds": []any{}, "sessions": []any{full}})
 	rows = payload["sessions"].([]any)
