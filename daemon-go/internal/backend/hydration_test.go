@@ -1,0 +1,229 @@
+package backend
+
+import (
+	"bufio"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
+	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
+	"github.com/gorilla/websocket"
+	_ "github.com/mattn/go-sqlite3"
+)
+
+const fixtureID = "00000000-0000-4000-8000-000000000001"
+const fixtureProject = "00000000-0000-4000-8000-000000000002"
+
+func seedHydrationDB(t *testing.T, root string) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlite3", filepath.Join(root, "app.db")+"?_journal_mode=WAL&_busy_timeout=5000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	migrations, err := storage.LoadMigrations(os.DirFS("../../../db"), "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := storage.ApplyMigrations(context.Background(), conn, migrations); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(context.Background(), `INSERT INTO projects(id,name,path,position,created_at) VALUES(?,?,?,?,?)`, fixtureProject, "Fixture", "/fixture", 0, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(context.Background(), `INSERT INTO sessions(id,project_id,title,provider,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?)`, fixtureID, fixtureProject, "Task", "codex", "idle", 1, 2); err != nil {
+		t.Fatal(err)
+	}
+	detail, err := storage.ProjectSession(storage.SessionColumns{ID: fixtureID, ProjectID: fixtureProject, Title: "Task", Provider: "codex", Status: "idle", CreatedAt: 1, UpdatedAt: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(detail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(context.Background(), `INSERT INTO session_details(session_id,data) VALUES(?,?)`, fixtureID, string(encoded)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(context.Background(), `INSERT INTO messages(id,session_id,position,role,content,created_at,streaming) VALUES(?,?,?,?,?,?,?)`, "00000000-0000-4000-8000-000000000003", fixtureID, 0, "user", "hello", 3, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return db
+}
+
+func openFixtureClient(t *testing.T, address string) *websocket.Conn {
+	t.Helper()
+	conn, _, err := websocket.DefaultDialer.Dial("ws://"+address+"/v1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if err := conn.WriteJSON(map[string]any{"type": "hello", "protocolVersion": 21, "token": "fixture-token", "clientId": fixtureID}); err != nil {
+		t.Fatal(err)
+	}
+	var hello map[string]any
+	if err := conn.ReadJSON(&hello); err != nil || hello["type"] != "hello" {
+		t.Fatalf("hello %+v %v", hello, err)
+	}
+	return conn
+}
+func requestHydration(t *testing.T, conn *websocket.Conn, id, requestID string) map[string]any {
+	t.Helper()
+	if err := conn.WriteJSON(map[string]any{"type": "request", "requestId": requestID, "sessionId": fixtureID, "runtimeId": fixtureID, "command": map[string]any{"type": "hydrateSession", "sessionId": id}}); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		var response map[string]any
+		if err := conn.ReadJSON(&response); err != nil {
+			t.Fatal(err)
+		}
+		if response["type"] == "response" {
+			return response["outcome"].(map[string]any)
+		}
+	}
+}
+
+func TestHydrationBackendOverWebSocketMatchesRust(t *testing.T) {
+	binary := os.Getenv("GODDARD_COMPAT_DAEMON")
+	if binary == "" {
+		t.Skip("set GODDARD_COMPAT_DAEMON to Rust daemon executable")
+	}
+	goRoot, rustRoot := t.TempDir(), t.TempDir()
+	goDB := seedHydrationDB(t, goRoot)
+	defer goDB.Close()
+	rustDB := seedHydrationDB(t, rustRoot)
+	if err := rustDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := goDB.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := storage.LoadCatalog(context.Background(), conn)
+	conn.Close()
+	if err != nil || len(catalog.Sessions) != 1 {
+		t.Fatalf("catalog %+v %v", catalog, err)
+	}
+	live := storage.NewLiveSessions(goDB)
+	encoded, _ := json.Marshal(catalog.Sessions[0])
+	var skeleton map[string]json.RawMessage
+	if json.Unmarshal(encoded, &skeleton) != nil {
+		t.Fatal("invalid skeleton")
+	}
+	if err := live.Put(skeleton); err != nil {
+		t.Fatal(err)
+	}
+	backend := &HydrationBackend{Sessions: live, Projection: func(_ context.Context, _ string, session map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+		return session, nil
+	}}
+	hub, err := transport.NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dispatcher := &transport.Dispatcher{Hub: hub, Cache: &transport.ResponseCache{}, Backend: backend}
+	connection := &transport.ExperimentalConnection{Dispatcher: dispatcher, Runtime: transport.NewRuntimeQueues(dispatcher)}
+	server := httptest.NewServer(&transport.Server{ProtocolVersion: 21, PrimaryToken: "fixture-token", Pair: func(context.Context, string) transport.PairDecision { return transport.PairDecision{} }, Handle: connection.Handle})
+	defer server.Close()
+	candidate := openFixtureClient(t, strings.TrimPrefix(server.URL, "http://"))
+	defer candidate.Close()
+	cmd := exec.Command(binary, "--bind", "127.0.0.1:0", "--parent-pid", fmt.Sprint(os.Getpid()))
+	cmd.Env = []string{"HOME=" + rustRoot, "GODDARD_DATA_DIR=" + rustRoot, "GODDARD_DEV_DATA_DIR=" + rustRoot, "GODDARD_DAEMON_TOKEN=fixture-token", "PATH=" + os.Getenv("PATH")}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	ready := make(chan string, 1)
+	go func() {
+		var value struct {
+			Address string `json:"address"`
+		}
+		if json.NewDecoder(bufio.NewReader(stdout)).Decode(&value) != nil {
+			ready <- ""
+			return
+		}
+		ready <- value.Address
+	}()
+	var address string
+	select {
+	case address = <-ready:
+		if address == "" {
+			t.Fatal("Rust daemon failed to start")
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("Rust daemon startup timed out")
+	}
+	rust := openFixtureClient(t, address)
+	defer rust.Close()
+	for i, id := range []string{fixtureID, "00000000-0000-4000-8000-000000000099"} {
+		requestID := fmt.Sprintf("00000000-0000-4000-8000-%012d", i+10)
+		expected := requestHydration(t, rust, id, requestID)
+		actual := requestHydration(t, candidate, id, requestID)
+		if !reflect.DeepEqual(expected, actual) {
+			t.Fatalf("Rust %+v Go %+v", expected, actual)
+		}
+	}
+}
+
+type fallbackBackend struct{ called bool }
+
+func (b *fallbackBackend) Handle(_ context.Context, _ transport.Request, _ string) (json.RawMessage, error) {
+	b.called = true
+	return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil
+}
+
+func TestHydrationBackendScopeProjectionAndDelegation(t *testing.T) {
+	live := storage.NewLiveSessions(nil)
+	session := map[string]json.RawMessage{"id": json.RawMessage(`"` + fixtureID + `"`), "title": json.RawMessage(`"task"`)}
+	if err := live.Put(session); err != nil {
+		t.Fatal(err)
+	}
+	fallback := &fallbackBackend{}
+	backend := &HydrationBackend{Sessions: live, Fallback: fallback, Projection: func(_ context.Context, _ string, session map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+		session["title"] = json.RawMessage(`"projected"`)
+		return session, nil
+	}}
+	request := transport.Request{Command: json.RawMessage(`{"type":"hydrateSession","sessionId":"` + fixtureID + `"}`)}
+	if _, err := backend.Handle(context.Background(), request, fixtureID); err == nil {
+		t.Fatal("agent scope bypassed")
+	}
+	outcome, err := backend.Handle(context.Background(), request, "")
+	if err != nil || !strings.Contains(string(outcome), `"title":"projected"`) {
+		t.Fatalf("outcome %s %v", outcome, err)
+	}
+	current, err := live.Get(fixtureID)
+	if err != nil || string(current["title"]) != `"task"` {
+		t.Fatalf("projection mutated live state: %v %v", current, err)
+	}
+	for _, raw := range []string{`{"type":"hydrateSession","sessionId":"bad"}`, `{"type":"hydrateSession","sessionId":"` + fixtureID + `","sessionId":"` + fixtureID + `"}`, `{"type":"hydrateSession","SessionId":"` + fixtureID + `"}`} {
+		if _, err := backend.Handle(context.Background(), transport.Request{Command: json.RawMessage(raw)}, ""); err == nil {
+			t.Errorf("accepted %s", raw)
+		}
+	}
+	if _, err := backend.Handle(context.Background(), transport.Request{Command: json.RawMessage(`{"type":"getSettings","sessionId":1,"sessionId":2}`)}, ""); err != nil || !fallback.called {
+		t.Fatalf("fallback: %v", err)
+	}
+	backend.Projection = nil
+	if _, err := backend.Handle(context.Background(), request, ""); err == nil {
+		t.Fatal("missing Boss projection accepted")
+	}
+}
