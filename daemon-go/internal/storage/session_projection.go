@@ -1,9 +1,7 @@
 package storage
 
 import (
-	"encoding/json"
 	"errors"
-	"path/filepath"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
@@ -98,73 +96,9 @@ func canonicalProvider(value string) (string, bool) {
 	}
 }
 func projectWorkspace(value string) (map[string]any, error) {
-	var fields map[string]json.RawMessage
-	if json.Unmarshal([]byte(value), &fields) != nil || fields == nil {
+	workspace, ok := decodeWorkspace([]byte(value))
+	if !ok || workspace["kind"] == "local" {
 		return nil, nil
 	}
-	var kind string
-	if json.Unmarshal(fields["kind"], &kind) != nil {
-		return nil, nil
-	}
-	switch kind {
-	case "local":
-		return nil, nil
-	case "newWorktree":
-		result := map[string]any{"kind": kind}
-		if raw, ok := fields["baseBranch"]; ok && string(raw) != "null" {
-			var branch string
-			if json.Unmarshal(raw, &branch) != nil {
-				return nil, nil
-			}
-			result["baseBranch"] = branch
-		}
-		return result, nil
-	case "worktree":
-		var path string
-		if string(fields["path"]) == "null" || json.Unmarshal(fields["path"], &path) != nil {
-			return nil, nil
-		}
-		result := map[string]any{"kind": kind, "path": path}
-		var name string
-		if raw, ok := fields["name"]; ok {
-			if string(raw) == "null" || json.Unmarshal(raw, &name) != nil {
-				return nil, nil
-			}
-		}
-		if name == "" {
-			name = filepath.Base(filepath.Clean(path))
-			if name == "." || name == string(filepath.Separator) {
-				name = ""
-			}
-		}
-		result["name"] = name
-		for _, key := range []string{"branch", "baseBranch", "adoptedBy"} {
-			if raw, ok := fields[key]; ok && string(raw) != "null" {
-				var str string
-				if json.Unmarshal(raw, &str) != nil {
-					return nil, nil
-				}
-				if key == "adoptedBy" {
-					var err error
-					str, err = wireuuid.Normalize(str)
-					if err != nil {
-						return nil, nil
-					}
-				}
-				result[key] = str
-			}
-		}
-		if raw, ok := fields["borrowed"]; ok {
-			var b bool
-			if string(raw) == "null" || json.Unmarshal(raw, &b) != nil {
-				return nil, nil
-			}
-			if b {
-				result["borrowed"] = true
-			}
-		}
-		return result, nil
-	default:
-		return nil, nil
-	}
+	return workspace, nil
 }

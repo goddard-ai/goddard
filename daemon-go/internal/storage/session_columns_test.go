@@ -84,7 +84,7 @@ func TestSessionColumnsAgreeWithRustList(t *testing.T) {
 	}
 	const invalidID = "00000000-0000-4000-8000-000000000002"
 	invalidConfig := `{"type":"configuration","configuration":{"provider":"claude","options":{"mode":"auto"}},"auto_route":true,"auto_route":false}`
-	if _, err := dbConn.ExecContext(ctx, `INSERT INTO sessions(id,project_id,title,provider,status,created_at,updated_at,task_configuration,config_activation) VALUES(?,?,?,?,?,?,?,?,?)`, invalidID, project, "Malformed", "codex", "idle", 11, 21, invalidConfig, `{"generation":1,"generation":2,"revision":3}`); err != nil {
+	if _, err := dbConn.ExecContext(ctx, `INSERT INTO sessions(id,project_id,title,provider,status,created_at,updated_at,task_configuration,config_activation,workspace) VALUES(?,?,?,?,?,?,?,?,?,?)`, invalidID, project, "Malformed", "codex", "idle", 11, 21, invalidConfig, `{"generation":1,"generation":2,"revision":3}`, `{"kind":"worktree","path":"/first","path":"/second"}`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := dbConn.ExecContext(ctx, `INSERT INTO sessions(id,project_id,title,provider,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?)`, "00000000-0000-4000-8000-000000000005", project, "Invalid provider", "unknown", "idle", 12, 22); err != nil {
@@ -102,6 +102,7 @@ func TestSessionColumnsAgreeWithRustList(t *testing.T) {
 	detail["config_activation"] = map[string]any{"generation": 2, "revision": 10}
 	detail["planning"] = map[string]any{"planFile": "other.md", "idea": "other", "label": map[string]any{"key": "other"}, "finalizedAt": 456}
 	detail["sandboxed"] = true
+	detail["workspace"] = map[string]any{"kind": "worktree", "path": "/fixture/other", "adoptedBy": "00000000000040008000000000000012", "borrowed": true}
 	detail["context_usage"] = map[string]any{"tokens": 900, "window": 2048}
 	detail["runtime_event_cursor"] = map[string]any{"runtime_id": "00000000000040008000000000000003", "epoch": "00000000000040008000000000000004", "sequence": 13}
 
