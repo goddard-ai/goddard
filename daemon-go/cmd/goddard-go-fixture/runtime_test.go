@@ -237,10 +237,14 @@ func TestFixtureProcessReconnectsStableRuntime(t *testing.T) {
 	request := func(id string, command map[string]any, selected ...string) map[string]any {
 		t.Helper()
 		target := fixtureSession
+		runtime := "00000000-0000-4000-8000-000000000045"
 		if len(selected) > 0 {
 			target = selected[0]
 		}
-		if err := client.WriteJSON(map[string]any{"type": "request", "requestId": id, "sessionId": target, "runtimeId": "00000000-0000-4000-8000-000000000045", "command": command}); err != nil {
+		if len(selected) > 1 {
+			runtime = selected[1]
+		}
+		if err := client.WriteJSON(map[string]any{"type": "request", "requestId": id, "sessionId": target, "runtimeId": runtime, "command": command}); err != nil {
 			t.Fatal(err)
 		}
 		for {
@@ -273,6 +277,36 @@ func TestFixtureProcessReconnectsStableRuntime(t *testing.T) {
 	inject(map[string]any{"kind": "configActivated", "revision": 3, "boundary": "immediate", "effective": map[string]any{"provider": "codex", "model": "after-save", "effort": nil, "options": map[string]any{"codexThreadId": "thread-1"}}})
 	waitActivation(client, "after-save")
 	sendStart(client, "00000000-0000-4000-8000-000000000060", "00000000-0000-4000-8000-000000000061", switchTask)
+	const originalRuntime = "00000000-0000-4000-8000-000000000061"
+	const originalMessage = "00000000-0000-4000-8000-000000000069"
+	request("00000000-0000-4000-8000-000000000070", map[string]any{"type": "prompt", "prompt": "first task", "turnId": "00000000-0000-4000-8000-000000000071", "messageId": originalMessage, "runtimeMode": "autoAcceptEdits"}, switchTask, originalRuntime)
+	proofDB, err := sql.Open("sqlite3", filepath.Join(root, "app.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var originalJSON string
+	if err = proofDB.QueryRow(`SELECT submission_json FROM go_stable_submission_intents WHERE task_id=? AND message_id=?`, switchTask, originalMessage).Scan(&originalJSON); err != nil {
+		t.Fatal(err)
+	}
+	var original storage.StableSubmission
+	if err = json.Unmarshal([]byte(originalJSON), &original); err != nil {
+		t.Fatal(err)
+	}
+	inject(map[string]any{"kind": "turnStarted", "turnId": original.RuntimeTurnID, "deliveryId": original.DeliveryID}, originalRuntime)
+	inject(map[string]any{"kind": "turnCompleted", "turnId": original.RuntimeTurnID, "result": map[string]any{"turn": map[string]any{"status": "completed"}}}, originalRuntime)
+	deadline = time.Now().Add(3 * time.Second)
+	for {
+		var status string
+		var seq int64
+		err = proofDB.QueryRow(`SELECT s.status,l.applied_seq FROM sessions s JOIN stable_runtime_links l ON l.session_id=s.id WHERE s.id=?`, switchTask).Scan(&status, &seq)
+		if err == nil && status == "idle" && seq >= 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("original turn did not checkpoint: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	switchSession := request("00000000-0000-4000-8000-000000000062", map[string]any{"type": "hydrateSession", "sessionId": switchTask})["session"].(map[string]any)
 	history := switchSession["history_generation"]
 	if history == nil {
@@ -298,6 +332,12 @@ func TestFixtureProcessReconnectsStableRuntime(t *testing.T) {
 	if err = checkSwitch.QueryRow(`SELECT count(*) FROM stable_runtime_links WHERE session_id=?`, switchTask).Scan(&parentLinks); err != nil || parentLinks != 0 {
 		t.Fatalf("provider switch retained stable link: %d %v", parentLinks, err)
 	}
+	var proofSeq, eventSeq int64
+	if err = proofDB.QueryRow(`SELECT p.applied_seq,json_extract(i.receipt_json,'$.disposition.eventSequence') FROM go_stable_retired_checkpoints p JOIN go_stable_submission_intents i ON i.task_id=p.task_id AND i.runtime_instance=p.runtime_instance AND i.runtime_session_id=p.runtime_session_id AND i.generation=p.generation WHERE i.submit_command_id=?`, original.SubmitCommandID).Scan(&proofSeq, &eventSeq); err != nil || proofSeq < eventSeq || eventSeq == 0 {
+		t.Fatalf("completed original turn lacks retirement proof: %d %d %v", proofSeq, eventSeq, err)
+	}
+	verifyRustRetiredCheckpoint(t, proofDB, switchTask)
+	_ = proofDB.Close()
 	_ = checkSwitch.Close()
 	switchSession = request("00000000-0000-4000-8000-000000000057", map[string]any{"type": "hydrateSession", "sessionId": switchTask})["session"].(map[string]any)
 	if switchSession["provider"] != "devin" || switchSession["pending_provider_context"] != "parent handoff" {

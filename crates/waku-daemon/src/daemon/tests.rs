@@ -4733,6 +4733,15 @@ fn go_runtime_work_fences_rust_provider_launch_until_settled() {
     assert!(backend.task_store.has_unreconciled_go_runtime_work(session_id).unwrap());
     db.execute("UPDATE stable_runtime_links SET applied_seq=7 WHERE session_id=?1", [&task]).unwrap();
     assert!(!backend.task_store.has_unreconciled_go_runtime_work(session_id).unwrap());
+    db.execute_batch("CREATE TABLE go_stable_retired_checkpoints (task_id TEXT, runtime_instance TEXT, runtime_session_id TEXT, generation INTEGER, applied_seq INTEGER, PRIMARY KEY(task_id,runtime_instance,runtime_session_id,generation))").unwrap();
+    db.execute("INSERT INTO go_stable_retired_checkpoints VALUES (?1,?2,?3,1,6)", [&task, &instance, &runtime_session]).unwrap();
+    db.execute("DELETE FROM stable_runtime_links WHERE session_id=?1", [&task]).unwrap();
+    assert!(runtime_generation_start(&backend, session_id, Uuid::new_v4(), &events, false).is_err());
+    assert!(launched.try_recv().is_err());
+    db.execute("UPDATE go_stable_retired_checkpoints SET applied_seq=7", []).unwrap();
+    runtime_generation_start(&backend, session_id, Uuid::new_v4(), &events, false).unwrap();
+    launched.try_recv().unwrap();
+    drop_detached(backend.remove_runtime(session_id, None, false));
     db.execute(
         "INSERT INTO go_stable_config_intents VALUES (?1, ?2, 0, ?3)",
         [&command, &task, &accepted],
