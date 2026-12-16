@@ -167,6 +167,24 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 	if outcome["status"] != "ok" || outcome["payload"].(map[string]any)["type"] != "started" {
 		t.Fatalf("start: %+v", started)
 	}
+	inject(map[string]any{"kind": "configActivated", "revision": 1, "boundary": "immediate", "effective": map[string]any{"provider": provider, "model": "effective-model", "effort": "high", "options": map[string]any{"codexThreadId": "thread-1"}}})
+	for {
+		var event map[string]any
+		if err = client.ReadJSON(&event); err != nil {
+			t.Fatal(err)
+		}
+		if event["type"] == "event" && event["event"].(map[string]any)["kind"] == "configActivated" {
+			payload := event["event"].(map[string]any)["payload"].(map[string]any)
+			if payload["provider"] != provider || payload["model"] != "effective-model" || payload["revision"] != float64(1) {
+				t.Fatalf("activation: %+v", event)
+			}
+			break
+		}
+	}
+	var activation, selectedModel string
+	if err = db.QueryRowContext(ctx, `SELECT config_activation,COALESCE(model,'') FROM sessions WHERE id=?`, fixtureID).Scan(&activation, &selectedModel); err != nil || activation != `{"generation":1,"revision":1}` || selectedModel != "" {
+		t.Fatalf("activation persistence: %q model=%q err=%v", activation, selectedModel, err)
+	}
 	var hostSession string
 	if err = db.QueryRowContext(ctx, `SELECT runtime_session_id FROM stable_runtime_links WHERE session_id=?`, fixtureID).Scan(&hostSession); err != nil || hostSession != runtime {
 		t.Fatalf("admission: %q %v", hostSession, err)

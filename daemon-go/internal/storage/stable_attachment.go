@@ -133,6 +133,12 @@ func (s *LiveSessions) reattachStableRuntime(ctx context.Context, host StableRun
 		}
 	}
 	state := StableProjectionState{RequestThrough: pending.Through, UnansweredRequests: pending.Unanswered}
+	if columns.Provider == "codex" {
+		state.CodexThread, err = stableInventoryCodexThread(details.Effective)
+		if err != nil {
+			return nil, err
+		}
+	}
 	return &StableAttachment{live: s, host: host, epoch: epoch, row: row, needsAck: acknowledged < row.AppliedSeq, gate: gate, state: state, restored: restored}, nil
 }
 
@@ -200,6 +206,7 @@ func validateStableInventory(raw json.RawMessage, epoch uint64, row StableLink, 
 type stableInventoryRequests struct {
 	HighWater             uint64
 	OpenTurns, RequestIDs []string
+	Effective             json.RawMessage
 }
 
 func reconcileStableInventory(raw json.RawMessage, epoch uint64, row StableLink, provider string, ackOut *uint64, gateOut *stableDispatchGate, allowHeld bool, details *stableInventoryRequests) error {
@@ -219,7 +226,7 @@ func reconcileStableInventory(raw json.RawMessage, epoch uint64, row StableLink,
 	}
 	found := false
 	for _, rawSession := range sessions {
-		entry, e := strictFields(rawSession, "session", "adapter", "status", "highWater", "acknowledged", "pendingRequests", "heldCommands", "pendingIngress", "claims", "openTurns")
+		entry, e := strictFields(rawSession, "session", "adapter", "status", "highWater", "acknowledged", "pendingRequests", "heldCommands", "pendingIngress", "claims", "openTurns", "effective")
 		if e != nil {
 			return errors.New("invalid runtime session inventory")
 		}
@@ -276,6 +283,7 @@ func reconcileStableInventory(raw json.RawMessage, epoch uint64, row StableLink,
 		}
 		if details != nil {
 			details.HighWater, details.OpenTurns, details.RequestIDs = *high, open, pending
+			details.Effective = append(json.RawMessage(nil), entry["effective"]...)
 		}
 		if ackOut != nil {
 			*ackOut = *acknowledged

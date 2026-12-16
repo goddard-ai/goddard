@@ -30,6 +30,7 @@ type StableProjectionState struct {
 	PendingReasoningNewlines uint64
 	RequestThrough           uint64
 	UnansweredRequests       map[string]bool
+	CodexThread              *string
 }
 
 // ProjectStablePage additionally handles Devin reasoning and carries the
@@ -96,11 +97,11 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 		emit(kind, payload, true)
 	}
 	for _, raw := range events {
-		fields, err := strictFields(raw, "event", "sequence")
+		fields, err := strictFields(raw, "event", "sequence", "generation")
 		if err != nil {
 			return columns, nil, err
 		}
-		body, err := strictFields(fields["event"], "kind", "delta", "result", "detail", "reason", "bytes", "requestId")
+		body, err := strictFields(fields["event"], "kind", "delta", "result", "detail", "reason", "bytes", "requestId", "revision", "boundary", "effective")
 		if err != nil {
 			return columns, nil, err
 		}
@@ -108,6 +109,32 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 		case "sessionLive":
 			emit("connected", nil, true)
 			continue
+		case "configActivated":
+			var generation, revision *uint64
+			if json.Unmarshal(fields["generation"], &generation) != nil || generation == nil || json.Unmarshal(body["revision"], &revision) != nil || revision == nil {
+				return columns, nil, errors.New("invalid runtime configuration activation")
+			}
+			boundary := jsonString(body["boundary"])
+			if !oneOf(boundary, "immediate", "nextTurn", "nextGeneration") {
+				return columns, nil, errors.New("invalid runtime configuration boundary")
+			}
+			provider, model, effort, thread, err := stableEffectiveConfig(body["effective"])
+			if err != nil {
+				return columns, nil, err
+			}
+			if projection != nil && columns.Provider == "codex" {
+				projection.CodexThread = thread
+			}
+			previous := decodeActivation(string(candidate["config_activation"]))
+			if previous == nil || *generation > previous.Generation || (*generation == previous.Generation && *revision > previous.Revision) {
+				activation, _ := json.Marshal(configActivation{Generation: *generation, Revision: *revision})
+				candidate["config_activation"] = activation
+				encoded := string(activation)
+				columns.ConfigActivation = &encoded
+				columns.UpdatedAt = nowSeconds
+				candidate["updated_at"], _ = json.Marshal(nowSeconds)
+			}
+			emit("configActivated", map[string]any{"generation": *generation, "revision": *revision, "boundary": boundary, "provider": provider, "model": model, "reasoningEffort": effort}, true)
 		case "requestOpened":
 			var seq uint64
 			if len(fields["sequence"]) > 0 && json.Unmarshal(fields["sequence"], &seq) != nil {
