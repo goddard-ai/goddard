@@ -20,7 +20,7 @@ func TestSpliceSavedTail(t *testing.T) {
 		if resident {
 			residents["session"] = base
 		}
-		got, err := spliceSavedTail(incoming, tail, residents, bases, verify)
+		got, err := spliceSavedTailVerified(incoming, tail, residents, bases, verify)
 		if err != nil || string(got["messages"]) != `[{"id":"old"},{"id":"new"}]` || string(got["transcript_blocks"]) != `[{"id":"block"},{"id":"new-block"}]` {
 			t.Fatalf("resident=%v: %v %v", resident, got, err)
 		}
@@ -42,7 +42,7 @@ func TestSpliceSavedTailRejectsUnverifiedHistory(t *testing.T) {
 		{SessionID: "s", MessagesFrom: 2},
 		{SessionID: "s", PrefixSignature: 9},
 	} {
-		got, err := spliceSavedTail(incoming, tail, map[string]sessionFields{"s": base}, nil, func([]sessionFields, []sessionFields) (uint64, error) { return 0, nil })
+		got, err := spliceSavedTailVerified(incoming, tail, map[string]sessionFields{"s": base}, nil, func([]sessionFields, []sessionFields) (uint64, error) { return 0, nil })
 		if err != nil || string(got["detail_loaded"]) != "false" {
 			t.Fatalf("tail %+v: %v %v", tail, got, err)
 		}
@@ -57,7 +57,7 @@ func TestSpliceSavedTailRejectsUnverifiedHistory(t *testing.T) {
 func TestSpliceSavedTailColdEmptyPrefixNeedsNoSignature(t *testing.T) {
 	incoming := sessionSaveFields(`{"messages":[{}]}`)
 	bases := map[string]sessionFields{"s": {"detail_loaded": json.RawMessage("true")}}
-	got, err := spliceSavedTail(incoming, SessionSaveTail{SessionID: "s", PrefixSignature: 9}, nil, bases, func([]sessionFields, []sessionFields) (uint64, error) {
+	got, err := spliceSavedTailVerified(incoming, SessionSaveTail{SessionID: "s", PrefixSignature: 9}, nil, bases, func([]sessionFields, []sessionFields) (uint64, error) {
 		t.Fatal("cold empty prefix must not be verified")
 		return 0, nil
 	})

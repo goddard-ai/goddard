@@ -3,10 +3,13 @@ package storage
 import "encoding/json"
 
 // spliceSavedTail reconstructs a client's incremental transcript using the
-// resident detail in preference to a cold base. signature must implement the
-// protocol's detail_prefix_signature; it receives only the claimed prefixes.
-// Inputs must already be decoded and validated.
-func spliceSavedTail(incoming sessionFields, tail SessionSaveTail, residents, bases map[string]sessionFields, signature func([]sessionFields, []sessionFields) (uint64, error)) (sessionFields, error) {
+// resident detail in preference to a cold base. Inputs must already be decoded
+// and normalized, including conversion of legacy reasoning blocks.
+func spliceSavedTail(incoming sessionFields, tail SessionSaveTail, residents, bases map[string]sessionFields) (sessionFields, error) {
+	return spliceSavedTailVerified(incoming, tail, residents, bases, savedDetailPrefixSignature)
+}
+
+func spliceSavedTailVerified(incoming sessionFields, tail SessionSaveTail, residents, bases map[string]sessionFields, signature func([]sessionFields, []sessionFields) (uint64, error)) (sessionFields, error) {
 	result := cloneSession(incoming)
 	base, resident := residents[tail.SessionID]
 	resident = resident && sessionDetailLoaded(base)
