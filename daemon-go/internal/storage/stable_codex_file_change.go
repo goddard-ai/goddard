@@ -40,7 +40,15 @@ func codexFileChangeActivity(raw json.RawMessage, complete bool) (map[string]any
 	if value == nil {
 		return activity, nil
 	}
-	activity["arguments"] = codexActivityJSON(value)
+	var rawItem map[string]json.RawMessage
+	if json.Unmarshal(raw, &rawItem) != nil {
+		return nil, errors.New("invalid Codex file change")
+	}
+	formatted, err := codexOrderedJSON(rawItem["changes"])
+	if err != nil {
+		return nil, err
+	}
+	activity["arguments"] = formatted
 	changes, ok := value.([]any)
 	if !ok {
 		return nil, errors.New("unsupported Codex file changes")
