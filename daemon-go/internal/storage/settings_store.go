@@ -1,0 +1,155 @@
+package storage
+
+import (
+	"bytes"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+)
+
+// SettingsCodec validates and normalizes a daemon settings document. Decode
+// must be deterministic and side-effect free; changed requests a rewrite on
+// open, for migrations such as refreshed shipped rules.
+type SettingsCodec interface {
+	Decode([]byte) (normalized []byte, changed bool, err error)
+}
+
+// SettingsStore keeps reads on the last successfully persisted snapshot.
+// The codec owns Rust-compatible defaults, field validation and normalization;
+// callers must absorb write-only credentials before calling Replace.
+type SettingsStore struct {
+	path     string
+	codec    SettingsCodec
+	writer   sync.Mutex
+	mu       sync.RWMutex
+	snapshot []byte
+}
+
+// OpenSettingsStore imports the first valid legacy document only when the
+// current file is absent. Corrupt current data is preserved under a unique
+// quarantine name. Defaults are supplied by the full settings codec owner.
+func OpenSettingsStore(path string, legacy []string, defaults []byte, codec SettingsCodec) (*SettingsStore, error) {
+	if path == "" || codec == nil {
+		return nil, errors.New("settings store is not initialized")
+	}
+	normalized, changed, err := codec.Decode(defaults)
+	if err != nil || !validSettingsObject(normalized) {
+		return nil, errors.New("invalid default settings")
+	}
+	write := changed
+	raw, err := os.ReadFile(path)
+	switch {
+	case err == nil:
+		candidate, rewrite, decodeErr := codec.Decode(raw)
+		if decodeErr != nil || !validSettingsObject(candidate) {
+			if err = quarantineSettings(path); err != nil {
+				return nil, err
+			}
+			write = true
+		} else {
+			normalized, write = candidate, rewrite
+		}
+	case errors.Is(err, os.ErrNotExist):
+		for _, old := range legacy {
+			if old == path {
+				continue
+			}
+			raw, readErr := os.ReadFile(old)
+			if errors.Is(readErr, os.ErrNotExist) {
+				continue
+			}
+			if readErr != nil {
+				return nil, readErr
+			}
+			candidate, _, decodeErr := codec.Decode(raw)
+			if decodeErr == nil && validSettingsObject(candidate) {
+				normalized, write = candidate, true
+				break
+			}
+		}
+	default:
+		return nil, err
+	}
+	if write {
+		if err = writeSettingsAtomic(path, normalized); err != nil {
+			return nil, err
+		}
+	}
+	return &SettingsStore{path: path, codec: codec, snapshot: append([]byte(nil), normalized...)}, nil
+}
+
+func (s *SettingsStore) Get() []byte {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return append([]byte(nil), s.snapshot...)
+}
+
+func (s *SettingsStore) Replace(raw []byte) error {
+	if s == nil || s.codec == nil {
+		return errors.New("settings store is not initialized")
+	}
+	s.writer.Lock()
+	defer s.writer.Unlock()
+	candidate, _, err := s.codec.Decode(raw)
+	if err != nil {
+		return errors.New("invalid settings document")
+	}
+	if !validSettingsObject(candidate) {
+		return errors.New("invalid settings document")
+	}
+	if err = writeSettingsAtomic(s.path, candidate); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.snapshot = append([]byte(nil), candidate...)
+	s.mu.Unlock()
+	return nil
+}
+
+func validSettingsObject(raw []byte) bool {
+	raw = bytes.TrimSpace(raw)
+	return len(raw) > 0 && raw[0] == '{' && json.Valid(raw)
+}
+
+func settingsExtension(path, ext string) string {
+	return strings.TrimSuffix(path, filepath.Ext(path)) + ext
+}
+
+func quarantineSettings(path string) error {
+	var id [16]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return err
+	}
+	return os.Rename(path, settingsExtension(path, ".json.corrupt-"+hex.EncodeToString(id[:])))
+}
+
+func writeSettingsAtomic(path string, raw []byte) error {
+	var pretty bytes.Buffer
+	if err := json.Indent(&pretty, raw, "", "  "); err != nil {
+		return errors.New("invalid settings document")
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	temp := settingsExtension(path, ".json.tmp")
+	file, err := os.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
+	if err != nil {
+		return err
+	}
+	if err = file.Chmod(0600); err == nil {
+		_, err = file.Write(pretty.Bytes())
+	}
+	closeErr := file.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(temp, path)
+}
