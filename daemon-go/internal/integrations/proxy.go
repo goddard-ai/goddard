@@ -3,6 +3,7 @@ package integrations
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -31,13 +32,13 @@ type grant struct {
 // stdio endpoint. It must not expose credentials in error messages.
 type Proxy struct {
 	master  string
-	resolve func(string) (*Upstream, error)
+	resolve func(context.Context, string) (*Upstream, error)
 	client  *http.Client
 	mu      sync.RWMutex
 	grants  map[string]grant
 }
 
-func NewProxy(master string, resolve func(string) (*Upstream, error)) (*Proxy, error) {
+func NewProxy(master string, resolve func(context.Context, string) (*Upstream, error)) (*Proxy, error) {
 	if master == "" || resolve == nil {
 		return nil, errors.New("integration proxy is not configured")
 	}
@@ -129,7 +130,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "missing token or integration not granted")
 		return
 	}
-	upstream, err := p.resolve(id)
+	upstream, err := p.resolve(r.Context(), id)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "upstream unavailable")
 		return

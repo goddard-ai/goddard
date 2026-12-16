@@ -207,7 +207,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		if err != nil {
 			return fmt.Errorf("fixture integration proxy: %w", err)
 		}
-		proxy, err := integrations.NewProxy(master, integrations.SettingsResolver(settingsOwner.Get, nil))
+		credentials := &integrations.CredentialManager{Store: storage.NewFileOnlySecretStore(root)}
+		proxy, err := integrations.NewProxy(master, integrations.SettingsResolver(settingsOwner.Get, integrations.CatalogResolver(credentials)))
 		if err != nil {
 			return fmt.Errorf("fixture integration proxy: %w", err)
 		}

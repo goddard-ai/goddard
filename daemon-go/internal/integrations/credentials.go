@@ -27,7 +27,8 @@ type CredentialManager struct {
 	Store  CredentialStore
 	Client *http.Client
 	Now    func() time.Time
-	mu     sync.Mutex
+	once   sync.Once
+	gate   chan struct{}
 }
 
 type oauthCredential struct {
@@ -46,8 +47,16 @@ func (m *CredentialManager) AccessToken(ctx context.Context, id string) (*string
 	if m == nil || m.Store == nil {
 		return nil, errors.New("integration credentials unavailable")
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.once.Do(func() { m.gate = make(chan struct{}, 1) })
+	select {
+	case m.gate <- struct{}{}:
+		defer func() { <-m.gate }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	raw, ok := m.Store.Read(ctx, id)
 	if !ok {
 		return nil, nil

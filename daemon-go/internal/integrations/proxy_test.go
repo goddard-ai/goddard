@@ -2,6 +2,7 @@ package integrations
 
 import (
 	"bufio"
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -36,7 +37,7 @@ func TestProxyGrantsAndCredentialBoundary(t *testing.T) {
 		}
 	}))
 	defer upstream.Close()
-	proxy, err := NewProxy("synthetic-master", func(id string) (*Upstream, error) {
+	proxy, err := NewProxy("synthetic-master", func(_ context.Context, id string) (*Upstream, error) {
 		if id != "allowed" {
 			return nil, nil
 		}
@@ -122,7 +123,7 @@ func TestProxyDoesNotFollowRedirects(t *testing.T) {
 		http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
 	}))
 	defer upstream.Close()
-	proxy, err := NewProxy("master", func(string) (*Upstream, error) { return &Upstream{URL: upstream.URL}, nil })
+	proxy, err := NewProxy("master", func(context.Context, string) (*Upstream, error) { return &Upstream{URL: upstream.URL}, nil })
 	if err != nil {
 		t.Fatal(err)
 	}

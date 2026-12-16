@@ -1,6 +1,7 @@
 package integrations
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -13,8 +14,8 @@ import (
 // injected because OAuth credentials and catalog ownership are not ported yet.
 // A configured catalog entry takes precedence over a user server with the same
 // ID, even when the catalog entry cannot be resolved.
-func SettingsResolver(snapshot func() []byte, catalog func(storage.IntegrationSetting) (*Upstream, error)) func(string) (*Upstream, error) {
-	return func(id string) (*Upstream, error) {
+func SettingsResolver(snapshot func() []byte, catalog func(context.Context, storage.IntegrationSetting) (*Upstream, error)) func(context.Context, string) (*Upstream, error) {
+	return func(ctx context.Context, id string) (*Upstream, error) {
 		if snapshot == nil {
 			return nil, errors.New("integration settings unavailable")
 		}
@@ -30,7 +31,7 @@ func SettingsResolver(snapshot func() []byte, catalog func(storage.IntegrationSe
 				if catalog == nil {
 					return nil, errors.New("integration catalog unavailable")
 				}
-				return catalog(item)
+				return catalog(ctx, item)
 			}
 		}
 		for _, server := range settings.Servers {

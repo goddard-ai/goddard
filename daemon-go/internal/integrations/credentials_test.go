@@ -3,6 +3,7 @@ package integrations
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -138,5 +139,39 @@ func TestIntegrationRefreshRequiresCredentialPersistence(t *testing.T) {
 	saved, ok := base.Read(ctx, "oauth")
 	if !ok || saved != raw {
 		t.Fatal("failed persistence changed original credential")
+	}
+}
+
+func TestIntegrationCredentialWaitHonorsCancellation(t *testing.T) {
+	store := storage.NewFileOnlySecretStore(t.TempDir())
+	ctx := context.Background()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+		_, _ = fmt.Fprint(w, `{"access_token":"synthetic-new"}`)
+	}))
+	defer endpoint.Close()
+	raw := fmt.Sprintf(`{"kind":"oAuth","client_id":"c","access_token":"synthetic-old","refresh_token":"synthetic-refresh","expires_at":1,"token_endpoint":%q}`, endpoint.URL)
+	if err := store.Store(ctx, "oauth", raw); err != nil {
+		t.Fatal(err)
+	}
+	manager := &CredentialManager{Store: store, Now: func() time.Time { return time.Unix(100, 0) }}
+	done := make(chan error, 1)
+	go func() { _, err := manager.AccessToken(ctx, "oauth"); done <- err }()
+	<-started
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := manager.AccessToken(cancelled, "oauth"); !errors.Is(err, context.Canceled) {
+		close(release)
+		t.Fatal("cancelled request remained blocked")
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }
