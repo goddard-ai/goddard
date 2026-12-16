@@ -150,13 +150,26 @@ func TestSnapshotMatchesRustBossView(t *testing.T) {
 	if err != nil || unchangedRevision != revision {
 		t.Fatalf("unchanged Rust snapshot bumped revision: %d, %v", unchangedRevision, err)
 	}
-	batch, err := storage.PrepareSessionColumnBatch([]storage.SessionColumnWrite{{Columns: storage.SessionColumns{ID: bossSession, ProjectID: projectID, Title: "Boss fixture", Provider: "codex", Status: "idle", CreatedAt: 1, UpdatedAt: 1, BossManaged: true}, DetailLoaded: false}}, true)
+	columns := storage.SessionColumns{ID: bossSession, ProjectID: projectID, Title: "Boss fixture", Provider: "codex", Status: "idle", CreatedAt: 1, UpdatedAt: 1, BossManaged: true}
+	session, err := storage.ProjectSession(columns)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session["messages"] = []any{map[string]any{"id": "00000000-0000-4000-8000-000000000007", "role": "user", "content": "Go-written message", "created_at": 3, "streaming": false}}
+	sessionJSON, err := json.Marshal(session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sessionFields map[string]json.RawMessage
+	if err = json.Unmarshal(sessionJSON, &sessionFields); err != nil {
+		t.Fatal(err)
+	}
+	batch, err := storage.PrepareNewSessionWrite(columns, sessionFields)
 	if err != nil {
 		t.Fatal(err)
 	}
 	newRevision, err := SaveSnapshotWithSession(context.Background(), db, &revision, changed, func(ctx context.Context, conn *sql.Conn) error {
-		_, err := batch.Write(ctx, conn)
-		return err
+		return batch.Write(ctx, conn)
 	})
 	if err != nil || newRevision != revision+1 {
 		t.Fatalf("Go write: revision %d, %v", newRevision, err)

@@ -44,21 +44,31 @@ func seedHydrationDB(t *testing.T, root string) *sql.DB {
 	if _, err := conn.ExecContext(context.Background(), `INSERT INTO projects(id,name,path,position,created_at) VALUES(?,?,?,?,?)`, fixtureProject, "Fixture", "/fixture", 0, 1); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := conn.ExecContext(context.Background(), `INSERT INTO sessions(id,project_id,title,provider,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?)`, fixtureID, fixtureProject, "Task", "codex", "idle", 1, 2); err != nil {
-		t.Fatal(err)
-	}
-	detail, err := storage.ProjectSession(storage.SessionColumns{ID: fixtureID, ProjectID: fixtureProject, Title: "Task", Provider: "codex", Status: "idle", CreatedAt: 1, UpdatedAt: 2})
+	columns := storage.SessionColumns{ID: fixtureID, ProjectID: fixtureProject, Title: "Task", Provider: "codex", Status: "idle", CreatedAt: 1, UpdatedAt: 2}
+	detail, err := storage.ProjectSession(columns)
 	if err != nil {
 		t.Fatal(err)
 	}
+	detail["messages"] = []any{map[string]any{"id": "00000000-0000-4000-8000-000000000003", "role": "user", "content": "hello", "created_at": 3, "streaming": false}}
 	encoded, err := json.Marshal(detail)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := conn.ExecContext(context.Background(), `INSERT INTO session_details(session_id,data) VALUES(?,?)`, fixtureID, string(encoded)); err != nil {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(encoded, &fields); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := conn.ExecContext(context.Background(), `INSERT INTO messages(id,session_id,position,role,content,created_at,streaming) VALUES(?,?,?,?,?,?,?)`, "00000000-0000-4000-8000-000000000003", fixtureID, 0, "user", "hello", 3, 0); err != nil {
+	prepared, err := storage.PrepareNewSessionWrite(columns, fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(context.Background(), "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepared.Write(context.Background(), conn); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(context.Background(), "COMMIT"); err != nil {
 		t.Fatal(err)
 	}
 	if err := conn.Close(); err != nil {
@@ -179,6 +189,28 @@ func TestHydrationBackendOverWebSocketMatchesRust(t *testing.T) {
 		if !reflect.DeepEqual(expected, actual) {
 			t.Fatalf("Rust %+v Go %+v", expected, actual)
 		}
+	}
+	if err := rust.WriteJSON(map[string]any{"type": "request", "requestId": "00000000-0000-4000-8000-000000000022", "sessionId": fixtureID, "runtimeId": fixtureID, "command": map[string]any{"type": "readTranscriptWindow", "request": map[string]any{"sessionId": fixtureID, "target": map[string]any{"kind": "latest"}}}}); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		var response map[string]any
+		if err := rust.ReadJSON(&response); err != nil {
+			t.Fatal(err)
+		}
+		if response["type"] != "response" || response["requestId"] != "00000000-0000-4000-8000-000000000022" {
+			continue
+		}
+		outcome := response["outcome"].(map[string]any)
+		if outcome["status"] != "ok" {
+			t.Fatalf("Rust transcript conversion: %v", outcome)
+		}
+		payload := outcome["payload"].(map[string]any)
+		window, ok := payload["window"].(map[string]any)
+		if !ok || window["converted"] != true || window["messageCount"] != float64(1) || window["entryCount"] != float64(1) {
+			t.Fatalf("Rust transcript conversion: %v", payload)
+		}
+		break
 	}
 	rustAfter := requestCatalog(t, rust, "00000000-0000-4000-8000-000000000021")
 	goAfter := requestCatalog(t, candidate, "00000000-0000-4000-8000-000000000021")
