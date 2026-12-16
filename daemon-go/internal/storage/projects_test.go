@@ -135,6 +135,31 @@ func TestLoadProjectsMatchesRustDaemon(t *testing.T) {
 	if !reflect.DeepEqual(rust, goValue) {
 		t.Fatalf("project mismatch: Rust %s Go %s", response.Outcome.Payload.Projects[0], encoded)
 	}
+	incoming := []Project{{ID: projects[0].ID, Name: "Renamed", Path: "/renamed", CreatedAt: 43}, {ID: "00000000-0000-4000-8000-000000000099", Name: "New", Path: "/new", CreatedAt: 44, Starred: true}}
+	batch, err := prepareProjectSave(projects, incoming, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requestID := "00000000-0000-4000-8000-000000000088"
+	if err := conn.WriteJSON(map[string]any{"type": "request", "requestId": requestID, "sessionId": id, "runtimeId": id, "command": map[string]any{"type": "saveTaskState", "projects": incoming, "liveSessionIds": []string{}, "sessions": []any{}}}); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		var message map[string]any
+		if err := conn.ReadJSON(&message); err != nil {
+			t.Fatal(err)
+		}
+		if message["type"] == "response" && message["requestId"] == requestID {
+			if outcome := message["outcome"].(map[string]any); outcome["status"] != "ok" {
+				t.Fatalf("Rust project save: %+v", outcome)
+			}
+			break
+		}
+	}
+	saved, err := LoadProjects(context.Background(), dbConn)
+	if err != nil || !reflect.DeepEqual(saved, batch.projects) {
+		t.Fatalf("project save: Rust=%+v Go=%+v error=%v", saved, batch.projects, err)
+	}
 }
 
 func TestLoadProjectsSkipsInvalidIDsAndUnknownKinds(t *testing.T) {
