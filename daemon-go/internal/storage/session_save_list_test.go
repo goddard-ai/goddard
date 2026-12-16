@@ -1,0 +1,192 @@
+package storage
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"time"
+
+	"encoding/json"
+	"github.com/gorilla/websocket"
+	"reflect"
+	"testing"
+)
+
+func sessionSaveFields(value string) sessionFields {
+	var result sessionFields
+	if err := json.Unmarshal([]byte(value), &result); err != nil {
+		panic(err)
+	}
+	return result
+}
+
+func TestSessionListSavePreservesDetailAndMonotoneFields(t *testing.T) {
+	old := sessionSaveFields(`{"id":"a","project_id":"p","title":"old","auto_title":"placeholder","auto_title_is_prompt":true,"updated_at":10,"created_at":1,"metadata_revision":4,"provider":"codex","model":"kept","runtime_mode":"ask","status":"working","workspace":{"kind":"worktree"},"last_reply_at":11,"landed_at":7,"boss_managed":true,"planning":{"planFile":"original"},"config_activation":{"generation":2,"revision":3},"work_activity":{"at":20,"landed":true,"land_conflict":"pending"},"messages":[{"content":"keep"}],"turns":[{"id":"keep"}]}`)
+	incoming := sessionSaveFields(`{"id":"a","project_id":"p2","title":"new","auto_title":"changed","updated_at":12,"created_at":2,"metadata_revision":3,"provider":"claude","model":"stale","runtime_mode":"plan","status":"idle","last_reply_at":9,"landed_at":99,"config_activation":{"generation":2,"revision":4},"work_activity":{"at":20,"landed":true,"land_conflict":"resolving"},"messages":[],"turns":[],"detail_loaded":false}`)
+	merged, applied, err := mergeSessionListSave(old, incoming, true)
+	if err != nil || !applied {
+		t.Fatalf("merge: %v %v", applied, err)
+	}
+	for key, want := range map[string]string{"title": `"new"`, "project_id": `"p2"`, "status": `"working"`, "provider": `"codex"`, "model": `"kept"`, "last_reply_at": `11`, "landed_at": `7`, "boss_managed": `true`, "config_activation": `{"generation":2,"revision":4}`, "work_activity": `{"at":20,"landed":true,"land_conflict":"resolving"}`, "messages": `[{"content":"keep"}]`, "workspace": `{"kind":"worktree"}`} {
+		if string(merged[key]) != want {
+			t.Errorf("%s = %s, want %s", key, merged[key], want)
+		}
+	}
+	if _, ok := merged["auto_title_is_prompt"]; ok {
+		t.Fatal("changed title retained prompt provenance")
+	}
+	if string(merged["planning"]) != string(old["planning"]) {
+		t.Fatal("planning marker replaced")
+	}
+	merged["messages"][0] = 'x'
+	if string(old["messages"]) != `[{"content":"keep"}]` {
+		t.Fatal("merge aliases resident data")
+	}
+	stale := sessionSaveFields(`{"updated_at":9}`)
+	untouched, applied, err := mergeSessionListSave(old, stale, false)
+	if err != nil || applied || !reflect.DeepEqual(untouched, old) {
+		t.Fatalf("stale merge: %v %v", applied, err)
+	}
+}
+
+func TestSessionListSaveMatchesRust(t *testing.T) {
+	binary := os.Getenv("GODDARD_COMPAT_DAEMON")
+	if binary == "" {
+		t.Skip("set GODDARD_COMPAT_DAEMON to Rust daemon")
+	}
+	root := t.TempDir()
+	seedProjectDatabase(t, root)
+	db, conn := sqliteConn(t, filepath.Join(root, "app.db"))
+	const task = "00000000-0000-4000-8000-000000000001"
+	const project = "67e55044-10b1-426f-9247-bb680e5fe0c8"
+	if _, err := conn.ExecContext(context.Background(), `INSERT INTO sessions(id,project_id,title,provider,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?)`, task, project, "before", "codex", "idle", 1, 2); err != nil {
+		t.Fatal(err)
+	}
+	detail, err := ProjectSession(SessionColumns{ID: task, ProjectID: project, Title: "before", Provider: "codex", Status: "idle", CreatedAt: 1, UpdatedAt: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	detailJSON, err := json.Marshal(detail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(context.Background(), `INSERT INTO session_details(session_id,data) VALUES(?,?)`, task, string(detailJSON)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(context.Background(), `INSERT INTO messages(id,session_id,position,role,content,created_at,streaming) VALUES(?,?,?,?,?,?,?)`, "00000000-0000-4000-8000-000000000003", task, 0, "user", "keep this message", 3, 0); err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	db.Close()
+	cmd := exec.Command(binary, "--bind", "127.0.0.1:0", "--parent-pid", fmt.Sprint(os.Getpid()))
+	cmd.Env = []string{"HOME=" + root, "GODDARD_DATA_DIR=" + root, "GODDARD_DEV_DATA_DIR=" + root, "GODDARD_DAEMON_TOKEN=fixture-secret", "PATH=" + os.Getenv("PATH")}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	ready := make(chan string, 1)
+	go func() {
+		var v struct {
+			Address string `json:"address"`
+		}
+		_ = json.NewDecoder(bufio.NewReader(stdout)).Decode(&v)
+		ready <- v.Address
+	}()
+	var address string
+	select {
+	case address = <-ready:
+		if address == "" {
+			t.Fatal("daemon did not start")
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("daemon readiness timed out")
+	}
+	ws, _, err := websocket.DefaultDialer.Dial("ws://"+address+"/v1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	_ = ws.SetReadDeadline(time.Now().Add(10 * time.Second))
+	if err := ws.WriteJSON(map[string]any{"type": "hello", "protocolVersion": 21, "token": "fixture-secret", "clientId": task}); err != nil {
+		t.Fatal(err)
+	}
+	var hello map[string]any
+	if err := ws.ReadJSON(&hello); err != nil || hello["type"] != "hello" {
+		t.Fatalf("hello: %v %v", hello, err)
+	}
+	send := func(id string, command map[string]any) map[string]any {
+		t.Helper()
+		if err := ws.WriteJSON(map[string]any{"type": "request", "requestId": id, "sessionId": task, "runtimeId": task, "command": command}); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			var msg map[string]any
+			if err := ws.ReadJSON(&msg); err != nil {
+				t.Fatal(err)
+			}
+			if msg["type"] == "response" && msg["requestId"] == id {
+				outcome := msg["outcome"].(map[string]any)
+				if outcome["status"] != "ok" {
+					t.Fatalf("Rust response: %+v", outcome)
+				}
+				return outcome["payload"].(map[string]any)
+			}
+		}
+	}
+	hydrated := send("00000000-0000-4000-8000-000000000010", map[string]any{"type": "hydrateSession", "sessionId": task})["session"]
+	encoded, err := json.Marshal(hydrated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var old sessionFields
+	if err := json.Unmarshal(encoded, &old); err != nil {
+		t.Fatal(err)
+	}
+	skeleton := sessionListProjection(old)
+	skeleton["title"] = json.RawMessage(`"after"`)
+	skeleton["updated_at"] = json.RawMessage(`10`)
+	skeleton["pinned_at"] = json.RawMessage(`5`)
+	prepared := cloneSession(skeleton)
+	// The outer save merge bumps the metadata revision before the list merge.
+	prepared["metadata_revision"] = json.RawMessage(`1`)
+	expected, applied, err := mergeSessionListSave(old, prepared, false)
+	if err != nil || !applied {
+		t.Fatalf("Go merge: %v %v", applied, err)
+	}
+	payload := send("00000000-0000-4000-8000-000000000011", map[string]any{"type": "saveTaskState", "projects": []any{}, "liveSessionIds": []any{}, "sessions": []any{skeleton}})
+	rows := payload["sessions"].([]any)
+	if len(rows) != 1 {
+		t.Fatalf("saved sessions: %+v", payload)
+	}
+	rustData, err := json.Marshal(rows[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rust sessionFields
+	if err := json.Unmarshal(rustData, &rust); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"title", "project_id", "updated_at", "metadata_revision", "pinned_at", "status", "messages", "workspace"} {
+		var actual, want any
+		if len(rust[key]) > 0 {
+			if err := json.Unmarshal(rust[key], &actual); err != nil {
+				t.Fatalf("Rust %s: %v (%s)", key, err, rust[key])
+			}
+		}
+		if len(expected[key]) > 0 {
+			if err := json.Unmarshal(expected[key], &want); err != nil {
+				t.Fatalf("Go %s: %v (%s)", key, err, expected[key])
+			}
+		}
+		if !reflect.DeepEqual(actual, want) {
+			t.Errorf("%s: Rust=%v Go=%v", key, actual, want)
+		}
+	}
+}
