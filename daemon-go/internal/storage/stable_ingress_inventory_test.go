@@ -29,6 +29,17 @@ func TestAgentInventoryRequiresOriginalLeaseEvidence(t *testing.T) {
 	if validAgentIngressInventory(row, pending, []json.RawMessage{withReservation}, agent) {
 		t.Fatal("unanchored reservation accepted")
 	}
+	verified, err := runtimeipc.WithReconciledAgentReservations(*agent, []string{"10000000-0000-4000-8000-000000000006"})
+	if err != nil || !validAgentIngressInventory(row, pending, []json.RawMessage{withReservation}, &verified) {
+		t.Fatalf("reconciled reservation rejected: %v", err)
+	}
+	otherReservation, _ := json.Marshal(runtimeipc.ResourceClaim{ClaimID: claim, Session: agent.Session, Detail: json.RawMessage(`{"grantId":"` + grant + `","reservations":["10000000-0000-4000-8000-000000000007"]}`)})
+	if validAgentIngressInventory(row, pending, []json.RawMessage{otherReservation}, &verified) {
+		t.Fatal("different reservation accepted")
+	}
+	if _, err = runtimeipc.WithReconciledAgentReservations(*agent, []string{"10000000-0000-4000-8000-000000000006", "10000000-0000-4000-8000-000000000006"}); err == nil {
+		t.Fatal("duplicate reservation evidence accepted")
+	}
 	foreign := *agent
 	foreign.GrantID = "10000000-0000-4000-8000-000000000005"
 	if validAgentIngressInventory(row, pending, claims, &foreign) {

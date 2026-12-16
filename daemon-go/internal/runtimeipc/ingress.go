@@ -2,6 +2,7 @@ package runtimeipc
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 
@@ -35,10 +36,44 @@ type ResourceClaim struct {
 // AgentIngressEvidence contains the claim identities and a grant fingerprint
 // used to detect descriptor replacement while attaching. Do not log it.
 type AgentIngressEvidence struct {
-	Session          SessionRef
-	ClaimID          string
-	GrantID          string
-	GrantFingerprint [32]byte
+	Session                SessionRef
+	ClaimID                string
+	GrantID                string
+	GrantFingerprint       [32]byte
+	ReservationFingerprint [32]byte
+	ReservationCount       uint64
+}
+
+// WithReconciledAgentReservations binds already broker-verified identities to
+// the grant evidence. Callers must not pass unverified host-provided IDs.
+func WithReconciledAgentReservations(evidence AgentIngressEvidence, ids []string) (AgentIngressEvidence, error) {
+	if ids == nil {
+		return evidence, errors.New("missing agent reservation evidence")
+	}
+	if len(ids) == 0 {
+		evidence.ReservationFingerprint, evidence.ReservationCount = [32]byte{}, 0
+		return evidence, nil
+	}
+	seen := make(map[string]bool, len(ids))
+	hash := sha256.New()
+	for _, raw := range ids {
+		id, err := wireuuid.Normalize(raw)
+		if err != nil || seen[id] {
+			return evidence, errors.New("invalid agent reservation evidence")
+		}
+		seen[id] = true
+		_, _ = hash.Write([]byte(id))
+	}
+	copy(evidence.ReservationFingerprint[:], hash.Sum(nil))
+	evidence.ReservationCount = uint64(len(ids))
+	return evidence, nil
+}
+
+// MatchesAgentReservations compares host claim identities with verified grant
+// evidence, rejecting malformed or duplicate IDs.
+func MatchesAgentReservations(evidence AgentIngressEvidence, ids []string) bool {
+	actual, err := WithReconciledAgentReservations(AgentIngressEvidence{}, ids)
+	return err == nil && actual.ReservationCount == evidence.ReservationCount && actual.ReservationFingerprint == evidence.ReservationFingerprint
 }
 
 // IssueGrant creates a new scoped credential. An I/O failure may follow a

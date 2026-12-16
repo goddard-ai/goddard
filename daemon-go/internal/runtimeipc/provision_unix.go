@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"syscall"
 
+	"github.com/goddard-ai/goddard/daemon-go/internal/resourcebroker"
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
@@ -379,7 +380,7 @@ func RetireAgentIngress(ctx context.Context, client *Client, epoch uint64, root,
 				GrantID      string   `json:"grantId"`
 				Reservations []string `json:"reservations"`
 			}
-			if claimPresent || claim.ClaimID != expected.ClaimID || claim.Session != expected.Session || json.Unmarshal(claim.Detail, &detail) != nil || detail.GrantID != expected.GrantID || detail.Reservations == nil || len(detail.Reservations) != 0 {
+			if claimPresent || claim.ClaimID != expected.ClaimID || claim.Session != expected.Session || json.Unmarshal(claim.Detail, &detail) != nil || detail.GrantID != expected.GrantID || !MatchesAgentReservations(expected, detail.Reservations) {
 				return errors.New("agent ingress lease requires reconciliation")
 			}
 			claimPresent = true
@@ -395,6 +396,7 @@ func RetireAgentIngress(ctx context.Context, client *Client, epoch uint64, root,
 	}
 	if !missing {
 		evidence, e := AgentEvidence(root, task, expected.Session, prepared)
+		evidence.ReservationFingerprint, evidence.ReservationCount = expected.ReservationFingerprint, expected.ReservationCount
 		if e != nil || evidence != expected {
 			return errors.New("agent descriptor changed before retirement")
 		}
@@ -411,6 +413,7 @@ func RetireAgentIngress(ctx context.Context, client *Client, epoch uint64, root,
 			return err
 		}
 		evidence, e := AgentEvidence(root, task, expected.Session, prepared)
+		evidence.ReservationFingerprint, evidence.ReservationCount = expected.ReservationFingerprint, expected.ReservationCount
 		if e != nil || evidence != expected {
 			return errors.New("agent descriptor changed before retirement")
 		}
@@ -429,13 +432,149 @@ func RetireAgentIngress(ctx context.Context, client *Client, epoch uint64, root,
 // original grant on reattachment. Ambiguous failures leave evidence in place;
 // callers must reconcile before retrying or releasing any lease.
 func ProvisionAgentIngress(ctx context.Context, client *Client, epoch uint64, root, task string, session SessionRef, prepared AgentProvisioning, reservations []string, reattaching bool) error {
+	return provisionAgentIngress(ctx, client, epoch, root, task, session, prepared, reservations, reattaching, false)
+}
+
+// ProvisionReconciledAgentIngress reanchors the task's live unscoped broker
+// claims before publishing them in the host lease. An error may follow broker
+// changes or host contact; the caller must reconcile before another attempt.
+// On reattachment the original descriptor, grant and host claim must match.
+// The caller must hold the task lifecycle gate and verify the task-to-session
+// link; the host session inventory does not itself identify the task.
+func ProvisionReconciledAgentIngress(ctx context.Context, client *Client, epoch uint64, root, task string, session SessionRef, prepared AgentProvisioning, broker *resourcebroker.Broker, reattaching bool) ([]string, error) {
+	if client == nil || broker == nil || root == "" || prepared.Descriptor == "" || prepared.HelperDir == "" {
+		return nil, errors.New("agent provisioning is not initialized")
+	}
+	var err error
+	task, err = wireuuid.Normalize(task)
+	if err != nil {
+		return nil, err
+	}
+	session.SessionID, err = wireuuid.Normalize(session.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	endpoint, err := ReadEndpoint(root)
+	if err != nil {
+		return nil, err
+	}
+	inventory, err := client.Reconcile(ctx, epoch)
+	if err != nil {
+		return nil, err
+	}
+	if !hasLiveAgentSession(inventory, endpoint.Instance, session) {
+		return nil, errors.New("agent runtime session requires reconciliation")
+	}
+	if reattaching {
+		descriptor, e := readAgentDescriptor(prepared.Descriptor)
+		if e != nil {
+			return nil, e
+		}
+		descriptorTask, taskErr := wireuuid.Normalize(descriptor.TaskID)
+		descriptorSession, sessionErr := wireuuid.Normalize(descriptor.Grant.SessionID)
+		if descriptor.Version != 1 || descriptor.Root != root || taskErr != nil || descriptorTask != task || sessionErr != nil || descriptorSession != session.SessionID || descriptor.Grant.Generation != session.Generation {
+			return nil, errors.New("original ingress grant scope disagrees with attachment")
+		}
+		claimID, e := agentIngressClaimID(session)
+		if e != nil {
+			return nil, e
+		}
+		if !hasOriginalAgentClaim(inventory, session, claimID, descriptor.Grant.GrantID) {
+			return nil, errors.New("original ingress lease evidence is missing or disagrees with the descriptor")
+		}
+		if e = checkAgentGrant(ctx, root, descriptor.Grant); e != nil {
+			return nil, errors.New("original ingress authority expired or was revoked; attachment blocked")
+		}
+	}
+	ids, err := broker.ReanchorTaskClaims(task, endpoint.PID)
+	if err != nil {
+		return ids, err
+	}
+	if err = provisionAgentIngress(ctx, client, epoch, root, task, session, prepared, ids, reattaching, true); err != nil {
+		return ids, err
+	}
+	return ids, nil
+}
+
+func hasLiveAgentSession(inventory json.RawMessage, instance string, session SessionRef) bool {
+	var value struct {
+		RuntimeInstance string `json:"runtimeInstance"`
+		Sessions        []struct {
+			Session SessionRef `json:"session"`
+			Status  struct {
+				State string `json:"state"`
+			} `json:"status"`
+		} `json:"sessions"`
+	}
+	if json.Unmarshal(inventory, &value) != nil || value.Sessions == nil {
+		return false
+	}
+	id, err := wireuuid.Normalize(value.RuntimeInstance)
+	if err != nil || id != instance {
+		return false
+	}
+	count := 0
+	for _, item := range value.Sessions {
+		if item.Session == session {
+			if item.Status.State != "live" {
+				return false
+			}
+			count++
+		}
+	}
+	return count == 1
+}
+
+func hasOriginalAgentClaim(inventory json.RawMessage, session SessionRef, claimID, grantID string) bool {
+	var value struct {
+		Sessions []struct {
+			Session SessionRef      `json:"session"`
+			Claims  []ResourceClaim `json:"claims"`
+		} `json:"sessions"`
+	}
+	if json.Unmarshal(inventory, &value) != nil || value.Sessions == nil {
+		return false
+	}
+	count := 0
+	sessionCount := 0
+	for _, item := range value.Sessions {
+		if item.Session != session {
+			continue
+		}
+		sessionCount++
+		for _, claim := range item.Claims {
+			if claim.ClaimID != claimID {
+				continue
+			}
+			var detail struct {
+				GrantID      string   `json:"grantId"`
+				Reservations []string `json:"reservations"`
+			}
+			if claim.Session != session || json.Unmarshal(claim.Detail, &detail) != nil || detail.GrantID != grantID || detail.Reservations == nil {
+				return false
+			}
+			seen := map[string]bool{}
+			for _, id := range detail.Reservations {
+				normalized, err := wireuuid.Normalize(id)
+				if err != nil || seen[normalized] {
+					return false
+				}
+				seen[normalized] = true
+			}
+			count++
+		}
+	}
+	return sessionCount == 1 && count == 1
+}
+
+func provisionAgentIngress(ctx context.Context, client *Client, epoch uint64, root, task string, session SessionRef, prepared AgentProvisioning, reservations []string, reattaching, reconciled bool) error {
 	if client == nil || prepared.Descriptor == "" || prepared.HelperDir == "" {
 		return errors.New("agent provisioning is not initialized")
 	}
 	// Reservation ownership must be reconciled against the host-wide broker
 	// before it can be represented in a runtime claim. The Go broker does not
 	// yet provide that authority, so do not issue a grant or write evidence.
-	if len(reservations) != 0 {
+	if len(reservations) != 0 && !reconciled {
 		return errors.New("agent reservation ownership requires broker reconciliation")
 	}
 	task, err := wireuuid.Normalize(task)
@@ -483,6 +622,9 @@ func ProvisionAgentIngress(ctx context.Context, client *Client, epoch uint64, ro
 			return errors.New("invalid runtime inventory")
 		}
 		found := false
+		if reconciled {
+			found = hasOriginalAgentClaim(inventory, session, claimID, descriptor.Grant.GrantID)
+		}
 		for _, item := range value.Sessions {
 			if item.Session == session {
 				for _, claim := range item.Claims {
@@ -491,7 +633,7 @@ func ProvisionAgentIngress(ctx context.Context, client *Client, epoch uint64, ro
 							GrantID      string   `json:"grantId"`
 							Reservations []string `json:"reservations"`
 						}
-						if json.Unmarshal(claim.Detail, &detail) == nil && detail.GrantID == descriptor.Grant.GrantID && detail.Reservations != nil && equalAgentReservations(detail.Reservations, anchored) {
+						if !reconciled && json.Unmarshal(claim.Detail, &detail) == nil && detail.GrantID == descriptor.Grant.GrantID && detail.Reservations != nil && equalAgentReservations(detail.Reservations, anchored) {
 							found = true
 						}
 					}

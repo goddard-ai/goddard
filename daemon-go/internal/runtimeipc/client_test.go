@@ -17,6 +17,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/resourcebroker"
 )
 
 type lostCommandReply struct{ *Client }
@@ -420,6 +422,66 @@ func TestControllerAgainstRustRuntimeFixture(t *testing.T) {
 	if err = ProvisionAgentIngress(ctx, first, grant.Epoch, root, sessionID, *envelope.Session, prepared, nil, true); err == nil {
 		t.Fatal("reattachment discarded existing reservation evidence")
 	}
+	broker, err := resourcebroker.New(filepath.Join(t.TempDir(), "broker"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = broker.Operate(sessionID, "", resourcebroker.Operation{Action: "acquire", ID: reservation[0], Resources: resourcebroker.ResourceSet{NativeBuilds: 1}, Purpose: "claim handoff", HolderPID: uint32(os.Getpid()), WaitSeconds: 60}); err != nil {
+		t.Fatal(err)
+	}
+	wrongDescriptor := original
+	wrongDescriptor.Grant = scoped
+	if err = writeAgentDescriptor(prepared.Descriptor, wrongDescriptor); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = ProvisionReconciledAgentIngress(ctx, first, grant.Epoch, root, sessionID, *envelope.Session, prepared, broker, true); err == nil {
+		t.Fatal("substituted grant authorized broker handoff")
+	}
+	before, err := broker.Operate(sessionID, "", resourcebroker.Operation{Action: "lease_status", ID: reservation[0]})
+	if err != nil || len(before.Reservations) != 1 || before.Reservations[0].OwnerPID != nil {
+		t.Fatal("rejected grant changed broker ownership")
+	}
+	if err = writeAgentDescriptor(prepared.Descriptor, original); err != nil {
+		t.Fatal(err)
+	}
+	anchored, err := ProvisionReconciledAgentIngress(ctx, first, grant.Epoch, root, sessionID, *envelope.Session, prepared, broker, true)
+	if err != nil || len(anchored) != 1 || anchored[0] != reservation[0] {
+		t.Fatalf("verified agent claim restoration: %v %v", anchored, err)
+	}
+	qualified, err := WithReconciledAgentReservations(evidence, anchored)
+	if err != nil || !MatchesAgentReservations(qualified, anchored) || MatchesAgentReservations(evidence, anchored) {
+		t.Fatal("grant evidence did not bind the reservation")
+	}
+	verifiedInventory, err := first.Reconcile(ctx, grant.Epoch)
+	var verifiedClaims struct {
+		Sessions []struct {
+			Claims []ResourceClaim `json:"claims"`
+		} `json:"sessions"`
+	}
+	if err != nil || json.Unmarshal(verifiedInventory, &verifiedClaims) != nil || len(verifiedClaims.Sessions) != 1 || len(verifiedClaims.Sessions[0].Claims) != 1 {
+		t.Fatalf("missing reconciled host claim: %v", err)
+	}
+	var claimDetail struct {
+		Reservations []string `json:"reservations"`
+	}
+	if json.Unmarshal(verifiedClaims.Sessions[0].Claims[0].Detail, &claimDetail) != nil || !MatchesAgentReservations(qualified, claimDetail.Reservations) {
+		t.Fatal("host claim does not match reconciled evidence")
+	}
+	endpoint, err := ReadEndpoint(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, err := broker.Operate(sessionID, "", resourcebroker.Operation{Action: "lease_status", ID: reservation[0]})
+	if err != nil || len(status.Reservations) != 1 || status.Reservations[0].OwnerPID == nil || *status.Reservations[0].OwnerPID != endpoint.PID {
+		t.Fatal("claim was not anchored on the runtime host")
+	}
+	if err = broker.CancelPrepared(sessionID, reservation[0]); err != nil {
+		t.Fatal(err)
+	}
+	anchored, err = ProvisionReconciledAgentIngress(ctx, first, grant.Epoch, root, sessionID, *envelope.Session, prepared, broker, true)
+	if err != nil || len(anchored) != 0 {
+		t.Fatalf("retired claim was not refreshed: %v %v", anchored, err)
+	}
 	detail, err = json.Marshal(map[string]any{"grantId": original.Grant.GrantID, "reservations": []string{}})
 	if err != nil {
 		t.Fatal(err)
@@ -466,7 +528,7 @@ func TestControllerAgainstRustRuntimeFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer service.Close()
-	endpoint, err := ReadEndpoint(root)
+	endpoint, err = ReadEndpoint(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -659,6 +721,54 @@ func TestControllerAgainstRustRuntimeFixture(t *testing.T) {
 		if err != nil || !strings.Contains(string(receipt.Disposition), `"state":"terminal"`) {
 			t.Fatalf("shared controller admission: %s %v", receipt.Disposition, err)
 		}
+	}
+	retirementSession := SessionRef{SessionID: "10000000-0000-4000-8000-000000000010", Generation: 1}
+	retirementHelper := filepath.Join(t.TempDir(), "agent")
+	if err = os.WriteFile(retirementHelper, []byte("retirement helper"), 0500); err != nil {
+		t.Fatal(err)
+	}
+	retirementPrepared, err := PrepareAgentIngress(root, filepath.Join(t.TempDir(), "agent"), retirementHelper, retirementSession.SessionID, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	retirementStatus, err := broker.Operate(retirementSession.SessionID, "", resourcebroker.Operation{Action: "acquire", Resources: resourcebroker.ResourceSet{NativeBuilds: 1}, Purpose: "retirement", HolderPID: uint32(os.Getpid()), WaitSeconds: 60})
+	if err != nil || retirementStatus.RequestID == nil {
+		t.Fatalf("retirement reservation: %+v %v", retirementStatus, err)
+	}
+	retirementStream, err := shared.OpenStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer retirementStream.Close()
+	retirementIDs, err := ProvisionReconciledAgentIngress(ctx, retirementStream, shared.Grant().Epoch, root, retirementSession.SessionID, retirementSession, retirementPrepared, broker, false)
+	if err != nil || len(retirementIDs) != 1 || retirementIDs[0] != *retirementStatus.RequestID {
+		t.Fatalf("retirement provisioning: %v %v", retirementIDs, err)
+	}
+	retirementEvidence, err := AgentEvidence(root, retirementSession.SessionID, retirementSession, retirementPrepared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retirementEvidence, err = WithReconciledAgentReservations(retirementEvidence, retirementIDs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = shared.Execute(ctx, "10000000-0000-4000-8000-000000000016", &retirementSession, json.RawMessage(`{"op":"stopSession"}`)); err != nil {
+		t.Fatal(err)
+	}
+	wrongEvidence := retirementEvidence
+	wrongEvidence.ReservationCount = 0
+	wrongEvidence.ReservationFingerprint = [32]byte{}
+	if err = RetireAgentIngress(ctx, retirementStream, shared.Grant().Epoch, root, retirementSession.SessionID, retirementPrepared, wrongEvidence); err == nil {
+		t.Fatal("retirement accepted mismatched reservation evidence")
+	}
+	if _, err = os.Stat(retirementPrepared.Descriptor); err != nil {
+		t.Fatal("rejected retirement removed descriptor")
+	}
+	if err = RetireAgentIngress(ctx, retirementStream, shared.Grant().Epoch, root, retirementSession.SessionID, retirementPrepared, retirementEvidence); err != nil {
+		t.Fatalf("anchored retirement: %v", err)
+	}
+	if err = broker.CancelPrepared(retirementSession.SessionID, retirementIDs[0]); err != nil {
+		t.Fatal(err)
 	}
 	stream, err := owner.OpenStream(ctx)
 	if err != nil {
