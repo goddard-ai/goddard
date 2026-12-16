@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
+	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"github.com/gorilla/websocket"
 )
 
@@ -97,6 +99,37 @@ func TestFixtureProcessReconnectsStableRuntime(t *testing.T) {
 		}
 	}
 	root, migrations := prepareFixture(t)
+	const parentTask = "00000000-0000-4000-8000-000000000048"
+	seed, err := sql.Open("sqlite3", filepath.Join(root, "app.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := seed.Exec(`INSERT INTO sessions(id,project_id,title,provider,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?)`, parentTask, fixtureProject, "parent", "codex", "idle", 1, 2); err != nil {
+		t.Fatal(err)
+	}
+	parentDetail, err := storage.ProjectSession(storage.SessionColumns{ID: parentTask, ProjectID: fixtureProject, Title: "parent", Provider: "codex", Status: "idle", CreatedAt: 1, UpdatedAt: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parentJSON, err := json.Marshal(parentDetail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := seed.Exec(`INSERT INTO session_details(session_id,data) VALUES(?,?)`, parentTask, string(parentJSON)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := seed.Exec(`INSERT INTO messages(id,session_id,position,role,content,created_at,streaming) VALUES(?,?,?,?,?,?,?)`, "00000000-0000-4000-8000-000000000054", parentTask, 0, "user", "parent", 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := seed.Exec(`UPDATE sessions SET side_chat_of=? WHERE id=?`, parentTask, fixtureSession); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := seed.Exec(`UPDATE session_details SET data=json_set(data,'$.side_chat_of',?) WHERE session_id=?`, parentTask, fixtureSession); err != nil {
+		t.Fatal(err)
+	}
+	if err := seed.Close(); err != nil {
+		t.Fatal(err)
+	}
 	connect := func() (*exec.Cmd, *websocket.Conn) {
 		t.Helper()
 		cmd, out := startFixture(t, root, migrations, hostRoot, "")
@@ -121,10 +154,14 @@ func TestFixtureProcessReconnectsStableRuntime(t *testing.T) {
 		}
 		return cmd, conn
 	}
-	sendStart := func(conn *websocket.Conn, requestID, runtime string) {
+	sendStart := func(conn *websocket.Conn, requestID, runtime string, selected ...string) {
 		t.Helper()
+		target := fixtureSession
+		if len(selected) > 0 {
+			target = selected[0]
+		}
 		command := map[string]any{"type": "start", "options": map[string]any{"provider": "codex", "binary": "/fixture/provider", "cwd": root, "mode": "autoAcceptEdits", "computerUseEnabled": false}}
-		if err := conn.WriteJSON(map[string]any{"type": "request", "requestId": requestID, "sessionId": fixtureSession, "runtimeId": runtime, "command": command}); err != nil {
+		if err := conn.WriteJSON(map[string]any{"type": "request", "requestId": requestID, "sessionId": target, "runtimeId": runtime, "command": command}); err != nil {
 			t.Fatal(err)
 		}
 		for {
@@ -203,6 +240,46 @@ func TestFixtureProcessReconnectsStableRuntime(t *testing.T) {
 	}
 	inject(map[string]any{"kind": "configActivated", "revision": 3, "boundary": "immediate", "effective": map[string]any{"provider": "codex", "model": "after-save", "effort": nil, "options": map[string]any{"codexThreadId": "thread-1"}}})
 	waitActivation(client, "after-save")
+	sendStart(client, "00000000-0000-4000-8000-000000000052", "00000000-0000-4000-8000-000000000053", parentTask)
+	parent := request("00000000-0000-4000-8000-000000000049", map[string]any{"type": "hydrateSession", "sessionId": parentTask})["session"].(map[string]any)
+	parent["archived_at"] = uint64(time.Now().Unix())
+	parent["updated_at"] = uint64(time.Now().Unix()) + 2
+	archived := request("00000000-0000-4000-8000-000000000050", map[string]any{"type": "saveTaskState", "projects": []any{}, "liveSessionIds": []any{}, "sessions": []any{parent}})["sessions"].([]any)
+	if len(archived) != 1 {
+		t.Fatal("archive reply omitted parent")
+	}
+	removed := request("00000000-0000-4000-8000-000000000051", map[string]any{"type": "hydrateSession", "sessionId": fixtureSession})["session"]
+	if removed != nil {
+		t.Fatal("archived side chat remained in catalog")
+	}
+	cancelID := "00000000-0000-4000-8000-000000000055"
+	if err := client.WriteJSON(map[string]any{"type": "request", "requestId": cancelID, "sessionId": fixtureSession, "runtimeId": "00000000-0000-4000-8000-000000000045", "command": map[string]any{"type": "cancel"}}); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		var response map[string]any
+		if err := client.ReadJSON(&response); err != nil {
+			t.Fatal(err)
+		}
+		if response["type"] == "response" && response["requestId"] == cancelID {
+			if response["outcome"].(map[string]any)["status"] != "error" {
+				t.Fatal("archived side chat retained its runtime route")
+			}
+			break
+		}
+	}
+	// Rust's stable begin_shutdown detaches its controller but leaves the host
+	// session alive; provider deletion is a separate explicit operation.
+	inject(map[string]any{"kind": "configActivated", "revision": 4, "boundary": "immediate", "effective": map[string]any{"provider": "codex", "model": "after-detach", "effort": nil, "options": map[string]any{"codexThreadId": "thread-1"}}})
+	check, err := sql.Open("sqlite3", filepath.Join(root, "app.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var linkCount int
+	if err := check.QueryRow(`SELECT count(*) FROM stable_runtime_links WHERE session_id=?`, fixtureSession).Scan(&linkCount); err != nil || linkCount != 1 {
+		t.Fatalf("stable link after detach: %d %v", linkCount, err)
+	}
+	_ = check.Close()
 	if err := host.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}

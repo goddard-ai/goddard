@@ -101,7 +101,8 @@ func (b *StableRuntimeBackend) WithTaskStateSave(run func(map[string]string, fun
 // RetireRuntimeSet holds start, replacement, and each existing route while
 // commit removes the corresponding tasks. A failed commit leaves routes and
 // streams intact. The caller must include every descendant and handle the
-// remaining daemon services; this operation does not terminate host sessions.
+// remaining daemon services. Rust's stable-driver shutdown also only detaches
+// the controller; stopping a host session is a separate explicit operation.
 // commit must not call back into the runtime backend.
 func (b *StableRuntimeBackend) RetireRuntimeSet(tasks []string, commit func() error) error {
 	if b == nil || b.Hub == nil || commit == nil {
