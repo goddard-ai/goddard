@@ -196,7 +196,10 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 	}
 	delete(value, "detail_loaded")
 	value["runtime_mode"] = "ask"
-	value["messages"] = []any{map[string]any{"id": "10000000-0000-4000-8000-000000000014", "role": "user", "content": "prompt", "created_at": 1, "streaming": false}}
+	value["messages"] = []any{
+		map[string]any{"id": "10000000-0000-4000-8000-000000000014", "turn_id": "10000000-0000-4000-8000-000000000015", "role": "user", "content": "prompt", "created_at": 1, "streaming": false},
+		map[string]any{"id": "10000000-0000-4000-8000-000000000034", "turn_id": "10000000-0000-4000-8000-000000000015", "role": "user", "content": "held", "created_at": 1, "streaming": false},
+	}
 	value["turns"] = []any{map[string]any{"id": "10000000-0000-4000-8000-000000000015", "turn_count": 1, "status": "running", "started_at": 1}}
 	encoded, _ := json.Marshal(value)
 	var fields map[string]json.RawMessage
@@ -255,10 +258,25 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 	// provider's events are injected explicitly; host journaling and gating are real.
 	const hostTurn = "10000000-0000-4000-8000-000000000024"
 	const heldCommand = "10000000-0000-4000-8000-000000000025"
-	ref := &runtimeipc.SessionRef{SessionID: runtimeSession, Generation: 1}
-	start, err := owner.Execute(ctx, "10000000-0000-4000-8000-000000000026", ref, json.RawMessage(`{"op":"submit","deliveryId":"10000000-0000-4000-8000-000000000027","turnId":"`+hostTurn+`","input":"first"}`))
+	missing := StableSubmission{MessageID: "10000000-0000-4000-8000-000000000099", ProductTurnID: "10000000-0000-4000-8000-000000000015", DeliveryID: "10000000-0000-4000-8000-000000000038", RuntimeTurnID: hostTurn, PermitCommandID: "10000000-0000-4000-8000-000000000039", SubmitCommandID: "10000000-0000-4000-8000-000000000037", Input: "unsaved"}
+	if _, err = second.SubmitSavedPrompt(ctx, missing); err == nil {
+		t.Fatal("unsaved prompt reached dispatch")
+	}
+	start, err := second.SubmitSavedPrompt(ctx, StableSubmission{MessageID: "10000000-0000-4000-8000-000000000014", ProductTurnID: "10000000-0000-4000-8000-000000000015", DeliveryID: "10000000-0000-4000-8000-000000000027", RuntimeTurnID: hostTurn, PermitCommandID: "10000000-0000-4000-8000-000000000035", SubmitCommandID: "10000000-0000-4000-8000-000000000026", Input: "first"})
 	if err != nil || !strings.Contains(string(start.Disposition), `"state":"providerAccepted"`) {
 		t.Fatalf("submit before cancel: %s %v", start.Disposition, err)
+	}
+	if _, err = second.SubmitSavedPrompt(ctx, StableSubmission{MessageID: "10000000-0000-4000-8000-000000000014", ProductTurnID: "10000000-0000-4000-8000-000000000015", DeliveryID: "10000000-0000-4000-8000-000000000027", RuntimeTurnID: hostTurn, PermitCommandID: "10000000-0000-4000-8000-000000000035", SubmitCommandID: "10000000-0000-4000-8000-000000000026", Input: "first"}); err == nil {
+		t.Fatal("duplicate local submission accepted")
+	}
+	checkAbsent, err := owner.OpenStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unrecorded, err := checkAbsent.Command(ctx, missing.SubmitCommandID)
+	_ = checkAbsent.Close()
+	if err != nil || unrecorded != nil {
+		t.Fatalf("unsaved prompt reached host: %+v %v", unrecorded, err)
 	}
 	inject(`{"sessionId":"` + runtimeSession + `","event":{"kind":"turnStarted","turnId":"` + hostTurn + `","deliveryId":"10000000-0000-4000-8000-000000000027"}}`)
 	checkStream, err := owner.OpenStream(ctx)
@@ -283,7 +301,7 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 	if err != nil || !strings.Contains(string(cancelled.Disposition), `"state":"providerAccepted"`) {
 		t.Fatalf("cancel: %s %v", cancelled.Disposition, err)
 	}
-	held, err := owner.Execute(ctx, heldCommand, ref, json.RawMessage(`{"op":"submit","deliveryId":"10000000-0000-4000-8000-000000000029","turnId":"10000000-0000-4000-8000-000000000030","input":"held"}`))
+	held, err := second.SubmitSavedPrompt(ctx, StableSubmission{MessageID: "10000000-0000-4000-8000-000000000034", ProductTurnID: "10000000-0000-4000-8000-000000000015", DeliveryID: "10000000-0000-4000-8000-000000000029", RuntimeTurnID: "10000000-0000-4000-8000-000000000030", PermitCommandID: "10000000-0000-4000-8000-000000000036", SubmitCommandID: heldCommand, Input: "held"})
 	if err != nil || !strings.Contains(string(held.Disposition), `"state":"dispatchPending"`) {
 		t.Fatalf("held submit: %s %v", held.Disposition, err)
 	}
