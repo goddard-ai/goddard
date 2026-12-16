@@ -87,3 +87,24 @@ func TestStableTurnStartReusesSubmittedTurnAndHonorsStop(t *testing.T) {
 		t.Fatalf("stopped turn: %s %+v %v", got["turns"], columns, err)
 	}
 }
+
+func TestStableNativeTextDeltaRejectsUnportedUpdates(t *testing.T) {
+	for _, tc := range []struct {
+		name, provider, body, want string
+		emit, fail                 bool
+	}{
+		{"devin text", "devin", `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hello"}}`, "hello", true, false},
+		{"empty text", "devin", `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":""}}`, "", false, false},
+		{"thought requires projection", "devin", `{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"think"}}`, "", false, true},
+		{"wrong provider", "codex", `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hello"}}`, "", false, true},
+		{"duplicate content", "devin", `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"first","text":"second"}}`, "", false, true},
+		{"null text", "devin", `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":null}}`, "", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			text, emit, err := stableTextDelta(tc.provider, json.RawMessage(tc.body))
+			if (err != nil) != tc.fail || text != tc.want || emit != tc.emit {
+				t.Fatalf("got %q emit=%v err=%v", text, emit, err)
+			}
+		})
+	}
+}

@@ -14,7 +14,8 @@ import (
 
 // ProjectStableTextPage applies the currently ported runtime lifecycle and text events
 // to a detached hydrated session. Unsupported event kinds and native object
-// deltas fail so their page cannot be acknowledged as applied. Callers must
+// deltas fail so their page cannot be acknowledged as applied. Devin ACP text
+// chunks are supported; other native payloads still need their own projector. Callers must
 // retain the returned columns and session for publication only after commit.
 // nowSeconds, nowMillis and newMessageID supply the daemon's clock and UUIDs
 // for provider-created turns and transcript messages.
@@ -131,9 +132,12 @@ func ProjectStableTextPage(columns SessionColumns, session map[string]json.RawMe
 			if turnID == "" {
 				return columns, nil, errors.New("stable text projection requires an active turn")
 			}
-			var delta string
-			if len(body["delta"]) == 0 || bytes.Equal(bytes.TrimSpace(body["delta"]), []byte("null")) || json.Unmarshal(body["delta"], &delta) != nil {
-				return columns, nil, errors.New("native runtime delta is not yet supported")
+			delta, emit, err := stableTextDelta(columns.Provider, body["delta"])
+			if err != nil {
+				return columns, nil, err
+			}
+			if !emit {
+				continue
 			}
 			boundary := false
 			if len(blocks) > 0 {
@@ -295,6 +299,35 @@ func ProjectStableTextPage(columns SessionColumns, session map[string]json.RawMe
 		candidate["transcript_blocks"], _ = json.Marshal(blocks)
 	}
 	return columns, candidate, nil
+}
+
+// stableTextDelta implements the ACP agent-message chunk path used by Devin.
+// Other native updates include tools, reasoning and metadata and must not be
+// silently consumed until their effects are ported.
+func stableTextDelta(provider string, raw json.RawMessage) (string, bool, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return "", false, errors.New("missing runtime delta")
+	}
+	var text string
+	if trimmed[0] == '"' {
+		if json.Unmarshal(trimmed, &text) != nil {
+			return "", false, errors.New("invalid runtime text delta")
+		}
+		return text, true, nil
+	}
+	if provider != "devin" {
+		return "", false, errors.New("native runtime delta is not yet supported")
+	}
+	fields, err := strictFields(trimmed, "sessionUpdate", "content")
+	if err != nil || jsonString(fields["sessionUpdate"]) != "agent_message_chunk" {
+		return "", false, errors.New("native runtime delta is not yet supported")
+	}
+	content, err := strictFields(fields["content"], "type", "text")
+	if err != nil || jsonString(content["type"]) != "text" || len(content["text"]) == 0 || bytes.Equal(bytes.TrimSpace(content["text"]), []byte("null")) || json.Unmarshal(content["text"], &text) != nil {
+		return "", false, errors.New("invalid ACP text chunk")
+	}
+	return text, text != "", nil
 }
 
 func jsonString(raw json.RawMessage) string {

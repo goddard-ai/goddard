@@ -23,7 +23,7 @@ func TestStableCheckpointRollsBackAndFencesReplacement(t *testing.T) {
 	if _, err := ApplyMigrations(ctx, conn, repositoryMigrations(t)); err != nil {
 		t.Fatal(err)
 	}
-	columns := SessionColumns{ID: "00000000-0000-4000-8000-000000000001", ProjectID: "00000000-0000-4000-8000-000000000002", Title: "task", Provider: "codex", Status: "idle", CreatedAt: 1, UpdatedAt: 2}
+	columns := SessionColumns{ID: "00000000-0000-4000-8000-000000000001", ProjectID: "00000000-0000-4000-8000-000000000002", Title: "task", Provider: "devin", Status: "idle", CreatedAt: 1, UpdatedAt: 2}
 	value, err := ProjectSession(columns)
 	if err != nil {
 		t.Fatal(err)
@@ -123,7 +123,7 @@ func TestStableCheckpointRollsBackAndFencesReplacement(t *testing.T) {
 	if err != nil || !strings.Contains(string(got["messages"]), "after") {
 		t.Fatalf("obsolete owner changed transcript: %s %v", got["messages"], err)
 	}
-	page := runtimeipc.EventPage{HighWater: 1, RetainedFloor: 1, Events: []json.RawMessage{json.RawMessage(`{"runtimeInstance":"00000000-0000-4000-8000-000000000005","sessionId":"00000000-0000-4000-8000-000000000006","generation":1,"sequence":1,"event":{"kind":"turnDelta","delta":"actual streamed text"}}`)}}
+	page := runtimeipc.EventPage{HighWater: 1, RetainedFloor: 1, Events: []json.RawMessage{json.RawMessage(`{"runtimeInstance":"00000000-0000-4000-8000-000000000005","sessionId":"00000000-0000-4000-8000-000000000006","generation":1,"sequence":1,"event":{"kind":"turnDelta","delta":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"actual streamed text"}}}}`)}}
 	published := false
 	host := testAcknowledger(func(ctx context.Context, epoch uint64, cursor runtimeipc.EventCursor) error {
 		persisted, e := LoadStableLink(ctx, conn, link.SessionID)
