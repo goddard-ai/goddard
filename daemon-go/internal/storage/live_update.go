@@ -13,12 +13,14 @@ import (
 // liveUpdate is anchored to the SQLite snapshot from which the live session
 // was hydrated. version advances for each accepted in-memory edit.
 type liveUpdate struct {
-	baseline *SessionWriteBaseline
-	columns  SessionColumns
-	version  uint64
-	dirty    bool
-	reserved bool
-	cold     bool
+	baseline      *SessionWriteBaseline
+	columns       SessionColumns
+	version       uint64
+	dirty         bool
+	reserved      bool
+	cold          bool
+	missingDetail bool
+	ephemeral     bool
 }
 
 // BeginColdSessionUpdate captures a list-only session without decoding its
@@ -166,8 +168,10 @@ func (s *LiveSessions) BeginSessionUpdate(ctx context.Context, sessionKey string
 			return nil, SessionColumns{}, ErrSessionWriteConflict
 		}
 	}
-	if _, err = PrepareExistingSessionWrite(columns, hydrated, baseline); err != nil {
-		return nil, SessionColumns{}, err
+	if baseline.hasDetail {
+		if _, err = PrepareExistingSessionWrite(columns, hydrated, baseline); err != nil {
+			return nil, SessionColumns{}, err
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -175,7 +179,7 @@ func (s *LiveSessions) BeginSessionUpdate(ctx context.Context, sessionKey string
 		return nil, SessionColumns{}, ErrSessionWriteConflict
 	}
 	s.sessions[id] = cloneSession(hydrated)
-	s.updates[id] = &liveUpdate{baseline: baseline, columns: cloneColumns(columns)}
+	s.updates[id] = &liveUpdate{baseline: baseline, columns: cloneColumns(columns), missingDetail: !baseline.hasDetail}
 	return cloneSession(hydrated), cloneColumns(columns), nil
 }
 
@@ -254,7 +258,7 @@ func (s *LiveSessions) StageSessionUpdates(changes []LiveSessionChange) error {
 	for i := range items {
 		item := &items[i]
 		item.track = s.updates[item.id]
-		if item.track == nil || item.track.reserved || item.track.cold || !reflect.DeepEqual(s.sessions[item.id], item.change.Expected) {
+		if item.track == nil || item.track.reserved || item.track.cold || item.track.missingDetail || item.track.ephemeral || !reflect.DeepEqual(s.sessions[item.id], item.change.Expected) {
 			s.mu.Unlock()
 			return ErrSessionWriteConflict
 		}
@@ -465,6 +469,12 @@ func (s *LiveSessions) ApplySessionChanges(ctx context.Context, changes []LiveSe
 		if v.remove {
 			continue
 		}
+		if v.track.missingDetail || v.track.ephemeral {
+			if !sessionDetailLoaded(v.change.Candidate) || sessionStarted(v.change.Candidate) || metadataBool(v.change.Candidate, "boss_managed") {
+				return errors.New("unpersisted session requires a draft save path")
+			}
+			continue
+		}
 		var err error
 		if v.track.cold {
 			if sessionDetailLoaded(v.change.Candidate) {
@@ -497,6 +507,9 @@ func (s *LiveSessions) ApplySessionChanges(ctx context.Context, changes []LiveSe
 	defer conn.ExecContext(context.Background(), "ROLLBACK")
 	for i := range items {
 		v := &items[i]
+		if v.track.ephemeral {
+			continue
+		}
 		if v.remove {
 			current, checkErr := sessionBaselineInTransaction(ctx, conn, v.id)
 			if errors.Is(checkErr, sql.ErrNoRows) {
@@ -508,18 +521,24 @@ func (s *LiveSessions) ApplySessionChanges(ctx context.Context, changes []LiveSe
 			if current.digest != v.baseline.digest {
 				return ErrSessionWriteConflict
 			}
-			for _, query := range []string{
-				`DELETE FROM sessions WHERE id=?`,
-				`DELETE FROM session_details WHERE session_id=?`,
-				`DELETE FROM messages WHERE session_id=?`,
-				`DELETE FROM transcript_entries WHERE session_id=?`,
-				`DELETE FROM transcript_payloads WHERE session_id=?`,
-				`DELETE FROM transcript_turns WHERE session_id=?`,
-				`DELETE FROM transcript_heads WHERE session_id=?`,
-			} {
-				if _, err = conn.ExecContext(ctx, query, v.id); err != nil {
-					return err
-				}
+			if err = deleteStoredSessionRows(ctx, conn, v.id); err != nil {
+				return err
+			}
+			continue
+		}
+		if v.track.missingDetail {
+			current, checkErr := sessionBaselineInTransaction(ctx, conn, v.id)
+			if errors.Is(checkErr, sql.ErrNoRows) {
+				return ErrSessionWriteConflict
+			}
+			if checkErr != nil {
+				return checkErr
+			}
+			if current.digest != v.baseline.digest {
+				return ErrSessionWriteConflict
+			}
+			if err = deleteStoredSessionRows(ctx, conn, v.id); err != nil {
+				return err
 			}
 			continue
 		}
@@ -561,12 +580,18 @@ func (s *LiveSessions) ApplySessionChanges(ctx context.Context, changes []LiveSe
 			removed[v.id] = true
 			continue
 		}
-		if v.track.cold {
+		if v.track.missingDetail || v.track.ephemeral {
+			s.sessions[v.id] = cloneSession(v.change.Candidate)
+			v.track.missingDetail = false
+			v.track.ephemeral = true
+		} else if v.track.cold {
 			s.sessions[v.id] = cloneSession(v.change.Candidate)
 		} else {
 			s.sessions[v.id] = v.prepared.Session()
 		}
-		v.track.baseline = v.next
+		if !v.track.ephemeral {
+			v.track.baseline = v.next
+		}
 		v.track.columns = v.change.Columns
 		v.track.version++
 		v.track.dirty = false
@@ -581,5 +606,19 @@ func (s *LiveSessions) ApplySessionChanges(ctx context.Context, changes []LiveSe
 		s.order = order
 	}
 	s.mu.Unlock()
+	return nil
+}
+
+func deleteStoredSessionRows(ctx context.Context, conn *sql.Conn, id string) error {
+	for _, query := range []string{
+		`DELETE FROM sessions WHERE id=?`, `DELETE FROM session_details WHERE session_id=?`,
+		`DELETE FROM messages WHERE session_id=?`, `DELETE FROM transcript_entries WHERE session_id=?`,
+		`DELETE FROM transcript_payloads WHERE session_id=?`, `DELETE FROM transcript_turns WHERE session_id=?`,
+		`DELETE FROM transcript_heads WHERE session_id=?`,
+	} {
+		if _, err := conn.ExecContext(ctx, query, id); err != nil {
+			return err
+		}
+	}
 	return nil
 }

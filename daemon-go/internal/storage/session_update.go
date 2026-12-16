@@ -23,6 +23,7 @@ type SessionWriteBaseline struct {
 	generation uint64
 	digest     [32]byte
 	detail     string
+	hasDetail  bool
 }
 
 func hashBytes(h hash.Hash, tag byte, data []byte) {
@@ -111,7 +112,7 @@ func sessionBaselineInTransaction(ctx context.Context, conn *sql.Conn, id string
 	}
 	var sum [32]byte
 	copy(sum[:], h.Sum(nil))
-	return &SessionWriteBaseline{id: id, generation: uint64(generation), digest: sum, detail: detail.String}, nil
+	return &SessionWriteBaseline{id: id, generation: uint64(generation), digest: sum, detail: detail.String, hasDetail: detail.Valid}, nil
 }
 
 // LoadSessionForUpdate hydrates a validated list skeleton and captures its
@@ -138,9 +139,6 @@ func loadSessionForUpdate(ctx context.Context, conn *sql.Conn, skeleton map[stri
 	if err != nil {
 		return nil, SessionColumns{}, nil, err
 	}
-	if rows == nil {
-		return nil, SessionColumns{}, nil, sql.ErrNoRows
-	}
 	columns, err := querySessionColumns(ctx, conn, id)
 	if err != nil {
 		return nil, SessionColumns{}, nil, err
@@ -151,6 +149,14 @@ func loadSessionForUpdate(ctx context.Context, conn *sql.Conn, skeleton map[stri
 	baseline, err := sessionBaselineInTransaction(ctx, conn, id)
 	if err != nil {
 		return nil, SessionColumns{}, nil, err
+	}
+	if rows == nil {
+		hydrated := cloneSession(skeleton)
+		delete(hydrated, "detail_loaded")
+		if _, err = conn.ExecContext(ctx, "COMMIT"); err != nil {
+			return nil, SessionColumns{}, nil, err
+		}
+		return hydrated, columns[0], baseline, nil
 	}
 	restored, err := RestoreDetailText(rows)
 	if err != nil {
@@ -250,6 +256,9 @@ type ExistingSessionWrite struct {
 func PrepareExistingSessionWrite(columns SessionColumns, session map[string]json.RawMessage, baseline *SessionWriteBaseline) (*ExistingSessionWrite, error) {
 	if baseline == nil {
 		return nil, errors.New("session baseline is required")
+	}
+	if !baseline.hasDetail {
+		return nil, errors.New("session detail is unavailable")
 	}
 	id, err := wireuuid.Normalize(columns.ID)
 	if err != nil || id != baseline.id {

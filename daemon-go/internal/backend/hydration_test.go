@@ -1262,6 +1262,35 @@ func TestColdMetadataDoesNotReadOrRewriteStoredDetail(t *testing.T) {
 					t.Fatalf("cold-to-loaded workspace Rust=%+v Go=%+v", want, got)
 				}
 			}
+			if mode == "missing" {
+				id = "00000000-0000-4000-8006-000000000007"
+				request = map[string]any{"type": "request", "requestId": id, "sessionId": fixtureID, "runtimeId": fixtureID, "command": map[string]any{"type": "updateTaskMetadata", "updates": []any{map[string]any{"session_id": fixtureID, "edit": map[string]any{"type": "workspace", "workspace": map[string]any{"kind": "worktree", "path": "/fixture-worktree"}, "moved_from": "/fixture"}}}}}
+				want = read(rust)
+				if want["status"] != "ok" {
+					t.Fatalf("Rust missing-detail move: %+v", want)
+				}
+				reply = want["payload"].(map[string]any)["sessions"].([]any)[0].(map[string]any)
+				metadata.Now = func() uint64 { return uint64(reply["updated_at"].(float64)) }
+				got = read(candidate)
+				if !reflect.DeepEqual(want, got) {
+					t.Fatalf("missing-detail move Rust=%+v Go=%+v", want, got)
+				}
+				probe, err := sql.Open("sqlite3", filepath.Join(rustRoot, "app.db")+"?_busy_timeout=5000")
+				if err != nil {
+					t.Fatal(err)
+				}
+				var details, messages, entries, sessions int
+				if err = probe.QueryRow(`SELECT (SELECT count(*) FROM session_details WHERE session_id=?),(SELECT count(*) FROM messages WHERE session_id=?),(SELECT count(*) FROM transcript_entries WHERE session_id=?),(SELECT count(*) FROM sessions WHERE id=?)`, fixtureID, fixtureID, fixtureID, fixtureID).Scan(&details, &messages, &entries, &sessions); err != nil {
+					t.Fatal(err)
+				}
+				_ = probe.Close()
+				if details != 0 || messages != 0 || entries != 0 || sessions != 0 {
+					t.Fatalf("Rust retained missing-detail rows: %d %d %d %d", details, messages, entries, sessions)
+				}
+				if err = goDB.QueryRow(`SELECT (SELECT count(*) FROM session_details WHERE session_id=?),(SELECT count(*) FROM messages WHERE session_id=?),(SELECT count(*) FROM transcript_entries WHERE session_id=?),(SELECT count(*) FROM sessions WHERE id=?)`, fixtureID, fixtureID, fixtureID, fixtureID).Scan(&details, &messages, &entries, &sessions); err != nil || details != 0 || messages != 0 || entries != 0 || sessions != 0 {
+					t.Fatalf("Go retained missing-detail rows: %d %d %d %d %v", details, messages, entries, sessions, err)
+				}
+			}
 			if mode == "malformed" {
 				id = "00000000-0000-4000-8006-000000000003"
 				request = map[string]any{"type": "request", "requestId": id, "sessionId": fixtureID, "runtimeId": fixtureID, "command": map[string]any{"type": "updateTaskMetadata", "updates": []any{map[string]any{"session_id": fixtureID, "edit": map[string]any{"type": "workspace", "workspace": map[string]any{"kind": "worktree", "path": "/fixture-worktree"}, "moved_from": "/fixture"}}}}}

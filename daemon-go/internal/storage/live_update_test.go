@@ -508,3 +508,118 @@ func TestColdMetadataFencesStaleBaselineAndKeepsDetail(t *testing.T) {
 		t.Fatalf("cold write: title=%q detail changed=%v err=%v", title, after != before, err)
 	}
 }
+
+func TestMissingDetailDraftTransitionRollsBack(t *testing.T) {
+	ctx := context.Background()
+	db, conn := sqliteConn(t, filepath.Join(t.TempDir(), "app.db"))
+	defer db.Close()
+	defer conn.Close()
+	if _, err := ApplyMigrations(ctx, conn, repositoryMigrations(t)); err != nil {
+		t.Fatal(err)
+	}
+	columns := SessionColumns{ID: liveTestID, ProjectID: "00000000-0000-4000-8000-000000000002", Title: "task", Provider: "codex", Status: "idle", CreatedAt: 1, UpdatedAt: 2}
+	row, err := ProjectSession(columns)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(row, "detail_loaded")
+	row["messages"] = []any{map[string]any{"id": "00000000-0000-4000-8000-000000000003", "role": "user", "content": "orphaned", "created_at": 3, "streaming": false}}
+	raw, _ := json.Marshal(row)
+	var fields sessionFields
+	_ = json.Unmarshal(raw, &fields)
+	create, err := PrepareIndexedNewSessionWrite(columns, fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	if err = create.Write(ctx, conn); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.ExecContext(ctx, "COMMIT"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.ExecContext(ctx, `DELETE FROM session_details WHERE session_id=?`, columns.ID); err != nil {
+		t.Fatal(err)
+	}
+	projection, _ := ProjectSession(columns)
+	raw, _ = json.Marshal(projection)
+	var skeleton sessionFields
+	_ = json.Unmarshal(raw, &skeleton)
+	live := NewLiveSessions(db)
+	if err = live.Put(skeleton); err != nil {
+		t.Fatal(err)
+	}
+	hydrated, baselineColumns, err := live.BeginSessionUpdate(ctx, columns.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit, err := DecodeTaskMetadataEdit(json.RawMessage(`{"type":"workspace","workspace":{"kind":"worktree","path":"/tree"},"moved_from":"/repo"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := PlanTaskMetadataBatch(TaskMetadataContext{Sessions: []map[string]json.RawMessage{hydrated}, ProjectPaths: map[string]string{columns.ProjectID: "/repo"}, Now: func() uint64 { return 10 }}, []TaskMetadataUpdate{{SessionID: columns.ID, Edit: edit}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate := plan.Sessions[0]
+	newColumns, err := TaskMetadataColumns(baselineColumns, candidate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changes := []LiveSessionChange{{Expected: hydrated, Candidate: candidate, Columns: newColumns}}
+	if _, err = conn.ExecContext(ctx, `CREATE TRIGGER fail_missing BEFORE DELETE ON messages BEGIN SELECT RAISE(ABORT,'injected'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err = live.ApplySessionUpdates(ctx, changes); err == nil {
+		t.Fatal("expected deletion failure")
+	}
+	var n int
+	if err = conn.QueryRowContext(ctx, `SELECT count(*) FROM messages WHERE session_id=?`, columns.ID).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("rollback orphaned message: %d %v", n, err)
+	}
+	if got, _ := live.Get(columns.ID); metadataPresent(got, "workspace") {
+		t.Fatalf("failed move published: %s", got["workspace"])
+	}
+	if _, err = conn.ExecContext(ctx, `DROP TRIGGER fail_missing`); err != nil {
+		t.Fatal(err)
+	}
+	if err = live.ApplySessionUpdates(ctx, changes); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{"sessions", "messages", "transcript_entries", "transcript_heads"} {
+		key := "session_id"
+		if table == "sessions" {
+			key = "id"
+		}
+		if err = conn.QueryRowContext(ctx, "SELECT count(*) FROM "+table+" WHERE "+key+"=?", columns.ID).Scan(&n); err != nil || n != 0 {
+			t.Fatalf("retained %s: %d %v", table, n, err)
+		}
+	}
+	current, err := live.Get(columns.ID)
+	if err != nil || !metadataPresent(current, "workspace") {
+		t.Fatalf("draft not retained: %v %v", current, err)
+	}
+	rename, err := DecodeTaskMetadataEdit(json.RawMessage(`{"type":"rename","title":"ephemeral"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := PlanTaskMetadataBatch(TaskMetadataContext{Sessions: []map[string]json.RawMessage{current}, Now: func() uint64 { return 11 }}, []TaskMetadataUpdate{{SessionID: columns.ID, Edit: rename}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nextColumns, err := TaskMetadataColumns(newColumns, next.Sessions[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = live.ApplySessionUpdates(ctx, []LiveSessionChange{{Expected: current, Candidate: next.Sessions[0], Columns: nextColumns}}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := live.Get(columns.ID); string(got["title"]) != `"ephemeral"` {
+		t.Fatalf("draft edit failed: %s", got["title"])
+	}
+	if err = conn.QueryRowContext(ctx, `SELECT count(*) FROM sessions WHERE id=?`, columns.ID).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("draft resurrected: %d %v", n, err)
+	}
+}
