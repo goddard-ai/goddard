@@ -175,7 +175,7 @@ func TestStablePromptWebSocketThroughRustRuntime(t *testing.T) {
 	if _, err = backend.StartRuntimeEvents(pumpCtx, fixtureID, runtime); err == nil {
 		t.Fatal("duplicate event pump was accepted")
 	}
-	command := map[string]any{"type": "promptWithConfiguration", "prompt": "provider text", "turnId": turn, "messageId": message, "configuration": map[string]any{"provider": "devin", "options": map[string]any{"mode": "ask"}}, "presentation": map[string]any{"content": "human text"}}
+	command := map[string]any{"type": "promptWithConfiguration", "prompt": "provider text", "turnId": turn, "messageId": message, "configuration": map[string]any{"provider": "devin", "options": map[string]any{"mode": "ask", "model": "prompt-model"}}, "presentation": map[string]any{"content": "human text"}}
 	if err = client.WriteJSON(map[string]any{"type": "request", "requestId": requestID, "sessionId": fixtureID, "runtimeId": runtime, "command": command}); err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +221,7 @@ func TestStablePromptWebSocketThroughRustRuntime(t *testing.T) {
 			t.Fatalf("unexpected message: %+v", item)
 		}
 	}
-	inject(map[string]any{"kind": "configActivated", "revision": 1, "boundary": "immediate", "effective": map[string]any{"provider": "devin", "options": nil}})
+	inject(map[string]any{"kind": "configActivated", "revision": 1, "boundary": "immediate", "effective": map[string]any{"provider": "devin", "model": "prompt-model", "options": nil}})
 	hidden, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/v1", nil)
 	if err != nil {
 		t.Fatal(err)

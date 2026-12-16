@@ -243,7 +243,8 @@ func (m *StableRuntimeManager) admitLocked(ctx context.Context, id, attempt, roo
 		_ = stream.Close()
 		return nil, err
 	}
-	handle := &ManagedStableAttachment{manager: m, taskID: id, stream: stream, attachment: attachment, owner: owner}
+	initial := cloneStableSessionOptions(StableSessionOptions{Provider: opts.Provider, Mode: opts.Mode, Model: opts.Model, ReasoningEffort: opts.ReasoningEffort})
+	handle := &ManagedStableAttachment{manager: m, taskID: id, stream: stream, attachment: attachment, owner: owner, appliedOptions: &initial}
 	m.attachments[id] = handle
 	return handle, nil
 }

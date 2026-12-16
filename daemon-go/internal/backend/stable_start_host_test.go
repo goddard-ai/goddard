@@ -167,6 +167,10 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 	if outcome["status"] != "ok" || outcome["payload"].(map[string]any)["type"] != "started" {
 		t.Fatalf("start: %+v", started)
 	}
+	initial := send("00000000-0000-4000-8000-000000000091", runtime, map[string]any{"type": "applyOptions", "options": map[string]any{"mode": "ask"}})
+	if payload, ok := initial["outcome"].(map[string]any)["payload"].(map[string]any); !ok || payload["applied"] != true {
+		t.Fatalf("initial launch options: %+v", initial)
+	}
 	inject(map[string]any{"kind": "configActivated", "revision": 1, "boundary": "immediate", "effective": map[string]any{"provider": provider, "model": "effective-model", "effort": "high", "options": map[string]any{"codexThreadId": "thread-1"}}})
 	for {
 		var event map[string]any
@@ -198,6 +202,10 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 	case <-ctx.Done():
 		t.Fatal("accepted settings did not return before activation")
 	}
+	repeated := send("00000000-0000-4000-8000-000000000095", runtime, map[string]any{"type": "applyOptions", "options": map[string]any{"mode": "ask", "model": "changed-model"}})
+	if payload, ok := repeated["outcome"].(map[string]any)["payload"].(map[string]any); !ok || payload["applied"] != true {
+		t.Fatalf("repeated accepted options: %+v", repeated)
+	}
 	var configIntents int
 	deadline = time.Now().Add(3 * time.Second)
 	for {
@@ -210,12 +218,35 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	if err = db.QueryRowContext(ctx, `SELECT count(*) FROM go_stable_config_intents WHERE task_id=?`, fixtureID).Scan(&configIntents); err != nil || configIntents != 1 {
+		t.Fatalf("repeated options dispatched another command: %d %v", configIntents, err)
+	}
 	var activation, selectedModel string
 	if err = db.QueryRowContext(ctx, `SELECT config_activation,COALESCE(model,'') FROM sessions WHERE id=?`, fixtureID).Scan(&activation, &selectedModel); err != nil || activation != `{"generation":1,"revision":1}` || selectedModel != "" {
 		t.Fatalf("activation persistence: %q model=%q err=%v", activation, selectedModel, err)
 	}
+	unsupported := send("00000000-0000-4000-8000-000000000096", runtime, map[string]any{"type": "applyOptions", "options": map[string]any{"mode": "ask", "model": "changed-model", "serviceTier": "fast"}})
+	if payload, ok := unsupported["outcome"].(map[string]any)["payload"].(map[string]any); !ok || payload["applied"] != false {
+		t.Fatalf("unsupported options: %+v", unsupported)
+	}
+	go func() {
+		completed <- send("00000000-0000-4000-8000-000000000097", runtime, map[string]any{"type": "applyOptions", "options": map[string]any{"mode": "ask", "model": "changed-model"}})
+	}()
+	select {
+	case result := <-completed:
+		t.Fatalf("failed options did not invalidate cached settings: %+v", result)
+	case <-time.After(100 * time.Millisecond):
+	}
 	{
 		inject(map[string]any{"kind": "configActivated", "revision": 2, "boundary": "immediate", "effective": map[string]any{"provider": provider, "model": "changed-model", "effort": "high", "options": map[string]any{"codexThreadId": "thread-1"}}})
+		select {
+		case result := <-completed:
+			if payload, ok := result["outcome"].(map[string]any)["payload"].(map[string]any); !ok || payload["applied"] != true {
+				t.Fatalf("activated options: %+v", result)
+			}
+		case <-ctx.Done():
+			t.Fatal("invalidated settings did not observe activation")
+		}
 		sawActivation := false
 		for _, item := range observed {
 			event, _ := item["event"].(map[string]any)

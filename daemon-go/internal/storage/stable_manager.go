@@ -29,15 +29,17 @@ type stableCommandOwner interface {
 }
 
 type ManagedStableAttachment struct {
-	mu          sync.Mutex
-	manager     *StableRuntimeManager
-	taskID      string
-	stream      *runtimeipc.Client
-	attachment  *StableAttachment
-	owner       stableCommandOwner
-	submissions map[string]struct{}
-	closed      bool
-	waiters     map[*StableEventWaiter]struct{}
+	mu              sync.Mutex
+	manager         *StableRuntimeManager
+	taskID          string
+	stream          *runtimeipc.Client
+	attachment      *StableAttachment
+	owner           stableCommandOwner
+	appliedOptions  *StableSessionOptions
+	optionsSequence uint64
+	submissions     map[string]struct{}
+	closed          bool
+	waiters         map[*StableEventWaiter]struct{}
 }
 
 // Reattach opens an already-recorded runtime under the shared controller

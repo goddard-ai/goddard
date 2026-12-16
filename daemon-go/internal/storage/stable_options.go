@@ -41,18 +41,58 @@ func (a *ManagedStableAttachment) ConfirmStableOptions(ctx, waitCtx context.Cont
 	if waitCtx.Err() != nil {
 		return false, nil
 	}
+	a.mu.Lock()
+	a.optionsSequence++
+	sequence := a.optionsSequence
+	a.mu.Unlock()
 	confirmed, err := a.beginStableOptions(ctx, opts, newID)
 	if waitCtx.Err() != nil && err == nil {
-		return false, nil
+		confirmed = false
 	}
 	var pending *stableConfigurationWait
-	if !errors.As(err, &pending) {
-		return confirmed, err
+	if errors.As(err, &pending) {
+		if beforeWait != nil {
+			beforeWait()
+		}
+		confirmed, err = a.waitStableConfiguration(waitCtx, opts, *pending)
 	}
-	if beforeWait != nil {
-		beforeWait()
+	a.mu.Lock()
+	if !a.closed && a.manager != nil && a.attachment != nil {
+		a.manager.mu.Lock()
+		current := a.manager.attachments[a.taskID] == a
+		a.manager.mu.Unlock()
+		if current && a.optionsSequence == sequence {
+			if confirmed && err == nil && waitCtx.Err() == nil {
+				copy := cloneStableSessionOptions(opts)
+				a.appliedOptions = &copy
+			} else {
+				a.appliedOptions = nil
+			}
+		}
 	}
-	return a.waitStableConfiguration(waitCtx, opts, *pending)
+	a.mu.Unlock()
+	return confirmed, err
+}
+
+func cloneStableSessionOptions(opts StableSessionOptions) StableSessionOptions {
+	copyString := func(value *string) *string {
+		if value == nil {
+			return nil
+		}
+		copy := *value
+		return &copy
+	}
+	opts.Model = copyString(opts.Model)
+	opts.ReasoningEffort = copyString(opts.ReasoningEffort)
+	opts.ServiceTier = copyString(opts.ServiceTier)
+	opts.ContextWindow = copyString(opts.ContextWindow)
+	return opts
+}
+
+func sameStableSessionOptions(a, b StableSessionOptions) bool {
+	return a.Mode == b.Mode && sameOptionalString(a.Model, b.Model) &&
+		sameOptionalString(a.ReasoningEffort, b.ReasoningEffort) &&
+		sameOptionalString(a.ServiceTier, b.ServiceTier) && sameOptionalString(a.ContextWindow, b.ContextWindow)
 }
 
 type stableConfigurationWait struct {
@@ -83,6 +123,22 @@ func (a *ManagedStableAttachment) beginStableOptions(ctx context.Context, opts S
 		return false, errors.New("stable runtime attachment is stopped")
 	}
 	live := attachment.live
+	live.mu.Lock()
+	track := live.updates[a.taskID]
+	provider := ""
+	if track != nil {
+		provider = track.columns.Provider
+	}
+	live.mu.Unlock()
+	if provider == "" {
+		return false, errors.New("stable runtime task is unavailable")
+	}
+	if opts.Provider != "" && opts.Provider != provider {
+		return false, errors.New("prompt provider changed")
+	}
+	if a.appliedOptions != nil && sameStableSessionOptions(*a.appliedOptions, opts) {
+		return true, nil
+	}
 	live.writeMu.Lock()
 	defer live.writeMu.Unlock()
 	conn, err := live.db.Conn(ctx)
@@ -105,19 +161,6 @@ func (a *ManagedStableAttachment) beginStableOptions(ctx context.Context, opts S
 	_ = conn.Close()
 	if err != nil {
 		return false, err
-	}
-	live.mu.Lock()
-	track := live.updates[a.taskID]
-	provider := ""
-	if track != nil {
-		provider = track.columns.Provider
-	}
-	live.mu.Unlock()
-	if provider == "" {
-		return false, errors.New("stable runtime task is unavailable")
-	}
-	if opts.Provider != "" && opts.Provider != provider {
-		return false, errors.New("prompt provider changed")
 	}
 	if opts.ServiceTier != nil || opts.ContextWindow != nil {
 		return false, nil
