@@ -21,7 +21,7 @@ import (
 // nowSeconds, nowMillis and newMessageID supply the daemon's clock and UUIDs
 // for provider-created turns and transcript messages.
 func ProjectStableTextPage(columns SessionColumns, session map[string]json.RawMessage, events []json.RawMessage, nowSeconds, nowMillis uint64, newMessageID func() (string, error)) (SessionColumns, map[string]json.RawMessage, error) {
-	return projectStablePage(columns, session, events, nowSeconds, nowMillis, newMessageID, nil)
+	return projectStablePage(columns, session, events, nowSeconds, nowMillis, newMessageID, nil, nil)
 }
 
 // StableProjectionState belongs to one live attachment. Publish the returned
@@ -32,14 +32,14 @@ type StableProjectionState struct{ PendingReasoningNewlines uint64 }
 // Rust forwarder's newline state across pages.
 func ProjectStablePage(columns SessionColumns, session map[string]json.RawMessage, events []json.RawMessage, nowSeconds, nowMillis uint64, newID func() (string, error), state StableProjectionState) (SessionColumns, map[string]json.RawMessage, StableProjectionState, error) {
 	original := state
-	updated, candidate, err := projectStablePage(columns, session, events, nowSeconds, nowMillis, newID, &state)
+	updated, candidate, err := projectStablePage(columns, session, events, nowSeconds, nowMillis, newID, &state, nil)
 	if err != nil {
 		return updated, nil, original, err
 	}
 	return updated, candidate, state, err
 }
 
-func projectStablePage(columns SessionColumns, session map[string]json.RawMessage, events []json.RawMessage, nowSeconds, nowMillis uint64, newMessageID func() (string, error), projection *StableProjectionState) (SessionColumns, map[string]json.RawMessage, error) {
+func projectStablePage(columns SessionColumns, session map[string]json.RawMessage, events []json.RawMessage, nowSeconds, nowMillis uint64, newMessageID func() (string, error), projection *StableProjectionState, emitted *[]StableDriverEvent) (SessionColumns, map[string]json.RawMessage, error) {
 	candidate := cloneSession(session)
 	columns = cloneColumns(columns)
 	if !sessionDetailLoaded(candidate) || newMessageID == nil {
@@ -67,6 +67,12 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 		}
 		stopped = status == "interrupted" && jsonString(last["interruption"]) == "you"
 	}
+	emit := func(kind string, payload any, replayable bool) {
+		if emitted != nil {
+			data, _ := json.Marshal(payload)
+			*emitted = append(*emitted, StableDriverEvent{Kind: kind, Payload: data, Replayable: replayable})
+		}
+	}
 	for _, raw := range events {
 		fields, err := strictFields(raw, "event")
 		if err != nil {
@@ -78,6 +84,7 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 		}
 		switch jsonString(body["kind"]) {
 		case "sessionLive":
+			emit("connected", nil, true)
 			continue
 		case "turnStarted":
 			if projection != nil {
@@ -144,6 +151,7 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 				turn["provider_turn_started"] = json.RawMessage("true")
 				turn["provider_started_at"], _ = json.Marshal(nowSeconds)
 			}
+			emit("turnStarted", map[string]any{"turn": turn}, true)
 			columns.Status = "working"
 			candidate["status"], _ = json.Marshal(columns.Status)
 			columns.UpdatedAt = nowSeconds
@@ -174,6 +182,7 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 					} else {
 						projection.PendingReasoningNewlines += count
 					}
+					emit("reasoningDelta", "", false)
 					continue
 				}
 				if projection.PendingReasoningNewlines >= 2 {
@@ -189,6 +198,7 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 				if len(messages) > 0 {
 					messages[len(messages)-1]["streaming"] = json.RawMessage("false")
 				}
+				emit("reasoningDelta", thought, false)
 				blocks, err = projectStableReasoning(blocks, len(messages), turnID, thought, nowSeconds, nowMillis, newMessageID)
 				if err != nil {
 					return columns, nil, err
@@ -206,13 +216,14 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 			if turnID == "" {
 				return columns, nil, errors.New("stable text projection requires an active turn")
 			}
-			delta, emit, err := stableTextDelta(columns.Provider, body["delta"])
+			delta, shouldEmit, err := stableTextDelta(columns.Provider, body["delta"])
 			if err != nil {
 				return columns, nil, err
 			}
-			if !emit {
+			if !shouldEmit {
 				continue
 			}
+			emit("textDelta", delta, false)
 			boundary := false
 			if len(blocks) > 0 {
 				block := blocks[len(blocks)-1]
@@ -304,6 +315,11 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 					}
 				}
 			}
+			var wireSummary any
+			if hasSummary {
+				wireSummary = summary
+			}
+			emit("turnFinished", map[string]any{"success": success, "summary": wireSummary, "summaryI18n": nil}, true)
 			for _, message := range messages {
 				message["streaming"] = json.RawMessage("false")
 			}
@@ -377,6 +393,7 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 				}
 				message = fmt.Sprintf("the runtime dropped an oversized provider message (Oversize, %d bytes)", *size)
 			}
+			emit("error", message, true)
 			id, err := newMessageID()
 			if err != nil {
 				return columns, nil, err
@@ -403,6 +420,7 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 			columns.UpdatedAt = nowSeconds
 			candidate["updated_at"], _ = json.Marshal(nowSeconds)
 		case "terminated":
+			emit("processExited", nil, true)
 			reason, err := strictFields(body["reason"], "kind", "detail")
 			if err != nil || !oneOf(jsonString(reason["kind"]), "requested", "exited", "interrupted", "backpressure") {
 				return columns, nil, errors.New("invalid runtime termination")

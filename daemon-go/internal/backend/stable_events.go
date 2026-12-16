@@ -1,0 +1,70 @@
+package backend
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
+	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
+	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
+)
+
+type stablePoller interface {
+	Poll(context.Context, uint64, uint64, uint64, func() (string, error)) (storage.StablePageResult, error)
+}
+
+// PollRuntime applies one immediately available page for an explicitly bound
+// runtime and publishes its committed events in order. The owner must schedule
+// polling and stop after any error; reattachment reconciles uncertain outcomes.
+func (b *StableRuntimeBackend) PollRuntime(ctx context.Context, taskID, runtimeID string) (bool, error) {
+	task, err := wireuuid.Normalize(taskID)
+	if err != nil {
+		return false, err
+	}
+	runtime, err := wireuuid.Normalize(runtimeID)
+	if err != nil {
+		return false, err
+	}
+	b.mu.Lock()
+	route := b.routes[task]
+	b.mu.Unlock()
+	if route == nil {
+		return false, errors.New("daemon session is not running")
+	}
+	route.mu.Lock()
+	defer route.mu.Unlock()
+	b.mu.Lock()
+	current := b.routes[task] == route && route.runtime == runtime
+	b.mu.Unlock()
+	if !current {
+		return false, errors.New("daemon runtime was replaced")
+	}
+	poller, ok := route.owner.(stablePoller)
+	if !ok {
+		return false, errors.New("stable runtime cannot poll events")
+	}
+	newID := b.NewID
+	if newID == nil {
+		newID = runtimeUUID
+	}
+	now := time.Now()
+	seconds, millis := uint64(now.Unix()), uint64(now.UnixMilli())
+	if b.Now != nil {
+		seconds = b.Now()
+		millis = seconds * 1000
+	}
+	result, err := poller.Poll(ctx, 0, seconds, millis, newID)
+	if result.Committed {
+		for _, event := range result.Events {
+			b.Hub.Emit(task, runtime, transport.DriverEvent{Kind: event.Kind, Payload: event.Payload}, event.Replayable)
+		}
+	}
+	if err != nil {
+		return result.Committed, err
+	}
+	if result.AckErr != nil {
+		return result.Committed, result.AckErr
+	}
+	return result.Committed, nil
+}

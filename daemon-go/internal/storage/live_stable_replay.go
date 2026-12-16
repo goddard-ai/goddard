@@ -42,8 +42,10 @@ func (s *LiveSessions) ApplyStableLivePage(ctx context.Context, host StableAckno
 	var candidate *ExistingSessionWrite
 	var nextColumns SessionColumns
 	nextState := state
+	var eventsOut []StableDriverEvent
 	result, err := applyStablePage(ctx, conn, host, epoch, row, page, func(events []json.RawMessage) (*ExistingSessionWrite, error) {
-		projectedColumns, projected, projectedState, err := ProjectStablePage(columns, snapshot, events, nowSeconds, nowMillis, newID, state)
+		projectedState := state
+		projectedColumns, projected, err := projectStablePage(columns, snapshot, events, nowSeconds, nowMillis, newID, &projectedState, &eventsOut)
 		if err != nil {
 			return nil, err
 		}
@@ -65,5 +67,6 @@ func (s *LiveSessions) ApplyStableLivePage(ctx context.Context, host StableAckno
 	if err != nil || !result.Committed {
 		return result, state, err
 	}
+	result.Events = eventsOut
 	return result, nextState, nil
 }

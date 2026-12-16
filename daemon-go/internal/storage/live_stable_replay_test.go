@@ -104,7 +104,7 @@ func TestLiveStableReplayPublishesAfterCommitAndFencesEdits(t *testing.T) {
 		t.Fatal(err)
 	}
 	result, err := attachment.Poll(ctx, 0, 2, 2000, newID)
-	if err != nil || !result.Committed || result.AckErr != nil || ackCount != 1 || reader.cursor.Applied != 0 {
+	if err != nil || !result.Committed || result.AckErr != nil || ackCount != 1 || reader.cursor.Applied != 0 || len(result.Events) != 1 || result.Events[0].Kind != "reasoningDelta" || string(result.Events[0].Payload) != `"thought"` || result.Events[0].Replayable {
 		t.Fatalf("apply %+v cursor %+v ack %d: %v", result, reader.cursor, ackCount, err)
 	}
 	visible, err := live.Get(columns.ID)
@@ -149,7 +149,7 @@ func TestLiveStableReplayPublishesAfterCommitAndFencesEdits(t *testing.T) {
 	}
 	reader.page = page
 	result, err = attachment.Poll(ctx, 0, 3, 3000, newID)
-	if err == nil || result.Committed || ackCount != 1 {
+	if err == nil || result.Committed || len(result.Events) != 0 || ackCount != 1 {
 		t.Fatalf("failed checkpoint result %+v ack %d err %v", result, ackCount, err)
 	}
 	visible, err = live.Get(columns.ID)

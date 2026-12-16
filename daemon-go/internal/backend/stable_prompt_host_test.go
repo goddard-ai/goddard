@@ -1,8 +1,10 @@
 package backend
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -17,6 +19,8 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+const runtimeIDForFixture = "00000000-0000-4000-8000-000000000020"
+
 func TestStablePromptWebSocketThroughRustRuntime(t *testing.T) {
 	binary := os.Getenv("GODDARD_RUNTIME_FIXTURE_BINARY")
 	if binary == "" {
@@ -26,7 +30,30 @@ func TestStablePromptWebSocketThroughRustRuntime(t *testing.T) {
 	if err := os.Mkdir(hostRoot, 0700); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(binary, "--root", hostRoot, "--namespace", "go-prompt-e2e", "--enable-fake-devin")
+	cmd := exec.Command(binary, "--root", hostRoot, "--namespace", "go-prompt-e2e", "--enable-fake-devin", "--event-stdin")
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	replies := bufio.NewReader(stdout)
+	inject := func(event any) {
+		t.Helper()
+		payload, e := json.Marshal(map[string]any{"sessionId": runtimeIDForFixture, "event": event})
+		if e != nil {
+			t.Fatal(e)
+		}
+		if _, e = fmt.Fprintln(stdin, string(payload)); e != nil {
+			t.Fatal(e)
+		}
+		line, e := replies.ReadString('\n')
+		if e != nil || strings.TrimSpace(line) != `{"accepted":true}` {
+			t.Fatalf("fixture injection: %q %v", line, e)
+		}
+	}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +115,7 @@ func TestStablePromptWebSocketThroughRustRuntime(t *testing.T) {
 		t.Fatal(err)
 	}
 	manager := storage.NewStableRuntimeManager(live, &runtimeipc.ControllerRegistry{})
-	const runtime = "00000000-0000-4000-8000-000000000020"
+	const runtime = runtimeIDForFixture
 	attachment, err := manager.Admit(ctx, fixtureID, runtime, hostRoot, identity.Controller, runtimeipc.CurrentHello(), storage.StableAdmissionOptions{Provider: "devin", Mode: "ask", CWD: t.TempDir()}, 10)
 	if err != nil {
 		t.Fatal(err)
@@ -153,6 +180,59 @@ func TestStablePromptWebSocketThroughRustRuntime(t *testing.T) {
 		default:
 			t.Fatalf("unexpected message: %+v", item)
 		}
+	}
+	var submissionJSON string
+	if err = db.QueryRowContext(ctx, `SELECT submission_json FROM go_stable_submission_intents WHERE task_id=? AND message_id=?`, fixtureID, message).Scan(&submissionJSON); err != nil {
+		t.Fatal(err)
+	}
+	var submission storage.StableSubmission
+	if err = json.Unmarshal([]byte(submissionJSON), &submission); err != nil {
+		t.Fatal(err)
+	}
+	inject(map[string]any{"kind": "turnStarted", "turnId": submission.RuntimeTurnID, "deliveryId": submission.DeliveryID})
+	inject(map[string]any{"kind": "turnDelta", "turnId": submission.RuntimeTurnID, "delta": map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "hello from provider"}}})
+	inject(map[string]any{"kind": "turnCompleted", "turnId": submission.RuntimeTurnID, "result": map[string]any{"status": "done"}})
+	for {
+		if _, err = backend.PollRuntime(ctx, fixtureID, runtime); err != nil {
+			t.Fatal(err)
+		}
+		var status string
+		if err = db.QueryRowContext(ctx, `SELECT status FROM sessions WHERE id=?`, fixtureID).Scan(&status); err != nil {
+			t.Fatal(err)
+		}
+		if status == "idle" {
+			break
+		}
+		if ctx.Err() != nil {
+			t.Fatal("provider completion was not applied")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	for _, kind := range []string{"turnStarted", "textDelta", "turnFinished"} {
+		var item map[string]any
+		for {
+			if err = client.ReadJSON(&item); err != nil {
+				t.Fatal(err)
+			}
+			event := item["event"].(map[string]any)
+			if event["kind"] == "connected" {
+				continue
+			}
+			if event["kind"] != kind {
+				t.Fatalf("expected %s: %+v", kind, item)
+			}
+			if kind == "textDelta" && event["payload"] != "hello from provider" {
+				t.Fatalf("text: %+v", item)
+			}
+			if kind == "turnFinished" && event["payload"].(map[string]any)["success"] != true {
+				t.Fatalf("completion: %+v", item)
+			}
+			break
+		}
+	}
+	var assistant string
+	if err = db.QueryRowContext(ctx, `SELECT content FROM messages WHERE session_id=? AND role='assistant' AND turn_id=?`, fixtureID, turn).Scan(&assistant); err != nil || assistant != "hello from provider" {
+		t.Fatalf("provider transcript: %q %v", assistant, err)
 	}
 	var content, state, phase, receipt string
 	if err = db.QueryRowContext(ctx, `SELECT m.content,i.state,i.phase,i.receipt_json FROM messages m JOIN go_stable_submission_intents i ON i.task_id=m.session_id AND i.message_id=m.id WHERE m.session_id=? AND m.id=?`, fixtureID, message).Scan(&content, &state, &phase, &receipt); err != nil || content != "human text" || state != "recorded" || phase != "attempting" || !strings.Contains(receipt, `"state":"providerAccepted"`) {

@@ -19,10 +19,17 @@ type StableAcknowledger interface {
 // StablePageResult distinguishes a durable commit from a lost acknowledgement.
 // If Committed is true, the caller must publish the candidate even if AckErr is
 // non-nil; a later attachment may acknowledge the stored cursor again.
+type StableDriverEvent struct {
+	Kind       string
+	Payload    json.RawMessage
+	Replayable bool
+}
+
 type StablePageResult struct {
 	Committed bool
 	Sequence  uint64
 	AckErr    error
+	Events    []StableDriverEvent
 }
 
 // ApplyStablePage connects a validated replay page to the checkpoint and host
