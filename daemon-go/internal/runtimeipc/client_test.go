@@ -17,6 +17,15 @@ import (
 	"time"
 )
 
+type lostCommandReply struct{ *Client }
+
+func (c lostCommandReply) Execute(ctx context.Context, envelope ActionEnvelope) (CommandReceipt, error) {
+	if _, err := c.Client.Execute(ctx, envelope); err != nil {
+		return CommandReceipt{}, err
+	}
+	return CommandReceipt{}, io.ErrUnexpectedEOF
+}
+
 func TestFrameBoundariesAndTornFrames(t *testing.T) {
 	var buffer bytes.Buffer
 	if err := writeFrame(&buffer, map[string]any{"op": "status"}); err != nil {
@@ -194,7 +203,9 @@ func TestControllerAgainstRustRuntimeFixture(t *testing.T) {
 		t.Fatalf("unknown pending request: %+v %v", missing, err)
 	}
 	envelope.Action = json.RawMessage(`{"op":"submit","deliveryId":"10000000-0000-4000-8000-000000000004","turnId":"10000000-0000-4000-8000-000000000005","input":{"prompt":"work"}}`)
-	submitted, err := first.Execute(ctx, envelope)
+	submitted, err := ExecuteWithRecovery(ctx, lostCommandReply{first}, func(ctx context.Context) (CommandConnection, Hello, error) {
+		return DialController(ctx, root, identity.Controller, CurrentHello())
+	}, envelope)
 	if err != nil || string(submitted.Disposition) != `{"state":"providerAccepted"}` {
 		t.Fatalf("submit: %s %v", submitted.Disposition, err)
 	}
