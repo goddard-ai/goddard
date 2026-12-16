@@ -16,25 +16,42 @@ import (
 )
 
 // Check independent consistent snapshots, so neither process shares a data
-// owner. The Rust guard must reject insufficient proof and admit valid proof.
+// owner. Rust must reject insufficient proof or an unresolved stop and admit
+// valid proof when any pending stop belongs to a different task.
 func verifyRustRetiredCheckpoint(t *testing.T, source *sql.DB, task string) {
 	t.Helper()
 	binary := os.Getenv("GODDARD_COMPAT_DAEMON")
 	if binary == "" {
 		return
 	}
-	for _, valid := range []bool{false, true} {
+	for _, scenario := range []string{"insufficient proof", "valid proof", "pending stop", "foreign stop"} {
 		root := t.TempDir()
 		path := filepath.Join(root, "app.db")
 		if _, err := source.Exec(`VACUUM INTO ?`, path); err != nil {
 			t.Fatal(err)
 		}
-		if !valid {
+		if scenario != "valid proof" {
 			db, err := sql.Open("sqlite3", path)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err = db.Exec(`UPDATE go_stable_retired_checkpoints SET applied_seq=0 WHERE task_id=?`, task); err != nil {
+			switch scenario {
+			case "insufficient proof":
+				_, err = db.Exec(`UPDATE go_stable_retired_checkpoints SET applied_seq=0 WHERE task_id=?`, task)
+			case "pending stop":
+				// Recreate the recorded link and stop intent as they stand
+				// between stop contact and atomic retirement.
+				_, err = db.Exec(`INSERT INTO stable_runtime_links(session_id,namespace,runtime_session_id,runtime_instance,generation,applied_seq,status,updated_at)
+					SELECT task_id,'runtime',runtime_session_id,runtime_instance,generation,applied_seq,'live',1 FROM go_stable_retired_checkpoints WHERE task_id=?`, task)
+				if err == nil {
+					_, err = db.Exec(`INSERT INTO go_stable_switch_stops(task_id,command_id,runtime_instance,runtime_session_id,generation)
+					SELECT task_id,'40000000-0000-4000-8000-000000000001',runtime_instance,runtime_session_id,generation FROM go_stable_retired_checkpoints WHERE task_id=?`, task)
+				}
+			case "foreign stop":
+				_, err = db.Exec(`INSERT INTO go_stable_switch_stops(task_id,command_id,runtime_instance,runtime_session_id,generation)
+					SELECT '40000000-0000-4000-8000-000000000002','40000000-0000-4000-8000-000000000003',runtime_instance,runtime_session_id,generation FROM go_stable_retired_checkpoints WHERE task_id=?`, task)
+			}
+			if err != nil {
 				t.Fatal(err)
 			}
 			if err = db.Close(); err != nil {
@@ -94,18 +111,37 @@ func verifyRustRetiredCheckpoint(t *testing.T, source *sql.DB, task string) {
 				continue
 			}
 			outcome := message["outcome"].(map[string]any)
-			if !valid {
+			if scenario == "insufficient proof" || scenario == "pending stop" {
 				failure, ok := outcome["error"].(map[string]any)
 				if outcome["status"] != "error" || !ok || !strings.Contains(fmt.Sprint(failure["message"]), "Go runtime work requiring reconciliation") {
-					t.Fatalf("insufficient proof accepted: %+v", outcome)
+					t.Fatalf("%s accepted: %+v", scenario, outcome)
 				}
 			} else if outcome["status"] != "ok" {
-				t.Fatalf("Rust rejected Go's completed retirement: %+v", outcome)
+				t.Fatalf("%s rejected: %+v", scenario, outcome)
 			}
 			break
 		}
 		_ = ws.Close()
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
+		if scenario == "pending stop" {
+			db, err := sql.Open("sqlite3", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var link, intent int
+			if err = db.QueryRow(`SELECT count(*) FROM stable_runtime_links WHERE session_id=? AND status='live'`, task).Scan(&link); err != nil {
+				t.Fatal(err)
+			}
+			if err = db.QueryRow(`SELECT count(*) FROM go_stable_switch_stops WHERE task_id=?`, task).Scan(&intent); err != nil {
+				t.Fatal(err)
+			}
+			if err = db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if link != 1 || intent != 1 {
+				t.Fatalf("Rust changed pending stop evidence: link=%d intent=%d", link, intent)
+			}
+		}
 	}
 }
