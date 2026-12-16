@@ -280,4 +280,53 @@ func TestControllerAgainstRustRuntimeFixture(t *testing.T) {
 	if err != nil || len(page.Events) != 0 {
 		t.Fatalf("replay after acknowledged cursor: %+v %v", page, err)
 	}
+	registry := &ControllerRegistry{}
+	type leaseResult struct {
+		owner *SharedController
+		err   error
+	}
+	leases := make(chan leaseResult, 2)
+	for range 2 {
+		go func() {
+			owner, err := registry.Get(ctx, root, identity.Controller, CurrentHello())
+			leases <- leaseResult{owner, err}
+		}()
+	}
+	firstLease, secondLease := <-leases, <-leases
+	owner, shared := firstLease.owner, secondLease.owner
+	if firstLease.err != nil || secondLease.err != nil || owner != shared || owner == nil {
+		t.Fatalf("concurrent task controllers were not shared: %v %v", firstLease.err, secondLease.err)
+	}
+	if _, err := registry.Get(ctx, root, "wrong-credential", CurrentHello()); err == nil {
+		t.Fatal("registry accepted a different credential")
+	}
+	for _, item := range []struct{ session, command string }{
+		{"10000000-0000-4000-8000-000000000010", "10000000-0000-4000-8000-000000000011"},
+		{"10000000-0000-4000-8000-000000000012", "10000000-0000-4000-8000-000000000013"},
+	} {
+		action := json.RawMessage(`{"op":"admitSession","sessionId":"` + item.session + `","adapter":"fake","launch":null,"requested":{"options":null}}`)
+		receipt, err := shared.Execute(ctx, item.command, nil, action)
+		if err != nil || !strings.Contains(string(receipt.Disposition), `"state":"terminal"`) {
+			t.Fatalf("shared controller admission: %s %v", receipt.Disposition, err)
+		}
+	}
+	stream, err := owner.OpenStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = stream.Reconcile(ctx, owner.Grant().Epoch); err != nil {
+		t.Fatalf("shared reader lost authority: %v", err)
+	}
+	_ = stream.Close()
+	if _, err = second.AcquireControl(ctx, CurrentHello()); err != nil {
+		t.Fatal(err)
+	}
+	_, err = shared.Execute(ctx, "10000000-0000-4000-8000-000000000014", nil, json.RawMessage(`{"op":"admitSession","sessionId":"10000000-0000-4000-8000-000000000015","adapter":"fake","launch":null,"requested":{"options":null}}`))
+	var fenced *HostError
+	if !errors.As(err, &fenced) || fenced.Code != "staleEpoch" {
+		t.Fatalf("replaced controller was not fenced: %v", err)
+	}
+	if _, err = owner.OpenStream(ctx); err == nil {
+		t.Fatal("fenced controller opened a new stream")
+	}
 }

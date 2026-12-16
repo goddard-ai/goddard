@@ -1,0 +1,165 @@
+package runtimeipc
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"reflect"
+	"sync"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
+)
+
+// ControllerRegistry owns one lease per runtime root for a daemon incarnation.
+// It must be shared by every task attached to that daemon. Creating another
+// registry and acquiring the same root fences the previous controller.
+type ControllerRegistry struct {
+	mu      sync.Mutex
+	entries map[string]*controllerEntry
+}
+type controllerEntry struct {
+	owner     *SharedController
+	uncertain bool
+}
+
+// SharedController owns one host-issued epoch and retry window. It opens a
+// separate stream for each command so long-poll readers cannot block commands.
+// It does not create provider sessions or enforce task-level lifecycle policy.
+type SharedController struct {
+	mu                                    sync.Mutex
+	root, credential, namespace, instance string
+	hello                                 ClientHello
+	grant                                 ControlGrant
+	stopped                               bool
+}
+
+// Get acquires control on first use, then returns the same controller for the
+// same private root. An ambiguous acquisition poisons this registry entry;
+// creating another epoch requires a new daemon incarnation and reconciliation.
+func (r *ControllerRegistry) Get(ctx context.Context, root, credential string, hello ClientHello) (*SharedController, error) {
+	if credential == "" {
+		return nil, errors.New("runtime controller credential is empty")
+	}
+	endpoint, err := ReadEndpoint(root)
+	if err != nil {
+		return nil, err
+	}
+	canonical, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return nil, err
+	}
+	canonical, err = filepath.Abs(canonical)
+	if err != nil {
+		return nil, err
+	}
+	if hello.Capabilities == nil {
+		hello.Capabilities = []string{}
+	}
+	hello.Capabilities = append([]string{}, hello.Capabilities...)
+	if hello.Build != nil {
+		build := *hello.Build
+		hello.Build = &build
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.entries == nil {
+		r.entries = make(map[string]*controllerEntry)
+	}
+	if entry := r.entries[canonical]; entry != nil {
+		if entry.uncertain {
+			return nil, errors.New("runtime control acquisition requires reconciliation")
+		}
+		owner := entry.owner
+		if owner == nil || owner.instance != endpoint.Instance || owner.namespace != endpoint.Namespace || subtle.ConstantTimeCompare([]byte(owner.credential), []byte(credential)) != 1 || !reflect.DeepEqual(owner.hello, hello) {
+			return nil, errors.New("runtime controller identity or capabilities changed")
+		}
+		owner.mu.Lock()
+		stopped := owner.stopped
+		owner.mu.Unlock()
+		if stopped {
+			return nil, errors.New("runtime controller is stopped")
+		}
+		return owner, nil
+	}
+	client, hostHello, err := DialController(ctx, canonical, credential, hello)
+	if err != nil {
+		return nil, err
+	}
+	defer client.Close()
+	grant, err := client.AcquireControl(ctx, hello)
+	if err != nil {
+		var decision *HostError
+		if !errors.As(err, &decision) {
+			r.entries[canonical] = &controllerEntry{uncertain: true}
+		}
+		return nil, err
+	}
+	owner := &SharedController{root: canonical, credential: credential, namespace: hostHello.Namespace, instance: hostHello.RuntimeInstance, hello: hello, grant: grant}
+	r.entries[canonical] = &controllerEntry{owner: owner}
+	return owner, nil
+}
+
+// Identity and Grant are immutable for the life of this owner.
+func (c *SharedController) Identity() (string, string) { return c.namespace, c.instance }
+func (c *SharedController) Grant() ControlGrant        { return c.grant }
+
+// OpenStream authenticates a separate read/poll stream without acquiring
+// control again. The caller owns the returned stream and must close it.
+func (c *SharedController) OpenStream(ctx context.Context) (*Client, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.stopped {
+		return nil, errors.New("runtime controller is stopped")
+	}
+	return c.open(ctx)
+}
+func (c *SharedController) open(ctx context.Context) (*Client, error) {
+	client, hello, err := DialController(ctx, c.root, c.credential, c.hello)
+	if err != nil {
+		return nil, err
+	}
+	instance, err := wireuuid.Normalize(hello.RuntimeInstance)
+	if err != nil || instance != c.instance || hello.Namespace != c.namespace {
+		_ = client.Close()
+		return nil, errors.New("runtime controller host changed")
+	}
+	return client, nil
+}
+
+// Execute serializes mutations across attachments and retains the caller's
+// exact command ID. The caller must coordinate task ownership and durable
+// intent before sending and reconcile unknown outcomes before another action.
+func (c *SharedController) Execute(ctx context.Context, commandID string, session *SessionRef, action json.RawMessage) (CommandReceipt, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.stopped {
+		return CommandReceipt{}, errors.New("runtime controller is stopped")
+	}
+	command, err := wireuuid.Normalize(commandID)
+	if err != nil {
+		return CommandReceipt{}, err
+	}
+	if !json.Valid(action) {
+		return CommandReceipt{}, errors.New("invalid runtime command action")
+	}
+	client, err := c.open(ctx)
+	if err != nil {
+		return CommandReceipt{}, err
+	}
+	defer client.Close()
+	envelope := ActionEnvelope{Namespace: c.namespace, RuntimeInstance: c.instance, Epoch: c.grant.Epoch, RetryWindowID: c.grant.RetryWindowID, CommandID: command, Session: session, Action: action}
+	receipt, err := ExecuteWithRecovery(ctx, client, func(ctx context.Context) (CommandConnection, Hello, error) {
+		fresh, hello, err := DialController(ctx, c.root, c.credential, c.hello)
+		return fresh, hello, err
+	}, envelope)
+	var host *HostError
+	if errors.As(err, &host) && (host.Code == "staleEpoch" || host.Code == "noControl" || host.Code == "unknownWindow" || host.Code == "expiredWindow") {
+		c.stopped = true
+	}
+	return receipt, err
+}
+
+// Stop releases local authority only; it does not stop the host or sessions.
+func (c *SharedController) Stop() { c.mu.Lock(); defer c.mu.Unlock(); c.stopped = true }
