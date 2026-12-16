@@ -17,6 +17,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/backend"
 	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
@@ -127,7 +128,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if *projectlessRoot != "" {
 		projectless = projectlessRoot
 	}
-	// A marked fixture explicitly has no Boss state or retention side effects.
+	// A marked fixture explicitly has no Boss state or automatic retention side effects.
 	boss := func(context.Context) (backend.BossCatalogView, error) { return backend.BossCatalogView{}, nil }
 	projection := backend.BossProjection(func(context.Context, string) (*backend.EmployeeSelection, error) { return nil, nil })
 	hydration := &backend.HydrationBackend{Sessions: live, Projection: projection}
@@ -149,7 +150,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		*runtimeRoot, runtimeCredential = host.Root, host.Controller
 	}
 	attachments := &backend.AttachmentBackend{Store: storage.NewAttachmentStore(root), Fallback: catalog}
-	blobs := &backend.BlobBackend{Store: storage.NewBlobStore(root), Fallback: attachments}
+	blobs := &backend.BlobBackend{Store: storage.NewBlobStore(root), Sweep: func(ctx context.Context) { _ = storage.SweepAssets(ctx, db, root, time.Now()) }, Fallback: attachments}
 	drafts := &backend.ComposerDraftBackend{Store: storage.NewComposerDraftStore(root), Enabled: func(context.Context) bool { return *draftsEnabled }, Fallback: blobs}
 	var requestBackend transport.RequestBackend = drafts
 	runtimeCtx, cancelRuntime := context.WithCancel(ctx)

@@ -13,6 +13,7 @@ import (
 // BlobBackend serves the daemon's content-addressed clipboard payloads.
 type BlobBackend struct {
 	Store    *storage.BlobStore
+	Sweep    func(context.Context)
 	Fallback transport.RequestBackend
 }
 
@@ -25,7 +26,7 @@ func (b *BlobBackend) Handle(ctx context.Context, request transport.Request, age
 	if json.Unmarshal(fields["type"], &kind) != nil {
 		return nil, errors.New("invalid command type")
 	}
-	if kind != "storeBlob" && kind != "readBlob" {
+	if kind != "storeBlob" && kind != "readBlob" && kind != "sweepBlobs" {
 		if b.Fallback == nil {
 			return nil, errors.New("command is not implemented")
 		}
@@ -34,7 +35,7 @@ func (b *BlobBackend) Handle(ctx context.Context, request transport.Request, age
 	names := []string{"type"}
 	if kind == "storeBlob" {
 		names = append(names, "mimeType", "bytes")
-	} else {
+	} else if kind == "readBlob" {
 		names = append(names, "reference")
 	}
 	fields, err = exactObject(request.Command, names...)
@@ -43,6 +44,13 @@ func (b *BlobBackend) Handle(ctx context.Context, request transport.Request, age
 	}
 	if agent != "" {
 		return nil, errors.New("an agent credential may only run agent commands")
+	}
+	if kind == "sweepBlobs" {
+		if b.Sweep == nil {
+			return nil, errors.New("asset sweep is not initialized")
+		}
+		b.Sweep(ctx)
+		return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil
 	}
 	if b.Store == nil {
 		return nil, errors.New("blob backend is not initialized")

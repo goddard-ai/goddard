@@ -313,6 +313,25 @@ func TestFixtureProcessServesCatalogAndHydration(t *testing.T) {
 		}
 	}
 
+	sweepID := "00000000-0000-4000-8000-000000000076"
+	if err := ws.WriteJSON(map[string]any{"type": "request", "requestId": sweepID, "sessionId": fixtureSession, "runtimeId": fixtureSession, "command": map[string]any{"type": "sweepBlobs"}}); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		var response map[string]any
+		if err := ws.ReadJSON(&response); err != nil {
+			t.Fatal(err)
+		}
+		if response["type"] != "response" || response["requestId"] != sweepID {
+			continue
+		}
+		outcome := response["outcome"].(map[string]any)
+		if outcome["status"] != "ok" || outcome["payload"].(map[string]any)["type"] != "ack" {
+			t.Fatalf("sweep response: %+v", outcome)
+		}
+		break
+	}
+
 	if err := ws.WriteJSON(map[string]any{"type": "request", "requestId": "00000000-0000-4000-8000-000000000008", "sessionId": fixtureSession, "runtimeId": fixtureSession, "command": map[string]any{"type": "readTranscriptWindow", "request": map[string]any{"sessionId": fixtureSession, "target": map[string]any{"kind": "latest"}}}}); err != nil {
 		t.Fatal(err)
 	}

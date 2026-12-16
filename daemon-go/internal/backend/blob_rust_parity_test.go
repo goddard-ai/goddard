@@ -3,6 +3,7 @@ package backend
 import (
 	"bufio"
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 	"github.com/gorilla/websocket"
+	_ "github.com/mattn/go-sqlite3"
 )
 
 func TestBlobWireAndDiskMatchRust(t *testing.T) {
@@ -25,7 +27,18 @@ func TestBlobWireAndDiskMatchRust(t *testing.T) {
 		t.Skip("set GODDARD_COMPAT_DAEMON to the Rust daemon")
 	}
 	goRoot, rustRoot := t.TempDir(), t.TempDir()
-	backend := &BlobBackend{Store: storage.NewBlobStore(goRoot)}
+	db, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	for _, q := range []string{`CREATE TABLE session_details(session_id TEXT, data TEXT, tool_text_fields INTEGER)`, `CREATE TABLE messages(attachments TEXT)`, `CREATE TABLE transcript_payloads(session_id TEXT, field TEXT, content TEXT)`} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	backend := &BlobBackend{Store: storage.NewBlobStore(goRoot), Sweep: func(ctx context.Context) { _ = storage.SweepAssets(ctx, db, goRoot, time.Now()) }}
 	hub, err := transport.NewHub()
 	if err != nil {
 		t.Fatal(err)
@@ -126,4 +139,63 @@ func TestBlobWireAndDiskMatchRust(t *testing.T) {
 			t.Fatalf("invalid reference accepted: %+v", out)
 		}
 	}
+	// Both implementations must preserve old referenced assets and fresh
+	// unreferenced assets, while reclaiming old unreferenced ones.
+	for _, root := range []string{rustRoot, goRoot} {
+		for i, name := range []string{"aa-live.bin", "aa-dead.bin", "aa-recent.bin"} {
+			path := filepath.Join(root, "blobs", "aa", name)
+			if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("synthetic"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if i < 2 {
+				old := time.Now().Add(-2 * time.Hour)
+				if err := os.Chtimes(path, old, old); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		for i, id := range []string{"00000000-0000-4000-8000-000000000011", "00000000-0000-4000-8000-000000000012", "00000000-0000-4000-8000-000000000013"} {
+			dir := filepath.Join(root, "attachments", id)
+			if err := os.MkdirAll(dir, 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "payload"), []byte("synthetic"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if i < 2 {
+				old := time.Now().Add(-2 * time.Hour)
+				if err := os.Chtimes(dir, old, old); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		draft := `{"refs":["waku-blob:aa-live.bin","waku-attachment:v2:00000000-0000-4000-8000-000000000011"]}`
+		if err := os.WriteFile(filepath.Join(root, "composer-drafts.json"), []byte(draft), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sweep := map[string]any{"type": "sweepBlobs"}
+	for _, out := range []map[string]any{send(rust, "00000000-0000-4000-8000-000000000302", sweep), send(candidate, "00000000-0000-4000-8000-000000000302", sweep)} {
+		if out["status"] != "ok" || out["payload"].(map[string]any)["type"] != "ack" {
+			t.Fatalf("sweep response: %+v", out)
+		}
+	}
+	for _, root := range []string{rustRoot, goRoot} {
+		for i, name := range []string{"aa-live.bin", "aa-dead.bin", "aa-recent.bin"} {
+			_, err := os.Stat(filepath.Join(root, "blobs", "aa", name))
+			if (err == nil) != (i != 1) {
+				t.Fatalf("blob sweep %s %s: %v", root, name, err)
+			}
+		}
+		for i, id := range []string{"00000000-0000-4000-8000-000000000011", "00000000-0000-4000-8000-000000000012", "00000000-0000-4000-8000-000000000013"} {
+			_, err := os.Stat(filepath.Join(root, "attachments", id))
+			if (err == nil) != (i != 1) {
+				t.Fatalf("attachment sweep %s %s: %v", root, id, err)
+			}
+		}
+	}
+
 }
