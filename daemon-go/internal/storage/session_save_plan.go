@@ -33,7 +33,9 @@ func planSessionSavesWithStoredBases(input *SessionSaveInput, residents map[stri
 		}
 		baseline := *base.baseline
 		captured[id] = sessionSaveStoredBase{session: cloneSession(base.session), baseline: &baseline}
-		snapshots[id] = captured[id].session
+		if baseline.hasDetail {
+			snapshots[id] = captured[id].session
+		}
 	}
 	plan, err := planSessionSavesWithHydration(input, residents, snapshots, contexts, removed, func(current sessionFields) (sessionFields, error) {
 		id, err := sessionID(current)
@@ -43,6 +45,11 @@ func planSessionSavesWithStoredBases(input *SessionSaveInput, residents map[stri
 		base, ok := captured[id]
 		if !ok {
 			return nil, errors.New("stored session save base is required")
+		}
+		if !base.baseline.hasDetail {
+			result := cloneSession(current)
+			delete(result, "detail_loaded")
+			return result, nil
 		}
 		return hydrateSessionSaveSnapshot(current, base.session)
 	})

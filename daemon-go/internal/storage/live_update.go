@@ -477,6 +477,12 @@ func (s *LiveSessions) applySessionChangesWithTree(ctx context.Context, changes 
 			s.mu.Unlock()
 			return ErrSessionWriteConflict
 		}
+		for _, project := range stateCommit.projects.projects {
+			if _, removed := s.removedProjects[project.ID]; removed {
+				s.mu.Unlock()
+				return ErrSessionWriteConflict
+			}
+		}
 		allCreated := append(append([]*newSessionSave{}, stateCommit.created...), stateCommit.discarded...)
 		for _, created := range allCreated {
 			if created == nil {
@@ -676,7 +682,7 @@ func (s *LiveSessions) applySessionChangesWithTree(ctx context.Context, changes 
 		if v.track.cold && (!v.change.fromCold || stateCommit == nil) {
 			return errors.New("cold full save requires a verified task-state baseline")
 		}
-		v.prepared, err = PrepareExistingSessionWrite(v.change.Columns, v.change.Candidate, &v.baseline)
+		v.prepared, err = prepareExistingSessionWrite(v.change.Columns, v.change.Candidate, &v.baseline, v.track.cold && v.change.fromCold && stateCommit != nil)
 		if err != nil {
 			return err
 		}

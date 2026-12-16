@@ -260,10 +260,14 @@ type ExistingSessionWrite struct {
 }
 
 func PrepareExistingSessionWrite(columns SessionColumns, session map[string]json.RawMessage, baseline *SessionWriteBaseline) (*ExistingSessionWrite, error) {
+	return prepareExistingSessionWrite(columns, session, baseline, false)
+}
+
+func prepareExistingSessionWrite(columns SessionColumns, session map[string]json.RawMessage, baseline *SessionWriteBaseline, allowMissingDetail bool) (*ExistingSessionWrite, error) {
 	if baseline == nil {
 		return nil, errors.New("session baseline is required")
 	}
-	if !baseline.hasDetail {
+	if !baseline.hasDetail && !allowMissingDetail {
 		return nil, errors.New("session detail is unavailable")
 	}
 	id, err := wireuuid.Normalize(columns.ID)
@@ -273,9 +277,11 @@ func PrepareExistingSessionWrite(columns SessionColumns, session map[string]json
 	if columns.HistoryGeneration != baseline.generation {
 		return nil, errors.New("history generation changes require a rewind transaction")
 	}
-	session, err = preserveTerminalCheckpoints(session, baseline.detail)
-	if err != nil {
-		return nil, err
+	if baseline.hasDetail {
+		session, err = preserveTerminalCheckpoints(session, baseline.detail)
+		if err != nil {
+			return nil, err
+		}
 	}
 	prepared, err := PrepareIndexedNewSessionWrite(columns, session)
 	if err != nil {
@@ -319,7 +325,7 @@ func (w *ExistingSessionWrite) Write(ctx context.Context, conn *sql.Conn) error 
 	if len(written) != 1 {
 		return ErrSessionWriteConflict
 	}
-	if _, err = conn.ExecContext(ctx, `UPDATE session_details SET data=?,tool_text_fields=0 WHERE session_id=?`, p.detail, p.id); err != nil {
+	if _, err = conn.ExecContext(ctx, `INSERT INTO session_details(session_id,data,tool_text_fields) VALUES(?,?,0) ON CONFLICT(session_id) DO UPDATE SET data=excluded.data,tool_text_fields=0`, p.id, p.detail); err != nil {
 		return err
 	}
 	wanted := map[string]bool{}

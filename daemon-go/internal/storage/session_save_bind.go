@@ -47,8 +47,11 @@ func (s *LiveSessions) bindSessionSaveChanges(ctx context.Context, plan *session
 		expected := change.Expected
 		if !sessionDetailLoaded(expected) {
 			base, exists := plan.storedBases[id]
-			if !exists || base.baseline == nil {
+			if !exists && sessionDetailLoaded(change.Candidate) {
 				return nil, errors.New("cold session save baseline is required")
+			}
+			if exists && base.baseline == nil {
+				return nil, errors.New("invalid cold session save baseline")
 			}
 			snapshot, _, err := s.BeginColdSessionUpdate(ctx, id)
 			if err != nil {
@@ -59,14 +62,16 @@ func (s *LiveSessions) bindSessionSaveChanges(ctx context.Context, plan *session
 			}
 			s.mu.Lock()
 			track := s.updates[id]
-			matched := track != nil && track.cold && track.baseline != nil && *track.baseline == *base.baseline && reflect.DeepEqual(s.sessions[id], expected)
+			matched := track != nil && track.cold && track.baseline != nil && (!exists || *track.baseline == *base.baseline) && reflect.DeepEqual(s.sessions[id], expected)
 			s.mu.Unlock()
 			if !matched {
 				return nil, ErrSessionWriteConflict
 			}
-			baseID, err := sessionID(base.session)
-			if err != nil || baseID != id || !sessionDetailLoaded(base.session) {
-				return nil, errors.New("invalid cold session save detail")
+			if exists {
+				baseID, err := sessionID(base.session)
+				if err != nil || baseID != id || !sessionDetailLoaded(base.session) {
+					return nil, errors.New("invalid cold session save detail")
+				}
 			}
 		} else {
 			snapshot, _, err := s.BeginSessionUpdate(ctx, id)

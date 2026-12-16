@@ -109,6 +109,29 @@ func TestSavedDetailPrefixSignatureAgainstRust(t *testing.T) {
 	coldInput["updated_at"] = json.RawMessage(`3`)
 	coldInput["messages"] = json.RawMessage(`[{"id":"00000000-0000-4000-8000-000000000033","role":"user","content":"cold replacement","created_at":3,"streaming":false}]`)
 	badEmptyTail := SessionSaveTail{SessionID: coldTask, PrefixSignature: 1}
+	goRoot := t.TempDir()
+	seedProjectDatabase(t, goRoot)
+	goDB, goConn := sqliteConn(t, filepath.Join(goRoot, "app.db"))
+	defer goDB.Close()
+	defer goConn.Close()
+	if _, err := goConn.ExecContext(context.Background(), `INSERT INTO sessions(id,project_id,title,provider,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?)`, coldTask, project, "cold", "codex", "idle", 1, 2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := goConn.ExecContext(context.Background(), `INSERT INTO messages(id,session_id,position,role,content,created_at,streaming) VALUES(?,?,?,?,?,?,?)`, "00000000-0000-4000-8000-000000000032", coldTask, 0, "user", "stored", 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	goLive, err := LoadLiveSessions(context.Background(), goDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	coordinatorPlan, err := goLive.prepareTaskStateSave(context.Background(), &SessionSaveInput{Sessions: []map[string]json.RawMessage{coldInput}, Tails: []SessionSaveTail{badEmptyTail}}, nil, NewProjectlessStore(filepath.Join(goRoot, ".goddard", "projects")), uint64(time.Now().Unix()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	coordinatorReply, err := goLive.commitTaskStateSave(context.Background(), coordinatorPlan)
+	if err != nil || len(coordinatorReply) != 1 {
+		t.Fatalf("Go coordinator save: %+v %v", coordinatorReply, err)
+	}
 	hydrations := 0
 	coldPlan, err := planSessionSavesWithHydration(&SessionSaveInput{Sessions: []map[string]json.RawMessage{coldInput}, Tails: []SessionSaveTail{badEmptyTail}}, map[string]sessionFields{coldTask: cold}, nil, nil, nil, func(snapshot sessionFields) (sessionFields, error) {
 		hydrations++
@@ -135,6 +158,10 @@ func TestSavedDetailPrefixSignatureAgainstRust(t *testing.T) {
 	}
 	if len(goCold) != 1 || len(rustCold) != 1 || metadataString(goCold[0], "content") != "cold replacement" || metadataString(rustCold[0], "content") != "cold replacement" {
 		t.Fatalf("cold empty prefix: Go %v Rust %v", goCold, rustCold)
+	}
+	coordinatorMessages, err := savedObjects(coordinatorReply[0], "messages")
+	if err != nil || len(coordinatorMessages) != 1 || metadataString(coordinatorMessages[0], "content") != metadataString(rustCold[0], "content") || metadataString(coordinatorReply[0], "title") != metadataString(coldRust, "title") {
+		t.Fatalf("coordinated save differs from Rust: Go %+v Rust %+v error %v", coordinatorReply[0], coldRust, err)
 	}
 	row := send("00000000-0000-4000-8000-000000000010", map[string]any{"type": "hydrateSession", "sessionId": task})["session"]
 	raw, _ = json.Marshal(row)
