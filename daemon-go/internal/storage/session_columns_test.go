@@ -90,6 +90,22 @@ func TestSessionColumnsAgreeWithRustList(t *testing.T) {
 	if _, err := dbConn.ExecContext(ctx, `INSERT INTO sessions(id,project_id,title,provider,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?)`, "00000000-0000-4000-8000-000000000005", project, "Invalid provider", "unknown", "idle", 12, 22); err != nil {
 		t.Fatal(err)
 	}
+	const activityID = "00000000-0000-4000-8000-000000000006"
+	detail, err := ProjectSession(SessionColumns{ID: id, ProjectID: project, Title: "Task", Provider: "codex", Status: "idle", CreatedAt: 10, UpdatedAt: 20, HistoryGeneration: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	detail["transcript_blocks"] = []any{map[string]any{"after_message": 0, "turn_id": nil, "content": map[string]any{"kind": "activities", "data": []any{map[string]any{"id": activityID, "kind": "command", "title": "test", "complete": true}}}}}
+	encodedDetail, err := json.Marshal(detail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dbConn.ExecContext(ctx, `INSERT INTO session_details(session_id,data,tool_text_fields) VALUES(?,?,?)`, id, string(encodedDetail), 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dbConn.ExecContext(ctx, `INSERT INTO transcript_payloads(session_id,entry_id,field,revision,fingerprint,bytes,content) VALUES(?,?,?,?,?,?,?)`, id, activityID, "output", 1, 0, 6, []byte("result")); err != nil {
+		t.Fatal(err)
+	}
 	dbConn.Close()
 	db.Close()
 	cmd := exec.Command(binary, "--bind", "127.0.0.1:0", "--parent-pid", fmt.Sprint(os.Getpid()))
@@ -175,6 +191,58 @@ func TestSessionColumnsAgreeWithRustList(t *testing.T) {
 		if !reflect.DeepEqual(rustValue, goValue) {
 			t.Fatalf("Rust %s Go %s", response.Outcome.Payload.Sessions[i], encoded)
 		}
+	}
+
+	stored, err := LoadDetailRows(ctx, goConn, id)
+	if err != nil || stored == nil {
+		t.Fatalf("detail rows: %+v %v", stored, err)
+	}
+	restored, err := RestoreDetailText(stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.WriteJSON(map[string]any{"type": "request", "requestId": invalidID, "sessionId": id, "runtimeId": id, "command": map[string]any{"type": "hydrateSession", "sessionId": id}}); err != nil {
+		t.Fatal(err)
+	}
+	var hydration struct {
+		Type    string `json:"type"`
+		Outcome struct {
+			Status  string `json:"status"`
+			Payload struct {
+				Session struct {
+					TranscriptBlocks []struct {
+						Content struct {
+							Data []struct {
+								Output string `json:"output"`
+							} `json:"data"`
+						} `json:"content"`
+					} `json:"transcript_blocks"`
+				} `json:"session"`
+			} `json:"payload"`
+		} `json:"outcome"`
+	}
+	for {
+		if err := ws.ReadJSON(&hydration); err != nil {
+			t.Fatal(err)
+		}
+		if hydration.Type == "response" {
+			break
+		}
+	}
+	var goDetail struct {
+		TranscriptBlocks []struct {
+			Content struct {
+				Data []struct {
+					Output string `json:"output"`
+				} `json:"data"`
+			} `json:"content"`
+		} `json:"transcript_blocks"`
+	}
+	if err := json.Unmarshal(restored, &goDetail); err != nil {
+		t.Fatal(err)
+	}
+	if hydration.Outcome.Status != "ok" || len(hydration.Outcome.Payload.Session.TranscriptBlocks) != 1 || len(hydration.Outcome.Payload.Session.TranscriptBlocks[0].Content.Data) != 1 || len(goDetail.TranscriptBlocks) != 1 || len(goDetail.TranscriptBlocks[0].Content.Data) != 1 || hydration.Outcome.Payload.Session.TranscriptBlocks[0].Content.Data[0].Output != "result" || goDetail.TranscriptBlocks[0].Content.Data[0].Output != "result" {
+		t.Fatalf("Rust hydration %+v Go %s", hydration, restored)
 	}
 
 }
