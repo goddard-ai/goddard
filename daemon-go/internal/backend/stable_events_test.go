@@ -17,7 +17,7 @@ type pollingFixture struct {
 	err    error
 }
 
-func (p *pollingFixture) PollAndNotify(_ context.Context, wait, _, _ uint64, _ func() (string, error), notify func([]storage.StableDriverEvent)) (storage.StablePageResult, error) {
+func (p *pollingFixture) PollAndNotify(_ context.Context, wait, _, _ uint64, _ func() (string, error), notify func([]storage.StableDriverEvent), _ func() bool) (storage.StablePageResult, error) {
 	if wait != 0 {
 		panic("poll must not block task operations")
 	}

@@ -21,7 +21,7 @@ import (
 // nowSeconds, nowMillis and newMessageID supply the daemon's clock and UUIDs
 // for provider-created turns and transcript messages.
 func ProjectStableTextPage(columns SessionColumns, session map[string]json.RawMessage, events []json.RawMessage, nowSeconds, nowMillis uint64, newMessageID func() (string, error)) (SessionColumns, map[string]json.RawMessage, error) {
-	return projectStablePage(columns, session, events, nowSeconds, nowMillis, newMessageID, nil, nil)
+	return projectStablePage(columns, session, events, nowSeconds, nowMillis, newMessageID, nil, nil, nil)
 }
 
 // StableProjectionState belongs to one live attachment. Publish the returned
@@ -32,14 +32,14 @@ type StableProjectionState struct{ PendingReasoningNewlines uint64 }
 // Rust forwarder's newline state across pages.
 func ProjectStablePage(columns SessionColumns, session map[string]json.RawMessage, events []json.RawMessage, nowSeconds, nowMillis uint64, newID func() (string, error), state StableProjectionState) (SessionColumns, map[string]json.RawMessage, StableProjectionState, error) {
 	original := state
-	updated, candidate, err := projectStablePage(columns, session, events, nowSeconds, nowMillis, newID, &state, nil)
+	updated, candidate, err := projectStablePage(columns, session, events, nowSeconds, nowMillis, newID, &state, nil, nil)
 	if err != nil {
 		return updated, nil, original, err
 	}
 	return updated, candidate, state, err
 }
 
-func projectStablePage(columns SessionColumns, session map[string]json.RawMessage, events []json.RawMessage, nowSeconds, nowMillis uint64, newMessageID func() (string, error), projection *StableProjectionState, emitted *[]StableDriverEvent) (SessionColumns, map[string]json.RawMessage, error) {
+func projectStablePage(columns SessionColumns, session map[string]json.RawMessage, events []json.RawMessage, nowSeconds, nowMillis uint64, newMessageID func() (string, error), projection *StableProjectionState, emitted *[]StableDriverEvent, wantsSnapshot func() bool) (SessionColumns, map[string]json.RawMessage, error) {
 	candidate := cloneSession(session)
 	columns = cloneColumns(columns)
 	if !sessionDetailLoaded(candidate) || newMessageID == nil {
@@ -72,6 +72,24 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 			data, _ := json.Marshal(payload)
 			*emitted = append(*emitted, StableDriverEvent{Kind: kind, Payload: data, Replayable: replayable})
 		}
+	}
+	emitSettlement := func(kind string, payload map[string]any) {
+		if emitted == nil {
+			return
+		}
+		if wantsSnapshot != nil && wantsSnapshot() {
+			snapshot := cloneSession(candidate)
+			snapshot["messages"], _ = json.Marshal(messages)
+			snapshot["turns"], _ = json.Marshal(turns)
+			if blocks != nil {
+				snapshot["transcript_blocks"], _ = json.Marshal(blocks)
+			}
+			payload["taskSnapshot"] = snapshot
+		} else if len(payload) == 0 {
+			emit(kind, nil, true)
+			return
+		}
+		emit(kind, payload, true)
 	}
 	for _, raw := range events {
 		fields, err := strictFields(raw, "event")
@@ -319,7 +337,6 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 			if hasSummary {
 				wireSummary = summary
 			}
-			emit("turnFinished", map[string]any{"success": success, "summary": wireSummary, "summaryI18n": nil}, true)
 			for _, message := range messages {
 				message["streaming"] = json.RawMessage("false")
 			}
@@ -380,6 +397,7 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 			}
 			columns.UpdatedAt = nowSeconds
 			candidate["updated_at"], _ = json.Marshal(nowSeconds)
+			emitSettlement("turnFinished", map[string]any{"success": success, "summary": wireSummary, "summaryI18n": nil})
 		case "providerFailed", "dropped":
 			var message string
 			if jsonString(body["kind"]) == "providerFailed" {
@@ -420,7 +438,6 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 			columns.UpdatedAt = nowSeconds
 			candidate["updated_at"], _ = json.Marshal(nowSeconds)
 		case "terminated":
-			emit("processExited", nil, true)
 			reason, err := strictFields(body["reason"], "kind", "detail")
 			if err != nil || !oneOf(jsonString(reason["kind"]), "requested", "exited", "interrupted", "backpressure") {
 				return columns, nil, errors.New("invalid runtime termination")
@@ -446,6 +463,7 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 			}
 			columns.UpdatedAt = nowSeconds
 			candidate["updated_at"], _ = json.Marshal(nowSeconds)
+			emitSettlement("processExited", map[string]any{})
 		default:
 			return columns, nil, errors.New("unsupported stable runtime event")
 		}

@@ -33,6 +33,19 @@ func (h *Hub) SetTaskView(target *Subscription, session string, interest TaskVie
 	return true
 }
 
+// NeedsSettlementSnapshot reports whether a connection has explicitly hidden
+// this task's detail and therefore needs a one-shot settlement projection.
+func (h *Hub) NeedsSettlementSnapshot(session string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, sub := range h.subscribers {
+		if view, ok := sub.views[session]; ok && !view.Detail {
+			return true
+		}
+	}
+	return false
+}
+
 func isTaskDetail(event DriverEvent) bool {
 	switch event.Kind {
 	case "textDelta", "reasoningDelta", "activity", "usageUpdated":

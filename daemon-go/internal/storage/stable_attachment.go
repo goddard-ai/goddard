@@ -82,10 +82,10 @@ func (s *LiveSessions) reattachStableRuntime(ctx context.Context, host StableRun
 // Poll reads one host page and commits it. Any failure permanently stops this
 // attachment; a new controller must reconcile recorded truth before retrying.
 func (a *StableAttachment) Poll(ctx context.Context, waitMS, nowSeconds, nowMillis uint64, newID func() (string, error)) (StablePageResult, error) {
-	return a.poll(ctx, waitMS, nowSeconds, nowMillis, newID, nil)
+	return a.poll(ctx, waitMS, nowSeconds, nowMillis, newID, nil, nil)
 }
 
-func (a *StableAttachment) poll(ctx context.Context, waitMS, nowSeconds, nowMillis uint64, newID func() (string, error), notify func([]StableDriverEvent)) (StablePageResult, error) {
+func (a *StableAttachment) poll(ctx context.Context, waitMS, nowSeconds, nowMillis uint64, newID func() (string, error), notify func([]StableDriverEvent), wantsSnapshot func() bool) (StablePageResult, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.stopped {
@@ -109,7 +109,7 @@ func (a *StableAttachment) poll(ctx context.Context, waitMS, nowSeconds, nowMill
 		a.stopped = true
 		return StablePageResult{}, err
 	}
-	result, state, err := a.live.applyStableLivePage(ctx, a.host, a.epoch, a.row, page, nowSeconds, nowMillis, newID, a.state, notify)
+	result, state, err := a.live.applyStableLivePage(ctx, a.host, a.epoch, a.row, page, nowSeconds, nowMillis, newID, a.state, notify, wantsSnapshot)
 	if err != nil {
 		a.stopped = true
 		return result, err

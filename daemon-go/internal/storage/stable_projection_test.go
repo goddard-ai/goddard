@@ -158,3 +158,59 @@ func TestStableProviderFailureAndExit(t *testing.T) {
 		t.Fatalf("dropped event: %s %v", got["messages"], err)
 	}
 }
+
+func TestStableSettlementSnapshotsCaptureEachEventBoundary(t *testing.T) {
+	turn := "00000000-0000-4000-8000-000000000001"
+	session := map[string]json.RawMessage{
+		"turns":    json.RawMessage(`[{"id":"` + turn + `","turn_count":1,"status":"running","started_at":1}]`),
+		"messages": json.RawMessage(`[]`), "transcript_blocks": json.RawMessage(`[]`), "status": json.RawMessage(`"working"`),
+	}
+	events := []json.RawMessage{
+		json.RawMessage(`{"event":{"kind":"turnDelta","delta":"reply"}}`),
+		json.RawMessage(`{"event":{"kind":"turnCompleted","result":{"status":"done"}}}`),
+		json.RawMessage(`{"event":{"kind":"turnStarted"}}`),
+		json.RawMessage(`{"event":{"kind":"terminated","reason":{"kind":"requested"}}}`),
+	}
+	var emitted []StableDriverEvent
+	state := StableProjectionState{}
+	id := func() (string, error) { return "00000000-0000-4000-8000-000000000002", nil }
+	_, _, err := projectStablePage(SessionColumns{Status: "working"}, session, events, 5, 5000, id, &state, &emitted, func() bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(emitted) != 4 || emitted[1].Kind != "turnFinished" || emitted[3].Kind != "processExited" {
+		t.Fatalf("events: %+v", emitted)
+	}
+	for index, event := range []StableDriverEvent{emitted[1], emitted[3]} {
+		var payload struct {
+			Snapshot struct {
+				Status   string `json:"status"`
+				Messages []struct {
+					Content   string `json:"content"`
+					Streaming bool   `json:"streaming"`
+				} `json:"messages"`
+				Turns []struct {
+					Status string `json:"status"`
+				} `json:"turns"`
+			} `json:"taskSnapshot"`
+		}
+		if err := json.Unmarshal(event.Payload, &payload); err != nil {
+			t.Fatal(err)
+		}
+		wantStatus, wantTurns := "idle", 1
+		if index == 1 {
+			wantStatus, wantTurns = "failed", 2
+		}
+		if payload.Snapshot.Status != wantStatus || len(payload.Snapshot.Messages) != 1 || payload.Snapshot.Messages[0].Content != "reply" || payload.Snapshot.Messages[0].Streaming || len(payload.Snapshot.Turns) != wantTurns || payload.Snapshot.Turns[0].Status != "completed" {
+			t.Fatalf("%s snapshot: %s", event.Kind, event.Payload)
+		}
+		if index == 1 && payload.Snapshot.Turns[1].Status != "interrupted" {
+			t.Fatalf("exit snapshot: %s", event.Payload)
+		}
+	}
+	emitted = nil
+	_, _, err = projectStablePage(SessionColumns{Status: "working"}, session, events, 5, 5000, id, &state, &emitted, func() bool { return false })
+	if err != nil || strings.Contains(string(emitted[1].Payload), "taskSnapshot") || string(emitted[3].Payload) != "null" {
+		t.Fatalf("unneeded snapshots: %+v %v", emitted, err)
+	}
+}

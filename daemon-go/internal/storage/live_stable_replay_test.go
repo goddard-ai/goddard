@@ -116,7 +116,7 @@ func TestLiveStableReplayPublishesAfterCommitAndFencesEdits(t *testing.T) {
 			t.Fatalf("not notified after commit: %v", e)
 		}
 		notified = true
-	})
+	}, nil)
 	if err != nil || !result.Committed || result.AckErr != nil || ackCount != 1 || reader.cursor.Applied != 0 || len(result.Events) != 1 || result.Events[0].Kind != "reasoningDelta" || string(result.Events[0].Payload) != `"thought"` || result.Events[0].Replayable {
 		t.Fatalf("apply %+v cursor %+v ack %d: %v", result, reader.cursor, ackCount, err)
 	}

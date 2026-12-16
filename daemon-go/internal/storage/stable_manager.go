@@ -95,12 +95,12 @@ func (m *StableRuntimeManager) Reattach(ctx context.Context, taskID, root, crede
 
 // Poll keeps the task ownership gate through replay, checkpoint and ack.
 func (a *ManagedStableAttachment) Poll(ctx context.Context, waitMS, nowSeconds, nowMillis uint64, newID func() (string, error)) (StablePageResult, error) {
-	return a.PollAndNotify(ctx, waitMS, nowSeconds, nowMillis, newID, nil)
+	return a.PollAndNotify(ctx, waitMS, nowSeconds, nowMillis, newID, nil, nil)
 }
 
 // PollAndNotify invokes notify after committing a page and before acknowledging
 // it, under the task ownership gate. The callback must not reenter the owner.
-func (a *ManagedStableAttachment) PollAndNotify(ctx context.Context, waitMS, nowSeconds, nowMillis uint64, newID func() (string, error), notify func([]StableDriverEvent)) (StablePageResult, error) {
+func (a *ManagedStableAttachment) PollAndNotify(ctx context.Context, waitMS, nowSeconds, nowMillis uint64, newID func() (string, error), notify func([]StableDriverEvent), wantsSnapshot func() bool) (StablePageResult, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.closed {
@@ -115,7 +115,7 @@ func (a *ManagedStableAttachment) PollAndNotify(ctx context.Context, waitMS, now
 	if err := a.releaseHeld(ctx, newID); err != nil {
 		return StablePageResult{}, err
 	}
-	result, err := a.attachment.poll(ctx, waitMS, nowSeconds, nowMillis, newID, notify)
+	result, err := a.attachment.poll(ctx, waitMS, nowSeconds, nowMillis, newID, notify, wantsSnapshot)
 	if err != nil || result.AckErr != nil {
 		return result, err
 	}

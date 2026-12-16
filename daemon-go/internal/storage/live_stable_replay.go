@@ -14,10 +14,10 @@ import (
 // attachment and must stop it on an error or lost acknowledgement, reconciling
 // before reusing authority. Runtime admission and event polling remain separate.
 func (s *LiveSessions) ApplyStableLivePage(ctx context.Context, host StableAcknowledger, epoch uint64, expected StableLink, page runtimeipc.EventPage, nowSeconds, nowMillis uint64, newID func() (string, error), state StableProjectionState) (StablePageResult, StableProjectionState, error) {
-	return s.applyStableLivePage(ctx, host, epoch, expected, page, nowSeconds, nowMillis, newID, state, nil)
+	return s.applyStableLivePage(ctx, host, epoch, expected, page, nowSeconds, nowMillis, newID, state, nil, nil)
 }
 
-func (s *LiveSessions) applyStableLivePage(ctx context.Context, host StableAcknowledger, epoch uint64, expected StableLink, page runtimeipc.EventPage, nowSeconds, nowMillis uint64, newID func() (string, error), state StableProjectionState, notify func([]StableDriverEvent)) (StablePageResult, StableProjectionState, error) {
+func (s *LiveSessions) applyStableLivePage(ctx context.Context, host StableAcknowledger, epoch uint64, expected StableLink, page runtimeipc.EventPage, nowSeconds, nowMillis uint64, newID func() (string, error), state StableProjectionState, notify func([]StableDriverEvent), wantsSnapshot func() bool) (StablePageResult, StableProjectionState, error) {
 	var empty StablePageResult
 	row, err := expected.normalized()
 	if err != nil {
@@ -49,7 +49,7 @@ func (s *LiveSessions) applyStableLivePage(ctx context.Context, host StableAckno
 	var eventsOut []StableDriverEvent
 	result, err := applyStablePage(ctx, conn, host, epoch, row, page, func(events []json.RawMessage) (*ExistingSessionWrite, error) {
 		projectedState := state
-		projectedColumns, projected, err := projectStablePage(columns, snapshot, events, nowSeconds, nowMillis, newID, &projectedState, &eventsOut)
+		projectedColumns, projected, err := projectStablePage(columns, snapshot, events, nowSeconds, nowMillis, newID, &projectedState, &eventsOut, wantsSnapshot)
 		if err != nil {
 			return nil, err
 		}

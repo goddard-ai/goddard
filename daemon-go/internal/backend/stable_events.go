@@ -11,7 +11,7 @@ import (
 )
 
 type stablePoller interface {
-	PollAndNotify(context.Context, uint64, uint64, uint64, func() (string, error), func([]storage.StableDriverEvent)) (storage.StablePageResult, error)
+	PollAndNotify(context.Context, uint64, uint64, uint64, func() (string, error), func([]storage.StableDriverEvent), func() bool) (storage.StablePageResult, error)
 }
 
 // PollRuntime applies one immediately available page for an explicitly bound
@@ -58,7 +58,7 @@ func (b *StableRuntimeBackend) PollRuntime(ctx context.Context, taskID, runtimeI
 		for _, event := range events {
 			b.Hub.Emit(task, runtime, transport.DriverEvent{Kind: event.Kind, Payload: event.Payload}, event.Replayable)
 		}
-	})
+	}, func() bool { return b.Hub.NeedsSettlementSnapshot(task) })
 	if err != nil {
 		return result.Committed, err
 	}

@@ -181,6 +181,17 @@ func TestStablePromptWebSocketThroughRustRuntime(t *testing.T) {
 			t.Fatalf("unexpected message: %+v", item)
 		}
 	}
+	hidden, err := hub.Subscribe(transport.Admission{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hub.Unsubscribe(hidden)
+	for len(hidden.Messages) > 0 {
+		<-hidden.Messages
+	}
+	if !hub.SetTaskView(hidden, fixtureID, transport.TaskViewInterest{Generation: 1}) {
+		t.Fatal("hidden view was not installed")
+	}
 	var submissionJSON string
 	if err = db.QueryRowContext(ctx, `SELECT submission_json FROM go_stable_submission_intents WHERE task_id=? AND message_id=?`, fixtureID, message).Scan(&submissionJSON); err != nil {
 		t.Fatal(err)
@@ -224,11 +235,39 @@ func TestStablePromptWebSocketThroughRustRuntime(t *testing.T) {
 			if kind == "textDelta" && event["payload"] != "hello from provider" {
 				t.Fatalf("text: %+v", item)
 			}
-			if kind == "turnFinished" && event["payload"].(map[string]any)["success"] != true {
-				t.Fatalf("completion: %+v", item)
+			if kind == "turnFinished" {
+				completion := event["payload"].(map[string]any)
+				if completion["success"] != true || completion["taskSnapshot"] != nil {
+					t.Fatalf("completion: %+v", item)
+				}
 			}
 			break
 		}
+	}
+	var settled map[string]any
+	for len(hidden.Messages) > 0 {
+		item := <-hidden.Messages
+		if item.Event.Kind == "textDelta" {
+			t.Fatal("hidden view received a text delta")
+		}
+		if item.Event.Kind == "turnFinished" {
+			if err = json.Unmarshal(item.Event.Payload, &settled); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	snapshot, ok := settled["taskSnapshot"].(map[string]any)
+	if !ok || snapshot["status"] != "idle" {
+		t.Fatalf("hidden settlement snapshot: %+v", settled)
+	}
+	foundReply := false
+	for _, raw := range snapshot["messages"].([]any) {
+		if message, ok := raw.(map[string]any); ok && message["content"] == "hello from provider" && message["streaming"] == false {
+			foundReply = true
+		}
+	}
+	if !foundReply {
+		t.Fatalf("hidden snapshot missing completed reply: %+v", snapshot)
 	}
 	var assistant string
 	if err = db.QueryRowContext(ctx, `SELECT content FROM messages WHERE session_id=? AND role='assistant' AND turn_id=?`, fixtureID, turn).Scan(&assistant); err != nil || assistant != "hello from provider" {
