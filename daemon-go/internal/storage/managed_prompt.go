@@ -1,10 +1,12 @@
 package storage
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"sync"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
@@ -15,6 +17,14 @@ import (
 // is the daemon's ordered promptSubmitted event publication boundary. The
 // prompt and its delivery intent commit in the same SQLite transaction.
 func (a *ManagedStableAttachment) SubmitPromptAndNotify(ctx context.Context, prompt SubmittedPrompt, delivery StableSubmission, runtimeMode string, nowSeconds, nowMillis uint64, notify func()) (runtimeipc.CommandReceipt, error) {
+	return a.SubmitPromptAndEnqueue(ctx, prompt, delivery, runtimeMode, nil, nowSeconds, nowMillis, notify, nil)
+}
+
+// SubmitPromptAndEnqueue lets the transport serialize only a nonblocking
+// enqueue against Stop. The gate must invoke the enqueue synchronously at most
+// once. A nil gate executes immediately. Configuration changes
+// still require the provider-options path, which is not yet implemented.
+func (a *ManagedStableAttachment) SubmitPromptAndEnqueue(ctx context.Context, prompt SubmittedPrompt, delivery StableSubmission, runtimeMode string, configuration json.RawMessage, nowSeconds, nowMillis uint64, notify func(), gate func(func()) error) (runtimeipc.CommandReceipt, error) {
 	var empty runtimeipc.CommandReceipt
 	if notify == nil {
 		return empty, errors.New("prompt notification is unavailable")
@@ -76,6 +86,11 @@ func (a *ManagedStableAttachment) SubmitPromptAndNotify(ctx context.Context, pro
 	if runtimeMode != "" && runtimeMode != jsonString(snapshot["runtime_mode"]) {
 		return empty, errors.New("runtime permission mode changed")
 	}
+	if len(configuration) > 0 {
+		if err = matchStablePromptConfiguration(snapshot, configuration); err != nil {
+			return empty, err
+		}
+	}
 	delivery.RuntimeMode = jsonString(snapshot["runtime_mode"])
 	if metadataBool(snapshot, "boss_managed") {
 		return empty, errors.New("Boss prompt coordination is not yet supported")
@@ -118,7 +133,67 @@ func (a *ManagedStableAttachment) SubmitPromptAndNotify(ctx context.Context, pro
 		return empty, err
 	}
 	notify()
-	return a.submitSavedPromptLocked(ctx, delivery, true)
+	if gate == nil {
+		return a.submitSavedPromptLocked(ctx, delivery, true)
+	}
+	type result struct {
+		receipt runtimeipc.CommandReceipt
+		err     error
+	}
+	done := make(chan result, 1)
+	var enqueueMu sync.Mutex
+	accepting, started := true, false
+	err = gate(func() {
+		enqueueMu.Lock()
+		defer enqueueMu.Unlock()
+		if !accepting || started {
+			return
+		}
+		started = true
+		go func() { receipt, err := a.submitSavedPromptLocked(ctx, delivery, true); done <- result{receipt, err} }()
+	})
+	enqueueMu.Lock()
+	accepting, didStart := false, started
+	enqueueMu.Unlock()
+	if !didStart {
+		if err != nil {
+			return empty, err
+		}
+		return empty, errors.New("runtime prompt was not enqueued")
+	}
+	outcome := <-done
+	if err != nil {
+		return outcome.receipt, errors.Join(err, outcome.err)
+	}
+	return outcome.receipt, outcome.err
+}
+
+func matchStablePromptConfiguration(snapshot map[string]json.RawMessage, raw json.RawMessage) error {
+	configuration, ok := decodePromptConfiguration(raw)
+	if !ok {
+		return errors.New("invalid prompt configuration")
+	}
+	if configuration["provider"] != jsonString(snapshot["provider"]) {
+		return errors.New("prompt provider changed")
+	}
+	options := configuration["options"].(map[string]any)
+	if options["mode"] != jsonString(snapshot["runtime_mode"]) {
+		return errors.New("runtime permission mode changed")
+	}
+	for wire, field := range map[string]string{"model": "model", "reasoningEffort": "reasoning_effort", "serviceTier": "service_tier", "contextWindow": "context_window"} {
+		var current any
+		if raw := bytes.TrimSpace(snapshot[field]); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
+			var value string
+			if json.Unmarshal(raw, &value) != nil {
+				return errors.New("invalid saved prompt configuration")
+			}
+			current = value
+		}
+		if options[wire] != current {
+			return errors.New("runtime prompt configuration changed")
+		}
+	}
+	return nil
 }
 
 // ResumePreparedPrompt republishes a saved prompt event and dispatches its

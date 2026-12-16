@@ -7,14 +7,16 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
 )
 
 type orderedPromptOwner struct {
-	notified *bool
-	actions  []string
-	fail     bool
+	notified         *bool
+	actions          []string
+	fail             bool
+	started, release chan struct{}
 }
 
 func (c *orderedPromptOwner) Execute(_ context.Context, id string, _ *runtimeipc.SessionRef, action json.RawMessage) (runtimeipc.CommandReceipt, error) {
@@ -28,6 +30,10 @@ func (c *orderedPromptOwner) Execute(_ context.Context, id string, _ *runtimeipc
 		return runtimeipc.CommandReceipt{}, errors.New("bad action")
 	}
 	c.actions = append(c.actions, v.Op)
+	if c.started != nil && v.Op == "permitDispatch" {
+		close(c.started)
+		<-c.release
+	}
 	if c.fail {
 		return runtimeipc.CommandReceipt{}, errors.New("lost host response")
 	}
@@ -38,7 +44,7 @@ func (c *orderedPromptOwner) Execute(_ context.Context, id string, _ *runtimeipc
 }
 
 func TestManagedPromptPersistsAndNotifiesBeforeHost(t *testing.T) {
-	for _, scenario := range []string{"delivered", "resume", "stop", "stop during notification", "mode changed", "uncertain"} {
+	for _, scenario := range []string{"delivered", "nonblocking gate", "resume", "stop", "gate denied", "stop during notification", "mode changed", "uncertain"} {
 		t.Run(scenario, func(t *testing.T) { runManagedPromptTransaction(t, scenario) })
 	}
 }
@@ -140,10 +146,42 @@ func runManagedPromptTransaction(t *testing.T, scenario string) {
 	if _, err = conn.ExecContext(ctx, `DROP TRIGGER reject_prompt`); err != nil {
 		t.Fatal(err)
 	}
+	if scenario == "nonblocking gate" {
+		owner.started, owner.release = make(chan struct{}), make(chan struct{})
+		gateReturned, done := make(chan struct{}), make(chan error, 1)
+		go func() {
+			_, err := managed.SubmitPromptAndEnqueue(ctx, prompt, delivery, "autoAcceptEdits", nil, 5, 5000, func() { notified = true }, func(enqueue func()) error { enqueue(); close(gateReturned); return nil })
+			done <- err
+		}()
+		select {
+		case <-gateReturned:
+		case <-time.After(3 * time.Second):
+			t.Fatal("enqueue gate blocked on host")
+		}
+		select {
+		case <-owner.started:
+		case <-time.After(3 * time.Second):
+			t.Fatal("host call did not start")
+		}
+		close(owner.release)
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("submission did not finish")
+		}
+		return
+	}
 	if scenario != "delivered" {
 		attemptCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
-		_, err = managed.SubmitPromptAndNotify(attemptCtx, prompt, delivery, "autoAcceptEdits", 5, 5000, func() { notify(); cancel() })
+		if scenario == "gate denied" {
+			_, err = managed.SubmitPromptAndEnqueue(ctx, prompt, delivery, "autoAcceptEdits", nil, 5, 5000, notify, func(func()) error { return errors.New("enqueue stopped") })
+		} else {
+			_, err = managed.SubmitPromptAndNotify(attemptCtx, prompt, delivery, "autoAcceptEdits", 5, 5000, func() { notify(); cancel() })
+		}
 		if err == nil || !notified || len(owner.actions) != 0 {
 			t.Fatalf("cancelled attempt: notified=%v calls=%v err=%v", notified, owner.actions, err)
 		}
@@ -175,7 +213,7 @@ func runManagedPromptTransaction(t *testing.T, scenario string) {
 		if _, err = replacement.SubmitSavedPrompt(ctx, delivery); err == nil || len(owner.actions) != 0 {
 			t.Fatal("unconfirmed prepared prompt was resent")
 		}
-		if scenario == "stop" {
+		if scenario == "stop" || scenario == "gate denied" {
 			if _, err = conn.ExecContext(ctx, `CREATE TRIGGER reject_prepared_stop BEFORE UPDATE ON go_stable_submission_intents WHEN NEW.phase='cancelled' BEGIN SELECT RAISE(ABORT,'stop failure'); END`); err != nil {
 				t.Fatal(err)
 			}
@@ -272,5 +310,26 @@ func runManagedPromptTransaction(t *testing.T, scenario string) {
 	notified = false
 	if _, err = managed.SubmitPromptAndNotify(ctx, prompt, delivery, "autoAcceptEdits", 5, 5000, notify); err == nil || notified || len(owner.actions) != 2 {
 		t.Fatal("duplicate prompt emitted again")
+	}
+}
+
+func TestPromptConfigurationRequiresExactCurrentOptions(t *testing.T) {
+	snapshot := map[string]json.RawMessage{"provider": json.RawMessage(`"codex"`), "runtime_mode": json.RawMessage(`"ask"`), "model": json.RawMessage(`"chosen"`), "service_tier": json.RawMessage(`""`)}
+	for _, tc := range []struct {
+		name, raw string
+		ok        bool
+	}{
+		{"same", `{"provider":"codex","options":{"mode":"ask","model":"chosen","serviceTier":""}}`, true},
+		{"different provider", `{"provider":"devin","options":{"mode":"ask","model":"chosen","serviceTier":""}}`, false},
+		{"different mode", `{"provider":"codex","options":{"mode":"fullAccess","model":"chosen","serviceTier":""}}`, false},
+		{"empty differs from null", `{"provider":"codex","options":{"mode":"ask","model":"chosen"}}`, false},
+		{"duplicate field", `{"provider":"codex","provider":"devin","options":{"mode":"ask"}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := matchStablePromptConfiguration(snapshot, json.RawMessage(tc.raw))
+			if (err == nil) != tc.ok {
+				t.Fatalf("match=%v err=%v", tc.ok, err)
+			}
+		})
 	}
 }

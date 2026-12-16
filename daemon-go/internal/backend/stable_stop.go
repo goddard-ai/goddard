@@ -25,10 +25,10 @@ type stableStopRoute struct {
 	owner   stableStopper
 }
 
-// StableStopBackend connects the cancel command to explicitly bound stable
-// runtimes. It is experimental: the owning daemon must bind and retire routes,
+// StableRuntimeBackend connects prompt and cancel commands to explicitly bound
+// stable runtimes. It is experimental: the owning daemon must bind and retire routes,
 // provide localized labels, and integrate the other runtime commands.
-type StableStopBackend struct {
+type StableRuntimeBackend struct {
 	Hub      *transport.Hub
 	Labels   storage.StopLabels
 	Fallback transport.RequestBackend
@@ -38,9 +38,12 @@ type StableStopBackend struct {
 	routes   map[string]*stableStopRoute
 }
 
+// StableStopBackend retains the earlier experimental name.
+type StableStopBackend = StableRuntimeBackend
+
 // Bind installs the task's current daemon runtime and sequences its events.
 // Replacement waits for an in-flight Stop on the previous route.
-func (b *StableStopBackend) Bind(taskID, runtimeID string, owner stableStopper) error {
+func (b *StableRuntimeBackend) Bind(taskID, runtimeID string, owner stableStopper) error {
 	task, err := wireuuid.Normalize(taskID)
 	if err != nil {
 		return err
@@ -87,7 +90,7 @@ func (b *StableStopBackend) Bind(taskID, runtimeID string, owner stableStopper) 
 }
 
 // Unbind cannot retire a newer route with a different runtime identity.
-func (b *StableStopBackend) Unbind(taskID, runtimeID string) {
+func (b *StableRuntimeBackend) Unbind(taskID, runtimeID string) {
 	task, err := wireuuid.Normalize(taskID)
 	if err != nil {
 		return
@@ -112,7 +115,7 @@ func (b *StableStopBackend) Unbind(taskID, runtimeID string) {
 	}
 }
 
-func (b *StableStopBackend) Handle(ctx context.Context, request transport.Request, agent string) (json.RawMessage, error) {
+func (b *StableRuntimeBackend) Handle(ctx context.Context, request transport.Request, agent string) (json.RawMessage, error) {
 	fields, err := commandFields(request.Command, false)
 	if err != nil {
 		return nil, err
@@ -121,7 +124,7 @@ func (b *StableStopBackend) Handle(ctx context.Context, request transport.Reques
 	if json.Unmarshal(fields["type"], &kind) != nil {
 		return nil, errors.New("invalid command type")
 	}
-	if kind != "cancel" {
+	if kind != "cancel" && kind != "prompt" && kind != "promptWithConfiguration" {
 		if b.Fallback == nil {
 			return nil, errors.New("command is not implemented")
 		}
@@ -157,6 +160,9 @@ func (b *StableStopBackend) Handle(ctx context.Context, request transport.Reques
 	b.mu.Unlock()
 	if !current {
 		return nil, errors.New("daemon runtime was replaced")
+	}
+	if kind != "cancel" {
+		return b.handlePrompt(ctx, task, runtime, route, request, kind)
 	}
 	newID := b.NewID
 	if newID == nil {
