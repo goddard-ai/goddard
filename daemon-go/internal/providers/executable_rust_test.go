@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -92,6 +93,58 @@ func TestResolveOverrideAgainstRustDaemon(t *testing.T) {
 			got, ok := env.ResolveOverride(spec)
 			if probe["installed"] != ok || (ok && probe["path"] != got) || (!ok && probe["path"] != nil) {
 				t.Errorf("override %q: Go (%q, %v), Rust %v", spec, got, ok, probe)
+			}
+			break
+		}
+	}
+	english := map[string]string{
+		"model_option.low": "Low", "model_option.medium": "Medium", "model_option.high": "High", "model_option.extra_high": "Extra High", "model_option.max": "Max", "model_option.ultra": "Ultra", "model_option.ultracode": "Ultracode", "model_option.context_200k": "200K", "model_option.context_1m": "1M", "model_option.auto": "Auto", "model_option.fast": "Fast", "model_option.amp_fast_description": "Use Amp's faster serving tier at a higher usage rate", "model_option.fast_description": "Faster responses at a higher usage rate",
+		"agent_preset.standard": "Standard mode", "agent_preset.code": "Code mode", "agent_preset.minimal": "Minimal mode", "agent_preset.creator": "Creator mode",
+		"agent_preset.standard_description": "Full coding agent with file editing, shell, file and web search, skills, planning, goals, subagents, and workflows.",
+		"agent_preset.code_description":     "All Standard mode capabilities, with tools exposed through the Code Mode SDK so the model can combine multi-step operations in one TypeScript program.",
+		"agent_preset.minimal_description":  "Two-tool coding agent with persistent bash and str_replace_editor.",
+		"agent_preset.creator_description":  "Built for creating custom agent presets, with all Standard mode capabilities plus runtime inspection, plugin experiments, and preset-authoring guidance.",
+	}
+	translate := func(key string) string {
+		if value, ok := english[key]; ok {
+			return value
+		}
+		return key
+	}
+	for i, name := range []string{"antigravity", "amp", "claude", "codex", "copilot", "cursor", "deepSeek", "devin", "droid", "fx", "openCode", "openCode2", "goose", "grok", "kimi", "muse", "ohMyPi", "pi"} {
+		id := fmt.Sprintf("00000000-0000-4000-8000-%012d", i+100)
+		command := map[string]any{"type": "probeProvider", "provider": name, "binaryOverride": "", "discoverModels": true, "probeVersion": false}
+		if err := ws.WriteJSON(map[string]any{"type": "request", "requestId": id, "sessionId": session, "runtimeId": session, "command": command}); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			var response map[string]any
+			if err := ws.ReadJSON(&response); err != nil {
+				t.Fatal(err)
+			}
+			if response["type"] != "response" || response["requestId"] != id {
+				continue
+			}
+			outcome := response["outcome"].(map[string]any)
+			if outcome["status"] != "ok" {
+				t.Fatalf("probe %q: %v", name, outcome)
+			}
+			probe := outcome["payload"].(map[string]any)["probe"].(map[string]any)
+			models, presets, ok := FallbackCatalog(name, translate)
+			if !ok {
+				t.Fatalf("unknown provider %q", name)
+			}
+			encoded, err := json.Marshal([]any{models, presets})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []any
+			if err := json.Unmarshal(encoded, &got); err != nil {
+				t.Fatal(err)
+			}
+			want := []any{probe["models"], probe["agent_presets"]}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("%s catalog mismatch\nGo: %v\nRust: %v", name, got, want)
 			}
 			break
 		}
