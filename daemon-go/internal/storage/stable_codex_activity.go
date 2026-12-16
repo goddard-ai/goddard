@@ -9,8 +9,8 @@ import (
 	"unicode"
 )
 
-// codexMCPActivity projects generic, read, search, list and plan MCP calls.
-// File changes and commands require additional derived metadata.
+// codexMCPActivity projects qualified native MCP tool activity and preserves
+// fences around file metadata that still needs a source-compatible merge.
 func codexMCPActivity(raw json.RawMessage, complete bool) (map[string]any, error) {
 	var item map[string]any
 	decoder := json.NewDecoder(bytes.NewReader(raw))
@@ -37,6 +37,8 @@ func codexMCPActivity(raw json.RawMessage, complete bool) (map[string]any, error
 	leaf = strings.ReplaceAll(leaf, "_", "")
 	kind := "tool"
 	switch {
+	case oneOf(leaf, "applypatch", "create", "createfile", "delete", "deletefile", "edit", "filechange", "fileedit", "editfile", "move", "movefile", "multiedit", "notebookedit", "patch", "rename", "renamefile", "replace", "savefile", "strreplace", "write", "writefile"):
+		kind = "fileChange"
 	case oneOf(leaf, "bash", "command", "execute", "executecommand", "commandexecution", "runcommand", "runterminalcommand", "shell", "shellcommand", "terminal"):
 		kind = "command"
 	case oneOf(leaf, "todo", "todowrite", "updateplan", "plan"):
@@ -50,9 +52,7 @@ func codexMCPActivity(raw json.RawMessage, complete bool) (map[string]any, error
 	case oneOf(leaf, "directorylist", "filelist", "list", "listdirectory", "listfiles", "ls", "readdir"):
 		kind = "fileList"
 	}
-	if kind == "tool" && oneOf(leaf, "todo", "todowrite", "updateplan", "plan", "bash", "command", "execute", "executecommand", "commandexecution", "runcommand", "runterminalcommand", "shell", "shellcommand", "terminal", "applypatch", "create", "createfile", "delete", "deletefile", "edit", "filechange", "fileedit", "editfile", "move", "movefile", "multiedit", "notebookedit", "patch", "rename", "renamefile", "replace", "savefile", "strreplace", "write", "writefile", "read", "fileread", "readfile", "readtextfile", "viewfile", "filesearch", "find", "findfiles", "glob", "grep", "ripgrep", "searchfiles", "searchinfiles", "directorylist", "filelist", "list", "listdirectory", "listfiles", "ls", "readdir", "search", "searchtool", "webfetch", "websearch") {
-		return nil, errors.New("classified Codex MCP activity is not yet supported")
-	}
+
 	title := "Mcp Tool Call"
 	if hasTool {
 		title = codexSplitCamel(tool)
@@ -108,6 +108,15 @@ func codexMCPActivity(raw json.RawMessage, complete bool) (map[string]any, error
 		targetKeys = []string{"query", "queries"}
 	}
 	var target string
+	if kind == "fileChange" {
+		changes, err := codexMCPDirectFileChanges(item)
+		if err != nil {
+			return nil, err
+		}
+		if len(changes) > 0 {
+			activity["file_changes"] = changes
+		}
+	}
 	var patchChanges []map[string]any
 	if kind == "command" {
 		if formatted, ok := activity["arguments"].(string); ok {
@@ -259,6 +268,55 @@ func codexMCPActivity(raw json.RawMessage, complete bool) (map[string]any, error
 		}
 	}
 	return activity, nil
+}
+
+// Direct file inputs share the provider's structured change schema. Nested
+// collections and other source metadata are fenced until their merge order is
+// represented by the Go projector.
+func codexMCPDirectFileChanges(item map[string]any) ([]map[string]any, error) {
+	for _, key := range []string{"changes", "fileChanges", "file_changes", "patch", "patchText", "patch_text", "diff", "unifiedDiff", "unified_diff", "path", "filePath", "file_path", "filename", "fileName", "targetFile", "target_file", "notebookPath", "notebook_path", "args", "input", "rawInput", "raw_input", "toolInput", "tool_input"} {
+		if item[key] != nil {
+			return nil, errors.New("additional Codex MCP file metadata is not yet supported")
+		}
+	}
+	if item["arguments"] == nil {
+		return nil, nil
+	}
+	args, ok := item["arguments"].(map[string]any)
+	if !ok {
+		return nil, errors.New("nested Codex MCP file metadata is not yet supported")
+	}
+	paths := []string{"path", "filePath", "file_path", "filename", "fileName", "targetFile", "target_file", "notebookPath", "notebook_path"}
+	path, found := firstString(args, paths...)
+	change := make(map[string]any)
+	for key, value := range args {
+		switch key {
+		case "path", "filePath", "file_path", "filename", "fileName", "targetFile", "target_file", "notebookPath", "notebook_path", "title", "description":
+		case "kind", "type", "diff", "unifiedDiff", "unified_diff", "content", "structuredPatch", "structured_patch", "oldString", "old_string", "oldStr", "old_str", "oldText", "old_text", "oldContent", "old_content", "oldSource", "old_source", "newString", "new_string", "newStr", "new_str", "newText", "new_text", "newContent", "new_content", "newSource", "new_source", "edits":
+			change[key] = value
+		default:
+			return nil, errors.New("nested Codex MCP file metadata is not yet supported")
+		}
+	}
+	if !found || strings.TrimSpace(path) == "" {
+		for _, key := range []string{"diff", "unifiedDiff", "unified_diff"} {
+			if _, ok := args[key].(string); ok {
+				return nil, errors.New("pathless Codex MCP diff is not yet supported")
+			}
+		}
+		return nil, nil
+	}
+	change["path"] = path
+	raw, err := json.Marshal(map[string]any{"changes": []any{change}})
+	if err != nil {
+		return nil, err
+	}
+	activity, err := codexFileChangeActivity(raw, true)
+	if err != nil {
+		return nil, err
+	}
+	changes, _ := activity["file_changes"].([]map[string]any)
+	return changes, nil
 }
 
 // Additional nested file metadata can override the patch in Rust's source

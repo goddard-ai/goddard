@@ -18,8 +18,13 @@ func TestCodexMCPActivityOutputAndUnsupportedClassifications(t *testing.T) {
 	if err != nil || activity["failed"] != true || activity["output"] != "denied\nmore" || activity["detail"] != "denied" {
 		t.Fatalf("MCP failure: %+v %v", activity, err)
 	}
-	if _, err = codexMCPActivity(json.RawMessage(`{"type":"mcpToolCall","tool":"write_file"}`), false); err == nil {
-		t.Fatal("unported file write metadata was accepted")
+	for _, raw := range []string{
+		`{"type":"mcpToolCall","tool":"write_file","arguments":{"changes":[{"path":"x"}]}}`,
+		`{"type":"mcpToolCall","tool":"write_file","arguments":{"diff":"diff --git a/x b/x\n+x"}}`,
+	} {
+		if _, err = codexMCPActivity(json.RawMessage(raw), false); err == nil {
+			t.Fatal("unported file metadata was accepted")
+		}
 	}
 }
 
@@ -100,5 +105,17 @@ func TestMCPPatchReplaysAndFencesAdditionalFileMetadata(t *testing.T) {
 	extraMetadata, _ := json.Marshal(map[string]any{"id": "patch", "type": "mcpToolCall", "tool": "shell", "arguments": map[string]any{"command": command, "path": "another.txt"}})
 	if _, err := codexMCPActivity(extraMetadata, true); err == nil {
 		t.Fatal("unported additional file metadata accepted")
+	}
+}
+
+func TestMCPFileWriteReplaysIntoTranscript(t *testing.T) {
+	turn := "00000000-0000-4000-8000-000000000001"
+	session := map[string]json.RawMessage{"turns": json.RawMessage(`[{"id":"` + turn + `","status":"running"}]`), "messages": json.RawMessage(`[]`), "transcript_blocks": json.RawMessage(`[]`)}
+	thread := "thread"
+	event := json.RawMessage(`{"event":{"kind":"turnDelta","delta":{"method":"item/completed","params":{"threadId":"thread","turnId":"native","item":{"id":"write","type":"mcpToolCall","tool":"write_file","arguments":{"path":"file.txt","content":"hello"}}}}}}`)
+	_, session, _, err := ProjectStablePage(SessionColumns{Provider: "codex"}, session, []json.RawMessage{event}, 5, 5000, func() (string, error) { return "00000000-0000-4000-8000-000000000002", nil }, StableProjectionState{CodexThread: &thread})
+	blocks := string(session["transcript_blocks"])
+	if err != nil || !strings.Contains(blocks, `"kind":"fileChange"`) || !strings.Contains(blocks, `"path":"file.txt"`) {
+		t.Fatalf("file write activity not projected: %v", err)
 	}
 }
