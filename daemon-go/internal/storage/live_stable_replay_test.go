@@ -86,8 +86,12 @@ func TestLiveStableReplayPublishesAfterCommitAndFencesEdits(t *testing.T) {
 	}
 	page := runtimeipc.EventPage{HighWater: 1, RetainedFloor: 1, Events: []json.RawMessage{json.RawMessage(`{"runtimeInstance":"00000000-0000-4000-8000-000000000006","sessionId":"00000000-0000-4000-8000-000000000005","generation":1,"sequence":1,"event":{"kind":"turnDelta","delta":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"thought"}}}}`)}}
 	ackCount := 0
+	notified := false
 	host := testAcknowledger(func(ctx context.Context, epoch uint64, cursor runtimeipc.EventCursor) error {
 		ackCount++
+		if !notified {
+			t.Fatal("host acknowledged before client notification")
+		}
 		visible, e := live.Get(columns.ID)
 		if e != nil || !strings.Contains(string(visible["transcript_blocks"]), "thought") || string(visible["title"]) != `"staged title"` {
 			t.Fatalf("not published before ack: %s %v", visible["transcript_blocks"], e)
@@ -103,7 +107,16 @@ func TestLiveStableReplayPublishesAfterCommitAndFencesEdits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := attachment.Poll(ctx, 0, 2, 2000, newID)
+	result, err := attachment.poll(ctx, 0, 2, 2000, newID, func(events []StableDriverEvent) {
+		if len(events) != 1 || events[0].Kind != "reasoningDelta" {
+			t.Fatalf("unexpected notification: %+v", events)
+		}
+		visible, e := live.Get(columns.ID)
+		if e != nil || !strings.Contains(string(visible["transcript_blocks"]), "thought") {
+			t.Fatalf("not notified after commit: %v", e)
+		}
+		notified = true
+	})
 	if err != nil || !result.Committed || result.AckErr != nil || ackCount != 1 || reader.cursor.Applied != 0 || len(result.Events) != 1 || result.Events[0].Kind != "reasoningDelta" || string(result.Events[0].Payload) != `"thought"` || result.Events[0].Replayable {
 		t.Fatalf("apply %+v cursor %+v ack %d: %v", result, reader.cursor, ackCount, err)
 	}
