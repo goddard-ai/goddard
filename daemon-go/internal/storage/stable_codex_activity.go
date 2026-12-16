@@ -1,0 +1,299 @@
+package storage
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"strings"
+	"unicode"
+)
+
+// codexMCPActivity projects generic MCP calls. Calls classified as file,
+// command, search, or planning work require additional derived metadata.
+func codexMCPActivity(raw json.RawMessage, complete bool) (map[string]any, error) {
+	var item map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if decoder.Decode(&item) != nil || item == nil {
+		return nil, errors.New("invalid Codex MCP activity")
+	}
+	tool, hasTool := item["tool"].(string)
+	name := tool
+	if _, exists := item["tool"]; !exists {
+		name, _ = item["name"].(string)
+	}
+	leaf := strings.ToLower(strings.TrimSpace(name))
+	leaf = strings.NewReplacer("-", "_", " ", "_").Replace(leaf)
+	parts := strings.Split(leaf, "__")
+	leaf = parts[len(parts)-1]
+	if i := strings.LastIndexAny(leaf, ":./"); i >= 0 {
+		leaf = leaf[i+1:]
+	}
+	leaf = strings.ReplaceAll(leaf, "_", "")
+	if oneOf(leaf, "todo", "todowrite", "updateplan", "plan", "bash", "command", "execute", "executecommand", "commandexecution", "runcommand", "runterminalcommand", "shell", "shellcommand", "terminal", "applypatch", "create", "createfile", "delete", "deletefile", "edit", "filechange", "fileedit", "editfile", "move", "movefile", "multiedit", "notebookedit", "patch", "rename", "renamefile", "replace", "savefile", "strreplace", "write", "writefile", "read", "fileread", "readfile", "readtextfile", "viewfile", "filesearch", "find", "findfiles", "glob", "grep", "ripgrep", "searchfiles", "searchinfiles", "directorylist", "filelist", "list", "listdirectory", "listfiles", "ls", "readdir", "search", "searchtool", "webfetch", "websearch") {
+		return nil, errors.New("classified Codex MCP activity is not yet supported")
+	}
+	title := "Mcp Tool Call"
+	if hasTool {
+		title = codexSplitCamel(tool)
+	}
+	if args, ok := item["arguments"].(map[string]any); ok {
+		if value, ok := args["title"].(string); ok && strings.TrimSpace(value) != "" {
+			title = strings.TrimSpace(value)
+		}
+	}
+	if query, ok := item["query"].(string); ok && strings.TrimSpace(query) != "" {
+		return nil, errors.New("Codex MCP search title is not yet supported")
+	}
+	if command, ok := item["command"].(string); ok {
+		title = command
+	}
+	activity := map[string]any{"source_id": nil, "kind": "tool", "title": title, "detail": nil, "failed": false, "complete": complete}
+	if id, ok := item["id"].(string); ok {
+		activity["source_id"] = id
+	}
+	if trimmed := strings.TrimSpace(tool); trimmed != "" {
+		if server, leaf, ok := strings.Cut(strings.TrimPrefix(trimmed, "mcp__"), "__"); strings.HasPrefix(trimmed, "mcp__") && ok && server != "" && leaf != "" {
+			activity["mcp_server"], activity["tool_name"] = server, leaf
+		} else {
+			activity["tool_name"] = trimmed
+		}
+	}
+	if server, ok := item["server"].(string); ok && strings.TrimSpace(server) != "" {
+		activity["mcp_server"] = strings.TrimSpace(server)
+	}
+	if arguments, ok := item["arguments"]; ok && arguments != nil {
+		activity["arguments"] = codexActivityJSON(arguments)
+	}
+	if target := codexActivityTitle(item, 0); target != "" {
+		compact := []rune(strings.Join(strings.Fields(target), " "))
+		if len(compact) > 240 {
+			compact = append(compact[:239], '…')
+		}
+		activity["display_target"] = string(compact)
+	}
+	status, _ := item["status"].(string)
+	success, hasSuccess := item["success"].(bool)
+	failed := status == "failed" || (hasSuccess && !success) || item["error"] != nil
+	if exit, ok := item["exitCode"].(json.Number); ok {
+		if n, err := exit.Int64(); err == nil && n != 0 {
+			failed = true
+		}
+	}
+	activity["failed"] = failed
+	var output string
+	var hasErrorMessage bool
+	if failure, ok := item["error"].(map[string]any); ok {
+		output, hasErrorMessage = failure["message"].(string)
+	}
+	if result, ok := item["result"].(map[string]any); ok {
+		structured, hasStructured := result["structuredContent"]
+		hasStructured = hasStructured && structured != nil
+		var images []string
+		if content, ok := result["content"].([]any); ok {
+			var text []string
+			for _, entry := range content {
+				value, _ := entry.(map[string]any)
+				kind, _ := value["type"].(string)
+				if kind == "image" || kind == "inputImage" {
+					url, found := firstPresentString(value, "imageUrl", "image_url", "url")
+					if !found {
+						if data, ok := value["data"].(string); ok {
+							mime, ok := firstPresentString(value, "mimeType", "mime_type")
+							if !ok {
+								mime = "image/png"
+							}
+							url = "data:" + mime + ";base64," + data
+							found = true
+						}
+					}
+					if found {
+						images = append(images, url)
+					}
+					continue
+				}
+				if kind == "text" {
+					if s, ok := value["text"].(string); ok {
+						text = append(text, s)
+					}
+				} else {
+					text = append(text, codexActivityJSON(entry))
+				}
+			}
+			if !hasErrorMessage && !hasStructured {
+				output = strings.Join(text, "\n\n")
+			}
+		}
+		if len(images) > 0 {
+			activity["image_urls"] = images
+		}
+		if hasStructured && !hasErrorMessage {
+			output = codexActivityJSON(structured)
+		}
+	}
+	output = codexActivityText(output)
+	if output != "" {
+		activity["output"] = output
+	}
+	if failed && output != "" {
+		for _, line := range strings.Split(output, "\n") {
+			if s := strings.TrimSpace(line); s != "" {
+				activity["detail"] = s
+				break
+			}
+		}
+	}
+	if activity["detail"] == nil {
+		if s, ok := firstString(item, "cwd", "path", "status"); ok {
+			activity["detail"] = s
+		}
+	}
+	return activity, nil
+}
+
+func firstString(m map[string]any, keys ...string) (string, bool) {
+	for _, key := range keys {
+		if s, ok := m[key].(string); ok {
+			return s, true
+		}
+	}
+	return "", false
+}
+func firstPresentString(m map[string]any, keys ...string) (string, bool) {
+	for _, key := range keys {
+		if value, exists := m[key]; exists {
+			s, ok := value.(string)
+			return s, ok
+		}
+	}
+	return "", false
+}
+func codexActivityText(s string) string {
+	runes := []rune(strings.TrimSpace(s))
+	if len(runes) > 8000 {
+		return string(runes[:8000]) + "\n\n… output truncated"
+	}
+	return string(runes)
+}
+func codexActivityJSON(value any) string {
+	var b bytes.Buffer
+	e := json.NewEncoder(&b)
+	e.SetEscapeHTML(false)
+	e.SetIndent("", "  ")
+	if e.Encode(value) != nil {
+		return ""
+	}
+	return codexActivityText(b.String())
+}
+func codexSplitCamel(value string) string {
+	var b strings.Builder
+	for i, r := range value {
+		if r == '_' || r == '-' {
+			if !strings.HasSuffix(b.String(), " ") {
+				b.WriteByte(' ')
+			}
+			continue
+		}
+		if i > 0 && r >= 'A' && r <= 'Z' {
+			b.WriteByte(' ')
+		}
+		b.WriteRune(r)
+	}
+	runes := []rune(b.String())
+	if len(runes) == 0 {
+		return "Activity"
+	}
+	runes[0] = unicode.ToUpper(runes[0])
+	return string(runes)
+}
+func codexActivityTitle(value any, depth int) string {
+	if depth > 4 {
+		return ""
+	}
+	switch v := value.(type) {
+	case string:
+		var nested any
+		if json.Unmarshal([]byte(v), &nested) == nil {
+			if s := codexActivityTitle(nested, depth+1); s != "" {
+				return s
+			}
+		}
+		return strings.TrimSpace(v)
+	case []any:
+		for _, child := range v {
+			if s := codexActivityTitle(child, depth+1); s != "" {
+				return s
+			}
+		}
+	case map[string]any:
+		if s, ok := v["title"].(string); ok && strings.TrimSpace(s) != "" {
+			return s
+		}
+		if a, ok := v["title"].([]any); ok {
+			for _, child := range a {
+				if s, ok := child.(string); ok && strings.TrimSpace(s) != "" {
+					return s
+				}
+			}
+		}
+		for _, key := range []string{"action", "arguments", "args", "input", "params", "rawInput", "raw_input", "toolInput", "tool_input"} {
+			if child, ok := v[key]; ok {
+				if s := codexActivityTitle(child, depth+1); s != "" {
+					return s
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// projectStableActivity updates a source-correlated row without moving it
+// across transcript boundaries. The client event keeps its own event ID.
+func projectStableActivity(blocks []map[string]json.RawMessage, messageCount int, turnID string, activity map[string]any) ([]map[string]json.RawMessage, error) {
+	encoded, err := json.Marshal(activity)
+	if err != nil {
+		return nil, err
+	}
+	var next map[string]json.RawMessage
+	if err = json.Unmarshal(encoded, &next); err != nil {
+		return nil, err
+	}
+	source, hasSource := activity["source_id"].(string)
+	var last []map[string]json.RawMessage
+	for i, block := range blocks {
+		items, err := stableBlockActivities(block)
+		if err != nil {
+			return nil, err
+		}
+		for j, item := range items {
+			if jsonString(item["id"]) == activity["id"] {
+				return nil, errors.New("duplicate projected activity identity")
+			}
+			if hasSource && jsonString(block["turn_id"]) == turnID && len(item["source_id"]) > 0 && !bytes.Equal(bytes.TrimSpace(item["source_id"]), []byte("null")) && jsonString(item["source_id"]) == source {
+				next["id"] = item["id"]
+				items[j] = next
+				stableSetBlockActivities(block, items)
+				return blocks, nil
+			}
+		}
+		if i == len(blocks)-1 {
+			last = items
+		}
+	}
+	if len(blocks) > 0 {
+		block := blocks[len(blocks)-1]
+		var after uint64
+		if json.Unmarshal(block["after_message"], &after) != nil {
+			return nil, errors.New("invalid transcript boundary")
+		}
+		if jsonString(block["turn_id"]) == turnID && after == uint64(messageCount) {
+			stableSetBlockActivities(block, append(last, next))
+			return blocks, nil
+		}
+	}
+	block := map[string]json.RawMessage{}
+	block["after_message"], _ = json.Marshal(messageCount)
+	block["turn_id"], _ = json.Marshal(turnID)
+	stableSetBlockActivities(block, []map[string]json.RawMessage{next})
+	return append(blocks, block), nil
+}

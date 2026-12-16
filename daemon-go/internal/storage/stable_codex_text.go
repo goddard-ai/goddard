@@ -12,6 +12,7 @@ type codexDelta struct {
 	boundary   bool
 	tokens     *uint64
 	window     *uint64
+	activity   map[string]any
 }
 
 // projectCodexText handles the native stream shapes whose full transcript
@@ -107,6 +108,14 @@ func projectCodexText(raw json.RawMessage, state *StableProjectionState) (codexD
 		item, err := strictFields(params["item"], "type")
 		if err != nil {
 			return out, errors.New("invalid Codex item")
+		}
+		if jsonString(item["type"]) == "mcpToolCall" {
+			out.activity, err = codexMCPActivity(params["item"], method == "item/completed")
+			if err != nil {
+				return out, err
+			}
+			out.kind = "activity"
+			return out, nil
 		}
 		if !oneOf(jsonString(item["type"]), "agentMessage", "reasoning", "userMessage") {
 			return out, errors.New("unsupported Codex native item")

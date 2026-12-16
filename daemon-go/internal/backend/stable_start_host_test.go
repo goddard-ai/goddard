@@ -319,6 +319,10 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 		native("serverRequest/resolved", map[string]any{"requestId": 43})
 		native("thread/tokenUsage/updated", map[string]any{"tokenUsage": map[string]any{"last": map[string]any{"totalTokens": 321}}})
 		native("thread/tokenUsage/updated", map[string]any{"tokenUsage": map[string]any{"modelContextWindow": 4096}})
+		tool := map[string]any{"id": "mcp-1", "type": "mcpToolCall", "server": "desktop", "tool": "js", "arguments": map[string]any{"title": "List apps", "code": "list()"}}
+		native("item/started", map[string]any{"turnId": "native-turn", "item": tool})
+		tool["result"] = map[string]any{"content": []any{map[string]any{"type": "text", "text": "one app"}}}
+		native("item/completed", map[string]any{"turnId": "native-turn", "item": tool})
 		native("item/agentMessage/delta", map[string]any{"turnId": "native-turn", "itemId": "a", "delta": "alpha"})
 		native("item/agentMessage/delta", map[string]any{"turnId": "native-turn", "itemId": "b", "delta": "beta"})
 		native("item/reasoning/textDelta", map[string]any{"turnId": "native-turn", "itemId": "r", "contentIndex": 0, "delta": "first"})
@@ -327,6 +331,7 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 		var textParts, reasoningParts []string
 		starts := 0
 		usages := 0
+		activities := 0
 		for {
 			var event map[string]any
 			if err = client.ReadJSON(&event); err != nil {
@@ -345,13 +350,19 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 				if (usages == 1 && (payload["contextTokens"] != float64(321) || payload["contextWindow"] != nil)) || (usages == 2 && (payload["contextTokens"] != nil || payload["contextWindow"] != float64(4096))) {
 					t.Fatalf("usage update: %+v", wire)
 				}
+			case "richActivity":
+				activities++
+				payload := wire["payload"].(map[string]any)
+				if payload["source_id"] != "mcp-1" || payload["title"] != "List apps" || payload["tool_name"] != "js" || payload["mcp_server"] != "desktop" || payload["complete"] != (activities == 2) || (activities == 2 && payload["output"] != "one app") {
+					t.Fatalf("MCP activity: %+v", wire)
+				}
 			case "textDelta":
 				textParts = append(textParts, wire["payload"].(string))
 			case "reasoningDelta":
 				reasoningParts = append(reasoningParts, wire["payload"].(string))
 			case "turnFinished":
-				if starts != 1 || usages != 2 || strings.Join(textParts, "") != "alpha\n\nbeta" || strings.Join(reasoningParts, "") != "first\n\nsecond" {
-					t.Fatalf("native stream: starts=%d usages=%d text=%q reasoning=%q", starts, usages, textParts, reasoningParts)
+				if starts != 1 || usages != 2 || activities != 2 || strings.Join(textParts, "") != "alpha\n\nbeta" || strings.Join(reasoningParts, "") != "first\n\nsecond" {
+					t.Fatalf("native stream: starts=%d usages=%d activities=%d text=%q reasoning=%q", starts, usages, activities, textParts, reasoningParts)
 				}
 				var count int
 				if err = db.QueryRowContext(ctx, `SELECT count(*) FROM messages WHERE session_id=? AND content=?`, fixtureID, "alpha\n\nbeta").Scan(&count); err != nil || count != 1 {
@@ -360,6 +371,10 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 				var tokens, window int
 				if err = db.QueryRowContext(ctx, `SELECT json_extract(data,'$.context_usage.tokens'),json_extract(data,'$.context_usage.window') FROM session_details WHERE session_id=?`, fixtureID).Scan(&tokens, &window); err != nil || tokens != 321 || window != 4096 {
 					t.Fatalf("native context usage: tokens=%d window=%d err=%v", tokens, window, err)
+				}
+				var detail string
+				if err = db.QueryRowContext(ctx, `SELECT data FROM session_details WHERE session_id=?`, fixtureID).Scan(&detail); err != nil || strings.Count(detail, `"source_id":"mcp-1"`) != 1 || !strings.Contains(detail, `"output":"one app"`) {
+					t.Fatalf("persisted MCP activity: %s err=%v", detail, err)
 				}
 				goto codexFinished
 			}

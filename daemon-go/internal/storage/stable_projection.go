@@ -118,6 +118,35 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 			if codex.kind == "ignore" {
 				continue
 			}
+			if codex.kind == "activity" {
+				projection.PendingReasoningNewlines = 0
+				if stopped {
+					continue
+				}
+				if turnID == "" {
+					return columns, nil, errors.New("stable activity requires an active turn")
+				}
+				id, err := newMessageID()
+				if err != nil {
+					return columns, nil, err
+				}
+				id, err = wireuuid.Normalize(id)
+				if err != nil {
+					return columns, nil, err
+				}
+				codex.activity["id"] = id
+				emit("richActivity", codex.activity, true)
+				if len(messages) > 0 {
+					messages[len(messages)-1]["streaming"] = json.RawMessage("false")
+				}
+				blocks, err = projectStableActivity(blocks, len(messages), turnID, codex.activity)
+				if err != nil {
+					return columns, nil, err
+				}
+				columns.UpdatedAt = nowSeconds
+				candidate["updated_at"], _ = json.Marshal(nowSeconds)
+				continue
+			}
 			if codex.kind == "usage" {
 				usage := map[string]json.RawMessage{"tokens": json.RawMessage("0")}
 				if raw := bytes.TrimSpace(candidate["context_usage"]); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
