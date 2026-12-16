@@ -17,11 +17,37 @@ import (
 // resolver must retain the selected attachment until release is called and
 // confirm its owner and generation before returning it. As in the Rust host,
 // an effect already selected can finish while the attachment is retiring.
-// Unknown or not-yet-attached sessions return nil and are left for a later
-// drain. execute must enforce agent command scope and return a host outcome.
+// Unknown, busy, or not-yet-attached sessions return nil and are left for a
+// later drain. execute must enforce agent command scope and return a host outcome.
 type StableIngressRoute func(runtimeipc.ForwardedRequest) (taskID string, session runtimeipc.SessionRef, execute func(context.Context, runtimeipc.ForwardedRequest) json.RawMessage, release func())
 
-type stableIngressWorker struct{ cancel context.CancelFunc }
+type stableIngressWorker struct {
+	cancel  context.CancelFunc
+	session runtimeipc.SessionRef
+}
+
+// Both helpers require the manager lock and the attachment lock.
+func (m *StableRuntimeManager) indexIngressLocked(a *ManagedStableAttachment) {
+	if m.ingressRoutes == nil {
+		m.ingressRoutes = make(map[runtimeipc.SessionRef]map[*ManagedStableAttachment]struct{})
+	}
+	ref := a.ingress.session
+	if m.ingressRoutes[ref] == nil {
+		m.ingressRoutes[ref] = make(map[*ManagedStableAttachment]struct{})
+	}
+	m.ingressRoutes[ref][a] = struct{}{}
+}
+
+func (m *StableRuntimeManager) unindexIngressLocked(a *ManagedStableAttachment) {
+	if a.ingress == nil {
+		return
+	}
+	ref := a.ingress.session
+	delete(m.ingressRoutes[ref], a)
+	if len(m.ingressRoutes[ref]) == 0 {
+		delete(m.ingressRoutes, ref)
+	}
+}
 
 // StartIngressService supervises agent traffic for this attachment. The
 // caller must consume the returned result and reconcile unexpected failures.
@@ -54,6 +80,7 @@ func (a *ManagedStableAttachment) StartIngressService(ctx context.Context, runti
 	}
 	a.attachment.mu.Lock()
 	stopped := a.attachment.stopped || a.attachment.gate.terminated
+	row := a.attachment.row
 	a.attachment.mu.Unlock()
 	if stopped {
 		return nil, errors.New("stable runtime attachment is stopped")
@@ -62,9 +89,12 @@ func (a *ManagedStableAttachment) StartIngressService(ctx context.Context, runti
 		return nil, err
 	}
 	life, cancel := context.WithCancel(ctx)
-	worker := &stableIngressWorker{cancel: cancel}
+	worker := &stableIngressWorker{cancel: cancel, session: runtimeipc.SessionRef{SessionID: row.RuntimeSessionID, Generation: row.Generation}}
 	a.ingress = worker
 	a.ingressRuntime = runtimeID
+	a.manager.mu.Lock()
+	a.manager.indexIngressLocked(a)
+	a.manager.mu.Unlock()
 	a.freshAdmission = false
 	result := make(chan error, 1)
 	go func() {
@@ -72,6 +102,9 @@ func (a *ManagedStableAttachment) StartIngressService(ctx context.Context, runti
 		cancel()
 		a.mu.Lock()
 		if a.ingress == worker {
+			a.manager.mu.Lock()
+			a.manager.unindexIngressLocked(a)
+			a.manager.mu.Unlock()
 			a.ingress = nil
 			a.ingressRuntime = ""
 		}
@@ -94,8 +127,8 @@ func (m *StableRuntimeManager) IngressRoute(controller *runtimeipc.SharedControl
 			return "", runtimeipc.SessionRef{}, nil, nil
 		}
 		m.mu.Lock()
-		candidates := make([]*ManagedStableAttachment, 0, len(m.attachments))
-		for _, attachment := range m.attachments {
+		candidates := make([]*ManagedStableAttachment, 0, len(m.ingressRoutes[request.Session]))
+		for attachment := range m.ingressRoutes[request.Session] {
 			candidates = append(candidates, attachment)
 		}
 		m.mu.Unlock()
@@ -103,7 +136,9 @@ func (m *StableRuntimeManager) IngressRoute(controller *runtimeipc.SharedControl
 		var selectedRef runtimeipc.SessionRef
 		var selectedRuntime string
 		for _, candidate := range candidates {
-			candidate.mu.Lock()
+			if !candidate.mu.TryLock() {
+				return "", runtimeipc.SessionRef{}, nil, nil
+			}
 			if candidate.closed || candidate.manager != m || candidate.attachment == nil || candidate.owner != controller {
 				candidate.mu.Unlock()
 				continue
@@ -111,7 +146,10 @@ func (m *StableRuntimeManager) IngressRoute(controller *runtimeipc.SharedControl
 			m.mu.Lock()
 			current := m.attachments[candidate.taskID] == candidate
 			m.mu.Unlock()
-			candidate.attachment.mu.Lock()
+			if !candidate.attachment.mu.TryLock() {
+				candidate.mu.Unlock()
+				return "", runtimeipc.SessionRef{}, nil, nil
+			}
 			row := candidate.attachment.row
 			live := !candidate.attachment.stopped && !candidate.attachment.gate.terminated && row.Status == "live"
 			candidate.attachment.mu.Unlock()

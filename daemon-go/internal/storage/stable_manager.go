@@ -19,6 +19,7 @@ type StableRuntimeManager struct {
 	live                 *LiveSessions
 	controllers          *runtimeipc.ControllerRegistry
 	attachments          map[string]*ManagedStableAttachment
+	ingressRoutes        map[runtimeipc.SessionRef]map[*ManagedStableAttachment]struct{}
 	resourceBroker       any
 	removalCleanup       func(string, string) error
 	removalCleanupReport func(error)
@@ -487,6 +488,7 @@ func (a *ManagedStableAttachment) Close() error {
 		waiter.cancel()
 	}
 	a.manager.mu.Lock()
+	a.manager.unindexIngressLocked(a)
 	if a.manager.attachments[a.taskID] == a {
 		delete(a.manager.attachments, a.taskID)
 	}

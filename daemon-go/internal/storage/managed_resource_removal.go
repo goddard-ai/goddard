@@ -68,6 +68,7 @@ func (m *StableRuntimeManager) WithTaskResourceRemoval(tasks []string, commit fu
 	}
 	for _, id := range ids {
 		if a := owners[id]; a != nil {
+			m.unindexIngressLocked(a)
 			a.resourceRetired = true
 			a.closed = true
 			if a.ingress != nil {

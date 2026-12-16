@@ -16,7 +16,9 @@ func TestIngressRouteRequiresCurrentControllerAndGeneration(t *testing.T) {
 	const runtime = "10000000-0000-4000-8000-000000000002"
 	ref := runtimeipc.SessionRef{SessionID: runtime, Generation: 1}
 	a := &ManagedStableAttachment{manager: manager, taskID: task, owner: controller, ingressRuntime: "10000000-0000-4000-8000-000000000003", attachment: &StableAttachment{row: StableLink{SessionID: task, RuntimeSessionID: runtime, Generation: 1, Status: "live"}}}
+	a.ingress = &stableIngressWorker{cancel: func() {}, session: ref}
 	manager.attachments[task] = a
+	manager.indexIngressLocked(a)
 	execute := func(_ context.Context, gotTask, gotRuntime string, _ runtimeipc.ForwardedRequest) json.RawMessage {
 		if gotTask != task || gotRuntime != "10000000-0000-4000-8000-000000000003" {
 			t.Fatal("wrong ingress owner")
@@ -31,6 +33,39 @@ func TestIngressRouteRequiresCurrentControllerAndGeneration(t *testing.T) {
 	}
 	_ = run(context.Background(), request)
 	release()
+	// A busy attachment must not block a service page or let an ambiguous
+	// duplicate session route to the other task.
+	a.mu.Lock()
+	if _, _, run, _ := route(request); run != nil {
+		a.mu.Unlock()
+		t.Fatal("busy attachment was routed")
+	}
+	a.mu.Unlock()
+	otherTask := "10000000-0000-4000-8000-000000000004"
+	otherRef := runtimeipc.SessionRef{SessionID: "10000000-0000-4000-8000-000000000005", Generation: 1}
+	busy := &ManagedStableAttachment{manager: manager, taskID: otherTask, owner: controller, ingressRuntime: "10000000-0000-4000-8000-000000000006", attachment: &StableAttachment{row: StableLink{SessionID: otherTask, RuntimeSessionID: otherRef.SessionID, Generation: 1, Status: "live"}}, ingress: &stableIngressWorker{cancel: func() {}, session: otherRef}}
+	manager.attachments[otherTask] = busy
+	manager.indexIngressLocked(busy)
+	busy.mu.Lock()
+	if _, _, run, release := route(request); run == nil || release == nil {
+		busy.mu.Unlock()
+		t.Fatal("unrelated busy attachment blocked ingress")
+	} else {
+		release()
+	}
+	busy.mu.Unlock()
+	manager.unindexIngressLocked(busy)
+	busy.ingress.session = ref
+	busy.attachment.row.RuntimeSessionID = ref.SessionID
+	manager.indexIngressLocked(busy)
+	busy.mu.Lock()
+	if _, _, run, _ := route(request); run != nil {
+		busy.mu.Unlock()
+		t.Fatal("ambiguous busy attachment was routed")
+	}
+	busy.mu.Unlock()
+	manager.unindexIngressLocked(busy)
+	delete(manager.attachments, otherTask)
 	request.Session.Generation++
 	if _, _, run, _ := route(request); run != nil {
 		t.Fatal("wrong generation routed")
