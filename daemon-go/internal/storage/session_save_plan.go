@@ -13,6 +13,7 @@ type sessionSavePlan struct {
 	created       []*newSessionSave
 	savedIDs      []string
 	newlyArchived []string
+	sessions      map[string]sessionFields
 }
 
 // planSessionSaves applies incoming rows in wire order, including duplicate
@@ -111,5 +112,6 @@ func planSessionSaves(input *SessionSaveInput, residents, bases map[string]sessi
 			plan.created = append(plan.created, created)
 		}
 	}
+	plan.sessions = working
 	return plan, nil
 }

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"path/filepath"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
@@ -14,6 +15,45 @@ import (
 // the transaction containing both projects and sessions commits.
 type projectSave struct {
 	projects []Project
+	pruned   map[string]struct{}
+}
+
+const unusedProjectlessGraceSeconds uint64 = 24 * 60 * 60
+
+// pruneUnusedProjectless runs after session merges and before archive cascades,
+// matching the Rust save's ordering. It only removes catalog rows; workspace
+// files are not removed. The commit must recheck membership under its lock.
+func (b *projectSave) pruneUnusedProjectless(store *ProjectlessStore, sessions map[string]sessionFields, now uint64) error {
+	if b == nil || store == nil || !filepath.IsAbs(store.root) {
+		return errors.New("projectless save classification is unavailable")
+	}
+	used := make(map[string]struct{}, len(sessions))
+	for _, session := range sessions {
+		id, err := wireuuid.Normalize(metadataString(session, "project_id"))
+		if err != nil {
+			return fmt.Errorf("invalid session project ID: %w", err)
+		}
+		used[id] = struct{}{}
+	}
+	kept := make([]Project, 0, len(b.projects))
+	pruned := make(map[string]struct{}, len(b.pruned))
+	for id := range b.pruned {
+		pruned[id] = struct{}{}
+	}
+	for _, project := range b.projects {
+		_, inUse := used[project.ID]
+		age := uint64(0)
+		if now > project.CreatedAt {
+			age = now - project.CreatedAt
+		}
+		if store.isProjectlessCatalogPath(project.Path) && !inUse && age >= unusedProjectlessGraceSeconds {
+			pruned[project.ID] = struct{}{}
+			continue
+		}
+		kept = append(kept, project)
+	}
+	b.projects, b.pruned = kept, pruned
+	return nil
 }
 
 func validateProjectSave(project Project) error {

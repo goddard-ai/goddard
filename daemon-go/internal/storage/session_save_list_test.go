@@ -463,4 +463,25 @@ func TestSessionListSaveMatchesRust(t *testing.T) {
 			}
 		}
 	}
+	oldProject := Project{ID: "00000000-0000-4000-8000-000000000201", Name: "old projectless", Path: filepath.Join(root, ".goddard", "projects", "old"), CreatedAt: 1}
+	recentProject := Project{ID: "00000000-0000-4000-8000-000000000202", Name: "recent projectless", Path: filepath.Join(root, ".goddard", "projects", "recent"), CreatedAt: uint64(time.Now().Unix())}
+	beforeProjects, err := LoadProjects(context.Background(), rustConn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectPlan, err := prepareProjectSave(beforeProjects, []Project{oldProject, recentProject}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := projectPlan.pruneUnusedProjectless(NewProjectlessStore(filepath.Join(root, ".goddard", "projects")), nil, uint64(time.Now().Unix())); err != nil {
+		t.Fatal(err)
+	}
+	send("00000000-0000-4000-8000-000000000203", map[string]any{"type": "saveTaskState", "projects": []any{oldProject, recentProject}, "liveSessionIds": []any{}, "sessions": []any{}})
+	rustProjects, err := LoadProjects(context.Background(), rustConn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(projectPlan.projects, rustProjects) {
+		t.Fatalf("project pruning: Go=%+v Rust=%+v", projectPlan.projects, rustProjects)
+	}
 }

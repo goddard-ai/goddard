@@ -496,6 +496,33 @@ func (s *LiveSessions) applySessionChangesWithTree(ctx context.Context, changes 
 			}
 			seen[id] = true
 		}
+		// Cleanup used the pre-cascade catalog. A task created or moved into
+		// a pruned project after planning must fence the whole transaction.
+		if len(stateCommit.projects.pruned) > 0 {
+			effective := make(map[string]sessionFields, len(s.sessions)+len(stateCommit.created))
+			for id, session := range s.sessions {
+				effective[id] = session
+			}
+			for _, item := range items {
+				if !item.remove {
+					effective[item.id] = item.change.Candidate
+				}
+			}
+			for _, created := range stateCommit.created {
+				effective[created.columns.ID] = created.session
+			}
+			for _, session := range effective {
+				projectID, err := wireuuid.Normalize(metadataString(session, "project_id"))
+				if err != nil {
+					s.mu.Unlock()
+					return ErrSessionWriteConflict
+				}
+				if _, pruned := stateCommit.projects.pruned[projectID]; pruned {
+					s.mu.Unlock()
+					return ErrSessionWriteConflict
+				}
+			}
+		}
 	}
 	if removalRoot != "" {
 		current := s.sessionTreeLocked(removalRoot)

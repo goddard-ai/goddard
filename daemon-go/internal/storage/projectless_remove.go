@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -113,6 +114,53 @@ func (s *ProjectlessStore) isProjectlessPath(path string) bool {
 	for _, base := range []string{home, legacy} {
 		rel, ok := pathWithin(base, path)
 		if ok && (rel == "." || projectlessDate(strings.Split(rel, string(filepath.Separator))[0])) {
+			return true
+		}
+	}
+	return false
+}
+
+// isProjectlessCatalogPath matches Rust Path component comparisons without
+// resolving parent components. Deletion keeps the stricter path checks above.
+func (s *ProjectlessStore) isProjectlessCatalogPath(path string) bool {
+	if s == nil || !filepath.IsAbs(s.root) || !filepath.IsAbs(path) {
+		return false
+	}
+	components := func(value string) []string {
+		volume := filepath.VolumeName(value)
+		parts := []string{volume}
+		for _, part := range strings.FieldsFunc(value[len(volume):], func(r rune) bool {
+			return r == filepath.Separator || (runtime.GOOS == "windows" && r == '/')
+		}) {
+			if part != "." {
+				parts = append(parts, part)
+			}
+		}
+		return parts
+	}
+	parts := components(path)
+	prefix := func(base string) (int, bool) {
+		parent := components(base)
+		if len(parts) < len(parent) {
+			return 0, false
+		}
+		for i := range parent {
+			if parts[i] != parent[i] {
+				return 0, false
+			}
+		}
+		return len(parent), true
+	}
+	if _, ok := prefix(s.root); ok {
+		return true
+	}
+	home := filepath.Dir(s.root)
+	legacy := filepath.Join(filepath.Dir(home), ".waku")
+	if _, ok := prefix(filepath.Join(legacy, "projects")); ok {
+		return true
+	}
+	for _, base := range []string{home, legacy} {
+		if n, ok := prefix(base); ok && (len(parts) == n || projectlessDate(parts[n])) {
 			return true
 		}
 	}
