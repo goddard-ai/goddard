@@ -63,10 +63,14 @@ func TestResourceLifecycleConsumerRetriesCommittedCleanup(t *testing.T) {
 		t.Fatalf("cleanup retry: %v", err)
 	}
 	state, err = LoadStableResourceTurn(ctx, conn, owner)
-	if err != nil || state.Phase != "stopping" || state.Pending.Sequence != 0 {
+	if err != nil || state.Phase != "idle" || state.TurnID != "" || state.Pending.Sequence != 0 {
 		t.Fatalf("cleanup did not settle: %+v %v", state, err)
 	}
 	next := "50000000-0000-4000-8000-000000000002"
+	insert(StableResourceLifecycleEvent{Sequence: 3, Kind: "turnStarted", TurnID: next})
+	if processed, err = ProcessNextStableResourceLifecycle(ctx, conn, owner, broker.CancelScope); err != nil || !processed {
+		t.Fatalf("next turn could not start: %v", err)
+	}
 	status, err = broker.Operate(owner.SessionID, next, resourcebroker.Operation{Action: "acquire", Resources: resourcebroker.ResourceSet{NativeBuilds: 1}, Purpose: "next", HolderPID: uint32(os.Getpid()), WaitSeconds: 60})
 	if err != nil || status.RequestID == nil || len(status.Reservations) != 1 || status.Reservations[0].GrantedAt == nil {
 		t.Fatalf("cleanup did not free capacity: %+v %v", status, err)

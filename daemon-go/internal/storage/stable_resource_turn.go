@@ -73,7 +73,9 @@ func resourceTurnValid(state StableResourceTurnState) bool {
 				return false
 			}
 		case "turnCancelled":
-			if state.TargetPhase != "stopping" || state.TurnID != state.Pending.TurnID {
+			// Accept the old target during recovery of a transition written by
+			// the earlier experimental consumer.
+			if (state.TargetPhase != "idle" && state.TargetPhase != "stopping") || state.TurnID != state.Pending.TurnID {
 				return false
 			}
 		case "terminated":
@@ -116,6 +118,12 @@ func LoadStableResourceTurn(ctx context.Context, conn *sql.Conn, owner StableLin
 	state.Pending.Sequence = uint64(seq)
 	if !resourceTurnValid(state) {
 		return state, errors.New("invalid stable resource turn state")
+	}
+	// Earlier experimental versions incorrectly retained a stopping phase
+	// after consuming the host's terminal cancellation. No other path wrote
+	// that settled phase, so recover it as idle without inventing an event.
+	if state.Phase == "stopping" && state.Pending.Sequence == 0 {
+		state.Phase, state.TurnID = "idle", ""
 	}
 	return state, nil
 }
@@ -201,11 +209,9 @@ func BeginStableResourceLifecycle(ctx context.Context, conn *sql.Conn, owner Sta
 				state.CleanupScope = state.TurnID
 			}
 			state.Phase = "closing"
-			if event.Kind == "turnCancelled" {
-				state.TargetPhase = "stopping"
-			} else {
-				state.TargetPhase = "idle"
-			}
+			// The stable host's cancellation is a terminal provider event,
+			// projected by the Rust daemon as TurnFinished.
+			state.TargetPhase = "idle"
 		}
 	case "terminated":
 		if state.Phase == "open" {
@@ -248,6 +254,9 @@ func CompleteStableResourceLifecycle(ctx context.Context, conn *sql.Conn, owner 
 		return errors.New("resource cleanup is not confirmed")
 	}
 	state.Phase = state.TargetPhase
+	if state.Pending.Kind == "turnCancelled" && state.Phase == "stopping" {
+		state.Phase = "idle" // Finish a pending transition from older versions.
+	}
 	if state.Phase == "idle" || state.Phase == "terminated" {
 		state.TurnID = ""
 	}
