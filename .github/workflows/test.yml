@@ -90,6 +90,13 @@ jobs:
           restore-keys: |
             ${{ matrix.os }}-rust-1.96.0-cargo-
 
+      # The Windows runner's parallel socket and Git fixtures can starve each
+      # other; keep coverage while bounding per-binary contention.
+      - name: Limit Windows test concurrency
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: '"RUST_TEST_THREADS=2" >> $env:GITHUB_ENV'
+
       # Same linkers the release build uses, exercised on every push so a
       # linker incompatibility fails here instead of during a release.
       - name: Run tests
