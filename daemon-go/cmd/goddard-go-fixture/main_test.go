@@ -203,6 +203,28 @@ func TestFixtureProcessServesCatalogAndHydration(t *testing.T) {
 			t.Fatalf("response %+v", response)
 		}
 	}
+
+	if err := ws.WriteJSON(map[string]any{"type": "request", "requestId": "00000000-0000-4000-8000-000000000009", "sessionId": fixtureSession, "runtimeId": fixtureSession, "command": map[string]any{"type": "readTranscriptPayload", "request": map[string]any{"sessionId": fixtureSession, "entryId": "00000000-0000-4000-8000-000000000003", "field": "content", "offset": 1, "limit": 3}}}); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		var response map[string]any
+		if err := ws.ReadJSON(&response); err != nil {
+			t.Fatal(err)
+		}
+		if response["type"] != "response" {
+			continue
+		}
+		outcome := response["outcome"].(map[string]any)
+		if outcome["status"] != "ok" {
+			t.Fatalf("payload request: %+v", outcome)
+		}
+		payload := outcome["payload"].(map[string]any)["payload"].(map[string]any)
+		if payload["content"] != "ell" || payload["totalBytes"] != float64(5) || payload["complete"] != false {
+			t.Fatalf("payload response: %+v", payload)
+		}
+		break
+	}
 }
 
 func TestFixtureRejectsUnmarkedDirectoryBeforeReadiness(t *testing.T) {

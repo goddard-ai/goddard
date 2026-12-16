@@ -165,6 +165,12 @@ func PrepareSessionTranscriptIndex(session map[string]json.RawMessage) (*Transcr
 	if !sessionDetailLoaded(session) {
 		return nil, errors.New("cannot index an unhydrated session")
 	}
+	return prepareStoredTranscriptIndex(session)
+}
+
+// The conversion path already loaded canonical detail and messages from disk;
+// a persisted legacy detail_loaded=false is retained in its header.
+func prepareStoredTranscriptIndex(session map[string]json.RawMessage) (*TranscriptIndexBatch, error) {
 	id, err := sessionID(session)
 	if err != nil {
 		return nil, err

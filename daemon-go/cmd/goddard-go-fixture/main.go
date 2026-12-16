@@ -119,7 +119,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	projection := backend.BossProjection(func(context.Context, string) (*backend.EmployeeSelection, error) { return nil, nil })
 	hydration := &backend.HydrationBackend{Sessions: live, Projection: projection}
 	source := &backend.LiveCatalogSource{Sessions: live, Boss: boss, DefaultCWD: cwd, ProjectlessRoot: projectless}
-	catalog := &backend.CatalogBackend{Prepare: func(context.Context) error { return nil }, Snapshot: source.Snapshot, Fallback: hydration}
+	payloads := &backend.TranscriptPayloadBackend{DB: db, Convert: func(ctx context.Context, id string) (bool, error) { return storage.ConvertTranscript(ctx, db, id) }, Fallback: hydration}
+	catalog := &backend.CatalogBackend{Prepare: func(context.Context) error { return nil }, Snapshot: source.Snapshot, Fallback: payloads}
 	hub, err := transport.NewHub()
 	if err != nil {
 		return err
