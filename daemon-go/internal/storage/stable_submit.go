@@ -26,6 +26,12 @@ type StableSubmission struct {
 // A cancellation in progress holds dispatch until its terminal event; an
 // unconfirmed command stops this attachment for explicit reconciliation.
 func (a *ManagedStableAttachment) SubmitSavedPrompt(ctx context.Context, submission StableSubmission) (runtimeipc.CommandReceipt, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.submitSavedPromptLocked(ctx, submission)
+}
+
+func (a *ManagedStableAttachment) submitSavedPromptLocked(ctx context.Context, submission StableSubmission) (runtimeipc.CommandReceipt, error) {
 	var empty runtimeipc.CommandReceipt
 	ids := []*string{&submission.MessageID, &submission.ProductTurnID, &submission.DeliveryID, &submission.RuntimeTurnID, &submission.PermitCommandID, &submission.SubmitCommandID}
 	for _, value := range ids {
@@ -38,8 +44,6 @@ func (a *ManagedStableAttachment) SubmitSavedPrompt(ctx context.Context, submiss
 	if submission.PermitCommandID == submission.SubmitCommandID {
 		return empty, errors.New("runtime command identities must differ")
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
 	if a.closed || a.manager == nil || a.attachment == nil || a.owner == nil {
 		return empty, errors.New("stable runtime attachment is closed")
 	}
