@@ -134,6 +134,9 @@ func TestSnapshotMatchesRustBossView(t *testing.T) {
 	}
 	pins := edited["instructionPins"].([]any)
 	pins[0].(map[string]any)["instruction"] = "Changed by Go; preserved by Rust."
+	const bossSession = "00000000-0000-4000-8000-000000000005"
+	edited["sessionId"] = bossSession
+	projectID := edited["identity"].(map[string]any)["id"].(string)
 	changed, err := json.Marshal(edited)
 	if err != nil {
 		t.Fatal(err)
@@ -146,7 +149,10 @@ func TestSnapshotMatchesRustBossView(t *testing.T) {
 	if err != nil || unchangedRevision != revision {
 		t.Fatalf("unchanged Rust snapshot bumped revision: %d, %v", unchangedRevision, err)
 	}
-	newRevision, err := SaveSnapshot(context.Background(), db, &revision, changed)
+	newRevision, err := SaveSnapshotWithSession(context.Background(), db, &revision, changed, func(ctx context.Context, conn *sql.Conn) error {
+		_, err := conn.ExecContext(ctx, `INSERT INTO sessions(id,project_id,title,provider,status,created_at,updated_at,boss_managed) VALUES(?,?,?,?,?,?,?,?)`, bossSession, projectID, "Boss fixture", "codex", "idle", 1, 1, 1)
+		return err
+	})
 	if err != nil || newRevision != revision+1 {
 		t.Fatalf("Go write: revision %d, %v", newRevision, err)
 	}
@@ -202,6 +208,33 @@ func TestSnapshotMatchesRustBossView(t *testing.T) {
 	got, _ := json.Marshal(state)
 	if !ok || !bytes.Equal(got, want) {
 		t.Fatalf("Rust restart differs after Go write\nRust: %s\nGo: %s", got, want)
+	}
+	if err = conn.WriteJSON(map[string]any{"type": "request", "requestId": "00000000-0000-4000-8000-000000000006", "sessionId": id, "runtimeId": id, "command": map[string]any{"type": "loadTaskState"}}); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		var response map[string]any
+		if err = conn.ReadJSON(&response); err != nil {
+			t.Fatal(err)
+		}
+		if response["type"] != "response" || response["requestId"] != "00000000-0000-4000-8000-000000000006" {
+			continue
+		}
+		outcome := response["outcome"].(map[string]any)
+		if outcome["status"] != "ok" {
+			t.Fatalf("load task state: %v", outcome)
+		}
+		payload := outcome["payload"].(map[string]any)
+		found := false
+		for _, item := range payload["sessions"].([]any) {
+			if item.(map[string]any)["id"] == bossSession {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatal("Rust did not load the Go-committed Boss session")
+		}
+		break
 	}
 
 }

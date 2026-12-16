@@ -5,10 +5,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"reflect"
 	"sort"
@@ -271,8 +273,30 @@ func (s *encodedSnapshot) reusePayloads(old map[string]string) error {
 // expected revision must come from a prior validated load (nil means absent).
 // The caller owns the data-directory lock, durability configuration and full
 // BossState validation. This experimental API does not implement the Boss
-// service or the shared session-and-Boss transaction required by admissions.
+// service. For atomic session changes use SaveSnapshotWithSession.
 func SaveSnapshot(ctx context.Context, db *sql.DB, expected *int64, raw json.RawMessage) (int64, error) {
+	return saveSnapshot(ctx, db, expected, raw, nil)
+}
+
+// SessionWrite writes a prepared session batch on the supplied connection.
+// It must execute only SQL for that batch, return every failure, and never
+// change transaction or connection settings. It must not retain the connection.
+type SessionWrite func(context.Context, *sql.Conn) error
+
+// SaveSnapshotWithSession commits the Boss snapshot and session batch in the
+// same FULL-synchronous immediate transaction. The callback is invoked once
+// even when the Boss snapshot is unchanged. The caller must prepare the batch
+// before calling, keep its live state locked until the commit succeeds, and
+// publish or clear dirty state only after success. As with SaveSnapshot, full
+// BossState validation and the data-directory lock remain the caller's job.
+func SaveSnapshotWithSession(ctx context.Context, db *sql.DB, expected *int64, raw json.RawMessage, session SessionWrite) (int64, error) {
+	if session == nil {
+		return 0, errors.New("session write is required")
+	}
+	return saveSnapshot(ctx, db, expected, raw, session)
+}
+
+func saveSnapshot(ctx context.Context, db *sql.DB, expected *int64, raw json.RawMessage, session SessionWrite) (int64, error) {
 	next, err := encodeSnapshot(raw)
 	if err != nil {
 		return 0, err
@@ -282,6 +306,21 @@ func SaveSnapshot(ctx context.Context, db *sql.DB, expected *int64, raw json.Raw
 		return 0, err
 	}
 	defer conn.Close()
+	if session != nil {
+		var previousSync int
+		if err = conn.QueryRowContext(ctx, "PRAGMA synchronous").Scan(&previousSync); err != nil {
+			return 0, err
+		}
+		if _, err = conn.ExecContext(ctx, "PRAGMA synchronous=FULL"); err != nil {
+			return 0, err
+		}
+		defer func() {
+			if _, restoreErr := conn.ExecContext(context.Background(), fmt.Sprintf("PRAGMA synchronous=%d", previousSync)); restoreErr != nil {
+				log.Printf("could not restore SQLite synchronous policy after shared Boss commit: %v", restoreErr)
+				_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+			}
+		}()
+	}
 	if _, err = conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		return 0, err
 	}
@@ -389,6 +428,11 @@ func SaveSnapshot(ctx context.Context, db *sql.DB, expected *int64, raw json.Raw
 			}
 		} else {
 			changed = true
+		}
+	}
+	if session != nil {
+		if err = session(ctx, conn); err != nil {
+			return 0, err
 		}
 	}
 	if !changed {
