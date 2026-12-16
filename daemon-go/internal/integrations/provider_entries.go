@@ -96,7 +96,7 @@ func ProviderFileEntries(snapshot []byte, provider, proxyAddress, token string, 
 			}
 		}
 	}
-	acp := slices.Contains([]string{"cursor", "devin", "droid", "fx", "grok", "kimi"}, provider)
+	acp := slices.Contains(acpProviders, provider)
 	for _, server := range settings.Servers {
 		if !slices.Contains(server.Providers, provider) {
 			continue
