@@ -272,6 +272,44 @@ func TestSessionListSaveMatchesRust(t *testing.T) {
 			t.Errorf("full save %s: Rust=%v Go=%v", key, actual, want)
 		}
 	}
+	send("00000000-0000-4000-8000-000000000016", map[string]any{"type": "setTaskView", "detail": false, "generation": 1})
+	filtered := cloneSession(rust)
+	filtered["messages"] = json.RawMessage(`[]`)
+	filtered["updated_at"] = json.RawMessage(`26`)
+	prepared, accepted, err = reconcileSessionSaveMetadata(rust, filtered)
+	if err != nil || !accepted {
+		t.Fatalf("task-view metadata reconciliation: %v %v", accepted, err)
+	}
+	expected, err = preserveTaskViewSave(rust, prepared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected, err = preserveDaemonQueueFull(rust, expected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload = send("00000000-0000-4000-8000-000000000017", map[string]any{"type": "saveTaskState", "projects": []any{}, "liveSessionIds": []any{}, "sessions": []any{filtered}})
+	rows = payload["sessions"].([]any)
+	if len(rows) != 1 {
+		t.Fatalf("task-view save: %+v", payload)
+	}
+	rustData, _ = json.Marshal(rows[0])
+	rust = nil
+	if err := json.Unmarshal(rustData, &rust); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"messages", "turns", "status", "updated_at", "queued_messages"} {
+		var actual, want any
+		if err := json.Unmarshal(rust[key], &actual); err != nil {
+			t.Fatalf("Rust task-view %s: %v", key, err)
+		}
+		if err := json.Unmarshal(expected[key], &want); err != nil {
+			t.Fatalf("Go task-view %s: %v", key, err)
+		}
+		if !reflect.DeepEqual(actual, want) {
+			t.Errorf("task-view %s: Rust=%v Go=%v", key, actual, want)
+		}
+	}
 	managedMarker := sessionListProjection(rust)
 	managedMarker["boss_managed"] = json.RawMessage(`true`)
 	managedMarker["updated_at"] = json.RawMessage(`30`)
