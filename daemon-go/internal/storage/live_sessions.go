@@ -16,14 +16,15 @@ type sessionFields = map[string]json.RawMessage
 // LiveSessions coordinates experimental in-memory session hydration. It does
 // not yet provide the complete daemon catalog, persistence, or Boss behavior.
 type LiveSessions struct {
-	mu       sync.Mutex
-	writeMu  sync.Mutex
-	db       *sql.DB
-	updates  map[string]*liveUpdate
-	sessions map[string]sessionFields
-	order    []string
-	projects []Project
-	read     func(context.Context, sessionFields) (sessionFields, error)
+	mu                sync.Mutex
+	writeMu           sync.Mutex
+	removalInProgress bool
+	db                *sql.DB
+	updates           map[string]*liveUpdate
+	sessions          map[string]sessionFields
+	order             []string
+	projects          []Project
+	read              func(context.Context, sessionFields) (sessionFields, error)
 }
 
 // NewLiveSessions uses a fresh database connection for each hydration, keeping
@@ -156,6 +157,9 @@ func (s *LiveSessions) Hydrate(ctx context.Context, id string) (map[string]json.
 		return cloneSession(snapshot), nil
 	}
 	if !sessionDetailLoaded(current) && sessionDetailLoaded(snapshot) {
+		if track := s.updates[id]; track != nil && track.reserved {
+			return nil, ErrSessionWriteConflict
+		}
 		var messages []map[string]any
 		decoder := json.NewDecoder(bytes.NewReader(snapshot["messages"]))
 		decoder.UseNumber()

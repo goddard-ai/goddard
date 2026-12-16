@@ -272,6 +272,9 @@ func (s *LiveSessions) StageSessionUpdates(changes []LiveSessionChange) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.removalInProgress {
+		return ErrSessionWriteConflict
+	}
 	for _, item := range items {
 		track := s.updates[item.id]
 		if track != item.track || track.reserved || track.version != item.version || track.baseline.digest != item.baseline.digest || !reflect.DeepEqual(s.sessions[item.id], item.change.Expected) {
@@ -400,6 +403,10 @@ func (s *LiveSessions) ApplySessionChanges(ctx context.Context, changes []LiveSe
 // applySessionChanges runs an optional transaction participant before commit;
 // it must not mutate session rows, publish effects or acquire the live-session locks.
 func (s *LiveSessions) applySessionChanges(ctx context.Context, changes []LiveSessionChange, removals []map[string]json.RawMessage, beforeCommit func(context.Context, *sql.Conn) error) error {
+	return s.applySessionChangesWithTree(ctx, changes, removals, beforeCommit, "")
+}
+
+func (s *LiveSessions) applySessionChangesWithTree(ctx context.Context, changes []LiveSessionChange, removals []map[string]json.RawMessage, beforeCommit func(context.Context, *sql.Conn) error, removalRoot string) error {
 	type item struct {
 		id       string
 		change   LiveSessionChange
@@ -447,6 +454,19 @@ func (s *LiveSessions) applySessionChanges(ctx context.Context, changes []LiveSe
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	s.mu.Lock()
+	if removalRoot != "" {
+		current := s.sessionTreeLocked(removalRoot)
+		if len(current) != len(removals) {
+			s.mu.Unlock()
+			return ErrSessionWriteConflict
+		}
+		for _, id := range current {
+			if !seen[id] {
+				s.mu.Unlock()
+				return ErrSessionWriteConflict
+			}
+		}
+	}
 	for i := range items {
 		v := &items[i]
 		v.track = s.updates[v.id]
@@ -459,10 +479,16 @@ func (s *LiveSessions) applySessionChanges(ctx context.Context, changes []LiveSe
 	for _, v := range items {
 		v.track.reserved = true
 	}
+	if removalRoot != "" {
+		s.removalInProgress = true
+	}
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		if removalRoot != "" {
+			s.removalInProgress = false
+		}
 		for _, v := range items {
 			v.track.reserved = false
 		}
