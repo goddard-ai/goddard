@@ -120,3 +120,95 @@ func TestHubConcurrentSubscribeHasNoReplayLiveGap(t *testing.T) {
 		}
 	}
 }
+
+func TestHubTerminalOwnershipAndTargetedEvents(t *testing.T) {
+	hub, err := NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub.BeginRuntime("terminal", "runtime")
+	first, _ := hub.Subscribe(Admission{}, "")
+	second, _ := hub.Subscribe(Admission{}, "")
+	if !hub.ClaimTerminal("terminal", "runtime", first, []byte("secret")) {
+		t.Fatal("claim failed")
+	}
+	if tail := <-first.Events; tail.Event.Kind != "terminalOutput" || string(tail.Event.Payload) != `{"data":"c2VjcmV0"}` || tail.Sequence != 1 {
+		t.Fatalf("tail: %+v", tail)
+	}
+	select {
+	case event := <-second.Events:
+		t.Fatalf("tail reached other client: %+v", event)
+	default:
+	}
+	hub.Emit("terminal", "runtime", DriverEvent{Kind: "terminalOutput", Payload: json.RawMessage(`{"data":"eA=="}`)}, false)
+	if event := <-first.Events; event.Sequence != 2 {
+		t.Fatalf("event: %+v", event)
+	}
+	select {
+	case event := <-second.Events:
+		t.Fatalf("private output leaked: %+v", event)
+	default:
+	}
+	if !hub.ClaimTerminal("terminal", "runtime", second, nil) {
+		t.Fatal("reclaim failed")
+	}
+	hub.Emit("terminal", "runtime", DriverEvent{Kind: "terminalOutput", Payload: json.RawMessage(`null`)}, false)
+	if event := <-second.Events; event.Sequence != 3 {
+		t.Fatalf("reclaimed event: %+v", event)
+	}
+	select {
+	case event := <-first.Events:
+		t.Fatalf("old owner received event: %+v", event)
+	default:
+	}
+	if !hub.EmitTo("terminal", "runtime", DriverEvent{Kind: "privateIntent", Payload: json.RawMessage(`null`)}, first) {
+		t.Fatal("target delivery failed")
+	}
+	if event := <-first.Events; event.Sequence != 4 {
+		t.Fatalf("target: %+v", event)
+	}
+	replay, _ := hub.Subscribe(Admission{}, "terminal")
+	select {
+	case event := <-replay.Events:
+		t.Fatalf("private data replayed: %+v", event)
+	default:
+	}
+	hub.Unsubscribe(second)
+	hub.Emit("terminal", "runtime", DriverEvent{Kind: "afterDisconnect", Payload: json.RawMessage(`null`)}, false)
+	if event := <-first.Events; event.Sequence != 5 {
+		t.Fatalf("ownership not released: %+v", event)
+	}
+	if hub.EmitTo("terminal", "runtime", DriverEvent{Kind: "lost"}, second) {
+		t.Fatal("delivered to disconnected subscriber")
+	}
+}
+
+func TestHubTerminalOwnerOverflowReleasesOwnership(t *testing.T) {
+	hub, err := NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub.BeginRuntime("s", "r")
+	slow, _ := hub.Subscribe(Admission{}, "")
+	other, _ := hub.Subscribe(Admission{}, "")
+	if !hub.ClaimTerminal("s", "r", slow, nil) {
+		t.Fatal("claim failed")
+	}
+	for i := 0; i <= maxSubscriberMessages; i++ {
+		hub.Emit("s", "r", DriverEvent{Kind: "output"}, false)
+	}
+	select {
+	case <-slow.Kicked:
+	default:
+		t.Fatal("owner not kicked")
+	}
+	hub.Emit("s", "r", DriverEvent{Kind: "after"}, false)
+	select {
+	case event := <-other.Events:
+		if event.Event.Kind != "after" {
+			t.Fatalf("%+v", event)
+		}
+	default:
+		t.Fatal("ownership was not released")
+	}
+}

@@ -2,6 +2,7 @@ package transport
 
 import (
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -43,15 +44,16 @@ type hubSubscriber struct {
 }
 
 // Hub owns replay journals and bounded live-event subscriptions. Task-view
-// projection and terminal ownership are not yet implemented by this type.
+// projection and external feeds are not yet implemented by this type.
 type Hub struct {
-	mu          sync.Mutex
-	epoch       string
-	nextID      uint64
-	active      map[string]string
-	sequences   map[eventKey]uint64
-	journals    map[eventKey]*replayJournal
-	subscribers map[uint64]*hubSubscriber
+	mu             sync.Mutex
+	epoch          string
+	nextID         uint64
+	active         map[string]string
+	sequences      map[eventKey]uint64
+	journals       map[eventKey]*replayJournal
+	subscribers    map[uint64]*hubSubscriber
+	terminalOwners map[string]uint64
 }
 
 func NewHub() (*Hub, error) {
@@ -63,7 +65,7 @@ func NewHub() (*Hub, error) {
 	b[8] = (b[8] & 0x3f) | 0x80
 	v := hex.EncodeToString(b[:])
 	epoch := v[:8] + "-" + v[8:12] + "-" + v[12:16] + "-" + v[16:20] + "-" + v[20:]
-	return &Hub{epoch: epoch, active: make(map[string]string), sequences: make(map[eventKey]uint64), journals: make(map[eventKey]*replayJournal), subscribers: make(map[uint64]*hubSubscriber)}, nil
+	return &Hub{epoch: epoch, active: make(map[string]string), sequences: make(map[eventKey]uint64), journals: make(map[eventKey]*replayJournal), subscribers: make(map[uint64]*hubSubscriber), terminalOwners: make(map[string]uint64)}, nil
 }
 
 func (h *Hub) BeginRuntime(session, runtime string) {
@@ -115,13 +117,7 @@ func (h *Hub) emitLocked(session, runtime string, event DriverEvent, replayable 
 		return
 	}
 	key := eventKey{session, runtime}
-	sequence := h.sequences[key]
-	if sequence < math.MaxUint64 {
-		sequence++
-	}
-	h.sequences[key] = sequence
-	event.Payload = append(json.RawMessage(nil), event.Payload...)
-	item := SequencedEvent{SessionID: session, RuntimeID: runtime, Epoch: h.epoch, Sequence: sequence, Event: event}
+	item := h.sequenceEvent(key, event)
 	if replayable {
 		stored := item
 		stored.Event.Payload = withoutSnapshot(item.Event.Payload)
@@ -137,18 +133,93 @@ func (h *Hub) emitLocked(session, runtime string, event DriverEvent, replayable 
 			journal.start = (journal.start + 1) % maxReplayEvents
 		}
 	}
-	for id, sub := range h.subscribers {
-		if sub.filter != "" && sub.filter != session {
-			continue
-		}
-		select {
-		case sub.events <- item:
-		default:
-			delete(h.subscribers, id)
-			close(sub.kicked)
+	if owner, ok := h.terminalOwners[session]; ok {
+		h.deliver(owner, item)
+	} else {
+		for id := range h.subscribers {
+			h.deliver(id, item)
 		}
 	}
 }
+
+// sequenceEvent must be called with the hub lock held.
+func (h *Hub) sequenceEvent(key eventKey, event DriverEvent) SequencedEvent {
+	sequence := h.sequences[key]
+	if sequence < math.MaxUint64 {
+		sequence++
+	}
+	h.sequences[key] = sequence
+	event.Payload = append(json.RawMessage(nil), event.Payload...)
+	return SequencedEvent{SessionID: key.session, RuntimeID: key.runtime, Epoch: h.epoch, Sequence: sequence, Event: event}
+}
+
+func (h *Hub) removeSubscriber(id uint64) {
+	delete(h.subscribers, id)
+	for session, owner := range h.terminalOwners {
+		if owner == id {
+			delete(h.terminalOwners, session)
+		}
+	}
+}
+
+func (h *Hub) deliver(id uint64, item SequencedEvent) {
+	sub, ok := h.subscribers[id]
+	if !ok || (sub.filter != "" && sub.filter != item.SessionID) {
+		return
+	}
+	select {
+	case sub.events <- item:
+	default:
+		h.removeSubscriber(id)
+		close(sub.kicked)
+	}
+}
+
+// EmitTo delivers a live-only event to one connection, consuming a sequence
+// without adding it to the replay journal. False lets the caller fall back.
+func (h *Hub) EmitTo(session, runtime string, event DriverEvent, target *Subscription) bool {
+	if target == nil || target.owner != h {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if active, ok := h.active[session]; !ok || active != runtime {
+		return false
+	}
+	if _, ok := h.subscribers[target.id]; !ok {
+		return false
+	}
+	h.deliver(target.id, h.sequenceEvent(eventKey{session, runtime}, event))
+	return true
+}
+
+// ClaimTerminal routes the session's live events to the claiming subscriber.
+// The retained PTY tail is sent only to that subscriber and never journaled.
+func (h *Hub) ClaimTerminal(session, runtime string, target *Subscription, tail []byte) bool {
+	if target == nil || target.owner != h {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, ok := h.subscribers[target.id]; !ok {
+		return false
+	}
+	h.terminalOwners[session] = target.id
+	if len(tail) > 0 {
+		payload, _ := json.Marshal(struct {
+			Data string `json:"data"`
+		}{base64.StdEncoding.EncodeToString(tail)})
+		h.deliver(target.id, h.sequenceEvent(eventKey{session, runtime}, DriverEvent{Kind: "terminalOutput", Payload: payload}))
+	}
+	return true
+}
+
+func (h *Hub) ReleaseTerminal(session string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.terminalOwners, session)
+}
+
 func withoutSnapshot(raw json.RawMessage) json.RawMessage {
 	var obj map[string]json.RawMessage
 	if json.Unmarshal(raw, &obj) != nil || obj == nil {
@@ -210,5 +281,5 @@ func (h *Hub) Unsubscribe(subscription *Subscription) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	delete(h.subscribers, subscription.id)
+	h.removeSubscriber(subscription.id)
 }
