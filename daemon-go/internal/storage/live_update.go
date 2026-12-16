@@ -609,9 +609,15 @@ func (s *LiveSessions) applySessionChangesWithTree(ctx context.Context, changes 
 		return err
 	}
 	s.mu.Lock()
+	if removalRoot != "" {
+		s.removed[removalRoot] = struct{}{}
+	}
 	removed := make(map[string]bool, len(removals))
 	for _, v := range items {
 		if v.remove {
+			if removalRoot != "" {
+				s.removed[v.id] = struct{}{}
+			}
 			delete(s.sessions, v.id)
 			delete(s.updates, v.id)
 			removed[v.id] = true

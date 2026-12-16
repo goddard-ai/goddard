@@ -8,6 +8,9 @@ import (
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
+// ErrSessionRemoved fences stale task snapshots for this daemon lifetime.
+var ErrSessionRemoved = errors.New("session has been removed")
+
 // SessionRemoval is an optimistic snapshot of a task and its descendant side
 // chats. The lifecycle owner must fence runtimes and service cleanup before
 // committing it. The transaction does not remove projectless projects.
@@ -26,9 +29,20 @@ func (p *SessionRemoval) IDs() []string {
 	return result
 }
 
-// sessionTreeLocked walks each live row once per level in catalog order. A
-// visited set prevents malformed cyclic relationships from hanging removal.
+// sessionTreeLocked indexes the current catalog once, preserving sibling order.
+// A visited set prevents malformed cyclic relationships from hanging removal.
 func (s *LiveSessions) sessionTreeLocked(root string) []string {
+	children := make(map[string][]string)
+	for _, id := range s.order {
+		var parent string
+		if json.Unmarshal(s.sessions[id]["side_chat_of"], &parent) != nil {
+			continue
+		}
+		parent, err := wireuuid.Normalize(parent)
+		if err == nil {
+			children[parent] = append(children[parent], id)
+		}
+	}
 	queue := []string{root}
 	result := []string{}
 	seen := map[string]bool{root: true}
@@ -36,16 +50,8 @@ func (s *LiveSessions) sessionTreeLocked(root string) []string {
 		if s.sessions[queue[i]] != nil {
 			result = append(result, queue[i])
 		}
-		for _, id := range s.order {
-			if seen[id] {
-				continue
-			}
-			var parent string
-			if json.Unmarshal(s.sessions[id]["side_chat_of"], &parent) != nil {
-				continue
-			}
-			parent, err := wireuuid.Normalize(parent)
-			if err == nil && parent == queue[i] {
+		for _, id := range children[queue[i]] {
+			if !seen[id] {
 				seen[id] = true
 				queue = append(queue, id)
 			}
@@ -101,7 +107,22 @@ func (s *LiveSessions) CommitSessionRemoval(ctx context.Context, plan *SessionRe
 		if len(s.sessionTreeLocked(plan.root)) != 0 {
 			return ErrSessionWriteConflict
 		}
+		s.removed[plan.root] = struct{}{}
 		return nil
 	}
 	return s.applySessionChangesWithTree(ctx, nil, plan.snapshots, nil, plan.root)
+}
+
+// SessionRemoved reports whether a task was removed during this process. The
+// SaveTaskState owner must make its filter and any insertion under the same
+// membership/write gate; this read alone does not make a later write atomic.
+func (s *LiveSessions) SessionRemoved(key string) (bool, error) {
+	id, err := wireuuid.Normalize(key)
+	if err != nil {
+		return false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, removed := s.removed[id]
+	return removed, nil
 }

@@ -89,6 +89,11 @@ func TestSessionRemovalAtomicTreeAndMembershipFence(t *testing.T) {
 			t.Fatalf("lost live row %s", id)
 		}
 	}
+	for _, id := range ids[:3] {
+		if removed, err := live.SessionRemoved(id); err != nil || removed {
+			t.Fatalf("failed deletion fenced %s: %v", id, err)
+		}
+	}
 	if _, err = conn.ExecContext(ctx, `DROP TRIGGER reject_child_delete`); err != nil {
 		t.Fatal(err)
 	}
@@ -123,11 +128,16 @@ func TestSessionRemovalAtomicTreeAndMembershipFence(t *testing.T) {
 		_, _ = conn.ExecContext(ctx, "ROLLBACK")
 		t.Fatalf("membership changed during deletion: %v", err)
 	}
+	stalePut := make(chan error, 1)
+	go func() { stalePut <- live.Put(plan.snapshots[0]) }()
 	if _, err = conn.ExecContext(ctx, "COMMIT"); err != nil {
 		t.Fatal(err)
 	}
 	if err = <-done; err != nil {
 		t.Fatal(err)
+	}
+	if err = <-stalePut; !errors.Is(err, ErrSessionRemoved) {
+		t.Fatalf("concurrent stale snapshot revived task: %v", err)
 	}
 	for i, id := range ids {
 		var n int
@@ -139,4 +149,28 @@ func TestSessionRemovalAtomicTreeAndMembershipFence(t *testing.T) {
 			t.Fatalf("live row %s: %v", id, err)
 		}
 	}
+	for _, snapshot := range plan.snapshots {
+		id, _ := sessionID(snapshot)
+		if removed, err := live.SessionRemoved(id); err != nil || !removed {
+			t.Fatalf("removed task %s not fenced: %v", id, err)
+		}
+		if err := live.Put(snapshot); !errors.Is(err, ErrSessionRemoved) {
+			t.Fatalf("stale snapshot revived %s: %v", id, err)
+		}
+	}
+	if removed, err := live.SessionRemoved(ids[3]); err != nil || removed {
+		t.Fatalf("sibling fenced: %v", err)
+	}
+	absent := "00000000-0000-4000-8000-000000000016"
+	missing, err := live.BeginSessionRemoval(ctx, absent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = live.CommitSessionRemoval(ctx, missing); err != nil {
+		t.Fatal(err)
+	}
+	if err = live.Put(sessionFields{"id": json.RawMessage(`"` + absent + `"`)}); !errors.Is(err, ErrSessionRemoved) {
+		t.Fatalf("missing task revived: %v", err)
+	}
+
 }
