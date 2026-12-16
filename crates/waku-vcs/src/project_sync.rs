@@ -109,6 +109,7 @@ mod tests {
         );
         git(&source, &["config", "user.email", "sync@example.com"]);
         git(&source, &["config", "user.name", "Sync Test"]);
+        git(&source, &["config", "core.autocrlf", "false"]);
         std::fs::write(source.join("file"), "base\n").unwrap();
         git(&source, &["add", "file"]);
         git(&source, &["commit", "-m", "base"]);
@@ -118,6 +119,7 @@ mod tests {
             &root.0,
             &["clone", remote.to_str().unwrap(), target.to_str().unwrap()],
         );
+        git(&target, &["config", "core.autocrlf", "false"]);
         std::fs::write(source.join("file"), "committed\n").unwrap();
         git(&source, &["commit", "-am", "next"]);
         std::fs::write(source.join("file"), "uncommitted\n").unwrap();
