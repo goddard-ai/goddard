@@ -72,8 +72,9 @@ func (m *StableRuntimeManager) reattachLocked(ctx context.Context, id, root, cre
 		return nil, err
 	}
 	row, err := LoadStableLink(ctx, conn, id)
+	var stopIntent *switchStopIntent
 	if err == nil {
-		err = ensureNoPendingSwitchStop(ctx, conn, id)
+		stopIntent, err = loadSwitchStop(ctx, conn, id)
 	}
 	_ = conn.Close()
 	if err != nil {
@@ -81,6 +82,9 @@ func (m *StableRuntimeManager) reattachLocked(ctx context.Context, id, root, cre
 	}
 	if row == nil || row.Status != "live" {
 		return nil, errors.New("stable runtime link needs reconciliation")
+	}
+	if stopIntent != nil && (stopIntent.Instance != row.RuntimeInstance || stopIntent.Session != row.RuntimeSessionID || stopIntent.Generation != row.Generation) {
+		return nil, errors.New("provider stop owner changed")
 	}
 	owner, err := m.controllers.Get(ctx, root, credential, hello)
 	if err != nil {
@@ -94,10 +98,34 @@ func (m *StableRuntimeManager) reattachLocked(ctx context.Context, id, root, cre
 	if err != nil {
 		return nil, err
 	}
+	if stopIntent != nil {
+		receipt, e := stream.Command(ctx, stopIntent.Command)
+		if e != nil {
+			_ = stream.Close()
+			return nil, e
+		}
+		if !switchStopDefinitivelyRefused(receipt, stopIntent.Command) {
+			_ = stream.Close()
+			return nil, errors.New("provider stop requires reconciliation")
+		}
+	}
 	attachment, err := m.live.reattachStableRuntime(ctx, stream, owner.Grant().Epoch, *row, true, opts)
 	if err != nil {
 		_ = stream.Close()
 		return nil, err
+	}
+	if stopIntent != nil {
+		m.live.writeMu.Lock()
+		conn, e := m.live.db.Conn(ctx)
+		if e == nil {
+			e = clearRefusedSwitchStop(ctx, conn, *row, *stopIntent)
+			_ = conn.Close()
+		}
+		m.live.writeMu.Unlock()
+		if e != nil {
+			_ = stream.Close()
+			return nil, e
+		}
 	}
 	if err = m.reconcileStableIntents(ctx, stream, *row); err != nil {
 		_ = stream.Close()

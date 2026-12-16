@@ -3,8 +3,76 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
+	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
+
+type switchStopIntent struct {
+	Command, Instance, Session string
+	Generation                 uint64
+}
+
+func loadSwitchStop(ctx context.Context, conn *sql.Conn, task string) (*switchStopIntent, error) {
+	var exists bool
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='go_stable_switch_stops')`).Scan(&exists); err != nil || !exists {
+		return nil, err
+	}
+	var intent switchStopIntent
+	err := conn.QueryRowContext(ctx, `SELECT command_id,runtime_instance,runtime_session_id,generation FROM go_stable_switch_stops WHERE task_id=?`, task).Scan(&intent.Command, &intent.Instance, &intent.Session, &intent.Generation)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range []*string{&intent.Command, &intent.Instance, &intent.Session} {
+		normalized, err := wireuuid.Normalize(*id)
+		if err != nil || normalized != *id {
+			return nil, errors.New("invalid provider stop identity")
+		}
+	}
+	return &intent, nil
+}
+
+// Only a definitive refusal proves this stop cannot later terminate the host.
+func switchStopDefinitivelyRefused(receipt *runtimeipc.CommandReceipt, command string) bool {
+	if receipt == nil || receipt.CommandID != command {
+		return false
+	}
+	fields, err := strictFields(receipt.Disposition, "state", "outcome", "code", "detail", "eventSequence")
+	if err != nil {
+		return false
+	}
+	switch jsonString(fields["state"]) {
+	case "rejected":
+		var detail string
+		return oneOf(jsonString(fields["code"]), "unknownSession", "generationMismatch", "fenced", "held", "providerRefused", "spawnFailed", "invalidAction", "requiresReplacement", "alreadyResolved", "unknownRequest", "interrupted", "capacity", "stale") && saveNonNull(fields["detail"]) && json.Unmarshal(fields["detail"], &detail) == nil
+	default:
+		return false
+	}
+}
+
+func clearRefusedSwitchStop(ctx context.Context, conn *sql.Conn, row StableLink, intent switchStopIntent) error {
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return err
+	}
+	defer conn.ExecContext(context.Background(), "ROLLBACK")
+	stored, err := LoadStableLink(ctx, conn, row.SessionID)
+	if err != nil {
+		return err
+	}
+	if stored == nil || *stored != row {
+		return ErrSessionWriteConflict
+	}
+	if err = deleteSwitchStop(ctx, conn, row, intent.Command); err != nil {
+		return err
+	}
+	_, err = conn.ExecContext(ctx, "COMMIT")
+	return err
+}
 
 // The original stop command is durable before host contact. A missing host
 // receipt never permits another command identity or a replacement provider.

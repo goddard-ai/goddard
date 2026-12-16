@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"testing"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
 )
 
 func TestPendingSwitchStopFencesReplacementAndKeepsOriginalIdentity(t *testing.T) {
@@ -49,5 +51,70 @@ func TestPendingSwitchStopFencesReplacementAndKeepsOriginalIdentity(t *testing.T
 	}
 	if err := insertStableConfigIntent(ctx, conn, other, command, 1, json.RawMessage(`{"op":"reconfigure","revision":1,"target":{"provider":"devin"}}`)); err == nil {
 		t.Fatal("configuration reused the stop command identity")
+	}
+}
+
+func TestSwitchStopRecoveryRequiresDefinitiveRefusalAndOriginalOwner(t *testing.T) {
+	const command = "00000000-0000-4000-8000-000000000004"
+	for _, tc := range []struct {
+		body     string
+		accepted bool
+	}{
+		{`{"state":"rejected","code":"invalidAction","detail":"no"}`, true},
+		{`{"state":"terminal","outcome":{"kind":"refused"}}`, false},
+		{`{"state":"terminal","outcome":{"kind":"completed"}}`, false},
+		{`{"state":"uncertain","stage":"outcomeUnknown"}`, false},
+		{`{"state":"rejected","code":"invalidAction"}`, false},
+		{`{"state":"terminal","outcome":{"kind":"refused"},"eventSequence":false}`, false},
+	} {
+		receipt := &runtimeipc.CommandReceipt{CommandID: command, Disposition: json.RawMessage(tc.body)}
+		if got := switchStopDefinitivelyRefused(receipt, command); got != tc.accepted {
+			t.Fatalf("%s: %v", tc.body, got)
+		}
+		receipt.CommandID = "00000000-0000-4000-8000-000000000099"
+		if switchStopDefinitivelyRefused(receipt, command) {
+			t.Fatal("foreign receipt accepted")
+		}
+	}
+	if switchStopDefinitivelyRefused(nil, command) {
+		t.Fatal("missing receipt accepted")
+	}
+	ctx := context.Background()
+	db, conn := sqliteConn(t, filepath.Join(t.TempDir(), "app.db"))
+	defer db.Close()
+	defer conn.Close()
+	if _, err := ApplyMigrations(ctx, conn, repositoryMigrations(t)); err != nil {
+		t.Fatal(err)
+	}
+	row := StableLink{SessionID: "00000000-0000-4000-8000-000000000001", Namespace: "test", RuntimeSessionID: "00000000-0000-4000-8000-000000000002", RuntimeInstance: "00000000-0000-4000-8000-000000000003", Generation: 1, Status: "live"}
+	if err := SaveStableLink(ctx, conn, row); err != nil {
+		t.Fatal(err)
+	}
+	if err := insertSwitchStop(ctx, conn, row, command); err != nil {
+		t.Fatal(err)
+	}
+	intent, err := loadSwitchStop(ctx, conn, row.SessionID)
+	if err != nil || intent == nil || intent.Command != command {
+		t.Fatalf("intent=%+v err=%v", intent, err)
+	}
+	replacement := row
+	replacement.Generation++
+	if err = SaveStableLink(ctx, conn, replacement); err != nil {
+		t.Fatal(err)
+	}
+	if err = clearRefusedSwitchStop(ctx, conn, row, *intent); err == nil {
+		t.Fatal("stale owner cleared stop")
+	}
+	if err = ensureNoPendingSwitchStop(ctx, conn, row.SessionID); err == nil {
+		t.Fatal("stale owner removed stop fence")
+	}
+	if err = SaveStableLink(ctx, conn, row); err != nil {
+		t.Fatal(err)
+	}
+	if err = clearRefusedSwitchStop(ctx, conn, row, *intent); err != nil {
+		t.Fatal(err)
+	}
+	if err = ensureNoPendingSwitchStop(ctx, conn, row.SessionID); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -482,6 +482,58 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 	if applied, err := second.ConfirmStableOptions(ctx, ctx, StableSessionOptions{Mode: "ask", Model: &model}, func() (string, error) { t.Fatal("resent confirmed settings"); return "", nil }, nil); err != nil || !applied {
 		t.Fatalf("cached reattachment settings: applied=%v err=%v", applied, err)
 	}
+	// Recover a saved stop rejection by querying its original identity against
+	// the same host. An invalid generation produces a real host rejection while
+	// leaving the recorded provider live.
+	stopRow, err := LoadStableLink(ctx, conn, columns.ID)
+	if err != nil || stopRow == nil {
+		t.Fatalf("stop recovery link: %+v %v", stopRow, err)
+	}
+	const missingStop = "10000000-0000-4000-8000-000000000096"
+	if err = insertSwitchStop(ctx, conn, *stopRow, missingStop); err != nil {
+		t.Fatal(err)
+	}
+	if err = second.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = manager.Reattach(ctx, columns.ID, root, identity.Controller, runtimeipc.CurrentHello()); err == nil {
+		t.Fatal("missing stop receipt allowed reattachment")
+	}
+	probe, err := owner.OpenStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	missingReceipt, err := probe.Command(ctx, missingStop)
+	_ = probe.Close()
+	if err != nil || missingReceipt != nil {
+		t.Fatalf("recovery resent missing stop: %+v %v", missingReceipt, err)
+	}
+	if err = deleteSwitchStop(ctx, conn, *stopRow, missingStop); err != nil {
+		t.Fatal(err)
+	} // Isolated fixture cleanup only.
+	second, err = manager.Reattach(ctx, columns.ID, root, identity.Controller, runtimeipc.CurrentHello())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const rejectedStop = "20000000-0000-4000-8000-000000000095"
+	if err = insertSwitchStop(ctx, conn, *stopRow, rejectedStop); err != nil {
+		t.Fatal(err)
+	}
+	wrongRef := &runtimeipc.SessionRef{SessionID: stopRow.RuntimeSessionID, Generation: stopRow.Generation + 1}
+	rejectedStopReceipt, err := owner.Execute(ctx, rejectedStop, wrongRef, json.RawMessage(`{"op":"stopSession"}`))
+	if err != nil || !strings.Contains(string(rejectedStopReceipt.Disposition), `"state":"rejected"`) {
+		t.Fatalf("stop rejection: %s %v", rejectedStopReceipt.Disposition, err)
+	}
+	if err = second.Close(); err != nil {
+		t.Fatal(err)
+	}
+	second, err = manager.Reattach(ctx, columns.ID, root, identity.Controller, runtimeipc.CurrentHello())
+	if err != nil {
+		t.Fatalf("reattach after rejected stop: %v", err)
+	}
+	if err = ensureNoPendingSwitchStop(ctx, conn, columns.ID); err != nil {
+		t.Fatalf("rejected stop was not cleared: %v", err)
+	}
 	if err = second.Close(); err != nil {
 		t.Fatal(err)
 	}
