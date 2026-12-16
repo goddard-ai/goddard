@@ -172,6 +172,7 @@ Changes specific to the mobile app are in
 - SSH hosts detect unresponsive connections and preserve working tunnels during recovery. Prompts waiting for a remote are saved locally and recover to Drafts after an app restart; authentication failures restore the composer.
 - Opening a desktop task no longer waits for unrelated background task loads to free a slot.
 - Fixed tasks briefly (or indefinitely, on failure) falling back to the loading state after opening, where a control-only task view snapshot could wipe the loaded transcript; tasks deleted elsewhere now leave the list instead of loading forever.
+- Fixed occasional failures when multiple tasks save the same screenshot on Windows.
 
 ## [0.18.0]
 
