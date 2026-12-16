@@ -1,0 +1,309 @@
+package storage
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
+	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
+)
+
+// StableAdmissionOptions describes the qualified launch boundary. Unsupported
+// product features must be declared by the caller and are refused until their
+// runtime ownership paths are ported.
+type StableAdmissionOptions struct {
+	Provider, Mode, CWD, Binary                                                   string
+	ProviderCursor, Sandbox, ComputerUse, MCPServers, Subagents, Agent, Ephemeral bool
+}
+
+func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.RawMessage, columns SessionColumns) (json.RawMessage, error) {
+	if opts.Provider != columns.Provider || opts.Mode != jsonString(session["runtime_mode"]) {
+		return nil, errors.New("stable runtime launch does not match the task")
+	}
+	if opts.ProviderCursor || opts.Sandbox || opts.ComputerUse || opts.MCPServers || opts.Subagents || opts.Agent || opts.Ephemeral || metadataBool(session, "sandboxed") || metadataBool(session, "incognito") || metadataBool(session, "boss_managed") {
+		return nil, errors.New("stable runtime launch feature is not yet supported")
+	}
+	for _, name := range []string{"provider_cursor", "agent_preset", "service_tier", "context_window", "pending_provider_context"} {
+		if raw := bytes.TrimSpace(session[name]); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
+			return nil, errors.New("stable runtime launch feature is not yet supported")
+		}
+	}
+	if opts.CWD == "" {
+		return nil, errors.New("stable runtime working directory is required")
+	}
+	var launch map[string]any
+	switch opts.Provider {
+	case "devin":
+		if opts.Mode != "ask" {
+			return nil, errors.New("stable Devin requires supervised mode")
+		}
+		launch = map[string]any{"cwd": opts.CWD}
+	case "codex":
+		if opts.Binary == "" {
+			return nil, errors.New("stable Codex binary is required")
+		}
+		var approval, sandbox string
+		switch opts.Mode {
+		case "ask":
+			approval, sandbox = "untrusted", "read-only"
+		case "autoAcceptEdits":
+			approval, sandbox = "on-request", "workspace-write"
+		case "fullAccess":
+			approval, sandbox = "never", "danger-full-access"
+		default:
+			return nil, errors.New("stable Codex permission mode is not supported")
+		}
+		launch = map[string]any{"binary": opts.Binary, "cwd": opts.CWD, "approvalPolicy": approval, "sandbox": sandbox}
+	default:
+		return nil, errors.New("stable provider is not supported")
+	}
+	return json.Marshal(launch)
+}
+
+// Admit creates a provider only for an already saved, started task. The caller
+// supplies a unique attempt ID, used for both runtime session and command.
+// Before contacting the host it writes an existing-schema applying fence; any
+// ambiguous failure leaves that fence for explicit reconciliation. The manager
+// does not yet support agent ingress, Boss tasks or other runtime owners.
+func (m *StableRuntimeManager) Admit(ctx context.Context, taskID, attemptID, root, credential string, hello runtimeipc.ClientHello, opts StableAdmissionOptions, now uint64) (*ManagedStableAttachment, error) {
+	if m == nil || m.live == nil || m.live.db == nil || m.controllers == nil {
+		return nil, errors.New("stable runtime manager is not initialized")
+	}
+	id, err := wireuuid.Normalize(taskID)
+	if err != nil {
+		return nil, err
+	}
+	attempt, err := wireuuid.Normalize(attemptID)
+	if err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.attachments[id] != nil {
+		return nil, errors.New("stable runtime task is already attached")
+	}
+	if _, _, err = m.live.BeginSessionUpdate(ctx, id); err != nil {
+		return nil, err
+	}
+	if err = m.live.FlushSession(ctx, id); err != nil {
+		return nil, err
+	}
+	m.live.writeMu.Lock()
+	m.live.mu.Lock()
+	track := m.live.updates[id]
+	if track == nil || track.reserved || track.dirty || track.cold || track.missingDetail || track.ephemeral || track.baseline == nil {
+		m.live.mu.Unlock()
+		m.live.writeMu.Unlock()
+		return nil, ErrSessionWriteConflict
+	}
+	track.reserved = true
+	snapshot, columns, baseline := cloneSession(m.live.sessions[id]), cloneColumns(track.columns), *track.baseline
+	m.live.mu.Unlock()
+	locked := true
+	release := func() {
+		if locked {
+			m.live.mu.Lock()
+			track.reserved = false
+			m.live.mu.Unlock()
+			m.live.writeMu.Unlock()
+			locked = false
+		}
+	}
+	defer release()
+	if !sessionDetailLoaded(snapshot) || !sessionStarted(snapshot) || columns.ArchivedAt != nil {
+		return nil, errors.New("stable runtime requires a saved active task")
+	}
+	launch, err := stableLaunchPayload(opts, snapshot, columns)
+	if err != nil {
+		return nil, err
+	}
+	check, err := m.live.db.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	prior, err := LoadStableLink(ctx, check, id)
+	_ = check.Close()
+	if err != nil {
+		return nil, err
+	}
+	if prior != nil {
+		return nil, errors.New("stable runtime link already exists")
+	}
+	owner, err := m.controllers.Get(ctx, root, credential, hello)
+	if err != nil {
+		return nil, err
+	}
+	stream, err := owner.OpenStream(ctx)
+	if err != nil {
+		return nil, err
+	}
+	inventory, err := stream.Reconcile(ctx, owner.Grant().Epoch)
+	if err != nil {
+		_ = stream.Close()
+		return nil, err
+	}
+	namespace, instance := owner.Identity()
+	if err = validateAdmissionInventory(inventory, owner.Grant().Epoch, instance, attempt); err != nil {
+		_ = stream.Close()
+		return nil, err
+	}
+	priorCommand, err := stream.Command(ctx, attempt)
+	_ = stream.Close()
+	if err != nil {
+		return nil, err
+	}
+	if priorCommand != nil {
+		return nil, errors.New("runtime admission identity was already used")
+	}
+	row := StableLink{SessionID: id, Namespace: namespace, RuntimeSessionID: attempt, RuntimeInstance: instance, Generation: 1, Status: "applying", UpdatedAt: now}
+	conn, err := m.live.db.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err = insertStableAdmissionFence(ctx, conn, row, &baseline); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	requested := map[string]any{"provider": opts.Provider, "options": nil}
+	if columns.Model != nil {
+		requested["model"] = *columns.Model
+	}
+	if columns.ReasoningEffort != nil {
+		requested["effort"] = *columns.ReasoningEffort
+	}
+	action, err := json.Marshal(map[string]any{"op": "admitSession", "sessionId": attempt, "adapter": opts.Provider, "launch": launch, "requested": requested})
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	receipt, err := owner.Execute(ctx, attempt, nil, action)
+	if err != nil {
+		_ = conn.Close()
+		return nil, errors.New("runtime admission outcome requires reconciliation")
+	}
+	var disposition struct {
+		State   string `json:"state"`
+		Outcome struct {
+			Kind string `json:"kind"`
+		} `json:"outcome"`
+	}
+	if json.Unmarshal(receipt.Disposition, &disposition) != nil {
+		_ = conn.Close()
+		return nil, errors.New("runtime admission outcome requires reconciliation")
+	}
+	if disposition.State == "rejected" {
+		if err = clearStableAdmissionFence(ctx, conn, row); err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
+		_ = conn.Close()
+		return nil, errors.New("runtime admission was rejected")
+	}
+	if disposition.State != "terminal" || disposition.Outcome.Kind != "completed" {
+		_ = conn.Close()
+		return nil, errors.New("runtime admission outcome requires reconciliation")
+	}
+	if err = updateStableLink(ctx, conn, row, "live", 0); err != nil {
+		_ = conn.Close()
+		return nil, errors.New("runtime admission link requires reconciliation")
+	}
+	_ = conn.Close()
+	row.Status = "live"
+	release()
+	stream, err = owner.OpenStream(ctx)
+	if err != nil {
+		return nil, err
+	}
+	attachment, err := m.live.ReattachStableRuntime(ctx, stream, owner.Grant().Epoch, row)
+	if err != nil {
+		_ = stream.Close()
+		return nil, err
+	}
+	handle := &ManagedStableAttachment{manager: m, taskID: id, stream: stream, attachment: attachment}
+	m.attachments[id] = handle
+	return handle, nil
+}
+
+func insertStableAdmissionFence(ctx context.Context, conn *sql.Conn, row StableLink, baseline *SessionWriteBaseline) error {
+	row, err := row.normalized()
+	if err != nil {
+		return err
+	}
+	if _, err = conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return err
+	}
+	defer conn.ExecContext(context.Background(), "ROLLBACK")
+	current, err := sessionBaselineInTransaction(ctx, conn, row.SessionID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrSessionWriteConflict
+	}
+	if err != nil {
+		return err
+	}
+	if current.digest != baseline.digest {
+		return ErrSessionWriteConflict
+	}
+	var owners int
+	err = conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM stable_runtime_links WHERE namespace=? AND runtime_instance=? AND runtime_session_id=?`, row.Namespace, row.RuntimeInstance, row.RuntimeSessionID).Scan(&owners)
+	if err != nil {
+		return err
+	}
+	if owners != 0 {
+		return errors.New("runtime admission identity already belongs to another task")
+	}
+	_, err = conn.ExecContext(ctx, `INSERT INTO stable_runtime_links(session_id,namespace,runtime_session_id,runtime_instance,generation,applied_seq,status,updated_at) VALUES(?,?,?,?,?,?,?,?)`, row.SessionID, row.Namespace, row.RuntimeSessionID, row.RuntimeInstance, int64(row.Generation), int64(row.AppliedSeq), row.Status, int64(row.UpdatedAt))
+	if err != nil {
+		return err
+	}
+	_, err = conn.ExecContext(ctx, "COMMIT")
+	return err
+}
+
+func clearStableAdmissionFence(ctx context.Context, conn *sql.Conn, row StableLink) error {
+	res, err := conn.ExecContext(ctx, `DELETE FROM stable_runtime_links WHERE session_id=? AND namespace=? AND runtime_session_id=? AND runtime_instance=? AND generation=? AND applied_seq=? AND status=?`, row.SessionID, row.Namespace, row.RuntimeSessionID, row.RuntimeInstance, int64(row.Generation), int64(row.AppliedSeq), row.Status)
+	if err != nil {
+		return err
+	}
+	count, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if count != 1 {
+		return errors.New("runtime admission link changed")
+	}
+	return nil
+}
+
+func validateAdmissionInventory(raw json.RawMessage, epoch uint64, instance, attempt string) error {
+	fields, err := strictFields(raw, "runtimeInstance", "epoch", "sessions")
+	if err != nil {
+		return errors.New("invalid runtime inventory")
+	}
+	actual, err := wireuuid.Normalize(jsonString(fields["runtimeInstance"]))
+	var gotEpoch *uint64
+	var sessions []json.RawMessage
+	if err != nil || actual != instance || json.Unmarshal(fields["epoch"], &gotEpoch) != nil || gotEpoch == nil || *gotEpoch != epoch || json.Unmarshal(fields["sessions"], &sessions) != nil || sessions == nil {
+		return errors.New("invalid runtime inventory")
+	}
+	for _, rawSession := range sessions {
+		entry, err := strictFields(rawSession, "session")
+		if err != nil {
+			return errors.New("invalid runtime inventory session")
+		}
+		sref, err := strictFields(entry["session"], "sessionId")
+		if err != nil {
+			return errors.New("invalid runtime inventory session")
+		}
+		session, err := wireuuid.Normalize(jsonString(sref["sessionId"]))
+		if err != nil {
+			return errors.New("invalid runtime inventory session")
+		}
+		if session == attempt {
+			return errors.New("runtime admission identity already exists")
+		}
+	}
+	return nil
+}

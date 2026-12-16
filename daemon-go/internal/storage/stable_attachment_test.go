@@ -159,21 +159,19 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	const runtimeSession = "10000000-0000-4000-8000-000000000010"
-	admit := json.RawMessage(`{"op":"admitSession","sessionId":"` + runtimeSession + `","adapter":"devin","launch":null,"requested":{"options":null}}`)
-	admission, err := owner.Execute(ctx, "10000000-0000-4000-8000-000000000011", nil, admit)
-	if err != nil || !strings.Contains(string(admission.Disposition), `"state":"terminal"`) {
-		t.Fatalf("devin fixture admission: %s %v", admission.Disposition, err)
-	}
 	db, conn := sqliteConn(t, filepath.Join(t.TempDir(), "app.db"))
 	if _, err = ApplyMigrations(ctx, conn, repositoryMigrations(t)); err != nil {
 		t.Fatal(err)
 	}
 	columns := SessionColumns{ID: "10000000-0000-4000-8000-000000000012", ProjectID: "10000000-0000-4000-8000-000000000013", Provider: "devin", Status: "working", Title: "task", CreatedAt: 1, UpdatedAt: 1}
+	configuration := `{"type":"configuration","configuration":{"provider":"devin","options":{"mode":"ask"}},"auto_route":false}`
+	columns.TaskConfiguration = &configuration
 	value, err := ProjectSession(columns)
 	if err != nil {
 		t.Fatal(err)
 	}
 	delete(value, "detail_loaded")
+	value["runtime_mode"] = "ask"
 	value["messages"] = []any{map[string]any{"id": "10000000-0000-4000-8000-000000000014", "role": "user", "content": "prompt", "created_at": 1, "streaming": false}}
 	value["turns"] = []any{map[string]any{"id": "10000000-0000-4000-8000-000000000015", "turn_count": 1, "status": "running", "started_at": 1}}
 	encoded, _ := json.Marshal(value)
@@ -200,14 +198,14 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 	if err = live.Put(skeleton); err != nil {
 		t.Fatal(err)
 	}
-	link := StableLink{SessionID: columns.ID, Namespace: hello.Namespace, RuntimeInstance: hello.RuntimeInstance, RuntimeSessionID: runtimeSession, Generation: 1, Status: "live", UpdatedAt: 1}
-	if err = SaveStableLink(ctx, conn, link); err != nil {
-		t.Fatal(err)
-	}
 	manager := NewStableRuntimeManager(live, registry)
-	first, err := manager.Reattach(ctx, columns.ID, root, identity.Controller, runtimeipc.CurrentHello())
+	first, err := manager.Admit(ctx, columns.ID, runtimeSession, root, identity.Controller, runtimeipc.CurrentHello(), StableAdmissionOptions{Provider: "devin", Mode: "ask", CWD: t.TempDir()}, 1)
 	if err != nil {
 		t.Fatal(err)
+	}
+	link, err := LoadStableLink(ctx, conn, columns.ID)
+	if err != nil || link == nil || link.RuntimeSessionID != runtimeSession || link.Status != "live" {
+		t.Fatalf("admitted runtime link: %+v %v", link, err)
 	}
 	if _, err = manager.Reattach(ctx, columns.ID, root, identity.Controller, runtimeipc.CurrentHello()); err == nil {
 		t.Fatal("duplicate attachment accepted")
@@ -242,6 +240,72 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 	}
 	if err = second.Close(); err != nil {
 		t.Fatal(err)
+	}
+	// Fail after the host admits a second task: the stored fence must remain.
+	columns.ID = "10000000-0000-4000-8000-000000000020"
+	value["id"] = columns.ID
+	value["messages"] = []any{map[string]any{"id": "10000000-0000-4000-8000-000000000021", "role": "user", "content": "prompt", "created_at": 1, "streaming": false}}
+	value["turns"] = []any{map[string]any{"id": "10000000-0000-4000-8000-000000000022", "turn_count": 1, "status": "running", "started_at": 1}}
+	encoded, _ = json.Marshal(value)
+	_ = json.Unmarshal(encoded, &fields)
+	initial, err = PrepareIndexedNewSessionWrite(columns, fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	if err = initial.Write(ctx, conn); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.ExecContext(ctx, "COMMIT"); err != nil {
+		t.Fatal(err)
+	}
+	projection, _ = ProjectSession(columns)
+	encoded, _ = json.Marshal(projection)
+	_ = json.Unmarshal(encoded, &skeleton)
+	if err = live.Put(skeleton); err != nil {
+		t.Fatal(err)
+	}
+	_, baseline, err := LoadSessionForUpdate(ctx, conn, skeleton)
+	if err != nil {
+		t.Fatal(err)
+	}
+	duplicate := StableLink{SessionID: columns.ID, Namespace: hello.Namespace, RuntimeInstance: hello.RuntimeInstance, RuntimeSessionID: runtimeSession, Generation: 1, Status: "applying", UpdatedAt: 3}
+	if err = insertStableAdmissionFence(ctx, conn, duplicate, baseline); err == nil {
+		t.Fatal("runtime identity was assigned to two tasks")
+	}
+	if _, err = conn.ExecContext(ctx, `CREATE TRIGGER reject_admission_promotion BEFORE UPDATE ON stable_runtime_links WHEN OLD.status='applying' AND NEW.status='live' BEGIN SELECT RAISE(ABORT,'injected promotion failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	failedAttempt := "10000000-0000-4000-8000-000000000023"
+	if _, err = manager.Admit(ctx, columns.ID, failedAttempt, root, identity.Controller, runtimeipc.CurrentHello(), StableAdmissionOptions{Provider: "devin", Mode: "ask", CWD: t.TempDir()}, 3); err == nil {
+		t.Fatal("admission promotion unexpectedly succeeded")
+	}
+	link, err = LoadStableLink(ctx, conn, columns.ID)
+	if err != nil || link == nil || link.Status != "applying" || link.RuntimeSessionID != failedAttempt {
+		t.Fatalf("admission fence lost: %+v %v", link, err)
+	}
+	foreign := *link
+	foreign.RuntimeSessionID = "10000000-0000-4000-8000-000000000099"
+	if err = clearStableAdmissionFence(ctx, conn, foreign); err == nil {
+		t.Fatal("foreign owner cleared admission fence")
+	}
+	link, err = LoadStableLink(ctx, conn, columns.ID)
+	if err != nil || link == nil || link.RuntimeSessionID != failedAttempt {
+		t.Fatalf("admission fence changed: %+v %v", link, err)
+	}
+	if _, err = manager.Reattach(ctx, columns.ID, root, identity.Controller, runtimeipc.CurrentHello()); err == nil {
+		t.Fatal("ambiguous admission was reattached automatically")
+	}
+	stream, err := owner.OpenStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inventory, err = stream.Reconcile(ctx, owner.Grant().Epoch)
+	_ = stream.Close()
+	if err != nil || !strings.Contains(string(inventory), failedAttempt) {
+		t.Fatalf("admitted provider missing after promotion failure: %v", err)
 	}
 }
 

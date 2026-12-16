@@ -11,7 +11,7 @@ import (
 
 // StableRuntimeManager owns local attachment lifetimes. All task lifecycle
 // mutations must eventually route through the same owner; this manager does
-// not yet integrate legacy runtimes, admission or desktop event delivery.
+// not yet integrate legacy runtimes or desktop event delivery.
 type StableRuntimeManager struct {
 	mu          sync.Mutex
 	live        *LiveSessions
