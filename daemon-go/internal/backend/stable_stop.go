@@ -32,15 +32,16 @@ type stableStopRoute struct {
 // stable runtimes. It is experimental: the owning daemon must bind and retire routes,
 // provide localized labels, and integrate the other runtime commands.
 type StableRuntimeBackend struct {
-	Hub      *transport.Hub
-	Sessions *storage.LiveSessions
-	Start    *StableStartConfig
-	Labels   storage.StopLabels
-	Fallback transport.RequestBackend
-	Now      func() uint64
-	NewID    func() (string, error)
-	mu       sync.Mutex
-	routes   map[string]*stableStopRoute
+	Hub       *transport.Hub
+	Sessions  *storage.LiveSessions
+	Start     *StableStartConfig
+	Labels    storage.StopLabels
+	Fallback  transport.RequestBackend
+	Now       func() uint64
+	NewID     func() (string, error)
+	lifecycle sync.RWMutex
+	mu        sync.Mutex
+	routes    map[string]*stableStopRoute
 }
 
 // StableStopBackend retains the earlier experimental name.
@@ -49,12 +50,17 @@ type StableStopBackend = StableRuntimeBackend
 // Bind installs the task's current daemon runtime and sequences its events.
 // Replacement waits for an in-flight Stop on the previous route.
 func (b *StableRuntimeBackend) Bind(taskID, runtimeID string, owner stableStopper) error {
+	b.lifecycle.RLock()
+	defer b.lifecycle.RUnlock()
 	task, err := wireuuid.Normalize(taskID)
 	if err != nil {
 		return err
 	}
 	runtime, err := wireuuid.Normalize(runtimeID)
 	if err != nil {
+		return err
+	}
+	if err := b.ensureSessionNotRemoved(task); err != nil {
 		return err
 	}
 	if b.Hub == nil || owner == nil || owner.TaskID() != task {

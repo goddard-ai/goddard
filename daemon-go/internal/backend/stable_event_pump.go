@@ -103,7 +103,9 @@ func (b *StableRuntimeBackend) StartRuntimeEvents(ctx context.Context, taskID, r
 			}
 			page, err := b.pollRuntime(pumpCtx, task, runtime)
 			if err != nil {
-				exit.Err = err
+				if pumpCtx.Err() == nil {
+					exit.Err = err
+				}
 				return
 			}
 			if page.Terminated {

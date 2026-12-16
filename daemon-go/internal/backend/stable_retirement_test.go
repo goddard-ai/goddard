@@ -1,0 +1,156 @@
+package backend
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
+	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
+)
+
+type retirementOwner struct {
+	stopFixture
+	closed atomic.Int32
+}
+
+func (o *retirementOwner) Close() error { o.closed.Add(1); return nil }
+
+func TestRetirementFencesReplacementAndPreservesRoutesOnFailure(t *testing.T) {
+	const task = "00000000-0000-4000-8000-000000000001"
+	const runtime = "00000000-0000-4000-8000-000000000002"
+	const replacement = "00000000-0000-4000-8000-000000000003"
+	hub, err := transport.NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions := storage.NewLiveSessions(nil)
+	b := &StableRuntimeBackend{Hub: hub, Sessions: sessions}
+	old := &retirementOwner{stopFixture: stopFixture{task: task}}
+	if err = b.Bind(task, runtime, old); err != nil {
+		t.Fatal(err)
+	}
+	injected := errors.New("failed persistence")
+	if err = b.RetireRuntimeSet([]string{task}, func() error { return injected }); !errors.Is(err, injected) {
+		t.Fatalf("lost transaction error: %v", err)
+	}
+	b.mu.Lock()
+	stillBound := b.routes[task] != nil
+	b.mu.Unlock()
+	if !stillBound || old.closed.Load() != 0 {
+		t.Fatal("failed removal retired the runtime")
+	}
+	plan, err := sessions.BeginSessionRemoval(context.Background(), task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entered, proceed := make(chan struct{}), make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- b.RetireRuntimeSet([]string{task, task}, func() error {
+			close(entered)
+			<-proceed
+			return sessions.CommitSessionRemoval(context.Background(), plan)
+		})
+	}()
+	<-entered
+	replacementDone := make(chan error, 1)
+	go func() {
+		replacementDone <- b.Bind(task, replacement, &retirementOwner{stopFixture: stopFixture{task: task}})
+	}()
+	select {
+	case err := <-replacementDone:
+		close(proceed)
+		t.Fatalf("replacement passed the retirement gate: %v", err)
+	case <-time.After(25 * time.Millisecond):
+	}
+	close(proceed)
+	if err = <-done; err != nil {
+		t.Fatal(err)
+	}
+	if err = <-replacementDone; err == nil {
+		t.Fatal("removed task accepted a new runtime")
+	}
+	if old.closed.Load() != 1 {
+		t.Fatalf("old route closed %d times", old.closed.Load())
+	}
+	b.mu.Lock()
+	stillBound = b.routes[task] != nil
+	b.mu.Unlock()
+	if stillBound {
+		t.Fatal("removed task retained its route")
+	}
+}
+
+type blockingRetirementOwner struct {
+	stopFixture
+	entered, proceed chan struct{}
+}
+
+func (o *blockingRetirementOwner) PollAndNotify(_ context.Context, _, _, _ uint64, _ func() (string, error), notify func([]storage.StableDriverEvent), _ func() bool) (storage.StablePageResult, error) {
+	close(o.entered)
+	<-o.proceed
+	notify([]storage.StableDriverEvent{{Kind: "textDelta", Payload: json.RawMessage(`"before removal"`), Replayable: true}})
+	return storage.StablePageResult{Committed: true}, nil
+}
+func TestRetirementWaitsForInFlightEventApplication(t *testing.T) {
+	const task = "00000000-0000-4000-8000-000000000011"
+	const runtime = "00000000-0000-4000-8000-000000000012"
+	hub, err := transport.NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &StableRuntimeBackend{Hub: hub}
+	owner := &blockingRetirementOwner{stopFixture: stopFixture{task: task}, entered: make(chan struct{}), proceed: make(chan struct{})}
+	if err := b.Bind(task, runtime, owner); err != nil {
+		t.Fatal(err)
+	}
+	pollDone := make(chan error, 1)
+	go func() { _, err := b.PollRuntime(context.Background(), task, runtime); pollDone <- err }()
+	<-owner.entered
+	committed := make(chan struct{})
+	retired := make(chan error, 1)
+	go func() { retired <- b.RetireRuntimeSet([]string{task}, func() error { close(committed); return nil }) }()
+	select {
+	case <-committed:
+		t.Fatal("retirement committed during an in-flight event")
+	case <-time.After(25 * time.Millisecond):
+	}
+	close(owner.proceed)
+	if err := <-pollDone; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-retired; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.PollRuntime(context.Background(), task, runtime); err == nil {
+		t.Fatal("retired runtime still accepts events")
+	}
+}
+
+func TestRemoveSessionTreeDetachesItsRuntime(t *testing.T) {
+	const task = "00000000-0000-4000-8000-000000000021"
+	const runtime = "00000000-0000-4000-8000-000000000022"
+	hub, err := transport.NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions := storage.NewLiveSessions(nil)
+	b := &StableRuntimeBackend{Hub: hub, Sessions: sessions}
+	owner := &retirementOwner{stopFixture: stopFixture{task: task}}
+	if err := b.Bind(task, runtime, owner); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.RemoveSessionTreeAndDetachRuntimes(context.Background(), task); err != nil {
+		t.Fatal(err)
+	}
+	if owner.closed.Load() != 1 {
+		t.Fatal("runtime stream was not detached")
+	}
+	if removed, err := sessions.SessionRemoved(task); err != nil || !removed {
+		t.Fatalf("task was not fenced: %v", err)
+	}
+}

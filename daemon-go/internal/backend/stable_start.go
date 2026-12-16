@@ -76,6 +76,9 @@ func parseStableStart(raw json.RawMessage) (storage.StableAdmissionOptions, erro
 // Fresh binding refuses to replace an unrelated owner that appeared while the
 // host was admitting the provider. The durable link remains for reconciliation.
 func (b *StableRuntimeBackend) bindFresh(task, runtime string, owner stableStopper) error {
+	if err := b.ensureSessionNotRemoved(task); err != nil {
+		return err
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.routes[task] != nil {
@@ -90,6 +93,8 @@ func (b *StableRuntimeBackend) bindFresh(task, runtime string, owner stableStopp
 }
 
 func (b *StableRuntimeBackend) handleStart(ctx context.Context, request transport.Request, agent string) (json.RawMessage, error) {
+	b.lifecycle.RLock()
+	defer b.lifecycle.RUnlock()
 	if agent != "" {
 		return nil, errors.New("an agent credential may only run agent commands")
 	}
@@ -106,6 +111,9 @@ func (b *StableRuntimeBackend) handleStart(ctx context.Context, request transpor
 	}
 	runtime, err := wireuuid.Normalize(request.RuntimeID)
 	if err != nil {
+		return nil, err
+	}
+	if err := b.ensureSessionNotRemoved(task); err != nil {
 		return nil, err
 	}
 	if task == nilTask || runtime == nilTask {
