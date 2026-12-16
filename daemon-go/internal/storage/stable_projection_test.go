@@ -11,7 +11,7 @@ func TestStableTextProjectionRespectsActivityBoundaryAndStopsOnUnknown(t *testin
 	session := map[string]json.RawMessage{
 		"turns":             json.RawMessage(`[{"id":"` + turn + `","turn_count":1,"status":"running","started_at":1}]`),
 		"messages":          json.RawMessage(`[{"id":"00000000-0000-4000-8000-000000000002","turn_id":"` + turn + `","role":"assistant","content":"A complete thought.","created_at":1,"streaming":false}]`),
-		"transcript_blocks": json.RawMessage(`[{"after_message":1,"turn_id":"` + turn + `","activities":[{"id":"00000000-0000-4000-8000-000000000003","complete":false,"reasoning":{"content":"thinking","started_at_ms":1000,"finished_at_ms":0}}]}]`),
+		"transcript_blocks": json.RawMessage(`[{"after_message":1,"turn_id":"` + turn + `","content":{"kind":"activities","data":[{"id":"00000000-0000-4000-8000-000000000003","kind":"reasoning","title":"Reasoning","detail":null,"failed":false,"complete":false,"reasoning":{"content":"thinking","started_at_ms":1000,"finished_at_ms":0}}]}}]`),
 	}
 	input := cloneSession(session)
 	columns := SessionColumns{UpdatedAt: 1}
@@ -106,5 +106,37 @@ func TestStableNativeTextDeltaRejectsUnportedUpdates(t *testing.T) {
 				t.Fatalf("got %q emit=%v err=%v", text, emit, err)
 			}
 		})
+	}
+}
+
+func TestStableDevinReasoningAcrossPages(t *testing.T) {
+	turn := "00000000-0000-4000-8000-000000000001"
+	session := map[string]json.RawMessage{"turns": json.RawMessage(`[{"id":"` + turn + `","turn_count":1,"status":"running","started_at":1}]`), "messages": json.RawMessage(`[]`), "transcript_blocks": json.RawMessage(`[]`)}
+	columns := SessionColumns{Provider: "devin"}
+	id := func() (string, error) { return "00000000-0000-4000-8000-000000000002", nil }
+	first := []json.RawMessage{json.RawMessage(`{"event":{"kind":"turnDelta","delta":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"first"}}}}`), json.RawMessage(`{"event":{"kind":"turnDelta","delta":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"\n"}}}}`)}
+	updated, candidate, state, err := ProjectStablePage(columns, session, first, 5, 5500, id, StableProjectionState{})
+	if err != nil || state.PendingReasoningNewlines != 1 {
+		t.Fatalf("first page state=%+v err=%v", state, err)
+	}
+	second := []json.RawMessage{json.RawMessage(`{"event":{"kind":"turnDelta","delta":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"\n"}}}}`), json.RawMessage(`{"event":{"kind":"turnDelta","delta":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"second"}}}}`)}
+	_, candidate, state, err = ProjectStablePage(updated, candidate, second, 6, 6500, id, state)
+	if err != nil || state.PendingReasoningNewlines != 0 || !strings.Contains(string(candidate["transcript_blocks"]), `"content":"first\n\nsecond"`) || !strings.Contains(string(candidate["transcript_blocks"]), `"finished_at_ms":6500`) {
+		t.Fatalf("second page blocks=%s state=%+v err=%v", candidate["transcript_blocks"], state, err)
+	}
+	var blocks []json.RawMessage
+	if err := json.Unmarshal(candidate["transcript_blocks"], &blocks); err != nil || len(blocks) != 1 {
+		t.Fatalf("blocks %s: %v", candidate["transcript_blocks"], err)
+	}
+	if _, ok := decodeTranscriptBlock(blocks[0]); !ok {
+		t.Fatalf("reasoning block is not Rust-compatible: %s", blocks[0])
+	}
+	_, _, err = ProjectStableTextPage(columns, session, first, 5, 5500, id)
+	if err == nil {
+		t.Fatal("stateless projector accepted a reasoning page")
+	}
+	_, _, unchanged, err := ProjectStablePage(columns, session, append(first, json.RawMessage(`{"event":{"kind":"requestOpened"}}`)), 5, 5500, id, StableProjectionState{PendingReasoningNewlines: 2})
+	if err == nil || unchanged.PendingReasoningNewlines != 2 {
+		t.Fatalf("failed page changed caller state: %+v %v", unchanged, err)
 	}
 }

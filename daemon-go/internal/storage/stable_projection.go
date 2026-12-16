@@ -20,6 +20,25 @@ import (
 // nowSeconds, nowMillis and newMessageID supply the daemon's clock and UUIDs
 // for provider-created turns and transcript messages.
 func ProjectStableTextPage(columns SessionColumns, session map[string]json.RawMessage, events []json.RawMessage, nowSeconds, nowMillis uint64, newMessageID func() (string, error)) (SessionColumns, map[string]json.RawMessage, error) {
+	return projectStablePage(columns, session, events, nowSeconds, nowMillis, newMessageID, nil)
+}
+
+// StableProjectionState belongs to one live attachment. Publish the returned
+// state only with the committed session; discard it on a failed checkpoint.
+type StableProjectionState struct{ PendingReasoningNewlines uint64 }
+
+// ProjectStablePage additionally handles Devin reasoning and carries the
+// Rust forwarder's newline state across pages.
+func ProjectStablePage(columns SessionColumns, session map[string]json.RawMessage, events []json.RawMessage, nowSeconds, nowMillis uint64, newID func() (string, error), state StableProjectionState) (SessionColumns, map[string]json.RawMessage, StableProjectionState, error) {
+	original := state
+	updated, candidate, err := projectStablePage(columns, session, events, nowSeconds, nowMillis, newID, &state)
+	if err != nil {
+		return updated, nil, original, err
+	}
+	return updated, candidate, state, err
+}
+
+func projectStablePage(columns SessionColumns, session map[string]json.RawMessage, events []json.RawMessage, nowSeconds, nowMillis uint64, newMessageID func() (string, error), projection *StableProjectionState) (SessionColumns, map[string]json.RawMessage, error) {
 	candidate := cloneSession(session)
 	columns = cloneColumns(columns)
 	if !sessionDetailLoaded(candidate) || newMessageID == nil {
@@ -60,6 +79,9 @@ func ProjectStableTextPage(columns SessionColumns, session map[string]json.RawMe
 		case "sessionLive":
 			continue
 		case "turnStarted":
+			if projection != nil {
+				projection.PendingReasoningNewlines = 0
+			}
 			if stopped {
 				continue
 			}
@@ -126,6 +148,57 @@ func ProjectStableTextPage(columns SessionColumns, session map[string]json.RawMe
 			columns.UpdatedAt = nowSeconds
 			candidate["updated_at"], _ = json.Marshal(nowSeconds)
 		case "turnDelta":
+			thought, isThought, err := stableACPThought(columns.Provider, body["delta"])
+			if err != nil {
+				return columns, nil, err
+			}
+			if isThought {
+				if projection == nil {
+					return columns, nil, errors.New("stable reasoning requires attachment state")
+				}
+				if thought == "" {
+					continue
+				}
+				onlyNewlines := true
+				for _, c := range thought {
+					if c != '\n' && c != '\r' {
+						onlyNewlines = false
+						break
+					}
+				}
+				if onlyNewlines {
+					count := uint64(strings.Count(thought, "\n"))
+					if math.MaxUint64-projection.PendingReasoningNewlines < count {
+						projection.PendingReasoningNewlines = math.MaxUint64
+					} else {
+						projection.PendingReasoningNewlines += count
+					}
+					continue
+				}
+				if projection.PendingReasoningNewlines >= 2 {
+					thought = "\n\n" + thought
+				}
+				projection.PendingReasoningNewlines = 0
+				if stopped {
+					continue
+				}
+				if turnID == "" {
+					return columns, nil, errors.New("stable reasoning requires an active turn")
+				}
+				if len(messages) > 0 {
+					messages[len(messages)-1]["streaming"] = json.RawMessage("false")
+				}
+				blocks, err = projectStableReasoning(blocks, len(messages), turnID, thought, nowSeconds, nowMillis, newMessageID)
+				if err != nil {
+					return columns, nil, err
+				}
+				columns.UpdatedAt = nowSeconds
+				candidate["updated_at"], _ = json.Marshal(nowSeconds)
+				continue
+			}
+			if projection != nil {
+				projection.PendingReasoningNewlines = 0
+			}
 			if stopped {
 				continue
 			}
@@ -142,11 +215,9 @@ func ProjectStableTextPage(columns SessionColumns, session map[string]json.RawMe
 			boundary := false
 			if len(blocks) > 0 {
 				block := blocks[len(blocks)-1]
-				var activities []map[string]json.RawMessage
-				if raw := block["activities"]; len(raw) > 0 {
-					if err := json.Unmarshal(raw, &activities); err != nil {
-						return columns, nil, err
-					}
+				activities, err := stableBlockActivities(block)
+				if err != nil {
+					return columns, nil, err
 				}
 				if len(activities) > 0 {
 					item := activities[len(activities)-1]
@@ -160,7 +231,7 @@ func ProjectStableTextPage(columns SessionColumns, session map[string]json.RawMe
 						detail["finished_at_ms"], _ = json.Marshal(nowMillis)
 						item["reasoning"], _ = json.Marshal(detail)
 						item["complete"] = json.RawMessage("true")
-						block["activities"], _ = json.Marshal(activities)
+						stableSetBlockActivities(block, activities)
 					}
 				}
 				var after uint64
@@ -200,6 +271,9 @@ func ProjectStableTextPage(columns SessionColumns, session map[string]json.RawMe
 			columns.UpdatedAt = nowSeconds
 			candidate["updated_at"], _ = json.Marshal(nowSeconds)
 		case "turnCompleted", "turnCancelled":
+			if projection != nil {
+				projection.PendingReasoningNewlines = 0
+			}
 			if stopped {
 				continue
 			}
@@ -270,8 +344,8 @@ func ProjectStableTextPage(columns SessionColumns, session map[string]json.RawMe
 				messages = append(messages, message)
 			}
 			for _, block := range blocks {
-				var activities []map[string]json.RawMessage
-				if err := json.Unmarshal(block["activities"], &activities); err != nil {
+				activities, err := stableBlockActivities(block)
+				if err != nil {
 					return columns, nil, err
 				}
 				for _, item := range activities {
@@ -285,7 +359,7 @@ func ProjectStableTextPage(columns SessionColumns, session map[string]json.RawMe
 						item["reasoning"], _ = json.Marshal(reasoning)
 					}
 				}
-				block["activities"], _ = json.Marshal(activities)
+				stableSetBlockActivities(block, activities)
 			}
 			columns.UpdatedAt = nowSeconds
 			candidate["updated_at"], _ = json.Marshal(nowSeconds)
@@ -299,6 +373,22 @@ func ProjectStableTextPage(columns SessionColumns, session map[string]json.RawMe
 		candidate["transcript_blocks"], _ = json.Marshal(blocks)
 	}
 	return columns, candidate, nil
+}
+
+func stableBlockActivities(block map[string]json.RawMessage) ([]map[string]json.RawMessage, error) {
+	content, err := strictFields(block["content"], "kind", "data")
+	if err != nil || jsonString(content["kind"]) != "activities" {
+		return nil, errors.New("invalid stable transcript block")
+	}
+	var activities []map[string]json.RawMessage
+	if len(content["data"]) == 0 || bytes.Equal(bytes.TrimSpace(content["data"]), []byte("null")) || json.Unmarshal(content["data"], &activities) != nil {
+		return nil, errors.New("invalid stable transcript activities")
+	}
+	return activities, nil
+}
+
+func stableSetBlockActivities(block map[string]json.RawMessage, activities []map[string]json.RawMessage) {
+	block["content"], _ = json.Marshal(map[string]any{"kind": "activities", "data": activities})
 }
 
 // stableTextDelta implements the ACP agent-message chunk path used by Devin.
@@ -346,4 +436,91 @@ func stableTextRejoins(previous, delta string) bool {
 	}
 	first, _ := utf8.DecodeRuneInString(delta)
 	return delta == "" || !unicode.IsUpper(first)
+}
+
+func stableACPThought(provider string, raw json.RawMessage) (string, bool, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if provider != "devin" || len(trimmed) == 0 || trimmed[0] != '{' {
+		return "", false, nil
+	}
+	fields, err := strictFields(trimmed, "sessionUpdate", "content")
+	if err != nil {
+		return "", false, err
+	}
+	if jsonString(fields["sessionUpdate"]) != "agent_thought_chunk" {
+		return "", false, nil
+	}
+	content, err := strictFields(fields["content"], "type", "text")
+	var text string
+	if err != nil || jsonString(content["type"]) != "text" || len(content["text"]) == 0 || bytes.Equal(bytes.TrimSpace(content["text"]), []byte("null")) || json.Unmarshal(content["text"], &text) != nil {
+		return "", true, errors.New("invalid ACP reasoning chunk")
+	}
+	return text, true, nil
+}
+
+func projectStableReasoning(blocks []map[string]json.RawMessage, messageCount int, turnID, delta string, nowSeconds, nowMillis uint64, newID func() (string, error)) ([]map[string]json.RawMessage, error) {
+	var activities []map[string]json.RawMessage
+	var block map[string]json.RawMessage
+	if len(blocks) > 0 {
+		last := blocks[len(blocks)-1]
+		var after uint64
+		if json.Unmarshal(last["after_message"], &after) != nil {
+			return nil, errors.New("invalid transcript boundary")
+		}
+		if jsonString(last["turn_id"]) == turnID && after == uint64(messageCount) {
+			block = last
+			var err error
+			activities, err = stableBlockActivities(block)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	if len(activities) > 0 {
+		item := activities[len(activities)-1]
+		if raw := bytes.TrimSpace(item["reasoning"]); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
+			var reasoning map[string]json.RawMessage
+			if json.Unmarshal(raw, &reasoning) != nil || reasoning == nil {
+				return nil, errors.New("invalid reasoning block")
+			}
+			content := jsonString(reasoning["content"])
+			reasoning["content"], _ = json.Marshal(content + delta)
+			reasoning["finished_at_ms"], _ = json.Marshal(nowMillis)
+			item["reasoning"], _ = json.Marshal(reasoning)
+			stableSetBlockActivities(block, activities)
+			return blocks, nil
+		}
+	}
+	id, err := newID()
+	if err != nil {
+		return nil, err
+	}
+	id, err = wireuuid.Normalize(id)
+	if err != nil {
+		return nil, err
+	}
+	for _, existingBlock := range blocks {
+		existing, err := stableBlockActivities(existingBlock)
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range existing {
+			if jsonString(item["id"]) == id {
+				return nil, errors.New("duplicate projected activity identity")
+			}
+		}
+	}
+	encoded, _ := json.Marshal(map[string]any{"id": id, "source_id": nil, "kind": "reasoning", "title": "Reasoning", "detail": nil, "failed": false, "complete": false, "reasoning": map[string]any{"content": delta, "started_at_ms": nowSeconds * 1000, "finished_at_ms": 0}})
+	var item map[string]json.RawMessage
+	_ = json.Unmarshal(encoded, &item)
+	if block == nil {
+		block = map[string]json.RawMessage{}
+		block["after_message"], _ = json.Marshal(messageCount)
+		block["turn_id"], _ = json.Marshal(turnID)
+		activities = []map[string]json.RawMessage{}
+		blocks = append(blocks, block)
+	}
+	activities = append(activities, item)
+	stableSetBlockActivities(block, activities)
+	return blocks, nil
 }

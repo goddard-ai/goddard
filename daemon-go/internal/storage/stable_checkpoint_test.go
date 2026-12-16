@@ -31,6 +31,7 @@ func TestStableCheckpointRollsBackAndFencesReplacement(t *testing.T) {
 	delete(value, "detail_loaded")
 	value["messages"] = []any{map[string]any{"id": "00000000-0000-4000-8000-000000000003", "role": "user", "content": "before", "created_at": 3, "streaming": false}}
 	value["turns"] = []any{map[string]any{"id": "00000000-0000-4000-8000-000000000007", "turn_count": 1, "status": "running", "started_at": 1}}
+	value["transcript_blocks"] = []any{map[string]any{"after_message": 1, "turn_id": "00000000-0000-4000-8000-000000000007", "content": map[string]any{"kind": "activities", "data": []any{map[string]any{"id": "00000000-0000-4000-8000-000000000009", "kind": "reasoning", "title": "Reasoning", "detail": nil, "failed": false, "complete": false, "reasoning": map[string]any{"content": "thinking", "started_at_ms": 1000, "finished_at_ms": 0}}}}}}
 	encoded, _ := json.Marshal(value)
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(encoded, &fields); err != nil {
@@ -123,40 +124,43 @@ func TestStableCheckpointRollsBackAndFencesReplacement(t *testing.T) {
 	if err != nil || !strings.Contains(string(got["messages"]), "after") {
 		t.Fatalf("obsolete owner changed transcript: %s %v", got["messages"], err)
 	}
-	page := runtimeipc.EventPage{HighWater: 1, RetainedFloor: 1, Events: []json.RawMessage{json.RawMessage(`{"runtimeInstance":"00000000-0000-4000-8000-000000000005","sessionId":"00000000-0000-4000-8000-000000000006","generation":1,"sequence":1,"event":{"kind":"turnDelta","delta":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"actual streamed text"}}}}`)}}
+	page := runtimeipc.EventPage{HighWater: 2, RetainedFloor: 1, Events: []json.RawMessage{json.RawMessage(`{"runtimeInstance":"00000000-0000-4000-8000-000000000005","sessionId":"00000000-0000-4000-8000-000000000006","generation":1,"sequence":1,"event":{"kind":"turnDelta","delta":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":" more"}}}}`), json.RawMessage(`{"runtimeInstance":"00000000-0000-4000-8000-000000000005","sessionId":"00000000-0000-4000-8000-000000000006","generation":1,"sequence":2,"event":{"kind":"turnDelta","delta":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"actual streamed text"}}}}`)}}
 	published := false
 	host := testAcknowledger(func(ctx context.Context, epoch uint64, cursor runtimeipc.EventCursor) error {
 		persisted, e := LoadStableLink(ctx, conn, link.SessionID)
-		if e != nil || persisted == nil || persisted.AppliedSeq != 1 || persisted.Status != "live" || !published || cursor.Applied != 1 || epoch != 7 {
+		if e != nil || persisted == nil || persisted.AppliedSeq != 2 || persisted.Status != "live" || !published || cursor.Applied != 2 || epoch != 7 {
 			t.Fatalf("ack before commit and publication: %+v %+v %v", persisted, cursor, e)
 		}
 		return errors.New("lost acknowledgement")
 	})
 	result, err := ApplyStablePage(ctx, conn, host, 7, replacement, page, func(events []json.RawMessage) (*ExistingSessionWrite, error) {
-		if len(events) != 1 {
+		if len(events) != 2 {
 			t.Fatal("projector did not receive page")
 		}
-		projectedColumns, projected, err := ProjectStableTextPage(columns, got, events, 5, 5000, func() (string, error) {
+		projectedColumns, projected, _, err := ProjectStablePage(columns, got, events, 5, 5000, func() (string, error) {
 			return "00000000-0000-4000-8000-000000000008", nil
-		})
+		}, StableProjectionState{})
 		if err != nil {
 			return nil, err
 		}
 		return PrepareExistingSessionWrite(projectedColumns, projected, freshBase)
 	}, func() { published = true })
-	if err != nil || !result.Committed || result.Sequence != 1 || result.AckErr == nil || !published {
+	if err != nil || !result.Committed || result.Sequence != 2 || result.AckErr == nil || !published {
 		t.Fatalf("lost acknowledgement must retain committed result: %+v %v", result, err)
 	}
 	got, _, err = LoadSessionForUpdate(ctx, conn, skeleton)
 	if err != nil || !strings.Contains(string(got["messages"]), "actual streamed text") {
 		t.Fatalf("page transcript was not committed: %s %v", got["messages"], err)
 	}
+	if !strings.Contains(string(got["transcript_blocks"]), `"content":"thinking more"`) || !strings.Contains(string(got["transcript_blocks"]), `"finished_at_ms":5000`) || !strings.Contains(string(got["transcript_blocks"]), `"complete":true`) {
+		t.Fatalf("reasoning did not close in stored transcript: %s", got["transcript_blocks"])
+	}
 	current, err := LoadStableLink(ctx, conn, link.SessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	page.HighWater = 2
-	page.Events[0] = json.RawMessage(`{"runtimeInstance":"00000000-0000-4000-8000-000000000005","sessionId":"00000000-0000-4000-8000-000000000006","generation":1,"sequence":2,"event":{"kind":"sessionLive"}}`)
+	page.HighWater = 3
+	page.Events = []json.RawMessage{json.RawMessage(`{"runtimeInstance":"00000000-0000-4000-8000-000000000005","sessionId":"00000000-0000-4000-8000-000000000006","generation":1,"sequence":3,"event":{"kind":"sessionLive"}}`)}
 	_, err = ApplyStablePage(ctx, conn, host, 7, *current, page, func([]json.RawMessage) (*ExistingSessionWrite, error) {
 		return nil, errors.New("projection failed")
 	}, func() { t.Fatal("published failed projection") })
@@ -164,7 +168,7 @@ func TestStableCheckpointRollsBackAndFencesReplacement(t *testing.T) {
 		t.Fatal("failed projection succeeded")
 	}
 	current, err = LoadStableLink(ctx, conn, link.SessionID)
-	if err != nil || current.Status != "applying" || current.AppliedSeq != 1 {
+	if err != nil || current.Status != "applying" || current.AppliedSeq != 2 {
 		t.Fatalf("failed projection did not retain fence: %+v %v", current, err)
 	}
 }
