@@ -1,0 +1,282 @@
+[
+  {
+    "name": "blind inventory",
+    "rows": [
+      {
+        "id": "10000000-0000-4000-8000-000000000001",
+        "task": "20000000-0000-4000-8000-000000000001",
+        "purpose": "fixture",
+        "resources": {
+          "exclusive": [
+            "ios:abc"
+          ],
+          "resident_devices": 1,
+          "native_builds": 0,
+          "desktop_input": 0
+        },
+        "holder_pid": 11,
+        "daemon_pid": 11,
+        "requested_at": 1,
+        "deadline": 999,
+        "granted_at": null,
+        "cancelled": false,
+        "released": false
+      }
+    ],
+    "position": 0,
+    "policy": {
+      "resident_devices": 1,
+      "native_builds": 1,
+      "desktop_input": 1
+    },
+    "observation": {
+      "devices": [],
+      "blind": [
+        "ios:"
+      ]
+    },
+    "external": [],
+    "expected": "device inventory could not be probed"
+  },
+  {
+    "name": "external device",
+    "rows": [
+      {
+        "id": "10000000-0000-4000-8000-000000000001",
+        "task": "20000000-0000-4000-8000-000000000001",
+        "purpose": "fixture",
+        "resources": {
+          "exclusive": [
+            "android:alpha"
+          ],
+          "resident_devices": 1,
+          "native_builds": 0,
+          "desktop_input": 0
+        },
+        "holder_pid": 11,
+        "daemon_pid": 11,
+        "requested_at": 1,
+        "deadline": 999,
+        "granted_at": null,
+        "cancelled": false,
+        "released": false
+      }
+    ],
+    "position": 0,
+    "policy": {
+      "resident_devices": 1,
+      "native_builds": 1,
+      "desktop_input": 1
+    },
+    "observation": {
+      "devices": [
+        "android:alpha"
+      ],
+      "blind": []
+    },
+    "external": [
+      "android:alpha"
+    ],
+    "expected": "device android:alpha is running outside Goddard"
+  },
+  {
+    "name": "released retained device",
+    "rows": [
+      {
+        "id": "10000000-0000-4000-8000-000000000001",
+        "task": "20000000-0000-4000-8000-000000000001",
+        "purpose": "fixture",
+        "resources": {
+          "exclusive": [
+            "ios:abc"
+          ],
+          "resident_devices": 1,
+          "native_builds": 0,
+          "desktop_input": 0
+        },
+        "holder_pid": 11,
+        "daemon_pid": 11,
+        "requested_at": 1,
+        "deadline": 999,
+        "granted_at": 1,
+        "cancelled": false,
+        "released": true
+      },
+      {
+        "id": "10000000-0000-4000-8000-000000000002",
+        "task": "20000000-0000-4000-8000-000000000002",
+        "purpose": "fixture",
+        "resources": {
+          "exclusive": [
+            "ios:abc"
+          ],
+          "resident_devices": 1,
+          "native_builds": 0,
+          "desktop_input": 0
+        },
+        "holder_pid": 11,
+        "daemon_pid": 11,
+        "requested_at": 1,
+        "deadline": 999,
+        "granted_at": null,
+        "cancelled": false,
+        "released": false
+      }
+    ],
+    "position": 1,
+    "policy": {
+      "resident_devices": 1,
+      "native_builds": 1,
+      "desktop_input": 1
+    },
+    "observation": {
+      "devices": [
+        "ios:abc"
+      ],
+      "blind": []
+    },
+    "external": [],
+    "expected": "device ios:abc held by task 20000000-0000-4000-8000-000000000001 (released; device ios:abc retained)"
+  },
+  {
+    "name": "earlier waiter",
+    "rows": [
+      {
+        "id": "10000000-0000-4000-8000-000000000001",
+        "task": "20000000-0000-4000-8000-000000000001",
+        "purpose": "fixture",
+        "resources": {
+          "exclusive": [],
+          "resident_devices": 0,
+          "native_builds": 1,
+          "desktop_input": 0
+        },
+        "holder_pid": 11,
+        "daemon_pid": 11,
+        "requested_at": 1,
+        "deadline": 999,
+        "granted_at": null,
+        "cancelled": false,
+        "released": false
+      },
+      {
+        "id": "10000000-0000-4000-8000-000000000002",
+        "task": "20000000-0000-4000-8000-000000000002",
+        "purpose": "fixture",
+        "resources": {
+          "exclusive": [],
+          "resident_devices": 0,
+          "native_builds": 1,
+          "desktop_input": 0
+        },
+        "holder_pid": 11,
+        "daemon_pid": 11,
+        "requested_at": 1,
+        "deadline": 999,
+        "granted_at": null,
+        "cancelled": false,
+        "released": false
+      }
+    ],
+    "position": 1,
+    "policy": {
+      "resident_devices": 1,
+      "native_builds": 1,
+      "desktop_input": 1
+    },
+    "observation": {
+      "devices": [],
+      "blind": []
+    },
+    "external": [],
+    "expected": "queued behind an earlier reservation (10000000-0000-4000-8000-000000000001)"
+  },
+  {
+    "name": "exhausted pools",
+    "rows": [
+      {
+        "id": "10000000-0000-4000-8000-000000000001",
+        "task": "20000000-0000-4000-8000-000000000001",
+        "purpose": "fixture",
+        "resources": {
+          "exclusive": [],
+          "resident_devices": 0,
+          "native_builds": 1,
+          "desktop_input": 1
+        },
+        "holder_pid": 11,
+        "daemon_pid": 11,
+        "requested_at": 1,
+        "deadline": 999,
+        "granted_at": 1,
+        "cancelled": false,
+        "released": false
+      },
+      {
+        "id": "10000000-0000-4000-8000-000000000002",
+        "task": "20000000-0000-4000-8000-000000000002",
+        "purpose": "fixture",
+        "resources": {
+          "exclusive": [],
+          "resident_devices": 0,
+          "native_builds": 1,
+          "desktop_input": 1
+        },
+        "holder_pid": 11,
+        "daemon_pid": 11,
+        "requested_at": 1,
+        "deadline": 999,
+        "granted_at": null,
+        "cancelled": false,
+        "released": false
+      }
+    ],
+    "position": 1,
+    "policy": {
+      "resident_devices": 1,
+      "native_builds": 1,
+      "desktop_input": 1
+    },
+    "observation": {
+      "devices": [],
+      "blind": []
+    },
+    "external": [],
+    "expected": "native builds 1/1 held by task 20000000-0000-4000-8000-000000000001; desktop input 1/1 held by task 20000000-0000-4000-8000-000000000001"
+  },
+  {
+    "name": "no identifiable holder",
+    "rows": [
+      {
+        "id": "10000000-0000-4000-8000-000000000001",
+        "task": "20000000-0000-4000-8000-000000000001",
+        "purpose": "fixture",
+        "resources": {
+          "exclusive": [],
+          "resident_devices": 0,
+          "native_builds": 1,
+          "desktop_input": 0
+        },
+        "holder_pid": 11,
+        "daemon_pid": 11,
+        "requested_at": 1,
+        "deadline": 999,
+        "granted_at": null,
+        "cancelled": false,
+        "released": false
+      }
+    ],
+    "position": 0,
+    "policy": {
+      "resident_devices": 1,
+      "native_builds": 1,
+      "desktop_input": 1
+    },
+    "observation": {
+      "devices": [],
+      "blind": []
+    },
+    "external": [],
+    "expected": "host capacity"
+  }
+]

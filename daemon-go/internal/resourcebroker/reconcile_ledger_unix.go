@@ -11,12 +11,12 @@ import (
 )
 
 // reconcileLedger applies retention and scheduling under the authority lock.
-// It is not a complete resource operation: request ownership and wait-reason
-// diagnostics still need to be implemented before exposing it to clients.
-func reconcileLedger(l *lockedLedger, obs observation, now uint64, processes processState) error {
+// It is not a complete resource operation: request ownership and operation
+// semantics still need to be implemented before exposing it to clients.
+func reconcileLedger(l *lockedLedger, obs observation, now uint64, processes processState) ([]reservation, error) {
 	var raw []json.RawMessage
 	if err := json.Unmarshal(l.fields["reservations"], &raw); err != nil {
-		return err
+		return nil, err
 	}
 	fields := make([]map[string]json.RawMessage, len(raw))
 	rows := make([]reservation, len(raw))
@@ -24,36 +24,58 @@ func reconcileLedger(l *lockedLedger, obs observation, now uint64, processes pro
 		var err error
 		fields[i], err = object(value, reservationSchema, false)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		row := &rows[i]
 		row.origin = i
 		// Decode exact field names; encoding/json's case-insensitive struct
 		// matching would let unknown future fields overwrite known ones.
 		targets := map[string]any{
-			"task": &row.Task, "resources": &row.Resources, "holder_pid": &row.HolderPID, "daemon_pid": &row.DaemonPID,
+			"id": &row.ID, "task": &row.Task, "resources": &row.Resources, "holder_pid": &row.HolderPID, "daemon_pid": &row.DaemonPID,
 			"owner_pid": &row.OwnerPID, "workload_pid": &row.WorkloadPID, "workload_started": &row.WorkloadStarted,
 			"reap_signalled_at": &row.ReapSignalledAt, "deadline": &row.Deadline, "granted_at": &row.GrantedAt,
-			"cancelled": &row.Cancelled, "released": &row.Released,
+			"cancelled": &row.Cancelled, "released": &row.Released, "requested_at": &row.RequestedAt, "duration_seconds": &row.DurationSeconds, "waiting_on": &row.WaitingOn,
 		}
 		for key, target := range targets {
 			if data, ok := fields[i][key]; ok {
 				if err = json.Unmarshal(data, target); err != nil {
-					return fmt.Errorf("%s: %w", key, err)
+					return nil, fmt.Errorf("%s: %w", key, err)
 				}
 			}
 		}
+		row.ID, err = wireuuid.Normalize(row.ID)
+		if err != nil {
+			return nil, err
+		}
 		row.Task, err = wireuuid.Normalize(row.Task)
 		if err != nil {
-			return err
+			return nil, err
 		}
 	}
 	before := make([]reservation, len(rows))
 	copy(before, rows)
 	rows = reconcileReservations(rows, obs, now, processes)
 	schedule(rows, l.policy, obs, now)
-	if reflect.DeepEqual(before, rows) {
-		return l.syncDirectory()
+	persist := !reflect.DeepEqual(before, rows)
+	external := externalDevices(rows, obs)
+	for i := range rows {
+		row := &rows[i]
+		start := row.RequestedAt
+		if row.GrantedAt != nil {
+			start = *row.GrantedAt
+		}
+		row.DurationSeconds = 0
+		if now > start {
+			row.DurationSeconds = now - start
+		}
+		row.WaitingOn = nil
+		if row.GrantedAt == nil && !row.Cancelled && !row.Released {
+			reason := waitReason(*row, i, rows, l.policy, obs, external, processes)
+			row.WaitingOn = &reason
+		}
+	}
+	if !persist {
+		return rows, l.syncDirectory()
 	}
 	out := make([]json.RawMessage, 0, len(rows))
 	for _, row := range rows {
@@ -68,39 +90,29 @@ func reconcileLedger(l *lockedLedger, obs observation, now uint64, processes pro
 		} else {
 			delete(entry, "reap_signalled_at")
 		}
-		var requested uint64
-		if err := json.Unmarshal(entry["requested_at"], &requested); err != nil {
-			return err
-		}
-		start := requested
-		if row.GrantedAt != nil {
-			start = *row.GrantedAt
-		}
-		if now > start {
-			updates["duration_seconds"] = now - start
-		} else {
-			updates["duration_seconds"] = uint64(0)
-		}
-		if row.GrantedAt != nil || row.Cancelled || row.Released {
+		updates["duration_seconds"] = row.DurationSeconds
+		if row.WaitingOn == nil {
 			delete(entry, "waiting_on")
+		} else {
+			updates["waiting_on"] = row.WaitingOn
 		}
 		for key, value := range updates {
 			encoded, err := json.Marshal(value)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			entry[key] = encoded
 		}
 		encoded, err := json.Marshal(entry)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		out = append(out, encoded)
 	}
 	encoded, err := json.Marshal(out)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	l.fields["reservations"] = encoded
-	return l.commit()
+	return rows, l.commit()
 }

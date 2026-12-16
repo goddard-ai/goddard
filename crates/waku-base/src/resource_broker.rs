@@ -1579,6 +1579,48 @@ mod tests {
         }
     }
 
+    #[test]
+    fn go_broker_wait_reason_compatibility_fixtures() {
+        #[derive(Deserialize)]
+        struct FixtureObservation {
+            devices: Vec<String>,
+            blind: Vec<String>,
+        }
+        #[derive(Deserialize)]
+        struct Fixture {
+            name: String,
+            rows: Vec<Reservation>,
+            position: usize,
+            policy: ResourcePolicy,
+            observation: FixtureObservation,
+            external: Vec<String>,
+            expected: String,
+        }
+        let fixtures: Vec<Fixture> = serde_json::from_str(include_str!(
+            "../../../daemon-go/internal/resourcebroker/testdata/wait_reasons.json"
+        ))
+        .unwrap();
+        for fixture in fixtures {
+            let ledger = Ledger {
+                reservations: fixture.rows,
+            };
+            let observation = Observation {
+                devices: fixture.observation.devices,
+                blind: fixture.observation.blind,
+                errors: Vec::new(),
+            };
+            let actual = wait_reason(
+                &ledger.reservations[fixture.position],
+                fixture.position,
+                &ledger,
+                &fixture.policy,
+                &observation,
+                &fixture.external,
+            );
+            assert_eq!(actual, fixture.expected, "{}", fixture.name);
+        }
+    }
+
     struct Harness {
         broker: Broker,
     }

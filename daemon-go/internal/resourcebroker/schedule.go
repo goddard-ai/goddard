@@ -20,6 +20,7 @@ type resourcePolicy struct {
 
 type reservation struct {
 	origin          int
+	ID              string      `json:"id"`
 	Task            string      `json:"task"`
 	Resources       resourceSet `json:"resources"`
 	GrantedAt       *uint64     `json:"granted_at"`
@@ -32,6 +33,9 @@ type reservation struct {
 	WorkloadStarted *uint64     `json:"workload_started"`
 	ReapSignalledAt *uint64     `json:"reap_signalled_at"`
 	Deadline        uint64      `json:"deadline"`
+	RequestedAt     uint64      `json:"requested_at"`
+	DurationSeconds uint64      `json:"duration_seconds"`
+	WaitingOn       *string     `json:"waiting_on"`
 }
 
 type observation struct {

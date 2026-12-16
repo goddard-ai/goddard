@@ -24,7 +24,7 @@ func TestLedgerReconciliationPreservesReservationEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = reconcileLedger(ledger, observation{Devices: []string{"ios:device"}}, 100, fixtureProcesses{}); err != nil {
+	if _, err = reconcileLedger(ledger, observation{Devices: []string{"ios:device"}}, 100, fixtureProcesses{}); err != nil {
 		t.Fatal(err)
 	}
 	if err = ledger.close(); err != nil {
@@ -78,7 +78,7 @@ func TestUnchangedReconciliationDoesNotRewriteLedger(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = reconcileLedger(ledger, observation{}, 100, fixtureProcesses{}); err != nil {
+	if _, err = reconcileLedger(ledger, observation{}, 100, fixtureProcesses{}); err != nil {
 		t.Fatal(err)
 	}
 	if err = ledger.close(); err != nil {
@@ -87,5 +87,36 @@ func TestUnchangedReconciliationDoesNotRewriteLedger(t *testing.T) {
 	after, err := os.ReadFile(path)
 	if err != nil || string(after) != string(initial) {
 		t.Fatal("unchanged ledger was rewritten")
+	}
+}
+
+func TestUnchangedLedgerReturnsFreshWaitReason(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "state.json")
+	initial := []byte(`{"reservations":[
+	 {"id":"10000000-0000-4000-8000-000000000001","task":"20000000-0000-4000-8000-000000000001","purpose":"held","resources":{"native_builds":1},"holder_pid":11,"daemon_pid":11,"requested_at":1,"deadline":999,"granted_at":10,"cancelled":false,"released":false},
+	 {"id":"10000000-0000-4000-8000-000000000002","task":"20000000-0000-4000-8000-000000000002","purpose":"wait","resources":{"native_builds":1},"holder_pid":11,"daemon_pid":11,"requested_at":1,"deadline":999,"granted_at":null,"cancelled":false,"released":false,"waiting_on":"old"}
+	]}`)
+	if err := os.WriteFile(path, initial, 0600); err != nil {
+		t.Fatal(err)
+	}
+	ledger, err := openLedger(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := reconcileLedger(ledger, observation{}, 100, fixtureProcesses{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = ledger.close(); err != nil {
+		t.Fatal(err)
+	}
+	want := "native builds 1/1 held by task 20000000-0000-4000-8000-000000000001"
+	if len(rows) != 2 || rows[1].WaitingOn == nil || *rows[1].WaitingOn != want || rows[1].DurationSeconds != 99 {
+		t.Fatalf("stale diagnostic: %+v", rows)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || string(after) != string(initial) {
+		t.Fatal("diagnostic-only update rewrote the ledger")
 	}
 }
