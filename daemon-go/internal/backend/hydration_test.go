@@ -578,7 +578,7 @@ func compareMetadataEditsWithRust(t *testing.T, client *websocket.Conn, session 
 		{`{"type":"archive","archived_at":null}`, []string{"archived_at"}},
 		{`{"type":"placement","pinned_at":7,"dormant_at":null,"dormant_exempt_until":9}`, []string{"pinned_at", "dormant_at", "dormant_exempt_until"}},
 		{`{"type":"configuration","configuration":{"provider":"codex","options":{"mode":"auto","model":"new-model","reasoningEffort":"high"}},"auto_route":false,"route_decision":null}`, []string{"provider", "runtime_mode", "model", "reasoning_effort", "service_tier", "context_window", "auto_route", "route_decision"}},
-		{`{"type":"workspace","workspace":{"kind":"worktree","path":"/fixture-worktree"},"moved_from":"/fixture"}`, []string{"workspace"}},
+		{`{"type":"workspace","workspace":{"kind":"worktree","path":"/fixture-worktree"},"moved_from":"/fixture/."}`, []string{"workspace"}},
 	}
 	encoded, _ := json.Marshal(session)
 	var expected map[string]json.RawMessage
@@ -590,6 +590,17 @@ func compareMetadataEditsWithRust(t *testing.T, client *websocket.Conn, session 
 		edit, err := storage.DecodeTaskMetadataEdit(json.RawMessage(tc.edit))
 		if err != nil {
 			t.Fatal(err)
+		}
+		if edit.Kind() == "workspace" {
+			previous, _ := json.Marshal(session)
+			var snapshot map[string]json.RawMessage
+			if err := json.Unmarshal(previous, &snapshot); err != nil {
+				t.Fatal(err)
+			}
+			_, err := storage.PlanTaskMetadataBatch(storage.TaskMetadataContext{Sessions: []map[string]json.RawMessage{snapshot}, ProjectPaths: map[string]string{fixtureProject: "/fixture"}, Now: func() uint64 { return 100 }}, []storage.TaskMetadataUpdate{{SessionID: fixtureID, Edit: edit}})
+			if err != nil {
+				t.Fatalf("Go rejected equivalent workspace path: %v", err)
+			}
 		}
 		expected, err = storage.ApplyTaskMetadataEdit(expected, edit)
 		if err != nil {
@@ -843,5 +854,170 @@ func TestTranscriptWindowFlushesTrackedLiveUpdate(t *testing.T) {
 	outcome, err := windows.Handle(ctx, request, "")
 	if err != nil || !strings.Contains(string(outcome), "live flush marker") {
 		t.Fatalf("live window: %s %v", outcome, err)
+	}
+}
+
+func TestRustReloadsGoMetadataAndTranscript(t *testing.T) {
+	binary := os.Getenv("GODDARD_COMPAT_DAEMON")
+	if binary == "" {
+		t.Skip("set GODDARD_COMPAT_DAEMON to Rust daemon executable")
+	}
+	ctx := context.Background()
+	root := t.TempDir()
+	db := seedHydrationDB(t, root, true, false, false, false)
+	live, err := storage.LoadLiveSessions(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial, columns, err := live.BeginSessionUpdate(ctx, fixtureID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raws := []string{
+		`{"type":"rename","title":"  Durable title  "}`,
+		`{"type":"configuration","configuration":{"provider":"claude","options":{"mode":"ask","model":"chosen","reasoningEffort":"high","serviceTier":"fast","contextWindow":"long"}},"auto_route":true,"route_decision":null}`,
+		`{"type":"workspace","workspace":{"kind":"worktree","path":"/fixture-worktree"},"moved_from":"/fixture"}`,
+	}
+	updates := make([]storage.TaskMetadataUpdate, 0, len(raws))
+	for _, raw := range raws {
+		edit, err := storage.DecodeTaskMetadataEdit(json.RawMessage(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		updates = append(updates, storage.TaskMetadataUpdate{SessionID: fixtureID, Edit: edit})
+	}
+	plan, err := storage.PlanTaskMetadataBatch(storage.TaskMetadataContext{Sessions: []map[string]json.RawMessage{initial}, ProjectPaths: map[string]string{fixtureProject: "/fixture"}, Now: func() uint64 { return 100 }}, updates)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := plan.Sessions[0]
+	newColumns, err := storage.TaskMetadataColumns(columns, changed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = live.ApplySessionUpdates(ctx, []storage.LiveSessionChange{{Expected: initial, Candidate: changed, Columns: newColumns}}); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(binary, "--bind", "127.0.0.1:0", "--parent-pid", fmt.Sprint(os.Getpid()))
+	cmd.Env = []string{"HOME=" + root, "GODDARD_DATA_DIR=" + root, "GODDARD_DEV_DATA_DIR=" + root, "GODDARD_DAEMON_TOKEN=fixture-token", "PATH=" + os.Getenv("PATH")}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	ready := make(chan string, 1)
+	go func() {
+		var v struct {
+			Address string `json:"address"`
+		}
+		if json.NewDecoder(bufio.NewReader(stdout)).Decode(&v) != nil {
+			ready <- ""
+			return
+		}
+		ready <- v.Address
+	}()
+	var address string
+	select {
+	case address = <-ready:
+		if address == "" {
+			t.Fatal("Rust daemon failed to start")
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("Rust daemon startup timed out")
+	}
+	client := openFixtureClient(t, address)
+	defer client.Close()
+	catalog := requestCatalog(t, client, "00000000-0000-4000-8000-000000000030")
+	list := catalog["payload"].(map[string]any)["sessions"].([]any)
+	var row map[string]any
+	for _, v := range list {
+		s := v.(map[string]any)
+		if s["id"] == fixtureID {
+			row = s
+			break
+		}
+	}
+	if row == nil {
+		t.Fatalf("missing catalog row: %+v", catalog)
+	}
+	check := func(label string, session map[string]any) {
+		t.Helper()
+		for key, want := range map[string]any{"title": "Durable title", "provider": "claude", "runtime_mode": "ask", "model": "chosen", "reasoning_effort": "high", "service_tier": "fast", "context_window": "long", "auto_route": true, "metadata_revision": float64(3)} {
+			if session[key] != want {
+				t.Errorf("%s %s=%v want %v", label, key, session[key], want)
+			}
+		}
+		workspace, ok := session["workspace"].(map[string]any)
+		if !ok || workspace["path"] != "/fixture-worktree" || workspace["name"] != "fixture-worktree" {
+			t.Errorf("%s workspace=%+v", label, session["workspace"])
+		}
+	}
+	check("catalog", row)
+	hydrated := requestHydration(t, client, fixtureID, "00000000-0000-4000-8000-000000000031")
+	session := hydrated["payload"].(map[string]any)["session"].(map[string]any)
+	check("hydrated", session)
+	messages := session["messages"].([]any)
+	if len(messages) != 3 || messages[0].(map[string]any)["content"] != "hello <世界> 😀" {
+		t.Fatalf("transcript changed: %+v", messages)
+	}
+	requestID := "00000000-0000-4000-8000-000000000032"
+	request := map[string]any{"type": "request", "requestId": requestID, "sessionId": fixtureID, "runtimeId": fixtureID, "command": map[string]any{"type": "updateTaskMetadata", "updates": []any{
+		map[string]any{"session_id": fixtureID, "edit": map[string]any{"type": "rename", "title": "Rust follow-up"}},
+		map[string]any{"session_id": fixtureID, "edit": map[string]any{"type": "placement", "pinned_at": 123, "dormant_at": nil, "dormant_exempt_until": nil}},
+	}}}
+	if err := client.WriteJSON(request); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		var message map[string]any
+		if err := client.ReadJSON(&message); err != nil {
+			t.Fatal(err)
+		}
+		if message["type"] == "response" && message["requestId"] == requestID {
+			if message["outcome"].(map[string]any)["status"] != "ok" {
+				t.Fatalf("Rust metadata write: %+v", message)
+			}
+			break
+		}
+	}
+	if err := client.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = cmd.Wait()
+	db, err = sql.Open("sqlite3", filepath.Join(root, "app.db")+"?_journal_mode=WAL&_busy_timeout=5000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	reloaded, err := storage.LoadLiveSessions(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	goSession, err := reloaded.Hydrate(ctx, fixtureID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var goValues map[string]any
+	encoded, err := json.Marshal(goSession)
+	if err != nil || json.Unmarshal(encoded, &goValues) != nil {
+		t.Fatalf("decode Go session: %v", err)
+	}
+	for key, want := range map[string]any{"title": "Rust follow-up", "provider": "claude", "model": "chosen", "metadata_revision": float64(5), "pinned_at": float64(123)} {
+		if goValues[key] != want {
+			t.Errorf("Go reload %s=%v want %v", key, goValues[key], want)
+		}
+	}
+	goMessages := goValues["messages"].([]any)
+	if len(goMessages) != 3 || goMessages[0].(map[string]any)["content"] != "hello <世界> 😀" {
+		t.Fatalf("Go reload transcript: %+v", goMessages)
 	}
 }

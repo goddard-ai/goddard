@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
@@ -61,6 +63,36 @@ func metadataUint(fields map[string]json.RawMessage, key string) (uint64, error)
 		return 0, errors.New("invalid " + key)
 	}
 	return v, nil
+}
+
+// Rust Path equality compares components: repeated separators and interior
+// dots are ignored, but parent components are not resolved against the disk.
+func metadataPathComponents(path string) []string {
+	volume := filepath.VolumeName(path)
+	rest := filepath.ToSlash(path[len(volume):])
+	parts := []string{}
+	if volume != "" {
+		parts = append(parts, volume)
+	}
+	if strings.HasPrefix(rest, "/") {
+		parts = append(parts, "/")
+	}
+	first := true
+	for _, part := range strings.Split(rest, "/") {
+		if part == "" {
+			continue
+		}
+		if part == "." {
+			if first && !strings.HasPrefix(rest, "/") {
+				parts = append(parts, part)
+			}
+			first = false
+			continue
+		}
+		parts = append(parts, part)
+		first = false
+	}
+	return parts
 }
 
 // PlanTaskMetadataBatch implements the Rust command's validation-before-edit,
@@ -124,7 +156,7 @@ func PlanTaskMetadataBatch(ctx TaskMetadataContext, updates []TaskMetadataUpdate
 			if !ok {
 				return nil, errors.New("task project no longer exists")
 			}
-			if moved, ok := update.Edit.values["workspace_moved_from"].(string); !ok || moved != path {
+			if moved, ok := update.Edit.values["workspace_moved_from"].(string); !ok || !slices.Equal(metadataPathComponents(moved), metadataPathComponents(path)) {
 				return nil, errors.New("task checkout changed before the move")
 			}
 		}

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"math"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -40,6 +41,13 @@ func TestTaskMetadataBatchValidationAndCascade(t *testing.T) {
 	}
 	if string(root["title"]) != `"old"` || string(root["metadata_revision"]) != "2" {
 		t.Fatal("planner mutated source")
+	}
+	move := edit(`{"type":"workspace","workspace":{"kind":"worktree","path":"/new"},"moved_from":"/repo/."}`)
+	if _, err := PlanTaskMetadataBatch(ctx, []TaskMetadataUpdate{{id, move}}); err != nil {
+		t.Fatalf("equivalent workspace path rejected: %v", err)
+	}
+	if slices.Equal(metadataPathComponents("/repo/../other"), metadataPathComponents("/other")) {
+		t.Fatal("path comparison resolved a parent component")
 	}
 	for _, tc := range []struct {
 		name    string
