@@ -1331,3 +1331,73 @@ func TestColdMetadataDoesNotReadOrRewriteStoredDetail(t *testing.T) {
 		})
 	}
 }
+
+func TestRustReloadsGoSubmittedPrompt(t *testing.T) {
+	binary := os.Getenv("GODDARD_COMPAT_DAEMON")
+	if binary == "" {
+		t.Skip("set GODDARD_COMPAT_DAEMON to Rust daemon executable")
+	}
+	ctx := context.Background()
+	root := t.TempDir()
+	db := seedHydrationDB(t, root, true, false, false, false)
+	live, err := storage.LoadLiveSessions(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const messageID = "00000000-0000-4000-8000-000000000010"
+	const turnID = "00000000-0000-4000-8000-000000000014"
+	prompt := storage.SubmittedPrompt{Message: "queued follow-up", MessageID: messageID, TurnID: turnID, Hidden: true, Presentation: &storage.PromptPresentation{FromDurableQueue: true}}
+	if err = live.RecordPromptSubmitted(ctx, fixtureID, prompt, 100, 100000); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(binary, "--bind", "127.0.0.1:0", "--parent-pid", fmt.Sprint(os.Getpid()))
+	cmd.Env = []string{"HOME=" + root, "GODDARD_DATA_DIR=" + root, "GODDARD_DEV_DATA_DIR=" + root, "GODDARD_DAEMON_TOKEN=fixture-token", "PATH=" + os.Getenv("PATH")}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	ready := make(chan string, 1)
+	go func() {
+		var v struct {
+			Address string `json:"address"`
+		}
+		if json.NewDecoder(bufio.NewReader(stdout)).Decode(&v) != nil {
+			ready <- ""
+			return
+		}
+		ready <- v.Address
+	}()
+	var address string
+	select {
+	case address = <-ready:
+		if address == "" {
+			t.Fatal("Rust daemon failed to start")
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("Rust daemon startup timed out")
+	}
+	client := openFixtureClient(t, address)
+	defer client.Close()
+	hydrated := requestHydration(t, client, fixtureID, "00000000-0000-4000-8000-000000000031")
+	session := hydrated["payload"].(map[string]any)["session"].(map[string]any)
+	messages := session["messages"].([]any)
+	last := messages[len(messages)-1].(map[string]any)
+	if last["id"] != messageID || last["turn_id"] != turnID || last["content"] != "queued follow-up" || last["hidden"] != true {
+		t.Fatalf("Rust read prompt: %+v", last)
+	}
+	turns := session["turns"].([]any)
+	turn := turns[len(turns)-1].(map[string]any)
+	if turn["id"] != turnID || turn["status"] != "running" {
+		t.Fatalf("Rust read turn: %+v", turn)
+	}
+	if queued, ok := session["queued_messages"].([]any); ok && len(queued) != 0 {
+		t.Fatalf("Rust read consumed queue: %+v", queued)
+	}
+}
