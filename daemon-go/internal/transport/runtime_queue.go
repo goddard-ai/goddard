@@ -20,10 +20,12 @@ type queuedRuntimeRequest struct {
 	admission Admission
 	bytes     int
 	result    chan RuntimeResult
+	signalled *RuntimeCancellation
 }
 type runtimeMailbox struct {
 	queue       []queuedRuntimeRequest
 	queuedBytes int
+	active      *RuntimeCancellation
 }
 type RuntimeResult struct {
 	Dispatch DispatchResult
@@ -32,8 +34,8 @@ type RuntimeResult struct {
 
 // RuntimeQueues serializes accepted work per session while different sessions
 // execute independently. Queued ordinary requests share byte limits and a
-// control reserve. Early cancellation signalling and lifecycle-aware worker
-// retention remain to be added before wiring this queue to a live server.
+// control reserve. Lifecycle-aware worker retention and full rejection behavior
+// remain to be added before wiring this queue to a live server.
 type RuntimeQueues struct {
 	mu          sync.Mutex
 	dispatcher  *Dispatcher
@@ -75,6 +77,18 @@ func (q *RuntimeQueues) Submit(ctx context.Context, request Request, admission A
 		count = len(mailbox.queue)
 		localBytes = mailbox.queuedBytes
 	}
+	// A duplicate completed Stop or an agent credential may not signal the
+	// active driver. Capture the specific operation under the mailbox gate.
+	var signalled *RuntimeCancellation
+	if kind == "cancel" && admission.AgentTask == "" && mailbox != nil && mailbox.active != nil {
+		cached := false
+		if request.RequestID != nilRequestID && q.dispatcher.Cache != nil {
+			_, cached = q.dispatcher.Cache.Lookup(request.RequestID)
+		}
+		if !cached && mailbox.active.signal(request.RuntimeID) {
+			signalled = mailbox.active
+		}
+	}
 	if reserved {
 		if count >= runtimeQueueLimit+runtimeControlReserve {
 			return nil, ErrRuntimeQueueFull
@@ -93,7 +107,7 @@ func (q *RuntimeQueues) Submit(ctx context.Context, request Request, admission A
 	}
 	result := make(chan RuntimeResult, 1)
 	request.Command = append(json.RawMessage(nil), request.Command...)
-	mailbox.queue = append(mailbox.queue, queuedRuntimeRequest{ctx: ctx, request: request, admission: admission, bytes: bytes, result: result})
+	mailbox.queue = append(mailbox.queue, queuedRuntimeRequest{ctx: ctx, request: request, admission: admission, bytes: bytes, result: result, signalled: signalled})
 	mailbox.queuedBytes += bytes
 	q.queuedBytes += bytes
 	return result, nil
@@ -111,8 +125,14 @@ func (q *RuntimeQueues) run(session string, mailbox *runtimeMailbox) {
 		mailbox.queue = mailbox.queue[1:]
 		mailbox.queuedBytes -= item.bytes
 		q.queuedBytes -= item.bytes
+		cancellation := &RuntimeCancellation{signalled: item.signalled}
+		mailbox.active = cancellation
 		q.mu.Unlock()
-		result, err := q.dispatcher.Dispatch(item.ctx, item.request, item.admission)
+		ctx := context.WithValue(item.ctx, runtimeCancellationKey{}, cancellation)
+		result, err := q.dispatcher.Dispatch(ctx, item.request, item.admission)
+		q.mu.Lock()
+		mailbox.active = nil
+		q.mu.Unlock()
 		item.result <- RuntimeResult{Dispatch: result, Err: err}
 		close(item.result)
 	}
