@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -87,4 +88,54 @@ func TestIntegrationDisconnectCommitsBeforeCredentialRemoval(t *testing.T) {
 		t.Fatal("failed persistence removed credential or published")
 	}
 
+}
+
+func TestIntegrationConnectCredentialBeforeSettingsAndFailure(t *testing.T) {
+	root := t.TempDir()
+	ctx := context.Background()
+	secrets := NewFileOnlySecretStore(root)
+	owner, err := OpenPartialSettingsOwner(ctx, filepath.Join(root, "settings.json"), nil, PartialDaemonSettingsCodec{}, secrets, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = owner.Replace(ctx, []byte(`{"integrations":[{"id":"github","variantId":"old"},{"id":"github","variantId":"old2"},{"id":"other","variantId":"keep"}]}`), nil); err != nil {
+		t.Fatal(err)
+	}
+	before := string(owner.Get())
+	notified := false
+	credential := func() error { return secrets.Store(ctx, "github", `{"kind":"apiKey","key":"synthetic"}`) }
+	if err = owner.ConnectIntegration("github", "default", json.RawMessage(`["unknown"]`), nil, credential, nil); err == nil {
+		t.Fatal("invalid provider accepted")
+	}
+	if _, ok := secrets.Read(ctx, "github"); ok || string(owner.Get()) != before {
+		t.Fatal("invalid connect had effects")
+	}
+	err = owner.ConnectIntegration("github", "default", json.RawMessage(`["claude"]`), nil, credential, func(snapshot []byte) {
+		_, ok := secrets.Read(ctx, "github")
+		if !ok {
+			t.Error("notification preceded credential storage")
+		}
+		var doc struct {
+			Items []IntegrationSetting `json:"integrations"`
+		}
+		if json.Unmarshal(snapshot, &doc) != nil || len(doc.Items) != 2 || doc.Items[0].ID != "other" || doc.Items[1].ID != "github" || doc.Items[1].Auth != "connected" {
+			t.Error("connect did not replace old selections")
+		}
+		notified = true
+	})
+	if err != nil || !notified {
+		t.Fatal("connect failed")
+	}
+	before = string(owner.Get())
+	notified = false
+	blocker := filepath.Join(root, "not-directory-connect")
+	if err = os.WriteFile(blocker, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	owner.store.path = filepath.Join(blocker, "settings.json")
+	err = owner.ConnectIntegration("github", "default", json.RawMessage(`[]`), nil, func() error { return secrets.Store(ctx, "github", `{"kind":"apiKey","key":"synthetic-replaced"}`) }, func([]byte) { notified = true })
+	stored, ok := secrets.Read(ctx, "github")
+	if err == nil || notified || string(owner.Get()) != before || !ok || !strings.Contains(stored, "synthetic-replaced") {
+		t.Fatal("failed settings write had incorrect credential ordering")
+	}
 }

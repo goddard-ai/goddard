@@ -14,24 +14,9 @@ func (s *PartialSettingsOwner) SetIntegrationProviders(id string, rawProviders j
 	if s == nil || s.store == nil {
 		return errors.New("settings owner is not initialized")
 	}
-	if !wirejson.ValidSurrogates(rawProviders) {
-		return invalidSettings()
-	}
-	var values []json.RawMessage
-	if json.Unmarshal(rawProviders, &values) != nil || values == nil {
-		return invalidSettings()
-	}
-	providers := make([]string, 0, len(values))
-	for _, value := range values {
-		name, err := requiredAutoPromptString(value)
-		if err != nil {
-			return invalidSettings()
-		}
-		provider, ok := canonicalProvider(name)
-		if !ok {
-			return invalidSettings()
-		}
-		providers = append(providers, provider)
+	providers, err := decodeIntegrationProviders(rawProviders)
+	if err != nil {
+		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -116,6 +101,80 @@ func (s *PartialSettingsOwner) DisconnectIntegration(id string, validate func(cu
 	}
 	if afterCommit != nil {
 		afterCommit()
+	}
+	if notify != nil {
+		notify(s.store.Get())
+	}
+	return nil
+}
+
+func decodeIntegrationProviders(raw json.RawMessage) ([]string, error) {
+	if !wirejson.ValidSurrogates(raw) {
+		return nil, invalidSettings()
+	}
+	var values []json.RawMessage
+	if json.Unmarshal(raw, &values) != nil || values == nil {
+		return nil, invalidSettings()
+	}
+	result := make([]string, 0, len(values))
+	for _, value := range values {
+		name, err := requiredAutoPromptString(value)
+		if err != nil {
+			return nil, invalidSettings()
+		}
+		provider, ok := canonicalProvider(name)
+		if !ok {
+			return nil, invalidSettings()
+		}
+		result = append(result, provider)
+	}
+	return result, nil
+}
+
+// ConnectIntegration replaces all matching selections after validation. It
+// stores the credential before settings, matching Rust; a later file-write
+// failure can leave the credential stored without publishing new settings.
+func (s *PartialSettingsOwner) ConnectIntegration(id, variant string, rawProviders json.RawMessage, validate func(current, proposed []byte) error, storeCredential func() error, notify func([]byte)) error {
+	if s == nil || s.store == nil || storeCredential == nil {
+		return errors.New("settings owner is not initialized")
+	}
+	providers, err := decodeIntegrationProviders(rawProviders)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	current := s.store.Get()
+	var doc map[string]json.RawMessage
+	if json.Unmarshal(current, &doc) != nil || doc == nil {
+		return invalidSettings()
+	}
+	items, err := decodeIntegrationSettings(doc["integrations"])
+	if err != nil {
+		return err
+	}
+	filtered := make([]IntegrationSetting, 0, len(items)+1)
+	for _, item := range items {
+		if item.ID != id {
+			filtered = append(filtered, item)
+		}
+	}
+	filtered = append(filtered, IntegrationSetting{ID: id, VariantID: variant, Providers: providers, Auth: "connected"})
+	doc["integrations"] = settingsRaw(filtered)
+	proposed, err := json.Marshal(doc)
+	if err != nil {
+		return invalidSettings()
+	}
+	if validate != nil {
+		if err = validate(current, proposed); err != nil {
+			return err
+		}
+	}
+	if err = storeCredential(); err != nil {
+		return err
+	}
+	if err = s.store.Replace(proposed); err != nil {
+		return err
 	}
 	if notify != nil {
 		notify(s.store.Get())

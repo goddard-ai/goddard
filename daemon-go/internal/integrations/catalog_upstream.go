@@ -50,3 +50,17 @@ func CatalogResolver(credentials *CredentialManager) func(context.Context, stora
 		return &Upstream{URL: variant.URL, Headers: headers}, nil
 	}
 }
+
+// CatalogVariantID selects a known variant or falls back to the first one.
+func CatalogVariantID(id, variant string) (string, error) {
+	variants := catalogUpstreams[id]
+	if len(variants) == 0 {
+		return "", errors.New("unknown integration")
+	}
+	for _, candidate := range variants {
+		if candidate.ID == variant {
+			return candidate.ID, nil
+		}
+	}
+	return variants[0].ID, nil
+}

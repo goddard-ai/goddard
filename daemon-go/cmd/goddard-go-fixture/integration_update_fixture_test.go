@@ -208,5 +208,60 @@ func TestFixtureIntegrationUpdatePublishesAfterProviderSync(t *testing.T) {
 	if json.Unmarshal(file, &after) != nil || after.Servers["goddard_github"] != nil {
 		t.Fatal("provider file survived disconnect")
 	}
+	if send(source, 8, map[string]any{"type": "connectIntegration", "id": "github", "variantId": "missing", "providers": []any{"claude"}, "apiKey": "  synthetic-new-key  "})["status"] != "ok" {
+		t.Fatal("API key connect rejected")
+	}
+	event = nil
+	if peer.ReadJSON(&event) != nil || event["type"] != "settingsChanged" {
+		t.Fatal("connect notification missing")
+	}
+	rawEvent, err := json.Marshal(event)
+	if err != nil || strings.Contains(string(rawEvent), "synthetic-new-key") {
+		t.Fatal("connect leaked key to peer")
+	}
+	stored, err := os.ReadFile(filepath.Join(root, "secrets", "github.secret"))
+	if err != nil {
+		t.Fatal("credential not stored")
+	}
+	var credential struct {
+		Kind string `json:"kind"`
+		Key  string `json:"key"`
+	}
+	if json.Unmarshal(stored, &credential) != nil || credential.Kind != "apiKey" || credential.Key != "  synthetic-new-key  " {
+		t.Fatal("credential did not preserve key")
+	}
+	file, err = os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after = struct {
+		Servers map[string]json.RawMessage `json:"mcpServers"`
+	}{}
+	if json.Unmarshal(file, &after) != nil || after.Servers["goddard_github"] == nil || strings.Contains(string(file), "synthetic-new-key") {
+		t.Fatal("connected provider config invalid")
+	}
+	catalog := send(source, 9, map[string]any{"type": "listIntegrations"})
+	body, ok := catalog["payload"].(map[string]any)
+	if !ok {
+		t.Fatal("catalog missing")
+	}
+	items, ok := body["snapshots"].([]any)
+	if !ok {
+		t.Fatal("catalog missing")
+	}
+	found := false
+	for _, raw := range items {
+		item, ok := raw.(map[string]any)
+		if ok && item["id"] == "github" {
+			configured, ok := item["configured"].(map[string]any)
+			found = ok && configured["variantId"] == "default" && configured["auth"] == "connected"
+		}
+	}
+	if !found {
+		t.Fatal("connected integration not reported")
+	}
+	if send(source, 10, map[string]any{"type": "connectIntegration", "id": "linear", "variantId": "read-only", "providers": []any{"claude"}})["status"] != "error" {
+		t.Fatal("unimplemented browser auth accepted")
+	}
 
 }

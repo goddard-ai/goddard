@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/integrations"
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
@@ -21,6 +22,7 @@ type PartialSettingsBackend struct {
 	ValidateIntegrationProviders  func(id string, current, proposed []byte) error
 	ValidateIntegrationDisconnect func(id string, current, proposed []byte) error
 	RemoveIntegrationCredential   func(context.Context, string) error
+	StoreIntegrationAPIKey        func(context.Context, string, string) error
 	SyncProviderFiles             func(settings []byte) error
 	OnProviderSyncError           func(error)
 }
@@ -34,7 +36,7 @@ func (b *PartialSettingsBackend) Handle(ctx context.Context, request transport.R
 	if json.Unmarshal(header["type"], &kind) != nil {
 		return nil, errors.New("invalid command type")
 	}
-	if kind != "getSettings" && kind != "updateSettings" && kind != "listIntegrations" && kind != "setIntegrationProviders" && kind != "disconnectIntegration" {
+	if kind != "getSettings" && kind != "updateSettings" && kind != "listIntegrations" && kind != "setIntegrationProviders" && kind != "disconnectIntegration" && kind != "connectIntegration" {
 		if b.Fallback == nil {
 			return nil, errors.New("command is not implemented")
 		}
@@ -53,6 +55,10 @@ func (b *PartialSettingsBackend) Handle(ctx context.Context, request transport.R
 	if kind == "disconnectIntegration" {
 		names = append(names, "id")
 	}
+	if kind == "connectIntegration" {
+		names = append(names, "id", "variantId", "providers", "apiKey")
+	}
+
 	fields, err := exactObject(request.Command, names...)
 	if err != nil {
 		return nil, err
@@ -66,6 +72,40 @@ func (b *PartialSettingsBackend) Handle(ctx context.Context, request transport.R
 			return nil, err
 		}
 		return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "integrations", "snapshots": snapshots}})
+	}
+	if kind == "connectIntegration" {
+		if b.ValidateIntegrationDisconnect == nil || b.ValidateIntegrationProviders == nil || b.StoreIntegrationAPIKey == nil || b.SyncProviderFiles == nil {
+			return nil, errors.New("fixture does not support requested settings effects")
+		}
+		var id, variant, key *string
+		if json.Unmarshal(fields["id"], &id) != nil || id == nil || json.Unmarshal(fields["variantId"], &variant) != nil || variant == nil || len(fields["providers"]) == 0 {
+			return nil, errors.New("invalid integration connect request")
+		}
+		if raw := fields["apiKey"]; len(raw) > 0 && json.Unmarshal(raw, &key) != nil {
+			return nil, errors.New("invalid integration connect request")
+		}
+		selected, err := integrations.CatalogVariantID(*id, *variant)
+		if err != nil {
+			return nil, err
+		}
+		if key == nil || strings.TrimSpace(*key) == "" {
+			return nil, errors.New("fixture browser authorization is not yet supported")
+		}
+		err = b.Owner.ConnectIntegration(*id, selected, fields["providers"], func(current, proposed []byte) error {
+			if err := b.ValidateIntegrationDisconnect(*id, current, proposed); err != nil {
+				return err
+			}
+			return b.ValidateIntegrationProviders(*id, current, proposed)
+		}, func() error { return b.StoreIntegrationAPIKey(ctx, *id, *key) }, func(settings []byte) {
+			_ = b.Hub.BroadcastSettingsChanged(settings, transport.SubscriptionFromContext(ctx))
+			if err := b.SyncProviderFiles(settings); err != nil && b.OnProviderSyncError != nil {
+				b.OnProviderSyncError(err)
+			}
+		})
+		if err != nil {
+			return nil, err
+		}
+		return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil
 	}
 	if kind == "disconnectIntegration" {
 		if b.ValidateIntegrationDisconnect == nil || b.RemoveIntegrationCredential == nil || b.SyncProviderFiles == nil {

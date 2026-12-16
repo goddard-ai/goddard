@@ -225,3 +225,32 @@ func (m *CredentialManager) Remove(ctx context.Context, id string) error {
 	store.Remove(ctx, id)
 	return nil
 }
+
+// StoreAPIKey retains the supplied key exactly, as Rust does. The caller
+// rejects blank keys before invoking it and must not log the value.
+func (m *CredentialManager) StoreAPIKey(ctx context.Context, id, key string) error {
+	if m == nil || m.Store == nil {
+		return errors.New("integration credentials unavailable")
+	}
+	m.once.Do(func() { m.gate = make(chan struct{}, 1) })
+	select {
+	case m.gate <- struct{}{}:
+		defer func() { <-m.gate }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	encoded, err := json.Marshal(struct {
+		Kind string `json:"kind"`
+		Key  string `json:"key"`
+	}{"apiKey", key})
+	if err != nil {
+		return errors.New("invalid integration credential")
+	}
+	if err = m.Store.Store(ctx, id, string(encoded)); err != nil {
+		return errors.New("integration credential persistence failed")
+	}
+	return nil
+}
