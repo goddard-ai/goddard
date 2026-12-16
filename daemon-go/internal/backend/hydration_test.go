@@ -1418,3 +1418,74 @@ func TestRustReloadsGoSubmittedPrompt(t *testing.T) {
 		t.Fatalf("Rust did not preserve intent table: count=%d err=%v", count, err)
 	}
 }
+
+func TestRustReloadsGoUserStop(t *testing.T) {
+	binary := os.Getenv("GODDARD_COMPAT_DAEMON")
+	if binary == "" {
+		t.Skip("set GODDARD_COMPAT_DAEMON to Rust daemon executable")
+	}
+	ctx := context.Background()
+	root := t.TempDir()
+	db := seedHydrationDB(t, root, true, false, false, false)
+	live, err := storage.LoadLiveSessions(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const messageID = "00000000-0000-4000-8000-000000000010"
+	const turnID = "00000000-0000-4000-8000-000000000014"
+	prompt := storage.SubmittedPrompt{Message: "queued follow-up", MessageID: messageID, TurnID: turnID, Presentation: &storage.PromptPresentation{FromDurableQueue: true}}
+	if err = live.RecordPromptSubmitted(ctx, fixtureID, prompt, 100, 100000); err != nil {
+		t.Fatal(err)
+	}
+	if err = live.RecordUserStop(ctx, fixtureID, 101, storage.StopLabels{Stopped: "Stopped", BeforeStart: "Stopped before start"}, func() (string, error) { return "00000000-0000-4000-8000-000000000015", nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(binary, "--bind", "127.0.0.1:0", "--parent-pid", fmt.Sprint(os.Getpid()))
+	cmd.Env = []string{"HOME=" + root, "GODDARD_DATA_DIR=" + root, "GODDARD_DEV_DATA_DIR=" + root, "GODDARD_DAEMON_TOKEN=fixture-token", "PATH=" + os.Getenv("PATH")}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	ready := make(chan string, 1)
+	go func() {
+		var value struct {
+			Address string `json:"address"`
+		}
+		if json.NewDecoder(bufio.NewReader(stdout)).Decode(&value) != nil {
+			ready <- ""
+			return
+		}
+		ready <- value.Address
+	}()
+	var address string
+	select {
+	case address = <-ready:
+		if address == "" {
+			t.Fatal("Rust daemon failed to start")
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("Rust daemon startup timed out")
+	}
+	client := openFixtureClient(t, address)
+	defer client.Close()
+	hydrated := requestHydration(t, client, fixtureID, "00000000-0000-4000-8000-000000000031")
+	session := hydrated["payload"].(map[string]any)["session"].(map[string]any)
+	turns := session["turns"].([]any)
+	last := turns[len(turns)-1].(map[string]any)
+	if last["id"] != turnID || last["status"] != "interrupted" || last["interruption"] != "you" || session["status"] != "idle" {
+		t.Fatalf("Rust read stop: %+v status=%v", last, session["status"])
+	}
+	messages := session["messages"].([]any)
+	notice := messages[len(messages)-1].(map[string]any)
+	marker, ok := notice["notice"].(map[string]any)
+	if !ok || marker["type"] != "status" || marker["kind"] != "stopped" || notice["content"] != "Stopped before start" {
+		t.Fatalf("Rust read stop notice: %+v", notice)
+	}
+}

@@ -347,9 +347,13 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	_ = checkStream.Close()
-	cancelled, err := second.CancelTurn(ctx, hostTurn, "10000000-0000-4000-8000-000000000028")
+	cancelled, err := second.Stop(ctx, hostTurn, "10000000-0000-4000-8000-000000000028", 2, StopLabels{Stopped: "Stopped", BeforeStart: "Stopped before start"}, func() (string, error) { return "10000000-0000-4000-8000-000000000050", nil })
 	if err != nil || !strings.Contains(string(cancelled.Disposition), `"state":"providerAccepted"`) {
 		t.Fatalf("cancel: %s %v", cancelled.Disposition, err)
+	}
+	stoppedTask, err := live.Get(columns.ID)
+	if err != nil || !strings.Contains(string(stoppedTask["turns"]), `"interruption":"you"`) {
+		t.Fatalf("user stop was not persisted: %s %v", stoppedTask["turns"], err)
 	}
 	held, err := second.SubmitSavedPrompt(ctx, StableSubmission{MessageID: "10000000-0000-4000-8000-000000000034", ProductTurnID: "10000000-0000-4000-8000-000000000015", DeliveryID: "10000000-0000-4000-8000-000000000029", RuntimeTurnID: "10000000-0000-4000-8000-000000000030", PermitCommandID: "10000000-0000-4000-8000-000000000036", SubmitCommandID: heldCommand, Input: "held"})
 	if err != nil || !strings.Contains(string(held.Disposition), `"state":"dispatchPending"`) {

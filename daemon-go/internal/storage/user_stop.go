@@ -1,0 +1,179 @@
+package storage
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
+	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
+)
+
+// StopLabels are localized notice strings supplied by the daemon's locale owner.
+type StopLabels struct{ Stopped, BeforeStart string }
+
+// RecordUserStop persists the same transcript transition as the daemon's
+// TurnCancelled event. Its caller must hold the task lifecycle owner and
+// publish the corresponding client event separately.
+func (s *LiveSessions) RecordUserStop(ctx context.Context, taskID string, now uint64, labels StopLabels, newID func() (string, error)) error {
+	snapshot, columns, err := s.BeginSessionUpdate(ctx, taskID)
+	if err != nil {
+		return err
+	}
+	updated, candidate, err := projectUserStop(columns, snapshot, now, labels, newID)
+	if err != nil {
+		return err
+	}
+	return s.ApplySessionUpdates(ctx, []LiveSessionChange{{Expected: snapshot, Candidate: candidate, Columns: updated}})
+}
+
+func projectUserStop(columns SessionColumns, session map[string]json.RawMessage, now uint64, labels StopLabels, newID func() (string, error)) (SessionColumns, map[string]json.RawMessage, error) {
+	columns = cloneColumns(columns)
+	candidate := cloneSession(session)
+	fail := func(err error) (SessionColumns, map[string]json.RawMessage, error) { return columns, nil, err }
+	if !sessionDetailLoaded(candidate) {
+		return fail(errors.New("user stop requires a loaded task"))
+	}
+	var turns, messages, blocks []map[string]json.RawMessage
+	if json.Unmarshal(candidate["turns"], &turns) != nil || json.Unmarshal(candidate["messages"], &messages) != nil {
+		return fail(errors.New("invalid task transcript"))
+	}
+	if raw := candidate["transcript_blocks"]; len(raw) > 0 && json.Unmarshal(raw, &blocks) != nil {
+		return fail(errors.New("invalid task transcript blocks"))
+	}
+	if len(turns) > 0 && jsonString(turns[len(turns)-1]["status"]) == "running" {
+		turn := turns[len(turns)-1]
+		turnID := jsonString(turn["id"])
+		if _, err := wireuuid.Normalize(turnID); err != nil {
+			return fail(err)
+		}
+		hasAssistant := false
+		for _, message := range messages {
+			if jsonString(message["turn_id"]) == turnID && jsonString(message["role"]) == "assistant" {
+				hasAssistant = true
+				break
+			}
+		}
+		if !hasAssistant {
+			if newID == nil {
+				return fail(errors.New("user stop notice identity is unavailable"))
+			}
+			id, err := newID()
+			if err != nil {
+				return fail(err)
+			}
+			id, err = wireuuid.Normalize(id)
+			if err != nil {
+				return fail(err)
+			}
+			for _, message := range messages {
+				if jsonString(message["id"]) == id {
+					return fail(errors.New("duplicate user stop notice identity"))
+				}
+			}
+			var started bool
+			_ = json.Unmarshal(turn["provider_turn_started"], &started)
+			text := labels.BeforeStart
+			if started {
+				text = labels.Stopped
+			}
+			if text == "" {
+				return fail(errors.New("localized user stop notice is unavailable"))
+			}
+			encoded, _ := json.Marshal(map[string]any{"id": id, "turn_id": turnID, "role": "assistant", "content": text, "notice": map[string]any{"type": "status", "kind": "stopped"}, "created_at": now, "streaming": false})
+			var notice map[string]json.RawMessage
+			_ = json.Unmarshal(encoded, &notice)
+			messages = append(messages, notice)
+		}
+		turn["status"] = json.RawMessage(`"interrupted"`)
+		turn["interruption"] = json.RawMessage(`"you"`)
+		turn["completed_at"], _ = json.Marshal(now)
+		columns.LastReplyAt = clonePtr(&now)
+		candidate["last_reply_at"], _ = json.Marshal(now)
+	}
+	for _, message := range messages {
+		message["streaming"] = json.RawMessage("false")
+	}
+	for _, block := range blocks {
+		activities, err := stableBlockActivities(block)
+		if err != nil {
+			return fail(err)
+		}
+		for _, item := range activities {
+			item["complete"] = json.RawMessage("true")
+			if raw := bytes.TrimSpace(item["reasoning"]); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
+				var reasoning map[string]json.RawMessage
+				if json.Unmarshal(raw, &reasoning) != nil || reasoning == nil {
+					return fail(errors.New("invalid reasoning block"))
+				}
+				reasoning["finished_at_ms"], _ = json.Marshal(now * 1000)
+				item["reasoning"], _ = json.Marshal(reasoning)
+			}
+		}
+		stableSetBlockActivities(block, activities)
+	}
+	columns.Status = "idle"
+	columns.UpdatedAt = now
+	candidate["status"], _ = json.Marshal(columns.Status)
+	candidate["updated_at"], _ = json.Marshal(now)
+	candidate["messages"], _ = json.Marshal(messages)
+	candidate["turns"], _ = json.Marshal(turns)
+	if blocks != nil {
+		candidate["transcript_blocks"], _ = json.Marshal(blocks)
+	}
+	return columns, candidate, nil
+}
+
+// Stop records a user interruption under the managed lifecycle gate, after
+// contacting the host when a runtime turn is known. Even if that host contact
+// is uncertain, the user Stop is persisted. Client publication and queued
+// agent-prompt suspension are not yet connected to this experimental seam.
+func (a *ManagedStableAttachment) Stop(ctx context.Context, runtimeTurnID, commandID string, now uint64, labels StopLabels, newID func() (string, error)) (runtimeipc.CommandReceipt, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var receipt runtimeipc.CommandReceipt
+	if a.closed || a.manager == nil || a.attachment == nil || a.owner == nil {
+		return receipt, errors.New("stable runtime attachment is closed")
+	}
+	a.manager.mu.Lock()
+	current := a.manager.attachments[a.taskID] == a
+	a.manager.mu.Unlock()
+	if !current {
+		return receipt, errors.New("stable runtime attachment was replaced")
+	}
+	var cancelErr error
+	if runtimeTurnID != "" {
+		var attempted bool
+		receipt, attempted, cancelErr = a.cancelTurnLocked(ctx, runtimeTurnID, commandID)
+		if cancelErr != nil && !attempted {
+			return receipt, cancelErr
+		}
+	} else {
+		attachment := a.attachment
+		attachment.mu.Lock()
+		if attachment.stopped || attachment.gate.terminated {
+			attachment.mu.Unlock()
+			return receipt, errors.New("stable runtime attachment is stopped")
+		}
+		attachment.live.writeMu.Lock()
+		conn, err := attachment.live.db.Conn(ctx)
+		if err != nil {
+			attachment.live.writeMu.Unlock()
+			attachment.mu.Unlock()
+			return receipt, err
+		}
+		row, err := LoadStableLink(ctx, conn, a.taskID)
+		_ = conn.Close()
+		attachment.live.writeMu.Unlock()
+		attachment.mu.Unlock()
+		if err != nil {
+			return receipt, err
+		}
+		if row == nil || *row != attachment.row {
+			return receipt, errors.New("stable runtime attachment owner changed")
+		}
+	}
+	stopErr := a.attachment.live.RecordUserStop(context.WithoutCancel(ctx), a.taskID, now, labels, newID)
+	return receipt, errors.Join(cancelErr, stopErr)
+}
