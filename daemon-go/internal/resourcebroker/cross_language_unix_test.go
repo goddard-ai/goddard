@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -26,6 +27,7 @@ type rustBroker struct {
 }
 
 type rustStatus struct {
+	raw               json.RawMessage
 	RequestID         *string            `json:"request_id"`
 	AdmissionBlockers []admissionBlocker `json:"admission_blockers"`
 	Reservations      []struct {
@@ -73,9 +75,9 @@ func (b *rustBroker) call(t *testing.T, task string, operation any) rustStatus {
 		t.Fatal(err)
 	}
 	var response struct {
-		OK     bool       `json:"ok"`
-		Error  string     `json:"error"`
-		Status rustStatus `json:"status"`
+		OK     bool            `json:"ok"`
+		Error  string          `json:"error"`
+		Status json.RawMessage `json:"status"`
 	}
 	if err := b.dec.Decode(&response); err != nil {
 		t.Fatalf("Rust broker response: %v", err)
@@ -83,7 +85,12 @@ func (b *rustBroker) call(t *testing.T, task string, operation any) rustStatus {
 	if !response.OK {
 		t.Fatalf("Rust broker rejected operation: %s", response.Error)
 	}
-	return response.Status
+	var status rustStatus
+	if err := json.Unmarshal(response.Status, &status); err != nil {
+		t.Fatalf("invalid Rust status: %v", err)
+	}
+	status.raw = append(json.RawMessage(nil), response.Status...)
+	return status
 }
 func (b *rustBroker) stop(t *testing.T) {
 	t.Helper()
@@ -198,6 +205,39 @@ func TestGoReanchorsRustReservationAcrossOracleExit(t *testing.T) {
 	rows := goBrokerOp(t, root, brokerOperation{kind: operationLeaseStatus, task: task, id: id})
 	if !goGranted(rows, id) {
 		t.Fatal("reservation was lost when Rust daemon exited")
+	}
+}
+
+func TestGoBrokerStatusMatchesRustWire(t *testing.T) {
+	const task = "20000000-0000-4000-8000-000000000001"
+	root := filepath.Join(t.TempDir(), "broker")
+	oracle := startRustBroker(t, root)
+	_, id := rustAcquire(t, oracle, task)
+	broker, err := New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	goStatus, err := broker.Operate(task, "", Operation{Action: "lease_status", ID: id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rustStatus := oracle.call(t, task, map[string]any{"action": "lease_status", "id": id})
+	goJSON, err := json.Marshal(goStatus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var left, right map[string]any
+	if json.Unmarshal(goJSON, &left) != nil || json.Unmarshal(rustStatus.raw, &right) != nil {
+		t.Fatal("invalid status JSON")
+	}
+	// Elapsed time can tick between two independent transactions.
+	for _, status := range []map[string]any{left, right} {
+		for _, item := range status["reservations"].([]any) {
+			item.(map[string]any)["duration_seconds"] = float64(0)
+		}
+	}
+	if !reflect.DeepEqual(left, right) {
+		t.Fatalf("status differs\nGo: %s\nRust: %s", goJSON, rustStatus.raw)
 	}
 }
 

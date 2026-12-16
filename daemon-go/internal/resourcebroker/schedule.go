@@ -39,16 +39,16 @@ type reservation struct {
 	Released        bool            `json:"released"`
 	HolderPID       uint32          `json:"holder_pid"`
 	DaemonPID       uint32          `json:"daemon_pid"`
-	OwnerPID        *uint32         `json:"owner_pid"`
-	TurnID          *string         `json:"turn_id"`
+	OwnerPID        *uint32         `json:"owner_pid,omitempty"`
+	TurnID          *string         `json:"turn_id,omitempty"`
 	WorkloadPID     *uint32         `json:"workload_pid"`
-	WorkloadStarted *uint64         `json:"workload_started"`
-	ReapSignalledAt *uint64         `json:"reap_signalled_at"`
+	WorkloadStarted *uint64         `json:"workload_started,omitempty"`
+	ReapSignalledAt *uint64         `json:"reap_signalled_at,omitempty"`
 	Deadline        uint64          `json:"deadline"`
 	RequestedAt     uint64          `json:"requested_at"`
 	DurationSeconds uint64          `json:"duration_seconds"`
-	WaitingOn       *string         `json:"waiting_on"`
-	Admission       *admissionOwner `json:"admission"`
+	WaitingOn       *string         `json:"waiting_on,omitempty"`
+	Admission       *admissionOwner `json:"admission,omitempty"`
 }
 
 type observation struct {
