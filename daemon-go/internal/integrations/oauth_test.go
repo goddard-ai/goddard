@@ -135,3 +135,21 @@ func TestOAuthRejectsStateMismatchWithoutTokenExchange(t *testing.T) {
 		t.Fatal("mismatched state accepted")
 	}
 }
+
+func TestOAuthRejectsAmbiguousDiscoveryAndRegistration(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			_, _ = fmt.Fprint(w, `{"client_id":"first","client_id":"second"}`)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"authorization_endpoint":"https://one.invalid","authorization_endpoint":"https://two.invalid","token_endpoint":"https://token.invalid"}`)
+	}))
+	defer server.Close()
+	authorizer := &OAuthAuthorizer{}
+	if _, err := authorizer.discoverAS(context.Background(), server.URL); err == nil {
+		t.Fatal("ambiguous authorization endpoint accepted")
+	}
+	if _, _, err := authorizer.register(context.Background(), server.URL); err == nil {
+		t.Fatal("ambiguous client registration accepted")
+	}
+}

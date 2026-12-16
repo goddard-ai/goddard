@@ -77,7 +77,7 @@ func authorizationMetadataURLs(issuer string) []string {
 	return result
 }
 
-func (a *OAuthAuthorizer) jsonRequest(ctx context.Context, method, endpoint, contentType string, body io.Reader, follow bool, dest any) error {
+func (a *OAuthAuthorizer) jsonRequest(ctx context.Context, method, endpoint, contentType string, body io.Reader, follow bool, dest any, fields ...string) error {
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
 	if err != nil {
 		return errors.New("integration authorization request failed")
@@ -102,7 +102,7 @@ func (a *OAuthAuthorizer) jsonRequest(ctx context.Context, method, endpoint, con
 		return errors.New("integration authorization request failed")
 	}
 	data, err := io.ReadAll(response.Body)
-	if err != nil || !utf8.Valid(data) || !wirejson.ValidSurrogates(data) || json.Unmarshal(data, dest) != nil {
+	if err != nil || !utf8.Valid(data) || !wirejson.ValidSurrogates(data) || !credentialFieldsValid(data, fields...) || json.Unmarshal(data, dest) != nil {
 		return errors.New("integration authorization response invalid")
 	}
 	return nil
@@ -111,7 +111,7 @@ func (a *OAuthAuthorizer) jsonRequest(ctx context.Context, method, endpoint, con
 func (a *OAuthAuthorizer) discoverAS(ctx context.Context, issuer string) (oauthMetadata, error) {
 	for _, candidate := range authorizationMetadataURLs(issuer) {
 		var metadata oauthMetadata
-		if a.jsonRequest(ctx, http.MethodGet, candidate, "", nil, true, &metadata) == nil && metadata.AuthorizationEndpoint != nil && metadata.TokenEndpoint != nil {
+		if a.jsonRequest(ctx, http.MethodGet, candidate, "", nil, true, &metadata, "authorization_endpoint", "token_endpoint", "registration_endpoint") == nil && metadata.AuthorizationEndpoint != nil && metadata.TokenEndpoint != nil {
 			return metadata, nil
 		}
 		if err := ctx.Err(); err != nil {
@@ -128,7 +128,7 @@ func (a *OAuthAuthorizer) discover(ctx context.Context, serverURL string) (oauth
 	}
 	for _, candidate := range protectedResourceURLs(server) {
 		var resource oauthResourceMetadata
-		if a.jsonRequest(ctx, http.MethodGet, candidate, "", nil, true, &resource) == nil {
+		if a.jsonRequest(ctx, http.MethodGet, candidate, "", nil, true, &resource, "resource", "authorization_servers") == nil {
 			for _, issuer := range resource.AuthorizationServers {
 				metadata, err := a.discoverAS(ctx, issuer)
 				if err == nil {
@@ -155,7 +155,7 @@ func (a *OAuthAuthorizer) register(ctx context.Context, endpoint string) (string
 		ClientID     *string `json:"client_id"`
 		ClientSecret *string `json:"client_secret"`
 	}
-	if err := a.jsonRequest(ctx, http.MethodPost, endpoint, "application/json", strings.NewReader(string(raw)), false, &result); err != nil || result.ClientID == nil {
+	if err := a.jsonRequest(ctx, http.MethodPost, endpoint, "application/json", strings.NewReader(string(raw)), false, &result, "client_id", "client_secret"); err != nil || result.ClientID == nil {
 		return "", nil, errors.New("integration client registration failed")
 	}
 	return *result.ClientID, result.ClientSecret, nil
@@ -294,7 +294,7 @@ func (a *OAuthAuthorizer) Authorize(ctx context.Context, serverURL string, scope
 		RefreshToken *string `json:"refresh_token"`
 		ExpiresIn    *int64  `json:"expires_in"`
 	}
-	if err = a.jsonRequest(ctx, http.MethodPost, *metadata.TokenEndpoint, "application/x-www-form-urlencoded", strings.NewReader(form.Encode()), false, &token); err != nil || token.AccessToken == nil {
+	if err = a.jsonRequest(ctx, http.MethodPost, *metadata.TokenEndpoint, "application/x-www-form-urlencoded", strings.NewReader(form.Encode()), false, &token, "access_token", "refresh_token", "expires_in"); err != nil || token.AccessToken == nil {
 		return nil, errors.New("integration token exchange failed")
 	}
 	credential := oauthCredential{Kind: "oAuth", ClientID: &id, ClientSecret: secret, AccessToken: token.AccessToken, RefreshToken: token.RefreshToken, TokenEndpoint: metadata.TokenEndpoint}
