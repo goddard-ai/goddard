@@ -129,9 +129,7 @@ func TestHydrationBackendOverWebSocketMatchesRust(t *testing.T) {
 	if err := live.Put(skeleton); err != nil {
 		t.Fatal(err)
 	}
-	backend := &HydrationBackend{Sessions: live, Projection: func(_ context.Context, _ string, session map[string]json.RawMessage) (map[string]json.RawMessage, error) {
-		return session, nil
-	}}
+	backend := &HydrationBackend{Sessions: live, Projection: BossProjection(func(context.Context, string) (*EmployeeSelection, error) { return nil, nil })}
 	hub, err := transport.NewHub()
 	if err != nil {
 		t.Fatal(err)
