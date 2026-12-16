@@ -110,6 +110,11 @@ func requestHydration(t *testing.T, conn *websocket.Conn, id, requestID string) 
 }
 
 func TestHydrationBackendOverWebSocketMatchesRust(t *testing.T) {
+	t.Run("unconverted", func(t *testing.T) { testHydrationBackendOverWebSocketMatchesRust(t, false) })
+	t.Run("go_index", func(t *testing.T) { testHydrationBackendOverWebSocketMatchesRust(t, true) })
+}
+
+func testHydrationBackendOverWebSocketMatchesRust(t *testing.T, goIndex bool) {
 	binary := os.Getenv("GODDARD_COMPAT_DAEMON")
 	if binary == "" {
 		t.Skip("set GODDARD_COMPAT_DAEMON to Rust daemon executable")
@@ -118,6 +123,39 @@ func TestHydrationBackendOverWebSocketMatchesRust(t *testing.T) {
 	goDB := seedHydrationDB(t, goRoot)
 	defer goDB.Close()
 	rustDB := seedHydrationDB(t, rustRoot)
+	if goIndex {
+		columns := storage.SessionColumns{ID: fixtureID, ProjectID: fixtureProject, Title: "Task", Provider: "codex", Status: "idle", CreatedAt: 1, UpdatedAt: 2}
+		header, err := storage.ProjectSession(columns)
+		if err != nil {
+			t.Fatal(err)
+		}
+		delete(header, "messages")
+		delete(header, "transcript_blocks")
+		delete(header, "turns")
+		delete(header, "queued_messages")
+		headerJSON, err := json.Marshal(header)
+		if err != nil {
+			t.Fatal(err)
+		}
+		index, err := storage.PrepareTranscriptIndex(storage.TranscriptIndexInput{SessionID: fixtureID, QueuedMessages: `[]`, SessionHeader: string(headerJSON), MessageCount: 1, Entries: []storage.TranscriptIndexEntry{{ID: "00000000-0000-4000-8000-000000000003", Kind: "message", AfterMessage: 0, Fingerprint: 0}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		dbConn, err := rustDB.Conn(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = dbConn.ExecContext(context.Background(), "BEGIN IMMEDIATE"); err != nil {
+			t.Fatal(err)
+		}
+		if revision, err := index.Write(context.Background(), dbConn); err != nil || revision != 1 {
+			t.Fatalf("Go index write: %d %v", revision, err)
+		}
+		if _, err = dbConn.ExecContext(context.Background(), "COMMIT"); err != nil {
+			t.Fatal(err)
+		}
+		dbConn.Close()
+	}
 	if err := rustDB.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -209,6 +247,10 @@ func TestHydrationBackendOverWebSocketMatchesRust(t *testing.T) {
 		window, ok := payload["window"].(map[string]any)
 		if !ok || window["converted"] != true || window["messageCount"] != float64(1) || window["entryCount"] != float64(1) {
 			t.Fatalf("Rust transcript conversion: %v", payload)
+		}
+		entries, _ := json.Marshal(window["entries"])
+		if !strings.Contains(string(entries), "hello") {
+			t.Fatalf("Rust transcript lost message: %s", entries)
 		}
 		break
 	}
