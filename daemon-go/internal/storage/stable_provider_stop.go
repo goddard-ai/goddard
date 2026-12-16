@@ -166,6 +166,47 @@ func (a *ManagedStableAttachment) StopProviderSessionForSwitch(ctx context.Conte
 	if err != nil || jsonString(reason["kind"]) != "requested" {
 		return receipt, errors.New("stopped runtime has events requiring reconciliation")
 	}
+	watched, err := hasStableResourceWatch(context.WithoutCancel(ctx), conn, *row)
+	if err != nil {
+		return receipt, err
+	}
+	if watched {
+		a.switchStopConfirmed = true
+		if a.resourceCleanup == nil || a.resourceCandidateCleanup == nil {
+			return receipt, ErrSwitchReplayPending
+		}
+		// The confirmed host stop and retained switch intent fence this
+		// generation. Retire all its reservations before deleting the link;
+		// a crash or failed deletion can repeat these idempotent operations.
+		cleanupCtx := context.WithoutCancel(ctx)
+		if _, err = ProcessStableResourceStop(cleanupCtx, conn, *row, a.resourceCleanup, a.resourceCandidateCleanup); err != nil {
+			return receipt, err
+		}
+		for {
+			processed, e := ProcessNextStableResourceLifecycle(cleanupCtx, conn, *row, a.resourceCleanup, a.resourceCandidateCleanup)
+			if e != nil {
+				return receipt, e
+			}
+			if !processed {
+				break
+			}
+		}
+		state, e := LoadStableResourceTurn(cleanupCtx, conn, *row)
+		if e != nil {
+			return receipt, e
+		}
+		if state.Pending.Sequence != 0 || state.StopCleanupPending {
+			return receipt, errors.New("resource lifecycle requires reconciliation")
+		}
+		if state.Phase == "open" {
+			if e = a.resourceCleanup(row.SessionID, state.TurnID); e != nil {
+				return receipt, e
+			}
+		}
+		if e = cleanupStableResourceCandidates(cleanupCtx, conn, *row, "", true, a.resourceCandidateCleanup); e != nil {
+			return receipt, e
+		}
+	}
 	if err = retireStableCheckpoint(context.WithoutCancel(ctx), conn, *row, commandID); err != nil {
 		return receipt, err
 	}

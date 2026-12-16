@@ -309,7 +309,7 @@ func (m *StableRuntimeManager) admitLocked(ctx context.Context, id, attempt, roo
 		attachment.agentPrepared = opts.agentPrepared
 	}
 	initial := cloneStableSessionOptions(StableSessionOptions{Provider: opts.Provider, Mode: opts.Mode, Model: opts.Model, ReasoningEffort: opts.ReasoningEffort})
-	handle := &ManagedStableAttachment{manager: m, taskID: id, stream: stream, attachment: attachment, owner: owner, appliedOptions: &initial}
+	handle := &ManagedStableAttachment{manager: m, taskID: id, stream: stream, attachment: attachment, owner: owner, appliedOptions: &initial, freshAdmission: true}
 	m.attachments[id] = handle
 	return handle, nil
 }

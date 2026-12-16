@@ -27,6 +27,16 @@ const stableResourceEventSchema = `CREATE TABLE IF NOT EXISTS go_stable_resource
  generation INTEGER NOT NULL, sequence INTEGER NOT NULL, kind TEXT NOT NULL, turn_id TEXT NOT NULL,
  PRIMARY KEY(task_id,runtime_instance,runtime_session_id,generation,sequence))`
 
+func hasStableResourceWatch(ctx context.Context, conn *sql.Conn, row StableLink) (bool, error) {
+	var exists bool
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='go_stable_resource_watches')`).Scan(&exists); err != nil || !exists {
+		return false, err
+	}
+	var watched bool
+	err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM go_stable_resource_watches WHERE task_id=? AND runtime_instance=? AND runtime_session_id=? AND generation=?)`, row.SessionID, row.RuntimeInstance, row.RuntimeSessionID, row.Generation).Scan(&watched)
+	return watched, err
+}
+
 // WatchStableResourceLifecycle opts a specific live runtime generation into
 // durable source events. The caller must reconcile earlier history/inventory
 // before enabling resource commands; this watch covers only later checkpoints.

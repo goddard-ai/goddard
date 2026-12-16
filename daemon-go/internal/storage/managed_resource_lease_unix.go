@@ -11,6 +11,54 @@ import (
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
+// EnableFreshResourceOwner starts the watch and owner before a newly admitted
+// runtime can service ingress or submit a prompt. Reattached runtimes require
+// their existing watch and explicit recovery instead. The caller must also
+// reconcile any older task-owned broker reservations and credentials; a fresh
+// host generation alone does not prove those are absent.
+func (a *ManagedStableAttachment) EnableFreshResourceOwner(ctx context.Context, broker *resourcebroker.Broker, anchor uint32) error {
+	owner, err := resourcebroker.NewTurnOwner(a.taskID, broker)
+	if err != nil {
+		return err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closed || a.manager == nil || a.attachment == nil || !a.freshAdmission || a.ingress != nil || len(a.submissions) != 0 || a.resourceCleanup != nil || a.resourceOwner != nil {
+		return errors.New("fresh resource admission is unavailable")
+	}
+	a.manager.mu.Lock()
+	current := a.manager.attachments[a.taskID] == a
+	a.manager.mu.Unlock()
+	if !current {
+		return errors.New("resource owner was replaced")
+	}
+	a.attachment.mu.Lock()
+	row := a.attachment.row
+	gate := a.attachment.gate
+	stopped := a.attachment.stopped
+	a.attachment.mu.Unlock()
+	if stopped || row.AppliedSeq != 0 || gate.active != "" || gate.terminated || gate.releasePending || len(gate.inherited) != 0 || len(gate.cancelling) != 0 {
+		return errors.New("fresh resource admission requires reconciliation")
+	}
+	conn, err := a.attachment.live.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	err = WatchStableResourceLifecycle(ctx, conn, row)
+	_ = conn.Close()
+	if err != nil {
+		return err
+	}
+	a.resourceCleanup, a.resourceCandidateCleanup = broker.CancelScope, broker.CancelPrepared
+	if err = a.drainResourceLifecycleLocked(ctx); err != nil {
+		a.resourceCleanup, a.resourceCandidateCleanup = nil, nil
+		return err
+	}
+	a.resourceOwner, a.resourceAnchor = owner, anchor
+	a.freshAdmission = false
+	return nil
+}
+
 // BindResourceOwner creates an owner only after lifecycle cleanup has been
 // enabled and pre-watch history reconciled. The caller supplies the surviving
 // runtime host PID for best-effort unscoped lease anchoring, and must use the

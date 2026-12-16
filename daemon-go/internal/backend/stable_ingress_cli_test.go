@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/goddard-ai/goddard/daemon-go/internal/resourcebroker"
 	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
@@ -111,6 +112,16 @@ func TestStableIngressCLIThroughGoScratch(t *testing.T) {
 		t.Fatalf("managed admission: %v", err)
 	}
 	defer attachment.Close()
+	broker, err := resourcebroker.New(filepath.Join(t.TempDir(), "broker"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = attachment.EnableFreshResourceOwner(ctx, broker, uint32(host.Process.Pid)); err != nil {
+		t.Fatalf("fresh resource owner: %v", err)
+	}
+	if err = attachment.EnableFreshResourceOwner(ctx, broker, uint32(host.Process.Pid)); err == nil {
+		t.Fatal("duplicate fresh resource owner accepted")
+	}
 	owner, err := registry.Get(ctx, root, identity.Controller, runtimeipc.CurrentHello())
 	if err != nil {
 		t.Fatal(err)
@@ -145,7 +156,8 @@ func TestStableIngressCLIThroughGoScratch(t *testing.T) {
 		t.Fatal("agent launch did not retain scoped environment")
 	}
 	scratchRoot := t.TempDir()
-	backend := &countedIngressBackend{next: &ScratchBackend{Store: storage.NewScratchStore(scratchRoot, live)}}
+	scratchBackend := &countedIngressBackend{next: &ScratchBackend{Store: storage.NewScratchStore(scratchRoot, live)}}
+	backend := &ResourcesBackend{Resolve: manager.LeaseResourceOwner, IsBoss: func(string) bool { return false }, Fallback: scratchBackend}
 	execute := func(ctx context.Context, task, runtime string, forwarded runtimeipc.ForwardedRequest) json.RawMessage {
 		return transport.ExecuteAgentIngress(ctx, backend, task, runtime, forwarded.RequestID, forwarded.Subject)
 	}
@@ -181,8 +193,39 @@ func TestStableIngressCLIThroughGoScratch(t *testing.T) {
 	if _, err = os.Stat(expected); err != nil {
 		t.Fatal(err)
 	}
-	if again := runCLI(firstRequest, "fixtures"); string(again) != string(output) || backend.calls.Load() != 1 {
-		t.Fatalf("CLI replay changed result or executed again: calls=%d", backend.calls.Load())
+	if again := runCLI(firstRequest, "fixtures"); string(again) != string(output) || scratchBackend.calls.Load() != 1 {
+		t.Fatalf("CLI replay changed result or executed again: calls=%d", scratchBackend.calls.Load())
+	}
+	resourceCLI := func(requestID string, args ...string) []byte {
+		t.Helper()
+		cli := exec.CommandContext(ctx, filepath.Join(launch.Agent.CLIDir, "goddard-agent"), args...)
+		cli.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + cliHome, "GODDARD_RUNTIME_INGRESS=" + launch.Agent.Env["GODDARD_RUNTIME_INGRESS"], "GODDARD_TASK_ID=" + fixtureID, "GODDARD_RUNTIME_REQUEST_ID=" + requestID}
+		out, err := cli.Output()
+		if err != nil {
+			var exit *exec.ExitError
+			if errors.As(err, &exit) {
+				t.Fatalf("resource CLI failed: %s", exit.Stderr)
+			}
+			t.Fatal(err)
+		}
+		return out
+	}
+	acquired := resourceCLI("10000000-0000-4000-8000-000000000021", "resource", "acquire", "--json", `{"resources":{"native_builds":1},"purpose":"fixture","wait_seconds":2}`, "--output", "json")
+	var resource struct {
+		ID       string `json:"id"`
+		Borrowed bool   `json:"borrowed"`
+	}
+	if json.Unmarshal(acquired, &resource) != nil || resource.ID == "" || resource.Borrowed {
+		t.Fatalf("invalid acquisition result: %s", acquired)
+	}
+	status, err := broker.Operate(fixtureID, "", resourcebroker.Operation{Action: "lease_status", ID: resource.ID})
+	if err != nil || len(status.Reservations) != 1 || status.Reservations[0].OwnerPID == nil || *status.Reservations[0].OwnerPID != uint32(host.Process.Pid) {
+		t.Fatalf("resource was not anchored: %+v %v", status, err)
+	}
+	resourceCLI("10000000-0000-4000-8000-000000000022", "resource", "release", resource.ID, "--output", "json")
+	status, err = broker.Operate(fixtureID, "", resourcebroker.Operation{Action: "status"})
+	if err != nil || len(status.Reservations) != 0 {
+		t.Fatalf("resource release did not settle: %+v %v", status, err)
 	}
 	if _, err := os.Stat(launch.Agent.Env["GODDARD_RUNTIME_INGRESS"]); err != nil {
 		t.Fatal("agent descriptor was lost", err)
@@ -251,6 +294,22 @@ func TestStableIngressCLIThroughGoScratch(t *testing.T) {
 		t.Fatalf("agent reattachment: %v", err)
 	}
 	defer reattached.Close()
+	if err = reattached.EnableFreshResourceOwner(ctx, broker, uint32(host.Process.Pid)); err == nil {
+		t.Fatal("reattachment accepted fresh-only resource setup")
+	}
+	var failCleanup atomic.Bool
+	if err = reattached.EnableResourceLifecycle(ctx, broker.CancelScope, func(task, id string) error {
+		if failCleanup.Load() {
+			return errors.New("injected resource cleanup failure")
+		}
+		return broker.CancelPrepared(task, id)
+	}); err != nil {
+		t.Fatalf("resource lifecycle reattachment: %v", err)
+	}
+	if err = reattached.BindResourceOwner(broker, uint32(host.Process.Pid)); err != nil {
+		t.Fatalf("resource owner reattachment: %v", err)
+	}
+	backend.Resolve = manager2.LeaseResourceOwner
 	after, err := os.ReadFile(descriptorPath)
 	if err != nil || string(after) != string(original) {
 		t.Fatal("reattachment changed the original grant")
@@ -259,12 +318,20 @@ func TestStableIngressCLIThroughGoScratch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if again := runCLI(firstRequest, "fixtures"); string(again) != string(output) || backend.calls.Load() != 1 {
+	if again := runCLI(firstRequest, "fixtures"); string(again) != string(output) || scratchBackend.calls.Load() != 1 {
 		t.Fatal("reattached CLI replay reexecuted")
 	}
 	newOutput := runCLI("10000000-0000-4000-8000-000000000006", "after")
-	if strings.TrimSpace(string(newOutput)) != "path: "+filepath.Join(scratchRoot, "scratch", fixtureID, "after") || backend.calls.Load() != 2 {
+	if strings.TrimSpace(string(newOutput)) != "path: "+filepath.Join(scratchRoot, "scratch", fixtureID, "after") || scratchBackend.calls.Load() != 2 {
 		t.Fatal("reattached CLI did not execute new request")
+	}
+	againResource := resourceCLI("10000000-0000-4000-8000-000000000023", "resource", "acquire", "--json", `{"resources":{"native_builds":1},"purpose":"reattached","wait_seconds":2}`, "--output", "json")
+	resource = struct {
+		ID       string `json:"id"`
+		Borrowed bool   `json:"borrowed"`
+	}{}
+	if json.Unmarshal(againResource, &resource) != nil || resource.ID == "" {
+		t.Fatalf("reattached acquisition: %s", againResource)
 	}
 	for i := 0; i < 20; i++ {
 		page, err := reattached.Poll(ctx, 0, 10, 10000, func() (string, error) { return "10000000-0000-4000-8000-000000000099", nil })
@@ -281,9 +348,25 @@ func TestStableIngressCLIThroughGoScratch(t *testing.T) {
 	if _, err = db.ExecContext(ctx, `CREATE TRIGGER fail_agent_link_retirement BEFORE DELETE ON stable_runtime_links BEGIN SELECT RAISE(FAIL,'injected'); END`); err != nil {
 		t.Fatal(err)
 	}
+	failCleanup.Store(true)
 	stopReceipt, stopErr := reattached.StopProviderSessionForSwitch(ctx, "10000000-0000-4000-8000-000000000007")
-	if stopErr == nil || !strings.Contains(string(stopReceipt.Disposition), `"kind":"completed"`) {
-		t.Fatalf("injected retirement failure: %v", stopErr)
+	if stopErr == nil || !strings.Contains(stopErr.Error(), "injected resource cleanup failure") || !strings.Contains(string(stopReceipt.Disposition), `"kind":"completed"`) {
+		t.Fatalf("resource cleanup failure: %v", stopErr)
+	}
+	var candidates int
+	if err = db.QueryRowContext(ctx, `SELECT count(*) FROM go_stable_resource_candidates WHERE task_id=?`, fixtureID).Scan(&candidates); err != nil || candidates == 0 {
+		t.Fatalf("failed cleanup lost its evidence: %d %v", candidates, err)
+	}
+	failCleanup.Store(false)
+	if err = reattached.ReplayStoppedProviderSwitch(ctx, 10, 10000, func() (string, error) { return "10000000-0000-4000-8000-000000000097", nil }, func([]storage.StableDriverEvent) {}); err == nil || !strings.Contains(err.Error(), "injected") {
+		t.Fatalf("injected retirement failure: %v", err)
+	}
+	if err = db.QueryRowContext(ctx, `SELECT count(*) FROM go_stable_resource_candidates WHERE task_id=?`, fixtureID).Scan(&candidates); err != nil || candidates != 0 {
+		t.Fatalf("termination did not clean resource candidates: %d %v", candidates, err)
+	}
+	status, err = broker.Operate(fixtureID, "", resourcebroker.Operation{Action: "status"})
+	if err != nil || len(status.Reservations) != 0 {
+		t.Fatalf("termination retained agent reservation: %+v %v", status, err)
 	}
 	if _, err = os.Lstat(descriptorPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("confirmed stop left the agent descriptor")
@@ -312,6 +395,12 @@ func TestStableIngressCLIThroughGoScratch(t *testing.T) {
 		t.Fatalf("stopped agent retirement recovery: %v", err)
 	}
 	defer recovered.Close()
+	if err = recovered.ReplayStoppedProviderSwitch(ctx, 11, 11000, func() (string, error) { return "10000000-0000-4000-8000-000000000098", nil }, func([]storage.StableDriverEvent) {}); err == nil {
+		t.Fatal("watched retirement succeeded without resource recovery")
+	}
+	if err = recovered.EnableResourceLifecycle(ctx, broker.CancelScope, broker.CancelPrepared); err != nil {
+		t.Fatalf("recover resource lifecycle: %v", err)
+	}
 	if err = recovered.ReplayStoppedProviderSwitch(ctx, 11, 11000, func() (string, error) { return "10000000-0000-4000-8000-000000000098", nil }, func([]storage.StableDriverEvent) {}); !errors.Is(err, storage.ErrSwitchReplayChanged) {
 		t.Fatalf("stopped agent replay: %v", err)
 	}

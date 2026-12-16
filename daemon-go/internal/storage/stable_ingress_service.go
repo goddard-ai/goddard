@@ -65,6 +65,7 @@ func (a *ManagedStableAttachment) StartIngressService(ctx context.Context, runti
 	worker := &stableIngressWorker{cancel: cancel}
 	a.ingress = worker
 	a.ingressRuntime = runtimeID
+	a.freshAdmission = false
 	result := make(chan error, 1)
 	go func() {
 		err := RunStableIngressService(life, controller, a.manager.live.db, a.manager.IngressRoute(controller, execute))

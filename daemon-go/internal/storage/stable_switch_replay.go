@@ -23,6 +23,9 @@ func (a *ManagedStableAttachment) ReplayStoppedProviderSwitch(ctx context.Contex
 	if !current {
 		return errors.New("stable runtime attachment was replaced")
 	}
+	if err := a.requireResourceCleanupLocked(context.WithoutCancel(ctx)); err != nil {
+		return err
+	}
 	if err := a.drainResourceLifecycleLocked(context.WithoutCancel(ctx)); err != nil {
 		return err
 	}

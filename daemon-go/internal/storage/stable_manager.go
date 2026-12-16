@@ -52,6 +52,7 @@ type ManagedStableAttachment struct {
 	resourceCandidateCleanup func(string, string) error
 	resourceOwner            any
 	resourceAnchor           uint32
+	freshAdmission           bool
 }
 
 // SwitchRecoveryPending means this attachment is only usable for replay and retirement.

@@ -5,6 +5,33 @@ import (
 	"errors"
 )
 
+// requireResourceCleanupLocked prevents retiring a watched generation after
+// reattachment without restoring both cleanup functions.
+func (a *ManagedStableAttachment) requireResourceCleanupLocked(ctx context.Context) error {
+	if a.resourceCleanup != nil && a.resourceCandidateCleanup != nil {
+		return nil
+	}
+	if a.attachment == nil || a.attachment.live == nil || a.attachment.live.db == nil {
+		return errors.New("resource lifecycle is unavailable")
+	}
+	a.attachment.mu.Lock()
+	row := a.attachment.row
+	a.attachment.mu.Unlock()
+	conn, err := a.attachment.live.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	watched, err := hasStableResourceWatch(ctx, conn, row)
+	if err != nil {
+		return err
+	}
+	if watched {
+		return errors.New("watched resource cleanup requires reconciliation")
+	}
+	return nil
+}
+
 // EnableResourceLifecycle attaches cleanup to an already watched generation.
 // The caller must reconcile history before the watch and must serialize all
 // resource operations with this attachment's ownership gate. This does not
