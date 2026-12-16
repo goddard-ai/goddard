@@ -24,8 +24,8 @@ import (
 const fixtureID = "00000000-0000-4000-8000-000000000001"
 const fixtureProject = "00000000-0000-4000-8000-000000000002"
 
-func fixtureMessage() map[string]any {
-	return map[string]any{
+func fixtureMessage(updated bool) map[string]any {
+	result := map[string]any{
 		"id": "00000000-0000-4000-8000-000000000003", "role": "user", "content": "hello <世界> 😀", "created_at": 3, "streaming": false,
 		"display_content": "visible & literal", "hidden": true,
 		"sent_by_task":      "00000000-0000-4000-8000-000000000005",
@@ -35,6 +35,10 @@ func fixtureMessage() map[string]any {
 		"attachments":       []any{map[string]any{"path": "/tmp/a", "mention": "a", "name": "a", "is_dir": false, "is_image": true, "blob_reference": "waku-blob:test"}},
 		"atoms":             []any{map[string]any{"label": "chip", "payload": "hello", "session_id": "00000000-0000-4000-8000-000000000005"}},
 	}
+	if updated {
+		result["content"] = "hello updated by Go"
+	}
+	return result
 }
 
 func fixtureTranscriptBlocks() []any {
@@ -44,7 +48,7 @@ func fixtureTranscriptBlocks() []any {
 	}
 }
 
-func seedHydrationDB(t *testing.T, root string, indexed bool) *sql.DB {
+func seedHydrationDB(t *testing.T, root string, indexed, updated bool) *sql.DB {
 	t.Helper()
 	db, err := sql.Open("sqlite3", filepath.Join(root, "app.db")+"?_journal_mode=WAL&_busy_timeout=5000")
 	if err != nil {
@@ -70,7 +74,7 @@ func seedHydrationDB(t *testing.T, root string, indexed bool) *sql.DB {
 		t.Fatal(err)
 	}
 	delete(detail, "detail_loaded")
-	detail["messages"] = []any{fixtureMessage()}
+	detail["messages"] = []any{fixtureMessage(false)}
 	detail["transcript_blocks"] = fixtureTranscriptBlocks()
 	detail["turns"] = []any{map[string]any{"id": "00000000-0000-4000-8000-000000000009", "turn_count": 1, "status": "completed", "provider_turn_started": true, "started_at": 2, "completed_at": 4, "checkpoint": map[string]any{"turn_count": 1, "git_ref": "refs/waku/test", "status": "ready", "files": []any{map[string]any{"path": "a.go", "additions": 2, "deletions": 1}}, "additions": 2, "deletions": 1, "created_at": 4}}}
 	detail["queued_messages"] = []any{map[string]any{"id": "00000000-0000-4000-8000-000000000010", "content": "queued follow-up", "created_at": 5,
@@ -106,6 +110,42 @@ func seedHydrationDB(t *testing.T, root string, indexed bool) *sql.DB {
 	}
 	if _, err := conn.ExecContext(context.Background(), "COMMIT"); err != nil {
 		t.Fatal(err)
+	}
+	if updated {
+		skeleton, err := storage.ProjectSession(columns)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(skeleton)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if err = json.Unmarshal(raw, &fields); err != nil {
+			t.Fatal(err)
+		}
+		session, baseline, err := storage.LoadSessionForUpdate(context.Background(), conn, fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		messages, err := json.Marshal([]any{fixtureMessage(true)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		session["messages"] = messages
+		update, err := storage.PrepareExistingSessionWrite(columns, session, baseline)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = conn.ExecContext(context.Background(), "BEGIN IMMEDIATE"); err != nil {
+			t.Fatal(err)
+		}
+		if err = update.Write(context.Background(), conn); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = conn.ExecContext(context.Background(), "COMMIT"); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := conn.Close(); err != nil {
 		t.Fatal(err)
@@ -146,19 +186,20 @@ func requestHydration(t *testing.T, conn *websocket.Conn, id, requestID string) 
 }
 
 func TestHydrationBackendOverWebSocketMatchesRust(t *testing.T) {
-	t.Run("unconverted", func(t *testing.T) { testHydrationBackendOverWebSocketMatchesRust(t, false) })
-	t.Run("go_index", func(t *testing.T) { testHydrationBackendOverWebSocketMatchesRust(t, true) })
+	t.Run("unconverted", func(t *testing.T) { testHydrationBackendOverWebSocketMatchesRust(t, false, false) })
+	t.Run("go_index", func(t *testing.T) { testHydrationBackendOverWebSocketMatchesRust(t, true, false) })
+	t.Run("go_update", func(t *testing.T) { testHydrationBackendOverWebSocketMatchesRust(t, true, true) })
 }
 
-func testHydrationBackendOverWebSocketMatchesRust(t *testing.T, goIndex bool) {
+func testHydrationBackendOverWebSocketMatchesRust(t *testing.T, goIndex, updated bool) {
 	binary := os.Getenv("GODDARD_COMPAT_DAEMON")
 	if binary == "" {
 		t.Skip("set GODDARD_COMPAT_DAEMON to Rust daemon executable")
 	}
 	goRoot, rustRoot := t.TempDir(), t.TempDir()
-	goDB := seedHydrationDB(t, goRoot, false)
+	goDB := seedHydrationDB(t, goRoot, updated, updated)
 	defer goDB.Close()
-	rustDB := seedHydrationDB(t, rustRoot, goIndex)
+	rustDB := seedHydrationDB(t, rustRoot, goIndex, updated)
 	if err := rustDB.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -264,7 +305,7 @@ func testHydrationBackendOverWebSocketMatchesRust(t *testing.T, goIndex bool) {
 	// The Rust daemon either converted the detail or read the Go index.
 	// Compare both entry fingerprints and serialized payloads against the
 	// Go projection, not merely the resulting window shape.
-	fixture := map[string]any{"messages": []any{fixtureMessage()}, "transcript_blocks": fixtureTranscriptBlocks()}
+	fixture := map[string]any{"messages": []any{fixtureMessage(updated)}, "transcript_blocks": fixtureTranscriptBlocks()}
 	fixtureJSON, _ := json.Marshal(fixture)
 	var fixtureFields map[string]json.RawMessage
 	_ = json.Unmarshal(fixtureJSON, &fixtureFields)

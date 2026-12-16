@@ -44,6 +44,17 @@ func LoadDetailRows(ctx context.Context, conn *sql.Conn, sessionID string) (*Sto
 		return nil, err
 	}
 	defer conn.ExecContext(context.Background(), "ROLLBACK")
+	result, err := loadDetailRowsInTransaction(ctx, conn, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func loadDetailRowsInTransaction(ctx context.Context, conn *sql.Conn, sessionID string) (*StoredDetailRows, error) {
 	var result StoredDetailRows
 	var data, generation, toolFields, root any
 	err := conn.QueryRowContext(ctx, `SELECT d.data, s.history_generation, d.tool_text_fields, s.spawn_group_root
@@ -141,9 +152,6 @@ func LoadDetailRows(ctx context.Context, conn *sql.Conn, sessionID string) (*Sto
 		if err := rows.Close(); err != nil {
 			return nil, err
 		}
-	}
-	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
-		return nil, err
 	}
 	return &result, nil
 }
