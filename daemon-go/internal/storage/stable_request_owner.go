@@ -10,7 +10,7 @@ import (
 
 // TakeRestoredRequests returns already-applied openings exactly once for this
 // attachment. They must be published before replay starts.
-func (a *ManagedStableAttachment) TakeRestoredRequests(ctx context.Context, newID func() (string, error)) ([]StableRequestEvent, error) {
+func (a *ManagedStableAttachment) TakeRestoredRequests(ctx context.Context, nowSeconds, nowMillis uint64, newID func() (string, error)) ([]StableRequestEvent, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.closed {
@@ -38,6 +38,7 @@ func (a *ManagedStableAttachment) TakeRestoredRequests(ctx context.Context, newI
 		return nil, err
 	}
 	filtered := make([]StableRequestEvent, 0, len(events))
+	var projectedOpenings []json.RawMessage
 	for i, event := range events {
 		var envelope struct {
 			Event struct {
@@ -50,11 +51,78 @@ func (a *ManagedStableAttachment) TakeRestoredRequests(ctx context.Context, newI
 		}
 		if !suppressed[envelope.Event.RequestID] {
 			filtered = append(filtered, event)
+			projectedOpenings = append(projectedOpenings, openings[i])
+		}
+	}
+	if len(projectedOpenings) != 0 {
+		if err := a.persistRestoredRequests(ctx, projectedOpenings, nowSeconds, nowMillis, newID); err != nil {
+			a.attachment.stopped = true
+			return nil, err
 		}
 	}
 	a.attachment.restored = nil
 	a.attachment.restoredOpenings = nil
 	return filtered, nil
+}
+
+// persistRestoredRequests applies restored driver events without moving the
+// already committed host cursor. Ownership is checked in the same transaction
+// as the task write, and no restored event is returned before commit.
+func (a *ManagedStableAttachment) persistRestoredRequests(ctx context.Context, openings []json.RawMessage, nowSeconds, nowMillis uint64, newID func() (string, error)) error {
+	live := a.attachment.live
+	live.writeMu.Lock()
+	defer live.writeMu.Unlock()
+	live.mu.Lock()
+	track := live.updates[a.taskID]
+	if track == nil || track.reserved || track.cold || track.missingDetail || track.ephemeral || track.baseline == nil || !sessionDetailLoaded(live.sessions[a.taskID]) {
+		live.mu.Unlock()
+		return ErrSessionWriteConflict
+	}
+	track.reserved = true
+	snapshot, columns, baseline := cloneSession(live.sessions[a.taskID]), cloneColumns(track.columns), *track.baseline
+	live.mu.Unlock()
+	defer func() { live.mu.Lock(); track.reserved = false; live.mu.Unlock() }()
+	projectedColumns, projected, err := projectStablePage(columns, snapshot, openings, nowSeconds, nowMillis, newID, nil, nil, nil)
+	if err != nil {
+		return err
+	}
+	write, err := PrepareExistingSessionWrite(projectedColumns, projected, &baseline)
+	if err != nil {
+		return err
+	}
+	conn, err := live.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err = conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return err
+	}
+	defer conn.ExecContext(context.Background(), "ROLLBACK")
+	stored, err := LoadStableLink(ctx, conn, a.taskID)
+	if err != nil {
+		return err
+	}
+	if stored == nil || *stored != a.attachment.row {
+		return errors.New("stable runtime attachment owner changed")
+	}
+	if err = write.Write(ctx, conn); err != nil {
+		return err
+	}
+	next, err := sessionBaselineInTransaction(ctx, conn, a.taskID)
+	if err != nil {
+		return err
+	}
+	if _, err = conn.ExecContext(ctx, "COMMIT"); err != nil {
+		return err
+	}
+	live.mu.Lock()
+	live.sessions[a.taskID] = write.Session()
+	track.columns, track.baseline = projectedColumns, next
+	track.version++
+	track.dirty = false
+	live.mu.Unlock()
+	return nil
 }
 
 // ResolvePendingRequest confirms the host's original pending request before

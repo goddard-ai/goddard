@@ -143,9 +143,45 @@ func TestFixtureProcessWithProductionCodexHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = first.Wait()
+	db, err = sql.Open("sqlite3", filepath.Join(root, "app.db")+"?_busy_timeout=5000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec(`CREATE TRIGGER fail_restored_error BEFORE INSERT ON messages WHEN NEW.role='system' BEGIN SELECT RAISE(ABORT, 'injected restored write failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
 	_, client = connect()
 	defer client.Close()
 	const reattached = "00000000-0000-4000-8000-000000000047"
+	failedID := "00000000-0000-4000-8000-000000000050"
+	if err = client.WriteJSON(map[string]any{"type": "request", "requestId": failedID, "sessionId": fixtureSession, "runtimeId": reattached, "command": map[string]any{"type": "start", "options": options}}); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		var item map[string]any
+		if err = client.ReadJSON(&item); err != nil {
+			t.Fatal(err)
+		}
+		if foundError(item) {
+			t.Fatal("restored error was published before the failed checkpoint")
+		}
+		if item["type"] == "response" && item["requestId"] == failedID {
+			outcome, ok := item["outcome"].(map[string]any)
+			if !ok || outcome["status"] != "error" {
+				t.Fatalf("failed restored checkpoint: %+v", item)
+			}
+			break
+		}
+	}
+	db, err = sql.Open("sqlite3", filepath.Join(root, "app.db")+"?_busy_timeout=5000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec(`DROP TRIGGER fail_restored_error`); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
 	restored := send(client, "00000000-0000-4000-8000-000000000048", reattached, map[string]any{"type": "start", "options": options})
 	seen = false
 	for _, item := range restored {
@@ -157,6 +193,15 @@ func TestFixtureProcessWithProductionCodexHost(t *testing.T) {
 			t.Fatal(err)
 		}
 		seen = foundError(item)
+	}
+	db, err = sql.Open("sqlite3", filepath.Join(root, "app.db")+"?_busy_timeout=5000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = db.QueryRow(`SELECT status, (SELECT count(*) FROM messages WHERE session_id=? AND role='system' AND content=?) FROM sessions WHERE id=?`, fixtureSession, "provider tool is waiting for the unqualified product bridge", fixtureSession).Scan(&savedStatus, &savedErrors)
+	_ = db.Close()
+	if err != nil || savedStatus != "failed" || savedErrors != 2 {
+		t.Fatalf("restored tool error checkpoint: status=%q messages=%d err=%v", savedStatus, savedErrors, err)
 	}
 	after, err := runtimeipc.ReadEndpoint(hostRoot)
 	if err != nil || after.Instance != endpoint.Instance || after.PID != endpoint.PID {

@@ -3,6 +3,7 @@ package backend
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
@@ -58,13 +59,19 @@ func (b *StableRuntimeBackend) StartRuntimeEvents(ctx context.Context, taskID, r
 		return nil, err
 	}
 	if restorer, ok := route.owner.(interface {
-		TakeRestoredRequests(context.Context, func() (string, error)) ([]storage.StableRequestEvent, error)
+		TakeRestoredRequests(context.Context, uint64, uint64, func() (string, error)) ([]storage.StableRequestEvent, error)
 	}); ok {
 		newID := b.NewID
 		if newID == nil {
 			newID = runtimeUUID
 		}
-		events, err := restorer.TakeRestoredRequests(ctx, newID)
+		now := time.Now()
+		seconds, millis := uint64(now.Unix()), uint64(now.UnixMilli())
+		if b.Now != nil {
+			seconds = b.Now()
+			millis = seconds * 1000
+		}
+		events, err := restorer.TakeRestoredRequests(ctx, seconds, millis, newID)
 		if err != nil {
 			_ = waiter.Close()
 			return nil, err

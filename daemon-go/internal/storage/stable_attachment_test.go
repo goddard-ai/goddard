@@ -279,7 +279,7 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	restored, err := second.TakeRestoredRequests(ctx, newID)
+	restored, err := second.TakeRestoredRequests(ctx, 1, 1000, newID)
 	if err != nil || len(restored) != 0 {
 		t.Fatalf("restored read-only request: %+v %v", restored, err)
 	}
@@ -311,7 +311,7 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if restored, err = second.TakeRestoredRequests(ctx, newID); err != nil || len(restored) != 0 {
+	if restored, err = second.TakeRestoredRequests(ctx, 1, 1000, newID); err != nil || len(restored) != 0 {
 		t.Fatalf("uncertain approval restored: %+v %v", restored, err)
 	}
 	var replayed []StableDriverEvent
