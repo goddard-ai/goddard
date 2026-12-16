@@ -14,12 +14,13 @@ import (
 // PartialSettingsBackend exposes the supported settings subset only in the
 // isolated fixture. Runtime services absent from the fixture remain fenced.
 type PartialSettingsBackend struct {
-	Owner               *storage.PartialSettingsOwner
-	Hub                 *transport.Hub
-	Fallback            transport.RequestBackend
-	ValidateMCPUpdate   func(current, proposed []byte) error
-	SyncProviderFiles   func(settings []byte) error
-	OnProviderSyncError func(error)
+	Owner                        *storage.PartialSettingsOwner
+	Hub                          *transport.Hub
+	Fallback                     transport.RequestBackend
+	ValidateMCPUpdate            func(current, proposed []byte) error
+	ValidateIntegrationProviders func(id string, current, proposed []byte) error
+	SyncProviderFiles            func(settings []byte) error
+	OnProviderSyncError          func(error)
 }
 
 func (b *PartialSettingsBackend) Handle(ctx context.Context, request transport.Request, agent string) (json.RawMessage, error) {
@@ -31,7 +32,7 @@ func (b *PartialSettingsBackend) Handle(ctx context.Context, request transport.R
 	if json.Unmarshal(header["type"], &kind) != nil {
 		return nil, errors.New("invalid command type")
 	}
-	if kind != "getSettings" && kind != "updateSettings" && kind != "listIntegrations" {
+	if kind != "getSettings" && kind != "updateSettings" && kind != "listIntegrations" && kind != "setIntegrationProviders" {
 		if b.Fallback == nil {
 			return nil, errors.New("command is not implemented")
 		}
@@ -43,6 +44,9 @@ func (b *PartialSettingsBackend) Handle(ctx context.Context, request transport.R
 	names := []string{"type"}
 	if kind == "updateSettings" {
 		names = append(names, "settings")
+	}
+	if kind == "setIntegrationProviders" {
+		names = append(names, "id", "providers")
 	}
 	fields, err := exactObject(request.Command, names...)
 	if err != nil {
@@ -58,6 +62,20 @@ func (b *PartialSettingsBackend) Handle(ctx context.Context, request transport.R
 		}
 		return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "integrations", "snapshots": snapshots}})
 	}
+	if kind == "setIntegrationProviders" {
+		if b.ValidateIntegrationProviders == nil || b.SyncProviderFiles == nil {
+			return nil, errors.New("fixture does not support requested settings effects")
+		}
+		var id *string
+		if json.Unmarshal(fields["id"], &id) != nil || id == nil || len(fields["providers"]) == 0 {
+			return nil, errors.New("invalid integration provider request")
+		}
+		err := b.Owner.SetIntegrationProviders(*id, fields["providers"], func(current, proposed []byte) error { return b.ValidateIntegrationProviders(*id, current, proposed) }, func(settings []byte) { b.publishSettings(ctx, settings) })
+		if err != nil {
+			return nil, err
+		}
+		return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil
+	}
 	if kind == "getSettings" {
 		return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "settings", "settings": json.RawMessage(b.Owner.Get())}})
 	}
@@ -67,17 +85,21 @@ func (b *PartialSettingsBackend) Handle(ctx context.Context, request transport.R
 	err = b.Owner.ReplaceChecked(ctx, fields["settings"], func(current, proposed []byte) error {
 		return checkFixtureSettingsEffects(current, proposed, b.ValidateMCPUpdate)
 	}, func(settings []byte) {
-		if b.SyncProviderFiles != nil {
-			if err := b.SyncProviderFiles(settings); err != nil && b.OnProviderSyncError != nil {
-				b.OnProviderSyncError(err)
-			}
-		}
-		_ = b.Hub.BroadcastSettingsChanged(settings, transport.SubscriptionFromContext(ctx))
+		b.publishSettings(ctx, settings)
 	})
 	if err != nil {
 		return nil, err
 	}
 	return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil
+}
+
+func (b *PartialSettingsBackend) publishSettings(ctx context.Context, settings []byte) {
+	if b.SyncProviderFiles != nil {
+		if err := b.SyncProviderFiles(settings); err != nil && b.OnProviderSyncError != nil {
+			b.OnProviderSyncError(err)
+		}
+	}
+	_ = b.Hub.BroadcastSettingsChanged(settings, transport.SubscriptionFromContext(ctx))
 }
 
 // The fixture has no host-wake, agent admission, sandbox or auto-prompt owner.

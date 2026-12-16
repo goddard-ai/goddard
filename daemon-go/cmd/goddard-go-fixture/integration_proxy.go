@@ -92,3 +92,26 @@ func validateFixtureMCPUpdate(current, proposed []byte) error {
 	}
 	return nil
 }
+
+func validateFixtureIntegrationProviders(id string, current, proposed []byte) error {
+	supported := []string{"claude", "copilot", "amp", "antigravity", "ohMyPi", "muse"}
+	for _, snapshot := range [][]byte{current, proposed} {
+		var settings struct {
+			Integrations []storage.IntegrationSetting `json:"integrations"`
+		}
+		if json.Unmarshal(snapshot, &settings) != nil {
+			return errors.New("invalid settings document")
+		}
+		for _, item := range settings.Integrations {
+			if item.ID == id {
+				for _, provider := range item.Providers {
+					if !slices.Contains(supported, provider) {
+						return errors.New("fixture does not support requested settings effects")
+					}
+				}
+				break
+			}
+		}
+	}
+	return nil
+}

@@ -26,6 +26,10 @@ func TestFixtureIntegrationUpdatePublishesAfterProviderSync(t *testing.T) {
 	}))
 	defer upstream.Close()
 	root, migrations := prepareFixture(t)
+	if err := os.WriteFile(filepath.Join(root, "settings.json"), []byte(`{"integrations":[{"id":"github","variantId":"default","auth":"needsAuth"}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+
 	args := []string{"--fixture-dir", root, "--migration-dir", migrations, "--default-cwd", root, "--partial-settings", "--integration-proxy", "--integration-json-provider-files"}
 	var cmd *exec.Cmd
 	if binary := os.Getenv("GODDARD_GO_FIXTURE_BINARY"); binary != "" {
@@ -158,4 +162,25 @@ func TestFixtureIntegrationUpdatePublishesAfterProviderSync(t *testing.T) {
 	if send(source, 4, map[string]any{"type": "updateSettings", "settings": doc})["status"] != "error" {
 		t.Fatal("unsupported ACP update accepted")
 	}
+	if send(source, 5, map[string]any{"type": "setIntegrationProviders", "id": "github", "providers": []any{"claude"}})["status"] != "ok" {
+		t.Fatal("catalog provider update rejected")
+	}
+	event = nil
+	if peer.ReadJSON(&event) != nil || event["type"] != "settingsChanged" {
+		t.Fatal("provider update notification missing")
+	}
+	file, err = os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after = struct {
+		Servers map[string]json.RawMessage `json:"mcpServers"`
+	}{}
+	if json.Unmarshal(file, &after) != nil || after.Servers["goddard_github"] == nil {
+		t.Fatal("provider file not synchronized before notification")
+	}
+	if send(source, 6, map[string]any{"type": "setIntegrationProviders", "id": "github", "providers": []any{"devin"}})["status"] != "error" {
+		t.Fatal("unsupported provider accepted")
+	}
+
 }

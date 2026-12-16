@@ -229,6 +229,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 				return fmt.Errorf("fixture provider files: %w", err)
 			}
 			settingsBackend.ValidateMCPUpdate = validateFixtureMCPUpdate
+			settingsBackend.ValidateIntegrationProviders = validateFixtureIntegrationProviders
 			settingsBackend.SyncProviderFiles = func(snapshot []byte) error {
 				return syncFixtureProviderFiles(providerHome, snapshot, proxyAddress, master, capabilities)
 			}
