@@ -31,3 +31,27 @@ func TestStableConfigurationConfirmation(t *testing.T) {
 		})
 	}
 }
+
+func TestStableConfigurationNextRevision(t *testing.T) {
+	model := "model-a"
+	cases := []struct {
+		name, provider, requested, revision, effective string
+		options                                        StableSessionOptions
+		want                                           uint64
+		reset, pending, invalid                        bool
+	}{
+		{"advance beyond effective", "codex", `{}`, `2`, `{"revision":4,"config":{}}`, StableSessionOptions{Model: &model}, 5, false, false, false},
+		{"refuse implicit reset", "codex", `{"model":"model-a"}`, `3`, `null`, StableSessionOptions{}, 0, true, false, false},
+		{"devin already pending", "devin", `{"provider":"devin","model":"model-a"}`, `3`, `{"revision":2,"config":{}}`, StableSessionOptions{Model: &model}, 0, false, true, false},
+		{"revision overflow", "codex", `{}`, `9223372036854775807`, `null`, StableSessionOptions{Model: &model}, 0, false, false, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			details := stableInventoryRequests{Requested: json.RawMessage(tc.requested), RequestedRevision: json.RawMessage(tc.revision), Effective: json.RawMessage(tc.effective)}
+			revision, reset, pending, err := stableNextConfiguration(tc.provider, tc.options, details)
+			if revision != tc.want || reset != tc.reset || pending != tc.pending || (err != nil) != tc.invalid {
+				t.Fatalf("revision=%d reset=%v pending=%v err=%v", revision, reset, pending, err)
+			}
+		})
+	}
+}

@@ -327,6 +327,59 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 	if _, err = second.PollAndNotify(ctx, 100, 1, 1000, newID, nil, nil); err != nil {
 		t.Fatal(err)
 	}
+	// A provider-accepted reconfiguration with a lost reply is recovered by
+	// the same command ID, and fences prompt delivery until reconciliation.
+	if _, err = conn.ExecContext(ctx, stableConfigIntentSchema); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.ExecContext(ctx, `CREATE TRIGGER reject_config_intent BEFORE INSERT ON go_stable_config_intents BEGIN SELECT RAISE(ABORT,'injected config intent failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	model := "fixture-selected-model"
+	blockedConfigCommand := "10000000-0000-4000-8000-000000000094"
+	if _, err = second.ConfirmStableOptions(ctx, StableSessionOptions{Mode: "ask", Model: &model}, func() (string, error) { return blockedConfigCommand, nil }); err == nil || !strings.Contains(err.Error(), "injected config intent failure") {
+		t.Fatalf("configuration intent failure: %v", err)
+	}
+	if _, err = conn.ExecContext(ctx, `DROP TRIGGER reject_config_intent`); err != nil {
+		t.Fatal(err)
+	}
+	configCheckStream, err := owner.OpenStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blockedConfig, err := configCheckStream.Command(ctx, blockedConfigCommand)
+	_ = configCheckStream.Close()
+	if err != nil || blockedConfig != nil {
+		t.Fatalf("failed intent reached host: %+v %v", blockedConfig, err)
+	}
+	lostConfig := &lostApprovalReceipt{owner: second.owner}
+	second.owner = lostConfig
+	configCommand := "10000000-0000-4000-8000-000000000093"
+	if _, err = second.ConfirmStableOptions(ctx, StableSessionOptions{Mode: "ask", Model: &model}, func() (string, error) { return configCommand, nil }); err == nil || lostConfig.calls != 1 {
+		t.Fatalf("lost configuration receipt: calls=%d err=%v", lostConfig.calls, err)
+	}
+	if err = ensureNoAmbiguousStableIntents(ctx, conn, columns.ID, link); err == nil {
+		t.Fatal("unknown configuration did not fence prompt delivery")
+	}
+	if err = second.Close(); err != nil {
+		t.Fatal(err)
+	}
+	second, err = manager.Reattach(ctx, columns.ID, root, identity.Controller, runtimeipc.CurrentHello())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = ensureNoAmbiguousStableIntents(ctx, conn, columns.ID, link); err != nil {
+		t.Fatalf("configuration receipt was not recovered: %v", err)
+	}
+	checkConfig, err := owner.OpenStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recoveredConfig, err := checkConfig.Command(ctx, configCommand)
+	_ = checkConfig.Close()
+	if err != nil || recoveredConfig == nil || !strings.Contains(string(recoveredConfig.Disposition), `"state":"providerAccepted"`) || lostConfig.calls != 1 {
+		t.Fatalf("configuration recovery: %+v %v calls=%d", recoveredConfig, err, lostConfig.calls)
+	}
 	rejected, err := second.CancelTurn(ctx, "10000000-0000-4000-8000-000000000015", "10000000-0000-4000-8000-000000000018")
 	if err != nil || !strings.Contains(string(rejected.Disposition), `"state":"rejected"`) || len(second.attachment.gate.cancelling) != 0 {
 		t.Fatalf("Rust host cancellation rejection: %s %v", rejected.Disposition, err)

@@ -186,8 +186,12 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 		t.Fatalf("confirmed options: %+v", confirmed)
 	}
 	changed := send("00000000-0000-4000-8000-000000000093", runtime, map[string]any{"type": "applyOptions", "options": map[string]any{"mode": "ask", "model": "changed-model"}})
-	if payload, ok := changed["outcome"].(map[string]any)["payload"].(map[string]any); !ok || payload["type"] != "optionsApplied" || payload["applied"] != false {
-		t.Fatalf("unconfirmed options: %+v", changed)
+	if payload, ok := changed["outcome"].(map[string]any)["payload"].(map[string]any); !ok || payload["type"] != "optionsApplied" || payload["applied"] != true {
+		t.Fatalf("changed options: %+v", changed)
+	}
+	var configIntents int
+	if err = db.QueryRowContext(ctx, `SELECT count(*) FROM go_stable_config_intents WHERE task_id=? AND revision=2 AND resolved=1`, fixtureID).Scan(&configIntents); err != nil || configIntents != 1 {
+		t.Fatalf("configuration intent: %d %v", configIntents, err)
 	}
 	var activation, selectedModel string
 	if err = db.QueryRowContext(ctx, `SELECT config_activation,COALESCE(model,'') FROM sessions WHERE id=?`, fixtureID).Scan(&activation, &selectedModel); err != nil || activation != `{"generation":1,"revision":1}` || selectedModel != "" {

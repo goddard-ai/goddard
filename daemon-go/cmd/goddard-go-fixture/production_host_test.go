@@ -96,6 +96,12 @@ func TestFixtureProcessWithProductionCodexHost(t *testing.T) {
 				if !ok || outcome["status"] != "ok" {
 					t.Fatalf("command response: %+v", item)
 				}
+				if command["type"] == "applyOptions" {
+					payload, ok := outcome["payload"].(map[string]any)
+					if !ok || payload["applied"] != true {
+						t.Fatalf("configuration was not accepted: %+v", item)
+					}
+				}
 				return observed
 			}
 		}
@@ -103,6 +109,7 @@ func TestFixtureProcessWithProductionCodexHost(t *testing.T) {
 	options := map[string]any{"provider": "codex", "binary": codexBinary, "cwd": root, "mode": "autoAcceptEdits", "computerUseEnabled": false}
 	first, client := connect()
 	send(client, "00000000-0000-4000-8000-000000000043", runtime, map[string]any{"type": "start", "options": options})
+	send(client, "00000000-0000-4000-8000-000000000052", runtime, map[string]any{"type": "applyOptions", "options": map[string]any{"mode": "autoAcceptEdits", "model": "fixture-selected"}})
 	turn, message := "00000000-0000-4000-8000-000000000044", "00000000-0000-4000-8000-000000000045"
 	observed := send(client, "00000000-0000-4000-8000-000000000046", runtime, map[string]any{"type": "prompt", "prompt": "callbacks", "turnId": turn, "messageId": message})
 	foundError := func(item map[string]any) bool {
@@ -122,6 +129,10 @@ func TestFixtureProcessWithProductionCodexHost(t *testing.T) {
 			t.Fatal(err)
 		}
 		seen = foundError(item)
+	}
+	received, err := os.ReadFile(filepath.Join(root, "received.jsonl"))
+	if err != nil || !strings.Contains(string(received), `"model": "fixture-selected"`) {
+		t.Fatalf("selected model did not reach provider: %v", err)
 	}
 	db, err := sql.Open("sqlite3", filepath.Join(root, "app.db")+"?_busy_timeout=5000")
 	if err != nil {

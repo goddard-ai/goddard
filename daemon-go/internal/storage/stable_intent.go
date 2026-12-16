@@ -82,6 +82,11 @@ func insertStableSubmissionIntentPhase(ctx context.Context, conn *sql.Conn, row 
 	if err := ensureStableIntentSchema(ctx, conn); err != nil {
 		return err
 	}
+	if collision, err := configCommandExists(ctx, conn, submission.SubmitCommandID, submission.PermitCommandID); err != nil {
+		return err
+	} else if collision {
+		return errors.New("runtime command identity was already used")
+	}
 	var collision int
 	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM go_stable_submission_intents WHERE submit_command_id IN (?,?) OR permit_command_id IN (?,?))`, submission.SubmitCommandID, submission.PermitCommandID, submission.SubmitCommandID, submission.PermitCommandID).Scan(&collision); err != nil {
 		return err
@@ -318,6 +323,9 @@ func ensureNoAmbiguousStableIntents(ctx context.Context, conn *sql.Conn, taskID 
 }
 
 func ensureNoAmbiguousStableIntentsExcept(ctx context.Context, conn *sql.Conn, taskID string, current *StableLink, except string) error {
+	if err := ensureNoUnresolvedStableConfig(ctx, conn, taskID); err != nil {
+		return err
+	}
 	intents, err := ListStableSubmissionIntents(ctx, conn, taskID)
 	if err != nil {
 		return err
@@ -355,6 +363,9 @@ func (m *StableRuntimeManager) reconcileStableIntents(ctx context.Context, strea
 	}
 	if row == nil || *row != expected {
 		return errors.New("stable runtime attachment owner changed")
+	}
+	if err = reconcileStableConfigIntents(ctx, conn, stream, expected); err != nil {
+		return err
 	}
 	intents, err := ListStableSubmissionIntents(ctx, conn, expected.SessionID)
 	if err != nil {

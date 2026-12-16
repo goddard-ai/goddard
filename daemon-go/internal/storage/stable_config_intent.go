@@ -1,0 +1,194 @@
+package storage
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"math"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
+	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
+)
+
+// Experimental additive journal: a missing host receipt is never permission to
+// send a second command or reuse a configuration revision.
+const stableConfigIntentSchema = `CREATE TABLE IF NOT EXISTS go_stable_config_intents (
+ command_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, runtime_instance TEXT NOT NULL,
+ runtime_session_id TEXT NOT NULL, generation INTEGER NOT NULL, revision INTEGER NOT NULL,
+ action_json TEXT NOT NULL, receipt_json TEXT, resolved INTEGER NOT NULL DEFAULT 0 CHECK(resolved IN (0,1)),
+ UNIQUE(runtime_instance,runtime_session_id,generation,revision))`
+
+type stableConfigIntent struct {
+	CommandID, Instance, Session string
+	Generation, Revision         uint64
+	Action                       json.RawMessage
+	Receipt                      *runtimeipc.CommandReceipt
+	Resolved                     bool
+}
+
+func insertStableConfigIntent(ctx context.Context, conn *sql.Conn, row StableLink, commandID string, revision uint64, action json.RawMessage) error {
+	id, err := wireuuid.Normalize(commandID)
+	if err != nil || id != commandID || revision == 0 || revision > math.MaxInt64 || !json.Valid(action) {
+		return errors.New("invalid runtime configuration intent")
+	}
+	fields, err := strictFields(action, "op", "revision", "target")
+	var actionRevision *uint64
+	var target map[string]json.RawMessage
+	if err != nil || jsonString(fields["op"]) != "reconfigure" || json.Unmarshal(fields["revision"], &actionRevision) != nil || actionRevision == nil || *actionRevision != revision || json.Unmarshal(fields["target"], &target) != nil || target == nil {
+		return errors.New("invalid runtime configuration intent")
+	}
+	if _, err = conn.ExecContext(ctx, stableConfigIntentSchema); err != nil {
+		return err
+	}
+	var submissionTable bool
+	if err = conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='go_stable_submission_intents')`).Scan(&submissionTable); err != nil {
+		return err
+	}
+	if submissionTable {
+		var collision bool
+		if err = conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM go_stable_submission_intents WHERE submit_command_id=? OR permit_command_id=?)`, commandID, commandID).Scan(&collision); err != nil {
+			return err
+		}
+		if collision {
+			return errors.New("runtime command identity was already used")
+		}
+	}
+	_, err = conn.ExecContext(ctx, `INSERT INTO go_stable_config_intents(command_id,task_id,runtime_instance,runtime_session_id,generation,revision,action_json) VALUES(?,?,?,?,?,?,?)`, commandID, row.SessionID, row.RuntimeInstance, row.RuntimeSessionID, row.Generation, revision, string(action))
+	return err
+}
+
+func configCommandExists(ctx context.Context, conn *sql.Conn, first, second string) (bool, error) {
+	var exists bool
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='go_stable_config_intents')`).Scan(&exists); err != nil || !exists {
+		return false, err
+	}
+	var collision bool
+	err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM go_stable_config_intents WHERE command_id IN (?,?))`, first, second).Scan(&collision)
+	return collision, err
+}
+
+func listUnresolvedStableConfigs(ctx context.Context, conn *sql.Conn, task string) ([]stableConfigIntent, error) {
+	var exists bool
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='go_stable_config_intents')`).Scan(&exists); err != nil {
+		return nil, err
+	}
+	if !exists {
+		return nil, nil
+	}
+	rows, err := conn.QueryContext(ctx, `SELECT command_id,runtime_instance,runtime_session_id,generation,revision,action_json,receipt_json FROM go_stable_config_intents WHERE task_id=? AND resolved=0 ORDER BY revision`, task)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var intents []stableConfigIntent
+	for rows.Next() {
+		var item stableConfigIntent
+		var generation, revision int64
+		var action string
+		var receipt sql.NullString
+		if err := rows.Scan(&item.CommandID, &item.Instance, &item.Session, &generation, &revision, &action, &receipt); err != nil {
+			return nil, err
+		}
+		if generation < 0 || revision <= 0 || !json.Valid([]byte(action)) {
+			return nil, errors.New("invalid runtime configuration intent")
+		}
+		item.Generation, item.Revision, item.Action = uint64(generation), uint64(revision), json.RawMessage(action)
+		if receipt.Valid {
+			var decoded runtimeipc.CommandReceipt
+			if json.Unmarshal([]byte(receipt.String), &decoded) != nil || decoded.CommandID != item.CommandID || !json.Valid(decoded.Disposition) {
+				return nil, errors.New("invalid runtime configuration receipt")
+			}
+			item.Receipt = &decoded
+		}
+		intents = append(intents, item)
+	}
+	return intents, rows.Err()
+}
+
+func recordStableConfigReceipt(ctx context.Context, conn *sql.Conn, task string, receipt runtimeipc.CommandReceipt) (bool, error) {
+	fields, err := strictFields(receipt.Disposition, "state", "outcome", "code", "detail")
+	if err != nil {
+		return false, errors.New("invalid runtime configuration receipt")
+	}
+	state := jsonString(fields["state"])
+	resolved := state == "providerAccepted"
+	if state == "rejected" {
+		var code, detail string
+		if json.Unmarshal(fields["code"], &code) != nil || code == "" || json.Unmarshal(fields["detail"], &detail) != nil {
+			return false, errors.New("invalid runtime configuration receipt")
+		}
+		resolved = true
+	}
+	if state == "terminal" {
+		outcome, err := strictFields(fields["outcome"], "kind")
+		if err != nil || !oneOf(jsonString(outcome["kind"]), "completed", "cancelled", "interrupted", "refused") {
+			return false, errors.New("invalid runtime configuration receipt")
+		}
+		resolved = true
+	} else if !resolved && !oneOf(state, "uncertain", "dispatchPending", "recorded", "dispatchAttempted") {
+		return false, errors.New("invalid runtime configuration receipt")
+	}
+	encoded, err := json.Marshal(receipt)
+	if err != nil {
+		return false, err
+	}
+	res, err := conn.ExecContext(ctx, `UPDATE go_stable_config_intents SET receipt_json=?,resolved=? WHERE task_id=? AND command_id=? AND resolved=0`, string(encoded), resolved, task, receipt.CommandID)
+	if err != nil {
+		return false, err
+	}
+	count, err := res.RowsAffected()
+	if err != nil || count != 1 {
+		return false, errors.New("runtime configuration intent changed")
+	}
+	return resolved, nil
+}
+
+func ensureNoUnresolvedStableConfig(ctx context.Context, conn *sql.Conn, task string) error {
+	intents, err := listUnresolvedStableConfigs(ctx, conn, task)
+	if err != nil {
+		return err
+	}
+	if len(intents) != 0 {
+		return errors.New("earlier runtime configuration requires reconciliation")
+	}
+	return nil
+}
+
+func lastStableConfigRevision(ctx context.Context, conn *sql.Conn, row StableLink) (uint64, error) {
+	if _, err := conn.ExecContext(ctx, stableConfigIntentSchema); err != nil {
+		return 0, err
+	}
+	var revision int64
+	if err := conn.QueryRowContext(ctx, `SELECT COALESCE(MAX(revision),0) FROM go_stable_config_intents WHERE runtime_instance=? AND runtime_session_id=? AND generation=?`, row.RuntimeInstance, row.RuntimeSessionID, row.Generation).Scan(&revision); err != nil {
+		return 0, err
+	}
+	if revision < 0 {
+		return 0, errors.New("invalid runtime configuration revision")
+	}
+	return uint64(revision), nil
+}
+
+// Reconciliation reads the original command only; missing or uncertain truth
+// stays fenced and is never dispatched again.
+func reconcileStableConfigIntents(ctx context.Context, conn *sql.Conn, stream *runtimeipc.Client, row StableLink) error {
+	intents, err := listUnresolvedStableConfigs(ctx, conn, row.SessionID)
+	if err != nil {
+		return err
+	}
+	for _, intent := range intents {
+		if intent.Instance != row.RuntimeInstance || intent.Session != row.RuntimeSessionID || intent.Generation != row.Generation {
+			continue
+		}
+		receipt, err := stream.Command(ctx, intent.CommandID)
+		if err != nil {
+			return err
+		}
+		if receipt != nil {
+			if _, err = recordStableConfigReceipt(ctx, conn, row.SessionID, *receipt); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}

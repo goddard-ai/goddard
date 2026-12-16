@@ -10,7 +10,7 @@ import (
 )
 
 type stableOptionsConfirmer interface {
-	ConfirmStableOptions(context.Context, storage.StableSessionOptions) (bool, error)
+	ConfirmStableOptions(context.Context, storage.StableSessionOptions, func() (string, error)) (bool, error)
 }
 
 func (b *StableRuntimeBackend) handleStableOptions(ctx context.Context, route *stableStopRoute, raw json.RawMessage) (json.RawMessage, error) {
@@ -44,7 +44,11 @@ func (b *StableRuntimeBackend) handleStableOptions(ctx context.Context, route *s
 	if !ok {
 		return nil, errors.New("stable runtime cannot confirm options")
 	}
-	confirmed, err := owner.ConfirmStableOptions(ctx, opts)
+	newID := b.NewID
+	if newID == nil {
+		newID = runtimeUUID
+	}
+	confirmed, err := owner.ConfirmStableOptions(ctx, opts, newID)
 	if err != nil {
 		return nil, err
 	}
