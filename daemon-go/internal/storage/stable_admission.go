@@ -19,13 +19,22 @@ type StableAdmissionOptions struct {
 	Model, ReasoningEffort                                                        *string
 	ValidateConfiguration                                                         bool
 	ProviderCursor, Sandbox, ComputerUse, MCPServers, Subagents, Agent, Ephemeral bool
+	AgentLaunch                                                                   *StableAgentLaunch
+	agentPrepared                                                                 *runtimeipc.AgentProvisioning
+}
+
+// StableAgentLaunch contains the caller-owned, non-secret provisioning inputs.
+// The caller must start ingress supervision before dispatching work. Reservation
+// anchoring and product-surface instructions remain the owning daemon's duties.
+type StableAgentLaunch struct {
+	HelperPath, DescriptorDir, ParentTask, DeveloperInstructions string
 }
 
 func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.RawMessage, columns SessionColumns) (json.RawMessage, error) {
 	if opts.Provider != columns.Provider || opts.Mode != jsonString(session["runtime_mode"]) || (opts.ValidateConfiguration && (!sameOptionalString(opts.Model, columns.Model) || !sameOptionalString(opts.ReasoningEffort, columns.ReasoningEffort))) {
 		return nil, errors.New("stable runtime launch does not match the task")
 	}
-	if opts.ProviderCursor || opts.Sandbox || opts.ComputerUse || opts.MCPServers || opts.Subagents || opts.Agent || opts.Ephemeral || metadataBool(session, "sandboxed") || metadataBool(session, "incognito") || metadataBool(session, "boss_managed") {
+	if opts.ProviderCursor || opts.Sandbox || opts.ComputerUse || opts.MCPServers || opts.Subagents || (opts.Agent && opts.agentPrepared == nil) || opts.Ephemeral || metadataBool(session, "sandboxed") || metadataBool(session, "incognito") || metadataBool(session, "boss_managed") {
 		return nil, errors.New("stable runtime launch feature is not yet supported")
 	}
 	for _, name := range []string{"provider_cursor", "agent_preset", "service_tier", "context_window"} {
@@ -64,6 +73,18 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 	default:
 		return nil, errors.New("stable provider is not supported")
 	}
+	if opts.agentPrepared != nil {
+		if !opts.Agent || opts.AgentLaunch == nil {
+			return nil, errors.New("invalid agent launch")
+		}
+		launch["agent"] = map[string]any{"env": opts.agentPrepared.Env, "cliDir": opts.agentPrepared.HelperDir}
+		if opts.Provider == "codex" {
+			if opts.AgentLaunch.DeveloperInstructions == "" {
+				return nil, errors.New("stable agent instructions are required")
+			}
+			launch["developerInstructions"] = opts.AgentLaunch.DeveloperInstructions
+		}
+	}
 	return json.Marshal(launch)
 }
 
@@ -88,7 +109,8 @@ func sameOptionalString(a, b *string) bool {
 // supplies a unique attempt ID, used for both runtime session and command.
 // Before contacting the host it writes an existing-schema applying fence; any
 // ambiguous failure leaves that fence for explicit reconciliation. The manager
-// does not yet support agent ingress, Boss tasks or other runtime owners.
+// supports explicitly provisioned fresh agent ingress; reattachment and lease
+// retirement remain fenced. Boss tasks and other runtime owners are unsupported.
 func (m *StableRuntimeManager) Admit(ctx context.Context, taskID, attemptID, root, credential string, hello runtimeipc.ClientHello, opts StableAdmissionOptions, now uint64) (*ManagedStableAttachment, error) {
 	if m == nil || m.live == nil || m.live.db == nil || m.controllers == nil {
 		return nil, errors.New("stable runtime manager is not initialized")
@@ -141,6 +163,16 @@ func (m *StableRuntimeManager) admitLocked(ctx context.Context, id, attempt, roo
 	defer release()
 	if !sessionDetailLoaded(snapshot) || !sessionStarted(snapshot) || columns.ArchivedAt != nil {
 		return nil, errors.New("stable runtime requires a saved active task")
+	}
+	if opts.AgentLaunch != nil {
+		if !opts.Agent {
+			return nil, errors.New("invalid agent launch")
+		}
+		prepared, err := runtimeipc.PrepareAgentIngress(root, opts.AgentLaunch.DescriptorDir, opts.AgentLaunch.HelperPath, id, opts.AgentLaunch.ParentTask, "")
+		if err != nil {
+			return nil, err
+		}
+		opts.agentPrepared = &prepared
 	}
 	launch, err := stableLaunchPayload(opts, snapshot, columns)
 	if err != nil {
@@ -236,6 +268,26 @@ func (m *StableRuntimeManager) admitLocked(ctx context.Context, id, attempt, roo
 		_ = conn.Close()
 		return nil, errors.New("runtime admission outcome requires reconciliation")
 	}
+	var agentEvidence *runtimeipc.AgentIngressEvidence
+	if opts.agentPrepared != nil {
+		stream, e := owner.OpenStream(ctx)
+		if e == nil {
+			sref := runtimeipc.SessionRef{SessionID: attempt, Generation: 1}
+			e = runtimeipc.ProvisionAgentIngress(ctx, stream, owner.Grant().Epoch, root, id, sref, *opts.agentPrepared, nil, false)
+			if e == nil {
+				var evidence runtimeipc.AgentIngressEvidence
+				evidence, e = runtimeipc.AgentEvidence(root, id, sref, *opts.agentPrepared)
+				if e == nil {
+					agentEvidence = &evidence
+				}
+			}
+			_ = stream.Close()
+		}
+		if e != nil {
+			_ = conn.Close()
+			return nil, errors.New("runtime agent provisioning requires reconciliation")
+		}
+	}
 	if err = updateStableLink(ctx, conn, row, "live", 0); err != nil {
 		_ = conn.Close()
 		return nil, errors.New("runtime admission link requires reconciliation")
@@ -247,7 +299,7 @@ func (m *StableRuntimeManager) admitLocked(ctx context.Context, id, attempt, roo
 	if err != nil {
 		return nil, err
 	}
-	attachment, err := m.live.ReattachStableRuntime(ctx, stream, owner.Grant().Epoch, row)
+	attachment, err := m.live.reattachStableRuntimeForRecovery(ctx, stream, owner.Grant().Epoch, row, false, nil, false, agentEvidence)
 	if err != nil {
 		_ = stream.Close()
 		return nil, err

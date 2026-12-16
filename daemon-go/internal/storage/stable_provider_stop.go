@@ -19,8 +19,8 @@ var ErrSwitchReplayPending = errors.New("stopped runtime has events requiring re
 // provider switch. Only a terminal completed receipt permits link removal.
 // The caller owns the task lifecycle gate and must finish the switch and route
 // retirement; this method does not alter the task or silently retry a new ID.
-// The current Go attachment path rejects ingress/resource claims, so it does
-// not yet retire Rust's agent-ingress claim or descriptor.
+// Agent-bearing attachments remain fenced until their durable ingress claim
+// and descriptor can be retired after confirmed termination.
 func (a *ManagedStableAttachment) StopProviderSessionForSwitch(ctx context.Context, commandID string) (runtimeipc.CommandReceipt, error) {
 	var empty runtimeipc.CommandReceipt
 	commandID, err := wireuuid.Normalize(commandID)
@@ -43,6 +43,9 @@ func (a *ManagedStableAttachment) StopProviderSessionForSwitch(ctx context.Conte
 	defer attachment.mu.Unlock()
 	if attachment.stopped || attachment.live == nil || attachment.live.db == nil {
 		return empty, errors.New("stable runtime attachment is stopped")
+	}
+	if attachment.agentEvidence != nil {
+		return empty, errors.New("agent ingress lease retirement is not yet supported")
 	}
 	attachment.live.writeMu.Lock()
 	defer attachment.live.writeMu.Unlock()

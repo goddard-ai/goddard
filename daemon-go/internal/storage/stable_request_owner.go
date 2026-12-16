@@ -176,7 +176,7 @@ func (a *ManagedStableAttachment) ResolvePendingRequest(ctx context.Context, req
 		return err
 	}
 	var details stableInventoryRequests
-	if err = reconcileStableInventory(inventory, attachment.epoch, attachment.row, provider, nil, nil, true, &details); err != nil {
+	if err = reconcileStableInventory(inventory, attachment.epoch, attachment.row, provider, nil, nil, true, &details, attachment.agentEvidence); err != nil {
 		return err
 	}
 	pending, err := ReconcileStablePendingRequests(ctx, a.stream, attachment.epoch, attachment.row, details.HighWater, details.OpenTurns, details.RequestIDs)

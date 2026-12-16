@@ -20,8 +20,8 @@ type StableRuntimeReader interface {
 
 // StableAttachment owns the replay cursor and transient projection state for
 // one reconciled session. Managed attachments use its recovered dispatch
-// gate and reconcile supported pending requests. Ingress and resource claims
-// still block attachment.
+// gate and reconcile supported pending requests. Only explicitly verified agent
+// ingress evidence is accepted; other resource claims block attachment.
 type StableAttachment struct {
 	mu                            sync.Mutex
 	live                          *LiveSessions
@@ -35,6 +35,7 @@ type StableAttachment struct {
 	restored                      []StableRequestEvent
 	restoredOpenings              []json.RawMessage
 	initialConfigurationConfirmed bool
+	agentEvidence                 *runtimeipc.AgentIngressEvidence
 }
 
 // ReattachStableRuntime only attaches to an existing durable link. The caller
@@ -48,7 +49,7 @@ func (s *LiveSessions) reattachStableRuntime(ctx context.Context, host StableRun
 	return s.reattachStableRuntimeForRecovery(ctx, host, epoch, expected, allowHeld, opts, false)
 }
 
-func (s *LiveSessions) reattachStableRuntimeForRecovery(ctx context.Context, host StableRuntimeReader, epoch uint64, expected StableLink, allowHeld bool, opts *StableAdmissionOptions, terminated bool) (*StableAttachment, error) {
+func (s *LiveSessions) reattachStableRuntimeForRecovery(ctx context.Context, host StableRuntimeReader, epoch uint64, expected StableLink, allowHeld bool, opts *StableAdmissionOptions, terminated bool, evidence ...*runtimeipc.AgentIngressEvidence) (*StableAttachment, error) {
 	if host == nil || s.db == nil {
 		return nil, errors.New("stable runtime attachment is not initialized")
 	}
@@ -111,7 +112,7 @@ func (s *LiveSessions) reattachStableRuntimeForRecovery(ctx context.Context, hos
 	var acknowledged uint64
 	var gate stableDispatchGate
 	var details stableInventoryRequests
-	if err = reconcileStableInventoryState(inventory, epoch, row, columns.Provider, &acknowledged, &gate, allowHeld, &details, terminated); err != nil {
+	if err = reconcileStableInventoryState(inventory, epoch, row, columns.Provider, &acknowledged, &gate, allowHeld, &details, terminated, evidence...); err != nil {
 		return nil, err
 	}
 	if err = validateStableLaunch(inventory, row, columns.Provider, jsonString(snapshot["runtime_mode"])); err != nil {
@@ -153,7 +154,12 @@ func (s *LiveSessions) reattachStableRuntimeForRecovery(ctx context.Context, hos
 			return nil, err
 		}
 	}
-	return &StableAttachment{live: s, host: host, epoch: epoch, row: row, needsAck: acknowledged < row.AppliedSeq, gate: gate, state: state, restored: restored, restoredOpenings: pending.Restore, initialConfigurationConfirmed: initialConfirmed}, nil
+	var agent *runtimeipc.AgentIngressEvidence
+	if len(evidence) > 0 && evidence[0] != nil {
+		copied := *evidence[0]
+		agent = &copied
+	}
+	return &StableAttachment{live: s, host: host, epoch: epoch, row: row, needsAck: acknowledged < row.AppliedSeq, gate: gate, state: state, restored: restored, restoredOpenings: pending.Restore, initialConfigurationConfirmed: initialConfirmed, agentEvidence: agent}, nil
 }
 
 // Poll reads one host page and commits it. Any failure permanently stops this
@@ -238,11 +244,11 @@ type stableInventoryRequests struct {
 	RequestedRevision     json.RawMessage
 }
 
-func reconcileStableInventory(raw json.RawMessage, epoch uint64, row StableLink, provider string, ackOut *uint64, gateOut *stableDispatchGate, allowHeld bool, details *stableInventoryRequests) error {
-	return reconcileStableInventoryState(raw, epoch, row, provider, ackOut, gateOut, allowHeld, details, false)
+func reconcileStableInventory(raw json.RawMessage, epoch uint64, row StableLink, provider string, ackOut *uint64, gateOut *stableDispatchGate, allowHeld bool, details *stableInventoryRequests, evidence ...*runtimeipc.AgentIngressEvidence) error {
+	return reconcileStableInventoryState(raw, epoch, row, provider, ackOut, gateOut, allowHeld, details, false, evidence...)
 }
 
-func reconcileStableInventoryState(raw json.RawMessage, epoch uint64, row StableLink, provider string, ackOut *uint64, gateOut *stableDispatchGate, allowHeld bool, details *stableInventoryRequests, terminated bool) error {
+func reconcileStableInventoryState(raw json.RawMessage, epoch uint64, row StableLink, provider string, ackOut *uint64, gateOut *stableDispatchGate, allowHeld bool, details *stableInventoryRequests, terminated bool, evidence ...*runtimeipc.AgentIngressEvidence) error {
 	fields, err := strictFields(raw, "runtimeInstance", "epoch", "sessions")
 	if err != nil {
 		return errors.New("invalid runtime inventory")
@@ -301,7 +307,11 @@ func reconcileStableInventoryState(raw json.RawMessage, epoch uint64, row Stable
 			}
 			pending = append(pending, *id)
 		}
-		if *high < row.AppliedSeq || *acknowledged > row.AppliedSeq || (!allowHeld && *held != 0) || (!allowHeld && len(pending) != 0) || len(ingress) != 0 || len(claims) != 0 {
+		var agent *runtimeipc.AgentIngressEvidence
+		if len(evidence) > 0 {
+			agent = evidence[0]
+		}
+		if *high < row.AppliedSeq || *acknowledged > row.AppliedSeq || (!allowHeld && *held != 0) || (!allowHeld && len(pending) != 0) || !validAgentIngressInventory(row, ingress, claims, agent) {
 			return errors.New("runtime session has unreconciled work")
 		}
 		gate := stableDispatchGate{inherited: make(map[string]struct{}), releasePending: *held > 0}

@@ -104,7 +104,8 @@ func TestStableIngressCLIThroughGoScratch(t *testing.T) {
 	registry := &runtimeipc.ControllerRegistry{}
 	manager := storage.NewStableRuntimeManager(live, registry)
 	const runtime = "10000000-0000-4000-8000-000000000001"
-	attachment, err := manager.Admit(ctx, fixtureID, runtime, root, identity.Controller, runtimeipc.CurrentHello(), storage.StableAdmissionOptions{Provider: "codex", Mode: "ask", CWD: t.TempDir(), Binary: "/fixture/codex"}, 1)
+	agentDir := filepath.Join(t.TempDir(), "agent")
+	attachment, err := manager.Admit(ctx, fixtureID, runtime, root, identity.Controller, runtimeipc.CurrentHello(), storage.StableAdmissionOptions{Provider: "codex", Mode: "ask", CWD: t.TempDir(), Binary: "/fixture/codex", Agent: true, AgentLaunch: &storage.StableAgentLaunch{HelperPath: agentBinary, DescriptorDir: agentDir, DeveloperInstructions: "Use goddard-agent for scoped commands."}}, 1)
 	if err != nil {
 		t.Fatalf("managed admission: %v", err)
 	}
@@ -118,16 +119,29 @@ func TestStableIngressCLIThroughGoScratch(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer stream.Close()
-	if _, err = stream.Reconcile(ctx, owner.Grant().Epoch); err != nil {
-		t.Fatal(err)
-	}
-	session := runtimeipc.SessionRef{SessionID: runtime, Generation: 1}
-	prepared, err := runtimeipc.PrepareAgentIngress(root, filepath.Join(t.TempDir(), "agent"), agentBinary, fixtureID, "", "")
+	inventory, err := stream.Reconcile(ctx, owner.Grant().Epoch)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = runtimeipc.ProvisionAgentIngress(ctx, stream, owner.Grant().Epoch, root, fixtureID, session, prepared, nil, false); err != nil {
-		t.Fatal(err)
+	session := runtimeipc.SessionRef{SessionID: runtime, Generation: 1}
+	var hostInventory struct {
+		Sessions []struct {
+			Session runtimeipc.SessionRef `json:"session"`
+			Launch  struct {
+				Agent struct {
+					Env    map[string]string `json:"env"`
+					CLIDir string            `json:"cliDir"`
+				} `json:"agent"`
+				DeveloperInstructions string `json:"developerInstructions"`
+			} `json:"launch"`
+		} `json:"sessions"`
+	}
+	if json.Unmarshal(inventory, &hostInventory) != nil || len(hostInventory.Sessions) != 1 {
+		t.Fatal("invalid admitted launch inventory")
+	}
+	launch := hostInventory.Sessions[0].Launch
+	if hostInventory.Sessions[0].Session != session || launch.Agent.Env["GODDARD_TASK_ID"] != fixtureID || launch.Agent.Env["GODDARD_RUNTIME_INGRESS"] != filepath.Join(agentDir, "ingress.json") || launch.Agent.CLIDir == "" || launch.DeveloperInstructions == "" || len(launch.Agent.Env) != 2 {
+		t.Fatal("agent launch did not retain scoped environment")
 	}
 	scratchRoot := t.TempDir()
 	backend := &countedIngressBackend{next: &ScratchBackend{Store: storage.NewScratchStore(scratchRoot, live)}}
@@ -145,8 +159,8 @@ func TestStableIngressCLIThroughGoScratch(t *testing.T) {
 	cliHome := t.TempDir()
 	runCLI := func() []byte {
 		t.Helper()
-		cli := exec.CommandContext(ctx, filepath.Join(prepared.HelperDir, "goddard-agent"), "scratch", "fixtures")
-		cli.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + cliHome, "GODDARD_RUNTIME_INGRESS=" + prepared.Descriptor, "GODDARD_TASK_ID=" + fixtureID, "GODDARD_RUNTIME_REQUEST_ID=10000000-0000-4000-8000-000000000003"}
+		cli := exec.CommandContext(ctx, filepath.Join(launch.Agent.CLIDir, "goddard-agent"), "scratch", "fixtures")
+		cli.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + cliHome, "GODDARD_RUNTIME_INGRESS=" + launch.Agent.Env["GODDARD_RUNTIME_INGRESS"], "GODDARD_TASK_ID=" + fixtureID, "GODDARD_RUNTIME_REQUEST_ID=10000000-0000-4000-8000-000000000003"}
 		output, err := cli.Output()
 		if err != nil {
 			var exit *exec.ExitError
@@ -168,6 +182,12 @@ func TestStableIngressCLIThroughGoScratch(t *testing.T) {
 	if again := runCLI(); string(again) != string(output) || backend.calls.Load() != 1 {
 		t.Fatalf("CLI replay changed result or executed again: calls=%d", backend.calls.Load())
 	}
+	if _, err := attachment.StopProviderSessionForSwitch(ctx, "10000000-0000-4000-8000-000000000004"); err == nil {
+		t.Fatal("provider switch retired an unhandled agent lease")
+	}
+	if _, err := os.Stat(launch.Agent.Env["GODDARD_RUNTIME_INGRESS"]); err != nil {
+		t.Fatal("agent descriptor was lost", err)
+	}
 	if err := attachment.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -177,5 +197,8 @@ func TestStableIngressCLIThroughGoScratch(t *testing.T) {
 	route := manager.IngressRoute(owner, execute)
 	if _, _, execute, _ := route(runtimeipc.ForwardedRequest{Session: session}); execute != nil {
 		t.Fatal("detached runtime still accepts agent ingress")
+	}
+	if _, err := manager.Reattach(ctx, fixtureID, root, identity.Controller, runtimeipc.CurrentHello()); err == nil {
+		t.Fatal("agent lease reattached without restoration")
 	}
 }

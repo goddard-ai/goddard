@@ -32,6 +32,14 @@ type ResourceClaim struct {
 	Detail    json.RawMessage `json:"detail"`
 }
 
+// AgentIngressEvidence contains only the non-secret identities needed to
+// reconcile a provisioned session's durable claim.
+type AgentIngressEvidence struct {
+	Session SessionRef
+	ClaimID string
+	GrantID string
+}
+
 // IssueGrant creates a new scoped credential. An I/O failure may follow a
 // durable grant issuance; callers must not infer that no credential exists.
 func (c *Client) IssueGrant(ctx context.Context, epoch uint64, session SessionRef, ttlMS uint64) (SessionGrant, error) {

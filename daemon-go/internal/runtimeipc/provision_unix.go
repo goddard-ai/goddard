@@ -310,6 +310,32 @@ func checkAgentGrant(ctx context.Context, root string, grant SessionGrant) error
 	return err
 }
 
+// AgentEvidence reads the non-secret identities after provisioning succeeds.
+// It does not replace host grant and claim verification during reattachment.
+func AgentEvidence(root, task string, session SessionRef, prepared AgentProvisioning) (AgentIngressEvidence, error) {
+	var evidence AgentIngressEvidence
+	task, err := wireuuid.Normalize(task)
+	if err != nil {
+		return evidence, err
+	}
+	session.SessionID, err = wireuuid.Normalize(session.SessionID)
+	if err != nil {
+		return evidence, err
+	}
+	descriptor, err := readAgentDescriptor(prepared.Descriptor)
+	if err != nil {
+		return evidence, err
+	}
+	descriptorTask, taskErr := wireuuid.Normalize(descriptor.TaskID)
+	descriptorSession, sessionErr := wireuuid.Normalize(descriptor.Grant.SessionID)
+	grantID, grantErr := wireuuid.Normalize(descriptor.Grant.GrantID)
+	claimID, claimErr := agentIngressClaimID(session)
+	if descriptor.Version != 1 || descriptor.Root != root || taskErr != nil || descriptorTask != task || sessionErr != nil || descriptorSession != session.SessionID || descriptor.Grant.Generation != session.Generation || grantErr != nil || claimErr != nil {
+		return evidence, errors.New("agent ingress evidence scope mismatch")
+	}
+	return AgentIngressEvidence{Session: session, ClaimID: claimID, GrantID: grantID}, nil
+}
+
 // ProvisionAgentIngress issues a fresh grant after admission or restores the
 // original grant on reattachment. Ambiguous failures leave evidence in place;
 // callers must reconcile before retrying or releasing any lease.

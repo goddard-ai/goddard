@@ -173,7 +173,7 @@ func (a *ManagedStableAttachment) beginStableOptions(ctx context.Context, opts S
 		return false, err
 	}
 	var details stableInventoryRequests
-	if err = reconcileStableInventory(inventory, attachment.epoch, attachment.row, provider, nil, nil, true, &details); err != nil {
+	if err = reconcileStableInventory(inventory, attachment.epoch, attachment.row, provider, nil, nil, true, &details, attachment.agentEvidence); err != nil {
 		return false, err
 	}
 	if err = validateStableLaunch(inventory, attachment.row, provider, opts.Mode); err != nil {
@@ -480,7 +480,7 @@ func (a *ManagedStableAttachment) checkStableActivation(ctx context.Context, opt
 		return false, false, err
 	}
 	var details stableInventoryRequests
-	if err = reconcileStableInventory(inventory, attachment.epoch, *row, provider, nil, nil, true, &details); err != nil {
+	if err = reconcileStableInventory(inventory, attachment.epoch, *row, provider, nil, nil, true, &details, attachment.agentEvidence); err != nil {
 		return false, false, err
 	}
 	if err = validateStableLaunch(inventory, *row, provider, opts.Mode); err != nil {

@@ -121,7 +121,7 @@ func (a *ManagedStableAttachment) resolveReadonlyApprovals(ctx context.Context, 
 		return nil, err
 	}
 	var details stableInventoryRequests
-	if err = reconcileStableInventory(inventory, a.attachment.epoch, a.attachment.row, provider, nil, nil, true, &details); err != nil {
+	if err = reconcileStableInventory(inventory, a.attachment.epoch, a.attachment.row, provider, nil, nil, true, &details, a.attachment.agentEvidence); err != nil {
 		return nil, err
 	}
 	pending, err := ReconcileStablePendingRequests(ctx, a.stream, a.attachment.epoch, a.attachment.row, details.HighWater, details.OpenTurns, details.RequestIDs)
