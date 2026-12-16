@@ -24,6 +24,26 @@ import (
 const fixtureID = "00000000-0000-4000-8000-000000000001"
 const fixtureProject = "00000000-0000-4000-8000-000000000002"
 
+func fixtureMessage() map[string]any {
+	return map[string]any{
+		"id": "00000000-0000-4000-8000-000000000003", "role": "user", "content": "hello <世界> 😀", "created_at": 3, "streaming": false,
+		"display_content": "visible & literal", "hidden": true,
+		"sent_by_task":      "00000000-0000-4000-8000-000000000005",
+		"notice":            map[string]any{"type": "status", "kind": "goal"},
+		"report_trigger":    map[string]any{"eventId": "00000000-0000-4000-8000-000000000006", "employee": "00000000-0000-4000-8000-000000000005", "employeeName": "T", "jobTitle": "Researcher", "kind": "finished", "boundary": "opening", "referenceContext": map[string]any{"projectRoot": "/repo", "worktree": "/work"}},
+		"reference_context": map[string]any{"projectRoot": "/repo", "worktree": "/work"},
+		"attachments":       []any{map[string]any{"path": "/tmp/a", "mention": "a", "name": "a", "is_dir": false, "is_image": true, "blob_reference": "waku-blob:test"}},
+		"atoms":             []any{map[string]any{"label": "chip", "payload": "hello", "session_id": "00000000-0000-4000-8000-000000000005"}},
+	}
+}
+
+func fixtureTranscriptBlocks() []any {
+	return []any{
+		map[string]any{"after_message": 1, "turn_id": nil, "content": map[string]any{"kind": "activities", "data": []any{map[string]any{"id": "00000000-0000-4000-8000-000000000008", "kind": "tool", "title": "Image \u2028 result", "title_i18n": map[string]any{"key": "image.title", "args": map[string]string{"name": "x"}}, "tool_name": "image_gen", "detail": nil, "failed": false, "complete": true, "image_urls": []string{"waku-blob:fixture.png", "data:image/png;base64,YQ==", "https://example.test/image"}}}}},
+		map[string]any{"after_message": 0, "turn_id": nil, "content": map[string]any{"kind": "activities", "data": []any{map[string]any{"id": "00000000-0000-4000-8000-000000000004", "kind": "command", "title": "Inspect <fixture>", "detail": "work", "arguments": "ls", "output": "result", "output_truncated": true, "failed": false, "complete": true, "file_changes": []any{map[string]any{"path": "a.go", "status": "modified", "additions": 2}}, "reasoning": map[string]any{"content": "think", "started_at_ms": 1, "finished_at_ms": 2}, "image_urls": []string{"waku-blob:fixture.png"}}}}},
+	}
+}
+
 func seedHydrationDB(t *testing.T, root string) *sql.DB {
 	t.Helper()
 	db, err := sql.Open("sqlite3", filepath.Join(root, "app.db")+"?_journal_mode=WAL&_busy_timeout=5000")
@@ -49,7 +69,8 @@ func seedHydrationDB(t *testing.T, root string) *sql.DB {
 	if err != nil {
 		t.Fatal(err)
 	}
-	detail["messages"] = []any{map[string]any{"id": "00000000-0000-4000-8000-000000000003", "role": "user", "content": "hello", "created_at": 3, "streaming": false}}
+	detail["messages"] = []any{fixtureMessage()}
+	detail["transcript_blocks"] = fixtureTranscriptBlocks()
 	encoded, err := json.Marshal(detail)
 	if err != nil {
 		t.Fatal(err)
@@ -137,7 +158,21 @@ func testHydrationBackendOverWebSocketMatchesRust(t *testing.T, goIndex bool) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		index, err := storage.PrepareTranscriptIndex(storage.TranscriptIndexInput{SessionID: fixtureID, QueuedMessages: `[]`, SessionHeader: string(headerJSON), MessageCount: 1, Entries: []storage.TranscriptIndexEntry{{ID: "00000000-0000-4000-8000-000000000003", Kind: "message", AfterMessage: 0, Fingerprint: 0}}})
+		header["messages"] = []any{fixtureMessage()}
+		header["transcript_blocks"] = fixtureTranscriptBlocks()
+		full, err := json.Marshal(header)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if err = json.Unmarshal(full, &fields); err != nil {
+			t.Fatal(err)
+		}
+		entries, err := storage.FlattenTranscript(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		index, err := storage.PrepareTranscriptIndex(storage.TranscriptIndexInput{SessionID: fixtureID, QueuedMessages: `[]`, SessionHeader: string(headerJSON), MessageCount: 1, Entries: entries})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -245,7 +280,7 @@ func testHydrationBackendOverWebSocketMatchesRust(t *testing.T, goIndex bool) {
 		}
 		payload := outcome["payload"].(map[string]any)
 		window, ok := payload["window"].(map[string]any)
-		if !ok || window["converted"] != true || window["messageCount"] != float64(1) || window["entryCount"] != float64(1) {
+		if !ok || window["converted"] != true || window["messageCount"] != float64(1) || window["entryCount"] != float64(3) {
 			t.Fatalf("Rust transcript conversion: %v", payload)
 		}
 		entries, _ := json.Marshal(window["entries"])
@@ -253,6 +288,54 @@ func testHydrationBackendOverWebSocketMatchesRust(t *testing.T, goIndex bool) {
 			t.Fatalf("Rust transcript lost message: %s", entries)
 		}
 		break
+	}
+	// The Rust daemon either converted the detail or read the Go index.
+	// Compare both entry fingerprints and serialized payloads against the
+	// Go projection, not merely the resulting window shape.
+	fixture := map[string]any{"messages": []any{fixtureMessage()}, "transcript_blocks": fixtureTranscriptBlocks()}
+	fixtureJSON, _ := json.Marshal(fixture)
+	var fixtureFields map[string]json.RawMessage
+	_ = json.Unmarshal(fixtureJSON, &fixtureFields)
+	expectedEntries, err := storage.FlattenTranscript(fixtureFields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkDB, err := sql.Open("sqlite3", filepath.Join(rustRoot, "app.db")+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer checkDB.Close()
+	rows, err := checkDB.Query(`SELECT entry_id,fingerprint,compact FROM transcript_entries WHERE session_id=? ORDER BY seq`, fixtureID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, expected := range expectedEntries {
+		if !rows.Next() {
+			t.Fatalf("missing Rust entry %d", i)
+		}
+		var id string
+		var fingerprint int64
+		var compact sql.NullString
+		if err = rows.Scan(&id, &fingerprint, &compact); err != nil {
+			t.Fatal(err)
+		}
+		if id != expected.ID || uint64(fingerprint) != expected.Fingerprint || compact.Valid != (expected.Compact != nil) || (compact.Valid && compact.String != *expected.Compact) {
+			t.Fatalf("entry %d mismatch: id %s fingerprint %d compact %q; expected %+v", i, id, uint64(fingerprint), compact.String, expected)
+		}
+	}
+	if rows.Next() {
+		t.Fatal("unexpected Rust index entry")
+	}
+	rows.Close()
+	for _, entry := range expectedEntries {
+		for _, payload := range entry.Payloads {
+			var content []byte
+			var hash int64
+			var truncated bool
+			if err = checkDB.QueryRow(`SELECT content,fingerprint,truncated FROM transcript_payloads WHERE session_id=? AND entry_id=? AND field=?`, fixtureID, entry.ID, payload.Field).Scan(&content, &hash, &truncated); err != nil || string(content) != string(payload.Content) || uint64(hash) != payload.Fingerprint || truncated != payload.Truncated {
+				t.Fatalf("payload %s mismatch: %s %d %v %v; want %+v", payload.Field, content, uint64(hash), truncated, err, payload)
+			}
+		}
 	}
 	rustAfter := requestCatalog(t, rust, "00000000-0000-4000-8000-000000000021")
 	goAfter := requestCatalog(t, candidate, "00000000-0000-4000-8000-000000000021")

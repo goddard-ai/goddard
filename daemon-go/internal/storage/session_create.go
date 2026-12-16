@@ -30,7 +30,7 @@ type newMessage struct {
 
 // NewSessionWrite is a detached, insert-only session. Its transcript is stored
 // inline and its index is left unconverted for the existing Rust conversion
-// path. The Go transcript-index writer is not yet implemented.
+// path. Go index generation is not yet connected to this write.
 type NewSessionWrite struct {
 	columns  *SessionColumnBatch
 	id       string
