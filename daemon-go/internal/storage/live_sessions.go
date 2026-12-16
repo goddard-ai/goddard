@@ -17,6 +17,9 @@ type sessionFields = map[string]json.RawMessage
 // not yet provide the complete daemon catalog, persistence, or Boss behavior.
 type LiveSessions struct {
 	mu       sync.Mutex
+	writeMu  sync.Mutex
+	db       *sql.DB
+	updates  map[string]*liveUpdate
 	sessions map[string]sessionFields
 	order    []string
 	projects []Project
@@ -26,7 +29,7 @@ type LiveSessions struct {
 // NewLiveSessions uses a fresh database connection for each hydration, keeping
 // SQLite reads outside the session lock and off the store's write connection.
 func NewLiveSessions(db *sql.DB) *LiveSessions {
-	return &LiveSessions{sessions: make(map[string]sessionFields), read: func(ctx context.Context, skeleton sessionFields) (sessionFields, error) {
+	return &LiveSessions{db: db, updates: make(map[string]*liveUpdate), sessions: make(map[string]sessionFields), read: func(ctx context.Context, skeleton sessionFields) (sessionFields, error) {
 		if db == nil {
 			return nil, errors.New("session database is unavailable")
 		}
@@ -67,12 +70,18 @@ func (s *LiveSessions) Put(session map[string]json.RawMessage) error {
 	}
 	copy := cloneSession(session)
 	copy["id"], _ = json.Marshal(id)
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if update := s.updates[id]; update != nil && update.dirty {
+		return ErrSessionWriteConflict
+	}
 	if _, exists := s.sessions[id]; !exists {
 		s.order = append(s.order, id)
 	}
 	s.sessions[id] = copy
+	delete(s.updates, id)
 	return nil
 }
 
@@ -81,10 +90,16 @@ func (s *LiveSessions) Remove(id string) error {
 	if err != nil {
 		return err
 	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if update := s.updates[id]; update != nil && update.dirty {
+		return ErrSessionWriteConflict
+	}
 	if _, exists := s.sessions[id]; exists {
 		delete(s.sessions, id)
+		delete(s.updates, id)
 		for i, current := range s.order {
 			if current == id {
 				s.order = append(s.order[:i], s.order[i+1:]...)

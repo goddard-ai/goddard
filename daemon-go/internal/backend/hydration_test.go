@@ -237,8 +237,8 @@ func testHydrationBackendOverWebSocketMatchesRust(t *testing.T, goIndex, updated
 	}
 	source := &LiveCatalogSource{Sessions: live, Boss: func(context.Context) (BossCatalogView, error) { return BossCatalogView{}, nil }}
 	payloadBackend := &TranscriptPayloadBackend{DB: goDB, Convert: func(ctx context.Context, id string) (bool, error) { return storage.ConvertTranscript(ctx, goDB, id) }, Fallback: backend}
-	windowBackend := &TranscriptWindowBackend{DB: goDB, Flush: func(context.Context, string) error { return nil }, Convert: func(ctx context.Context, id string) (bool, error) { return storage.ConvertTranscript(ctx, goDB, id) }, Fallback: payloadBackend}
-	findBackend := &TranscriptFindBackend{DB: goDB, Flush: func(context.Context, string) error { return nil }, Convert: func(ctx context.Context, id string) (bool, error) { return storage.ConvertTranscript(ctx, goDB, id) }, Fallback: windowBackend}
+	windowBackend := &TranscriptWindowBackend{DB: goDB, Flush: live.FlushSession, Convert: func(ctx context.Context, id string) (bool, error) { return storage.ConvertTranscript(ctx, goDB, id) }, Fallback: payloadBackend}
+	findBackend := &TranscriptFindBackend{DB: goDB, Flush: live.FlushSession, Convert: func(ctx context.Context, id string) (bool, error) { return storage.ConvertTranscript(ctx, goDB, id) }, Fallback: windowBackend}
 	catalogBackend := &CatalogBackend{Prepare: func(context.Context) error { return nil }, Snapshot: source.Snapshot, Fallback: findBackend}
 	dispatcher := &transport.Dispatcher{Hub: hub, Cache: &transport.ResponseCache{}, Backend: catalogBackend}
 	connection := &transport.ExperimentalConnection{Dispatcher: dispatcher, Runtime: transport.NewRuntimeQueues(dispatcher)}
@@ -622,5 +622,54 @@ func requestCatalog(t *testing.T, conn *websocket.Conn, requestID string) map[st
 		if response["type"] == "response" {
 			return response["outcome"].(map[string]any)
 		}
+	}
+}
+
+func TestTranscriptWindowFlushesTrackedLiveUpdate(t *testing.T) {
+	ctx := context.Background()
+	db := seedHydrationDB(t, t.TempDir(), true, false, false, false)
+	defer db.Close()
+	live, err := storage.LoadLiveSessions(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	skeleton, err := live.Get(fixtureID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hydrated, baseline, err := storage.LoadSessionForUpdate(ctx, conn, skeleton)
+	_ = conn.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = live.Put(hydrated); err != nil {
+		t.Fatal(err)
+	}
+	columns := storage.SessionColumns{ID: fixtureID, ProjectID: fixtureProject, Title: "Task", Provider: "codex", Status: "idle", CreatedAt: 1, UpdatedAt: 2}
+	if err = live.TrackSessionForUpdate(hydrated, columns, baseline); err != nil {
+		t.Fatal(err)
+	}
+	candidate := make(map[string]json.RawMessage, len(hydrated))
+	for k, v := range hydrated {
+		candidate[k] = v
+	}
+	messages := fixtureMessages(false, false)
+	messages[0].(map[string]any)["content"] = "live flush marker"
+	candidate["messages"], err = json.Marshal(messages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = live.StageSessionUpdate(hydrated, candidate, columns); err != nil {
+		t.Fatal(err)
+	}
+	windows := &TranscriptWindowBackend{DB: db, Flush: live.FlushSession, Convert: func(ctx context.Context, id string) (bool, error) { return storage.ConvertTranscript(ctx, db, id) }}
+	request := transport.Request{Command: json.RawMessage(`{"type":"readTranscriptWindow","request":{"sessionId":"` + fixtureID + `","target":{"kind":"latest"}}}`)}
+	outcome, err := windows.Handle(ctx, request, "")
+	if err != nil || !strings.Contains(string(outcome), "live flush marker") {
+		t.Fatalf("live window: %s %v", outcome, err)
 	}
 }
