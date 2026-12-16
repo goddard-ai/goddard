@@ -30,6 +30,34 @@ func validIngressOutcome(raw json.RawMessage) bool {
 	return (value.Outcome == "completed" && len(value.Result) != 0) || ((value.Outcome == "failed" || value.Outcome == "uncertain") && value.Detail != nil)
 }
 
+// readStableIngressReceipt never executes work. It is safe to replay its
+// returned snapshot even if the row is later removed or changed.
+func readStableIngressReceipt(ctx context.Context, db *sql.DB, taskID string, session runtimeipc.SessionRef, request runtimeipc.ForwardedRequest, now uint64) (json.RawMessage, bool, error) {
+	task, taskErr := wireuuid.Normalize(taskID)
+	sid, sessionErr := wireuuid.Normalize(session.SessionID)
+	requestSession, requestSessionErr := wireuuid.Normalize(request.Session.SessionID)
+	requestID, requestErr := wireuuid.Normalize(request.RequestID)
+	if db == nil || taskErr != nil || sessionErr != nil || requestSessionErr != nil || requestErr != nil || requestSession != sid || request.Session.Generation != session.Generation || session.Generation > math.MaxInt64 || now > math.MaxInt64 || (request.Class != "cli" && request.Class != "mcp" && request.Class != "callback") {
+		return ingressOutcome("failed", "ingress session binding mismatch"), true, nil
+	}
+	var owner, class, outcome string
+	var generation int64
+	err := db.QueryRowContext(ctx, `SELECT session_id, generation, class, outcome FROM stable_runtime_receipts WHERE request_id = ?`, requestID).Scan(&owner, &generation, &class, &outcome)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if owner != task || generation < 0 || uint64(generation) != session.Generation {
+		return ingressOutcome("failed", "ingress receipt belongs to another owner"), true, nil
+	}
+	if !validIngressOutcome(json.RawMessage(outcome)) {
+		return ingressOutcome("uncertain", "a recorded receipt could not be decoded"), true, nil
+	}
+	return json.RawMessage(outcome), true, nil
+}
+
 // ServeStableIngress records acceptance before executing a forwarded request.
 // A lost result leaves an uncertain receipt that subsequent calls replay. The
 // caller must hold the runtime's service gate, verify its current epoch and
@@ -47,22 +75,7 @@ func ServeStableIngress(ctx context.Context, db *sql.DB, taskID string, session 
 		return failed("ingress session binding mismatch")
 	}
 	read := func() (json.RawMessage, bool, error) {
-		var owner, class, outcome string
-		var generation int64
-		err := db.QueryRowContext(ctx, `SELECT session_id, generation, class, outcome FROM stable_runtime_receipts WHERE request_id = ?`, requestID).Scan(&owner, &generation, &class, &outcome)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, false, nil
-		}
-		if err != nil {
-			return nil, false, err
-		}
-		if owner != task || generation < 0 || uint64(generation) != session.Generation {
-			return failed("ingress receipt belongs to another owner"), true, nil
-		}
-		if !validIngressOutcome(json.RawMessage(outcome)) {
-			return uncertain("a recorded receipt could not be decoded"), true, nil
-		}
-		return json.RawMessage(outcome), true, nil
+		return readStableIngressReceipt(ctx, db, task, session, request, now)
 	}
 	if outcome, found, err := read(); err != nil {
 		return uncertain("the receipts store could not be read")

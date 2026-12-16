@@ -307,7 +307,7 @@ func TestManagedResourceLifecycleRecoversStopBeforeServing(t *testing.T) {
 		done()
 		t.Fatal("foreign controller acquired ingress resource lease")
 	}
-	_, _, run, releaseRoute := route(ctx, request)
+	_, _, run, releaseRoute := route(ctx, request, false)
 	if run == nil || releaseRoute == nil {
 		t.Fatal("observed turn did not acquire ingress lease")
 	}

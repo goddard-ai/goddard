@@ -18,8 +18,10 @@ import (
 // confirm its owner and generation before returning it. As in the Rust host,
 // an effect already selected can finish while the attachment is retiring.
 // Unknown, busy, or not-yet-attached sessions return nil and are left for a
-// later drain. execute must enforce agent command scope and return a host outcome.
-type StableIngressRoute func(context.Context, runtimeipc.ForwardedRequest) (taskID string, session runtimeipc.SessionRef, execute func(context.Context, runtimeipc.ForwardedRequest) json.RawMessage, release func())
+// later drain. The final argument requests owner lookup for receipt replay;
+// the returned execute must never be called in that mode. For new work execute
+// must enforce agent command scope and return a host outcome.
+type StableIngressRoute func(context.Context, runtimeipc.ForwardedRequest, bool) (taskID string, session runtimeipc.SessionRef, execute func(context.Context, runtimeipc.ForwardedRequest) json.RawMessage, release func())
 
 type stableIngressWorker struct {
 	cancel  context.CancelFunc
@@ -122,7 +124,7 @@ func (a *ManagedStableAttachment) StartIngressService(ctx context.Context, runti
 // mirrors Rust's retained link: detachment prevents later routing but does not
 // invalidate an effect already selected for execution.
 func (m *StableRuntimeManager) IngressRoute(controller *runtimeipc.SharedController, execute func(context.Context, string, string, runtimeipc.ForwardedRequest) json.RawMessage) StableIngressRoute {
-	return func(ctx context.Context, request runtimeipc.ForwardedRequest) (string, runtimeipc.SessionRef, func(context.Context, runtimeipc.ForwardedRequest) json.RawMessage, func()) {
+	return func(ctx context.Context, request runtimeipc.ForwardedRequest, replay bool) (string, runtimeipc.SessionRef, func(context.Context, runtimeipc.ForwardedRequest) json.RawMessage, func()) {
 		if m == nil || controller == nil || execute == nil {
 			return "", runtimeipc.SessionRef{}, nil, nil
 		}
@@ -162,7 +164,7 @@ func (m *StableRuntimeManager) IngressRoute(controller *runtimeipc.SharedControl
 			live := !candidate.attachment.stopped && !candidate.attachment.gate.terminated && row.Status == "live"
 			activeTurn := candidate.attachment.gate.active
 			candidate.attachment.mu.Unlock()
-			if subjectErr == nil && subject.Type == "agentResources" && subject.Operation.Action == "acquire" && candidate.resourceOwner != nil && activeTurn != "" && candidate.resourceObservedTurn != activeTurn {
+			if !replay && subjectErr == nil && subject.Type == "agentResources" && subject.Operation.Action == "acquire" && candidate.resourceOwner != nil && activeTurn != "" && candidate.resourceObservedTurn != activeTurn {
 				candidate.mu.Unlock()
 				return "", runtimeipc.SessionRef{}, nil, nil
 			}
@@ -185,7 +187,7 @@ func (m *StableRuntimeManager) IngressRoute(controller *runtimeipc.SharedControl
 		run := func(ctx context.Context, forwarded runtimeipc.ForwardedRequest) json.RawMessage {
 			return execute(ctx, task, selectedRuntime, forwarded)
 		}
-		if resourceAcquire {
+		if resourceAcquire && !replay {
 			wrapped, release, ok := m.holdIngressResource(ctx, controller, task, selectedRuntime, request.RequestID, selectedRef, run)
 			if !ok {
 				return "", runtimeipc.SessionRef{}, nil, nil
@@ -211,14 +213,30 @@ func ServiceStableIngress(ctx context.Context, controller *runtimeipc.SharedCont
 	}
 	for _, request := range requests {
 		err = controller.WithIngressControl(ctx, func() error {
-			task, session, execute, release := route(ctx, request)
+			task, session, execute, release := route(ctx, request, true)
+			if execute == nil || release == nil {
+				if release != nil {
+					release()
+				}
+				return nil
+			}
+			outcome, found, readErr := readStableIngressReceipt(ctx, db, task, session, request, now)
+			release()
+			if readErr != nil {
+				outcome, found = ingressOutcome("uncertain", "the receipts store could not be read"), true
+			}
+			if found {
+				_, err := service.ServiceResult(ctx, epoch, request.RequestID, outcome)
+				return err
+			}
+			task, session, execute, release = route(ctx, request, false)
 			if release != nil {
 				defer release()
 			}
 			if execute == nil || release == nil {
 				return nil
 			}
-			outcome := ServeStableIngress(ctx, db, task, session, request, now, execute)
+			outcome = ServeStableIngress(ctx, db, task, session, request, now, execute)
 			_, err := service.ServiceResult(ctx, epoch, request.RequestID, outcome)
 			return err
 		})

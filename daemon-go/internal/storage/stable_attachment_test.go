@@ -79,7 +79,7 @@ func testStableIngressServiceAgainstHost(t *testing.T, ctx context.Context, root
 	}
 	calls := 0
 	routed := false
-	route := func(_ context.Context, request runtimeipc.ForwardedRequest) (string, runtimeipc.SessionRef, func(context.Context, runtimeipc.ForwardedRequest) json.RawMessage, func()) {
+	route := func(_ context.Context, request runtimeipc.ForwardedRequest, _ bool) (string, runtimeipc.SessionRef, func(context.Context, runtimeipc.ForwardedRequest) json.RawMessage, func()) {
 		if !routed {
 			return "", runtimeipc.SessionRef{}, nil, nil
 		}
@@ -102,12 +102,32 @@ func testStableIngressServiceAgainstHost(t *testing.T, ctx context.Context, root
 	if !strings.Contains(string(reply), `"state":"completed"`) {
 		t.Fatalf("agent did not receive completion: %s", reply)
 	}
+	const replayID = "10000000-0000-4000-8000-000000000094"
+	call(map[string]any{"op": "ingress", "request": map[string]any{"requestId": replayID, "class": "cli", "subject": map[string]any{"type": "agentResources", "operation": map[string]any{"action": "acquire"}}, "deadlineMs": time.Now().Add(time.Minute).UnixMilli()}})
+	if _, err = db.ExecContext(ctx, `INSERT INTO stable_runtime_receipts VALUES(?,?,?,?,?,?)`, replayID, "10000000-0000-4000-8000-000000000092", 1, "cli", `{"outcome":"completed","result":{"replayed":true}}`, 44); err != nil {
+		t.Fatal(err)
+	}
+	replayRoute := func(_ context.Context, _ runtimeipc.ForwardedRequest, replay bool) (string, runtimeipc.SessionRef, func(context.Context, runtimeipc.ForwardedRequest) json.RawMessage, func()) {
+		if !replay {
+			t.Fatal("recorded receipt required a resource preflight")
+		}
+		return "10000000-0000-4000-8000-000000000092", session, func(context.Context, runtimeipc.ForwardedRequest) json.RawMessage {
+			t.Fatal("recorded receipt reexecuted")
+			return nil
+		}, func() {}
+	}
+	if err = ServiceStableIngress(ctx, owner, service, db, replayRoute, 45, 0); err != nil {
+		t.Fatal(err)
+	}
+	if reply = call(map[string]any{"op": "ingressQuery", "requestId": replayID}); !strings.Contains(string(reply), `"replayed":true`) {
+		t.Fatalf("receipt not replayed: %s", reply)
+	}
 	const loopID = "10000000-0000-4000-8000-000000000093"
 	call(map[string]any{"op": "ingress", "request": map[string]any{"requestId": loopID, "class": "cli", "subject": map[string]any{"type": "fixture"}, "deadlineMs": time.Now().Add(time.Minute).UnixMilli()}})
 	loopCtx, stopLoop := context.WithCancel(ctx)
 	done := make(chan error, 1)
 	executed := make(chan struct{}, 1)
-	loopRoute := func(context.Context, runtimeipc.ForwardedRequest) (string, runtimeipc.SessionRef, func(context.Context, runtimeipc.ForwardedRequest) json.RawMessage, func()) {
+	loopRoute := func(context.Context, runtimeipc.ForwardedRequest, bool) (string, runtimeipc.SessionRef, func(context.Context, runtimeipc.ForwardedRequest) json.RawMessage, func()) {
 		return "10000000-0000-4000-8000-000000000092", session, func(context.Context, runtimeipc.ForwardedRequest) json.RawMessage {
 			executed <- struct{}{}
 			return json.RawMessage(`{"outcome":"completed","result":{"ok":true}}`)
@@ -1158,7 +1178,7 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 	if _, err = (&runtimeipc.ControllerRegistry{}).Get(ctx, root, identity.Controller, runtimeipc.CurrentHello()); err != nil {
 		t.Fatal(err)
 	}
-	neverRoute := func(context.Context, runtimeipc.ForwardedRequest) (string, runtimeipc.SessionRef, func(context.Context, runtimeipc.ForwardedRequest) json.RawMessage, func()) {
+	neverRoute := func(context.Context, runtimeipc.ForwardedRequest, bool) (string, runtimeipc.SessionRef, func(context.Context, runtimeipc.ForwardedRequest) json.RawMessage, func()) {
 		t.Error("stale service attempted to route a request")
 		return "", runtimeipc.SessionRef{}, nil, nil
 	}

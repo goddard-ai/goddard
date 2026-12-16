@@ -297,7 +297,7 @@ func TestStableIngressCLIThroughGoScratch(t *testing.T) {
 		t.Fatalf("ingress worker did not stop on detach: %v", err)
 	}
 	route := manager.IngressRoute(owner, execute)
-	if _, _, execute, _ := route(ctx, runtimeipc.ForwardedRequest{Session: session}); execute != nil {
+	if _, _, execute, _ := route(ctx, runtimeipc.ForwardedRequest{Session: session}, false); execute != nil {
 		t.Fatal("detached runtime still accepts agent ingress")
 	}
 	if _, err := manager.Reattach(ctx, fixtureID, root, identity.Controller, runtimeipc.CurrentHello()); err == nil {
