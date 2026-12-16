@@ -44,10 +44,17 @@ type SettingsStore struct {
 // current file is absent. Corrupt current data is preserved under a unique
 // quarantine name. Defaults are supplied by the full settings codec owner.
 func OpenSettingsStore(path string, legacy []string, defaults []byte, codec SettingsCodec) (*SettingsStore, error) {
-	if path == "" || codec == nil {
+	if codec == nil {
 		return nil, errors.New("settings store is not initialized")
 	}
-	normalized, changed, err := codec.Decode(defaults)
+	return openSettingsStore(path, legacy, defaults, codec, codec.Decode, nil)
+}
+
+func openSettingsStore(path string, legacy []string, defaults []byte, codec SettingsCodec, decode func([]byte) ([]byte, bool, error), prepare func([]byte) ([]byte, bool, error)) (*SettingsStore, error) {
+	if path == "" || codec == nil || decode == nil {
+		return nil, errors.New("settings store is not initialized")
+	}
+	normalized, changed, err := decode(defaults)
 	if err != nil || !validSettingsObject(normalized) {
 		return nil, errors.New("invalid default settings")
 	}
@@ -55,7 +62,7 @@ func OpenSettingsStore(path string, legacy []string, defaults []byte, codec Sett
 	raw, err := os.ReadFile(path)
 	switch {
 	case err == nil:
-		candidate, rewrite, decodeErr := codec.Decode(raw)
+		candidate, rewrite, decodeErr := decode(raw)
 		if errors.Is(decodeErr, ErrSettingsUnsupported) {
 			return nil, ErrSettingsUnsupported
 		}
@@ -79,7 +86,7 @@ func OpenSettingsStore(path string, legacy []string, defaults []byte, codec Sett
 			if readErr != nil {
 				return nil, readErr
 			}
-			candidate, _, decodeErr := codec.Decode(raw)
+			candidate, _, decodeErr := decode(raw)
 			if errors.Is(decodeErr, ErrSettingsUnsupported) {
 				return nil, ErrSettingsUnsupported
 			}
@@ -90,6 +97,17 @@ func OpenSettingsStore(path string, legacy []string, defaults []byte, codec Sett
 		}
 	default:
 		return nil, err
+	}
+	if prepare != nil {
+		prepared, preparedChanged, prepareErr := prepare(normalized)
+		if prepareErr != nil {
+			return nil, prepareErr
+		}
+		if !validSettingsObject(prepared) {
+			return nil, errors.New("invalid prepared settings")
+		}
+		normalized = prepared
+		write = write || preparedChanged
 	}
 	if migrator, ok := codec.(SettingsStartupMigrator); ok {
 		migrated, migrationChanged, migrationErr := migrator.MigrateOnOpen(normalized)
