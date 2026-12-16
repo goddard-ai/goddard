@@ -293,6 +293,90 @@ func TestSavedDetailPrefixSignatureAgainstRust(t *testing.T) {
 	if err := checkConn.QueryRowContext(context.Background(), `SELECT count(*) FROM sessions WHERE id=?`, childID).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("Rust persisted cascaded child: %d %v", count, err)
 	}
+	unnamed := cloneSession(newChild)
+	const unnamedID = "00000000-0000-4000-8000-000000000038"
+	unnamed["id"] = json.RawMessage(`"` + unnamedID + `"`)
+	delete(unnamed, "side_chat_of")
+	unnamed["workspace"] = json.RawMessage(`{"kind":"worktree","path":"/repo/work"}`)
+	unnamed["messages"] = json.RawMessage(`[{"id":"00000000-0000-4000-8000-000000000039","role":"user","content":"work","created_at":1,"streaming":false}]`)
+	unnamedCommand := map[string]any{"type": "saveTaskState", "projects": []any{}, "liveSessionIds": []any{}, "sessions": []any{unnamed}}
+	wire, err := json.Marshal(unnamedCommand)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := DecodeSessionSaveInput(wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unnamedRust := send("00000000-0000-4000-8000-000000000040", unnamedCommand)["sessions"].([]any)
+	if len(unnamedRust) != 1 {
+		t.Fatalf("unnamed worktree reply: %+v", unnamedRust)
+	}
+	var goWorkspace map[string]any
+	if err := json.Unmarshal(decoded.Sessions[0]["workspace"], &goWorkspace); err != nil {
+		t.Fatal(err)
+	}
+	rustWorkspace := unnamedRust[0].(map[string]any)["workspace"].(map[string]any)
+	if goWorkspace["name"] != rustWorkspace["name"] {
+		t.Fatalf("worktree name: Go=%v Rust=%v", goWorkspace["name"], rustWorkspace["name"])
+	}
+	worktreePlan, err := goLive.prepareTaskStateSave(context.Background(), decoded, nil, NewProjectlessStore(filepath.Join(goRoot, ".goddard", "projects")), uint64(time.Now().Unix()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	worktreeReply, err := goLive.commitTaskStateSave(context.Background(), worktreePlan)
+	if err != nil || len(worktreeReply) != 1 {
+		t.Fatalf("Go unnamed worktree save: %+v %v", worktreeReply, err)
+	}
+	var savedWorkspace map[string]any
+	if err := json.Unmarshal(worktreeReply[0]["workspace"], &savedWorkspace); err != nil {
+		t.Fatal(err)
+	}
+	if savedWorkspace["name"] != rustWorkspace["name"] {
+		t.Fatalf("saved worktree name: Go=%v Rust=%v", savedWorkspace["name"], rustWorkspace["name"])
+	}
+	invalid := []struct{ field, value string }{
+		{"metadata_revision", `null`}, {"history_generation", `-1`}, {"title", `false`},
+		{"workspace", `{"kind":"worktree","path":3}`}, {"workspace_move", `{"from":"a"}`},
+		{"side_chat_of", `"bad-id"`}, {"provider", `"unknown"`}, {"pending_model_switch", `{}`},
+		{"runtime_mode", `"unknown"`}, {"environment", `null`}, {"config_activation", `{}`},
+		{"route_decision", `{}`}, {"phase", `"unknown"`}, {"status", `null`},
+		{"created_at", `-1`}, {"archived_at", `false`}, {"work_activity", `{}`},
+		{"incognito", `null`}, {"planning", `{}`}, {"provider_cursor", `{"provider":"codex","threadId":3}`},
+		{"suspended_provider_sessions", `[{}]`}, {"available_commands", `[{}]`}, {"thread_goal", `{}`},
+		{"context_usage", `{}`}, {"runtime_event_cursor", `{}`}, {"messages", `[{}]`},
+		{"transcript_blocks", `[{}]`}, {"turns", `[{}]`}, {"queued_messages", `[{}]`}, {"detail_loaded", `null`},
+	}
+	for i, item := range invalid {
+		session := cloneSession(unnamed)
+		session[item.field] = json.RawMessage(item.value)
+		command := map[string]any{"type": "saveTaskState", "projects": []any{}, "liveSessionIds": []any{}, "sessions": []any{session}}
+		encoded, err := json.Marshal(command)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, goErr := DecodeSessionSaveInput(encoded)
+		id := fmt.Sprintf("00000000-0000-4000-8000-%012d", 400+i)
+		if err := ws.WriteJSON(map[string]any{"type": "request", "requestId": id, "sessionId": task, "runtimeId": task, "command": command}); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			var response map[string]any
+			if err := ws.ReadJSON(&response); err != nil {
+				t.Fatal(err)
+			}
+			if response["type"] == "response" && response["requestId"] == id {
+				rustRejected := response["outcome"].(map[string]any)["status"] != "ok"
+				if (goErr != nil) != rustRejected {
+					t.Errorf("%s %s: Go error=%v Rust outcome=%v", item.field, item.value, goErr, response["outcome"])
+				}
+				if !rustRejected {
+					t.Errorf("test case %s %s was accepted by Rust", item.field, item.value)
+				}
+				break
+			}
+		}
+	}
 }
 
 func TestSavedDetailPrefixSignatureEmpty(t *testing.T) {

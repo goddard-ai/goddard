@@ -136,6 +136,23 @@ func DecodeSessionSaveInput(raw json.RawMessage) (*SessionSaveInput, error) {
 		if err != nil {
 			return nil, fmt.Errorf("session %d: %w", i, err)
 		}
+		// Storage hydration backfills legacy worktree names; serde decoding a
+		// client save does not run that migration.
+		fields, err := strictFields(row, "workspace")
+		if err != nil {
+			return nil, fmt.Errorf("session %d: %w", i, err)
+		}
+		if raw, exists := fields["workspace"]; exists {
+			workspace, ok := decodeWorkspaceValue(raw, false)
+			if !ok {
+				return nil, fmt.Errorf("session %d: invalid workspace", i)
+			}
+			if workspace["kind"] == "local" {
+				delete(s, "workspace")
+			} else {
+				s["workspace"], _ = json.Marshal(workspace)
+			}
+		}
 		result.Sessions = append(result.Sessions, s)
 	}
 	for i, row := range liveRows {

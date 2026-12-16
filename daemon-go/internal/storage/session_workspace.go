@@ -11,6 +11,12 @@ import (
 // decodeWorkspace returns a canonical workspace. Legacy worktrees without a
 // name use their final path component, as the Rust store does on load.
 func decodeWorkspace(raw []byte) (map[string]any, bool) {
+	return decodeWorkspaceValue(raw, true)
+}
+
+// Wire saves preserve an empty worktree name. Only stored-state loading
+// backfills legacy names from the path.
+func decodeWorkspaceValue(raw []byte, backfill bool) (map[string]any, bool) {
 	tag, err := strictFields(raw, "kind")
 	if err != nil {
 		return nil, false
@@ -48,7 +54,7 @@ func decodeWorkspace(raw []byte) (map[string]any, bool) {
 			}
 		}
 		name, _ := value["name"].(string)
-		if name == "" {
+		if name == "" && backfill {
 			path := value["path"].(string)
 			name = filepath.Base(filepath.Clean(path))
 			if filepath.Base(strings.TrimRight(path, "/")) == ".." {
