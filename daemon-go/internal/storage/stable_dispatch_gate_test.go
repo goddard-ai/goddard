@@ -91,8 +91,9 @@ func TestDispatchHoldRejectsMalformedSettlement(t *testing.T) {
 }
 
 func TestManagedReplayReleasesHeldCommandOnlyAfterCheckpoint(t *testing.T) {
-	for _, failAck := range []bool{false, true} {
-		t.Run(map[bool]string{false: "committed", true: "ack failed"}[failAck], func(t *testing.T) {
+	for _, mode := range []string{"committed", "ack failed", "switch catchup"} {
+		t.Run(mode, func(t *testing.T) {
+			failAck := mode == "ack failed"
 			ctx := context.Background()
 			db, conn := sqliteConn(t, filepath.Join(t.TempDir(), "app.db"))
 			defer db.Close()
@@ -159,13 +160,23 @@ func TestManagedReplayReleasesHeldCommandOnlyAfterCheckpoint(t *testing.T) {
 			manager := NewStableRuntimeManager(live, nil)
 			managed := &ManagedStableAttachment{manager: manager, taskID: row.SessionID, attachment: attachment, owner: commander}
 			manager.attachments[row.SessionID] = managed
-			result, err := managed.Poll(ctx, 0, 2, 2000, func() (string, error) { return "00000000-0000-4000-8000-000000000008", nil })
+			newID := func() (string, error) { return "00000000-0000-4000-8000-000000000008", nil }
+			var result StablePageResult
+			if mode == "switch catchup" {
+				result, err = managed.PollBeforeProviderSwitch(ctx, 2, 2000, newID)
+			} else {
+				result, err = managed.Poll(ctx, 0, 2, 2000, newID)
+			}
 			if err != nil || !result.Committed {
 				t.Fatalf("poll: %+v %v", result, err)
 			}
 			if failAck {
 				if result.AckErr == nil || commander.calls != 0 {
 					t.Fatalf("released after failed ack: %+v calls %d", result, commander.calls)
+				}
+			} else if mode == "switch catchup" {
+				if result.AckErr != nil || commander.calls != 0 || !attachment.gate.releaseReady() {
+					t.Fatalf("switch catchup dispatched held command: %+v calls %d", result, commander.calls)
 				}
 			} else if result.AckErr != nil || commander.calls != 1 {
 				t.Fatalf("held command not released: %+v calls %d", result, commander.calls)

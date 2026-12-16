@@ -192,6 +192,24 @@ func (m *StableRuntimeManager) StartOrReattach(ctx context.Context, taskID, atte
 	return owner, true, err
 }
 
+// PollBeforeProviderSwitch checkpoints one available page without dispatching
+// held commands or automatically answering provider requests. The caller owns
+// the task lifecycle gate and must discard any handoff prepared before a commit.
+func (a *ManagedStableAttachment) PollBeforeProviderSwitch(ctx context.Context, nowSeconds, nowMillis uint64, newID func() (string, error)) (StablePageResult, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closed || a.manager == nil || a.attachment == nil {
+		return StablePageResult{}, errors.New("stable runtime attachment is closed")
+	}
+	a.manager.mu.Lock()
+	current := a.manager.attachments[a.taskID] == a
+	a.manager.mu.Unlock()
+	if !current {
+		return StablePageResult{}, errors.New("stable runtime attachment was replaced")
+	}
+	return a.attachment.poll(ctx, 0, nowSeconds, nowMillis, newID, nil, nil, nil)
+}
+
 // Poll keeps the task ownership gate through replay, checkpoint and ack.
 func (a *ManagedStableAttachment) Poll(ctx context.Context, waitMS, nowSeconds, nowMillis uint64, newID func() (string, error)) (StablePageResult, error) {
 	return a.PollAndNotify(ctx, waitMS, nowSeconds, nowMillis, newID, nil, nil)

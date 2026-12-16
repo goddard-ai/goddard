@@ -1,9 +1,11 @@
 package backend
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,13 +23,21 @@ func TestProviderSwitchReattachesSurvivingRustHostWithoutRoute(t *testing.T) {
 	if binary == "" {
 		t.Skip("set GODDARD_RUNTIME_FIXTURE_BINARY to the Rust runtime fixture")
 	}
-	for _, scenario := range []string{"live provider", "confirmed stop", "missing receipt"} {
+	for _, scenario := range []string{"live provider", "pending output", "confirmed stop", "missing receipt"} {
 		t.Run(scenario, func(t *testing.T) {
 			root := filepath.Join(t.TempDir(), "private")
 			if err := os.Mkdir(root, 0700); err != nil {
 				t.Fatal(err)
 			}
-			cmd := exec.Command(binary, "--root", root, "--namespace", "go-detached-switch", "--enable-fake-devin")
+			cmd := exec.Command(binary, "--root", root, "--namespace", "go-detached-switch", "--enable-fake-devin", "--event-stdin")
+			stdin, err := cmd.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			stdout, err := cmd.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
 			if err := cmd.Start(); err != nil {
 				t.Fatal(err)
 			}
@@ -95,7 +105,7 @@ func TestProviderSwitchReattachesSurvivingRustHostWithoutRoute(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if scenario != "live provider" {
+			if scenario == "confirmed stop" || scenario == "missing receipt" {
 				row, err := live.StableLinkForSession(ctx, fixtureID)
 				if err != nil || row == nil {
 					t.Fatalf("link=%+v err=%v", row, err)
@@ -117,6 +127,16 @@ func TestProviderSwitchReattachesSurvivingRustHostWithoutRoute(t *testing.T) {
 					if err != nil || !strings.Contains(string(receipt.Disposition), `"kind":"completed"`) {
 						t.Fatalf("stop=%s %v", receipt.Disposition, err)
 					}
+				}
+			}
+			if scenario == "pending output" {
+				_, err = fmt.Fprintln(stdin, `{"sessionId":"`+runtime+`","event":{"kind":"providerFailed","detail":"pending provider failure"}}`)
+				if err != nil {
+					t.Fatal(err)
+				}
+				line, err := bufio.NewReader(stdout).ReadString('\n')
+				if err != nil || strings.TrimSpace(line) != `{"accepted":true}` {
+					t.Fatalf("event injection: %s %v", line, err)
 				}
 			}
 			if err = owner.Close(); err != nil {
@@ -144,7 +164,7 @@ func TestProviderSwitchReattachesSurvivingRustHostWithoutRoute(t *testing.T) {
 				if err == nil || committed {
 					t.Fatalf("missing receipt=%v committed=%v", err, committed)
 				}
-			} else if scenario == "confirmed stop" {
+			} else if scenario == "confirmed stop" || scenario == "pending output" {
 				if !errors.Is(err, storage.ErrSwitchReplayChanged) || committed {
 					t.Fatalf("recovery=%v committed=%v", err, committed)
 				}
@@ -152,10 +172,19 @@ func TestProviderSwitchReattachesSurvivingRustHostWithoutRoute(t *testing.T) {
 				t.Fatalf("stop=%v committed=%v", err, committed)
 			}
 			link, err := live.StableLinkForSession(ctx, fixtureID)
-			if err != nil || (link != nil) != (scenario == "missing receipt") {
+			if err != nil || (link != nil) != (scenario == "missing receipt" || scenario == "pending output") {
 				t.Fatalf("retired link=%+v err=%v", link, err)
 			}
-			if scenario == "missing receipt" {
+			if scenario == "pending output" {
+				if link.AppliedSeq == 0 {
+					t.Fatal("pending output was not checkpointed")
+				}
+				value, err := live.Get(fixtureID)
+				if err != nil || !strings.Contains(string(value["messages"]), "pending provider failure") {
+					t.Fatalf("pending output missing: %s %v", value["messages"], err)
+				}
+			}
+			if scenario == "missing receipt" || scenario == "pending output" {
 				probeRegistry := &runtimeipc.ControllerRegistry{}
 				probe, err := probeRegistry.Get(ctx, root, identity.Controller, runtimeipc.CurrentHello())
 				if err != nil {
@@ -170,6 +199,26 @@ func TestProviderSwitchReattachesSurvivingRustHostWithoutRoute(t *testing.T) {
 					receipt, err := stream.Command(ctx, id)
 					if err != nil || receipt != nil {
 						t.Fatalf("unexpected stop command %s: %+v %v", id, receipt, err)
+					}
+				}
+				if scenario == "pending output" {
+					// Retry with the refreshed task after catch-up. No additional
+					// output means the surviving provider can now stop normally.
+					backend.Start.Manager = storage.NewStableRuntimeManager(live, probeRegistry)
+					committed = false
+					err = backend.WithProviderSwitch(ctx, fixtureID, "40000000-0000-4000-8000-000000000003", func(stop func() error) error {
+						if err := stop(); err != nil {
+							return err
+						}
+						committed = true
+						return nil
+					})
+					if err != nil || !committed {
+						t.Fatalf("refreshed switch=%v committed=%v", err, committed)
+					}
+					link, err = live.StableLinkForSession(ctx, fixtureID)
+					if err != nil || link != nil {
+						t.Fatalf("refreshed link=%+v err=%v", link, err)
 					}
 				}
 			}

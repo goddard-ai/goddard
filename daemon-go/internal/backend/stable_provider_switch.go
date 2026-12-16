@@ -54,6 +54,30 @@ func (b *StableRuntimeBackend) WithProviderSwitch(ctx context.Context, taskID, c
 					}
 					defer attached.Close()
 					owner, recovery = attached, attached.SwitchRecoveryPending()
+					if !recovery {
+						// Catch up a detached live provider before using the prepared
+						// transcript boundary. A committed page makes that handoff stale.
+						newID := b.NewID
+						if newID == nil {
+							newID = runtimeUUID
+						}
+						now := time.Now()
+						seconds, millis := uint64(now.Unix()), uint64(now.UnixMilli())
+						if b.Now != nil {
+							seconds = b.Now()
+							millis = seconds * 1000
+						}
+						result, pollErr := attached.PollBeforeProviderSwitch(ctx, seconds, millis, newID)
+						if pollErr != nil {
+							return pollErr
+						}
+						if result.AckErr != nil {
+							return result.AckErr
+						}
+						if result.Committed {
+							return storage.ErrSwitchReplayChanged
+						}
+					}
 				} else {
 					var ok bool
 					owner, ok = route.owner.(switchOwner)
