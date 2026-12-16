@@ -1,0 +1,541 @@
+[
+  {
+    "name": "earlier waiter protects counted capacity",
+    "policy": {
+      "resident_devices": 1,
+      "native_builds": 2,
+      "desktop_input": 1
+    },
+    "rows": [
+      {
+        "id": "10000000-0000-4000-8000-000000000001",
+        "task": "20000000-0000-4000-8000-000000000001",
+        "purpose": "fixture",
+        "resources": {
+          "exclusive": [],
+          "resident_devices": 0,
+          "native_builds": 1,
+          "desktop_input": 0
+        },
+        "holder_pid": 123,
+        "daemon_pid": 123,
+        "workload_pid": null,
+        "requested_at": 1,
+        "deadline": 999,
+        "granted_at": 2,
+        "cancelled": false,
+        "released": false
+      },
+      {
+        "id": "10000000-0000-4000-8000-000000000002",
+        "task": "20000000-0000-4000-8000-000000000002",
+        "purpose": "fixture",
+        "resources": {
+          "exclusive": [],
+          "resident_devices": 0,
+          "native_builds": 2,
+          "desktop_input": 0
+        },
+        "holder_pid": 123,
+        "daemon_pid": 123,
+        "workload_pid": null,
+        "requested_at": 1,
+        "deadline": 999,
+        "granted_at": null,
+        "cancelled": false,
+        "released": false
+      },
+      {
+        "id": "10000000-0000-4000-8000-000000000003",
+        "task": "20000000-0000-4000-8000-000000000003",
+        "purpose": "fixture",
+        "resources": {
+          "exclusive": [],
+          "resident_devices": 0,
+          "native_builds": 1,
+          "desktop_input": 0
+        },
+        "holder_pid": 123,
+        "daemon_pid": 123,
+        "workload_pid": null,
+        "requested_at": 1,
+        "deadline": 999,
+        "granted_at": null,
+        "cancelled": false,
+        "released": false
+      },
+      {
+        "id": "10000000-0000-4000-8000-000000000004",
+        "task": "20000000-0000-4000-8000-000000000004",
+        "purpose": "fixture",
+        "resources": {
+          "exclusive": [],
+          "resident_devices": 0,
+          "native_builds": 0,
+          "desktop_input": 1
+        },
+        "holder_pid": 123,
+        "daemon_pid": 123,
+        "workload_pid": null,
+        "requested_at": 1,
+        "deadline": 999,
+        "granted_at": null,
+        "cancelled": false,
+        "released": false
+      }
+    ],
+    "observation": {
+      "devices": [],
+      "blind": []
+    },
+    "expected": [
+      true,
+      false,
+      false,
+      true
+    ]
+  },
+  {
+    "name": "external device yields its slot but retains build place",
+    "policy": {
+      "resident_devices": 1,
+      "native_builds": 2,
+      "desktop_input": 1
+    },
+    "rows": [
+      {
+        "id": "10000000-0000-4000-8000-000000000001",
+        "task": "20000000-0000-4000-8000-000000000001",
+        "purpose": "fixture",
+        "resources": {
+          "exclusive": [
+            "android:busy"
+          ],
+          "resident_devices": 1,
+          "native_builds": 1,
+          "desktop_input": 0
+        },
+        "holder_pid": 123,
+        "daemon_pid": 123,
+        "workload_pid": null,
+        "requested_at": 1,
+        "deadline": 999,
+        "granted_at": null,
+        "cancelled": false,
+        "released": false
+      },
+      {
+        "id": "10000000-0000-4000-8000-000000000002",
+        "task": "20000000-0000-4000-8000-000000000002",
+        "purpose": "fixture",
+        "resources": {
+          "exclusive": [
+            "android:free"
+          ],
+          "resident_devices": 1,
+          "native_builds": 0,
+          "desktop_input": 0
+        },
+        "holder_pid": 123,
+        "daemon_pid": 123,
+        "workload_pid": null,
+        "requested_at": 1,
+        "deadline": 999,
+        "granted_at": null,
+        "cancelled": false,
+        "released": false
+      },
+      {
+        "id": "10000000-0000-4000-8000-000000000003",
+        "task": "20000000-0000-4000-8000-000000000003",
+        "purpose": "fixture",
+        "resources": {
+          "exclusive": [],
+          "resident_devices": 0,
+          "native_builds": 2,
+          "desktop_input": 0
+        },
+        "holder_pid": 123,
+        "daemon_pid": 123,
+        "workload_pid": null,
+        "requested_at": 1,
+        "deadline": 999,
+        "granted_at": null,
+        "cancelled": false,
+        "released": false
+      }
+    ],
+    "observation": {
+      "devices": [
+        "android:busy"
+      ],
+      "blind": []
+    },
+    "expected": [
+      false,
+      true,
+      false
+    ]
+  },
+  {
+    "name": "blind device class does not block another class",
+    "policy": {
+      "resident_devices": 1,
+      "native_builds": 2,
+      "desktop_input": 1
+    },
+    "rows": [
+      {
+        "id": "10000000-0000-4000-8000-000000000001",
+        "task": "20000000-0000-4000-8000-000000000001",
+        "purpose": "fixture",
+        "resources": {
+          "exclusive": [
+            "ios:device"
+          ],
+          "resident_devices": 1,
+          "native_builds": 0,
+          "desktop_input": 0
+        },
+        "holder_pid": 123,
+        "daemon_pid": 123,
+        "workload_pid": null,
+        "requested_at": 1,
+        "deadline": 999,
+        "granted_at": null,
+        "cancelled": false,
+        "released": false
+      },
+      {
+        "id": "10000000-0000-4000-8000-000000000002",
+        "task": "20000000-0000-4000-8000-000000000002",
+        "purpose": "fixture",
+        "resources": {
+          "exclusive": [
+            "android:free"
+          ],
+          "resident_devices": 1,
+          "native_builds": 0,
+          "desktop_input": 0
+        },
+        "holder_pid": 123,
+        "daemon_pid": 123,
+        "workload_pid": null,
+        "requested_at": 1,
+        "deadline": 999,
+        "granted_at": null,
+        "cancelled": false,
+        "released": false
+      }
+    ],
+    "observation": {
+      "devices": [],
+      "blind": [
+        "ios:"
+      ]
+    },
+    "expected": [
+      false,
+      true
+    ]
+  },
+  {
+    "name": "released live workload retains capacity",
+    "policy": {
+      "resident_devices": 1,
+      "native_builds": 2,
+      "desktop_input": 1
+    },
+    "rows": [
+      {
+        "id": "10000000-0000-4000-8000-000000000001",
+        "task": "20000000-0000-4000-8000-000000000001",
+        "purpose": "fixture",
+        "resources": {
+          "exclusive": [],
+          "resident_devices": 0,
+          "native_builds": 2,
+          "desktop_input": 0
+        },
+        "holder_pid": 123,
+        "daemon_pid": 123,
+        "workload_pid": null,
+        "requested_at": 1,
+        "deadline": 999,
+        "granted_at": 2,
+        "cancelled": false,
+        "released": true
+      },
+      {
+        "id": "10000000-0000-4000-8000-000000000002",
+        "task": "20000000-0000-4000-8000-000000000002",
+        "purpose": "fixture",
+        "resources": {
+          "exclusive": [],
+          "resident_devices": 0,
+          "native_builds": 1,
+          "desktop_input": 0
+        },
+        "holder_pid": 123,
+        "daemon_pid": 123,
+        "workload_pid": null,
+        "requested_at": 1,
+        "deadline": 999,
+        "granted_at": null,
+        "cancelled": false,
+        "released": false
+      },
+      {
+        "id": "10000000-0000-4000-8000-000000000003",
+        "task": "20000000-0000-4000-8000-000000000003",
+        "purpose": "fixture",
+        "resources": {
+          "exclusive": [],
+          "resident_devices": 0,
+          "native_builds": 0,
+          "desktop_input": 1
+        },
+        "holder_pid": 123,
+        "daemon_pid": 123,
+        "workload_pid": null,
+        "requested_at": 1,
+        "deadline": 999,
+        "granted_at": null,
+        "cancelled": false,
+        "released": false
+      }
+    ],
+    "observation": {
+      "devices": [],
+      "blind": []
+    },
+    "expected": [
+      true,
+      false,
+      true
+    ]
+  },
+  {
+    "name": "cancelled waiter does not reserve capacity",
+    "policy": {
+      "resident_devices": 1,
+      "native_builds": 2,
+      "desktop_input": 1
+    },
+    "rows": [
+      {
+        "id": "10000000-0000-4000-8000-000000000001",
+        "task": "20000000-0000-4000-8000-000000000001",
+        "purpose": "fixture",
+        "resources": {
+          "exclusive": [],
+          "resident_devices": 0,
+          "native_builds": 2,
+          "desktop_input": 0
+        },
+        "holder_pid": 123,
+        "daemon_pid": 123,
+        "workload_pid": null,
+        "requested_at": 1,
+        "deadline": 999,
+        "granted_at": null,
+        "cancelled": true,
+        "released": false
+      },
+      {
+        "id": "10000000-0000-4000-8000-000000000002",
+        "task": "20000000-0000-4000-8000-000000000002",
+        "purpose": "fixture",
+        "resources": {
+          "exclusive": [],
+          "resident_devices": 0,
+          "native_builds": 2,
+          "desktop_input": 0
+        },
+        "holder_pid": 123,
+        "daemon_pid": 123,
+        "workload_pid": null,
+        "requested_at": 1,
+        "deadline": 999,
+        "granted_at": null,
+        "cancelled": false,
+        "released": false
+      }
+    ],
+    "observation": {
+      "devices": [],
+      "blind": []
+    },
+    "expected": [
+      false,
+      true
+    ]
+  },
+  {
+    "name": "exclusive lock remains atomic",
+    "policy": {
+      "resident_devices": 1,
+      "native_builds": 2,
+      "desktop_input": 1
+    },
+    "rows": [
+      {
+        "id": "10000000-0000-4000-8000-000000000001",
+        "task": "20000000-0000-4000-8000-000000000001",
+        "purpose": "fixture",
+        "resources": {
+          "exclusive": [
+            "lock:a"
+          ],
+          "resident_devices": 0,
+          "native_builds": 0,
+          "desktop_input": 0
+        },
+        "holder_pid": 123,
+        "daemon_pid": 123,
+        "workload_pid": null,
+        "requested_at": 1,
+        "deadline": 999,
+        "granted_at": 2,
+        "cancelled": false,
+        "released": false
+      },
+      {
+        "id": "10000000-0000-4000-8000-000000000002",
+        "task": "20000000-0000-4000-8000-000000000002",
+        "purpose": "fixture",
+        "resources": {
+          "exclusive": [
+            "lock:a",
+            "lock:b"
+          ],
+          "resident_devices": 0,
+          "native_builds": 0,
+          "desktop_input": 0
+        },
+        "holder_pid": 123,
+        "daemon_pid": 123,
+        "workload_pid": null,
+        "requested_at": 1,
+        "deadline": 999,
+        "granted_at": null,
+        "cancelled": false,
+        "released": false
+      },
+      {
+        "id": "10000000-0000-4000-8000-000000000003",
+        "task": "20000000-0000-4000-8000-000000000003",
+        "purpose": "fixture",
+        "resources": {
+          "exclusive": [
+            "lock:b"
+          ],
+          "resident_devices": 0,
+          "native_builds": 0,
+          "desktop_input": 0
+        },
+        "holder_pid": 123,
+        "daemon_pid": 123,
+        "workload_pid": null,
+        "requested_at": 1,
+        "deadline": 999,
+        "granted_at": null,
+        "cancelled": false,
+        "released": false
+      },
+      {
+        "id": "10000000-0000-4000-8000-000000000004",
+        "task": "20000000-0000-4000-8000-000000000004",
+        "purpose": "fixture",
+        "resources": {
+          "exclusive": [
+            "lock:c"
+          ],
+          "resident_devices": 0,
+          "native_builds": 0,
+          "desktop_input": 0
+        },
+        "holder_pid": 123,
+        "daemon_pid": 123,
+        "workload_pid": null,
+        "requested_at": 1,
+        "deadline": 999,
+        "granted_at": null,
+        "cancelled": false,
+        "released": false
+      }
+    ],
+    "observation": {
+      "devices": [],
+      "blind": []
+    },
+    "expected": [
+      true,
+      false,
+      false,
+      true
+    ]
+  },
+  {
+    "name": "observed held device is not external",
+    "policy": {
+      "resident_devices": 1,
+      "native_builds": 2,
+      "desktop_input": 1
+    },
+    "rows": [
+      {
+        "id": "10000000-0000-4000-8000-000000000001",
+        "task": "20000000-0000-4000-8000-000000000001",
+        "purpose": "fixture",
+        "resources": {
+          "exclusive": [
+            "ios:held"
+          ],
+          "resident_devices": 1,
+          "native_builds": 0,
+          "desktop_input": 0
+        },
+        "holder_pid": 123,
+        "daemon_pid": 123,
+        "workload_pid": null,
+        "requested_at": 1,
+        "deadline": 999,
+        "granted_at": 2,
+        "cancelled": false,
+        "released": false
+      },
+      {
+        "id": "10000000-0000-4000-8000-000000000002",
+        "task": "20000000-0000-4000-8000-000000000002",
+        "purpose": "fixture",
+        "resources": {
+          "exclusive": [
+            "ios:held"
+          ],
+          "resident_devices": 1,
+          "native_builds": 0,
+          "desktop_input": 0
+        },
+        "holder_pid": 123,
+        "daemon_pid": 123,
+        "workload_pid": null,
+        "requested_at": 1,
+        "deadline": 999,
+        "granted_at": null,
+        "cancelled": false,
+        "released": false
+      }
+    ],
+    "observation": {
+      "devices": [
+        "ios:held"
+      ],
+      "blind": []
+    },
+    "expected": [
+      true,
+      false
+    ]
+  }
+]

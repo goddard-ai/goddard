@@ -1392,6 +1392,46 @@ mod tests {
         sync::{Arc, Barrier},
     };
 
+    // Shared with the Go broker: changes to the scheduler must preserve the
+    // same capacity decisions in both implementations.
+    #[test]
+    fn go_scheduler_compatibility_fixtures() {
+        #[derive(Deserialize)]
+        struct FixtureObservation {
+            devices: Vec<String>,
+            blind: Vec<String>,
+        }
+        #[derive(Deserialize)]
+        struct Fixture {
+            name: String,
+            policy: ResourcePolicy,
+            rows: Vec<Reservation>,
+            observation: FixtureObservation,
+            expected: Vec<bool>,
+        }
+        let fixtures: Vec<Fixture> = serde_json::from_str(include_str!(
+            "../../../daemon-go/internal/resourcebroker/testdata/scheduling.json"
+        ))
+        .unwrap();
+        for fixture in fixtures {
+            let mut ledger = Ledger {
+                reservations: fixture.rows,
+            };
+            let observation = Observation {
+                devices: fixture.observation.devices,
+                blind: fixture.observation.blind,
+                errors: Vec::new(),
+            };
+            schedule(&mut ledger, &fixture.policy, &observation, 42);
+            let actual: Vec<_> = ledger
+                .reservations
+                .iter()
+                .map(|r| r.granted_at.is_some())
+                .collect();
+            assert_eq!(actual, fixture.expected, "{}", fixture.name);
+        }
+    }
+
     struct Harness {
         broker: Broker,
     }
