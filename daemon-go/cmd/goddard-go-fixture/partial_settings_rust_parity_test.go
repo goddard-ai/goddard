@@ -17,7 +17,7 @@ func TestFixtureSettingsMatchRustOverWebSocket(t *testing.T) {
 	for _, kind := range []string{"go", "rust"} {
 		t.Run(kind, func(t *testing.T) {
 			root, migrations := prepareFixture(t)
-			initial := `{"mcp_servers":[{"id":"synthetic-stdio","transport":"stdio","command":"fixture-command","args":["hello"],"env":{"EXAMPLE":"synthetic"},"providers":["openCode2"]},{"id":"synthetic-http","name":"Remote","transport":"http","url":"https://example.invalid/mcp","headers":{"Authorization":"synthetic"}}]}`
+			initial := `{"integrations":[{"id":"synthetic-one","variantId":"read","providers":["openCode2"]},{"id":"synthetic-two","variantId":"write","auth":"connected"},{"id":"synthetic-three","variantId":"none","auth":"ready"}],"mcp_servers":[{"id":"synthetic-stdio","transport":"stdio","command":"fixture-command","args":["hello"],"env":{"EXAMPLE":"synthetic"},"providers":["openCode2"]},{"id":"synthetic-http","name":"Remote","transport":"http","url":"https://example.invalid/mcp","headers":{"Authorization":"synthetic"}}]}`
 			if err := os.WriteFile(filepath.Join(root, "settings.json"), []byte(initial), 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -115,6 +115,14 @@ func TestFixtureSettingsMatchRustOverWebSocket(t *testing.T) {
 			expectedServers := []any{
 				map[string]any{"id": "synthetic-stdio", "transport": "stdio", "command": "fixture-command", "args": []any{"hello"}, "env": map[string]any{"EXAMPLE": "synthetic"}, "providers": []any{"openCode"}},
 				map[string]any{"id": "synthetic-http", "name": "Remote", "transport": "http", "url": "https://example.invalid/mcp", "headers": map[string]any{"Authorization": "synthetic"}},
+			}
+			expectedIntegrations := []any{
+				map[string]any{"id": "synthetic-one", "variantId": "read", "providers": []any{"openCode"}, "auth": "needsAuth"},
+				map[string]any{"id": "synthetic-two", "variantId": "write", "auth": "connected"},
+				map[string]any{"id": "synthetic-three", "variantId": "none", "auth": "ready"},
+			}
+			if !reflect.DeepEqual(doc["integrations"], expectedIntegrations) {
+				t.Fatal("integration settings did not match Rust representation")
 			}
 			if !reflect.DeepEqual(doc["mcp_servers"], expectedServers) {
 				t.Fatal("MCP settings did not match expected Rust representation")

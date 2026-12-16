@@ -65,7 +65,7 @@ func checkFixtureSettingsEffects(current, proposed []byte) error {
 	if json.Unmarshal(current, &oldFields) != nil || json.Unmarshal(proposed, &newFields) != nil {
 		return errors.New("invalid settings document")
 	}
-	if !bytes.Equal(oldFields["mcp_servers"], newFields["mcp_servers"]) {
+	if !bytes.Equal(oldFields["mcp_servers"], newFields["mcp_servers"]) || !bytes.Equal(oldFields["integrations"], newFields["integrations"]) || !bytes.Equal(oldFields["integrations_enabled"], newFields["integrations_enabled"]) || !bytes.Equal(oldFields["integrations_proxy_token"], newFields["integrations_proxy_token"]) {
 		return errors.New("fixture does not support requested settings effects")
 	}
 	var settings struct {

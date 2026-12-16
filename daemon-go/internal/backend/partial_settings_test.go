@@ -57,6 +57,18 @@ func TestPartialSettingsBackendFencesEffectsBeforeCredentialWrites(t *testing.T)
 			t.Fatal("rejected MCP edit wrote credentials")
 		}
 	}
+	for _, change := range []string{
+		`{"type":"updateSettings","settings":{"integrations":[{"id":"x","variantId":"x"}],"inference":{"typeSafe":{"apiKey":"synthetic-key"}}}}`,
+		`{"type":"updateSettings","settings":{"integrations_enabled":true}}`,
+		`{"type":"updateSettings","settings":{"integrations_proxy_token":"synthetic"}}`,
+	} {
+		if _, err := b.Handle(ctx, transport.Request{Command: json.RawMessage(change)}, ""); err == nil {
+			t.Fatal("integration effect accepted without a runtime owner")
+		}
+		if !bytes.Equal(before, owner.Get()) {
+			t.Fatal("rejected integration edit changed settings")
+		}
+	}
 	if _, err := b.Handle(ctx, transport.Request{Command: json.RawMessage(`{"type":"getSettings"}`)}, "agent"); err == nil {
 		t.Fatal("agent settings access accepted")
 	}
