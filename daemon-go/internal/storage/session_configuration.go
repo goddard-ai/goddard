@@ -3,12 +3,11 @@ package storage
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 )
 
 // applyTaskConfiguration mirrors the valid configuration edit stored in the
 // session column. Invalid/other edits are ignored like Rust; a non-null route
-// decision is rejected until its full typed compatibility rules are ported.
+// decision is parsed and normalized using the shared routing wire rules.
 func applyTaskConfiguration(result map[string]any, value string) error {
 	var edit struct {
 		Type          string `json:"type"`
@@ -41,8 +40,13 @@ func applyTaskConfiguration(result map[string]any, value string) error {
 	default:
 		return nil
 	}
+	var route *routeDecision
 	if len(edit.RouteDecision) > 0 && !bytes.Equal(bytes.TrimSpace(edit.RouteDecision), []byte("null")) {
-		return errors.New("route decision not yet supported by Go projection")
+		decision, ok := decodeRouteDecision(edit.RouteDecision)
+		if !ok {
+			return nil
+		}
+		route = &decision
 	}
 	result["provider"] = provider
 	result["runtime_mode"] = mode
@@ -53,6 +57,11 @@ func applyTaskConfiguration(result map[string]any, value string) error {
 		} else {
 			result[key] = *option
 		}
+	}
+	if route != nil {
+		result["route_decision"] = route
+	} else {
+		delete(result, "route_decision")
 	}
 	if *edit.AutoRoute {
 		result["auto_route"] = true

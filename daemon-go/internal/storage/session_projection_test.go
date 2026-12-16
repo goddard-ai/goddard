@@ -17,11 +17,11 @@ func TestProjectSessionHandlesWorkspaceAndUnsupportedMetadata(t *testing.T) {
 		t.Fatalf("workspace %+v", got["workspace"])
 	}
 	metadata := `{"type":"configuration","configuration":{"provider":"codex","options":{"mode":"auto"}},"auto_route":true,"route_decision":{"reason":"x"}}`
-	row.TaskConfiguration = &metadata
+	row.Planning = &metadata
 	if _, err = ProjectSession(row); err == nil {
-		t.Fatal("unsupported route decision was silently dropped")
+		t.Fatal("unsupported planning metadata was silently dropped")
 	}
-	row.TaskConfiguration = nil
+	row.Planning = nil
 	row.Provider = "unknown"
 	if _, err = ProjectSession(row); err == nil {
 		t.Fatal("unknown provider was accepted")
