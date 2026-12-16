@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -29,6 +30,17 @@ import (
 )
 
 const fixtureMarker = ".goddard-go-fixture"
+
+type fixtureOrigins []string
+
+func (o *fixtureOrigins) String() string { return strings.Join(*o, ",") }
+func (o *fixtureOrigins) Set(value string) error {
+	if strings.TrimSpace(value) == "" {
+		return errors.New("--allow-origin requires an origin")
+	}
+	*o = append(*o, value)
+	return nil
+}
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -51,6 +63,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 func runWithDependencies(ctx context.Context, args []string, stdout, stderr io.Writer, deps fixtureDependencies) error {
 	flags := flag.NewFlagSet("goddard-go-fixture", flag.ContinueOnError)
 	flags.SetOutput(stderr)
+	bind := flags.String("bind", "127.0.0.1:0", "loopback listen address")
+	parentPID := flags.Uint("parent-pid", 0, "exit after the supervising process exits")
+	var origins fixtureOrigins
+	flags.Var(&origins, "allow-origin", "allow an exact browser origin")
 	fixtureDir := flags.String("fixture-dir", "", "marked fixture data directory")
 	migrationDir := flags.String("migration-dir", "", "repository SQL migrations directory")
 	defaultCWD := flags.String("default-cwd", "", "fixture default working directory")
@@ -69,6 +85,18 @@ func runWithDependencies(ctx context.Context, args []string, stdout, stderr io.W
 	}
 	if flags.NArg() != 0 || *fixtureDir == "" || *migrationDir == "" {
 		return errors.New("fixture-dir and migration-dir are required")
+	}
+	if uint64(*parentPID) > uint64(^uint32(0)) {
+		return errors.New("--parent-pid is not a valid process id")
+	}
+	hasParent := false
+	flags.Visit(func(f *flag.Flag) {
+		if f.Name == "parent-pid" {
+			hasParent = true
+		}
+	})
+	if hasParent && !fixtureParentSupported() {
+		return errors.New("fixture parent monitoring is unavailable on this platform")
 	}
 	if *integrationOAuth && !*providerFiles {
 		return errors.New("fixture OAuth requires integration provider files")
@@ -213,6 +241,9 @@ func runWithDependencies(ctx context.Context, args []string, stdout, stderr io.W
 	metadata.SwitchGate = stableBackend.WithProviderSwitch
 	runtimeCtx, cancelRuntime := context.WithCancel(ctx)
 	defer cancelRuntime()
+	if hasParent {
+		go watchFixtureParent(runtimeCtx, uint32(*parentPID), cancelRuntime)
+	}
 	runtimeErrors := make(chan error, 1)
 	var proxyAddress, providerHome string
 	if *integrationProxy {
@@ -325,14 +356,21 @@ func runWithDependencies(ctx context.Context, args []string, stdout, stderr io.W
 	}
 	dispatcher := &transport.Dispatcher{Hub: hub, Cache: &transport.ResponseCache{}, Backend: stableBackend}
 	connection := &transport.ExperimentalConnection{Dispatcher: dispatcher, Runtime: transport.NewRuntimeQueues(dispatcher)}
-	handler := &transport.Server{ProtocolVersion: 21, PrimaryToken: token, Capabilities: transport.HelloCapabilities{DaemonVersion: "go-fixture"}, Pair: func(context.Context, string) transport.PairDecision {
+	allowedOrigins := make(map[string]struct{}, len(origins))
+	for _, origin := range origins {
+		allowedOrigins[origin] = struct{}{}
+	}
+	handler := &transport.Server{ProtocolVersion: 21, PrimaryToken: token, AllowedOrigins: allowedOrigins, Capabilities: transport.HelloCapabilities{DaemonVersion: "go-fixture"}, Pair: func(context.Context, string) transport.PairDecision {
 		return transport.PairDecision{DeclineMessage: "fixture pairing is unavailable"}
 	}, Handle: connection.Handle}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := net.Listen("tcp", *bind)
 	if err != nil {
 		return err
 	}
 	defer listener.Close()
+	if addr, ok := listener.Addr().(*net.TCPAddr); !ok || !addr.IP.IsLoopback() {
+		return errors.New("fixture daemon requires a loopback bind")
+	}
 	server := &http.Server{Handler: handler}
 	ready := map[string]any{"address": listener.Addr().String(), "protocolVersion": 21, "pid": os.Getpid(), "experimental": true}
 	if proxyAddress != "" {
