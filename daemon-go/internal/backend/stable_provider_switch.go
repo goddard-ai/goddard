@@ -3,8 +3,11 @@ package backend
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
+	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
+	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
@@ -18,7 +21,8 @@ func (b *StableRuntimeBackend) WithProviderSwitch(ctx context.Context, taskID, c
 	if b == nil || b.Sessions == nil || run == nil {
 		return errors.New("provider switch coordination is unavailable")
 	}
-	return b.retireRuntimeSet([]string{task}, func() error {
+	var changed error
+	err = b.retireRuntimeSet([]string{task}, func() error {
 		b.mu.Lock()
 		route := b.routes[task]
 		b.mu.Unlock()
@@ -43,13 +47,42 @@ func (b *StableRuntimeBackend) WithProviderSwitch(ctx context.Context, taskID, c
 					return errors.New("the surviving provider runtime must be attached before switching")
 				}
 				if _, err = owner.StopProviderSessionForSwitch(ctx, commandID); err != nil {
-					return err
+					if !errors.Is(err, storage.ErrSwitchReplayPending) {
+						return err
+					}
+					replayer, ok := route.owner.(interface {
+						ReplayStoppedProviderSwitch(context.Context, uint64, uint64, func() (string, error), func([]storage.StableDriverEvent)) error
+					})
+					if !ok {
+						return err
+					}
+					newID := b.NewID
+					if newID == nil {
+						newID = runtimeUUID
+					}
+					now := time.Now()
+					seconds, millis := uint64(now.Unix()), uint64(now.UnixMilli())
+					if b.Now != nil {
+						seconds = b.Now()
+						millis = seconds * 1000
+					}
+					return replayer.ReplayStoppedProviderSwitch(ctx, seconds, millis, newID, func(events []storage.StableDriverEvent) {
+						for _, event := range events {
+							if event.Kind != "processExited" {
+								b.Hub.Emit(task, route.runtime, transport.DriverEvent{Kind: event.Kind, Payload: event.Payload}, event.Replayable)
+							}
+						}
+					})
 				}
 			}
 			stopped = true
 			return nil
 		}
 		if err := run(stop); err != nil {
+			if errors.Is(err, storage.ErrSwitchReplayChanged) {
+				changed = err
+				return nil
+			}
 			return err
 		}
 		if !stopped {
@@ -57,4 +90,8 @@ func (b *StableRuntimeBackend) WithProviderSwitch(ctx context.Context, taskID, c
 		}
 		return nil
 	}, true)
+	if err != nil {
+		return err
+	}
+	return changed
 }

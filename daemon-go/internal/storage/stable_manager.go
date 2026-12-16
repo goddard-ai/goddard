@@ -42,6 +42,7 @@ type ManagedStableAttachment struct {
 	configReconcilePending bool
 	submissions            map[string]struct{}
 	closed                 bool
+	switchStopConfirmed    bool
 	waiters                map[*StableEventWaiter]struct{}
 }
 

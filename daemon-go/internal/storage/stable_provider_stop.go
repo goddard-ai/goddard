@@ -9,6 +9,12 @@ import (
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
+// ErrSwitchReplayChanged means termination completed but late events changed
+// the task. The caller must reload and prepare the handoff again.
+var ErrSwitchReplayChanged = errors.New("the task changed while the provider handoff was prepared")
+
+var ErrSwitchReplayPending = errors.New("stopped runtime has events requiring reconciliation")
+
 // StopProviderSessionForSwitch fences the attached host generation before a
 // provider switch. Only a terminal completed receipt permits link removal.
 // The caller owns the task lifecycle gate and must finish the switch and route
@@ -127,7 +133,8 @@ func (a *ManagedStableAttachment) StopProviderSessionForSwitch(ctx context.Conte
 		return receipt, err
 	}
 	if len(page.Events) != 1 || last != page.HighWater {
-		return receipt, errors.New("stopped runtime has events requiring reconciliation")
+		a.switchStopConfirmed = true
+		return receipt, ErrSwitchReplayPending
 	}
 	envelope, err := strictFields(page.Events[0], "event")
 	if err != nil {

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 )
@@ -20,6 +21,70 @@ type retirementOwner struct {
 }
 
 func (o *retirementOwner) Close() error { o.closed.Add(1); return nil }
+
+type lateReplayOwner struct{ retirementOwner }
+
+func (o *lateReplayOwner) StopProviderSessionForSwitch(context.Context, string) (runtimeipc.CommandReceipt, error) {
+	return runtimeipc.CommandReceipt{}, storage.ErrSwitchReplayPending
+}
+func (o *lateReplayOwner) ReplayStoppedProviderSwitch(_ context.Context, _, _ uint64, _ func() (string, error), notify func([]storage.StableDriverEvent)) error {
+	notify([]storage.StableDriverEvent{{Kind: "textDelta", Payload: json.RawMessage(`"late"`)}, {Kind: "processExited", Payload: json.RawMessage(`null`)}})
+	return storage.ErrSwitchReplayChanged
+}
+
+func TestSwitchReplayRetiresRouteAndReportsStaleHandoff(t *testing.T) {
+	ctx := context.Background()
+	db := seedHydrationDB(t, t.TempDir(), true, false, false, false)
+	defer db.Close()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	row := storage.StableLink{SessionID: fixtureID, Namespace: "test", RuntimeSessionID: "00000000-0000-4000-8000-000000000002", RuntimeInstance: "00000000-0000-4000-8000-000000000003", Generation: 1, Status: "live"}
+	if err = storage.SaveStableLink(ctx, conn, row); err != nil {
+		t.Fatal(err)
+	}
+	hub, err := transport.NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub, err := hub.Subscribe(transport.Admission{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hub.Unsubscribe(sub)
+	b := &StableRuntimeBackend{Hub: hub, Sessions: storage.NewLiveSessions(db), Now: func() uint64 { return 5 }}
+	owner := &lateReplayOwner{retirementOwner: retirementOwner{stopFixture: stopFixture{task: fixtureID}}}
+	if err = b.Bind(fixtureID, row.RuntimeSessionID, owner); err != nil {
+		t.Fatal(err)
+	}
+	err = b.WithProviderSwitch(ctx, fixtureID, "00000000-0000-4000-8000-000000000004", func(stop func() error) error { return stop() })
+	if !errors.Is(err, storage.ErrSwitchReplayChanged) || owner.closed.Load() != 1 {
+		t.Fatalf("switch=%v closed=%d", err, owner.closed.Load())
+	}
+	b.mu.Lock()
+	route := b.routes[fixtureID]
+	b.mu.Unlock()
+	if route != nil {
+		t.Fatal("stopped route was retained")
+	}
+	for _, kind := range []string{"textDelta", "processExited"} {
+		select {
+		case msg := <-sub.Messages:
+			if msg.Event.Kind != kind {
+				t.Fatalf("event=%s, want %s", msg.Event.Kind, kind)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("missing %s", kind)
+		}
+	}
+	select {
+	case msg := <-sub.Messages:
+		t.Fatalf("duplicate exit: %+v", msg)
+	default:
+	}
+}
 
 func TestTaskStateSaveGateFencesRuntimeAndRetiresAfterCommit(t *testing.T) {
 	const task = "00000000-0000-4000-8000-000000000031"
