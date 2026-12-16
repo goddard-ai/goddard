@@ -1,6 +1,21 @@
 package transport
 
-import "encoding/json"
+import (
+	"context"
+	"encoding/json"
+)
+
+type subscriptionContextKey struct{}
+
+func withSubscription(ctx context.Context, sub *Subscription) context.Context {
+	return context.WithValue(ctx, subscriptionContextKey{}, sub)
+}
+
+// SubscriptionFromContext identifies the connection that issued a request.
+func SubscriptionFromContext(ctx context.Context) *Subscription {
+	sub, _ := ctx.Value(subscriptionContextKey{}).(*Subscription)
+	return sub
+}
 
 // TaskViewInterest controls a connection's live task detail and payload size.
 type TaskViewInterest struct {
@@ -17,6 +32,25 @@ func (h *Hub) SetTaskView(target *Subscription, session string, interest TaskVie
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	return h.setTaskViewLocked(target, session, interest)
+}
+
+// SetTaskViewAndSend installs an interest and queues its one-shot snapshot
+// atomically with respect to event broadcast and other interest updates.
+func (h *Hub) SetTaskViewAndSend(target *Subscription, session, runtime string, interest TaskViewInterest, event DriverEvent) bool {
+	if target == nil || target.owner != h {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.active[session] != runtime || !h.setTaskViewLocked(target, session, interest) {
+		return false
+	}
+	h.deliver(target.id, h.sequenceEvent(eventKey{session, runtime}, event))
+	return true
+}
+
+func (h *Hub) setTaskViewLocked(target *Subscription, session string, interest TaskViewInterest) bool {
 	sub, ok := h.subscribers[target.id]
 	if !ok {
 		return false

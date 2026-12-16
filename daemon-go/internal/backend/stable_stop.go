@@ -30,6 +30,7 @@ type stableStopRoute struct {
 // provide localized labels, and integrate the other runtime commands.
 type StableRuntimeBackend struct {
 	Hub      *transport.Hub
+	Sessions *storage.LiveSessions
 	Labels   storage.StopLabels
 	Fallback transport.RequestBackend
 	Now      func() uint64
@@ -123,6 +124,9 @@ func (b *StableRuntimeBackend) Handle(ctx context.Context, request transport.Req
 	var kind string
 	if json.Unmarshal(fields["type"], &kind) != nil {
 		return nil, errors.New("invalid command type")
+	}
+	if kind == "setTaskView" {
+		return b.handleTaskView(ctx, request, agent)
 	}
 	if kind != "cancel" && kind != "prompt" && kind != "promptWithConfiguration" {
 		if b.Fallback == nil {

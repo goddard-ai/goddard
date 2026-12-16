@@ -125,7 +125,7 @@ func TestStablePromptWebSocketThroughRustRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	backend := &StableStopBackend{Hub: hub, Labels: storage.StopLabels{Stopped: "Stopped", BeforeStart: "Stopped before start"}}
+	backend := &StableStopBackend{Hub: hub, Sessions: live, Labels: storage.StopLabels{Stopped: "Stopped", BeforeStart: "Stopped before start"}}
 	if err = backend.Bind(fixtureID, runtime, attachment); err != nil {
 		t.Fatal(err)
 	}
@@ -181,16 +181,42 @@ func TestStablePromptWebSocketThroughRustRuntime(t *testing.T) {
 			t.Fatalf("unexpected message: %+v", item)
 		}
 	}
-	hidden, err := hub.Subscribe(transport.Admission{}, "")
+	hidden, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/v1", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer hub.Unsubscribe(hidden)
-	for len(hidden.Messages) > 0 {
-		<-hidden.Messages
+	defer hidden.Close()
+	_ = hidden.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if err = hidden.WriteJSON(map[string]any{"type": "hello", "protocolVersion": 21, "token": "fixture-token", "clientId": "00000000-0000-4000-8000-000000000025"}); err != nil {
+		t.Fatal(err)
 	}
-	if !hub.SetTaskView(hidden, fixtureID, transport.TaskViewInterest{Generation: 1}) {
-		t.Fatal("hidden view was not installed")
+	if err = hidden.ReadJSON(&hello); err != nil {
+		t.Fatal(err)
+	}
+	if err = hidden.WriteJSON(map[string]any{"type": "request", "requestId": "00000000-0000-4000-8000-000000000026", "sessionId": fixtureID, "runtimeId": runtime, "command": map[string]any{"type": "setTaskView", "detail": false, "generation": 1}}); err != nil {
+		t.Fatal(err)
+	}
+	gotView, gotAck := false, false
+	for !gotView || !gotAck {
+		var item map[string]any
+		if err = hidden.ReadJSON(&item); err != nil {
+			t.Fatal(err)
+		}
+		if item["type"] == "response" {
+			if item["outcome"].(map[string]any)["status"] != "ok" {
+				t.Fatalf("view response: %+v", item)
+			}
+			gotAck = true
+		} else if item["type"] == "event" {
+			event := item["event"].(map[string]any)
+			if event["kind"] == "taskViewSnapshot" {
+				view := event["payload"].(map[string]any)
+				if view["detail"] != false || view["settle"] != false {
+					t.Fatalf("hidden snapshot: %+v", view)
+				}
+				gotView = true
+			}
+		}
 	}
 	var submissionJSON string
 	if err = db.QueryRowContext(ctx, `SELECT submission_json FROM go_stable_submission_intents WHERE task_id=? AND message_id=?`, fixtureID, message).Scan(&submissionJSON); err != nil {
@@ -245,15 +271,20 @@ func TestStablePromptWebSocketThroughRustRuntime(t *testing.T) {
 		}
 	}
 	var settled map[string]any
-	for len(hidden.Messages) > 0 {
-		item := <-hidden.Messages
-		if item.Event.Kind == "textDelta" {
+	for settled == nil {
+		var item map[string]any
+		if err = hidden.ReadJSON(&item); err != nil {
+			t.Fatal(err)
+		}
+		if item["type"] != "event" {
+			t.Fatalf("unexpected hidden item: %+v", item)
+		}
+		event := item["event"].(map[string]any)
+		if event["kind"] == "textDelta" {
 			t.Fatal("hidden view received a text delta")
 		}
-		if item.Event.Kind == "turnFinished" {
-			if err = json.Unmarshal(item.Event.Payload, &settled); err != nil {
-				t.Fatal(err)
-			}
+		if event["kind"] == "turnFinished" {
+			settled = event["payload"].(map[string]any)
 		}
 	}
 	snapshot, ok := settled["taskSnapshot"].(map[string]any)
@@ -268,6 +299,67 @@ func TestStablePromptWebSocketThroughRustRuntime(t *testing.T) {
 	}
 	if !foundReply {
 		t.Fatalf("hidden snapshot missing completed reply: %+v", snapshot)
+	}
+	// An older show must not override the hidden interest. A newer one
+	// receives a complete settled snapshot on this connection only.
+	for _, view := range []struct {
+		generation int
+		detail     bool
+	}{{0, true}, {2, true}} {
+		requestID := "00000000-0000-4000-8000-000000000027"
+		if view.generation == 2 {
+			requestID = "00000000-0000-4000-8000-000000000028"
+		}
+		if err = hidden.WriteJSON(map[string]any{"type": "request", "requestId": requestID, "sessionId": fixtureID, "runtimeId": runtime, "command": map[string]any{"type": "setTaskView", "detail": view.detail, "generation": view.generation}}); err != nil {
+			t.Fatal(err)
+		}
+		ack, gotSnapshot := false, false
+		for !ack || (view.generation == 2 && !gotSnapshot) {
+			var item map[string]any
+			if err = hidden.ReadJSON(&item); err != nil {
+				t.Fatal(err)
+			}
+			switch item["type"] {
+			case "response":
+				if item["outcome"].(map[string]any)["status"] != "ok" {
+					t.Fatalf("view response: %+v", item)
+				}
+				ack = true
+			case "event":
+				event := item["event"].(map[string]any)
+				if event["kind"] != "taskViewSnapshot" || view.generation != 2 {
+					t.Fatalf("stale view produced event: %+v", item)
+				}
+				payload := event["payload"].(map[string]any)
+				if payload["detail"] != true || payload["settle"] != true || payload["session"].(map[string]any)["status"] != "idle" {
+					t.Fatalf("full view: %+v", item)
+				}
+				gotSnapshot = true
+			default:
+				t.Fatalf("unexpected view reply: %+v", item)
+			}
+		}
+	}
+	backend.Unbind(fixtureID, runtime)
+	if err = hidden.WriteJSON(map[string]any{"type": "request", "requestId": "00000000-0000-4000-8000-000000000029", "sessionId": fixtureID, "runtimeId": runtime, "command": map[string]any{"type": "setTaskView", "detail": false, "generation": 3}}); err != nil {
+		t.Fatal(err)
+	}
+	var released map[string]any
+	if err = hidden.ReadJSON(&released); err != nil || released["type"] != "response" || released["outcome"].(map[string]any)["status"] != "ok" {
+		t.Fatalf("release: %+v %v", released, err)
+	}
+	if !hub.NeedsSettlementSnapshot(fixtureID) {
+		t.Fatal("retired-runtime release was not recorded")
+	}
+	const successor = "00000000-0000-4000-8000-000000000030"
+	if err = backend.Bind(fixtureID, successor, attachment); err != nil {
+		t.Fatal(err)
+	}
+	if err = hidden.WriteJSON(map[string]any{"type": "request", "requestId": "00000000-0000-4000-8000-000000000031", "sessionId": fixtureID, "runtimeId": successor, "command": map[string]any{"type": "setTaskView", "detail": true, "generation": 2}}); err != nil {
+		t.Fatal(err)
+	}
+	if err = hidden.ReadJSON(&released); err != nil || released["type"] != "response" || !hub.NeedsSettlementSnapshot(fixtureID) {
+		t.Fatalf("stale reopen was not fenced: %+v %v", released, err)
 	}
 	var assistant string
 	if err = db.QueryRowContext(ctx, `SELECT content FROM messages WHERE session_id=? AND role='assistant' AND turn_id=?`, fixtureID, turn).Scan(&assistant); err != nil || assistant != "hello from provider" {

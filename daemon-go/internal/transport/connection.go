@@ -19,7 +19,7 @@ type ExperimentalConnection struct {
 
 func runtimeCommand(kind string) bool {
 	switch kind {
-	case "attachSession", "start", "promptWithConfiguration", "prompt", "steer", "cancel", "cancelComputerUse", "refreshBackgroundWork", "stopBackgroundWork", "respond", "respondUserInput", "clarifyUserInput", "cancelUserInput", "runComputerTool", "rejectComputerTool", "applyOptions", "rollback", "fork", "forkSessionFromResponse", "switchSessionProvider", "rewindSessionToMessage", "openTerminal", "openCommandTerminal", "writeTerminal", "resizeTerminal", "closeTerminal", "closeSession", "removeSession":
+	case "setTaskView", "attachSession", "start", "promptWithConfiguration", "prompt", "steer", "cancel", "cancelComputerUse", "refreshBackgroundWork", "stopBackgroundWork", "respond", "respondUserInput", "clarifyUserInput", "cancelUserInput", "runComputerTool", "rejectComputerTool", "applyOptions", "rollback", "fork", "forkSessionFromResponse", "switchSessionProvider", "rewindSessionToMessage", "openTerminal", "openCommandTerminal", "writeTerminal", "resizeTerminal", "closeTerminal", "closeSession", "removeSession":
 		return true
 	default:
 		return false
@@ -122,7 +122,7 @@ func (c *ExperimentalConnection) Handle(ctx context.Context, conn *websocket.Con
 			}
 			continue
 		}
-		workCtx := context.WithoutCancel(ctx)
+		workCtx := withSubscription(context.WithoutCancel(ctx), sub)
 		if runtimeCommand(command.Type) {
 			result, err := c.Runtime.Submit(workCtx, request, admission, len(payload))
 			if err != nil {
