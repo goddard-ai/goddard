@@ -267,4 +267,70 @@ func TestLiveUpdateBatchIsAtomic(t *testing.T) {
 	if err = conn.QueryRowContext(ctx, `SELECT count(*) FROM messages WHERE content='new'`).Scan(&count); err != nil || count != 2 {
 		t.Fatalf("batch retry: %d %v", count, err)
 	}
+	for i := range changes {
+		current, err := live.Get(columns[i].ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		candidate := cloneSession(current)
+		candidate["messages"] = json.RawMessage(strings.Replace(string(current["messages"]), `"new"`, `"committed"`, 1))
+		changes[i].Expected, changes[i].Candidate = current, candidate
+	}
+	if _, err = conn.ExecContext(ctx, `CREATE TRIGGER reject_second BEFORE UPDATE ON session_details WHEN NEW.session_id='00000000-0000-4000-8000-000000000002' BEGIN SELECT RAISE(ABORT,'injected'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err = live.ApplySessionUpdates(ctx, changes); err == nil {
+		t.Fatal("expected command write failure")
+	}
+	for _, col := range columns {
+		got, err := live.Get(col.ID)
+		if err != nil || strings.Contains(string(got["messages"]), "committed") {
+			t.Fatalf("failed command published state: %s %v", got["messages"], err)
+		}
+	}
+	if err = conn.QueryRowContext(ctx, `SELECT count(*) FROM messages WHERE content='committed'`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("failed command changed disk: %d %v", count, err)
+	}
+	if _, err = conn.ExecContext(ctx, `DROP TRIGGER reject_second`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- live.ApplySessionUpdates(ctx, changes) }()
+	deadline := time.Now().Add(3 * time.Second)
+	for db.Stats().InUse < 2 {
+		if time.Now().After(deadline) {
+			_, _ = conn.ExecContext(ctx, "ROLLBACK")
+			t.Fatal("command did not acquire a connection")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if err = live.StageSessionUpdate(changes[0].Expected, changes[0].Candidate, changes[0].Columns); !errors.Is(err, ErrSessionWriteConflict) {
+		_, _ = conn.ExecContext(ctx, "ROLLBACK")
+		t.Fatalf("concurrent edit not fenced: %v", err)
+	}
+	for _, col := range columns {
+		got, err := live.Get(col.ID)
+		if err != nil || strings.Contains(string(got["messages"]), "committed") {
+			_, _ = conn.ExecContext(ctx, "ROLLBACK")
+			t.Fatalf("uncommitted state visible: %s %v", got["messages"], err)
+		}
+	}
+	if _, err = conn.ExecContext(ctx, "COMMIT"); err != nil {
+		t.Fatal(err)
+	}
+	if err = <-done; err != nil {
+		t.Fatal(err)
+	}
+	if err = conn.QueryRowContext(ctx, `SELECT count(*) FROM messages WHERE content='committed'`).Scan(&count); err != nil || count != 2 {
+		t.Fatalf("command commit: %d %v", count, err)
+	}
+	for _, col := range columns {
+		got, err := live.Get(col.ID)
+		if err != nil || !strings.Contains(string(got["messages"]), "committed") {
+			t.Fatalf("committed state missing: %s %v", got["messages"], err)
+		}
+	}
 }

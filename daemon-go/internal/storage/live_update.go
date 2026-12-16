@@ -17,6 +17,7 @@ type liveUpdate struct {
 	columns  SessionColumns
 	version  uint64
 	dirty    bool
+	reserved bool
 }
 
 // BeginSessionUpdate hydrates and tracks an existing cold session with columns
@@ -164,7 +165,7 @@ func (s *LiveSessions) StageSessionUpdates(changes []LiveSessionChange) error {
 	for i := range items {
 		item := &items[i]
 		item.track = s.updates[item.id]
-		if item.track == nil || !reflect.DeepEqual(s.sessions[item.id], item.change.Expected) {
+		if item.track == nil || item.track.reserved || !reflect.DeepEqual(s.sessions[item.id], item.change.Expected) {
 			s.mu.Unlock()
 			return ErrSessionWriteConflict
 		}
@@ -180,7 +181,7 @@ func (s *LiveSessions) StageSessionUpdates(changes []LiveSessionChange) error {
 	defer s.mu.Unlock()
 	for _, item := range items {
 		track := s.updates[item.id]
-		if track != item.track || track.version != item.version || track.baseline.digest != item.baseline.digest || !reflect.DeepEqual(s.sessions[item.id], item.change.Expected) {
+		if track != item.track || track.reserved || track.version != item.version || track.baseline.digest != item.baseline.digest || !reflect.DeepEqual(s.sessions[item.id], item.change.Expected) {
 			return ErrSessionWriteConflict
 		}
 	}
@@ -284,5 +285,110 @@ func (s *LiveSessions) FlushSessions(ctx context.Context, sessionKeys []string) 
 			track.dirty = false
 		}
 	}
+	return nil
+}
+
+// ApplySessionUpdates commits a command's tracked changes together. Candidates
+// are not published until the transaction succeeds. Concurrent staged edits
+// to the same sessions conflict while the command owns its reservation; other
+// sessions remain available. The host must validate command-specific authority,
+// metadata rules, and cross-service effects before calling this method.
+func (s *LiveSessions) ApplySessionUpdates(ctx context.Context, changes []LiveSessionChange) error {
+	type item struct {
+		id       string
+		change   LiveSessionChange
+		track    *liveUpdate
+		baseline SessionWriteBaseline
+		prepared *ExistingSessionWrite
+		next     *SessionWriteBaseline
+	}
+	items := make([]item, 0, len(changes))
+	seen := make(map[string]bool, len(changes))
+	for _, change := range changes {
+		id, err := sessionID(change.Expected)
+		if err != nil {
+			return err
+		}
+		candidateID, err := sessionID(change.Candidate)
+		if err != nil || candidateID != id {
+			return errors.New("session identity mismatch")
+		}
+		if seen[id] {
+			return errors.New("duplicate session in update batch")
+		}
+		seen[id] = true
+		change.Expected = cloneSession(change.Expected)
+		change.Candidate = cloneSession(change.Candidate)
+		change.Columns = cloneColumns(change.Columns)
+		items = append(items, item{id: id, change: change})
+	}
+	if len(items) == 0 {
+		return nil
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	s.mu.Lock()
+	for i := range items {
+		v := &items[i]
+		v.track = s.updates[v.id]
+		if v.track == nil || v.track.reserved || !reflect.DeepEqual(s.sessions[v.id], v.change.Expected) {
+			s.mu.Unlock()
+			return ErrSessionWriteConflict
+		}
+		v.baseline = *v.track.baseline
+	}
+	for _, v := range items {
+		v.track.reserved = true
+	}
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for _, v := range items {
+			v.track.reserved = false
+		}
+	}()
+	if s.db == nil {
+		return errors.New("session database is unavailable")
+	}
+	for i := range items {
+		v := &items[i]
+		var err error
+		v.prepared, err = PrepareExistingSessionWrite(v.change.Columns, v.change.Candidate, &v.baseline)
+		if err != nil {
+			return err
+		}
+	}
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err = conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return err
+	}
+	defer conn.ExecContext(context.Background(), "ROLLBACK")
+	for i := range items {
+		v := &items[i]
+		if err = v.prepared.Write(ctx, conn); err != nil {
+			return err
+		}
+		v.next, err = sessionBaselineInTransaction(ctx, conn, v.id)
+		if err != nil {
+			return err
+		}
+	}
+	if _, err = conn.ExecContext(ctx, "COMMIT"); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	for _, v := range items {
+		s.sessions[v.id] = v.prepared.Session()
+		v.track.baseline = v.next
+		v.track.columns = v.change.Columns
+		v.track.version++
+		v.track.dirty = false
+	}
+	s.mu.Unlock()
 	return nil
 }
