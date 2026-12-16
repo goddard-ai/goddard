@@ -132,6 +132,46 @@ func TestIssueGrantRejectsMalformedAndForeignResponses(t *testing.T) {
 	}
 }
 
+func TestServiceDrainRejectsIncompleteForwardedRequest(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "goddard-service-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	addr := &net.UnixAddr{Name: filepath.Join(dir, "socket"), Net: "unix"}
+	listener, err := net.ListenUnix("unix", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	done := make(chan error, 1)
+	go func() {
+		conn, err := listener.AcceptUnix()
+		if err != nil {
+			done <- err
+			return
+		}
+		defer conn.Close()
+		if _, err := readFrame(conn); err != nil {
+			done <- err
+			return
+		}
+		done <- writeFrame(conn, json.RawMessage(`{"response":"forwarded","requests":[{"requestId":"10000000-0000-4000-8000-000000000001","session":{"sessionId":"10000000-0000-4000-8000-000000000002","generation":1},"grantId":"10000000-0000-4000-8000-000000000003","class":"cli","deadlineMs":42}]}`))
+	}()
+	conn, err := net.DialUnix("unix", nil, addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &Client{conn: conn}
+	defer client.Close()
+	if _, err := client.ServiceDrain(context.Background(), 1, 0); err == nil || !client.closed {
+		t.Fatal("incomplete forwarded request accepted")
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestEndpointRequiresPrivateOwnedFiles(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "private")
 	if err := os.Mkdir(root, 0700); err != nil {
@@ -279,6 +319,48 @@ func TestControllerAgainstRustRuntimeFixture(t *testing.T) {
 	if err := first.RegisterClaim(ctx, grant.Epoch, claim); err != nil {
 		t.Fatalf("register claim: %v", err)
 	}
+	service, _, err := DialService(ctx, root, identity.Controller, grant.Epoch, CurrentHello())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	endpoint, err := ReadEndpoint(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: endpoint.Socket, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := &Client{conn: conn}
+	defer agent.Close()
+	if _, err = agent.call(ctx, map[string]any{"namespace": endpoint.Namespace, "auth": map[string]any{"role": "agent", "grant": scoped}}, "ok"); err != nil {
+		t.Fatal(err)
+	}
+	const ingressID = "10000000-0000-4000-8000-000000000021"
+	request := map[string]any{"requestId": ingressID, "class": "cli", "subject": map[string]any{"command": "fixture"}, "deadlineMs": uint64(time.Now().Add(time.Minute).UnixMilli())}
+	if _, err = agent.call(ctx, map[string]any{"op": "ingress", "request": request}, "ingress"); err != nil {
+		t.Fatal(err)
+	}
+	forwarded, err := service.ServiceDrain(ctx, grant.Epoch, 0)
+	if err != nil || len(forwarded) != 1 || forwarded[0].RequestID != ingressID || forwarded[0].Session != *envelope.Session || forwarded[0].GrantID != scoped.GrantID || forwarded[0].Class != "cli" {
+		t.Fatalf("forwarded request: %v", err)
+	}
+	redelivered, err := service.ServiceDrain(ctx, grant.Epoch, 0)
+	if err != nil || len(redelivered) != 1 || redelivered[0].RequestID != ingressID || redelivered[0].DeadlineMS != forwarded[0].DeadlineMS {
+		t.Fatalf("forwarded request was not preserved for reconciliation: %v", err)
+	}
+	record, err := service.ServiceResult(ctx, grant.Epoch, ingressID, json.RawMessage(`{"outcome":"completed","result":{"ok":true}}`))
+	if err != nil || !strings.Contains(string(record), `"state":"completed"`) {
+		t.Fatalf("service result: %v", err)
+	}
+	recordedOutcome, err := service.ServiceResult(ctx, grant.Epoch, ingressID, json.RawMessage(`{"outcome":"failed","detail":"contradiction"}`))
+	if err != nil || !bytes.Equal(recordedOutcome, record) {
+		t.Fatalf("terminal outcome changed: %v", err)
+	}
+	if requests, err := service.ServiceDrain(ctx, grant.Epoch, 0); err != nil || len(requests) != 0 {
+		t.Fatalf("resolved request drained again: %v", err)
+	}
 	missing, err := first.PendingRequest(ctx, grant.Epoch, *envelope.Session, "missing-request")
 	if err != nil || missing != nil {
 		t.Fatalf("unknown pending request: %+v %v", missing, err)
@@ -329,6 +411,14 @@ func TestControllerAgainstRustRuntimeFixture(t *testing.T) {
 	}
 	if replacement.Epoch <= grant.Epoch {
 		t.Fatal("control epoch did not advance")
+	}
+	if _, err = service.ServiceDrain(ctx, grant.Epoch, 0); err == nil {
+		t.Fatal("stale service accepted")
+	} else {
+		var host *HostError
+		if !errors.As(err, &host) || host.Code != "staleEpoch" {
+			t.Fatalf("stale service: %v", err)
+		}
 	}
 	if _, err = first.Reconcile(ctx, grant.Epoch); err == nil {
 		t.Fatal("stale epoch accepted")

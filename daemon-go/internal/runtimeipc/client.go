@@ -122,6 +122,15 @@ func readFrame(r io.Reader) (json.RawMessage, error) {
 // sending the credential, then verifies the live instance and namespace.
 // The credential is never included in returned error text.
 func DialController(ctx context.Context, root, credential string, hello ClientHello) (*Client, Hello, error) {
+	return dialPrivileged(ctx, root, credential, 0, hello, "controller")
+}
+
+// DialService binds a separate service connection to the controller epoch.
+func DialService(ctx context.Context, root, credential string, epoch uint64, hello ClientHello) (*Client, Hello, error) {
+	return dialPrivileged(ctx, root, credential, epoch, hello, "service")
+}
+
+func dialPrivileged(ctx context.Context, root, credential string, epoch uint64, hello ClientHello, role string) (*Client, Hello, error) {
 	var empty Hello
 	if credential == "" {
 		return nil, empty, errors.New("runtime controller credential is empty")
@@ -152,7 +161,11 @@ func DialController(ctx context.Context, root, credential string, hello ClientHe
 	if !same {
 		return fail(errors.New("runtime socket peer is not the current user"))
 	}
-	request := map[string]any{"namespace": endpoint.Namespace, "auth": map[string]any{"role": "controller", "credential": credential, "client": hello}}
+	auth := map[string]any{"role": role, "credential": credential, "client": hello}
+	if role == "service" {
+		auth["epoch"] = epoch
+	}
+	request := map[string]any{"namespace": endpoint.Namespace, "auth": auth}
 	response, err := client.call(ctx, request, "hello")
 	if err != nil {
 		return fail(err)
