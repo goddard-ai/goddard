@@ -323,7 +323,7 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 		native("item/started", map[string]any{"turnId": "native-turn", "item": tool})
 		tool["result"] = map[string]any{"content": []any{map[string]any{"type": "text", "text": "one app"}}}
 		native("item/completed", map[string]any{"turnId": "native-turn", "item": tool})
-		command := map[string]any{"id": "command-1", "type": "commandExecution", "command": "pwd", "cwd": "/tmp", "status": "inProgress", "commandActions": []any{}}
+		command := map[string]any{"id": "command-1", "type": "commandExecution", "command": "pwd", "cwd": "/tmp", "status": "inProgress", "commandActions": []any{map[string]any{"type": "listFiles", "path": "/tmp"}}}
 		native("item/started", map[string]any{"turnId": "native-turn", "item": command})
 		native("item/commandExecution/outputDelta", map[string]any{"turnId": "native-turn", "itemId": "command-1", "delta": "/tmp\n"})
 		command["status"], command["aggregatedOutput"], command["exitCode"] = "completed", "/tmp\n", 0
@@ -365,7 +365,7 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 					}
 				} else if payload["source_id"] == "command-1" {
 					commands++
-					if payload["kind"] != "command" || payload["title"] != "pwd" || payload["arguments"] != "pwd" || payload["complete"] != (commands == 2) || (commands == 2 && payload["output"] != "/tmp\n\nExit code: 0") {
+					if payload["kind"] != "fileList" || payload["title"] != "List files" || payload["display_target"] != "/tmp" || payload["complete"] != (commands == 2) || (commands == 2 && payload["output"] != "/tmp\n\nExit code: 0") {
 						t.Fatalf("command activity: %+v", wire)
 					}
 				} else {

@@ -15,11 +15,28 @@ func TestCodexCommandProjectionAndUnsupportedShapes(t *testing.T) {
 	}
 	for _, raw := range []string{
 		`{"type":"commandExecution","id":"one","command":"apply_patch <<EOF"}`,
-		`{"type":"commandExecution","id":"one","command":"cat file","commandActions":[{"type":"read"}]}`,
 		`{"type":"commandExecution","id":"one","command":"echo","aggregatedOutput":"{\"stdout\":\"hello\"}"}`,
 	} {
 		if _, _, err := codexCommandActivity(json.RawMessage(raw), true, 4000); err == nil {
 			t.Fatalf("unsupported command accepted: %s", raw)
+		}
+	}
+}
+
+func TestCodexClassifiedCommandActions(t *testing.T) {
+	for _, tc := range []struct{ action, kind, title, target string }{
+		{`{"type":"read","path":"/repo/src/file.go"}`, "fileRead", "Read file", "/repo/src/file.go"},
+		{`{"type":"listFiles","path":"src"}`, "fileList", "List files", "src"},
+		{`{"type":"search","query":"needle","path":"src"}`, "fileSearch", "Search files", "needle"},
+	} {
+		raw := json.RawMessage(`{"type":"commandExecution","id":"one","command":"inspect","cwd":"/repo","commandActions":[` + tc.action + `],"aggregatedOutput":"{\"stdout\":\"text\"}"}`)
+		activity, work, err := codexCommandActivity(raw, true, 4000)
+		if err != nil || activity["kind"] != tc.kind || activity["title"] != tc.title || activity["display_target"] != tc.target || activity["output"] != `{"stdout":"text"}` || work["command"] != "inspect" {
+			t.Fatalf("%s: activity=%+v work=%+v err=%v", tc.kind, activity, work, err)
+		}
+		var arguments map[string]any
+		if json.Unmarshal([]byte(activity["arguments"].(string)), &arguments) != nil || arguments["command"] != "inspect" || arguments["action"] == nil {
+			t.Fatalf("%s arguments: %+v", tc.kind, activity)
 		}
 	}
 }

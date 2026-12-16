@@ -11,8 +11,8 @@ import (
 	"unicode"
 )
 
-// codexCommandActivity handles ordinary command execution. Command actions,
-// patch extraction, and structured output need their own metadata projectors.
+// codexCommandActivity handles ordinary and classified command execution.
+// Patch extraction and structured command output need further projection.
 func codexCommandActivity(raw json.RawMessage, complete bool, nowMillis uint64) (map[string]any, map[string]any, error) {
 	var item map[string]any
 	decoder := json.NewDecoder(bytes.NewReader(raw))
@@ -22,21 +22,36 @@ func codexCommandActivity(raw json.RawMessage, complete bool, nowMillis uint64) 
 	}
 	id, hasID := item["id"].(string)
 	command, hasCommand := item["command"].(string)
-	if !hasCommand || !hasID || strings.TrimSpace(command) == "" || strings.Contains(command, "apply_patch") || item["tool"] != nil || item["server"] != nil || item["description"] != nil {
+	if !hasCommand || !hasID || strings.TrimSpace(command) == "" || strings.Contains(command, "apply_patch") || item["tool"] != nil || item["server"] != nil {
 		return nil, nil, errors.New("unsupported Codex command activity shape")
 	}
+	kind, title := "command", command
+	var classified map[string]any
 	if actions, ok := item["commandActions"].([]any); ok && len(actions) == 1 {
 		if action, ok := actions[0].(map[string]any); ok {
-			if kind, ok := action["type"].(string); ok && oneOf(kind, "read", "listFiles", "search") {
-				return nil, nil, errors.New("classified Codex command action is not yet supported")
+			actionType, _ := action["type"].(string)
+			switch actionType {
+			case "read":
+				kind, title, classified = "fileRead", "Read file", action
+			case "listFiles":
+				kind, title, classified = "fileList", "List files", action
+			case "search":
+				kind, title, classified = "fileSearch", "Search files", action
 			}
 		}
+	}
+	if classified == nil && item["description"] != nil {
+		return nil, nil, errors.New("command description projection is not yet supported")
 	}
 	arguments := map[string]any{"command": command}
 	if cwd, ok := item["cwd"]; ok {
 		arguments["cwd"] = cwd
 	}
-	if formatted := codexActivityJSON(arguments); strings.HasSuffix(formatted, "\n\n… output truncated") {
+	if classified != nil {
+		arguments["action"] = classified
+	}
+	formatted := codexActivityJSON(arguments)
+	if strings.HasSuffix(formatted, "\n\n… output truncated") {
 		return nil, nil, errors.New("truncated Codex command arguments are not yet supported")
 	}
 	output, _ := item["aggregatedOutput"].(string)
@@ -59,7 +74,7 @@ func codexCommandActivity(raw json.RawMessage, complete bool, nowMillis uint64) 
 	text = codexActivityText(text)
 	// Rust unwraps structured tool-result envelopes in command output. Do
 	// not checkpoint those shapes until that normalization is implemented.
-	if text != "" {
+	if text != "" && classified == nil {
 		var value any
 		if json.Unmarshal([]byte(text), &value) == nil {
 			if obj, ok := value.(map[string]any); ok {
@@ -88,12 +103,29 @@ func codexCommandActivity(raw json.RawMessage, complete bool, nowMillis uint64) 
 			detail = s
 		}
 	}
-	activity := map[string]any{"source_id": id, "kind": "command", "title": command, "detail": detail, "failed": failed, "complete": complete, "arguments": strings.TrimSpace(command)}
-	compact := []rune(strings.Join(strings.Fields(command), " "))
-	if len(compact) > 240 {
-		compact = append(compact[:239], '…')
+	activity := map[string]any{"source_id": id, "kind": kind, "title": title, "detail": detail, "failed": failed, "complete": complete}
+	if classified == nil {
+		activity["arguments"] = strings.TrimSpace(command)
+		activity["display_target"] = compactCodexTarget(command)
+	} else {
+		activity["arguments"] = formatted
+		var keys []string
+		switch kind {
+		case "fileRead":
+			keys = []string{"filePath", "file_path", "path", "targetFile", "target_file", "notebookPath", "notebook_path"}
+		case "fileList":
+			keys = []string{"path", "directory", "dir", "root"}
+		case "fileSearch":
+			keys = []string{"pattern", "query", "regex", "glob"}
+		}
+		target := codexFindActivityString(arguments, keys, 0)
+		if fromItem := codexFindActivityString(item, keys, 0); fromItem != "" {
+			target = fromItem
+		}
+		if target != "" {
+			activity["display_target"] = compactCodexTarget(target)
+		}
 	}
-	activity["display_target"] = string(compact)
 	if text != "" {
 		activity["output"] = text
 	}
@@ -136,4 +168,55 @@ func codexUnsigned(value any) any {
 		}
 	}
 	return nil
+}
+
+func compactCodexTarget(value string) string {
+	runes := []rune(strings.Join(strings.Fields(value), " "))
+	if len(runes) > 240 {
+		runes = append(runes[:239], '…')
+	}
+	return string(runes)
+}
+
+func codexFindActivityString(value any, keys []string, depth int) string {
+	if depth > 4 {
+		return ""
+	}
+	switch v := value.(type) {
+	case string:
+		var nested any
+		if json.Unmarshal([]byte(v), &nested) == nil {
+			if found := codexFindActivityString(nested, keys, depth+1); found != "" {
+				return found
+			}
+		}
+		return strings.TrimSpace(v)
+	case []any:
+		for _, child := range v {
+			if found := codexFindActivityString(child, keys, depth+1); found != "" {
+				return found
+			}
+		}
+	case map[string]any:
+		for _, key := range keys {
+			if s, ok := v[key].(string); ok && strings.TrimSpace(s) != "" {
+				return s
+			}
+			if list, ok := v[key].([]any); ok {
+				for _, child := range list {
+					if s, ok := child.(string); ok && strings.TrimSpace(s) != "" {
+						return s
+					}
+				}
+			}
+		}
+		for _, key := range []string{"action", "arguments", "args", "input", "params", "rawInput", "raw_input", "toolInput", "tool_input"} {
+			if child, ok := v[key]; ok {
+				if found := codexFindActivityString(child, keys, depth+1); found != "" {
+					return found
+				}
+			}
+		}
+	}
+	return ""
 }
