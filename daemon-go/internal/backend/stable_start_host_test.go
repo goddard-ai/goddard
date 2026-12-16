@@ -317,6 +317,8 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 		native("turn/started", map[string]any{"turn": map[string]any{"id": "native-turn"}})
 		inject(map[string]any{"kind": "turnStarted", "turnId": hostTurn, "deliveryId": "00000000-0000-4000-8000-000000000057"})
 		native("serverRequest/resolved", map[string]any{"requestId": 43})
+		native("thread/tokenUsage/updated", map[string]any{"tokenUsage": map[string]any{"last": map[string]any{"totalTokens": 321}}})
+		native("thread/tokenUsage/updated", map[string]any{"tokenUsage": map[string]any{"modelContextWindow": 4096}})
 		native("item/agentMessage/delta", map[string]any{"turnId": "native-turn", "itemId": "a", "delta": "alpha"})
 		native("item/agentMessage/delta", map[string]any{"turnId": "native-turn", "itemId": "b", "delta": "beta"})
 		native("item/reasoning/textDelta", map[string]any{"turnId": "native-turn", "itemId": "r", "contentIndex": 0, "delta": "first"})
@@ -324,6 +326,7 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 		inject(map[string]any{"kind": "turnCompleted", "turnId": hostTurn, "result": map[string]any{"status": "done"}})
 		var textParts, reasoningParts []string
 		starts := 0
+		usages := 0
 		for {
 			var event map[string]any
 			if err = client.ReadJSON(&event); err != nil {
@@ -336,17 +339,27 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 			switch wire["kind"] {
 			case "turnStarted":
 				starts++
+			case "usageUpdated":
+				usages++
+				payload := wire["payload"].(map[string]any)
+				if (usages == 1 && (payload["contextTokens"] != float64(321) || payload["contextWindow"] != nil)) || (usages == 2 && (payload["contextTokens"] != nil || payload["contextWindow"] != float64(4096))) {
+					t.Fatalf("usage update: %+v", wire)
+				}
 			case "textDelta":
 				textParts = append(textParts, wire["payload"].(string))
 			case "reasoningDelta":
 				reasoningParts = append(reasoningParts, wire["payload"].(string))
 			case "turnFinished":
-				if starts != 1 || strings.Join(textParts, "") != "alpha\n\nbeta" || strings.Join(reasoningParts, "") != "first\n\nsecond" {
-					t.Fatalf("native stream: starts=%d text=%q reasoning=%q", starts, textParts, reasoningParts)
+				if starts != 1 || usages != 2 || strings.Join(textParts, "") != "alpha\n\nbeta" || strings.Join(reasoningParts, "") != "first\n\nsecond" {
+					t.Fatalf("native stream: starts=%d usages=%d text=%q reasoning=%q", starts, usages, textParts, reasoningParts)
 				}
 				var count int
 				if err = db.QueryRowContext(ctx, `SELECT count(*) FROM messages WHERE session_id=? AND content=?`, fixtureID, "alpha\n\nbeta").Scan(&count); err != nil || count != 1 {
 					t.Fatalf("native transcript: count=%d err=%v", count, err)
+				}
+				var tokens, window int
+				if err = db.QueryRowContext(ctx, `SELECT json_extract(data,'$.context_usage.tokens'),json_extract(data,'$.context_usage.window') FROM session_details WHERE session_id=?`, fixtureID).Scan(&tokens, &window); err != nil || tokens != 321 || window != 4096 {
+					t.Fatalf("native context usage: tokens=%d window=%d err=%v", tokens, window, err)
 				}
 				goto codexFinished
 			}

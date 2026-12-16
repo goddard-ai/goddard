@@ -118,6 +118,25 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 			if codex.kind == "ignore" {
 				continue
 			}
+			if codex.kind == "usage" {
+				usage := map[string]json.RawMessage{"tokens": json.RawMessage("0")}
+				if raw := bytes.TrimSpace(candidate["context_usage"]); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
+					if json.Unmarshal(raw, &usage) != nil || usage == nil {
+						return columns, nil, errors.New("invalid stored context usage")
+					}
+				}
+				if codex.tokens != nil {
+					usage["tokens"], _ = json.Marshal(*codex.tokens)
+				}
+				if codex.window != nil {
+					usage["window"], _ = json.Marshal(*codex.window)
+				}
+				candidate["context_usage"], _ = json.Marshal(usage)
+				columns.UpdatedAt = nowSeconds
+				candidate["updated_at"], _ = json.Marshal(nowSeconds)
+				emit("usageUpdated", map[string]any{"contextTokens": codex.tokens, "contextWindow": codex.window}, true)
+				continue
+			}
 			if codex.kind == "text" {
 				body["delta"], _ = json.Marshal(codex.text)
 			}

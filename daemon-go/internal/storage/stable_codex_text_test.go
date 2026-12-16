@@ -48,3 +48,20 @@ func TestStableCodexTextAcrossPagesAndForeignThreads(t *testing.T) {
 		t.Fatal("unsupported account notification was acknowledged")
 	}
 }
+
+func TestStableCodexUsageMergesPartialUpdatesAndFiltersThreads(t *testing.T) {
+	thread := "thread-1"
+	state := StableProjectionState{CodexThread: &thread}
+	session := map[string]json.RawMessage{"turns": json.RawMessage(`[]`), "messages": json.RawMessage(`[]`), "context_usage": json.RawMessage(`{"tokens":100,"window":2048}`)}
+	events := []json.RawMessage{
+		json.RawMessage(`{"event":{"kind":"turnDelta","delta":{"method":"thread/tokenUsage/updated","params":{"threadId":"foreign","tokenUsage":{"last":{"totalTokens":999}}}}}}`),
+		json.RawMessage(`{"event":{"kind":"turnDelta","delta":{"method":"thread/tokenUsage/updated","params":{"threadId":"thread-1","tokenUsage":{"last":{"totalTokens":321}}}}}}`),
+		json.RawMessage(`{"event":{"kind":"turnDelta","delta":{"method":"thread/tokenUsage/updated","params":{"tokenUsage":{"modelContextWindow":4096}}}}}`),
+		json.RawMessage(`{"event":{"kind":"turnDelta","delta":{"method":"thread/tokenUsage/updated","params":{"threadId":null,"tokenUsage":{"last":{"totalTokens":0}}}}}}`),
+	}
+	var emitted []StableDriverEvent
+	_, updated, err := projectStablePage(SessionColumns{Provider: "codex"}, session, events, 5, 5000, func() (string, error) { return "", nil }, &state, &emitted, nil)
+	if err != nil || string(updated["context_usage"]) != `{"tokens":321,"window":4096}` || len(emitted) != 2 {
+		t.Fatalf("usage merge: usage=%s emitted=%+v err=%v", updated["context_usage"], emitted, err)
+	}
+}

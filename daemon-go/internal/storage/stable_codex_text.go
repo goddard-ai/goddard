@@ -10,6 +10,8 @@ import (
 type codexDelta struct {
 	kind, text string
 	boundary   bool
+	tokens     *uint64
+	window     *uint64
 }
 
 // projectCodexText handles the native stream shapes whose full transcript
@@ -31,6 +33,36 @@ func projectCodexText(raw json.RawMessage, state *StableProjectionState) (codexD
 	// native projector produces no driver event for it.
 	if method == "serverRequest/resolved" {
 		out.kind = "ignore"
+		return out, nil
+	}
+	if method == "thread/tokenUsage/updated" {
+		params, err := strictFields(fields["params"], "threadId", "tokenUsage")
+		if err != nil {
+			return out, errors.New("invalid Codex usage notification")
+		}
+		var thread *string
+		if json.Unmarshal(params["threadId"], &thread) == nil && thread != nil && (state.CodexThread == nil || *thread != *state.CodexThread) {
+			out.kind = "ignore"
+			return out, nil
+		}
+		usage, err := strictFields(params["tokenUsage"], "last", "modelContextWindow")
+		if err != nil {
+			out.kind = "ignore"
+			return out, nil
+		}
+		last, _ := strictFields(usage["last"], "totalTokens")
+		var tokens, window uint64
+		if json.Unmarshal(last["totalTokens"], &tokens) == nil && tokens > 0 {
+			out.tokens = &tokens
+		}
+		if json.Unmarshal(usage["modelContextWindow"], &window) == nil && window > 0 {
+			out.window = &window
+		}
+		if out.tokens == nil && out.window == nil {
+			out.kind = "ignore"
+		} else {
+			out.kind = "usage"
+		}
 		return out, nil
 	}
 	if !strings.HasPrefix(method, "turn/") && !strings.HasPrefix(method, "item/") {
