@@ -53,11 +53,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	draftsEnabled := flags.Bool("composer-drafts-enabled", true, "enable the fixture composer drafts experiment")
 	partialSettings := flags.Bool("partial-settings", false, "enable the isolated partial settings service")
 	integrationProxy := flags.Bool("integration-proxy", false, "enable the isolated experimental integration proxy")
+	providerFiles := flags.Bool("integration-json-provider-files", false, "write isolated fixture provider JSON files at startup")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 || *fixtureDir == "" || *migrationDir == "" {
 		return errors.New("fixture-dir and migration-dir are required")
+	}
+	if *providerFiles && !*integrationProxy {
+		return errors.New("fixture provider files require integration proxy")
 	}
 	if *integrationProxy && !*partialSettings {
 		return errors.New("fixture integration proxy requires partial settings")
@@ -195,7 +199,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	runtimeCtx, cancelRuntime := context.WithCancel(ctx)
 	defer cancelRuntime()
 	runtimeErrors := make(chan error, 1)
-	var proxyAddress string
+	var proxyAddress, providerHome string
 	if *integrationProxy {
 		master, err := fixtureProxyToken(ctx, settingsOwner)
 		if err != nil {
@@ -210,6 +214,19 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			return fmt.Errorf("fixture integration proxy: %w", err)
 		}
 		proxyAddress = proxyListener.Addr().String()
+		if *providerFiles {
+			providerHome, err = os.MkdirTemp(root, "provider-home-")
+			if err != nil {
+				_ = proxyListener.Close()
+				return fmt.Errorf("fixture provider home: %w", err)
+			}
+			capabilities := integrations.OpenCapabilities(filepath.Join(root, "integration-http-capable-providers.json"))
+			if err = syncFixtureProviderFiles(providerHome, settingsOwner.Get(), proxyAddress, master, capabilities); err != nil {
+				_ = proxyListener.Close()
+				return fmt.Errorf("fixture provider files: %w", err)
+			}
+		}
+
 		proxyServer := &http.Server{Handler: proxy, MaxHeaderBytes: 64 * 1024}
 		defer proxyServer.Close()
 		go func() {
@@ -252,6 +269,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	ready := map[string]any{"address": listener.Addr().String(), "protocolVersion": 21, "pid": os.Getpid(), "experimental": true}
 	if proxyAddress != "" {
 		ready["integrationProxyAddress"] = proxyAddress
+	}
+	if providerHome != "" {
+		ready["integrationProviderHome"] = providerHome
 	}
 	if err := json.NewEncoder(stdout).Encode(ready); err != nil {
 		return err

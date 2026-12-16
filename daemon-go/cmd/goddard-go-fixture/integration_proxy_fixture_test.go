@@ -49,16 +49,19 @@ func TestFixtureIntegrationProxyLifecycle(t *testing.T) {
 	}))
 	defer upstream.Close()
 	root, migrations := prepareFixture(t)
-	doc, err := json.Marshal(map[string]any{"mcp_servers": []any{map[string]any{"id": "synthetic", "transport": "http", "url": upstream.URL, "headers": map[string]string{"Authorization": "Bearer synthetic-upstream"}}}})
+	doc, err := json.Marshal(map[string]any{"integrations_enabled": true, "mcp_servers": []any{map[string]any{"id": "synthetic", "transport": "http", "url": upstream.URL, "headers": map[string]string{"Authorization": "Bearer synthetic-upstream"}, "providers": []string{"claude", "cursor", "kimi"}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err = os.WriteFile(filepath.Join(root, "settings.json"), doc, 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err = os.WriteFile(filepath.Join(root, "integration-http-capable-providers.json"), []byte(`["cursor"]`), 0600); err != nil {
+		t.Fatal(err)
+	}
 	var previousToken string
 	for i := 0; i < 2; i++ {
-		args := []string{"--fixture-dir", root, "--migration-dir", migrations, "--default-cwd", root, "--partial-settings", "--integration-proxy"}
+		args := []string{"--fixture-dir", root, "--migration-dir", migrations, "--default-cwd", root, "--partial-settings", "--integration-proxy", "--integration-json-provider-files"}
 		var cmd *exec.Cmd
 		if binary := os.Getenv("GODDARD_GO_FIXTURE_BINARY"); binary != "" {
 			cmd = exec.Command(binary, args...)
@@ -79,8 +82,9 @@ func TestFixtureIntegrationProxyLifecycle(t *testing.T) {
 			_ = cmd.Process.Kill()
 		})
 		var ready struct {
-			Address string `json:"address"`
-			Proxy   string `json:"integrationProxyAddress"`
+			Address      string `json:"address"`
+			Proxy        string `json:"integrationProxyAddress"`
+			ProviderHome string `json:"integrationProviderHome"`
 		}
 		if err = json.NewDecoder(bufio.NewReader(stdout)).Decode(&ready); err != nil {
 			t.Fatal("fixture readiness failed")
@@ -103,6 +107,34 @@ func TestFixtureIntegrationProxyLifecycle(t *testing.T) {
 			t.Fatal("proxy token changed across restart")
 		}
 		previousToken = settings.Token
+		relative, err := filepath.Rel(root, ready.ProviderHome)
+		if err != nil || relative == "." || strings.HasPrefix(relative, "..") {
+			t.Fatal("provider home escaped fixture")
+		}
+		providerBytes, err := os.ReadFile(filepath.Join(ready.ProviderHome, ".claude.json"))
+		if err != nil {
+			t.Fatal("fixture provider config missing")
+		}
+		var provider struct {
+			Servers map[string]struct {
+				URL     string            `json:"url"`
+				Headers map[string]string `json:"headers"`
+			} `json:"mcpServers"`
+		}
+		if json.Unmarshal(providerBytes, &provider) != nil {
+			t.Fatal("invalid fixture provider config")
+		}
+		entry := provider.Servers["goddard_synthetic"]
+		if entry.URL != fmt.Sprintf("http://%s/mcp/synthetic", ready.Proxy) || entry.Headers["Authorization"] != "Bearer "+settings.Token || strings.Contains(string(providerBytes), "synthetic-upstream") {
+			t.Fatal("provider received incorrect proxy settings")
+		}
+		if _, err := os.Stat(filepath.Join(ready.ProviderHome, ".cursor", "mcp.json")); !os.IsNotExist(err) {
+			t.Fatal("capable provider received file config")
+		}
+		if _, err := os.Stat(filepath.Join(ready.ProviderHome, ".kimi", "mcp.json")); err != nil {
+			t.Fatal("non-capable provider missing config")
+		}
+
 		client := &http.Client{Timeout: 5 * time.Second}
 		for _, item := range []struct {
 			token  string
