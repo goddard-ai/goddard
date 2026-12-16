@@ -17,6 +17,9 @@ func TestCodexMCPActivityMatchesRustProjection(t *testing.T) {
 	for _, tc := range []struct{ name, item string }{
 		{"command without arguments", `{"id":"cmd","type":"mcpToolCall","tool":"shell","description":"run"}`},
 		{"command mixed array", `{"id":"cmd","type":"mcpToolCall","tool":"shell","arguments":["echo",42]}`},
+		{"command patch", `{"id":"patch","type":"mcpToolCall","tool":"shell","arguments":{"command":"apply_patch <<'PATCH'\n*** Begin Patch\n*** Update File: src/file.rs\n@@\n-old\n+new\n*** End Patch\nPATCH"},"result":{"content":[{"type":"text","text":"done"}]}}`},
+		{"command patch string trailing", `{"id":"patch","type":"mcpToolCall","tool":"shell","arguments":"apply_patch\n*** Begin Patch\n*** Add File: one.txt\n+one\n*** End Patch\n*** Add File: two.txt\n+two"}`},
+		{"command patch string", `{"id":"patch","type":"mcpToolCall","tool":"shell","arguments":"apply_patch\n*** Begin Patch\n*** Add File: new.txt\n+hello\n*** End Patch"}`},
 		{"command object", `{"id":"cmd","type":"mcpToolCall","tool":"shell","arguments":{"command":"echo hello","description":"say hello"},"result":{"structuredContent":{"stdout":"hello"}}}`},
 		{"command nested array output", `{"id":"cmd","type":"mcpToolCall","tool":"shell","arguments":{"command":"echo hello"},"result":{"structuredContent":{"type":"toolResult","content":[{"z":1,"a":2},{"type":"text","text":"done"}]}}}`},
 		{"command nested object output", `{"id":"cmd","type":"mcpToolCall","tool":"shell","arguments":{"command":"echo hello"},"result":{"structuredContent":{"isError":false,"result":{"z":1,"a":2}}}}`},
@@ -70,7 +73,7 @@ func TestCodexMCPActivityMatchesRustProjection(t *testing.T) {
 			raw, _ := json.Marshal(activity)
 			var goActivity map[string]any
 			_ = json.Unmarshal(raw, &goActivity)
-			for _, key := range []string{"kind", "title", "complete", "failed", "source_id", "arguments", "output", "display_target", "tool_name", "mcp_server", "detail", "title_i18n", "display_description"} {
+			for _, key := range []string{"kind", "title", "complete", "failed", "source_id", "arguments", "output", "display_target", "tool_name", "mcp_server", "detail", "title_i18n", "display_description", "file_changes"} {
 				if !reflect.DeepEqual(rust[key], goActivity[key]) {
 					t.Errorf("activity field %s differs: Rust %#v, Go %#v", key, rust[key], goActivity[key])
 				}

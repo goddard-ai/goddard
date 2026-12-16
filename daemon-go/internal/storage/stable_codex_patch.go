@@ -16,6 +16,10 @@ func codexShellPatch(command string) []map[string]any {
 	if end := strings.Index(patch, "*** End Patch"); end >= 0 {
 		patch = patch[:end+len("*** End Patch")]
 	}
+	return codexParsePatch(patch)
+}
+
+func codexParsePatch(patch string) []map[string]any {
 	type pendingChange struct {
 		path, status         string
 		additions, deletions uint64

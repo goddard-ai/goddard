@@ -84,3 +84,21 @@ func TestClassifiedMCPCommandReplaysIntoTranscript(t *testing.T) {
 		t.Fatalf("command activity not projected: %v", err)
 	}
 }
+
+func TestMCPPatchReplaysAndFencesAdditionalFileMetadata(t *testing.T) {
+	command := "apply_patch\n*** Begin Patch\n*** Add File: file.txt\n+hello\n*** End Patch"
+	item, _ := json.Marshal(map[string]any{"id": "patch", "type": "mcpToolCall", "tool": "shell", "arguments": map[string]any{"command": command}})
+	event := json.RawMessage(`{"event":{"kind":"turnDelta","delta":{"method":"item/completed","params":{"threadId":"thread","turnId":"native","item":` + string(item) + `}}}}`)
+	turn := "00000000-0000-4000-8000-000000000001"
+	session := map[string]json.RawMessage{"turns": json.RawMessage(`[{"id":"` + turn + `","status":"running"}]`), "messages": json.RawMessage(`[]`), "transcript_blocks": json.RawMessage(`[]`)}
+	thread := "thread"
+	_, session, _, err := ProjectStablePage(SessionColumns{Provider: "codex"}, session, []json.RawMessage{event}, 5, 5000, func() (string, error) { return "00000000-0000-4000-8000-000000000002", nil }, StableProjectionState{CodexThread: &thread})
+	blocks := string(session["transcript_blocks"])
+	if err != nil || !strings.Contains(blocks, `"kind":"fileChange"`) || !strings.Contains(blocks, `"path":"file.txt"`) {
+		t.Fatalf("patch activity not projected: %v", err)
+	}
+	extraMetadata, _ := json.Marshal(map[string]any{"id": "patch", "type": "mcpToolCall", "tool": "shell", "arguments": map[string]any{"command": command, "path": "another.txt"}})
+	if _, err := codexMCPActivity(extraMetadata, true); err == nil {
+		t.Fatal("unported additional file metadata accepted")
+	}
+}

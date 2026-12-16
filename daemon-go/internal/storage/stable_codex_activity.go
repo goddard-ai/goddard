@@ -108,14 +108,26 @@ func codexMCPActivity(raw json.RawMessage, complete bool) (map[string]any, error
 		targetKeys = []string{"query", "queries"}
 	}
 	var target string
+	var patchChanges []map[string]any
 	if kind == "command" {
 		if formatted, ok := activity["arguments"].(string); ok {
 			command := normalizeCodexMCPCommand(formatted)
 			if command == "" {
 				delete(activity, "arguments")
 			} else {
-				if len(codexShellPatch(command)) > 0 {
-					return nil, errors.New("classified Codex MCP patch is not yet supported")
+				patchChanges = codexShellPatch(command)
+				if len(patchChanges) > 0 {
+					if !codexMCPPatchSourceSafe(item) {
+						return nil, errors.New("additional Codex MCP patch metadata is not yet supported")
+					}
+					if source, ok := item["arguments"].(string); ok {
+						if json.Valid([]byte(source)) {
+							return nil, errors.New("nested Codex MCP patch metadata is not yet supported")
+						}
+						if sourceChanges := codexParsePatch(source); len(sourceChanges) > 0 {
+							patchChanges = sourceChanges
+						}
+					}
 				}
 				activity["arguments"] = command
 				target = command
@@ -127,6 +139,14 @@ func codexMCPActivity(raw json.RawMessage, complete bool) (map[string]any, error
 		if desc := codexFindActivityString(item, []string{"description"}, 0); desc != "" {
 			activity["display_description"] = compactCodexTarget(desc)
 		}
+	}
+	if len(patchChanges) > 0 {
+		kind = "fileChange"
+		activity["kind"] = kind
+		activity["file_changes"] = patchChanges
+		delete(activity, "display_description")
+		targetKeys = nil
+		target = ""
 	}
 	if len(targetKeys) > 0 {
 		if kind != "command" {
@@ -219,7 +239,7 @@ func codexMCPActivity(raw json.RawMessage, complete bool) (map[string]any, error
 	}
 	output = codexActivityText(output)
 	detailOutput := output
-	if kind == "command" {
+	if kind == "command" || kind == "fileChange" {
 		output = normalizeStableCommandOutput(output)
 	}
 	if output != "" {
@@ -239,6 +259,29 @@ func codexMCPActivity(raw json.RawMessage, complete bool) (map[string]any, error
 		}
 	}
 	return activity, nil
+}
+
+// Additional nested file metadata can override the patch in Rust's source
+// projection; keep those shapes fenced until they are projected too.
+func codexMCPPatchSourceSafe(item map[string]any) bool {
+	for _, key := range []string{"changes", "fileChanges", "file_changes", "patch", "patchText", "patch_text", "diff", "unifiedDiff", "unified_diff", "path", "filePath", "file_path", "filename", "fileName", "targetFile", "target_file", "notebookPath", "notebook_path", "args", "input", "rawInput", "raw_input", "toolInput", "tool_input"} {
+		if item[key] != nil {
+			return false
+		}
+	}
+	switch args := item["arguments"].(type) {
+	case string:
+		return true
+	case map[string]any:
+		for key := range args {
+			if key != "command" && key != "cmd" && key != "script" && key != "title" && key != "description" {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
 }
 
 // Rust unwraps command-shaped arguments before persisting activity metadata.
