@@ -38,7 +38,8 @@ func TestIntegrationProxyMatchesRust(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	config := map[string]any{"integrations_enabled": true, "integrations_proxy_token": "synthetic-master", "mcp_servers": []any{map[string]any{"id": "synthetic", "transport": "http", "url": upstream.URL, "headers": map[string]string{"Authorization": "Bearer synthetic-upstream"}, "providers": []string{"claude"}}}}
+	providers := []string{"claude", "cursor", "kimi", "fx", "antigravity", "muse", "amp"}
+	config := map[string]any{"integrations_enabled": true, "integrations_proxy_token": "synthetic-master", "integrations": []any{map[string]any{"id": "catalog-synthetic", "variantId": "default", "providers": providers}}, "mcp_servers": []any{map[string]any{"id": "synthetic", "transport": "http", "url": upstream.URL, "headers": map[string]string{"Authorization": "Bearer synthetic-upstream"}, "providers": providers}, map[string]any{"id": "stdio-synthetic", "transport": "stdio", "command": "fixture-command", "args": []string{"hello"}, "env": map[string]string{"EXAMPLE": "synthetic"}, "providers": providers}}}
 	data, err := json.Marshal(config)
 	if err != nil {
 		t.Fatal(err)
@@ -69,19 +70,57 @@ func TestIntegrationProxyMatchesRust(t *testing.T) {
 	if json.Unmarshal(file, &provider) != nil {
 		t.Fatal("invalid isolated provider config")
 	}
-	var rustDocument map[string]json.RawMessage
-	if json.Unmarshal(file, &rustDocument) != nil {
-		t.Fatal("invalid Rust provider document")
+	endpoint := provider.Servers["goddard_synthetic"].URL
+	parsed, err := url.Parse(endpoint)
+	if err != nil || parsed.Hostname() != "127.0.0.1" || parsed.Path != "/mcp/synthetic" {
+		t.Fatal("unexpected proxy endpoint")
 	}
-	var rustServers map[string]json.RawMessage
-	if json.Unmarshal(rustDocument["mcpServers"], &rustServers) != nil || rustServers["goddard_synthetic"] == nil {
-		t.Fatal("Rust managed entry missing")
+	for _, name := range providers {
+		path, keys, ok := integrations.ProviderJSONTarget(root, name)
+		if !ok {
+			t.Fatal("provider target missing")
+		}
+		rustFile, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("Rust config missing for %s", name)
+		}
+		var rustDocument map[string]any
+		if json.Unmarshal(rustFile, &rustDocument) != nil {
+			t.Fatal("invalid Rust provider config")
+		}
+		node := rustDocument
+		for _, key := range keys {
+			var ok bool
+			node, ok = node[key].(map[string]any)
+			if !ok {
+				t.Fatal("Rust provider section missing")
+			}
+		}
+		entries, err := integrations.ProviderFileEntries(data, name, parsed.Host, "synthetic-master", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var expected map[string]any
+		encoded, err := json.Marshal(entries)
+		if err != nil || json.Unmarshal(encoded, &expected) != nil {
+			t.Fatal("invalid Go entries")
+		}
+		if name == "claude" {
+			delete(node, "custom")
+		}
+		if !reflect.DeepEqual(node, expected) {
+			t.Fatalf("Rust and Go integration entries differ for %s", name)
+		}
 	}
 	goProviderPath := filepath.Join(root, "synthetic-go-provider.json")
 	if err := os.WriteFile(goProviderPath, initialProvider, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := integrations.SyncJSONProviderConfig(goProviderPath, []string{"mcpServers"}, map[string]json.RawMessage{"goddard_synthetic": rustServers["goddard_synthetic"]}); err != nil {
+	goEntries, err := integrations.ProviderFileEntries(data, "claude", parsed.Host, "synthetic-master", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := integrations.SyncJSONProviderConfig(goProviderPath, []string{"mcpServers"}, goEntries); err != nil {
 		t.Fatal(err)
 	}
 	goFile, err := os.ReadFile(goProviderPath)
@@ -91,11 +130,6 @@ func TestIntegrationProxyMatchesRust(t *testing.T) {
 	var rustJSON, goJSON any
 	if json.Unmarshal(file, &rustJSON) != nil || json.Unmarshal(goFile, &goJSON) != nil || !reflect.DeepEqual(rustJSON, goJSON) {
 		t.Fatal("Rust and Go provider config merges differ")
-	}
-	endpoint := provider.Servers["goddard_synthetic"].URL
-	parsed, err := url.Parse(endpoint)
-	if err != nil || parsed.Hostname() != "127.0.0.1" || parsed.Path != "/mcp/synthetic" {
-		t.Fatal("unexpected proxy endpoint")
 	}
 	goProxy, err := integrations.NewProxy("synthetic-master", integrations.SettingsResolver(func() []byte { return data }, nil))
 	if err != nil {
