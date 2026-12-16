@@ -2,7 +2,22 @@
 
 package runtimeipc
 
-import "errors"
+import (
+	"context"
+	"errors"
+	"os"
+)
+
+type HostStart struct {
+	Root       string
+	Controller string
+	Endpoint   Endpoint
+	Spawned    *os.Process
+}
+
+func EnsureHost(context.Context, string, string, string) (HostStart, error) {
+	return HostStart{}, errors.New("runtime host startup is unavailable on this platform")
+}
 
 func ReadEndpoint(string) (Endpoint, error) {
 	return Endpoint{}, errors.New("runtime endpoint verification is unavailable on this platform")

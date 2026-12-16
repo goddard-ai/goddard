@@ -99,7 +99,7 @@ func TestFixtureProcessReconnectsStableRuntime(t *testing.T) {
 	root, migrations := prepareFixture(t)
 	connect := func() (*exec.Cmd, *websocket.Conn) {
 		t.Helper()
-		cmd, out := startFixture(t, root, migrations, hostRoot, identity.Controller)
+		cmd, out := startFixture(t, root, migrations, hostRoot, "")
 		var ready struct {
 			Address      string `json:"address"`
 			Experimental bool   `json:"experimental"`

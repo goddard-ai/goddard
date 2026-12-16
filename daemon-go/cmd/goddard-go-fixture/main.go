@@ -44,6 +44,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	defaultCWD := flags.String("default-cwd", "", "fixture default working directory")
 	projectlessRoot := flags.String("projectless-root", "", "fixture projectless workspace root")
 	runtimeRoot := flags.String("runtime-root", "", "optional isolated fixture runtime host root")
+	runtimeDiscover := flags.Bool("runtime-discover", false, "discover or launch the isolated fixture runtime host")
+	runtimeNamespace := flags.String("runtime-namespace", "goddard", "fixture runtime namespace")
+	runtimeBinary := flags.String("runtime-host-bin", "", "optional fixture runtime host binary")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -63,7 +66,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return errors.New("fixture daemon token is missing")
 	}
 	runtimeCredential := os.Getenv("GODDARD_FIXTURE_RUNTIME_CONTROLLER")
-	if *runtimeRoot != "" && runtimeCredential == "" {
+	if *runtimeDiscover && *runtimeRoot == "" {
+		return errors.New("fixture runtime discovery requires a runtime root")
+	}
+	if *runtimeRoot != "" && runtimeCredential == "" && !*runtimeDiscover {
 		return errors.New("fixture runtime controller credential is missing")
 	}
 	for _, key := range []string{"GODDARD_DAEMON_TOKEN", "GODDARD_AGENT_TOKEN", "GODDARD_TASK_ID", "GODDARD_DAEMON_ADDRESS", "GODDARD_FIXTURE_RUNTIME_CONTROLLER"} {
@@ -133,6 +139,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	hub, err := transport.NewHub()
 	if err != nil {
 		return err
+	}
+	if *runtimeDiscover {
+		host, err := runtimeipc.EnsureHost(ctx, *runtimeRoot, *runtimeNamespace, *runtimeBinary)
+		if err != nil {
+			return fmt.Errorf("fixture runtime discovery: %w", err)
+		}
+		*runtimeRoot, runtimeCredential = host.Root, host.Controller
 	}
 	var requestBackend transport.RequestBackend = catalog
 	runtimeCtx, cancelRuntime := context.WithCancel(ctx)

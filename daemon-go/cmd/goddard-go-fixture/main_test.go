@@ -104,6 +104,9 @@ func startFixture(t *testing.T, root, migrations string, runtime ...string) (*ex
 			t.Fatal("runtime requires root and credential")
 		}
 		args = append(args, "--runtime-root", runtime[0])
+		if runtime[1] == "" {
+			args = append(args, "--runtime-discover", "--runtime-namespace", "go-process-e2e")
+		}
 	}
 	var cmd *exec.Cmd
 	if binary := os.Getenv("GODDARD_GO_FIXTURE_BINARY"); binary != "" {
@@ -112,7 +115,7 @@ func startFixture(t *testing.T, root, migrations string, runtime ...string) (*ex
 		cmd = exec.Command(os.Args[0], append([]string{"-test.run=^TestFixtureHelperProcess$", "--"}, args...)...)
 	}
 	cmd.Env = append(os.Environ(), "GODDARD_FIXTURE_TEST_CHILD=1", "GODDARD_DAEMON_TOKEN=fixture-secret")
-	if len(runtime) != 0 {
+	if len(runtime) != 0 && runtime[1] != "" {
 		cmd.Env = append(cmd.Env, "GODDARD_FIXTURE_RUNTIME_CONTROLLER="+runtime[1])
 	}
 	stdout, err := cmd.StdoutPipe()
