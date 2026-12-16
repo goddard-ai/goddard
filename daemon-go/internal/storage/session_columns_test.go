@@ -87,6 +87,9 @@ func TestSessionColumnsAgreeWithRustList(t *testing.T) {
 	if _, err := dbConn.ExecContext(ctx, `INSERT INTO sessions(id,project_id,title,provider,status,created_at,updated_at,task_configuration,config_activation) VALUES(?,?,?,?,?,?,?,?,?)`, invalidID, project, "Malformed", "codex", "idle", 11, 21, invalidConfig, `{"generation":1,"generation":2,"revision":3}`); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := dbConn.ExecContext(ctx, `INSERT INTO sessions(id,project_id,title,provider,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?)`, "00000000-0000-4000-8000-000000000005", project, "Invalid provider", "unknown", "idle", 12, 22); err != nil {
+		t.Fatal(err)
+	}
 	dbConn.Close()
 	db.Close()
 	cmd := exec.Command(binary, "--bind", "127.0.0.1:0", "--parent-pid", fmt.Sprint(os.Getpid()))
@@ -153,15 +156,11 @@ func TestSessionColumnsAgreeWithRustList(t *testing.T) {
 		}
 	}
 	_, goConn := sqliteConn(t, filepath.Join(root, "app.db"))
-	rows, err := LoadSessionColumns(ctx, goConn)
-	if err != nil || len(rows) != 2 || response.Outcome.Status != "ok" || len(response.Outcome.Payload.Sessions) != 2 {
-		t.Fatalf("rows=%+v response=%+v error=%v", rows, response, err)
+	catalog, err := LoadCatalog(ctx, goConn)
+	if err != nil || len(catalog.Projects) != 1 || len(catalog.Sessions) != 2 || response.Outcome.Status != "ok" || len(response.Outcome.Payload.Sessions) != 2 {
+		t.Fatalf("catalog=%+v response=%+v error=%v", catalog, response, err)
 	}
-	for i, row := range rows {
-		projected, err := ProjectSession(row)
-		if err != nil {
-			t.Fatal(err)
-		}
+	for i, projected := range catalog.Sessions {
 		encoded, err := json.Marshal(projected)
 		if err != nil {
 			t.Fatal(err)
