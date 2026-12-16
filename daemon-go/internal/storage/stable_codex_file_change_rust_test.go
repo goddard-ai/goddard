@@ -19,6 +19,9 @@ func TestCodexFileChangeMatchesRustProjection(t *testing.T) {
 		{"native diff", `{"id":"patch","type":"fileChange","changes":[{"path":"src/file","kind":{"type":"update"},"diff":"@@ -1 +1 @@\n-old\n+new"}]}`},
 		{"escaped strings", `{"id":"patch","type":"fileChange","changes":[{"path":"unicode","type":"add","content":"\u003c\u2028\u00e9"}]}`},
 		{"literal escape", `{"id":"patch","type":"fileChange","changes":[{"path":"literal","type":"add","content":"\\u2028"}]}`},
+		{"duplicate key", `{"id":"patch","type":"fileChange","changes":[{"path":"old","kind":"add","path":"new","content":"line"}]}`},
+		{"number formatting", `{"id":"patch","type":"fileChange","changes":[{"path":"number","kind":{"type":"update","sample":1e+02},"diff":"@@\n-x\n+y"}]}`},
+		{"number boundaries", `{"id":"patch","type":"fileChange","changes":[{"path":"number","kind":{"type":"update","a":-0,"b":1e-5,"c":1e-6,"d":1e15,"e":1e16,"f":1e-320,"g":18446744073709551616},"diff":"@@\n-x\n+y"}]}`},
 		{"whole file", `{"id":"patch","type":"fileChange","changes":[{"path":"new","type":"add","content":"first\nsecond"}]}`},
 		{"structured hunk", `{"id":"patch","type":"fileChange","changes":[{"path":"file","kind":"update","oldString":"old","newString":"new","structuredPatch":[{"oldStart":4,"oldLines":2,"newStart":5,"newLines":2,"lines":[" context","-old","+new"]}]}]}`},
 	} {

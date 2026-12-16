@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
+	"strconv"
+	"strings"
 )
 
-// Preserve provider object order as Rust's serde_json preserve_order does.
-// Ambiguous duplicate keys remain fenced until their overwrite semantics are
-// represented without changing the original key position.
+// Preserve serde_json's insertion order and last-value behavior for duplicate
+// object keys. Decode the full object before rendering to keep key positions.
 func codexOrderedJSON(raw json.RawMessage) (string, error) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
@@ -21,52 +23,50 @@ func codexOrderedJSON(raw json.RawMessage) (string, error) {
 		}
 		delim, compound := tok.(json.Delim)
 		if !compound {
-			var scalar bytes.Buffer
-			enc := json.NewEncoder(&scalar)
-			enc.SetEscapeHTML(false)
-			if err := enc.Encode(tok); err != nil {
-				return err
+			if n, ok := tok.(json.Number); ok {
+				formatted, err := codexJSONNumber(string(n))
+				if err != nil {
+					return err
+				}
+				out.WriteString(formatted)
+				return nil
 			}
-			out.Write(codexJSONLineSeparators(bytes.TrimSuffix(scalar.Bytes(), []byte("\n"))))
-			return nil
+			return codexWriteJSONScalar(out, tok)
 		}
 		if delim != '{' && delim != '[' {
 			return errors.New("invalid ordered JSON")
 		}
-		out.WriteByte(byte(delim))
-		seen := map[string]bool{}
-		count := 0
+		type entry struct {
+			key   string
+			value []byte
+		}
+		var entries []entry
+		positions := map[string]int{}
 		for decoder.More() {
-			if count != 0 {
-				out.WriteByte(',')
-			}
-			out.WriteByte('\n')
-			for i := 0; i < depth+1; i++ {
-				out.WriteString("  ")
-			}
+			var key string
 			if delim == '{' {
 				token, err := decoder.Token()
 				if err != nil {
 					return err
 				}
-				key, ok := token.(string)
-				if !ok || seen[key] {
-					return errors.New("ambiguous ordered JSON")
+				var ok bool
+				key, ok = token.(string)
+				if !ok {
+					return errors.New("invalid ordered JSON")
 				}
-				seen[key] = true
-				var encoded bytes.Buffer
-				enc := json.NewEncoder(&encoded)
-				enc.SetEscapeHTML(false)
-				if err := enc.Encode(key); err != nil {
-					return err
-				}
-				out.Write(codexJSONLineSeparators(bytes.TrimSuffix(encoded.Bytes(), []byte("\n"))))
-				out.WriteString(": ")
 			}
-			if err := write(out, depth+1); err != nil {
+			var value bytes.Buffer
+			if err := write(&value, depth+1); err != nil {
 				return err
 			}
-			count++
+			if index, exists := positions[key]; delim == '{' && exists {
+				entries[index].value = value.Bytes()
+			} else {
+				if delim == '{' {
+					positions[key] = len(entries)
+				}
+				entries = append(entries, entry{key: key, value: value.Bytes()})
+			}
 		}
 		end, err := decoder.Token()
 		if err != nil {
@@ -75,7 +75,24 @@ func codexOrderedJSON(raw json.RawMessage) (string, error) {
 		if (delim == '{' && end != json.Delim('}')) || (delim == '[' && end != json.Delim(']')) {
 			return errors.New("invalid ordered JSON")
 		}
-		if count > 0 {
+		out.WriteByte(byte(delim))
+		for i, item := range entries {
+			if i > 0 {
+				out.WriteByte(',')
+			}
+			out.WriteByte('\n')
+			for j := 0; j < depth+1; j++ {
+				out.WriteString("  ")
+			}
+			if delim == '{' {
+				if err := codexWriteJSONScalar(out, item.key); err != nil {
+					return err
+				}
+				out.WriteString(": ")
+			}
+			out.Write(item.value)
+		}
+		if len(entries) > 0 {
 			out.WriteByte('\n')
 			for i := 0; i < depth; i++ {
 				out.WriteString("  ")
@@ -92,6 +109,55 @@ func codexOrderedJSON(raw json.RawMessage) (string, error) {
 		return "", errors.New("invalid ordered JSON")
 	}
 	return codexActivityText(result.String()), nil
+}
+
+func codexWriteJSONScalar(out *bytes.Buffer, value any) error {
+	var scalar bytes.Buffer
+	enc := json.NewEncoder(&scalar)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(value); err != nil {
+		return err
+	}
+	out.Write(codexJSONLineSeparators(bytes.TrimSuffix(scalar.Bytes(), []byte("\n"))))
+	return nil
+}
+
+// Match serde_json's integer and finite f64 rendering for provider metadata.
+func codexJSONNumber(number string) (string, error) {
+	if number == "-0" {
+		return "-0.0", nil
+	}
+	if !strings.ContainsAny(number, ".eE") {
+		if strings.HasPrefix(number, "-") {
+			if _, err := strconv.ParseInt(number, 10, 64); err == nil {
+				return number, nil
+			}
+		} else if _, err := strconv.ParseUint(number, 10, 64); err == nil {
+			return number, nil
+		}
+	}
+	value, err := strconv.ParseFloat(number, 64)
+	if err != nil || math.IsInf(value, 0) || math.IsNaN(value) {
+		return "", errors.New("invalid JSON number")
+	}
+	abs := math.Abs(value)
+	if abs == 0 || (abs >= 1e-5 && abs < 1e16) {
+		text := strconv.FormatFloat(value, 'f', -1, 64)
+		if !strings.Contains(text, ".") {
+			text += ".0"
+		}
+		return text, nil
+	}
+	text := strconv.FormatFloat(value, 'e', -1, 64)
+	parts := strings.SplitN(text, "e", 2)
+	exponent, err := strconv.Atoi(parts[1])
+	if err != nil {
+		return "", err
+	}
+	if exponent >= 0 {
+		return parts[0] + "e+" + strconv.Itoa(exponent), nil
+	}
+	return parts[0] + "e" + strconv.Itoa(exponent), nil
 }
 
 // Go escapes these valid JSON characters even with HTML escaping disabled;
