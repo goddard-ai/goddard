@@ -121,6 +121,10 @@ func decodeDetailFields(raw []byte) (map[string]json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
+	fields, err = normalizeDetailAuxiliary(fields)
+	if err != nil {
+		return nil, err
+	}
 	fields, err = normalizeDetailRuntime(fields)
 	if err != nil {
 		return nil, err

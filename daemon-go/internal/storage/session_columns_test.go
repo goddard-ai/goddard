@@ -365,4 +365,31 @@ func TestSessionColumnsAgreeWithRustList(t *testing.T) {
 		t.Fatalf("Rust accepted invalid cursor: %+v", invalidHydration)
 	}
 
+	invalidDetail["provider_cursor"] = nil
+	invalidDetail["workspace_move"] = map[string]any{"from": "/a", "to": "/b", "crossRepo": nil}
+	badDetail, err = json.Marshal(invalidDetail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := goConn.ExecContext(ctx, `UPDATE session_details SET data=? WHERE session_id=?`, string(badDetail), invalidID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decodeDetailFields(badDetail); err == nil {
+		t.Fatal("invalid workspace move accepted")
+	}
+	if err := ws.WriteJSON(map[string]any{"type": "request", "requestId": "00000000-0000-4000-8000-000000000098", "sessionId": invalidID, "runtimeId": id, "command": map[string]any{"type": "hydrateSession", "sessionId": invalidID}}); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if err := ws.ReadJSON(&invalidHydration); err != nil {
+			t.Fatal(err)
+		}
+		if invalidHydration.Type == "response" {
+			break
+		}
+	}
+	if invalidHydration.Outcome.Status != "error" {
+		t.Fatalf("Rust accepted invalid workspace move: %+v", invalidHydration)
+	}
+
 }
