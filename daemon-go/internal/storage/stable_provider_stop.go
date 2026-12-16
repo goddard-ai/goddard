@@ -58,6 +58,20 @@ func (a *ManagedStableAttachment) StopProviderSessionForSwitch(ctx context.Conte
 	if err := ensureSwitchCanRetireIntents(ctx, conn, a.taskID); err != nil {
 		return empty, err
 	}
+	if attachment.host == nil {
+		return empty, errors.New("runtime replay is unavailable before provider switch")
+	}
+	cursor := runtimeipc.EventCursor{SessionID: row.RuntimeSessionID, Generation: row.Generation, Applied: row.AppliedSeq}
+	page, err := attachment.host.Events(ctx, attachment.epoch, cursor, 0)
+	if err != nil {
+		return empty, err
+	}
+	if _, err = validateStablePage(*row, page); err != nil {
+		return empty, err
+	}
+	if len(page.Events) != 0 || page.HighWater != row.AppliedSeq {
+		return empty, errors.New("runtime events must be applied before switching providers")
+	}
 	ref := &runtimeipc.SessionRef{SessionID: row.RuntimeSessionID, Generation: row.Generation}
 	receipt, err := a.owner.Execute(ctx, commandID, ref, json.RawMessage(`{"op":"stopSession"}`))
 	if err != nil {
@@ -96,6 +110,32 @@ func (a *ManagedStableAttachment) StopProviderSessionForSwitch(ctx context.Conte
 	// Once termination is confirmed, no command may reuse this attachment even
 	// if a storage error leaves the durable link requiring reconciliation.
 	attachment.stopped = true
+	// A confirmed stop drains the provider's intake before recording its final
+	// requested-termination event. Retire the link only if that is the sole
+	// event produced since the durable cursor; any other event still needs replay.
+	page, err = attachment.host.Events(context.WithoutCancel(ctx), attachment.epoch, cursor, 0)
+	if err != nil {
+		return receipt, err
+	}
+	last, err := validateStablePage(*row, page)
+	if err != nil {
+		return receipt, err
+	}
+	if len(page.Events) != 1 || last != page.HighWater {
+		return receipt, errors.New("stopped runtime has events requiring reconciliation")
+	}
+	envelope, err := strictFields(page.Events[0], "event")
+	if err != nil {
+		return receipt, err
+	}
+	event, err := strictFields(envelope["event"], "kind", "reason")
+	if err != nil || jsonString(event["kind"]) != "terminated" {
+		return receipt, errors.New("stopped runtime has events requiring reconciliation")
+	}
+	reason, err := strictFields(event["reason"], "kind")
+	if err != nil || jsonString(reason["kind"]) != "requested" {
+		return receipt, errors.New("stopped runtime has events requiring reconciliation")
+	}
 	result, err := conn.ExecContext(context.WithoutCancel(ctx), `DELETE FROM stable_runtime_links WHERE session_id=? AND runtime_instance=? AND runtime_session_id=? AND generation=?`, row.SessionID, row.RuntimeInstance, row.RuntimeSessionID, int64(row.Generation))
 	if err != nil {
 		return receipt, err

@@ -11,12 +11,40 @@ import (
 )
 
 type providerStopFixture struct {
-	calls       int
-	disposition string
-	err         error
-	wrongID     bool
-	cancel      func()
-	after       func()
+	calls                       int
+	disposition                 string
+	err                         error
+	wrongID                     bool
+	cancel                      func()
+	after                       func()
+	pendingBefore, pendingAfter bool
+}
+
+func (f *providerStopFixture) Reconcile(context.Context, uint64) (json.RawMessage, error) {
+	return nil, nil
+}
+func (f *providerStopFixture) Acknowledge(context.Context, uint64, runtimeipc.EventCursor) error {
+	return nil
+}
+func (f *providerStopFixture) Events(_ context.Context, _ uint64, cursor runtimeipc.EventCursor, _ uint64) (runtimeipc.EventPage, error) {
+	event := func(seq uint64, kind string) json.RawMessage {
+		value, _ := json.Marshal(map[string]any{"runtimeInstance": "00000000-0000-4000-8000-000000000003", "sessionId": cursor.SessionID, "generation": cursor.Generation, "sequence": seq, "event": map[string]any{"kind": kind, "reason": map[string]any{"kind": "requested"}}})
+		return value
+	}
+	page := runtimeipc.EventPage{Events: []json.RawMessage{}, HighWater: cursor.Applied, RetainedFloor: 1}
+	if f.calls == 0 && f.pendingBefore {
+		page.Events = append(page.Events, event(cursor.Applied+1, "turnDelta"))
+		page.HighWater++
+	}
+	if f.calls > 0 {
+		if f.pendingAfter {
+			page.Events = append(page.Events, event(cursor.Applied+1, "turnDelta"))
+			page.HighWater++
+		}
+		page.Events = append(page.Events, event(page.HighWater+1, "terminated"))
+		page.HighWater++
+	}
+	return page, nil
 }
 
 func (f *providerStopFixture) Execute(_ context.Context, id string, ref *runtimeipc.SessionRef, action json.RawMessage) (runtimeipc.CommandReceipt, error) {
@@ -73,7 +101,7 @@ func TestStopProviderSessionRequiresConfirmedTermination(t *testing.T) {
 			live := NewLiveSessions(db)
 			manager := NewStableRuntimeManager(live, nil)
 			fixture := &providerStopFixture{disposition: test.disposition, err: test.commandErr, wrongID: test.wrongID}
-			attachment := &StableAttachment{live: live, row: row}
+			attachment := &StableAttachment{live: live, row: row, host: fixture}
 			owner := &ManagedStableAttachment{manager: manager, taskID: row.SessionID, attachment: attachment, owner: fixture}
 			manager.attachments[row.SessionID] = owner
 			if test.stale {
@@ -166,7 +194,7 @@ func TestProviderSwitchKeepsLinkWhileGoDeliveryNeedsReconciliation(t *testing.T)
 			live := NewLiveSessions(db)
 			manager := NewStableRuntimeManager(live, nil)
 			fixture := &providerStopFixture{disposition: `{"state":"terminal","outcome":{"kind":"completed"}}`}
-			attachment := &StableAttachment{live: live, row: row}
+			attachment := &StableAttachment{live: live, row: row, host: fixture}
 			owner := &ManagedStableAttachment{manager: manager, taskID: row.SessionID, attachment: attachment, owner: fixture}
 			manager.attachments[row.SessionID] = owner
 			_, err := owner.StopProviderSessionForSwitch(ctx, "00000000-0000-4000-8000-000000000004")
@@ -213,5 +241,36 @@ func TestProviderSwitchFencesUnverifiedConfiguration(t *testing.T) {
 	}
 	if err := ensureSwitchCanRetireIntents(ctx, conn, row.SessionID); err != nil {
 		t.Fatalf("verified activation rejected: %v", err)
+	}
+}
+
+func TestProviderSwitchRetainsUnappliedRuntimeEvents(t *testing.T) {
+	for _, after := range []bool{false, true} {
+		t.Run(map[bool]string{false: "before stop", true: "during stop"}[after], func(t *testing.T) {
+			ctx := context.Background()
+			db, conn := sqliteConn(t, filepath.Join(t.TempDir(), "app.db"))
+			defer db.Close()
+			defer conn.Close()
+			if _, err := ApplyMigrations(ctx, conn, repositoryMigrations(t)); err != nil {
+				t.Fatal(err)
+			}
+			row := StableLink{SessionID: "00000000-0000-4000-8000-000000000001", RuntimeSessionID: "00000000-0000-4000-8000-000000000002", RuntimeInstance: "00000000-0000-4000-8000-000000000003", Namespace: "test", Generation: 1, Status: "live"}
+			if err := SaveStableLink(ctx, conn, row); err != nil {
+				t.Fatal(err)
+			}
+			live := NewLiveSessions(db)
+			manager := NewStableRuntimeManager(live, nil)
+			fixture := &providerStopFixture{disposition: `{"state":"terminal","outcome":{"kind":"completed"}}`, pendingBefore: !after, pendingAfter: after}
+			attachment := &StableAttachment{live: live, row: row, host: fixture}
+			owner := &ManagedStableAttachment{manager: manager, taskID: row.SessionID, attachment: attachment, owner: fixture}
+			manager.attachments[row.SessionID] = owner
+			if _, err := owner.StopProviderSessionForSwitch(ctx, "00000000-0000-4000-8000-000000000004"); err == nil {
+				t.Fatal("unapplied event allowed link retirement")
+			}
+			link, err := LoadStableLink(ctx, conn, row.SessionID)
+			if err != nil || link == nil || fixture.calls != map[bool]int{false: 0, true: 1}[after] || attachment.stopped != after {
+				t.Fatalf("link=%+v calls=%d stopped=%v err=%v", link, fixture.calls, attachment.stopped, err)
+			}
+		})
 	}
 }
