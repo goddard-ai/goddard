@@ -1,0 +1,159 @@
+package storage
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"github.com/gorilla/websocket"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestLoadSessionColumnsWithoutTranscriptHydration(t *testing.T) {
+	root := t.TempDir()
+	seedProjectDatabase(t, root)
+	_, conn := sqliteConn(t, filepath.Join(root, "app.db"))
+	ctx := context.Background()
+	const id = "00000000-0000-4000-8000-000000000001"
+	const project = "67e55044-10b1-426f-9247-bb680e5fe0c8"
+	_, err := conn.ExecContext(ctx, `INSERT INTO sessions(id,project_id,title,provider,status,created_at,updated_at,auto_title,pinned_at,workspace,agent_rename_allowed,boss_managed,metadata_revision,history_generation,task_configuration) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, project, "Task", "codex", "idle", 10, 20, "Auto", 25, `{"kind":"worktree","path":"/work/task"}`, 1, 1, 3, 4, `{"type":"configuration"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A malformed detail blob remains untouched and is not needed for list reads.
+	if _, err = conn.ExecContext(ctx, `INSERT INTO session_details(session_id,data) VALUES(?,?)`, id, "invalid detail"); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := LoadSessionColumns(ctx, conn)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("rows %+v %v", rows, err)
+	}
+	row := rows[0]
+	if row.ID != id || row.ProjectID != project || row.Title != "Task" || row.Provider != "codex" || row.Status != "idle" || row.MetadataRevision != 3 || row.HistoryGeneration != 4 || !row.AgentRenameAllowed || !row.BossManaged || row.PinnedAt == nil || *row.PinnedAt != 25 || row.Workspace == nil || row.TaskConfiguration == nil {
+		t.Fatalf("row %+v", row)
+	}
+	var detail string
+	if err = conn.QueryRowContext(ctx, `SELECT data FROM session_details WHERE session_id=?`, id).Scan(&detail); err != nil || detail != "invalid detail" {
+		t.Fatalf("detail changed %q %v", detail, err)
+	}
+}
+func TestLoadSessionColumnsSkipsMalformedIdentityAndRevision(t *testing.T) {
+	root := t.TempDir()
+	seedProjectDatabase(t, root)
+	_, conn := sqliteConn(t, filepath.Join(root, "app.db"))
+	ctx := context.Background()
+	for _, item := range []struct {
+		id       string
+		revision int
+	}{{"bad", 0}, {"00000000-0000-4000-8000-000000000001", -1}} {
+		if _, err := conn.ExecContext(ctx, `INSERT INTO sessions(id,project_id,title,provider,status,created_at,updated_at,metadata_revision) VALUES(?,?,?,?,?,?,?,?)`, item.id, "67e55044-10b1-426f-9247-bb680e5fe0c8", "x", "codex", "idle", 0, 0, item.revision); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := LoadSessionColumns(ctx, conn)
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("invalid rows %+v %v", rows, err)
+	}
+}
+
+func TestSessionColumnsAgreeWithRustList(t *testing.T) {
+	binary := os.Getenv("GODDARD_COMPAT_DAEMON")
+	if binary == "" {
+		t.Skip("set GODDARD_COMPAT_DAEMON to Rust daemon executable")
+	}
+	root := t.TempDir()
+	seedProjectDatabase(t, root)
+	db, dbConn := sqliteConn(t, filepath.Join(root, "app.db"))
+	ctx := context.Background()
+	const id = "00000000-0000-4000-8000-000000000001"
+	const project = "67e55044-10b1-426f-9247-bb680e5fe0c8"
+	if _, err := dbConn.ExecContext(ctx, `INSERT INTO sessions(id,project_id,title,provider,status,created_at,updated_at,auto_title,pinned_at,metadata_revision,history_generation) VALUES(?,?,?,?,?,?,?,?,?,?,?)`, id, project, "Task", "codex", "idle", 10, 20, "Auto", 25, 3, 4); err != nil {
+		t.Fatal(err)
+	}
+	dbConn.Close()
+	db.Close()
+	cmd := exec.Command(binary, "--bind", "127.0.0.1:0", "--parent-pid", fmt.Sprint(os.Getpid()))
+	cmd.Env = []string{"HOME=" + root, "GODDARD_DATA_DIR=" + root, "GODDARD_DEV_DATA_DIR=" + root, "GODDARD_DAEMON_TOKEN=session-test-token", "PATH=" + os.Getenv("PATH")}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	ready := make(chan string, 1)
+	go func() {
+		var value struct {
+			Address string `json:"address"`
+		}
+		if json.NewDecoder(bufio.NewReader(stdout)).Decode(&value) != nil {
+			ready <- ""
+			return
+		}
+		ready <- value.Address
+	}()
+	var address string
+	select {
+	case address = <-ready:
+		if address == "" {
+			t.Fatal("daemon failed to initialize")
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("readiness timed out")
+	}
+	ws, _, err := websocket.DefaultDialer.Dial("ws://"+address+"/v1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	_ = ws.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if err := ws.WriteJSON(map[string]any{"type": "hello", "protocolVersion": 21, "token": "session-test-token", "clientId": id}); err != nil {
+		t.Fatal(err)
+	}
+	var hello map[string]any
+	if err := ws.ReadJSON(&hello); err != nil || hello["type"] != "hello" {
+		t.Fatalf("hello %v %v", hello, err)
+	}
+	if err := ws.WriteJSON(map[string]any{"type": "request", "requestId": id, "sessionId": id, "runtimeId": id, "command": map[string]any{"type": "loadTaskState"}}); err != nil {
+		t.Fatal(err)
+	}
+	var response struct {
+		Type    string `json:"type"`
+		Outcome struct {
+			Status  string `json:"status"`
+			Payload struct {
+				Sessions []struct {
+					ID, Title, Provider, Status string
+					ProjectID                   string `json:"project_id"`
+					AutoTitle                   string `json:"auto_title"`
+					PinnedAt                    uint64 `json:"pinned_at"`
+					MetadataRevision            uint64 `json:"metadata_revision"`
+					HistoryGeneration           uint64 `json:"history_generation"`
+					DetailLoaded                bool   `json:"detail_loaded"`
+				} `json:"sessions"`
+			} `json:"payload"`
+		} `json:"outcome"`
+	}
+	for {
+		if err := ws.ReadJSON(&response); err != nil {
+			t.Fatal(err)
+		}
+		if response.Type == "response" {
+			break
+		}
+	}
+	_, goConn := sqliteConn(t, filepath.Join(root, "app.db"))
+	rows, err := LoadSessionColumns(ctx, goConn)
+	if err != nil || len(rows) != 1 || response.Outcome.Status != "ok" || len(response.Outcome.Payload.Sessions) != 1 {
+		t.Fatalf("rows=%+v response=%+v error=%v", rows, response, err)
+	}
+	got, want := rows[0], response.Outcome.Payload.Sessions[0]
+	if got.ID != want.ID || got.ProjectID != want.ProjectID || got.Title != want.Title || got.Provider != want.Provider || got.Status != want.Status || got.AutoTitle == nil || *got.AutoTitle != want.AutoTitle || got.PinnedAt == nil || *got.PinnedAt != want.PinnedAt || got.MetadataRevision != want.MetadataRevision || got.HistoryGeneration != want.HistoryGeneration || want.DetailLoaded {
+		t.Fatalf("Go %+v Rust %+v", got, want)
+	}
+}
