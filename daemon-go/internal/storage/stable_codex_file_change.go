@@ -68,10 +68,7 @@ func codexFileChangeActivity(raw json.RawMessage, complete bool) (map[string]any
 		for key := range change {
 			switch key {
 			case "path", "kind", "type", "diff", "unifiedDiff", "unified_diff", "content", "structuredPatch", "structured_patch":
-			case "oldString", "old_string", "oldStr", "old_str", "oldText", "old_text", "oldContent", "old_content", "oldSource", "old_source", "newString", "new_string", "newStr", "new_str", "newText", "new_text", "newContent", "new_content", "newSource", "new_source":
-				if len(hunks) == 0 && change[key] != nil {
-					return nil, errors.New("unsupported Codex file change entry metadata")
-				}
+			case "oldString", "old_string", "oldStr", "old_str", "oldText", "old_text", "oldContent", "old_content", "oldSource", "old_source", "newString", "new_string", "newStr", "new_str", "newText", "new_text", "newContent", "new_content", "newSource", "new_source", "edits":
 			default:
 				return nil, errors.New("unsupported Codex file change entry metadata")
 			}
@@ -123,19 +120,28 @@ func codexFileChangeActivity(raw json.RawMessage, complete bool) (map[string]any
 				}
 			}
 		}
-		diffStatus := changeStatus
-		if !found {
-			if diff, found = change["content"].(string); found {
-				diffStatus = "added"
-			}
-		}
+		old, oldOK := firstString(change, "oldString", "old_string", "oldStr", "old_str", "oldText", "old_text", "oldContent", "old_content", "oldSource", "old_source")
+		newText, newOK := firstString(change, "newString", "new_string", "newStr", "new_str", "newText", "new_text", "newContent", "new_content", "newSource", "new_source")
+		edits, editsOK := change["edits"].([]any)
 		var body string
 		var additions, deletions uint64
 		var present bool
 		if len(hunks) > 0 {
 			body, additions, deletions, present = codexStructuredPatch(hunks)
 		} else if found {
-			body, additions, deletions, present = codexFileDiff(diff, diffStatus)
+			body, additions, deletions, present = codexFileDiff(diff, changeStatus)
+		} else if oldOK && newOK {
+			body, additions, deletions, present, err = codexReplacementDiff(old, newText)
+			if err != nil {
+				return nil, err
+			}
+		} else if editsOK {
+			body, additions, deletions, present, err = codexEditsDiff(edits)
+			if err != nil {
+				return nil, err
+			}
+		} else if content, ok := change["content"].(string); ok {
+			body, additions, deletions, present = codexFileDiff(content, "added")
 		}
 		if present {
 			row["diff"], row["additions"], row["deletions"] = body, additions, deletions

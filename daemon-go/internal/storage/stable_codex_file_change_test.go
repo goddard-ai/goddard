@@ -29,7 +29,7 @@ func TestCodexFileChangeProjection(t *testing.T) {
 	if !strings.Contains(activity["arguments"].(string), `"src/app.rs"`) {
 		t.Fatalf("arguments lost: %+v", activity)
 	}
-	if _, err = codexFileChangeActivity(json.RawMessage(`{"type":"fileChange","changes":[{"path":"x","edits":[]}]}`), true); err == nil {
+	if _, err = codexFileChangeActivity(json.RawMessage(`{"type":"fileChange","changes":[{"path":"x","unrecognized_metadata":[]}]}`), true); err == nil {
 		t.Fatal("unsupported diff metadata was accepted")
 	}
 }
@@ -64,9 +64,6 @@ func TestCodexStructuredPatchProjection(t *testing.T) {
 	if row["diff"] != "@@ -4,2 +5,2 @@\n context\n-old\n+new\n" || row["additions"] != uint64(1) || row["deletions"] != uint64(1) {
 		t.Fatalf("unexpected patch: %+v", row)
 	}
-	if _, err := codexFileChangeActivity(json.RawMessage(`{"type":"fileChange","changes":[{"path":"x","oldString":"before","newString":"after","structuredPatch":[]}]}`), true); err == nil {
-		t.Fatal("unimplemented replacement diff accepted")
-	}
 }
 
 func TestCodexStructuredPatchCountsPastDisplayLimit(t *testing.T) {
@@ -90,5 +87,15 @@ func TestStructuredPatchReplaysIntoTranscript(t *testing.T) {
 	_, session, _, err := ProjectStablePage(SessionColumns{Provider: "codex"}, session, events, 5, 5000, func() (string, error) { return "00000000-0000-4000-8000-000000000002", nil }, state)
 	if err != nil || !strings.Contains(string(session["transcript_blocks"]), `@@ -7,2 +1,2 @@\n-old\n+new\n`) {
 		t.Fatalf("structured patch transcript was not projected: %v", err)
+	}
+}
+
+func TestCodexReplacementFencesAmbiguityAndExcessiveWork(t *testing.T) {
+	if _, _, _, _, err := codexReplacementDiff("a\nb", "b\na"); err == nil {
+		t.Fatal("ambiguous alignment accepted")
+	}
+	large := strings.Repeat("line\n", 1001)
+	if _, _, _, _, err := codexReplacementDiff(large, strings.Repeat("other\n", 1001)); err == nil {
+		t.Fatal("oversized diff accepted")
 	}
 }
