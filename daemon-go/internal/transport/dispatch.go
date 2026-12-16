@@ -1,0 +1,111 @@
+package transport
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+)
+
+// Request contains a decoded wire request. Command must be validated by the
+// backend against its full command schema before it performs side effects.
+type Request struct {
+	RequestID string
+	SessionID string
+	RuntimeID string
+	Command   json.RawMessage
+}
+
+// RequestBackend validates and executes commands and returns a serialized
+// ResponseOutcome. The agent argument is empty for ordinary clients.
+type RequestBackend interface {
+	Handle(context.Context, Request, string) (json.RawMessage, error)
+}
+
+// Dispatcher implements shared execution policy; worker admission, ordering,
+// cancellation and socket queues are not implemented here.
+type Dispatcher struct {
+	Hub     *Hub
+	Cache   *ResponseCache
+	Backend RequestBackend
+}
+type DispatchResult struct {
+	Outcome  json.RawMessage
+	Respond  bool
+	Executed bool
+}
+
+func isAgentCommand(kind string) bool {
+	switch kind {
+	case "boss", "agentCreateSession", "agentPrompt", "agentWireframe", "wireframeComments", "agentRenameSelf", "agentScratch", "agentProposeArchive", "agentMergeSubmit", "agentReadSession", "agentSearchSessions", "agentHistorySearch", "agentProjectMap", "agentAsk", "agentResources", "agentListModels", "agentComputerUse", "agentComputerUseRun", "agentComputerUseReset", "upsertCustomCommand", "removeCustomCommand", "listCustomCommands":
+		return true
+	default:
+		return false
+	}
+}
+
+// Dispatch checks the agent scope before consulting the shared response cache.
+// Only completed results are cached; concurrent duplicates can both execute.
+func (d *Dispatcher) Dispatch(ctx context.Context, request Request, admission Admission) (DispatchResult, error) {
+	if d.Hub == nil || d.Cache == nil || d.Backend == nil {
+		return DispatchResult{}, errors.New("dispatcher is not initialized")
+	}
+	var command map[string]json.RawMessage
+	if json.Unmarshal(request.Command, &command) != nil || command == nil {
+		return DispatchResult{}, errors.New("invalid command")
+	}
+	kind, err := stringField(command, "type")
+	if err != nil {
+		return DispatchResult{}, err
+	}
+	notification := request.RequestID == nilRequestID
+	if admission.AgentTask != "" && !isAgentCommand(kind) {
+		raw := json.RawMessage(`{"status":"error","error":{"message":"an agent credential may only run agent commands"}}`)
+		return DispatchResult{Outcome: raw, Respond: !notification}, nil
+	}
+	exposure := kind == "setDaemonExposure"
+	if exposure && !admission.Primary {
+		raw := json.RawMessage(`{"status":"error","error":{"message":"daemon exposure requires the primary authentication token"}}`)
+		return DispatchResult{Outcome: raw, Respond: !notification}, nil
+	}
+	if !notification && !exposure {
+		if cached, ok := d.Cache.Lookup(request.RequestID); ok {
+			return DispatchResult{Outcome: cached, Respond: true}, nil
+		}
+	}
+	starts := kind == "start" || kind == "openTerminal" || kind == "openCommandTerminal"
+	if starts {
+		d.Hub.BeginRuntime(request.SessionID, request.RuntimeID)
+	}
+	outcome, err := d.Backend.Handle(ctx, request, admission.AgentTask)
+	if err != nil {
+		outcome, _ = json.Marshal(map[string]any{"status": "error", "error": map[string]string{"message": err.Error()}})
+	}
+	var envelope struct {
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(outcome, &envelope); err != nil || (envelope.Status != "ok" && envelope.Status != "error") {
+		if starts {
+			d.Hub.EndRuntime(request.SessionID, &request.RuntimeID)
+		}
+		return DispatchResult{}, errors.New("backend returned an invalid response outcome")
+	}
+	if !notification && !exposure {
+		if err := d.Cache.Store(request.RequestID, outcome); err != nil {
+			if starts {
+				d.Hub.EndRuntime(request.SessionID, &request.RuntimeID)
+			}
+			return DispatchResult{}, err
+		}
+	}
+	if envelope.Status == "ok" {
+		switch kind {
+		case "respond", "respondUserInput", "clarifyUserInput", "cancelUserInput":
+			if id, err := stringField(command, "requestId"); err == nil {
+				d.Hub.ResolveAttention(request.SessionID, id)
+			}
+		}
+	} else if starts {
+		d.Hub.EndRuntime(request.SessionID, &request.RuntimeID)
+	}
+	return DispatchResult{Outcome: append(json.RawMessage(nil), outcome...), Respond: !notification, Executed: true}, nil
+}
