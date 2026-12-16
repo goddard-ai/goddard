@@ -50,6 +50,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	runtimeNamespace := flags.String("runtime-namespace", "goddard", "fixture runtime namespace")
 	runtimeBinary := flags.String("runtime-host-bin", "", "optional fixture runtime host binary")
 	draftsEnabled := flags.Bool("composer-drafts-enabled", true, "enable the fixture composer drafts experiment")
+	partialSettings := flags.Bool("partial-settings", false, "enable the isolated partial settings service")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -170,7 +171,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	attachments := &backend.AttachmentBackend{Store: storage.NewAttachmentStore(root), Fallback: scratch}
 	blobs := &backend.BlobBackend{Store: storage.NewBlobStore(root), Sweep: func(ctx context.Context) { _ = storage.SweepAssets(ctx, db, root, time.Now()) }, Fallback: attachments}
 	drafts := &backend.ComposerDraftBackend{Store: storage.NewComposerDraftStore(root), Enabled: func(context.Context) bool { return *draftsEnabled }, Fallback: blobs}
-	stableBackend := &backend.StableRuntimeBackend{Hub: hub, Sessions: live, Scratch: scratchStore, Plans: planStore, Projectless: projectlessStore, Fallback: drafts}
+	var fallback transport.RequestBackend = drafts
+	if *partialSettings {
+		owner, err := storage.OpenPartialSettingsOwner(ctx, filepath.Join(root, "settings.json"), nil, storage.PartialDaemonSettingsCodec{Development: true}, storage.NewFileOnlySecretStore(root), nil)
+		if err != nil {
+			return fmt.Errorf("fixture settings: %w", err)
+		}
+		fallback = &backend.CustomCommandBackend{Owner: owner, Hub: hub, Managed: func(context.Context, string) (bool, error) { return false, nil }, Fallback: fallback}
+	}
+	stableBackend := &backend.StableRuntimeBackend{Hub: hub, Sessions: live, Scratch: scratchStore, Plans: planStore, Projectless: projectlessStore, Fallback: fallback}
 	metadata.Retire = stableBackend.RetireRuntimeSet
 	metadata.SaveGate = stableBackend.WithTaskStateSave
 	metadata.SwitchGate = stableBackend.WithProviderSwitch

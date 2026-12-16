@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
@@ -30,7 +31,8 @@ type SequencedEvent struct {
 type HubMessage struct {
 	Type string
 	SequencedEvent
-	Revoked bool
+	Revoked  bool
+	Settings json.RawMessage
 }
 
 func (m HubMessage) MarshalJSON() ([]byte, error) {
@@ -40,6 +42,11 @@ func (m HubMessage) MarshalJSON() ([]byte, error) {
 			Type string `json:"type"`
 			SequencedEvent
 		}{m.Type, m.SequencedEvent})
+	case "settingsChanged":
+		return json.Marshal(struct {
+			Type     string          `json:"type"`
+			Settings json.RawMessage `json:"settings"`
+		}{m.Type, m.Settings})
 	case "friendSessionClosed":
 		return json.Marshal(struct {
 			Type      string `json:"type"`
@@ -110,6 +117,31 @@ func (h *Hub) BeginRuntime(session, runtime string) {
 	h.active[session] = runtime
 	delete(h.external, session)
 	h.clearSession(session)
+}
+
+// BroadcastSettingsChanged sends a validated settings snapshot to all normal
+// subscribers except the source. Session-filtered friend feeds receive events
+// only, and a full queue kicks its subscriber just like other hub messages.
+func (h *Hub) BroadcastSettingsChanged(settings json.RawMessage, source *Subscription) error {
+	settings = bytes.TrimSpace(settings)
+	if !json.Valid(settings) || len(settings) == 0 || settings[0] != '{' {
+		return errors.New("invalid settings snapshot")
+	}
+	payload := append(json.RawMessage(nil), settings...)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for id, sub := range h.subscribers {
+		if sub.filter != "" || (source != nil && source.owner == h && source.id == id) {
+			continue
+		}
+		select {
+		case sub.messages <- HubMessage{Type: "settingsChanged", Settings: append(json.RawMessage(nil), payload...)}:
+		default:
+			h.removeSubscriber(id)
+			close(sub.kicked)
+		}
+	}
+	return nil
 }
 
 // FriendSessionClosed retires the borrowed runtime and broadcasts its reason

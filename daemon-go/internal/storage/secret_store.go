@@ -26,6 +26,12 @@ func NewSecretStore(dataDir string) *SecretStore {
 	return &SecretStore{dir: filepath.Join(dataDir, "secrets"), keychain: platformSecretKeychain()}
 }
 
+// NewFileOnlySecretStore confines isolated fixtures to their own data root.
+// Production must use NewSecretStore so it can share the platform Keychain.
+func NewFileOnlySecretStore(dataDir string) *SecretStore {
+	return &SecretStore{dir: filepath.Join(dataDir, "secrets")}
+}
+
 func (s *SecretStore) path(key string) (string, error) {
 	if s == nil || key == "" || !utf8.ValidString(key) || key == "." || key == ".." || strings.ContainsAny(key, "/\\\x00") {
 		return "", errors.New("invalid credential key")
