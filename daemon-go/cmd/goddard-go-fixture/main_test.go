@@ -100,12 +100,15 @@ func startFixture(t *testing.T, root, migrations string, runtime ...string) (*ex
 	t.Helper()
 	args := []string{"--fixture-dir", root, "--migration-dir", migrations, "--default-cwd", "/fixture"}
 	if len(runtime) != 0 {
-		if len(runtime) != 2 {
-			t.Fatal("runtime requires root and credential")
+		if len(runtime) != 2 && len(runtime) != 3 {
+			t.Fatal("runtime requires root and credential, with an optional host binary")
 		}
 		args = append(args, "--runtime-root", runtime[0])
 		if runtime[1] == "" {
 			args = append(args, "--runtime-discover", "--runtime-namespace", "go-process-e2e")
+			if len(runtime) == 3 {
+				args = append(args, "--runtime-host-bin", runtime[2])
+			}
 		}
 	}
 	var cmd *exec.Cmd

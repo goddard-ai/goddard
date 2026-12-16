@@ -20,8 +20,8 @@ import (
 )
 
 // HostStart identifies a verified host and its controller credential. Spawned
-// is non-nil only when this call launched a process; it is not owned by the
-// daemon's lifetime and must survive an ordinary daemon shutdown.
+// is the launcher process, which may exit after starting a separate host. The
+// host itself is not owned by the daemon's lifetime and must survive shutdown.
 type HostStart struct {
 	Root       string
 	Controller string
@@ -33,8 +33,9 @@ var hostStartMu sync.Mutex
 
 // EnsureHost uses the emergency route to probe without acquiring a controller
 // epoch. If no host answers, it starts one and waits for authenticated
-// readiness. An error can still return Spawned: a timed-out host may be live,
-// and terminating it without reconciliation would destroy provider state.
+// readiness. An error can still return Spawned: a timed-out launcher may have
+// started a live host, and terminating it without reconciliation would destroy
+// provider state.
 func EnsureHost(ctx context.Context, root, namespace, binary string) (HostStart, error) {
 	var result HostStart
 	if root == "" || namespace == "" {
