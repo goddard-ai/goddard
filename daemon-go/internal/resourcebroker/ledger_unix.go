@@ -20,11 +20,11 @@ type lockedLedger struct {
 	policy resourcePolicy
 }
 
-func openLedger(root string) (_ *lockedLedger, err error) {
+func lockFile(root, name string) (_ *os.File, err error) {
 	if err = os.MkdirAll(root, 0700); err != nil {
 		return nil, err
 	}
-	lock, err := os.OpenFile(filepath.Join(root, "authority.lock"), os.O_CREATE|os.O_RDWR, 0700)
+	lock, err := os.OpenFile(filepath.Join(root, name), os.O_CREATE|os.O_RDWR, 0700)
 	if err != nil {
 		return nil, err
 	}
@@ -45,6 +45,19 @@ func openLedger(root string) (_ *lockedLedger, err error) {
 	if err != nil {
 		return nil, err
 	}
+	return lock, nil
+}
+
+func openLedger(root string) (_ *lockedLedger, err error) {
+	lock, err := lockFile(root, "authority.lock")
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			_ = lock.Close()
+		}
+	}()
 	ledger := &lockedLedger{root: root, lock: lock}
 	data, err := os.ReadFile(filepath.Join(root, "state.json"))
 	if errors.Is(err, os.ErrNotExist) {
