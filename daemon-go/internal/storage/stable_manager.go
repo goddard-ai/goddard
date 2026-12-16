@@ -155,6 +155,7 @@ func (m *StableRuntimeManager) reattachLocked(ctx context.Context, id, root, cre
 	}
 	var prepared *runtimeipc.AgentProvisioning
 	var agentEvidence *runtimeipc.AgentIngressEvidence
+	var reconciledReservations []string
 	if opts != nil && opts.AgentLaunch != nil {
 		if !opts.Agent || (stopIntent != nil && agentStop == nil) {
 			_ = stream.Close()
@@ -176,6 +177,16 @@ func (m *StableRuntimeManager) reattachLocked(ctx context.Context, id, root, cre
 				_ = stream.Close()
 				return nil, e
 			}
+			if opts.AgentLaunch.ReconcileClaims != nil {
+				reconciledReservations, e = opts.AgentLaunch.ReconcileClaims(ctx, stream, owner.Grant().Epoch, root, id, sref, p, true)
+				if e == nil {
+					evidence, e = runtimeipc.WithReconciledAgentReservations(evidence, reconciledReservations)
+				}
+				if e != nil {
+					_ = stream.Close()
+					return nil, errors.New("original agent ingress authority requires reconciliation")
+				}
+			}
 			agentEvidence = &evidence
 		}
 	}
@@ -186,11 +197,17 @@ func (m *StableRuntimeManager) reattachLocked(ctx context.Context, id, root, cre
 	}
 	if prepared != nil && !stopCompleted {
 		sref := runtimeipc.SessionRef{SessionID: row.RuntimeSessionID, Generation: row.Generation}
-		if err = runtimeipc.ProvisionAgentIngress(ctx, stream, owner.Grant().Epoch, root, id, sref, *prepared, nil, true); err != nil {
+		if opts.AgentLaunch.ReconcileClaims == nil {
+			err = runtimeipc.ProvisionAgentIngress(ctx, stream, owner.Grant().Epoch, root, id, sref, *prepared, nil, true)
+		}
+		if err != nil {
 			_ = stream.Close()
 			return nil, errors.New("original agent ingress authority requires reconciliation")
 		}
 		confirmed, e := runtimeipc.AgentEvidence(root, id, sref, *prepared)
+		if e == nil && opts.AgentLaunch.ReconcileClaims != nil {
+			confirmed, e = runtimeipc.WithReconciledAgentReservations(confirmed, reconciledReservations)
+		}
 		if e != nil || confirmed != *agentEvidence {
 			_ = stream.Close()
 			return nil, errors.New("agent ingress evidence changed during attachment")

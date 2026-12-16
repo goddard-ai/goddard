@@ -106,15 +106,23 @@ func TestStableIngressCLIThroughGoScratch(t *testing.T) {
 	manager := storage.NewStableRuntimeManager(live, registry)
 	const runtime = "10000000-0000-4000-8000-000000000001"
 	agentDir := filepath.Join(t.TempDir(), "agent")
-	opts := storage.StableAdmissionOptions{Provider: "codex", Mode: "ask", CWD: t.TempDir(), Binary: "/fixture/codex", Agent: true, AgentLaunch: &storage.StableAgentLaunch{HelperPath: agentBinary, DescriptorDir: agentDir, DeveloperInstructions: "Use goddard-agent for scoped commands."}}
+	broker, err := resourcebroker.New(filepath.Join(t.TempDir(), "broker"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const inheritedID = "10000000-0000-4000-8000-000000000020"
+	if _, err = broker.Operate(fixtureID, "", resourcebroker.Operation{Action: "acquire", ID: inheritedID, Resources: resourcebroker.ResourceSet{NativeBuilds: 1}, Purpose: "inherited", HolderPID: uint32(os.Getpid()), WaitSeconds: 60}); err != nil {
+		t.Fatal(err)
+	}
+	opts := storage.StableAdmissionOptions{Provider: "codex", Mode: "ask", CWD: t.TempDir(), Binary: "/fixture/codex", Agent: true, AgentLaunch: &storage.StableAgentLaunch{HelperPath: agentBinary, DescriptorDir: agentDir, DeveloperInstructions: "Use goddard-agent for scoped commands.", ReconcileClaims: storage.BrokerAgentClaims(broker)}}
 	attachment, err := manager.Admit(ctx, fixtureID, runtime, root, identity.Controller, runtimeipc.CurrentHello(), opts, 1)
 	if err != nil {
 		t.Fatalf("managed admission: %v", err)
 	}
 	defer attachment.Close()
-	broker, err := resourcebroker.New(filepath.Join(t.TempDir(), "broker"))
-	if err != nil {
-		t.Fatal(err)
+	inherited, err := broker.Operate(fixtureID, "", resourcebroker.Operation{Action: "lease_status", ID: inheritedID})
+	if err != nil || len(inherited.Reservations) != 1 || inherited.Reservations[0].OwnerPID == nil || *inherited.Reservations[0].OwnerPID != uint32(host.Process.Pid) {
+		t.Fatalf("inherited resource was not anchored: %+v %v", inherited, err)
 	}
 	if err = attachment.EnableFreshResourceOwner(ctx, broker, uint32(host.Process.Pid)); err != nil {
 		t.Fatalf("fresh resource owner: %v", err)
@@ -138,7 +146,8 @@ func TestStableIngressCLIThroughGoScratch(t *testing.T) {
 	session := runtimeipc.SessionRef{SessionID: runtime, Generation: 1}
 	var hostInventory struct {
 		Sessions []struct {
-			Session runtimeipc.SessionRef `json:"session"`
+			Claims  []runtimeipc.ResourceClaim `json:"claims"`
+			Session runtimeipc.SessionRef      `json:"session"`
 			Launch  struct {
 				Agent struct {
 					Env    map[string]string `json:"env"`
@@ -150,6 +159,15 @@ func TestStableIngressCLIThroughGoScratch(t *testing.T) {
 	}
 	if json.Unmarshal(inventory, &hostInventory) != nil || len(hostInventory.Sessions) != 1 {
 		t.Fatal("invalid admitted launch inventory")
+	}
+	var claim struct {
+		Reservations []string `json:"reservations"`
+	}
+	if len(hostInventory.Sessions[0].Claims) != 1 || json.Unmarshal(hostInventory.Sessions[0].Claims[0].Detail, &claim) != nil || len(claim.Reservations) != 1 || claim.Reservations[0] != inheritedID {
+		t.Fatal("admission did not publish the verified inherited reservation")
+	}
+	if _, err = broker.Operate(fixtureID, "", resourcebroker.Operation{Action: "release", ID: inheritedID}); err != nil {
+		t.Fatal(err)
 	}
 	launch := hostInventory.Sessions[0].Launch
 	if hostInventory.Sessions[0].Session != session || launch.Agent.Env["GODDARD_TASK_ID"] != fixtureID || launch.Agent.Env["GODDARD_RUNTIME_INGRESS"] != filepath.Join(agentDir, "ingress.json") || launch.Agent.CLIDir == "" || launch.DeveloperInstructions == "" || len(launch.Agent.Env) != 2 {

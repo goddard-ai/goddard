@@ -28,7 +28,12 @@ type StableAdmissionOptions struct {
 // anchoring and product-surface instructions remain the owning daemon's duties.
 type StableAgentLaunch struct {
 	HelperPath, DescriptorDir, ParentTask, DeveloperInstructions string
+	// ReconcileClaims is supplied by the daemon that owns the resource broker.
+	// It must verify and reanchor reservations before returning their identities.
+	ReconcileClaims StableAgentClaims
 }
+
+type StableAgentClaims func(context.Context, *runtimeipc.Client, uint64, string, string, runtimeipc.SessionRef, runtimeipc.AgentProvisioning, bool) ([]string, error)
 
 func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.RawMessage, columns SessionColumns) (json.RawMessage, error) {
 	if opts.Provider != columns.Provider || opts.Mode != jsonString(session["runtime_mode"]) || (opts.ValidateConfiguration && (!sameOptionalString(opts.Model, columns.Model) || !sameOptionalString(opts.ReasoningEffort, columns.ReasoningEffort))) {
@@ -273,10 +278,18 @@ func (m *StableRuntimeManager) admitLocked(ctx context.Context, id, attempt, roo
 		stream, e := owner.OpenStream(ctx)
 		if e == nil {
 			sref := runtimeipc.SessionRef{SessionID: attempt, Generation: 1}
-			e = runtimeipc.ProvisionAgentIngress(ctx, stream, owner.Grant().Epoch, root, id, sref, *opts.agentPrepared, nil, false)
+			var reservations []string
+			if opts.AgentLaunch.ReconcileClaims != nil {
+				reservations, e = opts.AgentLaunch.ReconcileClaims(ctx, stream, owner.Grant().Epoch, root, id, sref, *opts.agentPrepared, false)
+			} else {
+				e = runtimeipc.ProvisionAgentIngress(ctx, stream, owner.Grant().Epoch, root, id, sref, *opts.agentPrepared, nil, false)
+			}
 			if e == nil {
 				var evidence runtimeipc.AgentIngressEvidence
 				evidence, e = runtimeipc.AgentEvidence(root, id, sref, *opts.agentPrepared)
+				if e == nil && opts.AgentLaunch.ReconcileClaims != nil {
+					evidence, e = runtimeipc.WithReconciledAgentReservations(evidence, reservations)
+				}
 				if e == nil {
 					agentEvidence = &evidence
 				}
