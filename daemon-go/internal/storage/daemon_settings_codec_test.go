@@ -65,7 +65,7 @@ func TestPartialSettingsCodecPreservesUnknownAndRejectsUnsupported(t *testing.T)
 	if string(fields["disabled_providers"]) != `["openCode","codex"]` || string(fields["provider_binary_overrides"]) != `{"openCode":"/custom"}` || string(fields["auto_prompts"]) != `[]` || string(fields["employee_chat_search_days"]) != "0" || len(fields["future_setting"]) == 0 || fields["theme"] != nil || fields["project_map_enabled"] != nil {
 		t.Fatal("settings were not normalized as expected")
 	}
-	for _, data := range []string{`{"custom_commands":[{}]}`, `{"inference":{"typeSafe":{"apiKey":"fixture"}}}`, `{"eval":{"provider":"typeSafe"}}`, `{"route_classes":{"general":{}}}`} {
+	for _, data := range []string{`{"custom_commands":[{}]}`, `{"inference":{"typeSafe":{"apiKey":"fixture"}}}`, `{"route_classes":{"general":{}}}`} {
 		if _, _, err = codec.Decode([]byte(data)); !errors.Is(err, ErrSettingsUnsupported) {
 			t.Fatalf("unsupported document: %v", err)
 		}
@@ -80,7 +80,7 @@ func TestPartialSettingsCodecPreservesUnknownAndRejectsUnsupported(t *testing.T)
 func TestUnsupportedSettingsNeverQuarantineOrReplace(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "settings.json")
-	unsupported := []byte(`{"inference":{"typeSafe":{"credentialConfigured":true}}}`)
+	unsupported := []byte(`{"inference":{"typeSafe":{"apiKey":"synthetic-input"}}}`)
 	if err := os.WriteFile(path, unsupported, 0600); err != nil {
 		t.Fatal(err)
 	}
