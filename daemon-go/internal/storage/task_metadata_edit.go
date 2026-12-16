@@ -10,9 +10,12 @@ import (
 // TaskMetadataEdit is a decoded user-owned metadata change. Applying it does
 // not validate daemon authorization, task lifecycle, revision or persistence.
 type TaskMetadataEdit struct {
-	Kind   string
+	kind   string
 	values map[string]any
 }
+
+// Kind returns the wire variant of the decoded edit.
+func (e TaskMetadataEdit) Kind() string { return e.kind }
 
 // DecodeTaskMetadataEdit decodes all current Rust TaskMetadataEdit variants.
 // Unknown fields are ignored, duplicate known fields and invalid values fail.
@@ -125,7 +128,7 @@ func DecodeTaskMetadataEdit(raw json.RawMessage) (TaskMetadataEdit, error) {
 			values["route_decision"] = decoded
 		}
 	}
-	return TaskMetadataEdit{Kind: kind, values: values}, nil
+	return TaskMetadataEdit{kind: kind, values: values}, nil
 }
 
 // ApplyTaskMetadataEdit copies the session and applies the decoded field edit.
@@ -137,7 +140,7 @@ func ApplyTaskMetadataEdit(session map[string]json.RawMessage, edit TaskMetadata
 	}
 	result := cloneSession(session)
 	for key, value := range edit.values {
-		if edit.Kind == "rename" && key == "title" {
+		if edit.kind == "rename" && key == "title" {
 			value = strings.TrimSpace(value.(string))
 		}
 		encoded, err := json.Marshal(value)
@@ -146,7 +149,7 @@ func ApplyTaskMetadataEdit(session map[string]json.RawMessage, edit TaskMetadata
 		}
 		result[key] = encoded
 	}
-	if edit.Kind == "rename" {
+	if edit.kind == "rename" {
 		result["agent_rename_allowed"] = json.RawMessage("false")
 	}
 	return result, nil

@@ -619,6 +619,7 @@ func compareMetadataEditsWithRust(t *testing.T, client *websocket.Conn, session 
 			t.Fatalf("edit %s: %+v", tc.edit, outcome)
 		}
 		got := sessions[0].(map[string]any)
+		session = got
 		for _, key := range tc.fields {
 			var value any
 			if err := json.Unmarshal(expected[key], &value); err != nil {
@@ -632,6 +633,97 @@ func compareMetadataEditsWithRust(t *testing.T, client *websocket.Conn, session 
 			}
 		}
 	}
+	batch := []string{`{"type":"rename","title":" Batch name "}`, `{"type":"placement","dormant_at":1,"pinned_at":null}`}
+	wireUpdates := make([]any, 0, len(batch))
+	updates := make([]storage.TaskMetadataUpdate, 0, len(batch))
+	for _, raw := range batch {
+		edit, err := storage.DecodeTaskMetadataEdit(json.RawMessage(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		updates = append(updates, storage.TaskMetadataUpdate{SessionID: fixtureID, Edit: edit})
+		wireUpdates = append(wireUpdates, map[string]any{"session_id": fixtureID, "edit": json.RawMessage(raw)})
+	}
+	id := "00000000-0000-4000-8005-000000000099"
+	if err := client.WriteJSON(map[string]any{"type": "request", "requestId": id, "sessionId": fixtureID, "runtimeId": fixtureID, "command": map[string]any{"type": "updateTaskMetadata", "updates": wireUpdates}}); err != nil {
+		t.Fatal(err)
+	}
+	var outcome map[string]any
+	for {
+		var message map[string]any
+		if err := client.ReadJSON(&message); err != nil {
+			t.Fatal(err)
+		}
+		if message["type"] == "response" && message["requestId"] == id {
+			outcome = message["outcome"].(map[string]any)
+			break
+		}
+	}
+	if outcome["status"] != "ok" {
+		t.Fatalf("batch outcome: %+v", outcome)
+	}
+	replies := outcome["payload"].(map[string]any)["sessions"].([]any)
+	if len(replies) != 2 || !reflect.DeepEqual(replies[0], replies[1]) {
+		t.Fatalf("batch replies: %+v", replies)
+	}
+	got := replies[0].(map[string]any)
+	encoded, _ = json.Marshal(session)
+	var original map[string]json.RawMessage
+	if err := json.Unmarshal(encoded, &original); err != nil {
+		t.Fatal(err)
+	}
+	now := uint64(got["updated_at"].(float64))
+	plan, err := storage.PlanTaskMetadataBatch(storage.TaskMetadataContext{Sessions: []map[string]json.RawMessage{original}, Now: func() uint64 { return now }}, updates)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.SavedIDs) != 2 || len(plan.Sessions) != 1 {
+		t.Fatalf("batch plan: %+v", plan)
+	}
+	for _, key := range []string{"title", "metadata_revision", "updated_at", "dormant_at", "pinned_at"} {
+		var value any
+		if err := json.Unmarshal(plan.Sessions[0][key], &value); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(value, got[key]) {
+			t.Fatalf("batch field %s: Rust=%v Go=%v", key, got[key], value)
+		}
+	}
+	badEdits := []string{`{"type":"rename","title":"must not commit"}`, `{"type":"rename","title":"  "}`}
+	wireBad := make([]any, 0, len(badEdits))
+	plannedBad := make([]storage.TaskMetadataUpdate, 0, len(badEdits))
+	for _, raw := range badEdits {
+		edit, err := storage.DecodeTaskMetadataEdit(json.RawMessage(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		plannedBad = append(plannedBad, storage.TaskMetadataUpdate{SessionID: fixtureID, Edit: edit})
+		wireBad = append(wireBad, map[string]any{"session_id": fixtureID, "edit": json.RawMessage(raw)})
+	}
+	if _, err := storage.PlanTaskMetadataBatch(storage.TaskMetadataContext{Sessions: plan.Sessions, Now: func() uint64 { return now }}, plannedBad); err == nil {
+		t.Fatal("planner accepted invalid batch")
+	}
+	badID := "00000000-0000-4000-8005-000000000100"
+	if err := client.WriteJSON(map[string]any{"type": "request", "requestId": badID, "sessionId": fixtureID, "runtimeId": fixtureID, "command": map[string]any{"type": "updateTaskMetadata", "updates": wireBad}}); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		var message map[string]any
+		if err := client.ReadJSON(&message); err != nil {
+			t.Fatal(err)
+		}
+		if message["type"] == "response" && message["requestId"] == badID {
+			if message["outcome"].(map[string]any)["status"] != "error" {
+				t.Fatalf("Rust accepted invalid batch: %+v", message)
+			}
+			break
+		}
+	}
+	restored := requestHydration(t, client, fixtureID, "00000000-0000-4000-8005-000000000101")
+	if restored["payload"].(map[string]any)["session"].(map[string]any)["title"] != "Batch name" {
+		t.Fatalf("Rust partially applied invalid batch: %+v", restored)
+	}
+
 }
 
 type fallbackBackend struct{ called bool }
