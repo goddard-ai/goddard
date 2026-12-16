@@ -432,6 +432,12 @@ func ProvisionAgentIngress(ctx context.Context, client *Client, epoch uint64, ro
 	if client == nil || prepared.Descriptor == "" || prepared.HelperDir == "" {
 		return errors.New("agent provisioning is not initialized")
 	}
+	// Reservation ownership must be reconciled against the host-wide broker
+	// before it can be represented in a runtime claim. The Go broker does not
+	// yet provide that authority, so do not issue a grant or write evidence.
+	if len(reservations) != 0 {
+		return errors.New("agent reservation ownership requires broker reconciliation")
+	}
 	task, err := wireuuid.Normalize(task)
 	if err != nil {
 		return err

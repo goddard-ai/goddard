@@ -367,6 +367,13 @@ func TestControllerAgainstRustRuntimeFixture(t *testing.T) {
 	if err != nil || info.Mode().Perm() != 0500 {
 		t.Fatal("helper was not pinned privately")
 	}
+	reservation := []string{"10000000-0000-4000-8000-000000000022"}
+	if err = ProvisionAgentIngress(ctx, first, grant.Epoch, root, sessionID, *envelope.Session, prepared, reservation, false); err == nil {
+		t.Fatal("provision accepted unverified reservation ownership")
+	}
+	if _, err = os.Lstat(prepared.Descriptor); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("rejected reservation provisioning wrote a descriptor")
+	}
 	if err = ProvisionAgentIngress(ctx, first, grant.Epoch, root, sessionID, *envelope.Session, prepared, nil, false); err != nil {
 		t.Fatalf("provision: %v", err)
 	}
@@ -406,6 +413,9 @@ func TestControllerAgainstRustRuntimeFixture(t *testing.T) {
 	lease := ResourceClaim{ClaimID: leaseID, Session: *envelope.Session, Resources: []string{"agent-ingress", "cli-helper"}, Detail: detail}
 	if err = first.RegisterClaim(ctx, grant.Epoch, lease); err != nil {
 		t.Fatal(err)
+	}
+	if err = ProvisionAgentIngress(ctx, first, grant.Epoch, root, sessionID, *envelope.Session, prepared, reservation, true); err == nil {
+		t.Fatal("reattachment accepted unverified reservation ownership")
 	}
 	if err = ProvisionAgentIngress(ctx, first, grant.Epoch, root, sessionID, *envelope.Session, prepared, nil, true); err == nil {
 		t.Fatal("reattachment discarded existing reservation evidence")
