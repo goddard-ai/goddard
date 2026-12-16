@@ -14,13 +14,15 @@ import (
 // PartialSettingsBackend exposes the supported settings subset only in the
 // isolated fixture. Runtime services absent from the fixture remain fenced.
 type PartialSettingsBackend struct {
-	Owner                        *storage.PartialSettingsOwner
-	Hub                          *transport.Hub
-	Fallback                     transport.RequestBackend
-	ValidateMCPUpdate            func(current, proposed []byte) error
-	ValidateIntegrationProviders func(id string, current, proposed []byte) error
-	SyncProviderFiles            func(settings []byte) error
-	OnProviderSyncError          func(error)
+	Owner                         *storage.PartialSettingsOwner
+	Hub                           *transport.Hub
+	Fallback                      transport.RequestBackend
+	ValidateMCPUpdate             func(current, proposed []byte) error
+	ValidateIntegrationProviders  func(id string, current, proposed []byte) error
+	ValidateIntegrationDisconnect func(id string, current, proposed []byte) error
+	RemoveIntegrationCredential   func(context.Context, string) error
+	SyncProviderFiles             func(settings []byte) error
+	OnProviderSyncError           func(error)
 }
 
 func (b *PartialSettingsBackend) Handle(ctx context.Context, request transport.Request, agent string) (json.RawMessage, error) {
@@ -32,7 +34,7 @@ func (b *PartialSettingsBackend) Handle(ctx context.Context, request transport.R
 	if json.Unmarshal(header["type"], &kind) != nil {
 		return nil, errors.New("invalid command type")
 	}
-	if kind != "getSettings" && kind != "updateSettings" && kind != "listIntegrations" && kind != "setIntegrationProviders" {
+	if kind != "getSettings" && kind != "updateSettings" && kind != "listIntegrations" && kind != "setIntegrationProviders" && kind != "disconnectIntegration" {
 		if b.Fallback == nil {
 			return nil, errors.New("command is not implemented")
 		}
@@ -48,6 +50,9 @@ func (b *PartialSettingsBackend) Handle(ctx context.Context, request transport.R
 	if kind == "setIntegrationProviders" {
 		names = append(names, "id", "providers")
 	}
+	if kind == "disconnectIntegration" {
+		names = append(names, "id")
+	}
 	fields, err := exactObject(request.Command, names...)
 	if err != nil {
 		return nil, err
@@ -61,6 +66,24 @@ func (b *PartialSettingsBackend) Handle(ctx context.Context, request transport.R
 			return nil, err
 		}
 		return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "integrations", "snapshots": snapshots}})
+	}
+	if kind == "disconnectIntegration" {
+		if b.ValidateIntegrationDisconnect == nil || b.RemoveIntegrationCredential == nil || b.SyncProviderFiles == nil {
+			return nil, errors.New("fixture does not support requested settings effects")
+		}
+		var id *string
+		if json.Unmarshal(fields["id"], &id) != nil || id == nil {
+			return nil, errors.New("invalid integration disconnect request")
+		}
+		err := b.Owner.DisconnectIntegration(*id, func(current, proposed []byte) error { return b.ValidateIntegrationDisconnect(*id, current, proposed) }, func() {
+			if err := b.RemoveIntegrationCredential(context.Background(), *id); err != nil && b.OnProviderSyncError != nil {
+				b.OnProviderSyncError(err)
+			}
+		}, func(settings []byte) { b.publishSettings(ctx, settings) })
+		if err != nil {
+			return nil, err
+		}
+		return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil
 	}
 	if kind == "setIntegrationProviders" {
 		if b.ValidateIntegrationProviders == nil || b.SyncProviderFiles == nil {

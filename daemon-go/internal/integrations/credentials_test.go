@@ -175,3 +175,39 @@ func TestIntegrationCredentialWaitHonorsCancellation(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestIntegrationDisconnectWaitsForRefresh(t *testing.T) {
+	ctx := context.Background()
+	store := storage.NewFileOnlySecretStore(t.TempDir())
+	started := make(chan struct{})
+	release := make(chan struct{})
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+		_, _ = fmt.Fprint(w, `{"access_token":"synthetic-new"}`)
+	}))
+	defer endpoint.Close()
+	raw := fmt.Sprintf(`{"kind":"oAuth","client_id":"c","access_token":"synthetic-old","refresh_token":"synthetic-refresh","expires_at":1,"token_endpoint":%q}`, endpoint.URL)
+	if err := store.Store(ctx, "github", raw); err != nil {
+		t.Fatal(err)
+	}
+	manager := &CredentialManager{Store: store, Now: func() time.Time { return time.Unix(100, 0) }}
+	refreshDone := make(chan error, 1)
+	go func() { _, err := manager.AccessToken(ctx, "github"); refreshDone <- err }()
+	<-started
+	removeDone := make(chan error, 1)
+	go func() { removeDone <- manager.Remove(ctx, "github") }()
+	close(release)
+	if err := <-refreshDone; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-removeDone; err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := store.Read(ctx, "github"); ok {
+		t.Fatal("in-flight refresh restored disconnected credential")
+	}
+}

@@ -230,6 +230,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			}
 			settingsBackend.ValidateMCPUpdate = validateFixtureMCPUpdate
 			settingsBackend.ValidateIntegrationProviders = validateFixtureIntegrationProviders
+			settingsBackend.ValidateIntegrationDisconnect = validateFixtureIntegrationDisconnect
+			settingsBackend.RemoveIntegrationCredential = credentials.Remove
 			settingsBackend.SyncProviderFiles = func(snapshot []byte) error {
 				return syncFixtureProviderFiles(providerHome, snapshot, proxyAddress, master, capabilities)
 			}

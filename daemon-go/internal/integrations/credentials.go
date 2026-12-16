@@ -204,3 +204,24 @@ func credentialFieldsValid(raw []byte, names ...string) bool {
 	var extra any
 	return decoder.Decode(&extra) == io.EOF
 }
+
+// Remove waits for any refresh to finish before deleting the credential, so a
+// completed disconnect cannot be undone by an in-flight refresh in this owner.
+func (m *CredentialManager) Remove(ctx context.Context, id string) error {
+	if m == nil || m.Store == nil {
+		return errors.New("integration credentials unavailable")
+	}
+	store, ok := m.Store.(interface{ Remove(context.Context, string) })
+	if !ok {
+		return errors.New("integration credential removal unavailable")
+	}
+	m.once.Do(func() { m.gate = make(chan struct{}, 1) })
+	select {
+	case m.gate <- struct{}{}:
+		defer func() { <-m.gate }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	store.Remove(ctx, id)
+	return nil
+}

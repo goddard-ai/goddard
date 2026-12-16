@@ -29,6 +29,12 @@ func TestFixtureIntegrationUpdatePublishesAfterProviderSync(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "settings.json"), []byte(`{"integrations":[{"id":"github","variantId":"default","auth":"needsAuth"}]}`), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.MkdirAll(filepath.Join(root, "secrets"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "secrets", "github.secret"), []byte(`{"kind":"apiKey","key":"synthetic-key"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
 
 	args := []string{"--fixture-dir", root, "--migration-dir", migrations, "--default-cwd", root, "--partial-settings", "--integration-proxy", "--integration-json-provider-files"}
 	var cmd *exec.Cmd
@@ -181,6 +187,26 @@ func TestFixtureIntegrationUpdatePublishesAfterProviderSync(t *testing.T) {
 	}
 	if send(source, 6, map[string]any{"type": "setIntegrationProviders", "id": "github", "providers": []any{"devin"}})["status"] != "error" {
 		t.Fatal("unsupported provider accepted")
+	}
+	if send(source, 7, map[string]any{"type": "disconnectIntegration", "id": "github"})["status"] != "ok" {
+		t.Fatal("disconnect rejected")
+	}
+	event = nil
+	if peer.ReadJSON(&event) != nil || event["type"] != "settingsChanged" {
+		t.Fatal("disconnect notification missing")
+	}
+	if _, err := os.Stat(filepath.Join(root, "secrets", "github.secret")); !os.IsNotExist(err) {
+		t.Fatal("fixture credential survived disconnect")
+	}
+	file, err = os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after = struct {
+		Servers map[string]json.RawMessage `json:"mcpServers"`
+	}{}
+	if json.Unmarshal(file, &after) != nil || after.Servers["goddard_github"] != nil {
+		t.Fatal("provider file survived disconnect")
 	}
 
 }
