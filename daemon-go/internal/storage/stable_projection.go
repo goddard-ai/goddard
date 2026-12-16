@@ -126,6 +126,26 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 				emit("planUsageUpdated", codex.planUsage, true)
 				continue
 			}
+			if codex.kind == "goal" {
+				emit("goalUpdated", codex.goal, true)
+				var current map[string]json.RawMessage
+				if raw := bytes.TrimSpace(candidate["thread_goal"]); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
+					if json.Unmarshal(raw, &current) != nil || current == nil {
+						return columns, nil, errors.New("invalid stored thread goal")
+					}
+				}
+				managed := bytes.TrimSpace(current["managedId"])
+				if len(managed) == 0 || bytes.Equal(managed, []byte("null")) {
+					if codex.goal == nil {
+						delete(candidate, "thread_goal")
+					} else {
+						candidate["thread_goal"], _ = json.Marshal(codex.goal)
+					}
+				}
+				columns.UpdatedAt = nowSeconds
+				candidate["updated_at"], _ = json.Marshal(nowSeconds)
+				continue
+			}
 			if codex.kind == "title" {
 				emit("autoTitleUpdated", codex.title, true)
 				var prompt bool

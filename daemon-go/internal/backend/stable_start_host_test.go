@@ -318,6 +318,7 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 		inject(map[string]any{"kind": "turnStarted", "turnId": hostTurn, "deliveryId": "00000000-0000-4000-8000-000000000057"})
 		native("serverRequest/resolved", map[string]any{"requestId": 43})
 		native("thread/name/updated", map[string]any{"threadName": "Provider title"})
+		native("thread/goal/updated", map[string]any{"goal": map[string]any{"objective": "Finish task", "status": "active", "tokenBudget": 500}})
 		native("account/rateLimits/updated", map[string]any{"rateLimits": map[string]any{"planType": "plus", "primary": map[string]any{"usedPercent": 37.5, "windowDurationMins": 300, "resetsAt": 12345}}})
 		native("thread/tokenUsage/updated", map[string]any{"tokenUsage": map[string]any{"last": map[string]any{"totalTokens": 321}}})
 		native("thread/tokenUsage/updated", map[string]any{"tokenUsage": map[string]any{"modelContextWindow": 4096}})
@@ -353,7 +354,7 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 		starts := 0
 		usages := 0
 		activities := 0
-		commands, background, changes, patches, patchBackground, searches, titles, planUsage := 0, 0, 0, 0, 0, 0, 0, 0
+		commands, background, changes, patches, patchBackground, searches, titles, planUsage, goals := 0, 0, 0, 0, 0, 0, 0, 0, 0
 		for {
 			var event map[string]any
 			if err = client.ReadJSON(&event); err != nil {
@@ -376,6 +377,12 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 				titles++
 				if wire["payload"] != "Provider title" {
 					t.Fatalf("provider title: %+v", wire)
+				}
+			case "goalUpdated":
+				goals++
+				payload := wire["payload"].(map[string]any)
+				if payload["objective"] != "Finish task" || payload["status"] != "active" || payload["tokenBudget"] != float64(500) {
+					t.Fatalf("provider goal: %+v", wire)
 				}
 			case "planUsageUpdated":
 				planUsage++
@@ -440,7 +447,7 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 			case "reasoningDelta":
 				reasoningParts = append(reasoningParts, wire["payload"].(string))
 			case "turnFinished":
-				if starts != 1 || usages != 2 || activities != 2 || commands != 2 || changes != 2 || patches != 2 || patchBackground != 2 || background != 3 || searches != 2 || titles != 1 || planUsage != 1 || strings.Join(textParts, "") != "alpha\n\nbeta [1](https://example.test/cats)" || strings.Join(reasoningParts, "") != "first\n\nsecond" {
+				if starts != 1 || usages != 2 || activities != 2 || commands != 2 || changes != 2 || patches != 2 || patchBackground != 2 || background != 3 || searches != 2 || titles != 1 || planUsage != 1 || goals != 1 || strings.Join(textParts, "") != "alpha\n\nbeta [1](https://example.test/cats)" || strings.Join(reasoningParts, "") != "first\n\nsecond" {
 					t.Fatalf("native stream: starts=%d usages=%d activities=%d commands=%d changes=%d patches=%d patchBackground=%d background=%d searches=%d text=%q reasoning=%q", starts, usages, activities, commands, changes, patches, patchBackground, background, searches, textParts, reasoningParts)
 				}
 				var count int
@@ -454,6 +461,10 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 				var tokens, window int
 				if err = db.QueryRowContext(ctx, `SELECT json_extract(data,'$.context_usage.tokens'),json_extract(data,'$.context_usage.window') FROM session_details WHERE session_id=?`, fixtureID).Scan(&tokens, &window); err != nil || tokens != 321 || window != 4096 {
 					t.Fatalf("native context usage: tokens=%d window=%d err=%v", tokens, window, err)
+				}
+				var goal string
+				if err = db.QueryRowContext(ctx, `SELECT json_extract(data,'$.thread_goal.objective') FROM session_details WHERE session_id=?`, fixtureID).Scan(&goal); err != nil || goal != "Finish task" {
+					t.Fatalf("persisted goal: %q %v", goal, err)
 				}
 				var detail string
 				if err = db.QueryRowContext(ctx, `SELECT data FROM session_details WHERE session_id=?`, fixtureID).Scan(&detail); err != nil || strings.Count(detail, `"source_id":"mcp-1"`) != 1 || !strings.Contains(detail, `"output":"one app"`) {

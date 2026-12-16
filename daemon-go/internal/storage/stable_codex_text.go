@@ -18,6 +18,7 @@ type codexDelta struct {
 	background map[string]any
 	title      *string
 	planUsage  map[string]any
+	goal       map[string]any
 }
 
 // projectCodexText handles the native stream shapes whose full transcript
@@ -67,6 +68,30 @@ func projectCodexText(raw json.RawMessage, state *StableProjectionState) (codexD
 			out.title = nil
 		}
 		out.kind = "title"
+		return out, nil
+	}
+	if method == "thread/goal/updated" || method == "thread/goal/cleared" {
+		params, err := strictFields(fields["params"], "threadId", "goal")
+		if err != nil {
+			return out, errors.New("invalid Codex goal notification")
+		}
+		var thread *string
+		if json.Unmarshal(params["threadId"], &thread) != nil {
+			thread = nil
+		}
+		if (thread == nil) != (state.CodexThread == nil) || (thread != nil && *thread != *state.CodexThread) {
+			out.kind = "ignore"
+			return out, nil
+		}
+		if method == "thread/goal/updated" {
+			var ok bool
+			out.goal, ok = decodeThreadGoal(params["goal"])
+			if !ok {
+				out.kind = "ignore"
+				return out, nil
+			}
+		}
+		out.kind = "goal"
 		return out, nil
 	}
 	if method == "thread/tokenUsage/updated" {
