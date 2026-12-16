@@ -95,6 +95,7 @@ func TestSessionColumnsAgreeWithRustList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	detail["messages"] = []any{map[string]any{"id": "00000000000040008000000000000019", "role": "assistant", "content": "obsolete embedded message", "created_at": 1, "streaming": false}}
 	detail["metadata_revision"] = 2
 	detail["auto_title"] = "Auto"
 	detail["auto_title_is_prompt"] = true
@@ -289,17 +290,24 @@ func TestSessionColumnsAgreeWithRustList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var skeletonFields, detailFields, rustFields map[string]json.RawMessage
+	var skeletonFields, rustFields map[string]json.RawMessage
 	if json.Unmarshal(encodedSkeleton, &skeletonFields) != nil || json.Unmarshal(hydration.Outcome.Payload.Session, &rustFields) != nil {
 		t.Fatal("decode merge inputs")
 	}
-	detailFields, err = decodeDetailFields(restored)
+	merged, err := HydrateStoredSession(ctx, goConn, skeletonFields)
 	if err != nil {
 		t.Fatal(err)
 	}
-	merged, err := mergeSessionDetail(skeletonFields, detailFields, decodedMessages)
+	mergedJSON, err := json.Marshal(merged)
 	if err != nil {
 		t.Fatal(err)
+	}
+	var rustFull, goFull any
+	if json.Unmarshal(hydration.Outcome.Payload.Session, &rustFull) != nil || json.Unmarshal(mergedJSON, &goFull) != nil {
+		t.Fatal("decode hydrated sessions")
+	}
+	if !reflect.DeepEqual(rustFull, goFull) {
+		t.Fatalf("full session mismatch: Rust %s Go %s", hydration.Outcome.Payload.Session, mergedJSON)
 	}
 	for _, key := range []string{"provider", "model", "runtime_mode", "reasoning_effort", "service_tier", "context_window", "auto_route", "route_decision", "history_generation", "metadata_revision", "workspace", "side_chat_of", "auto_title_is_prompt", "boss_managed", "config_activation", "planning", "environment", "context_usage", "runtime_event_cursor", "provider_cursor", "suspended_provider_sessions", "turns", "transcript_blocks", "messages", "queued_messages"} {
 		var a, b any
@@ -390,6 +398,33 @@ func TestSessionColumnsAgreeWithRustList(t *testing.T) {
 	}
 	if invalidHydration.Outcome.Status != "error" {
 		t.Fatalf("Rust accepted invalid workspace move: %+v", invalidHydration)
+	}
+
+	invalidDetail["workspace_move"] = nil
+	invalidDetail["messages"] = []any{map[string]any{"id": "00000000000040008000000000000019", "role": "assistant", "content": "missing streaming", "created_at": 1}}
+	badDetail, err = json.Marshal(invalidDetail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := goConn.ExecContext(ctx, `UPDATE session_details SET data=? WHERE session_id=?`, string(badDetail), invalidID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decodeDetailFields(badDetail); err == nil {
+		t.Fatal("invalid embedded message accepted")
+	}
+	if err := ws.WriteJSON(map[string]any{"type": "request", "requestId": "00000000-0000-4000-8000-000000000097", "sessionId": invalidID, "runtimeId": id, "command": map[string]any{"type": "hydrateSession", "sessionId": invalidID}}); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if err := ws.ReadJSON(&invalidHydration); err != nil {
+			t.Fatal(err)
+		}
+		if invalidHydration.Type == "response" {
+			break
+		}
+	}
+	if invalidHydration.Outcome.Status != "error" {
+		t.Fatalf("Rust accepted invalid embedded message: %+v", invalidHydration)
 	}
 
 }

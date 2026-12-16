@@ -133,6 +133,10 @@ func decodeDetailFields(raw []byte) (map[string]json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
+	fields, err = normalizeEmbeddedMessages(fields)
+	if err != nil {
+		return nil, err
+	}
 	fields, err = normalizeSessionTurns(fields)
 	if err != nil {
 		return nil, err
