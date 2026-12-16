@@ -181,6 +181,14 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 			break
 		}
 	}
+	confirmed := send("00000000-0000-4000-8000-000000000092", runtime, map[string]any{"type": "applyOptions", "options": map[string]any{"mode": "ask"}})
+	if payload, ok := confirmed["outcome"].(map[string]any)["payload"].(map[string]any); !ok || payload["type"] != "optionsApplied" || payload["applied"] != true {
+		t.Fatalf("confirmed options: %+v", confirmed)
+	}
+	changed := send("00000000-0000-4000-8000-000000000093", runtime, map[string]any{"type": "applyOptions", "options": map[string]any{"mode": "ask", "model": "changed-model"}})
+	if payload, ok := changed["outcome"].(map[string]any)["payload"].(map[string]any); !ok || payload["type"] != "optionsApplied" || payload["applied"] != false {
+		t.Fatalf("unconfirmed options: %+v", changed)
+	}
 	var activation, selectedModel string
 	if err = db.QueryRowContext(ctx, `SELECT config_activation,COALESCE(model,'') FROM sessions WHERE id=?`, fixtureID).Scan(&activation, &selectedModel); err != nil || activation != `{"generation":1,"revision":1}` || selectedModel != "" {
 		t.Fatalf("activation persistence: %q model=%q err=%v", activation, selectedModel, err)

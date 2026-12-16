@@ -221,6 +221,8 @@ type stableInventoryRequests struct {
 	HighWater             uint64
 	OpenTurns, RequestIDs []string
 	Effective             json.RawMessage
+	Requested             json.RawMessage
+	RequestedRevision     json.RawMessage
 }
 
 func reconcileStableInventory(raw json.RawMessage, epoch uint64, row StableLink, provider string, ackOut *uint64, gateOut *stableDispatchGate, allowHeld bool, details *stableInventoryRequests) error {
@@ -240,7 +242,7 @@ func reconcileStableInventory(raw json.RawMessage, epoch uint64, row StableLink,
 	}
 	found := false
 	for _, rawSession := range sessions {
-		entry, e := strictFields(rawSession, "session", "adapter", "status", "highWater", "acknowledged", "pendingRequests", "heldCommands", "pendingIngress", "claims", "openTurns", "effective")
+		entry, e := strictFields(rawSession, "session", "adapter", "status", "highWater", "acknowledged", "pendingRequests", "heldCommands", "pendingIngress", "claims", "openTurns", "effective", "requested", "requestedRevision")
 		if e != nil {
 			return errors.New("invalid runtime session inventory")
 		}
@@ -298,6 +300,8 @@ func reconcileStableInventory(raw json.RawMessage, epoch uint64, row StableLink,
 		if details != nil {
 			details.HighWater, details.OpenTurns, details.RequestIDs = *high, open, pending
 			details.Effective = append(json.RawMessage(nil), entry["effective"]...)
+			details.Requested = append(json.RawMessage(nil), entry["requested"]...)
+			details.RequestedRevision = append(json.RawMessage(nil), entry["requestedRevision"]...)
 		}
 		if ackOut != nil {
 			*ackOut = *acknowledged

@@ -142,7 +142,7 @@ func (b *StableRuntimeBackend) Handle(ctx context.Context, request transport.Req
 	if kind == "setTaskView" {
 		return b.handleTaskView(ctx, request, agent)
 	}
-	if kind != "cancel" && kind != "prompt" && kind != "promptWithConfiguration" && kind != "respond" && kind != "respondUserInput" && kind != "cancelUserInput" {
+	if kind != "applyOptions" && kind != "cancel" && kind != "prompt" && kind != "promptWithConfiguration" && kind != "respond" && kind != "respondUserInput" && kind != "cancelUserInput" {
 		if b.Fallback == nil {
 			return nil, errors.New("command is not implemented")
 		}
@@ -178,6 +178,9 @@ func (b *StableRuntimeBackend) Handle(ctx context.Context, request transport.Req
 	b.mu.Unlock()
 	if !current {
 		return nil, errors.New("daemon runtime was replaced")
+	}
+	if kind == "applyOptions" {
+		return b.handleStableOptions(ctx, route, request.Command)
 	}
 	if kind == "respond" || kind == "respondUserInput" || kind == "cancelUserInput" {
 		return b.handleStableResponse(ctx, route, request, kind)
