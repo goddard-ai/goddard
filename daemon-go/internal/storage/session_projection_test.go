@@ -16,10 +16,10 @@ func TestProjectSessionHandlesWorkspaceAndUnsupportedMetadata(t *testing.T) {
 	if !ok || w["name"] != "branch" || w["borrowed"] != true {
 		t.Fatalf("workspace %+v", got["workspace"])
 	}
-	metadata := `{"type":"configuration"}`
+	metadata := `{"type":"configuration","configuration":{"provider":"codex","options":{"mode":"auto"}},"auto_route":true,"route_decision":{"reason":"x"}}`
 	row.TaskConfiguration = &metadata
 	if _, err = ProjectSession(row); err == nil {
-		t.Fatal("unsupported configuration was silently dropped")
+		t.Fatal("unsupported route decision was silently dropped")
 	}
 	row.TaskConfiguration = nil
 	row.Provider = "unknown"

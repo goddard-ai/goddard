@@ -72,7 +72,7 @@ func TestSessionColumnsAgreeWithRustList(t *testing.T) {
 	ctx := context.Background()
 	const id = "00000000-0000-4000-8000-000000000001"
 	const project = "67e55044-10b1-426f-9247-bb680e5fe0c8"
-	if _, err := dbConn.ExecContext(ctx, `INSERT INTO sessions(id,project_id,title,provider,status,created_at,updated_at,auto_title,pinned_at,metadata_revision,history_generation,workspace) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, id, project, "Task", "codex", "idle", 10, 20, "Auto", 25, 3, 4, `{ "kind":"worktree", "path":"/fixture/task" }`); err != nil {
+	if _, err := dbConn.ExecContext(ctx, `INSERT INTO sessions(id,project_id,title,provider,status,created_at,updated_at,auto_title,pinned_at,metadata_revision,history_generation,workspace,task_configuration) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, project, "Task", "codex", "idle", 10, 20, "Auto", 25, 3, 4, `{ "kind":"worktree", "path":"/fixture/task" }`, `{"type":"configuration","configuration":{"provider":"claude","options":{"mode":"plan","model":"fixture","reasoningEffort":"high","serviceTier":"fast","contextWindow":"1m"}},"auto_route":true,"route_decision":null}`); err != nil {
 		t.Fatal(err)
 	}
 	dbConn.Close()

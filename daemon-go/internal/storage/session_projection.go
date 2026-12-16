@@ -21,7 +21,7 @@ func ProjectSession(row SessionColumns) (map[string]any, error) {
 	default:
 		return nil, errors.New("unknown session status")
 	}
-	if row.Planning != nil || row.RuntimeEventCursor != nil || row.ConfigActivation != nil || row.TaskConfiguration != nil || row.WorkActivity != nil {
+	if row.Planning != nil || row.RuntimeEventCursor != nil || row.ConfigActivation != nil || row.WorkActivity != nil {
 		return nil, errors.New("session contains metadata not yet supported by Go projection")
 	}
 	result := map[string]any{"id": row.ID, "project_id": row.ProjectID, "title": row.Title, "provider": provider, "status": row.Status, "created_at": row.CreatedAt, "updated_at": row.UpdatedAt, "runtime_mode": "autoAcceptEdits", "provider_cursor": nil, "messages": []any{}, "transcript_blocks": []any{}, "turns": []any{}, "detail_loaded": false}
@@ -61,6 +61,11 @@ func ProjectSession(row SessionColumns) (map[string]any, error) {
 		}
 		if workspace != nil {
 			result["workspace"] = workspace
+		}
+	}
+	if row.TaskConfiguration != nil {
+		if err := applyTaskConfiguration(result, *row.TaskConfiguration); err != nil {
+			return nil, err
 		}
 	}
 	return result, nil
