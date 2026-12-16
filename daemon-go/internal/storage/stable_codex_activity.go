@@ -270,8 +270,8 @@ func codexMCPActivity(raw json.RawMessage, complete bool) (map[string]any, error
 	return activity, nil
 }
 
-// Direct and collection file inputs share the provider's structured change
-// schema. Recursively nested source metadata remains fenced.
+// Project file inputs in the same source order and depth as Rust. Some
+// non-object nested values remain fenced until their projection is ported.
 func codexMCPDirectFileChanges(item map[string]any, rawArgs json.RawMessage) ([]map[string]any, error) {
 	for _, key := range []string{"changes", "fileChanges", "file_changes", "patch", "patchText", "patch_text", "diff", "unifiedDiff", "unified_diff", "path", "filePath", "file_path", "filename", "fileName", "targetFile", "target_file", "notebookPath", "notebook_path", "args", "input", "rawInput", "raw_input", "toolInput", "tool_input"} {
 		if item[key] != nil {
@@ -281,7 +281,40 @@ func codexMCPDirectFileChanges(item map[string]any, rawArgs json.RawMessage) ([]
 	if item["arguments"] == nil {
 		return nil, nil
 	}
-	args, ok := item["arguments"].(map[string]any)
+	var initial []map[string]any
+	var err error
+	formatted := ""
+	if len(rawArgs) > 0 {
+		formatted, err = codexOrderedJSON(rawArgs)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if strings.HasSuffix(formatted, "\n\n… output truncated") {
+		initial = codexParsePatch(formatted)
+	} else {
+		initial, err = codexMCPFileChangesValue(item["arguments"], rawArgs, 0)
+		if err != nil {
+			return nil, err
+		}
+	}
+	source, err := codexMCPFileChangesValue(item["arguments"], rawArgs, 1)
+	if err != nil {
+		return nil, err
+	}
+	if len(source) > 0 {
+		return source, nil
+	}
+	return initial, nil
+}
+
+// Rust first extracts from arguments, then from the full event, where the
+// arguments are one level deeper. A nonempty second extraction replaces it.
+func codexMCPFileChangesValue(value any, rawArgs json.RawMessage, depth int) ([]map[string]any, error) {
+	if depth > 4 || value == nil {
+		return nil, nil
+	}
+	args, ok := value.(map[string]any)
 	if !ok {
 		return nil, errors.New("nested Codex MCP file metadata is not yet supported")
 	}
@@ -291,7 +324,7 @@ func codexMCPDirectFileChanges(item map[string]any, rawArgs json.RawMessage) ([]
 	for key, value := range args {
 		switch key {
 		case "path", "filePath", "file_path", "filename", "fileName", "targetFile", "target_file", "notebookPath", "notebook_path", "title", "description":
-		case "changes", "fileChanges", "file_changes", "patch", "patchText", "patch_text":
+		case "changes", "fileChanges", "file_changes", "patch", "patchText", "patch_text", "arguments", "args", "input", "rawInput", "raw_input", "toolInput", "tool_input":
 		case "kind", "type", "diff", "unifiedDiff", "unified_diff", "content", "structuredPatch", "structured_patch", "oldString", "old_string", "oldStr", "old_str", "oldText", "old_text", "oldContent", "old_content", "oldSource", "old_source", "newString", "new_string", "newStr", "new_str", "newText", "new_text", "newContent", "new_content", "newSource", "new_source", "edits":
 			change[key] = value
 		default:
@@ -377,19 +410,35 @@ func codexMCPDirectFileChanges(item map[string]any, rawArgs json.RawMessage) ([]
 				changes = codexMergeFileChanges(changes, codexParsePatch(patch))
 			}
 		}
-		return changes, nil
+	} else {
+		change["path"] = path
+		raw, err := json.Marshal(map[string]any{"changes": []any{change}})
+		if err != nil {
+			return nil, err
+		}
+		activity, err := codexFileChangeActivity(raw, true)
+		if err != nil {
+			return nil, err
+		}
+		structured, _ := activity["file_changes"].([]map[string]any)
+		changes = codexMergeFileChanges(changes, structured)
 	}
-	change["path"] = path
-	raw, err := json.Marshal(map[string]any{"changes": []any{change}})
-	if err != nil {
-		return nil, err
+	if depth < 4 {
+		var rawFields map[string]json.RawMessage
+		if len(rawArgs) > 0 && json.Unmarshal(rawArgs, &rawFields) != nil {
+			return nil, errors.New("invalid nested Codex MCP metadata")
+		}
+		for _, key := range []string{"arguments", "args", "input", "rawInput", "raw_input", "toolInput", "tool_input"} {
+			if nested, exists := args[key]; exists && nested != nil {
+				rows, err := codexMCPFileChangesValue(nested, rawFields[key], depth+1)
+				if err != nil {
+					return nil, err
+				}
+				changes = codexMergeFileChanges(changes, rows)
+			}
+		}
 	}
-	activity, err := codexFileChangeActivity(raw, true)
-	if err != nil {
-		return nil, err
-	}
-	structured, _ := activity["file_changes"].([]map[string]any)
-	return codexMergeFileChanges(changes, structured), nil
+	return changes, nil
 }
 
 // Rust merges changes in encounter order, combining counts and diff bodies

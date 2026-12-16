@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -28,6 +29,11 @@ func TestCodexMCPActivityMatchesRustProjection(t *testing.T) {
 		{"command failure", `{"id":"cmd","type":"mcpToolCall","tool":"shell","arguments":{"command":"false"},"status":"failed","result":{"structuredContent":{"stdout":"failed"}}}`},
 		{"command array", `{"id":"cmd","type":"mcpToolCall","tool":"bash","arguments":["echo","hello"],"result":{"content":[{"type":"text","text":"hello"}]}}`},
 		{"command source override", `{"id":"cmd","type":"mcpToolCall","tool":"shell","command":"outer","arguments":{"cmd":"inner","description":"inside"},"description":"outside"}`},
+		{"nested truncated depth", `{"id":"edit","type":"mcpToolCall","tool":"edit_file","arguments":{"title":"` + strings.Repeat("x", 8100) + `","input":{"args":{"input":{"args":{"path":"deep","content":"one"}}}}}}`},
+		{"nested input", `{"id":"edit","type":"mcpToolCall","tool":"edit_file","arguments":{"input":{"filePath":"src/file","oldString":"before","newString":"after"}}}`},
+		{"nested merge order", `{"id":"edit","type":"mcpToolCall","tool":"edit_file","arguments":{"path":"root","content":"one","input":{"changes":{"z":{"content":"two"},"a":{"content":"three"}}}}}`},
+		{"nested depth retained", `{"id":"edit","type":"mcpToolCall","tool":"edit_file","arguments":{"input":{"args":{"input":{"args":{"path":"deep","content":"one"}}}}}}`},
+		{"nested depth override", `{"id":"edit","type":"mcpToolCall","tool":"edit_file","arguments":{"path":"root","content":"one","input":{"args":{"input":{"args":{"path":"deep","content":"two"}}}}}}`},
 		{"mapped changes", `{"id":"edit","type":"mcpToolCall","tool":"edit_file","arguments":{"changes":{"z.txt":{"type":"add","content":"z"},"a.txt":{"type":"add","content":"a"}}}}`},
 		{"mapped ignored values", `{"id":"edit","type":"mcpToolCall","tool":"edit_file","arguments":{"changes":{"none":null,"scalar":"text","empty":{"path":"","content":"ignore"},"normal":{"content":"hello"}}}}`},
 		{"mapped fallback and duplicate", `{"id":"edit","type":"mcpToolCall","tool":"edit_file","arguments":{"changes":{"z":{"path":"chosen","content":"old"},"b":{"content":"second"},"z":{"filePath":"chosen","content":"new"}}}}`},

@@ -19,7 +19,7 @@ func TestCodexMCPActivityOutputAndUnsupportedClassifications(t *testing.T) {
 		t.Fatalf("MCP failure: %+v %v", activity, err)
 	}
 	for _, raw := range []string{
-		`{"type":"mcpToolCall","tool":"write_file","arguments":{"changes":[{"input":{"path":"x"}}]}}`,
+		`{"type":"mcpToolCall","tool":"write_file","arguments":{"changes":[{"input":"unsupported"}]}}`,
 	} {
 		if _, err = codexMCPActivity(json.RawMessage(raw), false); err == nil {
 			t.Fatal("unported file metadata was accepted")
@@ -141,5 +141,16 @@ func TestMCPMappedFileChangesReplayInOrder(t *testing.T) {
 	z, a := strings.Index(blocks, `"path":"z.txt"`), strings.Index(blocks, `"path":"a.txt"`)
 	if err != nil || z < 0 || a <= z {
 		t.Fatalf("mapped changes were not projected in order: %v", err)
+	}
+}
+
+func TestMCPNestedFileChangeReplaysIntoTranscript(t *testing.T) {
+	turn := "00000000-0000-4000-8000-000000000001"
+	session := map[string]json.RawMessage{"turns": json.RawMessage(`[{"id":"` + turn + `","status":"running"}]`), "messages": json.RawMessage(`[]`), "transcript_blocks": json.RawMessage(`[]`)}
+	thread := "thread"
+	event := json.RawMessage(`{"event":{"kind":"turnDelta","delta":{"method":"item/completed","params":{"threadId":"thread","turnId":"native","item":{"id":"edit","type":"mcpToolCall","tool":"edit_file","arguments":{"input":{"args":{"path":"nested.txt","content":"hello"}}}}}}}}`)
+	_, session, _, err := ProjectStablePage(SessionColumns{Provider: "codex"}, session, []json.RawMessage{event}, 5, 5000, func() (string, error) { return "00000000-0000-4000-8000-000000000002", nil }, StableProjectionState{CodexThread: &thread})
+	if err != nil || !strings.Contains(string(session["transcript_blocks"]), `"path":"nested.txt"`) {
+		t.Fatalf("nested file change not projected: %v", err)
 	}
 }
