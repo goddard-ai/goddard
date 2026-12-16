@@ -60,16 +60,13 @@ func TestResourceIngressScopesAndDeduplicatesReservations(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer hub.Unsubscribe(sub)
-	b := &ResourcesBackend{Hub: hub, IsBoss: func(string) bool { return false }, Prepare: func(ctx context.Context, gotTask, gotRuntime, id string) (string, error) {
+	b := &ResourcesBackend{Hub: hub, IsBoss: func(string) bool { return false }, Resolve: func(_ context.Context, gotTask, gotRuntime string) (*resourcebroker.TurnOwner, uint32, func(context.Context, string) (string, error), func(), error) {
 		if gotTask != task || gotRuntime != runtime {
-			return "", fmt.Errorf("wrong candidate owner")
+			return nil, 0, nil, nil, fmt.Errorf("wrong owner")
 		}
-		return storage.PrepareStableResourceCandidate(ctx, conn, link, id)
-	}, Resolve: func(_ context.Context, gotTask, gotRuntime string) (*resourcebroker.TurnOwner, uint32, func(), error) {
-		if gotTask != task || gotRuntime != runtime {
-			return nil, 0, nil, fmt.Errorf("wrong owner")
-		}
-		return owner, 0, func() {}, nil
+		return owner, 0, func(ctx context.Context, id string) (string, error) {
+			return storage.PrepareStableResourceCandidate(ctx, conn, link, id)
+		}, func() {}, nil
 	}}
 	session := runtimeipc.SessionRef{SessionID: runtime, Generation: 1}
 	req := runtimeipc.ForwardedRequest{RequestID: "10000000-0000-4000-8000-000000000004", Session: session, Class: "cli", Subject: json.RawMessage(fmt.Sprintf(`{"type":"agentResources","operation":{"action":"acquire","resources":{"native_builds":1},"purpose":"test","holder_pid":%d,"wait_seconds":60}}`, os.Getpid()))}
@@ -116,9 +113,9 @@ func TestResourceIngressScopesAndDeduplicatesReservations(t *testing.T) {
 
 func TestResourceBackendRejectsUnauthorizedRequests(t *testing.T) {
 	const task = "10000000-0000-4000-8000-000000000001"
-	b := &ResourcesBackend{IsBoss: func(string) bool { return true }, Resolve: func(context.Context, string, string) (*resourcebroker.TurnOwner, uint32, func(), error) {
+	b := &ResourcesBackend{IsBoss: func(string) bool { return true }, Resolve: func(context.Context, string, string) (*resourcebroker.TurnOwner, uint32, func(context.Context, string) (string, error), func(), error) {
 		t.Fatal("unauthorized request reached broker")
-		return nil, 0, nil, nil
+		return nil, 0, nil, nil, nil
 	}}
 	acquire := transport.Request{Command: json.RawMessage(`{"type":"agentResources","operation":{"action":"acquire","resources":{},"purpose":"x","holder_pid":1}}`)}
 	if _, err := b.Handle(context.Background(), acquire, ""); err == nil {
@@ -143,8 +140,8 @@ func TestResourceBackendRejectsUnauthorizedRequests(t *testing.T) {
 	}
 	released := false
 	b.IsBoss = func(string) bool { return false }
-	b.Resolve = func(context.Context, string, string) (*resourcebroker.TurnOwner, uint32, func(), error) {
-		return other, 0, func() { released = true }, nil
+	b.Resolve = func(context.Context, string, string) (*resourcebroker.TurnOwner, uint32, func(context.Context, string) (string, error), func(), error) {
+		return other, 0, nil, func() { released = true }, nil
 	}
 	if _, err := b.Handle(context.Background(), acquire, task); err == nil || !released {
 		t.Fatal("mismatched authority was accepted or its gate was not released")
@@ -161,8 +158,8 @@ func TestResourceBackendReanchorsUnscopedLease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := &ResourcesBackend{IsBoss: func(string) bool { return false }, Prepare: func(context.Context, string, string, string) (string, error) { return "", nil }, Resolve: func(context.Context, string, string) (*resourcebroker.TurnOwner, uint32, func(), error) {
-		return owner, uint32(os.Getpid()), func() {}, nil
+	b := &ResourcesBackend{IsBoss: func(string) bool { return false }, Resolve: func(context.Context, string, string) (*resourcebroker.TurnOwner, uint32, func(context.Context, string) (string, error), func(), error) {
+		return owner, uint32(os.Getpid()), func(context.Context, string) (string, error) { return "", nil }, func() {}, nil
 	}}
 	req := transport.Request{Command: json.RawMessage(fmt.Sprintf(`{"type":"agentResources","operation":{"action":"acquire","resources":{"native_builds":1},"purpose":"test","holder_pid":%d}}`, os.Getpid()))}
 	if _, err := b.Handle(context.Background(), req, task); err != nil {
@@ -188,10 +185,8 @@ func TestResourceBackendRejectsUnreconciledTurnBeforeBroker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := &ResourcesBackend{IsBoss: func(string) bool { return false }, Prepare: func(context.Context, string, string, string) (string, error) {
-		return "10000000-0000-4000-8000-000000000002", nil
-	}, Resolve: func(context.Context, string, string) (*resourcebroker.TurnOwner, uint32, func(), error) {
-		return owner, 0, func() {}, nil
+	b := &ResourcesBackend{IsBoss: func(string) bool { return false }, Resolve: func(context.Context, string, string) (*resourcebroker.TurnOwner, uint32, func(context.Context, string) (string, error), func(), error) {
+		return owner, 0, func(context.Context, string) (string, error) { return "10000000-0000-4000-8000-000000000002", nil }, func() {}, nil
 	}}
 	req := transport.Request{Command: json.RawMessage(fmt.Sprintf(`{"type":"agentResources","operation":{"action":"acquire","resources":{"native_builds":1},"purpose":"test","holder_pid":%d}}`, os.Getpid()))}
 	if _, err = b.Handle(context.Background(), req, task); err == nil {

@@ -50,6 +50,8 @@ type ManagedStableAttachment struct {
 	ingressRuntime           string
 	resourceCleanup          func(string, string) error
 	resourceCandidateCleanup func(string, string) error
+	resourceOwner            any
+	resourceAnchor           uint32
 }
 
 // SwitchRecoveryPending means this attachment is only usable for replay and retirement.

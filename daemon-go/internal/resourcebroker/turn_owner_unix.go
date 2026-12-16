@@ -53,6 +53,43 @@ func (o *TurnOwner) AcquisitionScope() (string, error) {
 	return o.scope, nil
 }
 
+// ApplyCommittedState synchronizes a gated owner after durable lifecycle
+// cleanup. The caller must have completed all cleanup for retired scopes and
+// must exclude concurrent operations for this runtime while applying it.
+func (o *TurnOwner) ApplyCommittedState(phase, turn string) error {
+	if phase == "open" || phase == "interrupted" {
+		id, err := wireuuid.Normalize(turn)
+		if err != nil || id != turn {
+			return errors.New("invalid committed resource turn")
+		}
+	} else if (phase != "idle" && phase != "terminated") || turn != "" {
+		return errors.New("invalid committed resource state")
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if !o.active {
+		return errors.New("agent resource authority is revoked")
+	}
+	if phase == "open" && o.open && o.scope == "" && o.turnID == turn {
+		return errors.New("stopped resource turn cannot reopen")
+	}
+	retired := phase == "terminated" || phase == "interrupted" || (o.open && (phase == "idle" || o.turnID != turn))
+	if retired {
+		o.takeIDs()
+	}
+	switch phase {
+	case "idle":
+		o.open, o.working, o.scope, o.turnID = false, false, "", ""
+	case "open":
+		o.open, o.working, o.scope, o.turnID = true, true, turn, turn
+	case "interrupted":
+		o.open, o.working, o.scope, o.turnID = true, false, "", turn
+	case "terminated":
+		o.active, o.open, o.working, o.scope, o.turnID = false, false, false, "", ""
+	}
+	return nil
+}
+
 // AnchorGranted best-effort transfers a granted unscoped lease to the
 // surviving runtime host. The returned status still describes the original
 // operation, matching the Rust daemon's re-anchoring behavior.

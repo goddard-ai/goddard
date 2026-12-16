@@ -1,0 +1,129 @@
+//go:build darwin || linux
+
+package storage
+
+import (
+	"context"
+	"errors"
+	"sync"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/resourcebroker"
+	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
+)
+
+// BindResourceOwner creates an owner only after lifecycle cleanup has been
+// enabled and pre-watch history reconciled. The caller supplies the surviving
+// runtime host PID for best-effort unscoped lease anchoring, and must use the
+// same broker that supplies both enabled cleanup callbacks.
+func (a *ManagedStableAttachment) BindResourceOwner(broker *resourcebroker.Broker, anchor uint32) error {
+	owner, err := resourcebroker.NewTurnOwner(a.taskID, broker)
+	if err != nil {
+		return err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closed || a.manager == nil || a.attachment == nil || a.resourceCleanup == nil || a.resourceCandidateCleanup == nil {
+		return errors.New("resource lifecycle is unavailable")
+	}
+	a.manager.mu.Lock()
+	current := a.manager.attachments[a.taskID] == a
+	a.manager.mu.Unlock()
+	if !current || a.resourceOwner != nil {
+		return errors.New("resource owner is unavailable")
+	}
+	a.resourceOwner, a.resourceAnchor = owner, anchor
+	return nil
+}
+
+// LeaseResourceOwner returns an owner and candidate-preparation function while
+// holding the task gate. The returned release must be called once the broker
+// operation and its activity publication finish. This method does not start an
+// ingress worker or make an unqualified runtime safe to attach.
+func (m *StableRuntimeManager) LeaseResourceOwner(ctx context.Context, taskID, runtimeID string) (*resourcebroker.TurnOwner, uint32, func(context.Context, string) (string, error), func(), error) {
+	task, err := wireuuid.Normalize(taskID)
+	if err != nil {
+		return nil, 0, nil, nil, err
+	}
+	runtime, err := wireuuid.Normalize(runtimeID)
+	if err != nil {
+		return nil, 0, nil, nil, err
+	}
+	m.mu.Lock()
+	a := m.attachments[task]
+	m.mu.Unlock()
+	if a == nil {
+		return nil, 0, nil, nil, errors.New("resource owner is unavailable")
+	}
+	a.mu.Lock()
+	fail := func(err error) (*resourcebroker.TurnOwner, uint32, func(context.Context, string) (string, error), func(), error) {
+		a.mu.Unlock()
+		return nil, 0, nil, nil, err
+	}
+	if err = ctx.Err(); err != nil {
+		return fail(err)
+	}
+	if a.closed || a.manager != m || a.attachment == nil || a.ingressRuntime != runtime || a.resourceCleanup == nil || a.resourceCandidateCleanup == nil {
+		return fail(errors.New("resource owner is unavailable"))
+	}
+	m.mu.Lock()
+	current := m.attachments[task] == a
+	m.mu.Unlock()
+	owner, ok := a.resourceOwner.(*resourcebroker.TurnOwner)
+	if !current || !ok || owner == nil || owner.TaskID() != task {
+		return fail(errors.New("resource owner was replaced"))
+	}
+	if err = a.drainResourceLifecycleLocked(ctx); err != nil {
+		return fail(err)
+	}
+	a.attachment.mu.Lock()
+	row, stopped := a.attachment.row, a.attachment.stopped || a.attachment.gate.terminated
+	a.attachment.mu.Unlock()
+	if stopped {
+		return fail(errors.New("stable runtime attachment is stopped"))
+	}
+	conn, err := a.attachment.live.db.Conn(ctx)
+	if err != nil {
+		return fail(err)
+	}
+	state, err := LoadStableResourceTurn(ctx, conn, row)
+	if err != nil {
+		_ = conn.Close()
+		return fail(err)
+	}
+	phase, turn := state.Phase, state.TurnID
+	if state.Pending.Sequence != 0 || state.StopCleanupPending {
+		_ = conn.Close()
+		return fail(errors.New("resource lifecycle requires reconciliation"))
+	}
+	if state.StopTurnID != "" {
+		if phase == "idle" {
+			phase, turn = "interrupted", state.StopTurnID
+		} else if phase != "interrupted" || turn != state.StopTurnID {
+			_ = conn.Close()
+			return fail(errors.New("resource stop requires reconciliation"))
+		}
+	}
+	if err = owner.ApplyCommittedState(phase, turn); err != nil {
+		_ = conn.Close()
+		return fail(err)
+	}
+	if phase == "terminated" {
+		_ = conn.Close()
+		return fail(errors.New("resource runtime is terminated"))
+	}
+	var leaseMu sync.Mutex
+	released := false
+	var once sync.Once
+	release := func() {
+		once.Do(func() { leaseMu.Lock(); defer leaseMu.Unlock(); released = true; _ = conn.Close(); a.mu.Unlock() })
+	}
+	prepare := func(ctx context.Context, id string) (string, error) {
+		leaseMu.Lock()
+		defer leaseMu.Unlock()
+		if released {
+			return "", errors.New("resource lease is released")
+		}
+		return PrepareStableResourceCandidate(ctx, conn, row, id)
+	}
+	return owner, a.resourceAnchor, prepare, release, nil
+}

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/resourcebroker"
 )
@@ -189,6 +190,53 @@ func TestManagedResourceLifecycleRecoversStopBeforeServing(t *testing.T) {
 	if err = managed.EnableResourceLifecycle(ctx, broker.CancelScope, broker.CancelPrepared); err != nil {
 		t.Fatal(err)
 	}
+	runtimeID := "70000000-0000-4000-8000-000000000001"
+	managed.ingressRuntime = runtimeID
+	if err = managed.BindResourceOwner(broker, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, _, err = manager.LeaseResourceOwner(ctx, row.SessionID, "70000000-0000-4000-8000-000000000002"); err == nil {
+		t.Fatal("different runtime leased authority")
+	}
+	leased, _, prepare, release, err := manager.LeaseResourceOwner(ctx, row.SessionID, runtimeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = leased.AcquisitionScope(); err == nil {
+		t.Fatal("stopped turn acquired authority")
+	}
+	if _, err = prepare(ctx, "60000000-0000-4000-8000-000000000003"); err == nil {
+		t.Fatal("stopped turn prepared acquisition")
+	}
+	waiting := make(chan struct{})
+	acquired := make(chan error, 1)
+	go func() {
+		close(waiting)
+		_, _, _, done, e := manager.LeaseResourceOwner(ctx, row.SessionID, runtimeID)
+		if e == nil {
+			done()
+		}
+		acquired <- e
+	}()
+	<-waiting
+	select {
+	case err := <-acquired:
+		t.Fatalf("second lease escaped held task gate: %v", err)
+	case <-time.After(30 * time.Millisecond):
+	}
+	release()
+	release()
+	select {
+	case err := <-acquired:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("second lease did not resume")
+	}
+	if _, err = prepare(ctx, "60000000-0000-4000-8000-000000000004"); err == nil {
+		t.Fatal("released lease prepared acquisition")
+	}
 	state, err = LoadStableResourceTurn(ctx, conn, row)
 	if err != nil || state.Phase != "interrupted" || state.TurnID != turn || state.StopCleanupPending {
 		t.Fatalf("stop recovery not complete: %+v %v", state, err)
@@ -216,13 +264,18 @@ func TestManagedResourceLifecycleRecoversStopBeforeServing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	scope, err = PrepareStableResourceCandidate(ctx, conn, row, nextID)
+	leased, _, prepare, release, err = manager.LeaseResourceOwner(ctx, row.SessionID, runtimeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope, err = prepare(ctx, nextID)
 	if err != nil || scope != next {
 		t.Fatalf("prepare scoped acquisition: %q %v", scope, err)
 	}
-	if _, err = broker.Operate(row.SessionID, scope, resourcebroker.Operation{Action: "acquire", ID: nextID, Resources: resourcebroker.ResourceSet{NativeBuilds: 1}, Purpose: "next", HolderPID: uint32(os.Getpid()), WaitSeconds: 60}); err != nil {
+	if _, err = leased.Operate(resourcebroker.Operation{Action: "acquire", ID: nextID, Resources: resourcebroker.ResourceSet{NativeBuilds: 1}, Purpose: "next", HolderPID: uint32(os.Getpid()), WaitSeconds: 60}); err != nil {
 		t.Fatal(err)
 	}
+	release()
 	insert(4, "turnCompleted", turn)
 	if processed, err := ProcessNextStableResourceLifecycle(ctx, conn, row, broker.CancelScope, broker.CancelPrepared); err != nil || !processed {
 		t.Fatalf("stale completion: %v", err)
@@ -243,13 +296,18 @@ func TestManagedResourceLifecycleRecoversStopBeforeServing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	scope, err = PrepareStableResourceCandidate(ctx, conn, row, lastID)
+	leased, _, prepare, release, err = manager.LeaseResourceOwner(ctx, row.SessionID, runtimeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope, err = prepare(ctx, lastID)
 	if err != nil || scope != "" {
 		t.Fatalf("prepare after turn: %q %v", scope, err)
 	}
-	if _, err = broker.Operate(row.SessionID, scope, resourcebroker.Operation{Action: "acquire", ID: lastID, Resources: resourcebroker.ResourceSet{NativeBuilds: 1}, Purpose: "unscoped", HolderPID: uint32(os.Getpid()), WaitSeconds: 60}); err != nil {
+	if _, err = leased.Operate(resourcebroker.Operation{Action: "acquire", ID: lastID, Resources: resourcebroker.ResourceSet{NativeBuilds: 1}, Purpose: "unscoped", HolderPID: uint32(os.Getpid()), WaitSeconds: 60}); err != nil {
 		t.Fatal(err)
 	}
+	release()
 	insert(6, "terminated", "")
 	if processed, err := ProcessNextStableResourceLifecycle(ctx, conn, row, broker.CancelScope, broker.CancelPrepared); err != nil || !processed {
 		t.Fatalf("termination cleanup: %v", err)

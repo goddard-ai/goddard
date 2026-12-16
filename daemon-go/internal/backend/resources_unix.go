@@ -19,10 +19,9 @@ import (
 // same authority gate until the operation and event publication complete.
 // The daemon owns the resolver, Boss identity and runtime retirement.
 type ResourcesBackend struct {
-	Resolve func(context.Context, string, string) (*resourcebroker.TurnOwner, uint32, func(), error)
-	// Prepare persists the candidate under the same gate held by Resolve and
-	// returns the durable turn scope. It must not contact the broker.
-	Prepare  func(context.Context, string, string, string) (string, error)
+	// Resolve returns a gate-held owner and a preparation function bound to
+	// that same lease. The caller releases the gate after the operation.
+	Resolve  func(context.Context, string, string) (*resourcebroker.TurnOwner, uint32, func(context.Context, string) (string, error), func(), error)
 	IsBoss   func(string) bool
 	Hub      *transport.Hub
 	Fallback transport.RequestBackend
@@ -64,7 +63,7 @@ func (b *ResourcesBackend) Handle(ctx context.Context, request transport.Request
 	if b.IsBoss(task) && op.Action == "acquire" {
 		return nil, errors.New("the boss stays available to the human — summon an employee to run workloads that reserve host resources")
 	}
-	owner, anchor, release, err := b.Resolve(ctx, task, request.RuntimeID)
+	owner, anchor, prepare, release, err := b.Resolve(ctx, task, request.RuntimeID)
 	if release != nil {
 		defer release()
 	}
@@ -75,14 +74,14 @@ func (b *ResourcesBackend) Handle(ctx context.Context, request transport.Request
 		return nil, errors.New("resource authority is unavailable")
 	}
 	if op.Action == "acquire" {
-		if b.Prepare == nil {
+		if prepare == nil {
 			return nil, errors.New("resource acquisition recovery is unavailable")
 		}
 		id, err := resourcebroker.NewReservationID()
 		if err != nil {
 			return nil, err
 		}
-		scope, err := b.Prepare(ctx, task, request.RuntimeID, id)
+		scope, err := prepare(ctx, id)
 		if err != nil {
 			return nil, err
 		}
