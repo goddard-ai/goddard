@@ -100,6 +100,7 @@ func TestFixtureProcessReconnectsStableRuntime(t *testing.T) {
 	}
 	root, migrations := prepareFixture(t)
 	const parentTask = "00000000-0000-4000-8000-000000000048"
+	const switchTask = "00000000-0000-4000-8000-000000000058"
 	seed, err := sql.Open("sqlite3", filepath.Join(root, "app.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -119,6 +120,23 @@ func TestFixtureProcessReconnectsStableRuntime(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := seed.Exec(`INSERT INTO messages(id,session_id,position,role,content,created_at,streaming) VALUES(?,?,?,?,?,?,?)`, "00000000-0000-4000-8000-000000000054", parentTask, 0, "user", "parent", 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := seed.Exec(`INSERT INTO sessions(id,project_id,title,provider,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?)`, switchTask, fixtureProject, "switch", "codex", "idle", 1, 2); err != nil {
+		t.Fatal(err)
+	}
+	switchDetail, err := storage.ProjectSession(storage.SessionColumns{ID: switchTask, ProjectID: fixtureProject, Title: "switch", Provider: "codex", Status: "idle", CreatedAt: 1, UpdatedAt: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	switchJSON, err := json.Marshal(switchDetail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = seed.Exec(`INSERT INTO session_details(session_id,data) VALUES(?,?)`, switchTask, string(switchJSON)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = seed.Exec(`INSERT INTO messages(id,session_id,position,role,content,created_at,streaming) VALUES(?,?,?,?,?,?,?)`, "00000000-0000-4000-8000-000000000059", switchTask, 0, "user", "switch", 1, 0); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := seed.Exec(`UPDATE sessions SET side_chat_of=? WHERE id=?`, parentTask, fixtureSession); err != nil {
@@ -211,15 +229,25 @@ func TestFixtureProcessReconnectsStableRuntime(t *testing.T) {
 	sendStart(client, "00000000-0000-4000-8000-000000000044", "00000000-0000-4000-8000-000000000045")
 	inject(map[string]any{"kind": "configActivated", "revision": 2, "boundary": "immediate", "effective": map[string]any{"provider": "codex", "model": "after-restart", "effort": nil, "options": map[string]any{"codexThreadId": "thread-1"}}})
 	waitActivation(client, "after-restart")
-	request := func(id string, command map[string]any) map[string]any {
+	switchExited := false
+	request := func(id string, command map[string]any, selected ...string) map[string]any {
 		t.Helper()
-		if err := client.WriteJSON(map[string]any{"type": "request", "requestId": id, "sessionId": fixtureSession, "runtimeId": "00000000-0000-4000-8000-000000000045", "command": command}); err != nil {
+		target := fixtureSession
+		if len(selected) > 0 {
+			target = selected[0]
+		}
+		if err := client.WriteJSON(map[string]any{"type": "request", "requestId": id, "sessionId": target, "runtimeId": "00000000-0000-4000-8000-000000000045", "command": command}); err != nil {
 			t.Fatal(err)
 		}
 		for {
 			var msg map[string]any
 			if err := client.ReadJSON(&msg); err != nil {
 				t.Fatal(err)
+			}
+			if msg["type"] == "event" && msg["sessionId"] == switchTask {
+				if event, ok := msg["event"].(map[string]any); ok && event["kind"] == "processExited" {
+					switchExited = true
+				}
 			}
 			if msg["type"] == "response" && msg["requestId"] == id {
 				outcome := msg["outcome"].(map[string]any)
@@ -240,6 +268,37 @@ func TestFixtureProcessReconnectsStableRuntime(t *testing.T) {
 	}
 	inject(map[string]any{"kind": "configActivated", "revision": 3, "boundary": "immediate", "effective": map[string]any{"provider": "codex", "model": "after-save", "effort": nil, "options": map[string]any{"codexThreadId": "thread-1"}}})
 	waitActivation(client, "after-save")
+	sendStart(client, "00000000-0000-4000-8000-000000000060", "00000000-0000-4000-8000-000000000061", switchTask)
+	switchSession := request("00000000-0000-4000-8000-000000000062", map[string]any{"type": "hydrateSession", "sessionId": switchTask})["session"].(map[string]any)
+	history := switchSession["history_generation"]
+	if history == nil {
+		history = 0
+	}
+	request("00000000-0000-4000-8000-000000000056", map[string]any{"type": "switchSessionProvider", "request": map[string]any{"source": "codex", "historyGeneration": history, "boundary": map[string]any{"messages": len(switchSession["messages"].([]any)), "blocks": len(switchSession["transcript_blocks"].([]any))}, "configuration": map[string]any{"provider": "claude", "options": map[string]any{"mode": "ask"}}, "handoff": "parent handoff"}}, switchTask)
+	for !switchExited {
+		var msg map[string]any
+		if err := client.ReadJSON(&msg); err != nil {
+			t.Fatalf("switch did not publish the runtime exit: %v", err)
+		}
+		if msg["type"] == "event" && msg["sessionId"] == switchTask {
+			if event, ok := msg["event"].(map[string]any); ok && event["kind"] == "processExited" {
+				switchExited = true
+			}
+		}
+	}
+	checkSwitch, err := sql.Open("sqlite3", filepath.Join(root, "app.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parentLinks int
+	if err = checkSwitch.QueryRow(`SELECT count(*) FROM stable_runtime_links WHERE session_id=?`, switchTask).Scan(&parentLinks); err != nil || parentLinks != 0 {
+		t.Fatalf("provider switch retained stable link: %d %v", parentLinks, err)
+	}
+	_ = checkSwitch.Close()
+	switchSession = request("00000000-0000-4000-8000-000000000057", map[string]any{"type": "hydrateSession", "sessionId": switchTask})["session"].(map[string]any)
+	if switchSession["provider"] != "claude" || switchSession["pending_provider_context"] != "parent handoff" {
+		t.Fatalf("provider switch was not saved: %+v", switchSession)
+	}
 	sendStart(client, "00000000-0000-4000-8000-000000000052", "00000000-0000-4000-8000-000000000053", parentTask)
 	parent := request("00000000-0000-4000-8000-000000000049", map[string]any{"type": "hydrateSession", "sessionId": parentTask})["session"].(map[string]any)
 	parent["archived_at"] = uint64(time.Now().Unix())

@@ -25,6 +25,7 @@ type FixtureMetadataBackend struct {
 	Projectless *storage.ProjectlessStore
 	Blobs       *storage.BlobStore
 	SaveGate    func(func(map[string]string, func([]string, func() error) error) error) error
+	SwitchGate  func(context.Context, string, string, func(func() error) error) error
 	mu          sync.Mutex
 }
 
@@ -39,6 +40,9 @@ func (b *FixtureMetadataBackend) Handle(ctx context.Context, request transport.R
 	}
 	if kind == "saveTaskState" {
 		return b.saveTaskState(ctx, request, agent)
+	}
+	if kind == "switchSessionProvider" {
+		return b.switchSessionProvider(ctx, request, agent)
 	}
 	if kind != "updateTaskMetadata" {
 		if b.Fallback == nil {

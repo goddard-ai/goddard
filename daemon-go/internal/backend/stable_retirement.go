@@ -2,9 +2,11 @@ package backend
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sort"
 
+	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
@@ -105,6 +107,10 @@ func (b *StableRuntimeBackend) WithTaskStateSave(run func(map[string]string, fun
 // the controller; stopping a host session is a separate explicit operation.
 // commit must not call back into the runtime backend.
 func (b *StableRuntimeBackend) RetireRuntimeSet(tasks []string, commit func() error) error {
+	return b.retireRuntimeSet(tasks, commit, false)
+}
+
+func (b *StableRuntimeBackend) retireRuntimeSet(tasks []string, commit func() error, notify bool) error {
 	if b == nil || b.Hub == nil || commit == nil {
 		return errors.New("runtime retirement is not initialized")
 	}
@@ -163,6 +169,9 @@ func (b *StableRuntimeBackend) RetireRuntimeSet(tasks []string, commit func() er
 		close(r.retired)
 		if r.pump != nil {
 			r.pump.cancel()
+		}
+		if notify {
+			b.Hub.Emit(id, r.runtime, transport.DriverEvent{Kind: "processExited", Payload: json.RawMessage("null")}, false)
 		}
 		b.Hub.EndRuntime(id, &r.runtime)
 	}

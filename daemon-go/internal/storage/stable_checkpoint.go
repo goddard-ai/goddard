@@ -70,6 +70,20 @@ func LoadStableLink(ctx context.Context, conn *sql.Conn, sessionID string) (*Sta
 	return &row, nil
 }
 
+// StableLinkForSession reads the durable owner. The caller must hold its task
+// lifecycle gate if it will act on the result.
+func (s *LiveSessions) StableLinkForSession(ctx context.Context, sessionID string) (*StableLink, error) {
+	if s == nil || s.db == nil {
+		return nil, errors.New("session database is unavailable")
+	}
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	return LoadStableLink(ctx, conn, sessionID)
+}
+
 func updateStableLink(ctx context.Context, conn *sql.Conn, expected StableLink, status string, seq uint64) error {
 	if seq > math.MaxInt64 {
 		return errors.New("stable runtime sequence exceeds SQLite range")

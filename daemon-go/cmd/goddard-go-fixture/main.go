@@ -172,6 +172,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	stableBackend := &backend.StableRuntimeBackend{Hub: hub, Sessions: live, Scratch: scratchStore, Plans: planStore, Projectless: projectlessStore, Fallback: drafts}
 	metadata.Retire = stableBackend.RetireRuntimeSet
 	metadata.SaveGate = stableBackend.WithTaskStateSave
+	metadata.SwitchGate = stableBackend.WithProviderSwitch
 	runtimeCtx, cancelRuntime := context.WithCancel(ctx)
 	defer cancelRuntime()
 	runtimeErrors := make(chan error, 1)
