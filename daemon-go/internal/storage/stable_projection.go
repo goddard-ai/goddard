@@ -118,9 +118,6 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 			if codex.kind == "ignore" {
 				continue
 			}
-			if codex.kind == "start" {
-				body["kind"] = json.RawMessage(`"turnStarted"`)
-			}
 			if codex.kind == "text" {
 				body["delta"], _ = json.Marshal(codex.text)
 			}

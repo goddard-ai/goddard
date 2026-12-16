@@ -27,6 +27,12 @@ func projectCodexText(raw json.RawMessage, state *StableProjectionState) (codexD
 		return out, errors.New("unsupported Codex native request event")
 	}
 	method := jsonString(fields["method"])
+	// The host retains this notice as reconciliation evidence. The Rust
+	// native projector produces no driver event for it.
+	if method == "serverRequest/resolved" {
+		out.kind = "ignore"
+		return out, nil
+	}
 	if !strings.HasPrefix(method, "turn/") && !strings.HasPrefix(method, "item/") {
 		return out, errors.New("unsupported Codex native notification")
 	}
@@ -62,7 +68,9 @@ func projectCodexText(raw json.RawMessage, state *StableProjectionState) (codexD
 		state.CodexMessageItem = nil
 		state.CodexReasoningItem = nil
 		state.CodexReasoningIndex = 0
-		out.kind = "start"
+		// The stable host emits the canonical turnStarted separately; the
+		// native notification only initializes the provider parser.
+		out.kind = "ignore"
 	case "item/started", "item/completed":
 		item, err := strictFields(params["item"], "type")
 		if err != nil {
