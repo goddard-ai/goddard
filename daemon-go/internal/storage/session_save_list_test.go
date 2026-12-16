@@ -232,6 +232,46 @@ func TestSessionListSaveMatchesRust(t *testing.T) {
 			t.Errorf("stale %s: Rust=%v Go=%v", key, actual, want)
 		}
 	}
+	fullQueue := cloneSession(rust)
+	fullQueue["updated_at"] = json.RawMessage(`25`)
+	fullQueue["status"] = json.RawMessage(`"working"`)
+	var fullMessages []json.RawMessage
+	if err := json.Unmarshal(fullQueue["messages"], &fullMessages); err != nil {
+		t.Fatal(err)
+	}
+	fullMessages = append(fullMessages, json.RawMessage(`{"id":"00000000-0000-4000-8000-000000000022","turn_id":"00000000-0000-4000-8000-000000000030","role":"user","content":"durable","created_at":3,"streaming":false}`))
+	fullQueue["messages"], _ = json.Marshal(fullMessages)
+	fullQueue["turns"] = json.RawMessage(`[{"id":"00000000-0000-4000-8000-000000000030","turn_count":1,"status":"running","started_at":3}]`)
+	prepared, accepted, err = reconcileSessionSaveMetadata(rust, fullQueue)
+	if err != nil || !accepted {
+		t.Fatalf("full queue metadata reconciliation: %v %v", accepted, err)
+	}
+	expected, err = preserveDaemonQueueFull(rust, prepared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload = send("00000000-0000-4000-8000-000000000015", map[string]any{"type": "saveTaskState", "projects": []any{}, "liveSessionIds": []any{}, "sessions": []any{fullQueue}})
+	rows = payload["sessions"].([]any)
+	if len(rows) != 1 {
+		t.Fatalf("full queue save: %+v", payload)
+	}
+	rustData, _ = json.Marshal(rows[0])
+	rust = nil
+	if err := json.Unmarshal(rustData, &rust); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"queued_messages", "messages", "turns", "status"} {
+		var actual, want any
+		if err := json.Unmarshal(rust[key], &actual); err != nil {
+			t.Fatalf("Rust full save %s: %v", key, err)
+		}
+		if err := json.Unmarshal(expected[key], &want); err != nil {
+			t.Fatalf("Go full save %s: %v", key, err)
+		}
+		if !reflect.DeepEqual(actual, want) {
+			t.Errorf("full save %s: Rust=%v Go=%v", key, actual, want)
+		}
+	}
 	managedMarker := sessionListProjection(rust)
 	managedMarker["boss_managed"] = json.RawMessage(`true`)
 	managedMarker["updated_at"] = json.RawMessage(`30`)

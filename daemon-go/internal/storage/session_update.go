@@ -195,11 +195,17 @@ func preserveTerminalCheckpoints(session map[string]json.RawMessage, stored stri
 		}
 	}
 	terminal := map[uint64]json.RawMessage{}
+	seenTurns := map[uint64]bool{}
 	for _, raw := range oldTurns {
 		turn, ok := decodeSessionTurn(raw)
 		if !ok {
 			return nil, errors.New("invalid stored turn")
 		}
+		count := turn["turn_count"].(uint64)
+		if seenTurns[count] {
+			continue
+		}
+		seenTurns[count] = true
 		cp, ok := turn["checkpoint"].(map[string]any)
 		if !ok {
 			continue
@@ -210,7 +216,7 @@ func preserveTerminalCheckpoints(session map[string]json.RawMessage, stored stri
 			if err != nil {
 				return nil, err
 			}
-			terminal[turn["turn_count"].(uint64)] = data
+			terminal[count] = data
 		}
 	}
 	for i, raw := range newTurns {

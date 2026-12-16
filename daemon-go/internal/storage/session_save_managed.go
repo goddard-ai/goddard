@@ -7,9 +7,11 @@ import (
 )
 
 type savedQueueItem struct {
-	raw   json.RawMessage
-	id    string
-	owned bool
+	raw       json.RawMessage
+	id        string
+	owned     bool
+	durable   bool
+	createdAt uint64
 }
 
 func savedQueue(fields sessionFields) ([]savedQueueItem, error) {
@@ -33,7 +35,7 @@ func savedQueue(fields sessionFields) ([]savedQueueItem, error) {
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, savedQueueItem{raw: normalized, id: id, owned: agent || durable})
+		out = append(out, savedQueueItem{raw: normalized, id: id, owned: agent || durable, durable: durable, createdAt: value["created_at"].(uint64)})
 	}
 	return out, nil
 }
