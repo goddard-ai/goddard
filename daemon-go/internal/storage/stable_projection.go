@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"strings"
 	"unicode"
@@ -71,7 +72,7 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 		if err != nil {
 			return columns, nil, err
 		}
-		body, err := strictFields(fields["event"], "kind", "delta", "result")
+		body, err := strictFields(fields["event"], "kind", "delta", "result", "detail", "reason", "bytes")
 		if err != nil {
 			return columns, nil, err
 		}
@@ -360,6 +361,70 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 					}
 				}
 				stableSetBlockActivities(block, activities)
+			}
+			columns.UpdatedAt = nowSeconds
+			candidate["updated_at"], _ = json.Marshal(nowSeconds)
+		case "providerFailed", "dropped":
+			var message string
+			if jsonString(body["kind"]) == "providerFailed" {
+				if len(body["detail"]) == 0 || bytes.Equal(bytes.TrimSpace(body["detail"]), []byte("null")) || json.Unmarshal(body["detail"], &message) != nil {
+					return columns, nil, errors.New("invalid provider failure")
+				}
+			} else {
+				var size *uint64
+				if jsonString(body["reason"]) != "oversize" || json.Unmarshal(body["bytes"], &size) != nil || size == nil {
+					return columns, nil, errors.New("invalid dropped runtime event")
+				}
+				message = fmt.Sprintf("the runtime dropped an oversized provider message (Oversize, %d bytes)", *size)
+			}
+			id, err := newMessageID()
+			if err != nil {
+				return columns, nil, err
+			}
+			id, err = wireuuid.Normalize(id)
+			if err != nil {
+				return columns, nil, err
+			}
+			for _, existing := range messages {
+				if jsonString(existing["id"]) == id {
+					return columns, nil, errors.New("duplicate projected message identity")
+				}
+			}
+			item := map[string]any{"id": id, "role": "system", "content": message, "created_at": nowSeconds, "streaming": false}
+			if turnID != "" {
+				item["turn_id"] = turnID
+			}
+			encoded, _ := json.Marshal(item)
+			var system map[string]json.RawMessage
+			_ = json.Unmarshal(encoded, &system)
+			messages = append(messages, system)
+			columns.Status = "failed"
+			candidate["status"], _ = json.Marshal(columns.Status)
+			columns.UpdatedAt = nowSeconds
+			candidate["updated_at"], _ = json.Marshal(nowSeconds)
+		case "terminated":
+			reason, err := strictFields(body["reason"], "kind", "detail")
+			if err != nil || !oneOf(jsonString(reason["kind"]), "requested", "exited", "interrupted", "backpressure") {
+				return columns, nil, errors.New("invalid runtime termination")
+			}
+			if kind := jsonString(reason["kind"]); kind == "exited" || kind == "interrupted" {
+				var detail string
+				if len(reason["detail"]) == 0 || bytes.Equal(bytes.TrimSpace(reason["detail"]), []byte("null")) || json.Unmarshal(reason["detail"], &detail) != nil {
+					return columns, nil, errors.New("invalid runtime termination")
+				}
+			}
+			if turnID != "" {
+				turn := turns[len(turns)-1]
+				turn["status"] = json.RawMessage(`"interrupted"`)
+				turn["interruption"] = json.RawMessage(`"provider"`)
+				turn["completed_at"], _ = json.Marshal(nowSeconds)
+				columns.LastReplyAt = clonePtr(&nowSeconds)
+				candidate["last_reply_at"], _ = json.Marshal(nowSeconds)
+				turnID = ""
+			}
+			if oneOf(columns.Status, "connecting", "working", "waiting", "background") {
+				columns.Status = "failed"
+				candidate["status"], _ = json.Marshal(columns.Status)
 			}
 			columns.UpdatedAt = nowSeconds
 			candidate["updated_at"], _ = json.Marshal(nowSeconds)

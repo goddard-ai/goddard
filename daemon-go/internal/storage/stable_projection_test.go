@@ -140,3 +140,21 @@ func TestStableDevinReasoningAcrossPages(t *testing.T) {
 		t.Fatalf("failed page changed caller state: %+v %v", unchanged, err)
 	}
 }
+
+func TestStableProviderFailureAndExit(t *testing.T) {
+	turn := "00000000-0000-4000-8000-000000000001"
+	session := map[string]json.RawMessage{"turns": json.RawMessage(`[{"id":"` + turn + `","turn_count":1,"status":"running","started_at":1}]`), "messages": json.RawMessage(`[]`), "transcript_blocks": json.RawMessage(`[]`)}
+	newID := func() (string, error) { return "00000000-0000-4000-8000-000000000002", nil }
+	events := []json.RawMessage{json.RawMessage(`{"event":{"kind":"providerFailed","detail":"provider error"}}`), json.RawMessage(`{"event":{"kind":"terminated","reason":{"kind":"exited","detail":"closed"}}}`)}
+	columns, got, err := ProjectStableTextPage(SessionColumns{Status: "working"}, session, events, 5, 5000, newID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if columns.Status != "failed" || columns.LastReplyAt == nil || *columns.LastReplyAt != 5 || !strings.Contains(string(got["turns"]), `"interruption":"provider"`) || !strings.Contains(string(got["turns"]), `"status":"interrupted"`) || !strings.Contains(string(got["messages"]), `"content":"provider error"`) {
+		t.Fatalf("projected exit: %+v %s %s", columns, got["turns"], got["messages"])
+	}
+	_, got, err = ProjectStableTextPage(SessionColumns{Status: "working"}, session, []json.RawMessage{json.RawMessage(`{"event":{"kind":"dropped","reason":"oversize","bytes":123}}`)}, 5, 5000, newID)
+	if err != nil || !strings.Contains(string(got["messages"]), "Oversize, 123 bytes") {
+		t.Fatalf("dropped event: %s %v", got["messages"], err)
+	}
+}
