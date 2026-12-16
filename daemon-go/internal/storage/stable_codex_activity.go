@@ -109,7 +109,7 @@ func codexMCPActivity(raw json.RawMessage, complete bool) (map[string]any, error
 	}
 	var target string
 	if kind == "fileChange" {
-		changes, err := codexMCPDirectFileChanges(item, rawItem["arguments"])
+		changes, err := codexMCPDirectFileChanges(item, rawItem["arguments"], raw)
 		if err != nil {
 			return nil, err
 		}
@@ -126,16 +126,12 @@ func codexMCPActivity(raw json.RawMessage, complete bool) (map[string]any, error
 			} else {
 				patchChanges = codexShellPatch(command)
 				if len(patchChanges) > 0 {
-					if !codexMCPPatchSourceSafe(item) {
-						return nil, errors.New("additional Codex MCP patch metadata is not yet supported")
+					sourceChanges, err := codexMCPFileChangesValue(item, raw, 0)
+					if err != nil {
+						return nil, err
 					}
-					if source, ok := item["arguments"].(string); ok {
-						if json.Valid([]byte(source)) {
-							return nil, errors.New("nested Codex MCP patch metadata is not yet supported")
-						}
-						if sourceChanges := codexParsePatch(source); len(sourceChanges) > 0 {
-							patchChanges = sourceChanges
-						}
+					if len(sourceChanges) > 0 {
+						patchChanges = sourceChanges
 					}
 				}
 				activity["arguments"] = command
@@ -271,33 +267,27 @@ func codexMCPActivity(raw json.RawMessage, complete bool) (map[string]any, error
 }
 
 // Project file inputs in the same source order and depth as Rust.
-func codexMCPDirectFileChanges(item map[string]any, rawArgs json.RawMessage) ([]map[string]any, error) {
-	for _, key := range []string{"changes", "fileChanges", "file_changes", "patch", "patchText", "patch_text", "diff", "unifiedDiff", "unified_diff", "path", "filePath", "file_path", "filename", "fileName", "targetFile", "target_file", "notebookPath", "notebook_path", "args", "input", "rawInput", "raw_input", "toolInput", "tool_input"} {
-		if item[key] != nil {
-			return nil, errors.New("additional Codex MCP file metadata is not yet supported")
-		}
-	}
-	if item["arguments"] == nil {
-		return nil, nil
-	}
+func codexMCPDirectFileChanges(item map[string]any, rawArgs, rawItem json.RawMessage) ([]map[string]any, error) {
 	var initial []map[string]any
 	var err error
-	formatted := ""
-	if len(rawArgs) > 0 {
-		formatted, err = codexOrderedJSON(rawArgs)
-		if err != nil {
-			return nil, err
+	if item["arguments"] != nil {
+		formatted := ""
+		if len(rawArgs) > 0 {
+			formatted, err = codexOrderedJSON(rawArgs)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if strings.HasSuffix(formatted, "\n\n… output truncated") {
+			initial = codexParsePatch(formatted)
+		} else {
+			initial, err = codexMCPFileChangesValue(item["arguments"], rawArgs, 0)
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
-	if strings.HasSuffix(formatted, "\n\n… output truncated") {
-		initial = codexParsePatch(formatted)
-	} else {
-		initial, err = codexMCPFileChangesValue(item["arguments"], rawArgs, 0)
-		if err != nil {
-			return nil, err
-		}
-	}
-	source, err := codexMCPFileChangesValue(item["arguments"], rawArgs, 1)
+	source, err := codexMCPFileChangesValue(item, rawItem, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -345,7 +335,7 @@ func codexMCPFileChangesValue(value any, rawArgs json.RawMessage, depth int) ([]
 		case "kind", "type", "diff", "unifiedDiff", "unified_diff", "content", "structuredPatch", "structured_patch", "oldString", "old_string", "oldStr", "old_str", "oldText", "old_text", "oldContent", "old_content", "oldSource", "old_source", "newString", "new_string", "newStr", "new_str", "newText", "new_text", "newContent", "new_content", "newSource", "new_source", "edits":
 			change[key] = value
 		default:
-			return nil, errors.New("nested Codex MCP file metadata is not yet supported")
+			// Rust's source extractor ignores unrelated keys.
 		}
 	}
 	var changes []map[string]any
@@ -383,7 +373,7 @@ func codexMCPFileChangesValue(value any, rawArgs json.RawMessage, depth int) ([]
 						filtered[name] = value
 					}
 				}
-				rows, err := codexMCPDirectFileChanges(map[string]any{"arguments": filtered}, nil)
+				rows, err := codexMCPDirectFileChanges(map[string]any{"arguments": filtered}, nil, nil)
 				if err != nil {
 					return nil, err
 				}
@@ -462,7 +452,7 @@ func codexMCPFileChangesArray(values []any, raw []json.RawMessage, depth int) ([
 						filtered[name] = v
 					}
 				}
-				rows, err := codexMCPDirectFileChanges(map[string]any{"arguments": filtered}, nil)
+				rows, err := codexMCPDirectFileChanges(map[string]any{"arguments": filtered}, nil, nil)
 				if err != nil {
 					return nil, err
 				}
@@ -515,29 +505,6 @@ func codexMergeFileChanges(existing, incoming []map[string]any) []map[string]any
 		}
 	}
 	return existing
-}
-
-// Additional nested file metadata can override the patch in Rust's source
-// projection; keep those shapes fenced until they are projected too.
-func codexMCPPatchSourceSafe(item map[string]any) bool {
-	for _, key := range []string{"changes", "fileChanges", "file_changes", "patch", "patchText", "patch_text", "diff", "unifiedDiff", "unified_diff", "path", "filePath", "file_path", "filename", "fileName", "targetFile", "target_file", "notebookPath", "notebook_path", "args", "input", "rawInput", "raw_input", "toolInput", "tool_input"} {
-		if item[key] != nil {
-			return false
-		}
-	}
-	switch args := item["arguments"].(type) {
-	case string:
-		return true
-	case map[string]any:
-		for key := range args {
-			if key != "command" && key != "cmd" && key != "script" && key != "title" && key != "description" {
-				return false
-			}
-		}
-		return true
-	default:
-		return false
-	}
 }
 
 // Rust unwraps command-shaped arguments before persisting activity metadata.

@@ -18,6 +18,8 @@ func TestCodexMCPActivityMatchesRustProjection(t *testing.T) {
 	for _, tc := range []struct{ name, item string }{
 		{"command without arguments", `{"id":"cmd","type":"mcpToolCall","tool":"shell","description":"run"}`},
 		{"command mixed array", `{"id":"cmd","type":"mcpToolCall","tool":"shell","arguments":["echo",42]}`},
+		{"command patch source override", `{"id":"patch","type":"mcpToolCall","tool":"shell","arguments":{"command":"apply_patch\n*** Begin Patch\n*** Add File: patch.txt\n+hello\n*** End Patch","path":"override.txt","content":"changed"}}`},
+		{"command patch source merge", `{"id":"patch","type":"mcpToolCall","tool":"shell","changes":{"z":{"content":"z"},"a":{"content":"a"}},"arguments":{"command":"apply_patch\n*** Begin Patch\n*** Add File: patch.txt\n+hello\n*** End Patch"}}`},
 		{"command patch", `{"id":"patch","type":"mcpToolCall","tool":"shell","arguments":{"command":"apply_patch <<'PATCH'\n*** Begin Patch\n*** Update File: src/file.rs\n@@\n-old\n+new\n*** End Patch\nPATCH"},"result":{"content":[{"type":"text","text":"done"}]}}`},
 		{"command patch string trailing", `{"id":"patch","type":"mcpToolCall","tool":"shell","arguments":"apply_patch\n*** Begin Patch\n*** Add File: one.txt\n+one\n*** End Patch\n*** Add File: two.txt\n+two"}`},
 		{"command patch string", `{"id":"patch","type":"mcpToolCall","tool":"shell","arguments":"apply_patch\n*** Begin Patch\n*** Add File: new.txt\n+hello\n*** End Patch"}`},
@@ -48,6 +50,9 @@ func TestCodexMCPActivityMatchesRustProjection(t *testing.T) {
 		{"pathless diff", `{"id":"patch","type":"mcpToolCall","tool":"edit_file","arguments":{"diff":"diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new"}}`},
 		{"pathless multiple diffs", `{"id":"patch","type":"mcpToolCall","tool":"edit_file","arguments":{"patch":"*** Update File: x\n@@\n-old\n+new","unifiedDiff":"*** Update File: x\n@@\n-new\n+newer"}}`},
 		{"patch plus direct", `{"id":"patch","type":"mcpToolCall","tool":"edit_file","arguments":{"patch":"*** Update File: x\n@@\n-old\n+new","path":"x","diff":"@@\n-new\n+newer"}}`},
+		{"event source merge", `{"id":"edit","type":"mcpToolCall","tool":"edit_file","changes":{"z":{"content":"first"},"a":{"content":"second"}},"patch":"*** Add File: patch\n+one","path":"root","content":"root content","arguments":{"path":"nested","content":"nested content"}}`},
+		{"event source without arguments", `{"id":"edit","type":"mcpToolCall","tool":"edit_file","path":"root","content":"hello"}`},
+		{"ignored extra metadata", `{"id":"edit","type":"mcpToolCall","tool":"edit_file","arguments":{"path":"file","content":"hello","unknown_metadata":{"path":"ignored"}}}`},
 		{"file write", `{"id":"write","type":"mcpToolCall","tool":"write_file","arguments":{"path":"src/new.txt","content":"hello\nworld"}}`},
 		{"file write output", `{"id":"write","type":"mcpToolCall","tool":"write_file","arguments":{"path":"src/new.txt","content":"hello","title":"Write file"},"status":"failed","result":{"structuredContent":{"stdout":"failure"}}}`},
 		{"file edit", `{"id":"edit","type":"mcpToolCall","tool":"edit_file","arguments":{"filePath":"src/file.txt","oldString":"before","newString":"after"}}`},
