@@ -8,8 +8,8 @@ import (
 	"strings"
 )
 
-// codexFileChangeActivity projects the native path/kind/diff representation.
-// Other source shapes fail before their host cursor can be acknowledged.
+// codexFileChangeActivity projects qualified path, status, diff, and content
+// representations. Other shapes fail before the host cursor is acknowledged.
 func codexFileChangeActivity(raw json.RawMessage, complete bool) (map[string]any, error) {
 	var item map[string]any
 	decoder := json.NewDecoder(bytes.NewReader(raw))
@@ -52,7 +52,7 @@ func codexFileChangeActivity(raw json.RawMessage, complete bool) (map[string]any
 			return nil, errors.New("unsupported Codex file change entry")
 		}
 		for key := range change {
-			if key != "path" && key != "kind" && key != "diff" {
+			if key != "path" && key != "kind" && key != "type" && key != "diff" && key != "unifiedDiff" && key != "unified_diff" && key != "content" {
 				return nil, errors.New("unsupported Codex file change entry metadata")
 			}
 		}
@@ -62,14 +62,18 @@ func codexFileChangeActivity(raw json.RawMessage, complete bool) (map[string]any
 			return nil, errors.New("invalid Codex file change path")
 		}
 		var changeType string
+		var hasChangeType bool
 		switch kind := change["kind"].(type) {
 		case nil:
 		case string:
-			changeType = kind
+			changeType, hasChangeType = kind, true
 		case map[string]any:
-			changeType, _ = kind["type"].(string)
+			changeType, hasChangeType = kind["type"].(string)
 		default:
 			return nil, errors.New("unsupported Codex file change kind")
+		}
+		if !hasChangeType {
+			changeType, _ = change["type"].(string)
 		}
 		var changeStatus string
 		switch changeType {
@@ -84,16 +88,34 @@ func codexFileChangeActivity(raw json.RawMessage, complete bool) (map[string]any
 		if changeStatus != "" {
 			row["status"] = changeStatus
 		}
-		if rawDiff, exists := change["diff"]; exists && rawDiff != nil {
-			diff, ok := rawDiff.(string)
-			if !ok {
-				return nil, errors.New("invalid Codex file diff")
+		// Rust prefers content for additions and deletions, and otherwise uses
+		// the first string-valued diff alias. A content-only write is rendered
+		// as an addition without changing its unknown status.
+		var diff string
+		var found bool
+		if changeStatus == "added" || changeStatus == "deleted" {
+			diff, found = change["content"].(string)
+		}
+		if !found {
+			for _, key := range []string{"diff", "unifiedDiff", "unified_diff"} {
+				if diff, found = change[key].(string); found {
+					break
+				}
 			}
-			body, additions, deletions, present := codexFileDiff(diff, changeStatus)
+		}
+		diffStatus := changeStatus
+		if !found {
+			if diff, found = change["content"].(string); found {
+				diffStatus = "added"
+			}
+		}
+		if found {
+			body, additions, deletions, present := codexFileDiff(diff, diffStatus)
 			if present {
 				row["diff"], row["additions"], row["deletions"] = body, additions, deletions
 			}
 		}
+
 		if index, exists := byPath[path]; exists {
 			previous := projected[index]
 			for _, key := range []string{"additions", "deletions"} {

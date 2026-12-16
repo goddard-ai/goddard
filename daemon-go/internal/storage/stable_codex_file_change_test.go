@@ -41,3 +41,15 @@ func TestCodexFileDiffCountsPastDisplayLimit(t *testing.T) {
 		t.Fatalf("diff: added=%d removed=%d lines=%d", added, removed, strings.Count(body, "\n"))
 	}
 }
+
+func TestCodexFileChangeContentAndDiffAliases(t *testing.T) {
+	raw := json.RawMessage(`{"type":"fileChange","changes":[{"path":"created","type":"add","content":"first\nsecond","diff":"ignored"},{"path":"edited","kind":{"type":"update"},"unifiedDiff":"@@ -1 +1 @@\n-old\n+new"},{"path":"written","content":"new content"}]}`)
+	activity, err := codexFileChangeActivity(raw, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := activity["file_changes"].([]map[string]any)
+	if len(rows) != 3 || rows[0]["status"] != "added" || rows[0]["diff"] != "@@ -0,0 +1,2 @@\n+first\n+second\n" || rows[1]["diff"] != "@@ -1 +1 @@\n-old\n+new\n" || rows[2]["status"] != nil || rows[2]["diff"] != "@@ -0,0 +1,1 @@\n+new content\n" {
+		t.Fatalf("unexpected file changes: %+v", rows)
+	}
+}
