@@ -40,11 +40,28 @@ func (s *PartialSettingsOwner) Get() []byte { return s.store.Get() }
 // A failed file write can leave the secret store updated, as in Rust; no new
 // snapshot or notification is published in that case.
 func (s *PartialSettingsOwner) Replace(ctx context.Context, raw []byte, notify func([]byte)) error {
+	return s.ReplaceChecked(ctx, raw, nil, notify)
+}
+
+// ReplaceChecked validates a proposed document against the current snapshot
+// under the update gate, before any credential effects. check must not retain
+// the proposed bytes or expose its staged credentials.
+func (s *PartialSettingsOwner) ReplaceChecked(ctx context.Context, raw []byte, check func(current, proposed []byte) error, notify func([]byte)) error {
 	if s == nil || s.store == nil || s.secrets == nil {
 		return errors.New("settings owner is not initialized")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if check != nil {
+		proposed, _, err := s.codec.decode(raw, true)
+		if err != nil {
+			return err
+		}
+		if err = check(s.store.Get(), proposed); err != nil {
+			return err
+		}
+		raw = proposed
+	}
 	safe, _, err := s.codec.AbsorbInferenceSettingsDocument(ctx, raw, s.secrets, s.failed)
 	if err != nil {
 		return err

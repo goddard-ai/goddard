@@ -1,0 +1,99 @@
+package backend
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
+	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
+)
+
+// PartialSettingsBackend exposes the supported settings subset only in the
+// isolated fixture. Runtime services absent from the fixture remain fenced.
+type PartialSettingsBackend struct {
+	Owner    *storage.PartialSettingsOwner
+	Hub      *transport.Hub
+	Fallback transport.RequestBackend
+}
+
+func (b *PartialSettingsBackend) Handle(ctx context.Context, request transport.Request, agent string) (json.RawMessage, error) {
+	header, err := commandFields(request.Command, false)
+	if err != nil {
+		return nil, err
+	}
+	var kind string
+	if json.Unmarshal(header["type"], &kind) != nil {
+		return nil, errors.New("invalid command type")
+	}
+	if kind != "getSettings" && kind != "updateSettings" {
+		if b.Fallback == nil {
+			return nil, errors.New("command is not implemented")
+		}
+		return b.Fallback.Handle(ctx, request, agent)
+	}
+	if agent != "" {
+		return nil, errors.New("an agent credential may only run agent commands")
+	}
+	fields, err := exactObject(request.Command, "type", "settings")
+	if err != nil {
+		return nil, err
+	}
+	if b.Owner == nil || b.Hub == nil {
+		return nil, errors.New("settings service is unavailable")
+	}
+	if kind == "getSettings" {
+		return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "settings", "settings": json.RawMessage(b.Owner.Get())}})
+	}
+	if len(fields["settings"]) == 0 {
+		return nil, errors.New("invalid settings document")
+	}
+	err = b.Owner.ReplaceChecked(ctx, fields["settings"], checkFixtureSettingsEffects, func(settings []byte) {
+		_ = b.Hub.BroadcastSettingsChanged(settings, transport.SubscriptionFromContext(ctx))
+	})
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil
+}
+
+// The fixture has no host-wake, agent admission, sandbox or auto-prompt owner.
+// Reject activating them before any credential write or settings publication.
+func checkFixtureSettingsEffects(_, proposed []byte) error {
+	var settings struct {
+		KeepAwake      bool    `json:"keep_awake"`
+		ComputerUse    bool    `json:"computer_use_enabled"`
+		AgentTools     bool    `json:"agent_tools_enabled"`
+		SandboxDefault bool    `json:"sandbox_default_enabled"`
+		IdleTimeout    *uint64 `json:"runtime_idle_timeout_secs"`
+		MemoryLimit    *uint64 `json:"agent_memory_limit_mb"`
+		AutoPrompts    []struct {
+			Enabled bool `json:"enabled"`
+		} `json:"auto_prompts"`
+	}
+	if json.Unmarshal(proposed, &settings) != nil {
+		return errors.New("invalid settings document")
+	}
+	if settings.KeepAwake || settings.ComputerUse || settings.AgentTools || settings.SandboxDefault || settings.IdleTimeout != nil || settings.MemoryLimit != nil {
+		return errors.New("fixture does not support requested settings effects")
+	}
+	for _, rule := range settings.AutoPrompts {
+		if rule.Enabled {
+			return errors.New("fixture does not support requested settings effects")
+		}
+	}
+	return nil
+}
+
+// FixtureDraftsEnabled reads the current experiment after each settings update.
+func FixtureDraftsEnabled(owner *storage.PartialSettingsOwner) bool {
+	if owner == nil {
+		return false
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(owner.Get(), &fields) != nil {
+		return false
+	}
+	return bytes.Equal(bytes.TrimSpace(fields["composer_drafts_experiment_enabled"]), []byte("true"))
+}

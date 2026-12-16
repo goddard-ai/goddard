@@ -177,7 +177,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		if err != nil {
 			return fmt.Errorf("fixture settings: %w", err)
 		}
+		drafts.Enabled = func(context.Context) bool { return *draftsEnabled && backend.FixtureDraftsEnabled(owner) }
 		fallback = &backend.CustomCommandBackend{Owner: owner, Hub: hub, Managed: func(context.Context, string) (bool, error) { return false, nil }, Fallback: fallback}
+		fallback = &backend.PartialSettingsBackend{Owner: owner, Hub: hub, Fallback: fallback}
 	}
 	stableBackend := &backend.StableRuntimeBackend{Hub: hub, Sessions: live, Scratch: scratchStore, Plans: planStore, Projectless: projectlessStore, Fallback: fallback}
 	metadata.Retire = stableBackend.RetireRuntimeSet
