@@ -332,6 +332,10 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 		native("item/started", map[string]any{"turnId": "native-turn", "item": fileChange})
 		fileChange["status"] = "completed"
 		native("item/completed", map[string]any{"turnId": "native-turn", "item": fileChange})
+		patchCommand := map[string]any{"id": "patch-command", "type": "commandExecution", "command": "apply_patch <<'PATCH'\n*** Begin Patch\n*** Update File: src/a.go\n@@\n-old\n+new\n*** End Patch\nPATCH", "cwd": "/tmp", "status": "inProgress"}
+		native("item/started", map[string]any{"turnId": "native-turn", "item": patchCommand})
+		patchCommand["status"] = "completed"
+		native("item/completed", map[string]any{"turnId": "native-turn", "item": patchCommand})
 		native("item/agentMessage/delta", map[string]any{"turnId": "native-turn", "itemId": "a", "delta": "alpha"})
 		native("item/agentMessage/delta", map[string]any{"turnId": "native-turn", "itemId": "b", "delta": "beta"})
 		native("item/reasoning/textDelta", map[string]any{"turnId": "native-turn", "itemId": "r", "contentIndex": 0, "delta": "first"})
@@ -341,7 +345,7 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 		starts := 0
 		usages := 0
 		activities := 0
-		commands, background, changes := 0, 0, 0
+		commands, background, changes, patches, patchBackground := 0, 0, 0, 0, 0
 		for {
 			var event map[string]any
 			if err = client.ReadJSON(&event); err != nil {
@@ -379,11 +383,25 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 					if payload["kind"] != "fileChange" || payload["complete"] != (changes == 2) || len(files) != 1 || file["path"] != "src/app.rs" || file["additions"] != float64(1) || file["deletions"] != float64(1) {
 						t.Fatalf("file change: %+v", wire)
 					}
+				} else if payload["source_id"] == "patch-command" {
+					patches++
+					files := payload["file_changes"].([]any)
+					file := files[0].(map[string]any)
+					if payload["kind"] != "fileChange" || payload["complete"] != (patches == 2) || len(files) != 1 || file["path"] != "src/a.go" || file["diff"] != "@@\n-old\n+new\n" {
+						t.Fatalf("patch command: %+v", wire)
+					}
 				} else {
 					t.Fatalf("unexpected activity: %+v", wire)
 				}
 			case "backgroundWork":
 				payload := wire["payload"].(map[string]any)
+				if payload["key"].(map[string]any)["providerId"] == "patch-command" {
+					patchBackground++
+					if payload["type"] != "upsert" {
+						t.Fatalf("patch work: %+v", wire)
+					}
+					continue
+				}
 				background++
 				if background == 2 && (payload["type"] != "outputDelta" || payload["delta"] != "/tmp\n") {
 					t.Fatalf("command output: %+v", wire)
@@ -396,8 +414,8 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 			case "reasoningDelta":
 				reasoningParts = append(reasoningParts, wire["payload"].(string))
 			case "turnFinished":
-				if starts != 1 || usages != 2 || activities != 2 || commands != 2 || changes != 2 || background != 3 || strings.Join(textParts, "") != "alpha\n\nbeta" || strings.Join(reasoningParts, "") != "first\n\nsecond" {
-					t.Fatalf("native stream: starts=%d usages=%d activities=%d commands=%d changes=%d background=%d text=%q reasoning=%q", starts, usages, activities, commands, changes, background, textParts, reasoningParts)
+				if starts != 1 || usages != 2 || activities != 2 || commands != 2 || changes != 2 || patches != 2 || patchBackground != 2 || background != 3 || strings.Join(textParts, "") != "alpha\n\nbeta" || strings.Join(reasoningParts, "") != "first\n\nsecond" {
+					t.Fatalf("native stream: starts=%d usages=%d activities=%d commands=%d changes=%d patches=%d patchBackground=%d background=%d text=%q reasoning=%q", starts, usages, activities, commands, changes, patches, patchBackground, background, textParts, reasoningParts)
 				}
 				var count int
 				if err = db.QueryRowContext(ctx, `SELECT count(*) FROM messages WHERE session_id=? AND content=?`, fixtureID, "alpha\n\nbeta").Scan(&count); err != nil || count != 1 {
@@ -416,6 +434,9 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 				}
 				if strings.Count(detail, `"source_id":"patch-1"`) != 1 || !strings.Contains(detail, `"path":"src/app.rs"`) {
 					t.Fatalf("persisted file change: %s", detail)
+				}
+				if strings.Count(detail, `"source_id":"patch-command"`) != 1 || !strings.Contains(detail, `"path":"src/a.go"`) {
+					t.Fatalf("persisted patch command: %s", detail)
 				}
 				goto codexFinished
 			}

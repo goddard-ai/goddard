@@ -12,7 +12,7 @@ import (
 )
 
 // codexCommandActivity handles ordinary and classified command execution.
-// Patch extraction and structured command output need further projection.
+// Structured command output and other provider shapes need further projection.
 func codexCommandActivity(raw json.RawMessage, complete bool, nowMillis uint64) (map[string]any, map[string]any, error) {
 	var item map[string]any
 	decoder := json.NewDecoder(bytes.NewReader(raw))
@@ -22,7 +22,7 @@ func codexCommandActivity(raw json.RawMessage, complete bool, nowMillis uint64) 
 	}
 	id, hasID := item["id"].(string)
 	command, hasCommand := item["command"].(string)
-	if !hasCommand || !hasID || strings.TrimSpace(command) == "" || strings.Contains(command, "apply_patch") || item["tool"] != nil || item["server"] != nil {
+	if !hasCommand || !hasID || strings.TrimSpace(command) == "" || item["tool"] != nil || item["server"] != nil {
 		return nil, nil, errors.New("unsupported Codex command activity shape")
 	}
 	kind, title := "command", command
@@ -42,6 +42,18 @@ func codexCommandActivity(raw json.RawMessage, complete bool, nowMillis uint64) 
 	}
 	if classified == nil && item["description"] != nil {
 		return nil, nil, errors.New("command description projection is not yet supported")
+	}
+	var patchChanges []map[string]any
+	if classified == nil {
+		patchChanges = codexShellPatch(strings.TrimSpace(command))
+		if len(patchChanges) > 0 {
+			for _, key := range []string{"changes", "fileChanges", "file_changes", "patch", "patchText", "patch_text", "diff", "unifiedDiff", "unified_diff", "path", "filePath", "file_path", "filename", "fileName", "targetFile", "target_file", "notebookPath", "notebook_path", "arguments", "args", "input", "rawInput", "raw_input", "toolInput", "tool_input"} {
+				if item[key] != nil {
+					return nil, nil, errors.New("additional patch activity metadata is not yet supported")
+				}
+			}
+			kind = "fileChange"
+		}
 	}
 	arguments := map[string]any{"command": command}
 	if cwd, ok := item["cwd"]; ok {
@@ -106,7 +118,11 @@ func codexCommandActivity(raw json.RawMessage, complete bool, nowMillis uint64) 
 	activity := map[string]any{"source_id": id, "kind": kind, "title": title, "detail": detail, "failed": failed, "complete": complete}
 	if classified == nil {
 		activity["arguments"] = strings.TrimSpace(command)
-		activity["display_target"] = compactCodexTarget(command)
+		if len(patchChanges) > 0 {
+			activity["file_changes"] = patchChanges
+		} else {
+			activity["display_target"] = compactCodexTarget(command)
+		}
 	} else {
 		activity["arguments"] = formatted
 		var keys []string

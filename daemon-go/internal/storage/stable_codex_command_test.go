@@ -14,7 +14,6 @@ func TestCodexCommandProjectionAndUnsupportedShapes(t *testing.T) {
 		t.Fatalf("background work: %+v", work)
 	}
 	for _, raw := range []string{
-		`{"type":"commandExecution","id":"one","command":"apply_patch <<EOF"}`,
 		`{"type":"commandExecution","id":"one","command":"echo","aggregatedOutput":"{\"stdout\":\"hello\"}"}`,
 	} {
 		if _, _, err := codexCommandActivity(json.RawMessage(raw), true, 4000); err == nil {
