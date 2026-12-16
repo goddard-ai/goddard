@@ -1,0 +1,136 @@
+package integrations
+
+import (
+	"bufio"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestProxyGrantsAndCredentialBoundary(t *testing.T) {
+	var calls atomic.Int32
+	release := make(chan struct{})
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		body, _ := io.ReadAll(r.Body)
+		if r.Header.Get("Authorization") != "Bearer synthetic-upstream" || r.Header.Get("X-Test") != "value" || string(body) != "payload" {
+			t.Error("incorrect upstream request")
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: first\n\n")
+		w.(http.Flusher).Flush()
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer upstream.Close()
+	proxy, err := NewProxy("synthetic-master", func(id string) (*Upstream, error) {
+		if id != "allowed" {
+			return nil, nil
+		}
+		return &Upstream{URL: upstream.URL, Headers: http.Header{"Authorization": []string{"Bearer synthetic-upstream"}}}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(proxy)
+	defer server.Close()
+	client := &http.Client{Timeout: 5 * time.Second}
+	send := func(token, path string) *http.Response {
+		t.Helper()
+		req, err := http.NewRequest("POST", server.URL+path, strings.NewReader("payload"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("X-Test", "value")
+		response, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return response
+	}
+	scoped, err := proxy.Scope("task", []string{"allowed"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range []struct {
+		token, path string
+		status      int
+	}{
+		{"wrong", "/mcp/allowed", 401}, {scoped, "/mcp/denied", 401}, {"synthetic-master", "/mcp/missing", 404}, {scoped, "/elsewhere", 404},
+	} {
+		response := send(item.token, item.path)
+		_ = response.Body.Close()
+		if response.StatusCode != item.status {
+			t.Fatalf("unexpected status: %d", response.StatusCode)
+		}
+	}
+	if calls.Load() != 0 {
+		t.Fatal("denied request reached upstream")
+	}
+	response := send(scoped, "/mcp/allowed")
+	event, err := bufio.NewReader(response.Body).ReadString('\n')
+	close(release)
+	_ = response.Body.Close()
+	if response.StatusCode != 200 || err != nil || event != "data: first\n" {
+		t.Fatal("event stream failed")
+	}
+	replacement, err := proxy.Scope("task", []string{"allowed"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := send(scoped, "/mcp/allowed")
+	_ = old.Body.Close()
+	if old.StatusCode != 401 {
+		t.Fatal("replaced token remained valid")
+	}
+	proxy.RevokeTask("task")
+	revoked := send(replacement, "/mcp/allowed")
+	_ = revoked.Body.Close()
+	if revoked.StatusCode != 401 {
+		t.Fatal("revoked token remained valid")
+	}
+	disabled, err := proxy.Scope("task", []string{"allowed"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	denied := send(disabled, "/mcp/allowed")
+	_ = denied.Body.Close()
+	if denied.StatusCode != 401 {
+		t.Fatal("disabled integration was granted")
+	}
+}
+
+func TestProxyDoesNotFollowRedirects(t *testing.T) {
+	var reached atomic.Bool
+	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached.Store(true) }))
+	defer target.Close()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
+	}))
+	defer upstream.Close()
+	proxy, err := NewProxy("master", func(string) (*Upstream, error) { return &Upstream{URL: upstream.URL}, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest("GET", "/mcp/server", nil)
+	request.Header.Set("Authorization", "Bearer master")
+	response := httptest.NewRecorder()
+	proxy.ServeHTTP(response, request)
+	if response.Code != http.StatusTemporaryRedirect || reached.Load() {
+		t.Fatal("proxy followed upstream redirect")
+	}
+}
