@@ -18,8 +18,8 @@ func TestCodexMCPActivityOutputAndUnsupportedClassifications(t *testing.T) {
 	if err != nil || activity["failed"] != true || activity["output"] != "denied\nmore" || activity["detail"] != "denied" {
 		t.Fatalf("MCP failure: %+v %v", activity, err)
 	}
-	if _, err = codexMCPActivity(json.RawMessage(`{"type":"mcpToolCall","tool":"read_file"}`), false); err == nil {
-		t.Fatal("unported file metadata was accepted")
+	if _, err = codexMCPActivity(json.RawMessage(`{"type":"mcpToolCall","tool":"write_file"}`), false); err == nil {
+		t.Fatal("unported file write metadata was accepted")
 	}
 }
 
@@ -43,5 +43,18 @@ func TestStableActivityUpsertKeepsOriginalTranscriptPosition(t *testing.T) {
 	blocks := string(session["transcript_blocks"])
 	if err != nil || strings.Count(blocks, `"source_id":"mcp"`) != 1 || !strings.Contains(blocks, `"id":"00000000-0000-4000-8000-000000000002"`) || !strings.Contains(blocks, `"output":"done"`) || !strings.Contains(blocks, `"after_message":0`) {
 		t.Fatalf("upsert: %s %v", blocks, err)
+	}
+}
+
+func TestClassifiedMCPReadReplaysIntoTranscript(t *testing.T) {
+	turn := "00000000-0000-4000-8000-000000000001"
+	session := map[string]json.RawMessage{"turns": json.RawMessage(`[{"id":"` + turn + `","status":"running"}]`), "messages": json.RawMessage(`[]`), "transcript_blocks": json.RawMessage(`[]`)}
+	thread := "thread"
+	state := StableProjectionState{CodexThread: &thread}
+	events := []json.RawMessage{json.RawMessage(`{"event":{"kind":"turnDelta","delta":{"method":"item/completed","params":{"threadId":"thread","turnId":"native","item":{"id":"read","type":"mcpToolCall","tool":"read_file","arguments":{"path":"src/main.go"}}}}}}`)}
+	_, session, _, err := ProjectStablePage(SessionColumns{Provider: "codex"}, session, events, 5, 5000, func() (string, error) { return "00000000-0000-4000-8000-000000000002", nil }, state)
+	blocks := string(session["transcript_blocks"])
+	if err != nil || !strings.Contains(blocks, `"kind":"fileRead"`) || !strings.Contains(blocks, `"display_target":"src/main.go"`) {
+		t.Fatalf("file read activity not projected: %v", err)
 	}
 }

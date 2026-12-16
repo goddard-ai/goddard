@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"strings"
 	"unicode"
 )
@@ -34,7 +35,16 @@ func codexMCPActivity(raw json.RawMessage, complete bool) (map[string]any, error
 		leaf = leaf[i+1:]
 	}
 	leaf = strings.ReplaceAll(leaf, "_", "")
-	if oneOf(leaf, "todo", "todowrite", "updateplan", "plan", "bash", "command", "execute", "executecommand", "commandexecution", "runcommand", "runterminalcommand", "shell", "shellcommand", "terminal", "applypatch", "create", "createfile", "delete", "deletefile", "edit", "filechange", "fileedit", "editfile", "move", "movefile", "multiedit", "notebookedit", "patch", "rename", "renamefile", "replace", "savefile", "strreplace", "write", "writefile", "read", "fileread", "readfile", "readtextfile", "viewfile", "filesearch", "find", "findfiles", "glob", "grep", "ripgrep", "searchfiles", "searchinfiles", "directorylist", "filelist", "list", "listdirectory", "listfiles", "ls", "readdir", "search", "searchtool", "webfetch", "websearch") {
+	kind := "tool"
+	switch {
+	case oneOf(leaf, "read", "fileread", "readfile", "readtextfile", "viewfile"):
+		kind = "fileRead"
+	case oneOf(leaf, "filesearch", "find", "findfiles", "glob", "grep", "ripgrep", "searchfiles", "searchinfiles"):
+		kind = "fileSearch"
+	case oneOf(leaf, "directorylist", "filelist", "list", "listdirectory", "listfiles", "ls", "readdir"):
+		kind = "fileList"
+	}
+	if kind == "tool" && oneOf(leaf, "todo", "todowrite", "updateplan", "plan", "bash", "command", "execute", "executecommand", "commandexecution", "runcommand", "runterminalcommand", "shell", "shellcommand", "terminal", "applypatch", "create", "createfile", "delete", "deletefile", "edit", "filechange", "fileedit", "editfile", "move", "movefile", "multiedit", "notebookedit", "patch", "rename", "renamefile", "replace", "savefile", "strreplace", "write", "writefile", "read", "fileread", "readfile", "readtextfile", "viewfile", "filesearch", "find", "findfiles", "glob", "grep", "ripgrep", "searchfiles", "searchinfiles", "directorylist", "filelist", "list", "listdirectory", "listfiles", "ls", "readdir", "search", "searchtool", "webfetch", "websearch") {
 		return nil, errors.New("classified Codex MCP activity is not yet supported")
 	}
 	title := "Mcp Tool Call"
@@ -52,7 +62,7 @@ func codexMCPActivity(raw json.RawMessage, complete bool) (map[string]any, error
 	if command, ok := item["command"].(string); ok {
 		title = command
 	}
-	activity := map[string]any{"source_id": nil, "kind": "tool", "title": title, "detail": nil, "failed": false, "complete": complete}
+	activity := map[string]any{"source_id": nil, "kind": kind, "title": title, "detail": nil, "failed": false, "complete": complete}
 	if id, ok := item["id"].(string); ok {
 		activity["source_id"] = id
 	}
@@ -73,12 +83,26 @@ func codexMCPActivity(raw json.RawMessage, complete bool) (map[string]any, error
 		}
 		activity["arguments"] = formatted
 	}
-	if target := codexActivityTitle(item, 0); target != "" {
-		compact := []rune(strings.Join(strings.Fields(target), " "))
-		if len(compact) > 240 {
-			compact = append(compact[:239], '…')
-		}
-		activity["display_target"] = string(compact)
+	var targetKeys []string
+	switch kind {
+	case "tool":
+		targetKeys = []string{"title"}
+	case "fileRead":
+		targetKeys = []string{"filePath", "file_path", "path", "targetFile", "target_file", "notebookPath", "notebook_path"}
+	case "fileSearch":
+		targetKeys = []string{"pattern", "query", "regex", "glob"}
+	case "fileList":
+		targetKeys = []string{"path", "directory", "dir", "root"}
+	}
+	target := codexFindActivityString(item["arguments"], targetKeys, 0)
+	if fromItem := codexFindActivityString(item, targetKeys, 0); fromItem != "" {
+		target = fromItem
+	}
+	if target == "" && (kind == "fileRead" || kind == "fileList") && (strings.ContainsAny(title, `/\`) || (filepath.Ext(title) != "" && filepath.Ext(title) != filepath.Base(title))) {
+		target = title
+	}
+	if target != "" {
+		activity["display_target"] = compactCodexTarget(target)
 	}
 	status, _ := item["status"].(string)
 	success, hasSuccess := item["success"].(bool)
@@ -229,46 +253,6 @@ func codexSplitCamel(value string) string {
 	}
 	runes[0] = unicode.ToUpper(runes[0])
 	return string(runes)
-}
-func codexActivityTitle(value any, depth int) string {
-	if depth > 4 {
-		return ""
-	}
-	switch v := value.(type) {
-	case string:
-		var nested any
-		if json.Unmarshal([]byte(v), &nested) == nil {
-			if s := codexActivityTitle(nested, depth+1); s != "" {
-				return s
-			}
-		}
-		return strings.TrimSpace(v)
-	case []any:
-		for _, child := range v {
-			if s := codexActivityTitle(child, depth+1); s != "" {
-				return s
-			}
-		}
-	case map[string]any:
-		if s, ok := v["title"].(string); ok && strings.TrimSpace(s) != "" {
-			return s
-		}
-		if a, ok := v["title"].([]any); ok {
-			for _, child := range a {
-				if s, ok := child.(string); ok && strings.TrimSpace(s) != "" {
-					return s
-				}
-			}
-		}
-		for _, key := range []string{"action", "arguments", "args", "input", "params", "rawInput", "raw_input", "toolInput", "tool_input"} {
-			if child, ok := v[key]; ok {
-				if s := codexActivityTitle(child, depth+1); s != "" {
-					return s
-				}
-			}
-		}
-	}
-	return ""
 }
 
 // projectStableActivity updates a source-correlated row without moving it
