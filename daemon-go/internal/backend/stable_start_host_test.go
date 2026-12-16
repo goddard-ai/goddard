@@ -1,0 +1,179 @@
+package backend
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
+	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
+	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
+	"github.com/gorilla/websocket"
+)
+
+func TestStableStartWebSocketAdmitsAndSupervisesRustRuntime(t *testing.T) {
+	binary := os.Getenv("GODDARD_RUNTIME_FIXTURE_BINARY")
+	if binary == "" {
+		t.Skip("set GODDARD_RUNTIME_FIXTURE_BINARY to Rust runtime fixture")
+	}
+	root := filepath.Join(t.TempDir(), "private")
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(binary, "--root", root, "--namespace", "go-start-e2e", "--enable-fake-devin", "--event-stdin")
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	type socket struct {
+		path string
+		info os.FileInfo
+	}
+	var sockets []socket
+	defer func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		for _, s := range sockets {
+			if info, e := os.Lstat(s.path); e == nil && info.Mode()&os.ModeSocket != 0 && os.SameFile(s.info, info) {
+				_ = os.Remove(s.path)
+			}
+		}
+	}()
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		endpoint, e := runtimeipc.ReadEndpoint(root)
+		if e == nil {
+			paths := []string{endpoint.Socket}
+			if endpoint.EmergencySocket != nil {
+				paths = append(paths, *endpoint.EmergencySocket)
+			}
+			for _, path := range paths {
+				if info, e := os.Lstat(path); e == nil && info.Mode()&os.ModeSocket != 0 {
+					sockets = append(sockets, socket{path, info})
+				}
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("runtime fixture did not start")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	raw, err := os.ReadFile(filepath.Join(root, "identity.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var identity struct {
+		Controller string `json:"controller"`
+	}
+	if json.Unmarshal(raw, &identity) != nil || identity.Controller == "" {
+		t.Fatal("invalid fixture identity")
+	}
+	db := seedHydrationDB(t, t.TempDir(), true, false, false, false)
+	defer db.Close()
+	configuration := `{"type":"configuration","configuration":{"provider":"devin","options":{"mode":"ask"}},"auto_route":false}`
+	if _, err = db.Exec(`UPDATE sessions SET provider='devin',task_configuration=? WHERE id=?`, configuration, fixtureID); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	live, err := storage.LoadLiveSessions(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := storage.NewStableRuntimeManager(live, &runtimeipc.ControllerRegistry{})
+	hub, err := transport.NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	exits := make(chan RuntimePumpExit, 1)
+	backend := &StableRuntimeBackend{Hub: hub, Sessions: live, Start: &StableStartConfig{Manager: manager, Root: root, Credential: identity.Controller, Hello: runtimeipc.CurrentHello(), Context: ctx, OnExit: func(_, _ string, exit RuntimePumpExit) { exits <- exit }}}
+	dispatcher := &transport.Dispatcher{Hub: hub, Cache: &transport.ResponseCache{}, Backend: &HydrationBackend{Fallback: backend}}
+	connection := &transport.ExperimentalConnection{Dispatcher: dispatcher, Runtime: transport.NewRuntimeQueues(dispatcher)}
+	server := httptest.NewServer(&transport.Server{ProtocolVersion: 21, PrimaryToken: "fixture-token", Capabilities: transport.HelloCapabilities{DaemonVersion: "test"}, Pair: func(context.Context, string) transport.PairDecision { return transport.PairDecision{} }, Handle: connection.Handle})
+	defer server.Close()
+	client, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/v1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	_ = client.SetReadDeadline(time.Now().Add(10 * time.Second))
+	if err = client.WriteJSON(map[string]any{"type": "hello", "protocolVersion": 21, "token": "fixture-token", "clientId": "00000000-0000-4000-8000-000000000041"}); err != nil {
+		t.Fatal(err)
+	}
+	var item map[string]any
+	if err = client.ReadJSON(&item); err != nil {
+		t.Fatal(err)
+	}
+	const runtime = "00000000-0000-4000-8000-000000000042"
+	opts := map[string]any{"provider": "devin", "binary": "", "cwd": t.TempDir(), "mode": "ask", "computerUseEnabled": false}
+	send := func(id, runtimeID string, command map[string]any) map[string]any {
+		t.Helper()
+		if e := client.WriteJSON(map[string]any{"type": "request", "requestId": id, "sessionId": fixtureID, "runtimeId": runtimeID, "command": command}); e != nil {
+			t.Fatal(e)
+		}
+		for {
+			var got map[string]any
+			if e := client.ReadJSON(&got); e != nil {
+				t.Fatal(e)
+			}
+			if got["type"] == "response" && got["requestId"] == id {
+				return got
+			}
+		}
+	}
+	started := send("00000000-0000-4000-8000-000000000043", runtime, map[string]any{"type": "start", "options": opts})
+	outcome := started["outcome"].(map[string]any)
+	if outcome["status"] != "ok" || outcome["payload"].(map[string]any)["type"] != "started" {
+		t.Fatalf("start: %+v", started)
+	}
+	var hostSession string
+	if err = db.QueryRowContext(ctx, `SELECT runtime_session_id FROM stable_runtime_links WHERE session_id=?`, fixtureID).Scan(&hostSession); err != nil || hostSession != runtime {
+		t.Fatalf("admission: %q %v", hostSession, err)
+	}
+	// A rejected replacement must not retire the current event route.
+	opts["computerUseEnabled"] = true
+	rejected := send("00000000-0000-4000-8000-000000000044", "00000000-0000-4000-8000-000000000045", map[string]any{"type": "start", "options": opts})
+	if rejected["outcome"].(map[string]any)["status"] != "error" {
+		t.Fatalf("unsupported start: %+v", rejected)
+	}
+	attached := send("00000000-0000-4000-8000-000000000046", "00000000-0000-0000-0000-000000000000", map[string]any{"type": "attachSession"})
+	if attached["outcome"].(map[string]any)["payload"].(map[string]any)["runtimeId"] != runtime {
+		t.Fatalf("failed start retired runtime: %+v", attached)
+	}
+	payload, _ := json.Marshal(map[string]any{"sessionId": runtime, "event": map[string]any{"kind": "terminated", "reason": map[string]any{"kind": "requested"}}})
+	if _, err = fmt.Fprintln(in, string(payload)); err != nil {
+		t.Fatal(err)
+	}
+	line, err := bufio.NewReader(out).ReadString('\n')
+	if err != nil || strings.TrimSpace(line) != `{"accepted":true}` {
+		t.Fatalf("fixture injection: %q %v", line, err)
+	}
+	select {
+	case exit := <-exits:
+		if exit.Err != nil || !exit.Terminated {
+			t.Fatalf("pump exit: %+v", exit)
+		}
+	case <-ctx.Done():
+		t.Fatal("pump did not retire runtime")
+	}
+	attached = send("00000000-0000-4000-8000-000000000047", runtime, map[string]any{"type": "attachSession"})
+	if attached["outcome"].(map[string]any)["payload"].(map[string]any)["runtimeId"] != nil {
+		t.Fatalf("terminated runtime retained: %+v", attached)
+	}
+}

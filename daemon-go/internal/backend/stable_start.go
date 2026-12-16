@@ -1,0 +1,148 @@
+package backend
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"time"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
+	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
+	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
+	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
+)
+
+// StableStartConfig supplies daemon-owned host identity and lifecycle. OnExit
+// must reconcile failed pumps; a successful termination is already retired.
+type StableStartConfig struct {
+	Manager          *storage.StableRuntimeManager
+	Root, Credential string
+	Hello            runtimeipc.ClientHello
+	Context          context.Context
+	OnExit           func(taskID, runtimeID string, exit RuntimePumpExit)
+}
+
+func (b *StableRuntimeBackend) ManagesRuntimeStart() bool {
+	return b.Start != nil || runtimeStartManaged(b.Fallback)
+}
+
+func parseStableStart(raw json.RawMessage) (storage.StableAdmissionOptions, error) {
+	var opts storage.StableAdmissionOptions
+	fields, err := exactObject(raw, "type", "options")
+	if err != nil {
+		return opts, err
+	}
+	fields, err = exactObject(fields["options"], "provider", "binary", "cwd", "mode", "model", "reasoningEffort", "serviceTier", "contextWindow", "agentPreset", "computerUseEnabled", "readOwnTranscript", "providerCursor")
+	if err != nil {
+		return opts, err
+	}
+	for name, dest := range map[string]*string{"provider": &opts.Provider, "binary": &opts.Binary, "cwd": &opts.CWD, "mode": &opts.Mode} {
+		v := bytes.TrimSpace(fields[name])
+		if len(v) == 0 || bytes.Equal(v, []byte("null")) || json.Unmarshal(v, dest) != nil {
+			return opts, errors.New("invalid runtime start options")
+		}
+	}
+	for name, dest := range map[string]**string{"model": &opts.Model, "reasoningEffort": &opts.ReasoningEffort} {
+		if v, ok := fields[name]; ok && !bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+			var value string
+			if json.Unmarshal(v, &value) != nil {
+				return opts, errors.New("invalid runtime start options")
+			}
+			*dest = &value
+		}
+	}
+	var computer *bool
+	if json.Unmarshal(fields["computerUseEnabled"], &computer) != nil || computer == nil {
+		return opts, errors.New("invalid runtime start options")
+	}
+	var readTranscript bool
+	if v, ok := fields["readOwnTranscript"]; ok && (bytes.Equal(bytes.TrimSpace(v), []byte("null")) || json.Unmarshal(v, &readTranscript) != nil) {
+		return opts, errors.New("invalid runtime start options")
+	}
+	if *computer || readTranscript {
+		return opts, errors.New("runtime start feature is not yet supported")
+	}
+	for _, name := range []string{"serviceTier", "contextWindow", "agentPreset", "providerCursor"} {
+		if v, ok := fields[name]; ok && !bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+			return opts, errors.New("runtime start feature is not yet supported")
+		}
+	}
+	opts.ValidateConfiguration = true
+	return opts, nil
+}
+
+// Fresh binding refuses to replace an unrelated owner that appeared while the
+// host was admitting the provider. The durable link remains for reconciliation.
+func (b *StableRuntimeBackend) bindFresh(task, runtime string, owner stableStopper) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.routes[task] != nil {
+		return errors.New("daemon session already has a runtime")
+	}
+	if b.routes == nil {
+		b.routes = make(map[string]*stableStopRoute)
+	}
+	b.routes[task] = &stableStopRoute{runtime: runtime, owner: owner}
+	b.Hub.BeginRuntime(task, runtime)
+	return nil
+}
+
+func (b *StableRuntimeBackend) handleStart(ctx context.Context, request transport.Request, agent string) (json.RawMessage, error) {
+	if agent != "" {
+		return nil, errors.New("an agent credential may only run agent commands")
+	}
+	cfg := b.Start
+	if b.Hub == nil || cfg == nil || cfg.Manager == nil || cfg.Context == nil || cfg.OnExit == nil || cfg.Root == "" || cfg.Credential == "" {
+		return nil, errors.New("stable runtime start is not initialized")
+	}
+	if err := cfg.Context.Err(); err != nil {
+		return nil, err
+	}
+	task, err := wireuuid.Normalize(request.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	runtime, err := wireuuid.Normalize(request.RuntimeID)
+	if err != nil {
+		return nil, err
+	}
+	if task == nilTask || runtime == nilTask {
+		return nil, errors.New("runtime start requires task and runtime identities")
+	}
+	opts, err := parseStableStart(request.Command)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(opts.CWD)
+	if err != nil || !info.IsDir() {
+		return nil, errors.New("the task's working directory does not exist: " + opts.CWD)
+	}
+	b.mu.Lock()
+	busy := b.routes[task] != nil
+	b.mu.Unlock()
+	if busy {
+		return nil, errors.New("daemon session already has a runtime")
+	}
+	now := uint64(time.Now().Unix())
+	if b.Now != nil {
+		now = b.Now()
+	}
+	owner, err := cfg.Manager.Admit(ctx, task, runtime, cfg.Root, cfg.Credential, cfg.Hello, opts, now)
+	if err != nil {
+		return nil, err
+	}
+	if err = b.bindFresh(task, runtime, owner); err != nil {
+		_ = owner.Close()
+		return nil, errors.New("runtime was admitted but ownership requires reconciliation: " + err.Error())
+	}
+	pump, err := b.StartRuntimeEvents(cfg.Context, task, runtime)
+	if err != nil {
+		b.Unbind(task, runtime)
+		_ = owner.Close()
+		return nil, errors.New("runtime was admitted but event supervision requires reconciliation: " + err.Error())
+	}
+	go func() { exit := <-pump; cfg.OnExit(task, runtime, exit) }()
+	return json.RawMessage(`{"status":"ok","payload":{"type":"started","supportsSteer":false,"supportsUserInputActions":false}}`), nil
+}

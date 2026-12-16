@@ -16,11 +16,13 @@ import (
 // runtime ownership paths are ported.
 type StableAdmissionOptions struct {
 	Provider, Mode, CWD, Binary                                                   string
+	Model, ReasoningEffort                                                        *string
+	ValidateConfiguration                                                         bool
 	ProviderCursor, Sandbox, ComputerUse, MCPServers, Subagents, Agent, Ephemeral bool
 }
 
 func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.RawMessage, columns SessionColumns) (json.RawMessage, error) {
-	if opts.Provider != columns.Provider || opts.Mode != jsonString(session["runtime_mode"]) {
+	if opts.Provider != columns.Provider || opts.Mode != jsonString(session["runtime_mode"]) || (opts.ValidateConfiguration && (!sameOptionalString(opts.Model, columns.Model) || !sameOptionalString(opts.ReasoningEffort, columns.ReasoningEffort))) {
 		return nil, errors.New("stable runtime launch does not match the task")
 	}
 	if opts.ProviderCursor || opts.Sandbox || opts.ComputerUse || opts.MCPServers || opts.Subagents || opts.Agent || opts.Ephemeral || metadataBool(session, "sandboxed") || metadataBool(session, "incognito") || metadataBool(session, "boss_managed") {
@@ -61,6 +63,10 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 		return nil, errors.New("stable provider is not supported")
 	}
 	return json.Marshal(launch)
+}
+
+func sameOptionalString(a, b *string) bool {
+	return (a == nil && b == nil) || (a != nil && b != nil && *a == *b)
 }
 
 // Admit creates a provider only for an already saved, started task. The caller

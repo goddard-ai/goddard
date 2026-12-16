@@ -32,6 +32,7 @@ type stableStopRoute struct {
 type StableRuntimeBackend struct {
 	Hub      *transport.Hub
 	Sessions *storage.LiveSessions
+	Start    *StableStartConfig
 	Labels   storage.StopLabels
 	Fallback transport.RequestBackend
 	Now      func() uint64
@@ -131,6 +132,9 @@ func (b *StableRuntimeBackend) Handle(ctx context.Context, request transport.Req
 	var kind string
 	if json.Unmarshal(fields["type"], &kind) != nil {
 		return nil, errors.New("invalid command type")
+	}
+	if kind == "start" && b.Start != nil {
+		return b.handleStart(ctx, request, agent)
 	}
 	if kind == "attachSession" {
 		return b.handleAttachSession(request, agent)

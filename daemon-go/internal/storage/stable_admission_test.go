@@ -31,3 +31,17 @@ func TestStableLaunchPolicyAndUnsupportedFeatures(t *testing.T) {
 		t.Fatal("legacy provider resume accepted")
 	}
 }
+
+func TestStableLaunchRequiresRequestedConfigurationToMatchSavedTask(t *testing.T) {
+	session := map[string]json.RawMessage{"runtime_mode": json.RawMessage(`"ask"`)}
+	model, other := "model-a", "model-b"
+	opts := StableAdmissionOptions{Provider: "devin", Mode: "ask", CWD: "/tmp", Model: &model, ValidateConfiguration: true}
+	columns := SessionColumns{Provider: "devin", Model: &model}
+	if _, err := stableLaunchPayload(opts, session, columns); err != nil {
+		t.Fatal(err)
+	}
+	columns.Model = &other
+	if _, err := stableLaunchPayload(opts, session, columns); err == nil {
+		t.Fatal("start silently replaced the requested model with the saved model")
+	}
+}

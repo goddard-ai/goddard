@@ -73,6 +73,11 @@ func (d *Dispatcher) Dispatch(ctx context.Context, request Request, admission Ad
 		}
 	}
 	starts := kind == "start" || kind == "openTerminal" || kind == "openCommandTerminal"
+	if kind == "start" {
+		if owner, ok := d.Backend.(interface{ ManagesRuntimeStart() bool }); ok && owner.ManagesRuntimeStart() {
+			starts = false
+		}
+	}
 	if starts {
 		d.Hub.BeginRuntime(request.SessionID, request.RuntimeID)
 	}
