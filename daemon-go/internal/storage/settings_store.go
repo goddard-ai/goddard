@@ -13,10 +13,16 @@ import (
 )
 
 // SettingsCodec validates and normalizes a daemon settings document. Decode
-// must be deterministic and side-effect free; changed requests a rewrite on
-// open, for migrations such as refreshed shipped rules.
+// must be deterministic and side-effect free. changed requests a rewrite on
+// open; startup-only migrations belong in SettingsStartupMigrator.
 type SettingsCodec interface {
 	Decode([]byte) (normalized []byte, changed bool, err error)
+}
+
+// SettingsStartupMigrator applies migrations that Rust runs at open only.
+// In particular, replacing settings must not disable a rule the user enables.
+type SettingsStartupMigrator interface {
+	MigrateOnOpen([]byte) (normalized []byte, changed bool, err error)
 }
 
 // SettingsStore keeps reads on the last successfully persisted snapshot.
@@ -74,6 +80,14 @@ func OpenSettingsStore(path string, legacy []string, defaults []byte, codec Sett
 		}
 	default:
 		return nil, err
+	}
+	if migrator, ok := codec.(SettingsStartupMigrator); ok {
+		migrated, migrationChanged, migrationErr := migrator.MigrateOnOpen(normalized)
+		if migrationErr != nil || !validSettingsObject(migrated) {
+			return nil, errors.New("invalid settings migration")
+		}
+		normalized = migrated
+		write = write || migrationChanged
 	}
 	if write {
 		if err = writeSettingsAtomic(path, normalized); err != nil {
