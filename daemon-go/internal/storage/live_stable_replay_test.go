@@ -121,6 +121,23 @@ func TestLiveStableReplayPublishesAfterCommitAndFencesEdits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	repeatedAck := false
+	reader.ack = func(_ context.Context, _ uint64, cursor runtimeipc.EventCursor) error {
+		if cursor.Applied != 1 {
+			t.Fatalf("wrong recovered cursor: %+v", cursor)
+		}
+		repeatedAck = true
+		return nil
+	}
+	reader.page = runtimeipc.EventPage{HighWater: 1, RetainedFloor: 1, Events: []json.RawMessage{}}
+	reattached, err := live.ReattachStableRuntime(ctx, reader, 1, *current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = reattached.Poll(ctx, 0, 3, 3000, newID); err != nil || !repeatedAck {
+		t.Fatalf("recovered acknowledgement: %v", err)
+	}
+	reader.ack = host
 	page.HighWater = 2
 	page.Events = []json.RawMessage{json.RawMessage(`{"runtimeInstance":"00000000-0000-4000-8000-000000000006","sessionId":"00000000-0000-4000-8000-000000000005","generation":1,"sequence":2,"event":{"kind":"turnDelta","delta":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":" changed"}}}}`)}
 	if _, err = conn.ExecContext(ctx, `CREATE TRIGGER reject_stable BEFORE UPDATE ON stable_runtime_links WHEN NEW.applied_seq > OLD.applied_seq BEGIN SELECT RAISE(ABORT,'injected failure'); END`); err != nil {

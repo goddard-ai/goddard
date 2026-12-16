@@ -43,7 +43,7 @@ func TestStableAttachmentRejectsUnreconciledInventory(t *testing.T) {
 			if tc.from != "" {
 				body = strings.Replace(body, tc.from, tc.to, 1)
 			}
-			err := validateStableInventory(json.RawMessage(body), tc.epoch, row, "devin")
+			err := validateStableInventory(json.RawMessage(body), tc.epoch, row, "devin", nil)
 			if (err == nil) != tc.ok {
 				t.Fatalf("validation err=%v, want success=%v", err, tc.ok)
 			}
@@ -129,7 +129,30 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	row := StableLink{RuntimeInstance: hello.RuntimeInstance, RuntimeSessionID: session, Generation: 1}
-	if err = validateStableInventory(inventory, grant.Epoch, row, "fake"); err != nil {
+	if err = validateStableInventory(inventory, grant.Epoch, row, "fake", nil); err != nil {
 		t.Fatalf("Rust inventory rejected: %v", err)
+	}
+}
+
+func TestStableRecoveredAckFencesReplacedOwner(t *testing.T) {
+	ctx := context.Background()
+	db, conn := sqliteConn(t, filepath.Join(t.TempDir(), "app.db"))
+	if _, err := ApplyMigrations(ctx, conn, repositoryMigrations(t)); err != nil {
+		t.Fatal(err)
+	}
+	old := StableLink{SessionID: "00000000-0000-4000-8000-000000000001", Namespace: "test", RuntimeSessionID: "00000000-0000-4000-8000-000000000002", RuntimeInstance: "00000000-0000-4000-8000-000000000003", Generation: 1, AppliedSeq: 2, Status: "live"}
+	if err := SaveStableLink(ctx, conn, old); err != nil {
+		t.Fatal(err)
+	}
+	replacement := old
+	replacement.RuntimeSessionID = "00000000-0000-4000-8000-000000000004"
+	if err := SaveStableLink(ctx, conn, replacement); err != nil {
+		t.Fatal(err)
+	}
+	acknowledged := false
+	host := testAcknowledger(func(context.Context, uint64, runtimeipc.EventCursor) error { acknowledged = true; return nil })
+	err := NewLiveSessions(db).ackStableCursor(ctx, host, 1, old, runtimeipc.EventCursor{SessionID: old.RuntimeSessionID, Generation: old.Generation, Applied: old.AppliedSeq})
+	if err == nil || acknowledged {
+		t.Fatalf("replaced owner acknowledged: %v", err)
 	}
 }

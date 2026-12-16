@@ -22,13 +22,14 @@ type StableRuntimeReader interface {
 // one reconciled session. It does not dispatch provider commands or restore
 // pending approvals, ingress, resource claims, or cancellation holds.
 type StableAttachment struct {
-	mu      sync.Mutex
-	live    *LiveSessions
-	host    StableRuntimeReader
-	epoch   uint64
-	row     StableLink
-	state   StableProjectionState
-	stopped bool
+	mu       sync.Mutex
+	live     *LiveSessions
+	host     StableRuntimeReader
+	epoch    uint64
+	row      StableLink
+	state    StableProjectionState
+	stopped  bool
+	needsAck bool
 }
 
 // ReattachStableRuntime only attaches to an existing durable link. The caller
@@ -65,10 +66,11 @@ func (s *LiveSessions) ReattachStableRuntime(ctx context.Context, host StableRun
 	if err != nil {
 		return nil, err
 	}
-	if err = validateStableInventory(inventory, epoch, row, columns.Provider); err != nil {
+	var acknowledged uint64
+	if err = validateStableInventory(inventory, epoch, row, columns.Provider, &acknowledged); err != nil {
 		return nil, err
 	}
-	return &StableAttachment{live: s, host: host, epoch: epoch, row: row}, nil
+	return &StableAttachment{live: s, host: host, epoch: epoch, row: row, needsAck: acknowledged < row.AppliedSeq}, nil
 }
 
 // Poll reads one host page and commits it. Any failure permanently stops this
@@ -80,6 +82,13 @@ func (a *StableAttachment) Poll(ctx context.Context, waitMS, nowSeconds, nowMill
 		return StablePageResult{}, errors.New("stable runtime attachment is stopped")
 	}
 	cursor := runtimeipc.EventCursor{SessionID: a.row.RuntimeSessionID, Generation: a.row.Generation, Applied: a.row.AppliedSeq}
+	if a.needsAck {
+		if err := a.live.ackStableCursor(ctx, a.host, a.epoch, a.row, cursor); err != nil {
+			a.stopped = true
+			return StablePageResult{}, err
+		}
+		a.needsAck = false
+	}
 	page, err := a.host.Events(ctx, a.epoch, cursor, waitMS)
 	if err != nil {
 		a.stopped = true
@@ -93,6 +102,16 @@ func (a *StableAttachment) Poll(ctx context.Context, waitMS, nowSeconds, nowMill
 	if result.Committed {
 		a.row.AppliedSeq = result.Sequence
 		a.state = state
+		for _, raw := range page.Events {
+			var event struct {
+				Event struct {
+					Kind string `json:"kind"`
+				} `json:"event"`
+			}
+			if json.Unmarshal(raw, &event) == nil && event.Event.Kind == "terminated" {
+				a.stopped = true
+			}
+		}
 	}
 	if result.AckErr != nil {
 		a.stopped = true
@@ -100,7 +119,7 @@ func (a *StableAttachment) Poll(ctx context.Context, waitMS, nowSeconds, nowMill
 	return result, nil
 }
 
-func validateStableInventory(raw json.RawMessage, epoch uint64, row StableLink, provider string) error {
+func validateStableInventory(raw json.RawMessage, epoch uint64, row StableLink, provider string, ackOut *uint64) error {
 	fields, err := strictFields(raw, "runtimeInstance", "epoch", "sessions")
 	if err != nil {
 		return errors.New("invalid runtime inventory")
@@ -150,9 +169,32 @@ func validateStableInventory(raw json.RawMessage, epoch uint64, row StableLink, 
 		if *high < row.AppliedSeq || *acknowledged > row.AppliedSeq || *held != 0 || len(pending) != 0 || len(ingress) != 0 || len(claims) != 0 {
 			return errors.New("runtime session has unreconciled work")
 		}
+		if ackOut != nil {
+			*ackOut = *acknowledged
+		}
 	}
 	if !found {
 		return errors.New("recorded runtime session is unavailable")
 	}
 	return nil
+}
+
+// The caller holds the task lifecycle gate across attachment replacement. The
+// shared write gate also excludes tracked writes while the owner is checked.
+func (s *LiveSessions) ackStableCursor(ctx context.Context, host StableAcknowledger, epoch uint64, row StableLink, cursor runtimeipc.EventCursor) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	stored, err := LoadStableLink(ctx, conn, row.SessionID)
+	_ = conn.Close()
+	if err != nil {
+		return err
+	}
+	if stored == nil || *stored != row {
+		return errors.New("stable runtime attachment owner changed")
+	}
+	return host.Acknowledge(ctx, epoch, cursor)
 }
