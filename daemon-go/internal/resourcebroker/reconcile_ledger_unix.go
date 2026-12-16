@@ -35,7 +35,7 @@ func reconcileLedgerOperation(l *lockedLedger, obs observation, now uint64, proc
 		// Decode exact field names; encoding/json's case-insensitive struct
 		// matching would let unknown future fields overwrite known ones.
 		targets := map[string]any{
-			"id": &row.ID, "task": &row.Task, "resources": &row.Resources, "holder_pid": &row.HolderPID, "daemon_pid": &row.DaemonPID,
+			"id": &row.ID, "task": &row.Task, "purpose": &row.Purpose, "resources": &row.Resources, "holder_pid": &row.HolderPID, "daemon_pid": &row.DaemonPID,
 			"owner_pid": &row.OwnerPID, "turn_id": &row.TurnID, "workload_pid": &row.WorkloadPID, "workload_started": &row.WorkloadStarted,
 			"reap_signalled_at": &row.ReapSignalledAt, "deadline": &row.Deadline, "granted_at": &row.GrantedAt,
 			"cancelled": &row.Cancelled, "released": &row.Released, "requested_at": &row.RequestedAt, "duration_seconds": &row.DurationSeconds, "waiting_on": &row.WaitingOn,
@@ -66,7 +66,17 @@ func reconcileLedgerOperation(l *lockedLedger, obs observation, now uint64, proc
 	before := make([]reservation, len(rows))
 	copy(before, rows)
 	rows = reconcileReservations(rows, obs, now, processes)
-	if err := applyOperation(rows, op, processes); err != nil {
+	var acquired acquireOutcome
+	if op.kind == operationAcquire {
+		if op.outcome == nil {
+			return nil, fmt.Errorf("acquisition result is required")
+		}
+		var err error
+		rows, acquired, err = applyAcquire(rows, op, l.policy, now, processes)
+		if err != nil {
+			return nil, err
+		}
+	} else if err := applyOperation(rows, op, processes); err != nil {
 		return nil, err
 	}
 	schedule(rows, l.policy, obs, now)
@@ -93,12 +103,24 @@ func reconcileLedgerOperation(l *lockedLedger, obs observation, now uint64, proc
 	}
 	out := make([]json.RawMessage, 0, len(rows))
 	for _, row := range rows {
-		entry := fields[row.origin]
+		var entry map[string]json.RawMessage
+		if row.origin < 0 {
+			entry = make(map[string]json.RawMessage)
+		} else {
+			entry = fields[row.origin]
+		}
 		resources := row.Resources
 		if resources.Exclusive == nil {
 			resources.Exclusive = []string{}
 		}
-		updates := map[string]any{"resources": resources, "cancelled": row.Cancelled, "released": row.Released, "granted_at": row.GrantedAt, "holder_pid": row.HolderPID, "workload_pid": row.WorkloadPID}
+		updates := map[string]any{"resources": resources, "cancelled": row.Cancelled, "released": row.Released, "granted_at": row.GrantedAt, "holder_pid": row.HolderPID, "workload_pid": row.WorkloadPID, "purpose": row.Purpose}
+		if row.origin < 0 {
+			updates["id"], updates["task"], updates["daemon_pid"] = row.ID, row.Task, row.DaemonPID
+			updates["requested_at"], updates["deadline"] = row.RequestedAt, row.Deadline
+			if row.TurnID != nil {
+				updates["turn_id"] = row.TurnID
+			}
+		}
 		if row.WorkloadStarted != nil {
 			updates["workload_started"] = row.WorkloadStarted
 		} else {
@@ -138,5 +160,11 @@ func reconcileLedgerOperation(l *lockedLedger, obs observation, now uint64, proc
 		return nil, err
 	}
 	l.fields["reservations"] = encoded
-	return rows, l.commit()
+	if err := l.commit(); err != nil {
+		return nil, err
+	}
+	if op.kind == operationAcquire && op.outcome != nil {
+		*op.outcome = acquired
+	}
+	return rows, nil
 }

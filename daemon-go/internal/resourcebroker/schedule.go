@@ -21,6 +21,7 @@ type resourcePolicy struct {
 type reservation struct {
 	origin          int
 	ID              string      `json:"id"`
+	Purpose         string      `json:"purpose"`
 	Task            string      `json:"task"`
 	Resources       resourceSet `json:"resources"`
 	GrantedAt       *uint64     `json:"granted_at"`

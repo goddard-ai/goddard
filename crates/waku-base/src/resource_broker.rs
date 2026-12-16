@@ -1754,6 +1754,84 @@ mod tests {
         }
     }
 
+    #[test]
+    #[cfg(unix)]
+    fn go_broker_acquire_compatibility_fixtures() {
+        #[derive(Deserialize)]
+        struct Fixture {
+            name: String,
+            rows: Vec<Reservation>,
+            task: Uuid,
+            resources: ResourceSet,
+            parent: Option<Uuid>,
+            turn_id: Option<Uuid>,
+            holder_pid: u32,
+            wait_seconds: u32,
+            purpose: String,
+            ok: bool,
+            expect_count: usize,
+            expect_borrowed: bool,
+            expect_reused: bool,
+        }
+        let fixtures: Vec<Fixture> = serde_json::from_str(include_str!(
+            "../../../daemon-go/internal/resourcebroker/testdata/acquire.json"
+        ))
+        .unwrap();
+        let pid = |value| match value {
+            11 => std::process::id(),
+            12 => i32::MAX as u32,
+            22 => unsafe { libc::getppid() as u32 },
+            _ => value,
+        };
+        for mut fixture in fixtures {
+            let h = Harness::new();
+            for row in &mut fixture.rows {
+                row.holder_pid = pid(row.holder_pid);
+                row.daemon_pid = pid(row.daemon_pid);
+            }
+            fs::create_dir_all(&h.broker.root).unwrap();
+            fs::write(
+                h.broker.root.join("state.json"),
+                serde_json::to_vec(&Ledger {
+                    reservations: fixture.rows,
+                })
+                .unwrap(),
+            )
+            .unwrap();
+            let operation = ResourceOperation::Acquire {
+                resources: fixture.resources,
+                purpose: fixture.purpose,
+                holder_pid: pid(fixture.holder_pid),
+                wait_seconds: fixture.wait_seconds,
+                parent: fixture.parent,
+            };
+            let result = h.broker.reconcile(
+                fixture.task,
+                operation,
+                None,
+                fixture.turn_id,
+                Observation::default(),
+            );
+            assert_eq!(result.is_ok(), fixture.ok, "{}", fixture.name);
+            if let Ok(status) = result {
+                assert_eq!(
+                    status.reservations.len(),
+                    fixture.expect_count,
+                    "{}",
+                    fixture.name
+                );
+                assert_eq!(status.borrowed, fixture.expect_borrowed, "{}", fixture.name);
+                assert_eq!(
+                    status.request_id
+                        == Some(Uuid::parse_str("10000000-0000-4000-8000-000000000001").unwrap()),
+                    fixture.expect_reused,
+                    "{}",
+                    fixture.name
+                );
+            }
+        }
+    }
+
     struct Harness {
         broker: Broker,
     }

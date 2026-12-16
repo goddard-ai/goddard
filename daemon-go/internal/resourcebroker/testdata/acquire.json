@@ -1,0 +1,357 @@
+[
+  {
+    "name": "fresh acquisition",
+    "rows": [],
+    "task": "20000000-0000-4000-8000-000000000001",
+    "resources": {
+      "exclusive": [],
+      "resident_devices": 0,
+      "native_builds": 1,
+      "desktop_input": 0
+    },
+    "parent": null,
+    "turn_id": null,
+    "holder_pid": 11,
+    "wait_seconds": 60,
+    "purpose": "run",
+    "ok": true,
+    "expect_count": 1,
+    "expect_borrowed": false,
+    "expect_reused": false
+  },
+  {
+    "name": "nested subset borrows",
+    "rows": [
+      {
+        "id": "10000000-0000-4000-8000-000000000001",
+        "task": "20000000-0000-4000-8000-000000000001",
+        "purpose": "parent",
+        "resources": {
+          "exclusive": [],
+          "resident_devices": 0,
+          "native_builds": 1,
+          "desktop_input": 1
+        },
+        "holder_pid": 11,
+        "daemon_pid": 11,
+        "requested_at": 1,
+        "deadline": 18446744073709551615,
+        "granted_at": 1,
+        "cancelled": false,
+        "released": false
+      }
+    ],
+    "task": "20000000-0000-4000-8000-000000000001",
+    "resources": {
+      "exclusive": [],
+      "resident_devices": 0,
+      "native_builds": 1,
+      "desktop_input": 0
+    },
+    "parent": "10000000-0000-4000-8000-000000000001",
+    "turn_id": null,
+    "holder_pid": 11,
+    "wait_seconds": 60,
+    "purpose": "run",
+    "ok": true,
+    "expect_count": 1,
+    "expect_borrowed": true,
+    "expect_reused": true
+  },
+  {
+    "name": "nested expansion rejected",
+    "rows": [
+      {
+        "id": "10000000-0000-4000-8000-000000000001",
+        "task": "20000000-0000-4000-8000-000000000001",
+        "purpose": "parent",
+        "resources": {
+          "exclusive": [],
+          "resident_devices": 0,
+          "native_builds": 1,
+          "desktop_input": 0
+        },
+        "holder_pid": 11,
+        "daemon_pid": 11,
+        "requested_at": 1,
+        "deadline": 18446744073709551615,
+        "granted_at": 1,
+        "cancelled": false,
+        "released": false
+      }
+    ],
+    "task": "20000000-0000-4000-8000-000000000001",
+    "resources": {
+      "exclusive": [],
+      "resident_devices": 0,
+      "native_builds": 1,
+      "desktop_input": 1
+    },
+    "parent": "10000000-0000-4000-8000-000000000001",
+    "turn_id": null,
+    "holder_pid": 11,
+    "wait_seconds": 60,
+    "purpose": "run",
+    "ok": false,
+    "expect_count": 1,
+    "expect_borrowed": false,
+    "expect_reused": false
+  },
+  {
+    "name": "foreign parent rejected",
+    "rows": [
+      {
+        "id": "10000000-0000-4000-8000-000000000001",
+        "task": "20000000-0000-4000-8000-000000000001",
+        "purpose": "parent",
+        "resources": {
+          "exclusive": [],
+          "resident_devices": 0,
+          "native_builds": 1,
+          "desktop_input": 1
+        },
+        "holder_pid": 11,
+        "daemon_pid": 11,
+        "requested_at": 1,
+        "deadline": 18446744073709551615,
+        "granted_at": 1,
+        "cancelled": false,
+        "released": false
+      }
+    ],
+    "task": "20000000-0000-4000-8000-000000000002",
+    "resources": {
+      "exclusive": [],
+      "resident_devices": 0,
+      "native_builds": 1,
+      "desktop_input": 0
+    },
+    "parent": "10000000-0000-4000-8000-000000000001",
+    "turn_id": null,
+    "holder_pid": 11,
+    "wait_seconds": 60,
+    "purpose": "run",
+    "ok": false,
+    "expect_count": 1,
+    "expect_borrowed": false,
+    "expect_reused": false
+  },
+  {
+    "name": "existing hold requires parent",
+    "rows": [
+      {
+        "id": "10000000-0000-4000-8000-000000000001",
+        "task": "20000000-0000-4000-8000-000000000001",
+        "purpose": "parent",
+        "resources": {
+          "exclusive": [],
+          "resident_devices": 0,
+          "native_builds": 1,
+          "desktop_input": 1
+        },
+        "holder_pid": 11,
+        "daemon_pid": 11,
+        "requested_at": 1,
+        "deadline": 18446744073709551615,
+        "granted_at": 1,
+        "cancelled": false,
+        "released": false
+      }
+    ],
+    "task": "20000000-0000-4000-8000-000000000001",
+    "resources": {
+      "exclusive": [],
+      "resident_devices": 0,
+      "native_builds": 1,
+      "desktop_input": 0
+    },
+    "parent": null,
+    "turn_id": null,
+    "holder_pid": 11,
+    "wait_seconds": 60,
+    "purpose": "run",
+    "ok": false,
+    "expect_count": 1,
+    "expect_borrowed": false,
+    "expect_reused": false
+  },
+  {
+    "name": "empty model parent falls through",
+    "rows": [
+      {
+        "id": "10000000-0000-4000-8000-000000000001",
+        "task": "20000000-0000-4000-8000-000000000001",
+        "purpose": "parent",
+        "resources": {
+          "exclusive": [],
+          "resident_devices": 0,
+          "native_builds": 0,
+          "desktop_input": 0
+        },
+        "holder_pid": 11,
+        "daemon_pid": 11,
+        "requested_at": 1,
+        "deadline": 18446744073709551615,
+        "granted_at": 1,
+        "cancelled": false,
+        "released": false
+      }
+    ],
+    "task": "20000000-0000-4000-8000-000000000001",
+    "resources": {
+      "exclusive": [],
+      "resident_devices": 0,
+      "native_builds": 1,
+      "desktop_input": 0
+    },
+    "parent": "10000000-0000-4000-8000-000000000001",
+    "turn_id": null,
+    "holder_pid": 11,
+    "wait_seconds": 60,
+    "purpose": "run",
+    "ok": true,
+    "expect_count": 2,
+    "expect_borrowed": false,
+    "expect_reused": false
+  },
+  {
+    "name": "idle turn checkout",
+    "rows": [
+      {
+        "id": "10000000-0000-4000-8000-000000000001",
+        "task": "20000000-0000-4000-8000-000000000001",
+        "purpose": "parent",
+        "resources": {
+          "exclusive": [],
+          "resident_devices": 0,
+          "native_builds": 1,
+          "desktop_input": 1
+        },
+        "holder_pid": 11,
+        "daemon_pid": 11,
+        "requested_at": 1,
+        "deadline": 18446744073709551615,
+        "granted_at": 1,
+        "cancelled": false,
+        "released": false,
+        "turn_id": "30000000-0000-4000-8000-000000000001"
+      }
+    ],
+    "task": "20000000-0000-4000-8000-000000000001",
+    "resources": {
+      "exclusive": [],
+      "resident_devices": 0,
+      "native_builds": 1,
+      "desktop_input": 0
+    },
+    "parent": "10000000-0000-4000-8000-000000000001",
+    "turn_id": "30000000-0000-4000-8000-000000000001",
+    "holder_pid": 22,
+    "wait_seconds": 60,
+    "purpose": "run",
+    "ok": true,
+    "expect_count": 1,
+    "expect_borrowed": false,
+    "expect_reused": true
+  },
+  {
+    "name": "other turn may wait",
+    "rows": [
+      {
+        "id": "10000000-0000-4000-8000-000000000001",
+        "task": "20000000-0000-4000-8000-000000000001",
+        "purpose": "parent",
+        "resources": {
+          "exclusive": [],
+          "resident_devices": 0,
+          "native_builds": 1,
+          "desktop_input": 1
+        },
+        "holder_pid": 11,
+        "daemon_pid": 11,
+        "requested_at": 1,
+        "deadline": 18446744073709551615,
+        "granted_at": 1,
+        "cancelled": false,
+        "released": false,
+        "turn_id": "30000000-0000-4000-8000-000000000001"
+      }
+    ],
+    "task": "20000000-0000-4000-8000-000000000001",
+    "resources": {
+      "exclusive": [],
+      "resident_devices": 0,
+      "native_builds": 1,
+      "desktop_input": 0
+    },
+    "parent": null,
+    "turn_id": "30000000-0000-4000-8000-000000000002",
+    "holder_pid": 11,
+    "wait_seconds": 60,
+    "purpose": "run",
+    "ok": true,
+    "expect_count": 2,
+    "expect_borrowed": false,
+    "expect_reused": false
+  },
+  {
+    "name": "dead holder rejected",
+    "rows": [],
+    "task": "20000000-0000-4000-8000-000000000001",
+    "resources": {
+      "exclusive": [],
+      "resident_devices": 0,
+      "native_builds": 1,
+      "desktop_input": 0
+    },
+    "parent": null,
+    "turn_id": null,
+    "holder_pid": 12,
+    "wait_seconds": 60,
+    "purpose": "run",
+    "ok": false,
+    "expect_count": 1,
+    "expect_borrowed": false,
+    "expect_reused": false
+  },
+  {
+    "name": "excessive wait rejected",
+    "rows": [],
+    "task": "20000000-0000-4000-8000-000000000001",
+    "resources": {
+      "exclusive": [],
+      "resident_devices": 0,
+      "native_builds": 1,
+      "desktop_input": 0
+    },
+    "parent": null,
+    "turn_id": null,
+    "holder_pid": 11,
+    "wait_seconds": 86401,
+    "purpose": "run",
+    "ok": false,
+    "expect_count": 1,
+    "expect_borrowed": false,
+    "expect_reused": false
+  },
+  {
+    "name": "blank purpose rejected",
+    "rows": [],
+    "task": "20000000-0000-4000-8000-000000000001",
+    "resources": {
+      "exclusive": [],
+      "resident_devices": 0,
+      "native_builds": 1,
+      "desktop_input": 0
+    },
+    "parent": null,
+    "turn_id": null,
+    "holder_pid": 11,
+    "wait_seconds": 60,
+    "purpose": " ",
+    "ok": false,
+    "expect_count": 1,
+    "expect_borrowed": false,
+    "expect_reused": false
+  }
+]

@@ -17,6 +17,7 @@ const (
 	operationCancel
 	operationAttach
 	operationFinish
+	operationAcquire
 )
 
 type brokerOperation struct {
@@ -27,6 +28,11 @@ type brokerOperation struct {
 	workloadPID uint32
 	holderPID   uint32
 	turnID      string
+	resources   resourceSet
+	purpose     string
+	parent      string
+	waitSeconds uint32
+	outcome     *acquireOutcome
 }
 
 // applyOperation runs after liveness reconciliation and before scheduling.
