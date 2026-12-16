@@ -29,7 +29,7 @@ func TestTaskOutputRestoreAndReconcile(t *testing.T) {
 		Type, Status, Output     string
 		OutputTruncated, CanStop bool
 	}
-	event := <-target.Events
+	event := <-target.Messages
 	if err := json.Unmarshal(event.Event.Payload, &item); err != nil {
 		t.Fatal(err)
 	}
@@ -37,16 +37,16 @@ func TestTaskOutputRestoreAndReconcile(t *testing.T) {
 		t.Fatalf("restored item: type=%s status=%s stop=%v truncated=%v bytes=%d", item.Type, item.Status, item.CanStop, item.OutputTruncated, len(item.Output))
 	}
 	select {
-	case e := <-other.Events:
+	case e := <-other.Messages:
 		t.Fatalf("output leaked: %+v", e)
 	default:
 	}
 	hub.BeginRuntime("s", "new")
-	<-target.Events
-	<-other.Events
+	<-target.Messages
+	<-other.Messages
 	hub.RestoreTaskOutput("s", "new", target)
 	select {
-	case e := <-target.Events:
+	case e := <-target.Messages:
 		t.Fatalf("stale output: %+v", e)
 	default:
 	}

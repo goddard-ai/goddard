@@ -25,6 +25,32 @@ type SequencedEvent struct {
 	Sequence  uint64      `json:"sequence"`
 	Event     DriverEvent `json:"event"`
 }
+
+// HubMessage shares one ordered queue for sequenced events and controls.
+type HubMessage struct {
+	Type string
+	SequencedEvent
+	Revoked bool
+}
+
+func (m HubMessage) MarshalJSON() ([]byte, error) {
+	switch m.Type {
+	case "event":
+		return json.Marshal(struct {
+			Type string `json:"type"`
+			SequencedEvent
+		}{m.Type, m.SequencedEvent})
+	case "friendSessionClosed":
+		return json.Marshal(struct {
+			Type      string `json:"type"`
+			SessionID string `json:"sessionId"`
+			Revoked   bool   `json:"revoked"`
+		}{m.Type, m.SessionID, m.Revoked})
+	default:
+		return nil, errors.New("unknown hub message")
+	}
+}
+
 type replayJournal struct {
 	events []SequencedEvent
 	start  int
@@ -32,20 +58,20 @@ type replayJournal struct {
 
 type eventKey struct{ session, runtime string }
 type Subscription struct {
-	Events <-chan SequencedEvent
-	Kicked <-chan struct{}
-	id     uint64
-	owner  *Hub
+	Messages <-chan HubMessage
+	Kicked   <-chan struct{}
+	id       uint64
+	owner    *Hub
 }
 type hubSubscriber struct {
-	events chan SequencedEvent
-	kicked chan struct{}
-	filter string
-	views  map[string]TaskViewInterest
+	messages chan HubMessage
+	kicked   chan struct{}
+	filter   string
+	views    map[string]TaskViewInterest
 }
 
-// Hub owns replay journals and bounded live-event subscriptions. Task-view
-// Friend-session closure notifications and localized output errors remain unimplemented.
+// Hub owns replay journals and bounded live-event subscriptions.
+// Localized output errors remain unimplemented.
 type Hub struct {
 	mu             sync.Mutex
 	epoch          string
@@ -84,6 +110,26 @@ func (h *Hub) BeginRuntime(session, runtime string) {
 	h.active[session] = runtime
 	delete(h.external, session)
 	h.clearSession(session)
+}
+
+// FriendSessionClosed retires the borrowed runtime and broadcasts its reason
+// on the same ordered queue as events. Session-filtered friend feeds receive
+// only events, matching Rust's subscription filter.
+func (h *Hub) FriendSessionClosed(session string, revoked bool) {
+	h.EndRuntime(session, nil)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for id, sub := range h.subscribers {
+		if sub.filter != "" {
+			continue
+		}
+		select {
+		case sub.messages <- HubMessage{Type: "friendSessionClosed", SequencedEvent: SequencedEvent{SessionID: session}, Revoked: revoked}:
+		default:
+			h.removeSubscriber(id)
+			close(sub.kicked)
+		}
+	}
 }
 func (h *Hub) EndRuntime(session string, runtime *string) {
 	h.mu.Lock()
@@ -173,8 +219,7 @@ func (h *Hub) appendJournal(key eventKey, event SequencedEvent) {
 }
 
 // EmitExternal retains the sharer's epoch and sequence and applies its replay
-// classification. Friend close control messages still require the common
-// message queue used by the eventual dispatcher.
+// classification.
 func (h *Hub) EmitExternal(item SequencedEvent) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -254,7 +299,7 @@ func (h *Hub) deliverUnchecked(id uint64, item SequencedEvent) {
 		return
 	}
 	select {
-	case sub.events <- item:
+	case sub.messages <- HubMessage{Type: "event", SequencedEvent: item}:
 	default:
 		h.removeSubscriber(id)
 		close(sub.kicked)
@@ -334,7 +379,7 @@ func (h *Hub) Subscribe(admission Admission, filter string) (*Subscription, erro
 	if h.nextID < math.MaxUint64 {
 		h.nextID++
 	}
-	sub := &hubSubscriber{events: make(chan SequencedEvent, maxSubscriberMessages), kicked: make(chan struct{}), filter: filter}
+	sub := &hubSubscriber{messages: make(chan HubMessage, maxSubscriberMessages), kicked: make(chan struct{}), filter: filter}
 	h.subscribers[id] = sub
 	for key, journal := range h.journals {
 		if filter != "" && filter != key.session {
@@ -353,13 +398,13 @@ func (h *Hub) Subscribe(admission Admission, filter string) (*Subscription, erro
 				continue
 			}
 			select {
-			case sub.events <- event:
+			case sub.messages <- HubMessage{Type: "event", SequencedEvent: event}:
 			default:
-				return &Subscription{Events: sub.events, Kicked: sub.kicked, id: id, owner: h}, nil
+				return &Subscription{Messages: sub.messages, Kicked: sub.kicked, id: id, owner: h}, nil
 			}
 		}
 	}
-	return &Subscription{Events: sub.events, Kicked: sub.kicked, id: id, owner: h}, nil
+	return &Subscription{Messages: sub.messages, Kicked: sub.kicked, id: id, owner: h}, nil
 }
 func (h *Hub) Unsubscribe(subscription *Subscription) {
 	if subscription == nil || subscription.owner != h {

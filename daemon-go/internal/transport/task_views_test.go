@@ -21,16 +21,16 @@ func TestTaskViewFilteringAndProjection(t *testing.T) {
 		t.Fatal("stale generation accepted")
 	}
 	hub.Emit("s", "r", DriverEvent{Kind: "textDelta", Payload: json.RawMessage(`{"text":"hi"}`)}, false)
-	<-legacy.Events
-	<-compact.Events
+	<-legacy.Messages
+	<-compact.Messages
 	select {
-	case v := <-hidden.Events:
+	case v := <-hidden.Messages:
 		t.Fatalf("hidden detail: %+v", v)
 	default:
 	}
 	hub.Emit("s", "r", DriverEvent{Kind: "richActivity", Payload: json.RawMessage(`{"tool_name":"shell","title":"run","output":"secret","arguments":"big"}`)}, true)
-	full := <-legacy.Events
-	reduced := <-compact.Events
+	full := <-legacy.Messages
+	reduced := <-compact.Messages
 	if string(full.Event.Payload) == string(reduced.Event.Payload) {
 		t.Fatal("compact payload not reduced")
 	}
@@ -42,18 +42,18 @@ func TestTaskViewFilteringAndProjection(t *testing.T) {
 		t.Fatalf("compact: %s", reduced.Event.Payload)
 	}
 	select {
-	case v := <-hidden.Events:
+	case v := <-hidden.Messages:
 		t.Fatalf("hidden activity: %+v", v)
 	default:
 	}
 	hub.Emit("s", "r", DriverEvent{Kind: "richActivity", Payload: json.RawMessage(`{"tool_name":"boss_summon"}`)}, true)
-	<-legacy.Events
-	<-compact.Events
-	<-hidden.Events
+	<-legacy.Messages
+	<-compact.Messages
+	<-hidden.Messages
 	hub.Emit("s", "r", DriverEvent{Kind: "backgroundWork", Payload: json.RawMessage(`{"type":"upsert","output":"log","items":[{"output":"other"}]}`)}, true)
-	<-legacy.Events
-	<-compact.Events
-	event := <-hidden.Events
+	<-legacy.Messages
+	<-compact.Messages
+	event := <-hidden.Messages
 	var payload struct {
 		Output *string          `json:"output"`
 		Items  []map[string]any `json:"items"`
@@ -65,8 +65,8 @@ func TestTaskViewFilteringAndProjection(t *testing.T) {
 		t.Fatalf("hidden output: %s", event.Event.Payload)
 	}
 	hub.Emit("s", "r", DriverEvent{Kind: "finished", Payload: json.RawMessage(`{"taskSnapshot":{"text":"complete"},"done":true}`)}, true)
-	l, c, h := <-legacy.Events, <-compact.Events, <-hidden.Events
-	for _, e := range []SequencedEvent{l, c} {
+	l, c, h := <-legacy.Messages, <-compact.Messages, <-hidden.Messages
+	for _, e := range []HubMessage{l, c} {
 		var o map[string]any
 		_ = json.Unmarshal(e.Event.Payload, &o)
 		if _, ok := o["taskSnapshot"]; ok {
@@ -79,8 +79,8 @@ func TestTaskViewFilteringAndProjection(t *testing.T) {
 		t.Fatal("hidden subscriber lost snapshot")
 	}
 	replay, _ := hub.Subscribe(Admission{}, "s")
-	for len(replay.Events) > 0 {
-		event := <-replay.Events
+	for len(replay.Messages) > 0 {
+		event := <-replay.Messages
 		var obj map[string]any
 		_ = json.Unmarshal(event.Event.Payload, &obj)
 		if _, ok := obj["taskSnapshot"]; ok {

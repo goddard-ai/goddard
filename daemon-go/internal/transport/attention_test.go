@@ -27,7 +27,7 @@ func TestAttentionRestorationAndResolution(t *testing.T) {
 	hub.RestoreAttention("s", "r", target)
 	for _, kind := range []string{"permission", "userInputRequested", "permission"} {
 		select {
-		case event := <-target.Events:
+		case event := <-target.Messages:
 			if event.Event.Kind != kind {
 				t.Fatalf("got %+v", event)
 			}
@@ -36,51 +36,51 @@ func TestAttentionRestorationAndResolution(t *testing.T) {
 		}
 	}
 	select {
-	case event := <-other.Events:
+	case event := <-other.Messages:
 		t.Fatalf("private restoration leaked: %+v", event)
 	default:
 	}
 	// Ordinary turn completion clears provider cards but preserves daemon requests.
 	hub.Emit("s", "r", DriverEvent{Kind: "turnFinished", Payload: json.RawMessage(`null`)}, false)
-	<-target.Events
-	<-other.Events
+	<-target.Messages
+	<-other.Messages
 	hub.RestoreAttention("s", "r", target)
-	if event := <-target.Events; event.Event.Kind != "permission" {
+	if event := <-target.Messages; event.Event.Kind != "permission" {
 		t.Fatalf("daemon request lost: %+v", event)
 	}
 	select {
-	case event := <-target.Events:
+	case event := <-target.Messages:
 		t.Fatalf("finished card restored: %+v", event)
 	default:
 	}
 	hub.ResolveAttention("s", "agent-ask-1")
 	hub.RestoreAttention("s", "r", target)
 	select {
-	case event := <-target.Events:
+	case event := <-target.Messages:
 		t.Fatalf("resolved card restored: %+v", event)
 	default:
 	}
 	emit("permission", "provider-2")
-	<-target.Events
-	<-other.Events
+	<-target.Messages
+	<-other.Messages
 	emit("requestSettled", "provider-2")
-	<-target.Events
-	<-other.Events
+	<-target.Messages
+	<-other.Messages
 	hub.RestoreAttention("s", "r", target)
 	select {
-	case event := <-target.Events:
+	case event := <-target.Messages:
 		t.Fatalf("settled card restored: %+v", event)
 	default:
 	}
 	emit("permission", "provider-3")
-	<-target.Events
-	<-other.Events
+	<-target.Messages
+	<-other.Messages
 	hub.BeginRuntime("s", "new")
-	<-target.Events
-	<-other.Events
+	<-target.Messages
+	<-other.Messages
 	hub.RestoreAttention("s", "new", target)
 	select {
-	case event := <-target.Events:
+	case event := <-target.Messages:
 		t.Fatalf("old runtime card restored: %+v", event)
 	default:
 	}
