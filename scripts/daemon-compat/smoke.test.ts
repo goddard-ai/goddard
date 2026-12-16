@@ -48,6 +48,18 @@ async function hello(version: number, credential: string): Promise<any> {
     ws.onerror = () => { clearTimeout(timer); reject(new Error('websocket failed')) }
   })
 }
+
+async function rawFirstMessage(payload: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(`ws://${address}/v1`)
+    const timer = setTimeout(() => { ws.close(); reject(new Error('first message timed out')) }, 5000)
+    ws.onopen = () => ws.send(payload)
+    ws.onmessage = event => { clearTimeout(timer); ws.close(); resolve(JSON.parse(String(event.data)).type) }
+    ws.onclose = () => { clearTimeout(timer); resolve('closed') }
+    ws.onerror = () => { clearTimeout(timer); reject(new Error('websocket failed')) }
+  })
+}
+
 async function originStatus(origin: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const [host, port] = address.split(':')
@@ -88,6 +100,15 @@ describe('daemon compatibility smoke contracts', () => {
     const reply = await hello(PROTOCOL_VERSION + 1, 'wrong')
     expect(reply.type).toBe('rejected')
     expect(reply.message).toContain(`client protocol ${PROTOCOL_VERSION + 1} does not match daemon protocol ${PROTOCOL_VERSION}`)
+  })
+  test('validates first-message JSON before authenticating', async () => {
+    const valid = `{"type":"hello","protocolVersion":${PROTOCOL_VERSION},"token":"${token}","clientId":"${clientId}"}`
+    expect(await rawFirstMessage(valid)).toBe('hello')
+    expect(await rawFirstMessage(valid.replace(clientId, '00000000000040008000000000000001'))).toBe('hello')
+    expect(await rawFirstMessage(valid.slice(0, -1) + ',"token":"other"}')).toBe('closed')
+    expect(await rawFirstMessage(valid.slice(0, -1) + ',"resumeFrom":null}')).toBe('closed')
+    expect(await rawFirstMessage(valid.replace(token, String.raw`\ud800`))).toBe('closed')
+    expect(await rawFirstMessage(valid.slice(0, -1) + ',"deviceName":1,"deviceName":2}')).toBe('hello')
   })
   test('rejects unapproved browser origins', async () => {
     expect(await originStatus('https://attacker.example')).toMatch(/^HTTP\/1\.1 403\b/)
