@@ -1,7 +1,9 @@
 package storage
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"sort"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
@@ -10,7 +12,8 @@ import (
 // WithTaskResourceRemoval fences managed resource operations and new local
 // attachments through a task deletion commit. A failed commit leaves the
 // owners usable. On success their local streams are detached and resource
-// authority is retired; durable removal markers still require broker cleanup.
+// authority is retired; configured broker cleanup is retried at startup when
+// it fails after the commit.
 // commit must not call back into this manager or its attachments.
 func (m *StableRuntimeManager) WithTaskResourceRemoval(tasks []string, commit func() error) error {
 	if m == nil || commit == nil {
@@ -40,11 +43,16 @@ func (m *StableRuntimeManager) WithTaskResourceRemoval(tasks []string, commit fu
 			a.mu.Lock()
 		}
 	}
+	var cleanupErr error
+	var report func(error)
 	defer func() {
 		for i := len(ids) - 1; i >= 0; i-- {
 			if a := owners[ids[i]]; a != nil {
 				a.mu.Unlock()
 			}
+		}
+		if cleanupErr != nil && report != nil {
+			report(cleanupErr)
 		}
 	}()
 	m.mu.Lock()
@@ -69,6 +77,22 @@ func (m *StableRuntimeManager) WithTaskResourceRemoval(tasks []string, commit fu
 				waiter.cancel()
 			}
 			delete(m.attachments, id)
+		}
+	}
+	if m.removalCleanup != nil && len(ids) != 0 {
+		report = m.removalCleanupReport
+		selection := make(map[string]bool, len(ids))
+		for _, id := range ids {
+			selection[id] = true
+		}
+		ctx := context.Background()
+		conn, err := m.live.db.Conn(ctx)
+		if err == nil {
+			err = drainRemovedResourceCandidates(ctx, conn, m.removalCleanup, selection)
+			_ = conn.Close()
+		}
+		if err != nil {
+			cleanupErr = fmt.Errorf("removed task resource cleanup: %w", err)
 		}
 	}
 	m.mu.Unlock()

@@ -37,6 +37,11 @@ func recordStableResourceRemoval(ctx context.Context, conn *sql.Conn, task strin
 // marker and remaining candidates for retry. This does not stop host sessions
 // or remove reservations that were not recorded as Go candidates.
 func DrainRemovedResourceCandidates(ctx context.Context, conn *sql.Conn, cancel func(string, string) error) error {
+	return drainRemovedResourceCandidates(ctx, conn, cancel, nil)
+}
+
+// A non-nil selection is safe only while the caller fences those tasks.
+func drainRemovedResourceCandidates(ctx context.Context, conn *sql.Conn, cancel func(string, string) error, selection map[string]bool) error {
 	if conn == nil || cancel == nil {
 		return errors.New("resource removal cleanup is unavailable")
 	}
@@ -54,6 +59,9 @@ func DrainRemovedResourceCandidates(ctx context.Context, conn *sql.Conn, cancel 
 		if err = rows.Scan(&task); err != nil {
 			_ = rows.Close()
 			return err
+		}
+		if selection != nil && !selection[task] {
+			continue
 		}
 		id, e := wireuuid.Normalize(task)
 		if e != nil || id != task {

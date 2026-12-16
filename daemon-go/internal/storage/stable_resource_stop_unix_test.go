@@ -162,6 +162,9 @@ func TestManagedResourceLifecycleRecoversStopBeforeServing(t *testing.T) {
 	}
 	live := NewLiveSessions(db)
 	manager := NewStableRuntimeManager(live, nil)
+	if err = manager.ConfigureResourceBroker(ctx, broker, func(err error) { t.Errorf("resource cleanup: %v", err) }); err != nil {
+		t.Fatal(err)
+	}
 	managed := &ManagedStableAttachment{manager: manager, taskID: row.SessionID, attachment: &StableAttachment{row: row, live: live}}
 	manager.attachments[row.SessionID] = managed
 	if err = managed.EnableResourceLifecycle(ctx, func(task, scope string) error {

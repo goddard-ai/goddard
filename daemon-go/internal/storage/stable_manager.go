@@ -15,10 +15,13 @@ import (
 // mutations must eventually route through the same owner; this manager does
 // not yet integrate legacy runtimes or desktop event delivery.
 type StableRuntimeManager struct {
-	mu          sync.Mutex
-	live        *LiveSessions
-	controllers *runtimeipc.ControllerRegistry
-	attachments map[string]*ManagedStableAttachment
+	mu                   sync.Mutex
+	live                 *LiveSessions
+	controllers          *runtimeipc.ControllerRegistry
+	attachments          map[string]*ManagedStableAttachment
+	resourceBroker       any
+	removalCleanup       func(string, string) error
+	removalCleanupReport func(error)
 }
 
 func NewStableRuntimeManager(live *LiveSessions, controllers *runtimeipc.ControllerRegistry) *StableRuntimeManager {

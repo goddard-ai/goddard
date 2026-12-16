@@ -27,7 +27,7 @@ func (a *ManagedStableAttachment) EnableFreshResourceOwner(ctx context.Context, 
 		return errors.New("fresh resource admission is unavailable")
 	}
 	a.manager.mu.Lock()
-	current := a.manager.attachments[a.taskID] == a
+	current := a.manager.attachments[a.taskID] == a && a.manager.resourceBroker == broker
 	a.manager.mu.Unlock()
 	if !current {
 		return errors.New("resource owner was replaced")
@@ -74,7 +74,7 @@ func (a *ManagedStableAttachment) BindResourceOwner(broker *resourcebroker.Broke
 		return errors.New("resource lifecycle is unavailable")
 	}
 	a.manager.mu.Lock()
-	current := a.manager.attachments[a.taskID] == a
+	current := a.manager.attachments[a.taskID] == a && a.manager.resourceBroker == broker
 	a.manager.mu.Unlock()
 	if !current || a.resourceOwner != nil {
 		return errors.New("resource owner is unavailable")

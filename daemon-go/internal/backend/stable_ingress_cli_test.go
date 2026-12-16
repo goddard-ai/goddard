@@ -110,6 +110,10 @@ func TestStableIngressCLIThroughGoScratch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	reportCleanup := func(err error) { t.Errorf("resource cleanup: %v", err) }
+	if err = manager.ConfigureResourceBroker(ctx, broker, reportCleanup); err != nil {
+		t.Fatal(err)
+	}
 	const inheritedID = "10000000-0000-4000-8000-000000000020"
 	if _, err = broker.Operate(fixtureID, "", resourcebroker.Operation{Action: "acquire", ID: inheritedID, Resources: resourcebroker.ResourceSet{NativeBuilds: 1}, Purpose: "inherited", HolderPID: uint32(os.Getpid()), WaitSeconds: 60}); err != nil {
 		t.Fatal(err)
@@ -332,6 +336,9 @@ func TestStableIngressCLIThroughGoScratch(t *testing.T) {
 		t.Fatal(err)
 	}
 	manager2 := storage.NewStableRuntimeManager(live2, &runtimeipc.ControllerRegistry{})
+	if err = manager2.ConfigureResourceBroker(ctx, broker, reportCleanup); err != nil {
+		t.Fatal(err)
+	}
 	const replacement = "10000000-0000-4000-8000-000000000005"
 	if _, _, err = manager2.StartOrReattach(ctx, fixtureID, replacement, root, identity.Controller, runtimeipc.CurrentHello(), opts, 2); err == nil {
 		t.Fatal("invalid original grant descriptor attached")
