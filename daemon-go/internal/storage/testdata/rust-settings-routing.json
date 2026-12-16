@@ -1,0 +1,47 @@
+{
+  "computer_use_enabled": false,
+  "computer_use_experiment_enabled": true,
+  "computer_use_allowed_apps": [],
+  "agent_tools_enabled": false,
+  "agent_settings_enabled": true,
+  "disabled_providers": [],
+  "subagents_enabled": true,
+  "route_classes": {
+    "easy": {
+      "provider": "openCode",
+      "model": "fixture-model"
+    },
+    "medium": {
+      "provider": "codex"
+    },
+    "hard": {
+      "provider": "devin",
+      "effort": "high"
+    }
+  },
+  "provider_route_classes": {
+    "codex": {},
+    "openCode": {
+      "hard": {
+        "provider": "codex",
+        "model": "fixture-other"
+      }
+    }
+  },
+  "auto_prompts": [],
+  "boss_experiment_enabled": true,
+  "counsel_experiment_enabled": false,
+  "boss_rotation_disabled": false,
+  "boss_rotation_context_threshold": 0.75,
+  "employee_chat_search_days": 3,
+  "composer_drafts_experiment_enabled": true,
+  "integrations_enabled": true,
+  "sandbox_experiment_enabled": true,
+  "sandbox_default_enabled": false,
+  "wireframes_experiment_enabled": true,
+  "qa_branch": "",
+  "keep_awake": false,
+  "future_setting": {
+    "keep": true
+  }
+}

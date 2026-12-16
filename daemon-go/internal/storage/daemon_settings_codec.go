@@ -9,7 +9,7 @@ import (
 	"github.com/goddard-ai/goddard/daemon-go/internal/wirejson"
 )
 
-// PartialDaemonSettingsCodec ports scalar, inference, eval and auto-prompt settings. It
+// PartialDaemonSettingsCodec ports scalar, inference, eval, routing and auto-prompt settings. It
 // refuses nonempty sections whose schemas are not yet ported. It must not be
 // wired as the production settings codec until those sections are supported.
 type PartialDaemonSettingsCodec struct{ Development bool }
@@ -20,7 +20,6 @@ var daemonSettingsBooleans = map[string]bool{
 }
 var daemonSettingsExperiments = []string{"computer_use_experiment_enabled", "subagents_enabled", "boss_experiment_enabled", "composer_drafts_experiment_enabled", "integrations_enabled", "sandbox_experiment_enabled", "wireframes_experiment_enabled"}
 var daemonSettingsEmptyArrays = []string{"computer_use_allowed_apps", "custom_commands", "integrations", "mcp_servers"}
-var daemonSettingsEmptyMaps = []string{"route_classes", "provider_route_classes"}
 var daemonLegacyAppKeys = []string{"analytics_enabled", "favorite_models", "theme", "language", "sidebar_transparency", "sidebar_transparency_amount", "project_map_enabled", "boss_rotation_enabled", "boss_rotation_cache_ttl_secs"}
 
 func settingsRaw(v any) json.RawMessage { b, _ := json.Marshal(v); return b }
@@ -42,13 +41,12 @@ func (c PartialDaemonSettingsCodec) decode(raw []byte, allowStaged bool) ([]byte
 	if !wirejson.ValidSurrogates(raw) {
 		return nil, false, invalidSettings()
 	}
-	names := []string{"inference", "disabled_providers", "provider_binary_overrides", "title_models", "eval", "auto_prompts", "boss_rotation_context_threshold", "employee_chat_search_days", "runtime_idle_timeout_secs", "agent_memory_limit_mb", "qa_branch", "integrations_proxy_token"}
+	names := []string{"route_classes", "provider_route_classes", "inference", "disabled_providers", "provider_binary_overrides", "title_models", "eval", "auto_prompts", "boss_rotation_context_threshold", "employee_chat_search_days", "runtime_idle_timeout_secs", "agent_memory_limit_mb", "qa_branch", "integrations_proxy_token"}
 	for name := range daemonSettingsBooleans {
 		names = append(names, name)
 	}
 	names = append(names, daemonSettingsExperiments...)
 	names = append(names, daemonSettingsEmptyArrays...)
-	names = append(names, daemonSettingsEmptyMaps...)
 	fields, err := strictFields(raw, names...)
 	if err != nil {
 		return nil, false, invalidSettings()
@@ -102,18 +100,25 @@ func (c PartialDaemonSettingsCodec) decode(raw []byte, allowStaged bool) ([]byte
 			delete(doc, key)
 		}
 	}
-	for _, key := range daemonSettingsEmptyMaps {
-		if v, ok := fields[key]; ok {
-			var entries map[string]json.RawMessage
-			if json.Unmarshal(v, &entries) != nil || entries == nil {
-				return nil, false, invalidSettings()
-			}
-			if len(entries) > 0 {
-				return nil, false, ErrSettingsUnsupported
-			}
-		}
-		delete(doc, key)
+	classes, err := decodeRouteClassSettings(fields["route_classes"])
+	if err != nil {
+		return nil, false, err
 	}
+	if len(classes) > 0 {
+		doc["route_classes"] = settingsRaw(classes)
+	} else {
+		delete(doc, "route_classes")
+	}
+	providerClasses, err := decodeProviderRouteSettings(fields["provider_route_classes"])
+	if err != nil {
+		return nil, false, err
+	}
+	if len(providerClasses) > 0 {
+		doc["provider_route_classes"] = settingsRaw(providerClasses)
+	} else {
+		delete(doc, "provider_route_classes")
+	}
+
 	inference, eval, staged, err := decodeInferenceSettings(fields["inference"], fields["eval"])
 	if err != nil {
 		return nil, false, err
