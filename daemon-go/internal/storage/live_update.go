@@ -215,6 +215,7 @@ func (s *LiveSessions) TrackSessionForUpdate(snapshot map[string]json.RawMessage
 type LiveSessionChange struct {
 	Expected, Candidate map[string]json.RawMessage
 	Columns             SessionColumns
+	fromCold            bool
 }
 
 // StageSessionUpdate stages a single tracked session change.
@@ -640,10 +641,7 @@ func (s *LiveSessions) applySessionChangesWithTree(ctx context.Context, changes 
 			continue
 		}
 		var err error
-		if v.track.cold {
-			if sessionDetailLoaded(v.change.Candidate) {
-				return errors.New("cold update requires a list-only session")
-			}
+		if v.track.cold && !sessionDetailLoaded(v.change.Candidate) {
 			id, idErr := sessionID(v.change.Candidate)
 			columnID, columnErr := wireuuid.Normalize(v.change.Columns.ID)
 			if idErr != nil || columnErr != nil || id != columnID || id != v.id || v.change.Columns.HistoryGeneration != v.baseline.generation {
@@ -654,6 +652,9 @@ func (s *LiveSessions) applySessionChangesWithTree(ctx context.Context, changes 
 				return err
 			}
 			continue
+		}
+		if v.track.cold && (!v.change.fromCold || stateCommit == nil) {
+			return errors.New("cold full save requires a verified task-state baseline")
 		}
 		v.prepared, err = PrepareExistingSessionWrite(v.change.Columns, v.change.Candidate, &v.baseline)
 		if err != nil {
@@ -706,7 +707,7 @@ func (s *LiveSessions) applySessionChangesWithTree(ctx context.Context, changes 
 			}
 			continue
 		}
-		if v.track.cold {
+		if v.track.cold && v.prepared == nil {
 			current, checkErr := sessionBaselineInTransaction(ctx, conn, v.id)
 			if errors.Is(checkErr, sql.ErrNoRows) {
 				return ErrSessionWriteConflict
@@ -795,10 +796,11 @@ func (s *LiveSessions) applySessionChangesWithTree(ctx context.Context, changes 
 			s.sessions[v.id] = cloneSession(v.change.Candidate)
 			v.track.missingDetail = false
 			v.track.ephemeral = true
-		} else if v.track.cold {
+		} else if v.track.cold && v.prepared == nil {
 			s.sessions[v.id] = cloneSession(v.change.Candidate)
 		} else {
 			s.sessions[v.id] = v.prepared.Session()
+			v.track.cold = false
 		}
 		if !v.track.ephemeral {
 			v.track.baseline = v.next

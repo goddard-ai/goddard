@@ -14,6 +14,42 @@ type sessionSavePlan struct {
 	savedIDs      []string
 	newlyArchived []string
 	sessions      map[string]sessionFields
+	storedBases   map[string]sessionSaveStoredBase
+}
+
+// planSessionSavesWithStoredBases binds every cold detail read to the same
+// baseline later checked by bindSessionSaveChanges.
+func planSessionSavesWithStoredBases(input *SessionSaveInput, residents map[string]sessionFields, bases map[string]*sessionSaveStoredBase, contexts map[string]sessionSaveContext, removed map[string]struct{}) (*sessionSavePlan, error) {
+	snapshots := make(map[string]sessionFields, len(bases))
+	captured := make(map[string]sessionSaveStoredBase, len(bases))
+	for id, base := range bases {
+		if base == nil || base.baseline == nil {
+			return nil, errors.New("invalid stored session save base")
+		}
+		baseID, err := sessionID(base.session)
+		if err != nil || baseID != id || base.baseline.id != id || !sessionDetailLoaded(base.session) {
+			return nil, errors.New("stored session save base identity mismatch")
+		}
+		baseline := *base.baseline
+		captured[id] = sessionSaveStoredBase{session: cloneSession(base.session), baseline: &baseline}
+		snapshots[id] = captured[id].session
+	}
+	plan, err := planSessionSavesWithHydration(input, residents, snapshots, contexts, removed, func(current sessionFields) (sessionFields, error) {
+		id, err := sessionID(current)
+		if err != nil {
+			return nil, err
+		}
+		base, ok := captured[id]
+		if !ok {
+			return nil, errors.New("stored session save base is required")
+		}
+		return hydrateSessionSaveSnapshot(current, base.session)
+	})
+	if err != nil {
+		return nil, err
+	}
+	plan.storedBases = captured
+	return plan, nil
 }
 
 // hydrateSessionSaveSnapshot applies detached stored detail to the current
