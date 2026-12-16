@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -71,7 +72,7 @@ func TestSessionColumnsAgreeWithRustList(t *testing.T) {
 	ctx := context.Background()
 	const id = "00000000-0000-4000-8000-000000000001"
 	const project = "67e55044-10b1-426f-9247-bb680e5fe0c8"
-	if _, err := dbConn.ExecContext(ctx, `INSERT INTO sessions(id,project_id,title,provider,status,created_at,updated_at,auto_title,pinned_at,metadata_revision,history_generation) VALUES(?,?,?,?,?,?,?,?,?,?,?)`, id, project, "Task", "codex", "idle", 10, 20, "Auto", 25, 3, 4); err != nil {
+	if _, err := dbConn.ExecContext(ctx, `INSERT INTO sessions(id,project_id,title,provider,status,created_at,updated_at,auto_title,pinned_at,metadata_revision,history_generation,workspace) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, id, project, "Task", "codex", "idle", 10, 20, "Auto", 25, 3, 4, `{ "kind":"worktree", "path":"/fixture/task" }`); err != nil {
 		t.Fatal(err)
 	}
 	dbConn.Close()
@@ -127,15 +128,7 @@ func TestSessionColumnsAgreeWithRustList(t *testing.T) {
 		Outcome struct {
 			Status  string `json:"status"`
 			Payload struct {
-				Sessions []struct {
-					ID, Title, Provider, Status string
-					ProjectID                   string `json:"project_id"`
-					AutoTitle                   string `json:"auto_title"`
-					PinnedAt                    uint64 `json:"pinned_at"`
-					MetadataRevision            uint64 `json:"metadata_revision"`
-					HistoryGeneration           uint64 `json:"history_generation"`
-					DetailLoaded                bool   `json:"detail_loaded"`
-				} `json:"sessions"`
+				Sessions []json.RawMessage `json:"sessions"`
 			} `json:"payload"`
 		} `json:"outcome"`
 	}
@@ -152,8 +145,22 @@ func TestSessionColumnsAgreeWithRustList(t *testing.T) {
 	if err != nil || len(rows) != 1 || response.Outcome.Status != "ok" || len(response.Outcome.Payload.Sessions) != 1 {
 		t.Fatalf("rows=%+v response=%+v error=%v", rows, response, err)
 	}
-	got, want := rows[0], response.Outcome.Payload.Sessions[0]
-	if got.ID != want.ID || got.ProjectID != want.ProjectID || got.Title != want.Title || got.Provider != want.Provider || got.Status != want.Status || got.AutoTitle == nil || *got.AutoTitle != want.AutoTitle || got.PinnedAt == nil || *got.PinnedAt != want.PinnedAt || got.MetadataRevision != want.MetadataRevision || got.HistoryGeneration != want.HistoryGeneration || want.DetailLoaded {
-		t.Fatalf("Go %+v Rust %+v", got, want)
+	projected, err := ProjectSession(rows[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(projected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rustValue, goValue any
+	if err := json.Unmarshal(response.Outcome.Payload.Sessions[0], &rustValue); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(encoded, &goValue); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(rustValue, goValue) {
+		t.Fatalf("Rust %s Go %s", response.Outcome.Payload.Sessions[0], encoded)
 	}
 }
