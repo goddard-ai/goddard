@@ -11,13 +11,13 @@ import (
 	"syscall"
 )
 
-// lockedLedger is the persistence boundary only. Callers must validate the
-// complete broker schema and reconcile liveness before changing reservations.
-// Raw fields preserve data written by other daemon versions.
+// lockedLedger preserves raw fields written by other daemon versions. Broker
+// operations must still reconcile liveness before changing reservations.
 type lockedLedger struct {
 	root   string
 	lock   *os.File
 	fields map[string]json.RawMessage
+	policy resourcePolicy
 }
 
 func openLedger(root string) (_ *lockedLedger, err error) {
@@ -49,17 +49,23 @@ func openLedger(root string) (_ *lockedLedger, err error) {
 	data, err := os.ReadFile(filepath.Join(root, "state.json"))
 	if errors.Is(err, os.ErrNotExist) {
 		ledger.fields = map[string]json.RawMessage{"reservations": json.RawMessage("[]")}
-		return ledger, nil
-	}
-	if err != nil {
+	} else if err != nil {
 		return nil, err
+	} else if ledger.fields, err = object(data, ledgerSchema, false); err != nil {
+		return nil, fmt.Errorf("invalid broker ledger (left intact): %w", err)
 	}
-	if err = json.Unmarshal(data, &ledger.fields); err != nil || ledger.fields == nil {
-		return nil, errors.New("invalid broker ledger (left intact)")
-	}
-	var rows []json.RawMessage
-	if err = json.Unmarshal(ledger.fields["reservations"], &rows); err != nil || rows == nil {
-		return nil, errors.New("invalid broker reservations (left intact)")
+	data, err = os.ReadFile(filepath.Join(root, "policy.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		ledger.policy = resourcePolicy{ResidentDevices: 1, NativeBuilds: 1, DesktopInput: 1}
+	} else if err != nil {
+		return nil, err
+	} else {
+		if _, err = object(data, policySchema, true); err != nil {
+			return nil, fmt.Errorf("invalid broker policy (left intact): %w", err)
+		}
+		if err = json.Unmarshal(data, &ledger.policy); err != nil {
+			return nil, err
+		}
 	}
 	return ledger, nil
 }
@@ -74,6 +80,9 @@ func (l *lockedLedger) commit() error {
 	data, err := json.Marshal(l.fields)
 	if err != nil {
 		return err
+	}
+	if _, err = object(data, ledgerSchema, false); err != nil {
+		return fmt.Errorf("invalid broker ledger: %w", err)
 	}
 	path := filepath.Join(l.root, "state.next")
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0700)

@@ -1432,6 +1432,29 @@ mod tests {
         }
     }
 
+    #[test]
+    fn go_broker_schema_compatibility_fixtures() {
+        #[derive(Deserialize)]
+        struct Fixture {
+            name: String,
+            kind: String,
+            data: String,
+            valid: bool,
+        }
+        let fixtures: Vec<Fixture> = serde_json::from_str(include_str!(
+            "../../../daemon-go/internal/resourcebroker/testdata/schema.json"
+        ))
+        .unwrap();
+        for fixture in fixtures {
+            let valid = match fixture.kind.as_str() {
+                "ledger" => serde_json::from_str::<Ledger>(&fixture.data).is_ok(),
+                "policy" => serde_json::from_str::<ResourcePolicy>(&fixture.data).is_ok(),
+                _ => panic!("invalid fixture kind"),
+            };
+            assert_eq!(valid, fixture.valid, "{}", fixture.name);
+        }
+    }
+
     struct Harness {
         broker: Broker,
     }

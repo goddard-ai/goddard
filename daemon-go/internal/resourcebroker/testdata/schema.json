@@ -1,0 +1,116 @@
+[
+  {
+    "name": "legacy row",
+    "kind": "ledger",
+    "data": "{\"reservations\":[{\"id\":\"10000000-0000-4000-8000-000000000001\",\"task\":\"20000000-0000-4000-8000-000000000001\",\"purpose\":\"old\",\"resources\":{},\"holder_pid\":12,\"daemon_pid\":12,\"requested_at\":1,\"deadline\":100,\"cancelled\":false,\"released\":false}]}",
+    "valid": true
+  },
+  {
+    "name": "unknown ledger and row fields",
+    "kind": "ledger",
+    "data": "{\"reservations\":[{\"id\":\"10000000-0000-4000-8000-000000000001\",\"task\":\"20000000-0000-4000-8000-000000000001\",\"purpose\":\"old\",\"resources\":{},\"holder_pid\":12,\"daemon_pid\":12,\"requested_at\":1,\"deadline\":100,\"cancelled\":false,\"released\":false,\"future\":1}],\"future\":5}",
+    "valid": true
+  },
+  {
+    "name": "unknown admission field",
+    "kind": "ledger",
+    "data": "{\"reservations\":[{\"id\":\"10000000-0000-4000-8000-000000000001\",\"task\":\"20000000-0000-4000-8000-000000000001\",\"purpose\":\"old\",\"resources\":{},\"holder_pid\":12,\"daemon_pid\":12,\"requested_at\":1,\"deadline\":100,\"cancelled\":false,\"released\":false,\"admission\":{\"daemon\":\"30000000-0000-4000-8000-000000000001\",\"provider\":\"codex\",\"model\":\"m\",\"live_limit\":1,\"hard_cap\":2,\"newer_field\":42}}]}",
+    "valid": true
+  },
+  {
+    "name": "unknown resource field",
+    "kind": "ledger",
+    "data": "{\"reservations\":[{\"id\":\"10000000-0000-4000-8000-000000000001\",\"task\":\"20000000-0000-4000-8000-000000000001\",\"purpose\":\"old\",\"resources\":{\"future\":1},\"holder_pid\":12,\"daemon_pid\":12,\"requested_at\":1,\"deadline\":100,\"cancelled\":false,\"released\":false}]}",
+    "valid": false
+  },
+  {
+    "name": "missing ownership",
+    "kind": "ledger",
+    "data": "{\"reservations\":[{\"id\":\"10000000-0000-4000-8000-000000000001\",\"purpose\":\"old\",\"resources\":{},\"holder_pid\":12,\"daemon_pid\":12,\"requested_at\":1,\"deadline\":100,\"cancelled\":false,\"released\":false}]}",
+    "valid": false
+  },
+  {
+    "name": "invalid uuid",
+    "kind": "ledger",
+    "data": "{\"reservations\":[{\"id\":\"bad\",\"task\":\"20000000-0000-4000-8000-000000000001\",\"purpose\":\"old\",\"resources\":{},\"holder_pid\":12,\"daemon_pid\":12,\"requested_at\":1,\"deadline\":100,\"cancelled\":false,\"released\":false}]}",
+    "valid": false
+  },
+  {
+    "name": "negative pid",
+    "kind": "ledger",
+    "data": "{\"reservations\":[{\"id\":\"10000000-0000-4000-8000-000000000001\",\"task\":\"20000000-0000-4000-8000-000000000001\",\"purpose\":\"old\",\"resources\":{},\"holder_pid\":-1,\"daemon_pid\":12,\"requested_at\":1,\"deadline\":100,\"cancelled\":false,\"released\":false}]}",
+    "valid": false
+  },
+  {
+    "name": "overflow pid",
+    "kind": "ledger",
+    "data": "{\"reservations\":[{\"id\":\"10000000-0000-4000-8000-000000000001\",\"task\":\"20000000-0000-4000-8000-000000000001\",\"purpose\":\"old\",\"resources\":{},\"holder_pid\":4294967296,\"daemon_pid\":12,\"requested_at\":1,\"deadline\":100,\"cancelled\":false,\"released\":false}]}",
+    "valid": false
+  },
+  {
+    "name": "null default",
+    "kind": "ledger",
+    "data": "{\"reservations\":[{\"id\":\"10000000-0000-4000-8000-000000000001\",\"task\":\"20000000-0000-4000-8000-000000000001\",\"purpose\":\"old\",\"resources\":{},\"holder_pid\":12,\"daemon_pid\":12,\"requested_at\":1,\"deadline\":100,\"cancelled\":false,\"released\":false,\"duration_seconds\":null}]}",
+    "valid": false
+  },
+  {
+    "name": "null optional",
+    "kind": "ledger",
+    "data": "{\"reservations\":[{\"id\":\"10000000-0000-4000-8000-000000000001\",\"task\":\"20000000-0000-4000-8000-000000000001\",\"purpose\":\"old\",\"resources\":{},\"holder_pid\":12,\"daemon_pid\":12,\"requested_at\":1,\"deadline\":100,\"cancelled\":false,\"released\":false,\"owner_pid\":null,\"admission\":null}]}",
+    "valid": true
+  },
+  {
+    "name": "invalid exclusive entry",
+    "kind": "ledger",
+    "data": "{\"reservations\":[{\"id\":\"10000000-0000-4000-8000-000000000001\",\"task\":\"20000000-0000-4000-8000-000000000001\",\"purpose\":\"old\",\"resources\":{\"exclusive\":[null]},\"holder_pid\":12,\"daemon_pid\":12,\"requested_at\":1,\"deadline\":100,\"cancelled\":false,\"released\":false}]}",
+    "valid": false
+  },
+  {
+    "name": "duplicate known field",
+    "kind": "ledger",
+    "data": "{\"reservations\":[],\"reservations\":[]}",
+    "valid": false
+  },
+  {
+    "name": "missing reservations",
+    "kind": "ledger",
+    "data": "{}",
+    "valid": false
+  },
+  {
+    "name": "policy valid",
+    "kind": "policy",
+    "data": "{\"resident_devices\":1,\"native_builds\":2,\"desktop_input\":3}",
+    "valid": true
+  },
+  {
+    "name": "policy unknown",
+    "kind": "policy",
+    "data": "{\"resident_devices\":1,\"native_builds\":2,\"desktop_input\":3,\"other\":0}",
+    "valid": false
+  },
+  {
+    "name": "policy missing",
+    "kind": "policy",
+    "data": "{\"resident_devices\":1,\"native_builds\":2}",
+    "valid": false
+  },
+  {
+    "name": "policy null",
+    "kind": "policy",
+    "data": "{\"resident_devices\":1,\"native_builds\":2,\"desktop_input\":null}",
+    "valid": false
+  },
+  {
+    "name": "unpaired surrogate",
+    "kind": "ledger",
+    "data": "{\"reservations\":[{\"id\":\"10000000-0000-4000-8000-000000000001\",\"task\":\"20000000-0000-4000-8000-000000000001\",\"purpose\":\"\\ud800\",\"resources\":{},\"holder_pid\":12,\"daemon_pid\":12,\"requested_at\":1,\"deadline\":100,\"cancelled\":false,\"released\":false}]}",
+    "valid": false
+  },
+  {
+    "name": "paired surrogate",
+    "kind": "ledger",
+    "data": "{\"reservations\":[{\"id\":\"10000000-0000-4000-8000-000000000001\",\"task\":\"20000000-0000-4000-8000-000000000001\",\"purpose\":\"\\ud83d\\ude00\",\"resources\":{},\"holder_pid\":12,\"daemon_pid\":12,\"requested_at\":1,\"deadline\":100,\"cancelled\":false,\"released\":false}]}",
+    "valid": true
+  }
+]

@@ -16,7 +16,7 @@ import (
 func TestLedgerPreservesUnknownFieldsAndRejectsDamage(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "state.json")
-	original := `{"reservations":[{"id":"old","future":{"x":42}}],"futureTop":{"value":123}}`
+	original := `{"reservations":[{"id":"10000000-0000-4000-8000-000000000001","task":"20000000-0000-4000-8000-000000000001","purpose":"old","resources":{},"holder_pid":1,"daemon_pid":1,"requested_at":1,"deadline":100,"cancelled":false,"released":false,"future":{"x":42}}],"futureTop":{"value":123}}`
 	if err := os.WriteFile(path, []byte(original), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -72,6 +72,43 @@ func TestLedgerPreservesUnknownFieldsAndRejectsDamage(t *testing.T) {
 	data, err = os.ReadFile(path)
 	if err != nil || string(data) != `{"reservations":` {
 		t.Fatal("corrupt ledger was changed")
+	}
+}
+
+func TestLedgerPolicyFailsClosed(t *testing.T) {
+	root := t.TempDir()
+	l, err := openLedger(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.policy != (resourcePolicy{ResidentDevices: 1, NativeBuilds: 1, DesktopInput: 1}) {
+		t.Fatalf("wrong default policy: %+v", l.policy)
+	}
+	if err = l.close(); err != nil {
+		t.Fatal(err)
+	}
+	policyPath := filepath.Join(root, "policy.json")
+	invalid := []byte(`{"resident_devices":1,"native_builds":1}`)
+	if err = os.WriteFile(policyPath, invalid, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if l, err = openLedger(root); err == nil {
+		l.close()
+		t.Fatal("incomplete policy accepted")
+	}
+	after, err := os.ReadFile(policyPath)
+	if err != nil || string(after) != string(invalid) {
+		t.Fatal("invalid policy was changed")
+	}
+	if err = os.Remove(policyPath); err != nil {
+		t.Fatal(err)
+	}
+	l, err = openLedger(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = l.close(); err != nil {
+		t.Fatal(err)
 	}
 }
 
