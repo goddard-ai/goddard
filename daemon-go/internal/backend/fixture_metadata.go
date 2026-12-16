@@ -17,11 +17,14 @@ import (
 // fixture. It has no terminals, Boss state, or automatic prompts. A production
 // host must implement those effects and coordinate all state owners.
 type FixtureMetadataBackend struct {
-	Sessions *storage.LiveSessions
-	Fallback transport.RequestBackend
-	Retire   func([]string, func() error) error
-	Now      func() uint64
-	mu       sync.Mutex
+	Sessions    *storage.LiveSessions
+	Fallback    transport.RequestBackend
+	Retire      func([]string, func() error) error
+	Now         func() uint64
+	Hub         *transport.Hub
+	Projectless *storage.ProjectlessStore
+	SaveEnabled bool
+	mu          sync.Mutex
 }
 
 func (b *FixtureMetadataBackend) Handle(ctx context.Context, request transport.Request, agent string) (json.RawMessage, error) {
@@ -32,6 +35,9 @@ func (b *FixtureMetadataBackend) Handle(ctx context.Context, request transport.R
 	var kind string
 	if json.Unmarshal(fields["type"], &kind) != nil {
 		return nil, errors.New("invalid command type")
+	}
+	if kind == "saveTaskState" {
+		return b.saveTaskState(ctx, request, agent)
 	}
 	if kind != "updateTaskMetadata" {
 		if b.Fallback == nil {
@@ -213,6 +219,51 @@ func (b *FixtureMetadataBackend) Handle(ctx context.Context, request transport.R
 		reply = append(reply, fixtureMetadataProjection(session))
 	}
 	return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "taskStateSaved", "sessions": reply}})
+}
+
+// saveTaskState is confined to the no-runtime fixture; production must
+// coordinate stable runtimes, Boss, terminals and the remaining services.
+func (b *FixtureMetadataBackend) saveTaskState(ctx context.Context, request transport.Request, agent string) (json.RawMessage, error) {
+	if agent != "" {
+		return nil, errors.New("an agent credential may only run agent commands")
+	}
+	if !b.SaveEnabled || b.Sessions == nil || b.Projectless == nil {
+		return nil, errors.New("fixture task state save is unavailable")
+	}
+	input, err := storage.DecodeSessionSaveInput(request.Command)
+	if err != nil {
+		return nil, err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	now := uint64(time.Now().Unix())
+	if b.Now != nil {
+		now = b.Now()
+	}
+	views := b.Hub.TaskViewsEnabled(transport.SubscriptionFromContext(ctx))
+	plan, err := b.Sessions.PrepareFixtureTaskStateSave(ctx, input, views, b.Projectless, now)
+	if err != nil {
+		return nil, err
+	}
+	var sessions []map[string]json.RawMessage
+	commit := func() error {
+		var err error
+		sessions, err = b.Sessions.CommitFixtureTaskStateSave(ctx, plan)
+		return err
+	}
+	ids := plan.CascadeIDs()
+	if len(ids) > 0 {
+		if b.Retire == nil {
+			return nil, errors.New("fixture runtime retirement is unavailable")
+		}
+		err = b.Retire(ids, commit)
+	} else {
+		err = commit()
+	}
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "taskStateSaved", "sessions": sessions}})
 }
 
 func fixtureMetadataProjection(session map[string]json.RawMessage) map[string]json.RawMessage {

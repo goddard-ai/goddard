@@ -148,6 +148,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	metadata.Hub = hub
+	metadata.SaveEnabled = *runtimeRoot == "" && !*runtimeDiscover
+	metadata.Projectless = projectlessStore
+	if metadata.Projectless == nil {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return err
+		}
+		metadata.Projectless = storage.NewProjectlessStore(filepath.Join(home, ".goddard", "projects"))
+	}
 	if *runtimeDiscover {
 		host, err := runtimeipc.EnsureHost(ctx, *runtimeRoot, *runtimeNamespace, *runtimeBinary)
 		if err != nil {

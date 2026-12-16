@@ -17,6 +17,17 @@ func SubscriptionFromContext(ctx context.Context) *Subscription {
 	return sub
 }
 
+// TaskViewsEnabled reports whether this connection opted into task views.
+func (h *Hub) TaskViewsEnabled(sub *Subscription) bool {
+	if h == nil || sub == nil || sub.owner != h {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	state, ok := h.subscribers[sub.id]
+	return ok && state.views != nil
+}
+
 // TaskViewInterest controls a connection's live task detail and payload size.
 type TaskViewInterest struct {
 	Generation uint64
