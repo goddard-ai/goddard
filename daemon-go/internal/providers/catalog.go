@@ -13,13 +13,15 @@ type ModelOption struct {
 }
 
 type Translation struct {
-	Key string `json:"key"`
+	Key  string            `json:"key"`
+	Args map[string]string `json:"args,omitempty"`
 }
 
 type Model struct {
 	ID                     string        `json:"id"`
 	Name                   string        `json:"name"`
 	NameI18n               *Translation  `json:"name_i18n,omitempty"`
+	SubProvider            *string       `json:"sub_provider,omitempty"`
 	IsDefault              bool          `json:"is_default"`
 	ReasoningEfforts       []ModelOption `json:"reasoning_efforts"`
 	DefaultReasoningEffort *string       `json:"default_reasoning_effort,omitempty"`

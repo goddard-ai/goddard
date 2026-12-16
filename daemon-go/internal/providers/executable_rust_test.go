@@ -146,6 +146,22 @@ func TestResolveOverrideAgainstRustDaemon(t *testing.T) {
 			if !reflect.DeepEqual(got, want) {
 				t.Errorf("%s catalog mismatch\nGo: %v\nRust: %v", name, got, want)
 			}
+			emptyOverride := ""
+			fast, err := (FastProbeConfig{Environment: env, CacheDir: root, Translate: translate}).FastProbe(name, &emptyOverride)
+			if err != nil {
+				t.Fatal(err)
+			}
+			encoded, err = json.Marshal(fast)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var fastWire any
+			if err := json.Unmarshal(encoded, &fastWire); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(fastWire, probe) {
+				t.Errorf("%s fast probe mismatch\nGo: %v\nRust: %v", name, fastWire, probe)
+			}
 			break
 		}
 	}
