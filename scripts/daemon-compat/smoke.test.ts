@@ -110,6 +110,28 @@ describe('daemon compatibility smoke contracts', () => {
     expect(await rawFirstMessage(valid.replace(token, String.raw`\ud800`))).toBe('closed')
     expect(await rawFirstMessage(valid.slice(0, -1) + ',"deviceName":1,"deviceName":2}')).toBe('hello')
   })
+  test('answers an undecodable request using its non-nil ID', async () => {
+    const ws = new WebSocket(`ws://${address}/v1`)
+    const response = await new Promise<any>((resolve, reject) => {
+      const timer = setTimeout(() => { ws.close(); reject(new Error('request timed out')) }, 5000)
+      let ready = false
+      ws.onopen = () => ws.send(JSON.stringify({ type: 'hello', protocolVersion: PROTOCOL_VERSION, token, clientId }))
+      ws.onmessage = event => {
+        const value = JSON.parse(String(event.data))
+        if (!ready) {
+          ready = true
+          ws.send(JSON.stringify({ type: 'request', requestId: clientId, sessionId: clientId, runtimeId: 'bad', command: { type: 'getSettings' } }))
+          return
+        }
+        clearTimeout(timer); ws.close(); resolve(value)
+      }
+      ws.onerror = () => { clearTimeout(timer); reject(new Error('websocket failed')) }
+    })
+    expect(response.type).toBe('response')
+    expect(response.requestId).toBe(clientId)
+    expect(response.outcome.status).toBe('error')
+    expect(response.outcome.error.message).toContain('daemon could not decode request')
+  })
   test('rejects unapproved browser origins', async () => {
     expect(await originStatus('https://attacker.example')).toMatch(/^HTTP\/1\.1 403\b/)
   })
