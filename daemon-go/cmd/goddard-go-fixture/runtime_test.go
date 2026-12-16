@@ -174,6 +174,35 @@ func TestFixtureProcessReconnectsStableRuntime(t *testing.T) {
 	sendStart(client, "00000000-0000-4000-8000-000000000044", "00000000-0000-4000-8000-000000000045")
 	inject(map[string]any{"kind": "configActivated", "revision": 2, "boundary": "immediate", "effective": map[string]any{"provider": "codex", "model": "after-restart", "effort": nil, "options": map[string]any{"codexThreadId": "thread-1"}}})
 	waitActivation(client, "after-restart")
+	request := func(id string, command map[string]any) map[string]any {
+		t.Helper()
+		if err := client.WriteJSON(map[string]any{"type": "request", "requestId": id, "sessionId": fixtureSession, "runtimeId": "00000000-0000-4000-8000-000000000045", "command": command}); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			var msg map[string]any
+			if err := client.ReadJSON(&msg); err != nil {
+				t.Fatal(err)
+			}
+			if msg["type"] == "response" && msg["requestId"] == id {
+				outcome := msg["outcome"].(map[string]any)
+				if outcome["status"] != "ok" {
+					t.Fatalf("runtime save request: %+v", outcome)
+				}
+				return outcome["payload"].(map[string]any)
+			}
+		}
+	}
+	snapshot := request("00000000-0000-4000-8000-000000000046", map[string]any{"type": "hydrateSession", "sessionId": fixtureSession})["session"].(map[string]any)
+	snapshot["title"] = "runtime save"
+	snapshot["updated_at"] = uint64(time.Now().Unix()) + 1
+	snapshot["messages"] = []any{}
+	saved := request("00000000-0000-4000-8000-000000000047", map[string]any{"type": "saveTaskState", "projects": []any{}, "liveSessionIds": []any{}, "sessions": []any{snapshot}})["sessions"].([]any)
+	if len(saved) != 1 || len(saved[0].(map[string]any)["messages"].([]any)) == 0 {
+		t.Fatal("stable save lost daemon-owned transcript")
+	}
+	inject(map[string]any{"kind": "configActivated", "revision": 3, "boundary": "immediate", "effective": map[string]any{"provider": "codex", "model": "after-save", "effort": nil, "options": map[string]any{"codexThreadId": "thread-1"}}})
+	waitActivation(client, "after-save")
 	if err := host.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}

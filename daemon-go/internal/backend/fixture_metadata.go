@@ -24,7 +24,7 @@ type FixtureMetadataBackend struct {
 	Hub         *transport.Hub
 	Projectless *storage.ProjectlessStore
 	Blobs       *storage.BlobStore
-	SaveEnabled bool
+	SaveGate    func(func(map[string]string, func([]string, func() error) error) error) error
 	mu          sync.Mutex
 }
 
@@ -222,13 +222,13 @@ func (b *FixtureMetadataBackend) Handle(ctx context.Context, request transport.R
 	return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "taskStateSaved", "sessions": reply}})
 }
 
-// saveTaskState is confined to the no-runtime fixture; production must
-// coordinate stable runtimes, Boss, terminals and the remaining services.
+// saveTaskState remains fixture-only; production must coordinate Boss,
+// terminals and the other service owners too.
 func (b *FixtureMetadataBackend) saveTaskState(ctx context.Context, request transport.Request, agent string) (json.RawMessage, error) {
 	if agent != "" {
 		return nil, errors.New("an agent credential may only run agent commands")
 	}
-	if !b.SaveEnabled || b.Sessions == nil || b.Projectless == nil {
+	if b.SaveGate == nil || b.Sessions == nil || b.Projectless == nil {
 		return nil, errors.New("fixture task state save is unavailable")
 	}
 	input, err := storage.DecodeSessionSaveInput(request.Command)
@@ -242,25 +242,18 @@ func (b *FixtureMetadataBackend) saveTaskState(ctx context.Context, request tran
 		now = b.Now()
 	}
 	views := b.Hub.TaskViewsEnabled(transport.SubscriptionFromContext(ctx))
-	plan, err := b.Sessions.PrepareFixtureTaskStateSave(ctx, input, views, b.Projectless, b.Blobs, now)
-	if err != nil {
-		return nil, err
-	}
 	var sessions []map[string]json.RawMessage
-	commit := func() error {
-		var err error
-		sessions, err = b.Sessions.CommitFixtureTaskStateSave(ctx, plan)
-		return err
-	}
-	ids := plan.CascadeIDs()
-	if len(ids) > 0 {
-		if b.Retire == nil {
-			return nil, errors.New("fixture runtime retirement is unavailable")
+	err = b.SaveGate(func(active map[string]string, commit func([]string, func() error) error) error {
+		plan, err := b.Sessions.PrepareFixtureTaskStateSave(ctx, input, views, active, b.Projectless, b.Blobs, now)
+		if err != nil {
+			return err
 		}
-		err = b.Retire(ids, commit)
-	} else {
-		err = commit()
-	}
+		return commit(plan.CascadeIDs(), func() error {
+			var err error
+			sessions, err = b.Sessions.CommitFixtureTaskStateSave(ctx, plan)
+			return err
+		})
+	})
 	if err != nil {
 		return nil, err
 	}

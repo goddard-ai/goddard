@@ -16,12 +16,43 @@ type taskStateCommit struct {
 	created           []*newSessionSave
 	discarded         []*newSessionSave
 	cascadeCandidates map[string]sessionFields
+	expectedStableIDs map[string]struct{}
 	baselines         []*SessionWriteBaseline
 }
 
 func (p *taskStateCommit) write(ctx context.Context, conn *sql.Conn) error {
 	if p == nil || p.projects == nil || conn == nil {
 		return errors.New("task-state commit is not initialized")
+	}
+	if p.expectedStableIDs != nil {
+		rows, err := conn.QueryContext(ctx, `SELECT session_id FROM stable_runtime_links`)
+		if err != nil {
+			return err
+		}
+		current := make(map[string]struct{})
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return err
+			}
+			current[id] = struct{}{}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		if len(current) != len(p.expectedStableIDs) {
+			return ErrSessionWriteConflict
+		}
+		for id := range current {
+			if _, ok := p.expectedStableIDs[id]; !ok {
+				return ErrSessionWriteConflict
+			}
+		}
 	}
 	if err := p.projects.write(ctx, conn); err != nil {
 		return err

@@ -150,7 +150,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	metadata.Hub = hub
 	metadata.Blobs = storage.NewBlobStore(root)
-	metadata.SaveEnabled = *runtimeRoot == "" && !*runtimeDiscover
 	metadata.Projectless = projectlessStore
 	if metadata.Projectless == nil {
 		home, err := os.UserHomeDir()
@@ -172,6 +171,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	drafts := &backend.ComposerDraftBackend{Store: storage.NewComposerDraftStore(root), Enabled: func(context.Context) bool { return *draftsEnabled }, Fallback: blobs}
 	stableBackend := &backend.StableRuntimeBackend{Hub: hub, Sessions: live, Scratch: scratchStore, Plans: planStore, Projectless: projectlessStore, Fallback: drafts}
 	metadata.Retire = stableBackend.RetireRuntimeSet
+	metadata.SaveGate = stableBackend.WithTaskStateSave
 	runtimeCtx, cancelRuntime := context.WithCancel(ctx)
 	defer cancelRuntime()
 	runtimeErrors := make(chan error, 1)

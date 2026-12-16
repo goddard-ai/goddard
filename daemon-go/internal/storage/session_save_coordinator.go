@@ -13,6 +13,7 @@ type preparedTaskStateSave struct {
 	projectBatch *projectSave
 	sessions     *sessionSavePlan
 	cascade      *sessionSaveCascade
+	stableIDs    map[string]struct{}
 }
 
 func (s *LiveSessions) prepareTaskStateSave(ctx context.Context, input *SessionSaveInput, contexts map[string]sessionSaveContext, store *ProjectlessStore, now uint64) (*preparedTaskStateSave, error) {
@@ -133,7 +134,7 @@ func (s *LiveSessions) commitTaskStateSave(ctx context.Context, plan *preparedTa
 	if err != nil {
 		return nil, err
 	}
-	batch := &taskStateCommit{expectedProjects: plan.projects, projects: plan.projectBatch, created: plan.cascade.created, discarded: plan.cascade.discarded, cascadeCandidates: plan.cascade.candidates}
+	batch := &taskStateCommit{expectedProjects: plan.projects, projects: plan.projectBatch, created: plan.cascade.created, discarded: plan.cascade.discarded, cascadeCandidates: plan.cascade.candidates, expectedStableIDs: plan.stableIDs}
 	if err := s.commitTaskStateChanges(ctx, changes, removals, batch); err != nil {
 		return nil, err
 	}

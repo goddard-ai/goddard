@@ -21,6 +21,64 @@ type retirementOwner struct {
 
 func (o *retirementOwner) Close() error { o.closed.Add(1); return nil }
 
+func TestTaskStateSaveGateFencesRuntimeAndRetiresAfterCommit(t *testing.T) {
+	const task = "00000000-0000-4000-8000-000000000031"
+	const runtime = "00000000-0000-4000-8000-000000000032"
+	const replacement = "00000000-0000-4000-8000-000000000033"
+	hub, err := transport.NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions := storage.NewLiveSessions(nil)
+	b := &StableRuntimeBackend{Hub: hub, Sessions: sessions}
+	owner := &retirementOwner{stopFixture: stopFixture{task: task}}
+	if err := b.Bind(task, runtime, owner); err != nil {
+		t.Fatal(err)
+	}
+	injected := errors.New("commit failed")
+	err = b.WithTaskStateSave(func(active map[string]string, commit func([]string, func() error) error) error {
+		if active[task] != runtime {
+			t.Fatal("runtime snapshot missing")
+		}
+		return commit([]string{task}, func() error { return injected })
+	})
+	if !errors.Is(err, injected) || owner.closed.Load() != 0 {
+		t.Fatalf("failed save retired route: %v", err)
+	}
+	removal, err := sessions.BeginSessionRemoval(context.Background(), task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entered, proceed := make(chan struct{}), make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- b.WithTaskStateSave(func(active map[string]string, commit func([]string, func() error) error) error {
+			close(entered)
+			<-proceed
+			return commit([]string{task}, func() error { return sessions.CommitSessionRemoval(context.Background(), removal) })
+		})
+	}()
+	<-entered
+	replaced := make(chan error, 1)
+	go func() { replaced <- b.Bind(task, replacement, &retirementOwner{stopFixture: stopFixture{task: task}}) }()
+	select {
+	case err := <-replaced:
+		close(proceed)
+		t.Fatalf("replacement escaped save gate: %v", err)
+	case <-time.After(25 * time.Millisecond):
+	}
+	close(proceed)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-replaced; err == nil {
+		t.Fatal("removed task accepted replacement")
+	}
+	if owner.closed.Load() != 1 {
+		t.Fatalf("route closed %d times", owner.closed.Load())
+	}
+}
+
 func TestRetirementFencesReplacementAndPreservesRoutesOnFailure(t *testing.T) {
 	const task = "00000000-0000-4000-8000-000000000001"
 	const runtime = "00000000-0000-4000-8000-000000000002"
@@ -97,6 +155,42 @@ func (o *blockingRetirementOwner) PollAndNotify(_ context.Context, _, _, _ uint6
 	<-o.proceed
 	notify([]storage.StableDriverEvent{{Kind: "textDelta", Payload: json.RawMessage(`"before removal"`), Replayable: true}})
 	return storage.StablePageResult{Committed: true}, nil
+}
+
+func TestTaskStateSaveWaitsForInFlightRuntimeEvent(t *testing.T) {
+	const task = "00000000-0000-4000-8000-000000000041"
+	const runtime = "00000000-0000-4000-8000-000000000042"
+	hub, err := transport.NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &StableRuntimeBackend{Hub: hub}
+	owner := &blockingRetirementOwner{stopFixture: stopFixture{task: task}, entered: make(chan struct{}), proceed: make(chan struct{})}
+	if err := b.Bind(task, runtime, owner); err != nil {
+		t.Fatal(err)
+	}
+	poll := make(chan error, 1)
+	go func() { _, err := b.PollRuntime(context.Background(), task, runtime); poll <- err }()
+	<-owner.entered
+	entered, done := make(chan struct{}), make(chan error, 1)
+	go func() {
+		done <- b.WithTaskStateSave(func(active map[string]string, commit func([]string, func() error) error) error {
+			close(entered)
+			return commit(nil, func() error { return nil })
+		})
+	}()
+	select {
+	case <-entered:
+		t.Fatal("save raced an in-flight event")
+	case <-time.After(25 * time.Millisecond):
+	}
+	close(owner.proceed)
+	if err := <-poll; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
 }
 func TestRetirementWaitsForInFlightEventApplication(t *testing.T) {
 	const task = "00000000-0000-4000-8000-000000000011"

@@ -8,6 +8,96 @@ import (
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
+// WithTaskStateSave fences all routes and runtime admissions for the whole
+// save. The callback receives current runtime IDs and commits through the
+// supplied function, which detaches only cascaded routes after success.
+func (b *StableRuntimeBackend) WithTaskStateSave(run func(map[string]string, func([]string, func() error) error) error) error {
+	if b == nil || b.Hub == nil || run == nil {
+		return errors.New("runtime save coordination is unavailable")
+	}
+	b.lifecycle.Lock()
+	defer b.lifecycle.Unlock()
+	b.mu.Lock()
+	routes := make(map[string]*stableStopRoute, len(b.routes))
+	ids := make([]string, 0, len(b.routes))
+	for id, route := range b.routes {
+		routes[id] = route
+		ids = append(ids, id)
+	}
+	b.mu.Unlock()
+	sort.Strings(ids)
+	for _, id := range ids {
+		routes[id].mu.Lock()
+	}
+	defer func() {
+		for i := len(ids) - 1; i >= 0; i-- {
+			routes[ids[i]].mu.Unlock()
+		}
+	}()
+	b.mu.Lock()
+	for _, id := range ids {
+		if b.routes[id] != routes[id] {
+			b.mu.Unlock()
+			return errors.New("daemon runtime changed during save")
+		}
+	}
+	b.mu.Unlock()
+	active := make(map[string]string, len(routes))
+	for id, route := range routes {
+		active[id] = route.runtime
+	}
+	committed := false
+	err := run(active, func(cascaded []string, commit func() error) error {
+		if committed || commit == nil {
+			return errors.New("invalid task state save commit")
+		}
+		unique := make(map[string]struct{}, len(cascaded))
+		for _, id := range cascaded {
+			normalized, err := wireuuid.Normalize(id)
+			if err != nil {
+				return err
+			}
+			unique[normalized] = struct{}{}
+		}
+		if err := commit(); err != nil {
+			return err
+		}
+		committed = true
+		removed := make([]string, 0, len(unique))
+		for id := range unique {
+			removed = append(removed, id)
+		}
+		sort.Strings(removed)
+		b.mu.Lock()
+		for _, id := range removed {
+			route := routes[id]
+			if route == nil {
+				b.Hub.EndRuntime(id, nil)
+				continue
+			}
+			delete(b.routes, id)
+			close(route.retired)
+			if route.pump != nil {
+				route.pump.cancel()
+			}
+			b.Hub.EndRuntime(id, &route.runtime)
+		}
+		b.mu.Unlock()
+		for _, id := range removed {
+			if route := routes[id]; route != nil {
+				if owner, ok := route.owner.(interface{ Close() error }); ok {
+					_ = owner.Close()
+				}
+			}
+		}
+		return nil
+	})
+	if err == nil && !committed {
+		return errors.New("task state save was not committed")
+	}
+	return err
+}
+
 // RetireRuntimeSet holds start, replacement, and each existing route while
 // commit removes the corresponding tasks. A failed commit leaves routes and
 // streams intact. The caller must include every descendant and handle the

@@ -10,16 +10,29 @@ import (
 // non-shipping fixture. Production must supply all runtime and Boss owners.
 type FixtureTaskStateSave struct{ plan *preparedTaskStateSave }
 
-func (s *LiveSessions) PrepareFixtureTaskStateSave(ctx context.Context, input *SessionSaveInput, taskViews bool, store *ProjectlessStore, blobs *BlobStore, now uint64) (*FixtureTaskStateSave, error) {
+func (s *LiveSessions) PrepareFixtureTaskStateSave(ctx context.Context, input *SessionSaveInput, taskViews bool, active map[string]string, store *ProjectlessStore, blobs *BlobStore, now uint64) (*FixtureTaskStateSave, error) {
 	if input == nil || s.db == nil {
 		return nil, errors.New("fixture save is unavailable")
 	}
-	var links int
-	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM stable_runtime_links`).Scan(&links); err != nil {
+	rows, err := s.db.QueryContext(ctx, `SELECT session_id FROM stable_runtime_links`)
+	if err != nil {
 		return nil, err
 	}
-	if links != 0 {
-		return nil, errors.New("fixture save does not support stable runtime links")
+	stable := make(map[string]struct{})
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		stable[id] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
 	}
 	_, residents := s.MetadataSnapshot()
 	for _, row := range append(residents, input.Sessions...) {
@@ -33,12 +46,19 @@ func (s *LiveSessions) PrepareFixtureTaskStateSave(ctx context.Context, input *S
 		if err != nil {
 			return nil, err
 		}
-		contexts[id] = sessionSaveContext{taskViews: taskViews}
+		context := sessionSaveContext{taskViews: taskViews}
+		_, context.stable = stable[id]
+		if runtime, ok := active[id]; ok {
+			value := runtime
+			context.activeRuntime = &value
+		}
+		contexts[id] = context
 	}
 	plan, err := s.prepareTaskStateSave(ctx, input, contexts, store, now)
 	if err != nil {
 		return nil, err
 	}
+	plan.stableIDs = stable
 	if err := externalizePreparedTaskStateSave(plan, blobs); err != nil {
 		return nil, err
 	}
