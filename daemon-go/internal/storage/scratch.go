@@ -150,3 +150,71 @@ func (s *ScratchStore) Drop(ids []string) error {
 	}
 	return first
 }
+
+// ScratchFailure reports an OS error while reclaiming a pool.
+type ScratchFailure struct {
+	Path  string `json:"path"`
+	Error string `json:"error"`
+}
+
+// Inspect returns an empty path and zero bytes for a missing or archived owner.
+func (s *ScratchStore) Inspect(task string) (string, uint64) {
+	if s == nil || s.live == nil {
+		return "", 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	owner, err := s.live.scratchOwner(task)
+	if err != nil {
+		return "", 0
+	}
+	path := filepath.Join(s.root, owner)
+	return path, scratchDirectorySize(path)
+}
+
+// Reclaim re-resolves the task's current owner; clients cannot select a path.
+func (s *ScratchStore) Reclaim(task string) (uint64, []ScratchFailure) {
+	failures := []ScratchFailure{}
+	if s == nil || s.live == nil {
+		return 0, failures
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	owner, err := s.live.scratchOwner(task)
+	if err != nil {
+		return 0, failures
+	}
+	path := filepath.Join(s.root, owner)
+	bytes := scratchDirectorySize(path)
+	if err = os.RemoveAll(path); err != nil {
+		return 0, append(failures, ScratchFailure{Path: path, Error: err.Error()})
+	}
+	return bytes, failures
+}
+
+// scratchDirectorySize mirrors the daemon's best-effort recursive size scan.
+// Directory entries are inspected without following symbolic links.
+func scratchDirectorySize(path string) uint64 {
+	pending := []string{path}
+	var total uint64
+	for len(pending) > 0 {
+		dir := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			info, err := entry.Info()
+			if err != nil {
+				continue
+			}
+			if info.IsDir() {
+				pending = append(pending, filepath.Join(dir, entry.Name()))
+			} else {
+				total += uint64(info.Size())
+			}
+		}
+	}
+	return total
+}

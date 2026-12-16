@@ -39,4 +39,9 @@ func TestScratchBackendUsesCredentialOwner(t *testing.T) {
 	if _, err = b.Handle(context.Background(), request, ""); err == nil {
 		t.Fatal("unscoped scratch accepted")
 	}
+	request.Command = json.RawMessage(`{"type":"workspace","operation":{"type":"reclaimTaskScratch","session_id":"` + task + `"}}`)
+	if _, err = b.Handle(context.Background(), request, task); err == nil {
+		t.Fatal("agent credential could reclaim scratch")
+	}
+
 }

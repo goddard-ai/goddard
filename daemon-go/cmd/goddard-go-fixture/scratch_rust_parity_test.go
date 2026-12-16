@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"testing"
 	"time"
 
@@ -143,6 +144,57 @@ func TestScratchWireMatchesRust(t *testing.T) {
 		}
 		if !reflect.DeepEqual(names(wp), names(gp)) {
 			t.Fatalf("entries Rust=%v Go=%v", wp, gp)
+		}
+	}
+	for _, root := range []string{goRoot, rustRoot} {
+		pool := filepath.Join(root, "scratch", fixtureSession, "cache")
+		if err := os.WriteFile(filepath.Join(pool, "payload"), []byte("fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if runtime.GOOS != "windows" {
+			if err := os.Symlink("payload", filepath.Join(pool, "link")); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	workspace := func(c *websocket.Conn, id, operation, task string) map[string]any {
+		t.Helper()
+		if err := c.WriteJSON(map[string]any{"type": "request", "requestId": id, "sessionId": fixtureSession, "runtimeId": fixtureSession, "command": map[string]any{"type": "workspace", "operation": map[string]any{"type": operation, "session_id": task}}}); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			var msg map[string]any
+			if err := c.ReadJSON(&msg); err != nil {
+				t.Fatal(err)
+			}
+			if msg["type"] == "response" && msg["requestId"] == id {
+				return msg["outcome"].(map[string]any)
+			}
+		}
+	}
+	for i, tc := range []struct{ operation, task string }{{"inspectTaskScratch", fixtureSession}, {"inspectTaskScratch", "00000000-0000-4000-8000-000000000099"}, {"reclaimTaskScratch", fixtureSession}, {"inspectTaskScratch", fixtureSession}, {"reclaimTaskScratch", fixtureSession}} {
+		id := fmt.Sprintf("00000000-0000-4000-8000-%012d", 900+i)
+		want, got := workspace(rustClient, id, tc.operation, tc.task), workspace(goClient, id, tc.operation, tc.task)
+		if want["status"] != "ok" || got["status"] != "ok" {
+			t.Fatalf("workspace Rust=%+v Go=%+v", want, got)
+		}
+		wr, gr := want["payload"].(map[string]any)["result"].(map[string]any), got["payload"].(map[string]any)["result"].(map[string]any)
+		if path, ok := wr["path"].(string); ok && path != "" {
+			relative, err := filepath.Rel(rustRoot, path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wr["path"] = relative
+		}
+		if path, ok := gr["path"].(string); ok && path != "" {
+			relative, err := filepath.Rel(goRoot, path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			gr["path"] = relative
+		}
+		if !reflect.DeepEqual(wr, gr) {
+			t.Fatalf("workspace %s Rust=%+v Go=%+v", tc.operation, wr, gr)
 		}
 	}
 	const catalogOrphan = "00000000-0000-4000-8000-000000000090"

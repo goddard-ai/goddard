@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -82,5 +83,67 @@ func TestScratchOwnershipValidationAndRemoval(t *testing.T) {
 	}
 	if _, _, err := store.Access("00000000-0000-4000-8000-000000000099", nil, false); err == nil {
 		t.Fatal("unknown task accepted")
+	}
+}
+
+func TestScratchReclaimUsesLiveOwnerAndDoesNotFollowLinks(t *testing.T) {
+	const owner = "00000000-0000-4000-8000-000000000021"
+	const side = "00000000-0000-4000-8000-000000000022"
+	live := NewLiveSessions(nil)
+	if err := live.Put(sessionFields{"id": json.RawMessage(`"` + owner + `"`)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := live.Put(sessionFields{"id": json.RawMessage(`"` + side + `"`), "side_chat_of": json.RawMessage(`"` + owner + `"`)}); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	store := NewScratchStore(root, live)
+	pool, _, err := store.Access(owner, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(pool, "data"), []byte("payload"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	external := filepath.Join(t.TempDir(), "outside")
+	if err = os.MkdirAll(external, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(external, "keep"), []byte("owned elsewhere"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" {
+		if err = os.Symlink(external, filepath.Join(pool, "link")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path, size := store.Inspect(side)
+	if path != pool || size < 7 {
+		t.Fatalf("inspection: %s %d", path, size)
+	}
+	reclaimed, failures := store.Reclaim(side)
+	if reclaimed != size || len(failures) != 0 {
+		t.Fatalf("reclaim: %d %+v", reclaimed, failures)
+	}
+	if _, err = os.Stat(pool); !os.IsNotExist(err) {
+		t.Fatalf("pool still exists: %v", err)
+	}
+	if _, err = os.Stat(filepath.Join(external, "keep")); err != nil {
+		t.Fatalf("external file removed: %v", err)
+	}
+	if err = os.MkdirAll(pool, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err = live.Put(sessionFields{"id": json.RawMessage(`"` + owner + `"`), "archived_at": json.RawMessage(`1`)}); err != nil {
+		t.Fatal(err)
+	}
+	if path, size = store.Inspect(side); path != "" || size != 0 {
+		t.Fatalf("archived pool offered: %s %d", path, size)
+	}
+	if reclaimed, failures = store.Reclaim(side); reclaimed != 0 || len(failures) != 0 {
+		t.Fatalf("archived pool reclaimed: %d %+v", reclaimed, failures)
+	}
+	if _, err = os.Stat(pool); err != nil {
+		t.Fatalf("archived pool touched: %v", err)
 	}
 }
