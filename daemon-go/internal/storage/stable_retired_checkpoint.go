@@ -13,7 +13,7 @@ const stableRetiredCheckpointSchema = `CREATE TABLE IF NOT EXISTS go_stable_reti
  generation INTEGER NOT NULL, applied_seq INTEGER NOT NULL,
  PRIMARY KEY(task_id,runtime_instance,runtime_session_id,generation))`
 
-func retireStableCheckpoint(ctx context.Context, conn *sql.Conn, row StableLink) error {
+func retireStableCheckpoint(ctx context.Context, conn *sql.Conn, row StableLink, command string) error {
 	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		return err
 	}
@@ -45,6 +45,9 @@ func retireStableCheckpoint(ctx context.Context, conn *sql.Conn, row StableLink)
 	}
 	if count != 1 {
 		return ErrSessionWriteConflict
+	}
+	if err = deleteSwitchStop(ctx, conn, row, command); err != nil {
+		return err
 	}
 	_, err = conn.ExecContext(ctx, "COMMIT")
 	return err

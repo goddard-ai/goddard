@@ -43,6 +43,7 @@ type ManagedStableAttachment struct {
 	submissions            map[string]struct{}
 	closed                 bool
 	switchStopConfirmed    bool
+	switchStopCommand      string
 	waiters                map[*StableEventWaiter]struct{}
 }
 
@@ -71,6 +72,9 @@ func (m *StableRuntimeManager) reattachLocked(ctx context.Context, id, root, cre
 		return nil, err
 	}
 	row, err := LoadStableLink(ctx, conn, id)
+	if err == nil {
+		err = ensureNoPendingSwitchStop(ctx, conn, id)
+	}
 	_ = conn.Close()
 	if err != nil {
 		return nil, err

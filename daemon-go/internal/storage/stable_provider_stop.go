@@ -83,13 +83,13 @@ func (a *ManagedStableAttachment) StopProviderSessionForSwitch(ctx context.Conte
 	if len(page.Events) != 0 || page.HighWater != row.AppliedSeq {
 		return empty, errors.New("runtime events must be applied before switching providers")
 	}
+	if err = insertSwitchStop(ctx, conn, *row, commandID); err != nil {
+		return empty, err
+	}
 	ref := &runtimeipc.SessionRef{SessionID: row.RuntimeSessionID, Generation: row.Generation}
 	receipt, err := a.owner.Execute(ctx, commandID, ref, json.RawMessage(`{"op":"stopSession"}`))
 	if err != nil {
-		var hostError *runtimeipc.HostError
-		if !errors.As(err, &hostError) {
-			attachment.stopped = true
-		}
+		attachment.stopped = true
 		return empty, err
 	}
 	actual, idErr := wireuuid.Normalize(receipt.CommandID)
@@ -115,12 +115,16 @@ func (a *ManagedStableAttachment) StopProviderSessionForSwitch(ctx context.Conte
 	if idErr != nil || actual != commandID || parseErr != nil || !validTerminal || kind != "completed" {
 		if idErr != nil || actual != commandID || parseErr != nil || (!validRejection && !validTerminal) {
 			attachment.stopped = true
+		} else if err = deleteSwitchStop(context.WithoutCancel(ctx), conn, *row, commandID); err != nil {
+			attachment.stopped = true
+			return receipt, err
 		}
 		return receipt, errors.New("provider termination is not confirmed")
 	}
 	// Once termination is confirmed, no command may reuse this attachment even
 	// if a storage error leaves the durable link requiring reconciliation.
 	attachment.stopped = true
+	a.switchStopCommand = commandID
 	// A confirmed stop drains the provider's intake before recording its final
 	// requested-termination event. Retire the link only if that is the sole
 	// event produced since the durable cursor; any other event still needs replay.
@@ -148,7 +152,7 @@ func (a *ManagedStableAttachment) StopProviderSessionForSwitch(ctx context.Conte
 	if err != nil || jsonString(reason["kind"]) != "requested" {
 		return receipt, errors.New("stopped runtime has events requiring reconciliation")
 	}
-	if err = retireStableCheckpoint(context.WithoutCancel(ctx), conn, *row); err != nil {
+	if err = retireStableCheckpoint(context.WithoutCancel(ctx), conn, *row, commandID); err != nil {
 		return receipt, err
 	}
 	return receipt, nil

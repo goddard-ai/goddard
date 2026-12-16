@@ -70,6 +70,11 @@ func insertStableConfigIntent(ctx context.Context, conn *sql.Conn, row StableLin
 	if err = ensureStableConfigIntentSchema(ctx, conn); err != nil {
 		return err
 	}
+	if collision, err := switchStopCommandExists(ctx, conn, commandID, commandID); err != nil {
+		return err
+	} else if collision {
+		return errors.New("runtime command identity was already used")
+	}
 	var submissionTable bool
 	if err = conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='go_stable_submission_intents')`).Scan(&submissionTable); err != nil {
 		return err

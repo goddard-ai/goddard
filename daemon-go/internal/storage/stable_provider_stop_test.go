@@ -17,6 +17,7 @@ type providerStopFixture struct {
 	wrongID                     bool
 	cancel                      func()
 	after                       func()
+	before                      func(string)
 	pendingBefore, pendingAfter bool
 }
 
@@ -49,6 +50,9 @@ func (f *providerStopFixture) Events(_ context.Context, _ uint64, cursor runtime
 
 func (f *providerStopFixture) Execute(_ context.Context, id string, ref *runtimeipc.SessionRef, action json.RawMessage) (runtimeipc.CommandReceipt, error) {
 	f.calls++
+	if f.before != nil {
+		f.before(id)
+	}
 	if f.cancel != nil {
 		f.cancel()
 	}
@@ -66,9 +70,9 @@ func (f *providerStopFixture) Execute(_ context.Context, id string, ref *runtime
 
 func TestStopProviderSessionRequiresConfirmedTermination(t *testing.T) {
 	for _, test := range []struct {
-		name, disposition                                                                           string
-		commandErr                                                                                  error
-		wrongID, stale, failDelete, success, remainsUsable, cancelAfterReceipt, replaceAfterReceipt bool
+		name, disposition                                                                                       string
+		commandErr                                                                                              error
+		wrongID, stale, failDelete, failInsert, success, remainsUsable, cancelAfterReceipt, replaceAfterReceipt bool
 	}{
 		{name: "confirmed", disposition: `{"state":"terminal","outcome":{"kind":"completed"}}`, success: true},
 		{name: "cancel-after-confirmation", disposition: `{"state":"terminal","outcome":{"kind":"completed"}}`, success: true, cancelAfterReceipt: true},
@@ -84,6 +88,7 @@ func TestStopProviderSessionRequiresConfirmedTermination(t *testing.T) {
 		{name: "lost-receipt", commandErr: errors.New("lost receipt")},
 		{name: "stale-owner", disposition: `{"state":"terminal","outcome":{"kind":"completed"}}`, stale: true},
 		{name: "delete-failure", disposition: `{"state":"terminal","outcome":{"kind":"completed"}}`, failDelete: true},
+		{name: "intent-write-failure", disposition: `{"state":"terminal","outcome":{"kind":"completed"}}`, failInsert: true, remainsUsable: true},
 		{name: "owner-replaced-after-stop", disposition: `{"state":"terminal","outcome":{"kind":"completed"}}`, replaceAfterReceipt: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -101,6 +106,12 @@ func TestStopProviderSessionRequiresConfirmedTermination(t *testing.T) {
 			live := NewLiveSessions(db)
 			manager := NewStableRuntimeManager(live, nil)
 			fixture := &providerStopFixture{disposition: test.disposition, err: test.commandErr, wrongID: test.wrongID}
+			fixture.before = func(id string) {
+				var recorded string
+				if err := conn.QueryRowContext(context.Background(), `SELECT command_id FROM go_stable_switch_stops WHERE task_id=?`, row.SessionID).Scan(&recorded); err != nil || recorded != id {
+					t.Fatalf("stop contacted host before durable identity: %q %v", recorded, err)
+				}
+			}
 			attachment := &StableAttachment{live: live, row: row, host: fixture}
 			owner := &ManagedStableAttachment{manager: manager, taskID: row.SessionID, attachment: attachment, owner: fixture}
 			manager.attachments[row.SessionID] = owner
@@ -113,6 +124,14 @@ func TestStopProviderSessionRequiresConfirmedTermination(t *testing.T) {
 			}
 			if test.failDelete {
 				if _, err := conn.ExecContext(ctx, `CREATE TRIGGER reject_link_delete BEFORE DELETE ON stable_runtime_links BEGIN SELECT RAISE(ABORT,'injected'); END`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if test.failInsert {
+				if _, err := conn.ExecContext(ctx, stableSwitchStopSchema); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := conn.ExecContext(ctx, `CREATE TRIGGER reject_stop_intent BEFORE INSERT ON go_stable_switch_stops BEGIN SELECT RAISE(ABORT,'injected'); END`); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -140,8 +159,11 @@ func TestStopProviderSessionRequiresConfirmedTermination(t *testing.T) {
 			if test.stale && fixture.calls != 0 {
 				t.Fatal("stale owner sent stop")
 			}
-			if !test.stale && fixture.calls != 1 {
+			if !test.stale && !test.failInsert && fixture.calls != 1 {
 				t.Fatalf("stop calls=%d", fixture.calls)
+			}
+			if test.failInsert && fixture.calls != 0 {
+				t.Fatal("host contacted after stop intent write failed")
 			}
 			link, err := LoadStableLink(context.Background(), conn, row.SessionID)
 			if err != nil {
@@ -149,6 +171,12 @@ func TestStopProviderSessionRequiresConfirmedTermination(t *testing.T) {
 			}
 			if (link == nil) != test.success {
 				t.Fatalf("link after stop: %+v", link)
+			}
+			if !test.stale {
+				pending := ensureNoPendingSwitchStop(context.Background(), conn, row.SessionID)
+				if (pending == nil) != (test.success || test.remainsUsable) {
+					t.Fatalf("unexpected stop intent: %v", pending)
+				}
 			}
 			if test.failDelete {
 				var table bool

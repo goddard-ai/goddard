@@ -1,0 +1,53 @@
+package storage
+
+import (
+	"context"
+	"encoding/json"
+	"path/filepath"
+	"testing"
+)
+
+func TestPendingSwitchStopFencesReplacementAndKeepsOriginalIdentity(t *testing.T) {
+	ctx := context.Background()
+	db, conn := sqliteConn(t, filepath.Join(t.TempDir(), "app.db"))
+	defer db.Close()
+	defer conn.Close()
+	if _, err := ApplyMigrations(ctx, conn, repositoryMigrations(t)); err != nil {
+		t.Fatal(err)
+	}
+	row := StableLink{SessionID: "00000000-0000-4000-8000-000000000001", Namespace: "test", RuntimeSessionID: "00000000-0000-4000-8000-000000000002", RuntimeInstance: "00000000-0000-4000-8000-000000000003", Generation: 1, Status: "live"}
+	if err := SaveStableLink(ctx, conn, row); err != nil {
+		t.Fatal(err)
+	}
+	const command = "00000000-0000-4000-8000-000000000004"
+	if err := insertSwitchStop(ctx, conn, row, command); err != nil {
+		t.Fatal(err)
+	}
+	if err := insertSwitchStop(ctx, conn, row, "00000000-0000-4000-8000-000000000005"); err == nil {
+		t.Fatal("replacement stop identity was accepted")
+	}
+	if err := ensureNoAmbiguousStableIntents(ctx, conn, row.SessionID, &row); err == nil {
+		t.Fatal("pending stop did not fence provider work")
+	}
+	var stored string
+	if err := conn.QueryRowContext(ctx, `SELECT command_id FROM go_stable_switch_stops WHERE task_id=?`, row.SessionID).Scan(&stored); err != nil || stored != command {
+		t.Fatalf("stop identity changed: %q %v", stored, err)
+	}
+	wrong := row
+	wrong.Generation++
+	if err := deleteSwitchStop(ctx, conn, wrong, command); err == nil {
+		t.Fatal("foreign owner cleared stop identity")
+	}
+	if err := ensureNoPendingSwitchStop(ctx, conn, row.SessionID); err == nil {
+		t.Fatal("foreign clear released fence")
+	}
+	other := row
+	other.SessionID = "00000000-0000-4000-8000-000000000011"
+	submission := StableSubmission{SubmitCommandID: command, PermitCommandID: "00000000-0000-4000-8000-000000000012", MessageID: "00000000-0000-4000-8000-000000000013"}
+	if err := insertStableSubmissionIntent(ctx, conn, other, submission); err == nil {
+		t.Fatal("another task reused the stop command identity")
+	}
+	if err := insertStableConfigIntent(ctx, conn, other, command, 1, json.RawMessage(`{"op":"reconfigure","revision":1,"target":{"provider":"devin"}}`)); err == nil {
+		t.Fatal("configuration reused the stop command identity")
+	}
+}

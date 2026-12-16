@@ -1946,6 +1946,16 @@ impl StateStore {
                 .map_err(to_io_error)
             };
             let id = session_id.to_string();
+            if exists("go_stable_switch_stops")? {
+                let pending: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM go_stable_switch_stops WHERE task_id=?1)",
+                    [&id],
+                    |row| row.get(0),
+                ).map_err(to_io_error)?;
+                if pending {
+                    return Ok(true);
+                }
+            }
             if exists("go_stable_config_intents")? {
                 let mut columns = tx.prepare("PRAGMA table_info(go_stable_config_intents)").map_err(to_io_error)?;
                 let names = columns.query_map([], |row| row.get::<_, String>(1)).map_err(to_io_error)?;
@@ -5289,6 +5299,18 @@ mod tests {
         assert!(store.has_unreconciled_go_runtime_work(task).unwrap());
         connection
             .execute("UPDATE go_stable_retired_checkpoints SET generation=1", [])
+            .unwrap();
+        assert!(!store.has_unreconciled_go_runtime_work(task).unwrap());
+        connection.execute_batch("CREATE TABLE go_stable_switch_stops (task_id TEXT PRIMARY KEY, command_id TEXT, runtime_instance TEXT, runtime_session_id TEXT, generation INTEGER)").unwrap();
+        connection
+            .execute(
+                "INSERT INTO go_stable_switch_stops VALUES (?1,?2,?3,?4,1)",
+                params![task.to_string(), Uuid::new_v4().to_string(), instance, runtime],
+            )
+            .unwrap();
+        assert!(store.has_unreconciled_go_runtime_work(task).unwrap());
+        connection
+            .execute("DELETE FROM go_stable_switch_stops WHERE task_id=?1", [task.to_string()])
             .unwrap();
         assert!(!store.has_unreconciled_go_runtime_work(task).unwrap());
         let accepted =

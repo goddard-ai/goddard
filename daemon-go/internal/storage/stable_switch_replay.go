@@ -86,7 +86,7 @@ func (a *ManagedStableAttachment) ReplayStoppedProviderSwitch(ctx context.Contex
 	if err = ensureSwitchCanRetireIntents(context.WithoutCancel(ctx), conn, a.taskID, row); err != nil {
 		return err
 	}
-	if err = retireStableCheckpoint(context.WithoutCancel(ctx), conn, *row); err != nil {
+	if err = retireStableCheckpoint(context.WithoutCancel(ctx), conn, *row, a.switchStopCommand); err != nil {
 		return err
 	}
 	return ErrSwitchReplayChanged

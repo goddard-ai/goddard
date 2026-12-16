@@ -82,6 +82,11 @@ func insertStableSubmissionIntentPhase(ctx context.Context, conn *sql.Conn, row 
 	if err := ensureStableIntentSchema(ctx, conn); err != nil {
 		return err
 	}
+	if collision, err := switchStopCommandExists(ctx, conn, submission.SubmitCommandID, submission.PermitCommandID); err != nil {
+		return err
+	} else if collision {
+		return errors.New("runtime command identity was already used")
+	}
 	if collision, err := configCommandExists(ctx, conn, submission.SubmitCommandID, submission.PermitCommandID); err != nil {
 		return err
 	} else if collision {
@@ -323,6 +328,9 @@ func ensureNoAmbiguousStableIntents(ctx context.Context, conn *sql.Conn, taskID 
 }
 
 func ensureNoAmbiguousStableIntentsExcept(ctx context.Context, conn *sql.Conn, taskID string, current *StableLink, except string) error {
+	if err := ensureNoPendingSwitchStop(ctx, conn, taskID); err != nil {
+		return err
+	}
 	if err := ensureNoAmbiguousStableConfig(ctx, conn, taskID, current); err != nil {
 		return err
 	}
