@@ -48,6 +48,7 @@ type ManagedStableAttachment struct {
 	waiters                map[*StableEventWaiter]struct{}
 	ingress                *stableIngressWorker
 	ingressRuntime         string
+	resourceCleanup        func(string, string) error
 }
 
 // SwitchRecoveryPending means this attachment is only usable for replay and retirement.
@@ -276,7 +277,14 @@ func (a *ManagedStableAttachment) PollBeforeProviderSwitch(ctx context.Context, 
 	if !current {
 		return StablePageResult{}, errors.New("stable runtime attachment was replaced")
 	}
-	return a.attachment.poll(ctx, 0, nowSeconds, nowMillis, newID, nil, nil, nil)
+	if err := a.drainResourceLifecycleLocked(ctx); err != nil {
+		return StablePageResult{}, err
+	}
+	result, err := a.attachment.poll(ctx, 0, nowSeconds, nowMillis, newID, nil, nil, nil)
+	if result.Committed {
+		err = errors.Join(err, a.drainResourceLifecycleLocked(ctx))
+	}
+	return result, err
 }
 
 // Poll keeps the task ownership gate through replay, checkpoint and ack.
@@ -298,12 +306,18 @@ func (a *ManagedStableAttachment) PollAndNotify(ctx context.Context, waitMS, now
 	if !current {
 		return StablePageResult{}, errors.New("stable runtime attachment was replaced")
 	}
+	if err := a.drainResourceLifecycleLocked(ctx); err != nil {
+		return StablePageResult{}, err
+	}
 	if err := a.releaseHeld(ctx, newID); err != nil {
 		return StablePageResult{}, err
 	}
 	result, err := a.attachment.poll(ctx, waitMS, nowSeconds, nowMillis, newID, notify, wantsSnapshot, func(ctx context.Context, openings []json.RawMessage) (map[string]bool, error) {
 		return a.resolveReadonlyApprovals(ctx, openings, newID)
 	})
+	if result.Committed {
+		err = errors.Join(err, a.drainResourceLifecycleLocked(ctx))
+	}
 	if err != nil || result.AckErr != nil {
 		return result, err
 	}

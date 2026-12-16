@@ -111,6 +111,16 @@ func TestManagedStopPersistsAfterUnknownCancelAndStillCancelsOnWriteFailure(t *t
 			manager := NewStableRuntimeManager(live, nil)
 			managed := &ManagedStableAttachment{manager: manager, taskID: cols.ID, attachment: attachment, owner: owner}
 			manager.attachments[cols.ID] = managed
+			cleanups := 0
+			if err = managed.EnableResourceLifecycle(ctx, func(task, turn string) error {
+				if task != cols.ID || turn != "00000000-0000-4000-8000-000000000007" {
+					t.Fatalf("wrong cleanup owner: %s %s", task, turn)
+				}
+				cleanups++
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
 			if tc.failFence {
 				if _, err = conn.ExecContext(ctx, stableResourceStopSchema); err != nil {
 					t.Fatal(err)
@@ -147,7 +157,7 @@ func TestManagedStopPersistsAfterUnknownCancelAndStillCancelsOnWriteFailure(t *t
 				t.Fatalf("wrong durable stop: %s", stored)
 			}
 			stop, err := loadStableResourceStop(ctx, conn, row)
-			if err != nil || (stop == nil) != tc.failWrite || (stop != nil && (stop.turn != "00000000-0000-4000-8000-000000000007" || stop.cleaned)) {
+			if err != nil || (stop == nil) != tc.failWrite || (stop != nil && (stop.turn != "00000000-0000-4000-8000-000000000007" || !stop.cleaned)) || (cleanups == 0) != tc.failWrite {
 				t.Fatalf("resource stop did not commit atomically: %+v %v", stop, err)
 			}
 		})

@@ -23,6 +23,9 @@ func (a *ManagedStableAttachment) ReplayStoppedProviderSwitch(ctx context.Contex
 	if !current {
 		return errors.New("stable runtime attachment was replaced")
 	}
+	if err := a.drainResourceLifecycleLocked(context.WithoutCancel(ctx)); err != nil {
+		return err
+	}
 	attachment := a.attachment
 	attachment.mu.Lock()
 	if !attachment.stopped {
@@ -35,6 +38,9 @@ func (a *ManagedStableAttachment) ReplayStoppedProviderSwitch(ctx context.Contex
 	a.switchStopConfirmed = false
 	for {
 		result, err := attachment.poll(context.WithoutCancel(ctx), 0, nowSeconds, nowMillis, newID, notify, nil, nil)
+		if result.Committed {
+			err = errors.Join(err, a.drainResourceLifecycleLocked(context.WithoutCancel(ctx)))
+		}
 		if err != nil {
 			return err
 		}

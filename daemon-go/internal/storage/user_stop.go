@@ -241,6 +241,9 @@ func (a *ManagedStableAttachment) stopLocked(ctx context.Context, runtimeTurnID,
 	stopErr := a.attachment.live.recordUserStop(context.WithoutCancel(ctx), a.taskID, now, labels, newID, func(ctx context.Context, conn *sql.Conn) error {
 		return recordStableResourceStop(ctx, conn, a.attachment.row, runtimeTurnID)
 	})
+	if stopErr == nil {
+		stopErr = a.drainResourceLifecycleLocked(context.WithoutCancel(ctx))
+	}
 	if notify != nil {
 		notify(stopErr)
 	}

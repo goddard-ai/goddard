@@ -1,0 +1,90 @@
+package storage
+
+import (
+	"context"
+	"errors"
+)
+
+// EnableResourceLifecycle attaches cleanup to an already watched generation.
+// The caller must reconcile history before the watch and must serialize all
+// resource operations with this attachment's ownership gate. This does not
+// grant resource-command access or reconstruct an agent's in-memory owner.
+func (a *ManagedStableAttachment) EnableResourceLifecycle(ctx context.Context, cancelScope func(string, string) error) error {
+	if cancelScope == nil {
+		return errors.New("resource cleanup is unavailable")
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closed || a.manager == nil || a.attachment == nil {
+		return errors.New("stable runtime attachment is closed")
+	}
+	a.manager.mu.Lock()
+	current := a.manager.attachments[a.taskID] == a
+	a.manager.mu.Unlock()
+	if !current {
+		return errors.New("stable runtime attachment was replaced")
+	}
+	if a.resourceCleanup != nil {
+		return errors.New("resource lifecycle is already enabled")
+	}
+	a.resourceCleanup = cancelScope
+	if err := a.drainResourceLifecycleLocked(ctx); err != nil {
+		a.resourceCleanup = nil
+		return err
+	}
+	return nil
+}
+
+// drainResourceLifecycleLocked keeps the attachment gate through both broker
+// cleanup and durable acknowledgement. A failure leaves its fence for retry.
+func (a *ManagedStableAttachment) drainResourceLifecycleLocked(ctx context.Context) error {
+	if a.resourceCleanup == nil {
+		return nil
+	}
+	if a.attachment == nil || a.attachment.live == nil || a.attachment.live.db == nil {
+		return errors.New("resource lifecycle is unavailable")
+	}
+	a.attachment.mu.Lock()
+	row := a.attachment.row
+	a.attachment.mu.Unlock()
+	conn, err := a.attachment.live.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	stored, err := LoadStableLink(ctx, conn, row.SessionID)
+	if err != nil {
+		return err
+	}
+	if stored == nil || *stored != row {
+		return ErrSessionWriteConflict
+	}
+	var watched bool
+	err = conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM go_stable_resource_watches WHERE task_id=? AND runtime_instance=? AND runtime_session_id=? AND generation=?)`, row.SessionID, row.RuntimeInstance, row.RuntimeSessionID, row.Generation).Scan(&watched)
+	if err != nil {
+		return err
+	}
+	if !watched {
+		return errors.New("resource lifecycle is not watched")
+	}
+	if _, err = ProcessStableResourceStop(ctx, conn, row, a.resourceCleanup); err != nil {
+		return err
+	}
+	for {
+		processed, err := ProcessNextStableResourceLifecycle(ctx, conn, row, a.resourceCleanup)
+		if err != nil {
+			return err
+		}
+		if !processed {
+			break
+		}
+	}
+	state, err := LoadStableResourceTurn(ctx, conn, row)
+	if err != nil {
+		return err
+	}
+	if state.StopCleanupPending || state.Pending.Sequence != 0 {
+		return errors.New("resource lifecycle requires reconciliation")
+	}
+	return nil
+}
