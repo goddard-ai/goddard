@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"unicode/utf8"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
@@ -21,9 +22,10 @@ type ScratchEntry struct {
 }
 
 type ScratchStore struct {
-	root string
-	live *LiveSessions
-	mu   sync.Mutex
+	root         string
+	live         *LiveSessions
+	mu           sync.Mutex
+	sweepRunning atomic.Bool
 }
 
 func NewScratchStore(dataDir string, live *LiveSessions) *ScratchStore {

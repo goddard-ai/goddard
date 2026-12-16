@@ -128,7 +128,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if *projectlessRoot != "" {
 		projectless = projectlessRoot
 	}
-	// A marked fixture explicitly has no Boss state or automatic retention side effects.
+	// A marked fixture explicitly has no Boss state.
 	boss := func(context.Context) (backend.BossCatalogView, error) { return backend.BossCatalogView{}, nil }
 	projection := backend.BossProjection(func(context.Context, string) (*backend.EmployeeSelection, error) { return nil, nil })
 	hydration := &backend.HydrationBackend{Sessions: live, Projection: projection}
@@ -137,7 +137,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	windows := &backend.TranscriptWindowBackend{DB: db, Flush: live.FlushSession, Convert: func(ctx context.Context, id string) (bool, error) { return storage.ConvertTranscript(ctx, db, id) }, Fallback: payloads}
 	find := &backend.TranscriptFindBackend{DB: db, Flush: live.FlushSession, Convert: func(ctx context.Context, id string) (bool, error) { return storage.ConvertTranscript(ctx, db, id) }, Fallback: windows}
 	metadata := &backend.FixtureMetadataBackend{Sessions: live, Fallback: find}
-	catalog := &backend.CatalogBackend{Prepare: func(context.Context) error { return nil }, Snapshot: source.Snapshot, Fallback: metadata}
+	scratchStore := storage.NewScratchStore(root, live)
+	scratchStore.StartSweep()
+	catalog := &backend.CatalogBackend{Prepare: func(context.Context) error { scratchStore.StartSweep(); return nil }, Snapshot: source.Snapshot, Fallback: metadata}
 	hub, err := transport.NewHub()
 	if err != nil {
 		return err
@@ -149,7 +151,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		}
 		*runtimeRoot, runtimeCredential = host.Root, host.Controller
 	}
-	scratchStore := storage.NewScratchStore(root, live)
 	scratch := &backend.ScratchBackend{Store: scratchStore, Fallback: catalog}
 	attachments := &backend.AttachmentBackend{Store: storage.NewAttachmentStore(root), Fallback: scratch}
 	blobs := &backend.BlobBackend{Store: storage.NewBlobStore(root), Sweep: func(ctx context.Context) { _ = storage.SweepAssets(ctx, db, root, time.Now()) }, Fallback: attachments}

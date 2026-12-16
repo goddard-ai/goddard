@@ -21,6 +21,15 @@ func TestScratchWireMatchesRust(t *testing.T) {
 	}
 	goRoot, migrations := prepareFixture(t)
 	rustRoot, _ := prepareFixture(t)
+	const stalePool = "00000000-0000-4000-8000-000000000088"
+	const stagedPool = "00000000000040008000000000000089"
+	for _, root := range []string{goRoot, rustRoot} {
+		for _, id := range []string{fixtureSession, stalePool, stagedPool, "unrelated"} {
+			if err := os.MkdirAll(filepath.Join(root, "scratch", id), 0755); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	_, goOut := startFixture(t, goRoot, migrations)
 	cmd := exec.Command(binary, "--bind", "127.0.0.1:0", "--parent-pid", fmt.Sprint(os.Getpid()))
 	cmd.Env = []string{"HOME=" + rustRoot, "GODDARD_DATA_DIR=" + rustRoot, "GODDARD_DEV_DATA_DIR=" + rustRoot, "GODDARD_DAEMON_TOKEN=fixture-secret", "PATH=" + os.Getenv("PATH")}
@@ -73,6 +82,25 @@ func TestScratchWireMatchesRust(t *testing.T) {
 	defer goClient.Close()
 	rustClient := connect(ready(json.NewDecoder(bufio.NewReader(rustOut))))
 	defer rustClient.Close()
+	for _, root := range []string{goRoot, rustRoot} {
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			_, staleErr := os.Stat(filepath.Join(root, "scratch", stalePool))
+			_, stageErr := os.Stat(filepath.Join(root, "scratch", stagedPool))
+			if os.IsNotExist(staleErr) && os.IsNotExist(stageErr) {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("startup sweep incomplete for %s: %v %v", root, staleErr, stageErr)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		for _, id := range []string{fixtureSession, "unrelated"} {
+			if _, err := os.Stat(filepath.Join(root, "scratch", id)); err != nil {
+				t.Fatalf("startup sweep lost %s: %v", id, err)
+			}
+		}
+	}
 	send := func(c *websocket.Conn, id string, operation map[string]any) map[string]any {
 		t.Helper()
 		if err := c.WriteJSON(map[string]any{"type": "request", "requestId": id, "sessionId": fixtureSession, "runtimeId": fixtureSession, "command": map[string]any{"type": "agentScratch", "operation": operation}}); err != nil {
@@ -117,4 +145,42 @@ func TestScratchWireMatchesRust(t *testing.T) {
 			t.Fatalf("entries Rust=%v Go=%v", wp, gp)
 		}
 	}
+	const catalogOrphan = "00000000-0000-4000-8000-000000000090"
+	for _, root := range []string{goRoot, rustRoot} {
+		if err := os.MkdirAll(filepath.Join(root, "scratch", catalogOrphan), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []*websocket.Conn{rustClient, goClient} {
+		id := "00000000-0000-4000-8000-000000000800"
+		if err := c.WriteJSON(map[string]any{"type": "request", "requestId": id, "sessionId": fixtureSession, "runtimeId": fixtureSession, "command": map[string]any{"type": "loadTaskState"}}); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			var msg map[string]any
+			if err := c.ReadJSON(&msg); err != nil {
+				t.Fatal(err)
+			}
+			if msg["type"] == "response" && msg["requestId"] == id {
+				if msg["outcome"].(map[string]any)["status"] != "ok" {
+					t.Fatalf("catalog: %+v", msg)
+				}
+				break
+			}
+		}
+	}
+	for _, root := range []string{goRoot, rustRoot} {
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			_, err := os.Stat(filepath.Join(root, "scratch", catalogOrphan))
+			if os.IsNotExist(err) {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("catalog sweep incomplete: %v", err)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+
 }
