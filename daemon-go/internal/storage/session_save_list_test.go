@@ -153,9 +153,10 @@ func TestSessionListSaveMatchesRust(t *testing.T) {
 	skeleton["title"] = json.RawMessage(`"after"`)
 	skeleton["updated_at"] = json.RawMessage(`10`)
 	skeleton["pinned_at"] = json.RawMessage(`5`)
-	prepared := cloneSession(skeleton)
-	// The outer save merge bumps the metadata revision before the list merge.
-	prepared["metadata_revision"] = json.RawMessage(`1`)
+	prepared, accepted, err := reconcileSessionSaveMetadata(old, skeleton)
+	if err != nil || !accepted {
+		t.Fatalf("Go metadata reconciliation: %v %v", accepted, err)
+	}
 	expected, applied, err := mergeSessionListSave(old, prepared, false)
 	if err != nil || !applied {
 		t.Fatalf("Go merge: %v %v", applied, err)
@@ -187,6 +188,43 @@ func TestSessionListSaveMatchesRust(t *testing.T) {
 		}
 		if !reflect.DeepEqual(actual, want) {
 			t.Errorf("%s: Rust=%v Go=%v", key, actual, want)
+		}
+	}
+	stale := cloneSession(skeleton)
+	stale["title"] = json.RawMessage(`"stale title"`)
+	stale["updated_at"] = json.RawMessage(`20`)
+	delete(stale, "pinned_at")
+	prepared, accepted, err = reconcileSessionSaveMetadata(rust, stale)
+	if err != nil || !accepted {
+		t.Fatalf("Go stale metadata reconciliation: %v %v", accepted, err)
+	}
+	expected, applied, err = mergeSessionListSave(rust, prepared, false)
+	if err != nil || !applied {
+		t.Fatalf("Go stale merge: %v %v", applied, err)
+	}
+	payload = send("00000000-0000-4000-8000-000000000012", map[string]any{"type": "saveTaskState", "projects": []any{}, "liveSessionIds": []any{}, "sessions": []any{stale}})
+	rows = payload["sessions"].([]any)
+	if len(rows) != 1 {
+		t.Fatalf("stale saved sessions: %+v", payload)
+	}
+	rustData, err = json.Marshal(rows[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	rust = nil
+	if err := json.Unmarshal(rustData, &rust); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"title", "updated_at", "metadata_revision", "pinned_at", "messages"} {
+		var actual, want any
+		if err := json.Unmarshal(rust[key], &actual); err != nil {
+			t.Fatalf("Rust stale %s: %v", key, err)
+		}
+		if err := json.Unmarshal(expected[key], &want); err != nil {
+			t.Fatalf("Go stale %s: %v", key, err)
+		}
+		if !reflect.DeepEqual(actual, want) {
+			t.Errorf("stale %s: Rust=%v Go=%v", key, actual, want)
 		}
 	}
 }
