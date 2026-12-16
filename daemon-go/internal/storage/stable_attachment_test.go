@@ -269,9 +269,9 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 	if err = first.Close(); err != nil {
 		t.Fatal(err)
 	}
-	second, err := manager.Reattach(ctx, columns.ID, root, identity.Controller, runtimeipc.CurrentHello())
-	if err != nil {
-		t.Fatal(err)
+	second, reattached, err := manager.StartOrReattach(ctx, columns.ID, "10000000-0000-4000-8000-000000000059", root, identity.Controller, runtimeipc.CurrentHello(), StableAdmissionOptions{Provider: "devin", Mode: "ask", CWD: t.TempDir()}, 1)
+	if err != nil || !reattached || second.appliedOptions != nil {
+		t.Fatalf("unconfirmed reattachment seeded options: reattached=%v err=%v", reattached, err)
 	}
 	if err = first.Close(); err != nil {
 		t.Fatal(err)
@@ -470,6 +470,26 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 	}
 	if err = ensureNoAmbiguousStableIntents(ctx, conn, columns.ID, link); err != nil {
 		t.Fatalf("activation did not clear recovered configuration fence: %v", err)
+	}
+	if err = second.Close(); err != nil {
+		t.Fatal(err)
+	}
+	startOpts := StableAdmissionOptions{Provider: "devin", Mode: "ask", CWD: t.TempDir(), Model: &model}
+	second, reattached, err = manager.StartOrReattach(ctx, columns.ID, "10000000-0000-4000-8000-000000000060", root, identity.Controller, runtimeipc.CurrentHello(), startOpts, 1)
+	if err != nil || !reattached || second.appliedOptions == nil {
+		t.Fatalf("confirmed settings were not seeded on reattach: reattached=%v err=%v", reattached, err)
+	}
+	if applied, err := second.ConfirmStableOptions(ctx, ctx, StableSessionOptions{Mode: "ask", Model: &model}, func() (string, error) { t.Fatal("resent confirmed settings"); return "", nil }, nil); err != nil || !applied {
+		t.Fatalf("cached reattachment settings: applied=%v err=%v", applied, err)
+	}
+	if err = second.Close(); err != nil {
+		t.Fatal(err)
+	}
+	otherModel := "different-model"
+	startOpts.Model = &otherModel
+	second, reattached, err = manager.StartOrReattach(ctx, columns.ID, "10000000-0000-4000-8000-000000000061", root, identity.Controller, runtimeipc.CurrentHello(), startOpts, 1)
+	if err != nil || !reattached || second.appliedOptions != nil {
+		t.Fatalf("mismatched reattachment seeded options: reattached=%v err=%v", reattached, err)
 	}
 	rejected, err := second.CancelTurn(ctx, "10000000-0000-4000-8000-000000000015", "10000000-0000-4000-8000-000000000018")
 	if err != nil || !strings.Contains(string(rejected.Disposition), `"state":"rejected"`) || len(second.attachment.gate.cancelling) != 0 {

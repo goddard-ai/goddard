@@ -96,6 +96,10 @@ func (m *StableRuntimeManager) reattachLocked(ctx context.Context, id, root, cre
 		return nil, err
 	}
 	handle := &ManagedStableAttachment{manager: m, taskID: id, stream: stream, attachment: attachment, owner: owner}
+	if opts != nil && attachment.initialConfigurationConfirmed {
+		initial := cloneStableSessionOptions(StableSessionOptions{Provider: opts.Provider, Mode: opts.Mode, Model: opts.Model, ReasoningEffort: opts.ReasoningEffort})
+		handle.appliedOptions = &initial
+	}
 	m.attachments[id] = handle
 	return handle, nil
 }

@@ -23,17 +23,18 @@ type StableRuntimeReader interface {
 // gate and reconcile supported pending requests. Ingress and resource claims
 // still block attachment.
 type StableAttachment struct {
-	mu               sync.Mutex
-	live             *LiveSessions
-	host             StableRuntimeReader
-	epoch            uint64
-	row              StableLink
-	state            StableProjectionState
-	stopped          bool
-	needsAck         bool
-	gate             stableDispatchGate
-	restored         []StableRequestEvent
-	restoredOpenings []json.RawMessage
+	mu                            sync.Mutex
+	live                          *LiveSessions
+	host                          StableRuntimeReader
+	epoch                         uint64
+	row                           StableLink
+	state                         StableProjectionState
+	stopped                       bool
+	needsAck                      bool
+	gate                          stableDispatchGate
+	restored                      []StableRequestEvent
+	restoredOpenings              []json.RawMessage
+	initialConfigurationConfirmed bool
 }
 
 // ReattachStableRuntime only attaches to an existing durable link. The caller
@@ -112,6 +113,14 @@ func (s *LiveSessions) reattachStableRuntime(ctx context.Context, host StableRun
 	if err = validateStableLaunch(inventory, row, columns.Provider, jsonString(snapshot["runtime_mode"])); err != nil {
 		return nil, err
 	}
+	initialConfirmed := false
+	if opts != nil {
+		initial := StableSessionOptions{Provider: opts.Provider, Mode: opts.Mode, Model: opts.Model, ReasoningEffort: opts.ReasoningEffort}
+		initialConfirmed, err = stableConfigurationConfirmed(columns.Provider, initial, details)
+		if err != nil {
+			return nil, err
+		}
+	}
 	pending := StablePendingRequests{Through: details.HighWater, Unanswered: make(map[string]bool)}
 	var restored []StableRequestEvent
 	if len(details.RequestIDs) > 0 {
@@ -140,7 +149,7 @@ func (s *LiveSessions) reattachStableRuntime(ctx context.Context, host StableRun
 			return nil, err
 		}
 	}
-	return &StableAttachment{live: s, host: host, epoch: epoch, row: row, needsAck: acknowledged < row.AppliedSeq, gate: gate, state: state, restored: restored, restoredOpenings: pending.Restore}, nil
+	return &StableAttachment{live: s, host: host, epoch: epoch, row: row, needsAck: acknowledged < row.AppliedSeq, gate: gate, state: state, restored: restored, restoredOpenings: pending.Restore, initialConfigurationConfirmed: initialConfirmed}, nil
 }
 
 // Poll reads one host page and commits it. Any failure permanently stops this
