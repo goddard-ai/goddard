@@ -299,6 +299,7 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 	if _, err = conn.ExecContext(ctx, `DROP TRIGGER fail_intent_receipt`); err != nil {
 		t.Fatal(err)
 	}
+
 	if err = second.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -306,18 +307,15 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	intent, err = LoadStableSubmissionIntent(ctx, conn, columns.ID, "10000000-0000-4000-8000-000000000026")
+	if err != nil || intent == nil || intent.State != "recorded" || intent.Receipt == nil {
+		t.Fatalf("reattach did not discover receipt: %+v %v", intent, err)
+	}
 	intent, err = second.ReconcileSubmission(ctx, "10000000-0000-4000-8000-000000000026")
 	if err != nil || intent == nil || intent.Receipt == nil || !strings.Contains(string(intent.Receipt.Disposition), `"state":"providerAccepted"`) {
 		t.Fatalf("recover original receipt: %+v %v", intent, err)
 	}
-	unconfirmed := StableSubmission{MessageID: "10000000-0000-4000-8000-000000000040", ProductTurnID: "10000000-0000-4000-8000-000000000015", DeliveryID: "10000000-0000-4000-8000-000000000044", RuntimeTurnID: "10000000-0000-4000-8000-000000000045", PermitCommandID: "10000000-0000-4000-8000-000000000046", SubmitCommandID: "10000000-0000-4000-8000-000000000047", Input: "unconfirmed"}
-	if err = insertStableSubmissionIntent(ctx, conn, *link, unconfirmed); err != nil {
-		t.Fatal(err)
-	}
-	unresolved, err := second.ReconcileSubmission(ctx, unconfirmed.SubmitCommandID)
-	if err != nil || unresolved == nil || unresolved.State != "attempting" || unresolved.Receipt != nil {
-		t.Fatalf("missing receipt was not left unresolved: %+v %v", unresolved, err)
-	}
+
 	if _, err = second.SubmitSavedPrompt(ctx, StableSubmission{MessageID: "10000000-0000-4000-8000-000000000014", ProductTurnID: "10000000-0000-4000-8000-000000000015", DeliveryID: "10000000-0000-4000-8000-000000000027", RuntimeTurnID: hostTurn, PermitCommandID: "10000000-0000-4000-8000-000000000035", SubmitCommandID: "10000000-0000-4000-8000-000000000026", Input: "first"}); err == nil {
 		t.Fatal("duplicate local submission accepted")
 	}
@@ -357,12 +355,39 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 	if err != nil || !strings.Contains(string(held.Disposition), `"state":"dispatchPending"`) {
 		t.Fatalf("held submit: %s %v", held.Disposition, err)
 	}
+	unconfirmed := StableSubmission{MessageID: "10000000-0000-4000-8000-000000000040", ProductTurnID: "10000000-0000-4000-8000-000000000015", DeliveryID: "10000000-0000-4000-8000-000000000044", RuntimeTurnID: "10000000-0000-4000-8000-000000000045", PermitCommandID: "10000000-0000-4000-8000-000000000046", SubmitCommandID: "10000000-0000-4000-8000-000000000047", Input: "unconfirmed"}
+	if err = insertStableSubmissionIntent(ctx, conn, *link, unconfirmed); err != nil {
+		t.Fatal(err)
+	}
+	unresolved, err := second.ReconcileSubmission(ctx, unconfirmed.SubmitCommandID)
+	if err != nil || unresolved == nil || unresolved.State != "attempting" || unresolved.Receipt != nil {
+		t.Fatalf("missing receipt was not left unresolved: %+v %v", unresolved, err)
+	}
+	blockedLater := unconfirmed
+	blockedLater.SubmitCommandID = "10000000-0000-4000-8000-000000000048"
+	blockedLater.PermitCommandID = "10000000-0000-4000-8000-000000000049"
+	if _, err = second.SubmitSavedPrompt(ctx, blockedLater); err == nil || !strings.Contains(err.Error(), "requires reconciliation") {
+		t.Fatalf("unresolved earlier submission did not block: %v", err)
+	}
+	checkBlocked, err := owner.OpenStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blockedHostReceipt, err := checkBlocked.Command(ctx, blockedLater.SubmitCommandID)
+	_ = checkBlocked.Close()
+	if err != nil || blockedHostReceipt != nil {
+		t.Fatalf("blocked submission reached host: %+v %v", blockedHostReceipt, err)
+	}
+
 	if err = second.Close(); err != nil {
 		t.Fatal(err)
 	}
 	second, err = manager.Reattach(ctx, columns.ID, root, identity.Controller, runtimeipc.CurrentHello())
 	if err != nil {
 		t.Fatalf("reattach held command: %v", err)
+	}
+	if _, err = second.SubmitSavedPrompt(ctx, blockedLater); err == nil || !strings.Contains(err.Error(), "requires reconciliation") {
+		t.Fatalf("reattach lost unresolved fence: %v", err)
 	}
 	before, err := second.Poll(ctx, 0, 2, 2000, func() (string, error) { return "10000000-0000-4000-8000-000000000031", nil })
 	if err != nil || before.AckErr != nil {

@@ -119,6 +119,9 @@ func (a *ManagedStableAttachment) SubmitSavedPrompt(ctx context.Context, submiss
 		attachment.stopped = true
 		return empty, ErrSessionWriteConflict
 	}
+	if err = ensureNoAmbiguousStableIntents(ctx, conn, a.taskID, &attachment.row); err != nil {
+		return empty, err
+	}
 	if err = insertStableSubmissionIntent(ctx, conn, attachment.row, submission); err != nil {
 		return empty, err
 	}

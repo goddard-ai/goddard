@@ -41,7 +41,7 @@ type ManagedStableAttachment struct {
 
 // Reattach opens an already-recorded runtime under the shared controller
 // epoch. Duplicate local ownership is rejected. It never admits or replaces a
-// provider, and failures leave the host and stored link untouched.
+// provider. It also refreshes uncertain submission receipts without resending.
 func (m *StableRuntimeManager) Reattach(ctx context.Context, taskID, root, credential string, hello runtimeipc.ClientHello) (*ManagedStableAttachment, error) {
 	if m == nil || m.live == nil || m.live.db == nil || m.controllers == nil {
 		return nil, errors.New("stable runtime manager is not initialized")
@@ -81,6 +81,10 @@ func (m *StableRuntimeManager) Reattach(ctx context.Context, taskID, root, crede
 	}
 	attachment, err := m.live.reattachStableRuntime(ctx, stream, owner.Grant().Epoch, *row, true)
 	if err != nil {
+		_ = stream.Close()
+		return nil, err
+	}
+	if err = m.reconcileStableIntents(ctx, stream, *row); err != nil {
 		_ = stream.Close()
 		return nil, err
 	}

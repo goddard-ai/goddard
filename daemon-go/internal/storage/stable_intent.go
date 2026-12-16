@@ -180,3 +180,138 @@ func (a *ManagedStableAttachment) ReconcileSubmission(ctx context.Context, comma
 	intent.Receipt = receipt
 	return intent, nil
 }
+
+// ListStableSubmissionIntents discovers a task's durable command identities.
+// Payloads can contain private prompt text and must stay within the daemon.
+func ListStableSubmissionIntents(ctx context.Context, conn *sql.Conn, taskID string) ([]StableSubmissionIntent, error) {
+	task, err := wireuuid.Normalize(taskID)
+	if err != nil {
+		return nil, err
+	}
+	var present bool
+	if err = conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='go_stable_submission_intents')`).Scan(&present); err != nil {
+		return nil, err
+	}
+	if !present {
+		return []StableSubmissionIntent{}, nil
+	}
+	rows, err := conn.QueryContext(ctx, `SELECT submit_command_id FROM go_stable_submission_intents WHERE task_id=? ORDER BY rowid`, task)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err = rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	if err = rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	if err = rows.Close(); err != nil {
+		return nil, err
+	}
+	intents := make([]StableSubmissionIntent, 0, len(ids))
+	for _, id := range ids {
+		item, err := LoadStableSubmissionIntent(ctx, conn, task, id)
+		if err != nil {
+			return nil, err
+		}
+		if item == nil {
+			return nil, errors.New("runtime submission intent changed")
+		}
+		intents = append(intents, *item)
+	}
+	return intents, nil
+}
+
+// A host-confirmed held delivery is safe to queue behind; an absent,
+// dispatch-attempted or uncertain receipt is not evidence of acceptance.
+func stableIntentAmbiguous(intent StableSubmissionIntent) bool {
+	if intent.Receipt == nil {
+		return true
+	}
+	fields, err := strictFields(intent.Receipt.Disposition, "state", "outcome", "code", "detail")
+	if err != nil {
+		return true
+	}
+	switch jsonString(fields["state"]) {
+	case "dispatchPending", "providerAccepted":
+		return false
+	case "rejected":
+		var code, detail string
+		return json.Unmarshal(fields["code"], &code) != nil || code == "" || json.Unmarshal(fields["detail"], &detail) != nil
+	case "terminal":
+		outcome, err := strictFields(fields["outcome"], "kind")
+		return err != nil || !oneOf(jsonString(outcome["kind"]), "completed", "cancelled", "interrupted", "refused")
+	default:
+		return true
+	}
+}
+
+func ensureNoAmbiguousStableIntents(ctx context.Context, conn *sql.Conn, taskID string, current *StableLink) error {
+	intents, err := ListStableSubmissionIntents(ctx, conn, taskID)
+	if err != nil {
+		return err
+	}
+	for _, intent := range intents {
+		if stableIntentAmbiguous(intent) {
+			return errors.New("earlier runtime submission requires reconciliation")
+		}
+		fields, _ := strictFields(intent.Receipt.Disposition, "state")
+		state := jsonString(fields["state"])
+		sameOwner := current != nil && intent.RuntimeInstance == current.RuntimeInstance && intent.RuntimeSessionID == current.RuntimeSessionID && intent.Generation == current.Generation
+		if !sameOwner && oneOf(state, "dispatchPending", "providerAccepted") {
+			return errors.New("earlier runtime owner requires reconciliation")
+		}
+	}
+	return nil
+}
+
+// reconcileStableIntents is called before publishing a reattached owner. It
+// never sends a new command and never queries a different host incarnation.
+func (m *StableRuntimeManager) reconcileStableIntents(ctx context.Context, stream *runtimeipc.Client, expected StableLink) error {
+	m.live.writeMu.Lock()
+	defer m.live.writeMu.Unlock()
+	conn, err := m.live.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	row, err := LoadStableLink(ctx, conn, expected.SessionID)
+	if err != nil {
+		return err
+	}
+	if row == nil || *row != expected {
+		return errors.New("stable runtime attachment owner changed")
+	}
+	intents, err := ListStableSubmissionIntents(ctx, conn, expected.SessionID)
+	if err != nil {
+		return err
+	}
+	for _, intent := range intents {
+		if intent.Receipt != nil {
+			fields, err := strictFields(intent.Receipt.Disposition, "state")
+			if err == nil && !stableIntentAmbiguous(intent) && oneOf(jsonString(fields["state"]), "rejected", "terminal") {
+				continue
+			}
+		}
+		if intent.RuntimeInstance != expected.RuntimeInstance || intent.RuntimeSessionID != expected.RuntimeSessionID || intent.Generation != expected.Generation {
+			continue
+		}
+		receipt, err := stream.Command(ctx, intent.Submission.SubmitCommandID)
+		if err != nil {
+			return err
+		}
+		if receipt != nil {
+			if err = recordStableSubmissionReceipt(ctx, conn, expected.SessionID, intent.Submission.SubmitCommandID, *receipt); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}

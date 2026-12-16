@@ -124,6 +124,10 @@ func (m *StableRuntimeManager) Admit(ctx context.Context, taskID, attemptID, roo
 	if err != nil {
 		return nil, err
 	}
+	if err = ensureNoAmbiguousStableIntents(ctx, check, id, nil); err != nil {
+		_ = check.Close()
+		return nil, err
+	}
 	prior, err := LoadStableLink(ctx, check, id)
 	_ = check.Close()
 	if err != nil {
