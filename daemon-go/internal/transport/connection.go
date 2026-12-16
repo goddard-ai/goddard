@@ -1,0 +1,164 @@
+package transport
+
+import (
+	"context"
+	"encoding/json"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+// ExperimentalConnection connects the Go transport pieces for isolated
+// integration testing. It does not implement the Rust worker pools, control
+// messages, queue overload notifications or full command validation; it must
+// not be used as a production daemon connection.
+type ExperimentalConnection struct {
+	Dispatcher *Dispatcher
+	Runtime    *RuntimeQueues
+}
+
+func runtimeCommand(kind string) bool {
+	switch kind {
+	case "attachSession", "start", "promptWithConfiguration", "prompt", "steer", "cancel", "cancelComputerUse", "refreshBackgroundWork", "stopBackgroundWork", "respond", "respondUserInput", "clarifyUserInput", "cancelUserInput", "runComputerTool", "rejectComputerTool", "applyOptions", "rollback", "fork", "forkSessionFromResponse", "switchSessionProvider", "rewindSessionToMessage", "openTerminal", "openCommandTerminal", "writeTerminal", "resizeTerminal", "closeTerminal", "closeSession", "removeSession":
+		return true
+	default:
+		return false
+	}
+}
+
+type connectionReply struct {
+	Type      string          `json:"type"`
+	RequestID string          `json:"requestId"`
+	Outcome   json.RawMessage `json:"outcome"`
+}
+
+func errorReply(id, message string) connectionReply {
+	raw, _ := json.Marshal(map[string]any{"status": "error", "error": map[string]string{"message": message}})
+	return connectionReply{Type: "response", RequestID: id, Outcome: raw}
+}
+
+// Handle is compatible with Server.Handle. Accepted backend work is detached
+// from socket lifetime, but delivery to a disconnected socket is discarded.
+func (c *ExperimentalConnection) Handle(ctx context.Context, conn *websocket.Conn, admission Admission) {
+	if c.Dispatcher == nil || c.Dispatcher.Hub == nil || c.Runtime == nil {
+		return
+	}
+	var sub *Subscription
+	if admission.ReceivesEvents() {
+		var err error
+		sub, err = c.Dispatcher.Hub.Subscribe(admission, "")
+		if err != nil {
+			return
+		}
+		defer c.Dispatcher.Hub.Unsubscribe(sub)
+	}
+	done := make(chan struct{})
+	defer close(done)
+	replies := make(chan connectionReply, 256)
+	inflight := make(chan struct{}, 256)
+	var events <-chan HubMessage
+	var kicked <-chan struct{}
+	if sub != nil {
+		events = sub.Messages
+		kicked = sub.Kicked
+	}
+	go func() {
+		defer conn.Close()
+		for {
+			select {
+			case <-done:
+				return
+			case <-kicked:
+				return
+			case reply := <-replies:
+				if conn.SetWriteDeadline(time.Now().Add(5*time.Second)) != nil {
+					return
+				}
+				if conn.WriteJSON(reply) != nil {
+					return
+				}
+			case event := <-events:
+				if conn.SetWriteDeadline(time.Now().Add(5*time.Second)) != nil {
+					return
+				}
+				if conn.WriteJSON(event) != nil {
+					return
+				}
+			}
+		}
+	}()
+	deliver := func(reply connectionReply) {
+		select {
+		case replies <- reply:
+		case <-done:
+		}
+	}
+	for {
+		kind, payload, err := conn.ReadMessage()
+		if err != nil {
+			return
+		}
+		if kind != websocket.TextMessage {
+			continue
+		}
+		request, err := DecodeRequestEnvelope(payload)
+		if err != nil {
+			if id, ok := RecoverRequestID(payload); ok {
+				deliver(errorReply(id, "daemon could not decode request: "+err.Error()))
+			}
+			continue
+		}
+		var command struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(request.Command, &command) != nil {
+			continue
+		}
+		select {
+		case inflight <- struct{}{}:
+		default:
+			if request.RequestID != nilRequestID {
+				deliver(errorReply(request.RequestID, "daemon request queue is full; retry shortly"))
+			}
+			continue
+		}
+		workCtx := context.WithoutCancel(ctx)
+		if runtimeCommand(command.Type) {
+			result, err := c.Runtime.Submit(workCtx, request, admission, len(payload))
+			if err != nil {
+				<-inflight
+				if request.RequestID != nilRequestID {
+					deliver(errorReply(request.RequestID, err.Error()))
+				}
+				continue
+			}
+			go func(id string) {
+				defer func() { <-inflight }()
+				response := <-result
+				if response.Err != nil {
+					if id != nilRequestID {
+						deliver(errorReply(id, response.Err.Error()))
+					}
+					return
+				}
+				if response.Dispatch.Respond {
+					deliver(connectionReply{Type: "response", RequestID: id, Outcome: response.Dispatch.Outcome})
+				}
+			}(request.RequestID)
+		} else {
+			go func(request Request) {
+				defer func() { <-inflight }()
+				response, err := c.Dispatcher.Dispatch(workCtx, request, admission)
+				if err != nil {
+					if request.RequestID != nilRequestID {
+						deliver(errorReply(request.RequestID, err.Error()))
+					}
+					return
+				}
+				if response.Respond {
+					deliver(connectionReply{Type: "response", RequestID: request.RequestID, Outcome: response.Outcome})
+				}
+			}(request)
+		}
+	}
+}
