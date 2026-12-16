@@ -176,6 +176,52 @@ func TestControllerAgainstRustRuntimeFixture(t *testing.T) {
 	if err != nil || !json.Valid(inventory) {
 		t.Fatalf("reconcile: %v", err)
 	}
+	const sessionID = "10000000-0000-4000-8000-000000000001"
+	envelope := ActionEnvelope{
+		Namespace: hello.Namespace, RuntimeInstance: hello.RuntimeInstance,
+		Epoch: grant.Epoch, RetryWindowID: grant.RetryWindowID,
+		CommandID: "10000000-0000-4000-8000-000000000002",
+		Action:    json.RawMessage(`{"op":"admitSession","sessionId":"` + sessionID + `","adapter":"fake","launch":null,"requested":{"options":null}}`),
+	}
+	admission, err := first.Execute(ctx, envelope)
+	if err != nil || !strings.Contains(string(admission.Disposition), `"state":"terminal"`) {
+		t.Fatalf("admission: %s %v", admission.Disposition, err)
+	}
+	envelope.CommandID = "10000000-0000-4000-8000-000000000003"
+	envelope.Session = &SessionRef{SessionID: sessionID, Generation: 1}
+	envelope.Action = json.RawMessage(`{"op":"submit","deliveryId":"10000000-0000-4000-8000-000000000004","turnId":"10000000-0000-4000-8000-000000000005","input":{"prompt":"work"}}`)
+	submitted, err := first.Execute(ctx, envelope)
+	if err != nil || string(submitted.Disposition) != `{"state":"providerAccepted"}` {
+		t.Fatalf("submit: %s %v", submitted.Disposition, err)
+	}
+	recorded, err := first.Command(ctx, envelope.CommandID)
+	if err != nil || recorded == nil || string(recorded.Disposition) != string(submitted.Disposition) {
+		t.Fatalf("command recovery: %+v %v", recorded, err)
+	}
+	repeated, err := first.Execute(ctx, envelope)
+	if err != nil || string(repeated.Disposition) != string(submitted.Disposition) {
+		t.Fatalf("same command: %s %v", repeated.Disposition, err)
+	}
+	unknown, err := first.Command(ctx, "10000000-0000-4000-8000-000000000099")
+	if err != nil || unknown != nil {
+		t.Fatalf("unknown command: %+v %v", unknown, err)
+	}
+	envelope.CommandID = "10000000-0000-4000-8000-000000000006"
+	envelope.Action = json.RawMessage(`{"op":"stopSession"}`)
+	if _, err := first.Execute(ctx, envelope); err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+	cursor := EventCursor{SessionID: sessionID, Generation: 1}
+	page, err := first.Events(ctx, grant.Epoch, cursor, 0)
+	if err != nil || len(page.Events) == 0 || page.HighWater == 0 {
+		t.Fatalf("events: %+v %v", page, err)
+	}
+	var last struct {
+		Sequence uint64 `json:"sequence"`
+	}
+	if json.Unmarshal(page.Events[len(page.Events)-1], &last) != nil || last.Sequence == 0 {
+		t.Fatal("missing event sequence")
+	}
 	second, _, err := DialController(ctx, root, identity.Controller, CurrentHello())
 	if err != nil {
 		t.Fatal(err)
@@ -198,5 +244,17 @@ func TestControllerAgainstRustRuntimeFixture(t *testing.T) {
 	}
 	if _, err = second.Reconcile(ctx, replacement.Epoch); err != nil {
 		t.Fatal(err)
+	}
+	replayed, err := second.Events(ctx, replacement.Epoch, cursor, 0)
+	if err != nil || len(replayed.Events) != len(page.Events) || !bytes.Equal(replayed.Events[len(replayed.Events)-1], page.Events[len(page.Events)-1]) {
+		t.Fatalf("replay before acknowledgement: %+v %v", replayed, err)
+	}
+	cursor.Applied = last.Sequence
+	if err := second.Acknowledge(ctx, replacement.Epoch, cursor); err != nil {
+		t.Fatalf("acknowledge: %v", err)
+	}
+	page, err = second.Events(ctx, replacement.Epoch, cursor, 0)
+	if err != nil || len(page.Events) != 0 {
+		t.Fatalf("replay after acknowledged cursor: %+v %v", page, err)
 	}
 }
