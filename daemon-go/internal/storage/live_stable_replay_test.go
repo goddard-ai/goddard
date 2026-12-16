@@ -11,6 +11,23 @@ import (
 	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
 )
 
+type replayHost struct {
+	page   runtimeipc.EventPage
+	ack    testAcknowledger
+	cursor runtimeipc.EventCursor
+}
+
+func (h *replayHost) Reconcile(context.Context, uint64) (json.RawMessage, error) {
+	return json.RawMessage(`{"runtimeInstance":"00000000-0000-4000-8000-000000000006","epoch":1,"sessions":[{"session":{"sessionId":"00000000-0000-4000-8000-000000000005","generation":1},"adapter":"devin","status":{"state":"live"},"highWater":1,"acknowledged":0,"pendingRequests":[],"heldCommands":0,"pendingIngress":[],"claims":[]}]}`), nil
+}
+func (h *replayHost) Events(_ context.Context, _ uint64, cursor runtimeipc.EventCursor, _ uint64) (runtimeipc.EventPage, error) {
+	h.cursor = cursor
+	return h.page, nil
+}
+func (h *replayHost) Acknowledge(ctx context.Context, epoch uint64, cursor runtimeipc.EventCursor) error {
+	return h.ack(ctx, epoch, cursor)
+}
+
 func TestLiveStableReplayPublishesAfterCommitAndFencesEdits(t *testing.T) {
 	ctx := context.Background()
 	db, conn := sqliteConn(t, filepath.Join(t.TempDir(), "app.db"))
@@ -77,9 +94,14 @@ func TestLiveStableReplayPublishesAfterCommitAndFencesEdits(t *testing.T) {
 		return nil
 	})
 	newID := func() (string, error) { return "00000000-0000-4000-8000-000000000007", nil }
-	result, state, err := live.ApplyStableLivePage(ctx, host, 1, link, page, 2, 2000, newID, StableProjectionState{})
-	if err != nil || !result.Committed || result.AckErr != nil || ackCount != 1 || state.PendingReasoningNewlines != 0 {
-		t.Fatalf("apply %+v state %+v ack %d: %v", result, state, ackCount, err)
+	reader := &replayHost{page: page, ack: host}
+	attachment, err := live.ReattachStableRuntime(ctx, reader, 1, link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := attachment.Poll(ctx, 0, 2, 2000, newID)
+	if err != nil || !result.Committed || result.AckErr != nil || ackCount != 1 || reader.cursor.Applied != 0 {
+		t.Fatalf("apply %+v cursor %+v ack %d: %v", result, reader.cursor, ackCount, err)
 	}
 	visible, err := live.Get(columns.ID)
 	if err != nil {
@@ -104,7 +126,8 @@ func TestLiveStableReplayPublishesAfterCommitAndFencesEdits(t *testing.T) {
 	if _, err = conn.ExecContext(ctx, `CREATE TRIGGER reject_stable BEFORE UPDATE ON stable_runtime_links WHEN NEW.applied_seq > OLD.applied_seq BEGIN SELECT RAISE(ABORT,'injected failure'); END`); err != nil {
 		t.Fatal(err)
 	}
-	result, _, err = live.ApplyStableLivePage(ctx, host, 1, *current, page, 3, 3000, newID, state)
+	reader.page = page
+	result, err = attachment.Poll(ctx, 0, 3, 3000, newID)
 	if err == nil || result.Committed || ackCount != 1 {
 		t.Fatalf("failed checkpoint result %+v ack %d err %v", result, ackCount, err)
 	}
@@ -115,5 +138,8 @@ func TestLiveStableReplayPublishesAfterCommitAndFencesEdits(t *testing.T) {
 	current, err = LoadStableLink(ctx, conn, columns.ID)
 	if err != nil || current.Status != "applying" || current.AppliedSeq != 1 {
 		t.Fatalf("failed checkpoint fence %+v %v", current, err)
+	}
+	if _, err = attachment.Poll(ctx, 0, 3, 3000, newID); err == nil {
+		t.Fatal("failed attachment resumed without reconciliation")
 	}
 }

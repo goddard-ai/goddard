@@ -1,0 +1,158 @@
+package storage
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"sync"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
+	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
+)
+
+// StableRuntimeReader is an already authenticated controller using a shared
+// epoch. Reattachment must never acquire a second epoch for another task.
+type StableRuntimeReader interface {
+	StableAcknowledger
+	Reconcile(context.Context, uint64) (json.RawMessage, error)
+	Events(context.Context, uint64, runtimeipc.EventCursor, uint64) (runtimeipc.EventPage, error)
+}
+
+// StableAttachment owns the replay cursor and transient projection state for
+// one reconciled session. It does not dispatch provider commands or restore
+// pending approvals, ingress, resource claims, or cancellation holds.
+type StableAttachment struct {
+	mu      sync.Mutex
+	live    *LiveSessions
+	host    StableRuntimeReader
+	epoch   uint64
+	row     StableLink
+	state   StableProjectionState
+	stopped bool
+}
+
+// ReattachStableRuntime only attaches to an existing durable link. The caller
+// owns the task lifecycle gate and shared controller epoch; no provider is
+// admitted or replaced. Unhandled outstanding resources block attachment.
+func (s *LiveSessions) ReattachStableRuntime(ctx context.Context, host StableRuntimeReader, epoch uint64, expected StableLink) (*StableAttachment, error) {
+	if host == nil || s.db == nil {
+		return nil, errors.New("stable runtime attachment is not initialized")
+	}
+	row, err := expected.normalized()
+	if err != nil {
+		return nil, err
+	}
+	if row.Status != "live" {
+		return nil, errors.New("stable runtime link needs reconciliation")
+	}
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	stored, err := LoadStableLink(ctx, conn, row.SessionID)
+	_ = conn.Close()
+	if err != nil {
+		return nil, err
+	}
+	if stored == nil || *stored != row {
+		return nil, errors.New("stable runtime attachment owner changed")
+	}
+	_, columns, err := s.BeginSessionUpdate(ctx, row.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	inventory, err := host.Reconcile(ctx, epoch)
+	if err != nil {
+		return nil, err
+	}
+	if err = validateStableInventory(inventory, epoch, row, columns.Provider); err != nil {
+		return nil, err
+	}
+	return &StableAttachment{live: s, host: host, epoch: epoch, row: row}, nil
+}
+
+// Poll reads one host page and commits it. Any failure permanently stops this
+// attachment; a new controller must reconcile recorded truth before retrying.
+func (a *StableAttachment) Poll(ctx context.Context, waitMS, nowSeconds, nowMillis uint64, newID func() (string, error)) (StablePageResult, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.stopped {
+		return StablePageResult{}, errors.New("stable runtime attachment is stopped")
+	}
+	cursor := runtimeipc.EventCursor{SessionID: a.row.RuntimeSessionID, Generation: a.row.Generation, Applied: a.row.AppliedSeq}
+	page, err := a.host.Events(ctx, a.epoch, cursor, waitMS)
+	if err != nil {
+		a.stopped = true
+		return StablePageResult{}, err
+	}
+	result, state, err := a.live.ApplyStableLivePage(ctx, a.host, a.epoch, a.row, page, nowSeconds, nowMillis, newID, a.state)
+	if err != nil {
+		a.stopped = true
+		return result, err
+	}
+	if result.Committed {
+		a.row.AppliedSeq = result.Sequence
+		a.state = state
+	}
+	if result.AckErr != nil {
+		a.stopped = true
+	}
+	return result, nil
+}
+
+func validateStableInventory(raw json.RawMessage, epoch uint64, row StableLink, provider string) error {
+	fields, err := strictFields(raw, "runtimeInstance", "epoch", "sessions")
+	if err != nil {
+		return errors.New("invalid runtime inventory")
+	}
+	var instance string
+	var gotEpoch *uint64
+	var sessions []json.RawMessage
+	if json.Unmarshal(fields["runtimeInstance"], &instance) != nil || json.Unmarshal(fields["epoch"], &gotEpoch) != nil || gotEpoch == nil || *gotEpoch != epoch || json.Unmarshal(fields["sessions"], &sessions) != nil || sessions == nil {
+		return errors.New("invalid runtime inventory")
+	}
+	instance, err = wireuuid.Normalize(instance)
+	if err != nil || instance != row.RuntimeInstance {
+		return errors.New("runtime inventory instance mismatch")
+	}
+	found := false
+	for _, rawSession := range sessions {
+		entry, e := strictFields(rawSession, "session", "adapter", "status", "highWater", "acknowledged", "pendingRequests", "heldCommands", "pendingIngress", "claims")
+		if e != nil {
+			return errors.New("invalid runtime session inventory")
+		}
+		sref, e := strictFields(entry["session"], "sessionId", "generation")
+		if e != nil {
+			return errors.New("invalid runtime session identity")
+		}
+		var id string
+		var generation *uint64
+		if json.Unmarshal(sref["sessionId"], &id) != nil || json.Unmarshal(sref["generation"], &generation) != nil || generation == nil {
+			return errors.New("invalid runtime session identity")
+		}
+		id, e = wireuuid.Normalize(id)
+		if e != nil {
+			return errors.New("invalid runtime session identity")
+		}
+		if id != row.RuntimeSessionID {
+			continue
+		}
+		if found {
+			return errors.New("duplicate runtime session identity")
+		}
+		found = true
+		status, e := strictFields(entry["status"], "state")
+		var high, acknowledged, held *uint64
+		var pending, ingress, claims []json.RawMessage
+		if e != nil || jsonString(status["state"]) != "live" || *generation != row.Generation || jsonString(entry["adapter"]) != provider || json.Unmarshal(entry["highWater"], &high) != nil || high == nil || json.Unmarshal(entry["acknowledged"], &acknowledged) != nil || acknowledged == nil || json.Unmarshal(entry["heldCommands"], &held) != nil || held == nil || json.Unmarshal(entry["pendingRequests"], &pending) != nil || pending == nil || json.Unmarshal(entry["pendingIngress"], &ingress) != nil || ingress == nil || json.Unmarshal(entry["claims"], &claims) != nil || claims == nil {
+			return errors.New("runtime session requires reconciliation")
+		}
+		if *high < row.AppliedSeq || *acknowledged > row.AppliedSeq || *held != 0 || len(pending) != 0 || len(ingress) != 0 || len(claims) != 0 {
+			return errors.New("runtime session has unreconciled work")
+		}
+	}
+	if !found {
+		return errors.New("recorded runtime session is unavailable")
+	}
+	return nil
+}
