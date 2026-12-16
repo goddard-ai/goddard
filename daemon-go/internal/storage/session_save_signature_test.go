@@ -238,6 +238,34 @@ func TestSavedDetailPrefixSignatureAgainstRust(t *testing.T) {
 	if err != nil || len(joined) != 3 || metadataString(joined[2], "content") != "second suffix" {
 		t.Fatalf("Rust rejected mixed default and populated fields: %s %v", last["messages"], err)
 	}
+	archived := cloneSession(last)
+	archived["archived_at"] = json.RawMessage(`15`)
+	archived["updated_at"] = json.RawMessage(`15`)
+	newChild := cloneSession(last)
+	const childID = "00000000-0000-4000-8000-000000000035"
+	newChild["id"] = json.RawMessage(`"` + childID + `"`)
+	newChild["side_chat_of"] = json.RawMessage(`"` + task + `"`)
+	newChild["messages"] = json.RawMessage(`[{"id":"00000000-0000-4000-8000-000000000036","role":"user","content":"child","created_at":1,"streaming":false}]`)
+	newChild["transcript_blocks"] = json.RawMessage(`[]`)
+	archivePlan, err := planSessionSaves(&SessionSaveInput{Sessions: []map[string]json.RawMessage{archived, newChild}}, map[string]sessionFields{task: last}, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cascade, err := planSessionSaveCascade(archivePlan)
+	if err != nil || len(cascade.ids) != 1 || cascade.ids[0] != childID || len(cascade.discarded) != 1 {
+		t.Fatalf("Go archive cascade: %+v %v", cascade, err)
+	}
+	archiveReply := send("00000000-0000-4000-8000-000000000037", map[string]any{"type": "saveTaskState", "projects": []any{}, "liveSessionIds": []any{}, "sessions": []any{archived, newChild}})["sessions"].([]any)
+	if len(archiveReply) != 1 || archiveReply[0].(map[string]any)["id"] != task {
+		t.Fatalf("Rust archive cascade reply: %+v", archiveReply)
+	}
+	checkDB, checkConn := sqliteConn(t, filepath.Join(root, "app.db"))
+	defer checkDB.Close()
+	defer checkConn.Close()
+	var count int
+	if err := checkConn.QueryRowContext(context.Background(), `SELECT count(*) FROM sessions WHERE id=?`, childID).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("Rust persisted cascaded child: %d %v", count, err)
+	}
 }
 
 func TestSavedDetailPrefixSignatureEmpty(t *testing.T) {

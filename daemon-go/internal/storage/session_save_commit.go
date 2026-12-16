@@ -11,10 +11,12 @@ import (
 // plan session changes, archive cascades and cross-service retirement before
 // calling commitTaskStateChanges. It publishes nothing before SQLite commits.
 type taskStateCommit struct {
-	expectedProjects []Project
-	projects         *projectSave
-	created          []*newSessionSave
-	baselines        []*SessionWriteBaseline
+	expectedProjects  []Project
+	projects          *projectSave
+	created           []*newSessionSave
+	discarded         []*newSessionSave
+	cascadeCandidates map[string]sessionFields
+	baselines         []*SessionWriteBaseline
 }
 
 func (p *taskStateCommit) write(ctx context.Context, conn *sql.Conn) error {

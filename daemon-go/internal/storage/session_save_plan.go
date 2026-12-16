@@ -15,6 +15,7 @@ type sessionSavePlan struct {
 	newlyArchived []string
 	sessions      map[string]sessionFields
 	storedBases   map[string]sessionSaveStoredBase
+	residents     map[string]sessionFields
 }
 
 // planSessionSavesWithStoredBases binds every cold detail read to the same
@@ -107,7 +108,10 @@ func planSessionSavesWithHydration(input *SessionSaveInput, residents, bases map
 	for _, tail := range input.Tails {
 		tails[tail.SessionID] = tail
 	}
-	plan := &sessionSavePlan{}
+	plan := &sessionSavePlan{residents: make(map[string]sessionFields, len(residents))}
+	for id, session := range residents {
+		plan.residents[id] = cloneSession(session)
+	}
 	order := []string{}
 	touched := make(map[string]bool)
 	for _, row := range input.Sessions {

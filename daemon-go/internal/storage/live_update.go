@@ -477,7 +477,8 @@ func (s *LiveSessions) applySessionChangesWithTree(ctx context.Context, changes 
 			s.mu.Unlock()
 			return ErrSessionWriteConflict
 		}
-		for _, created := range stateCommit.created {
+		allCreated := append(append([]*newSessionSave{}, stateCommit.created...), stateCommit.discarded...)
+		for _, created := range allCreated {
 			if created == nil {
 				s.mu.Unlock()
 				return errors.New("invalid new session")
@@ -509,8 +510,11 @@ func (s *LiveSessions) applySessionChangesWithTree(ctx context.Context, changes 
 					effective[item.id] = item.change.Candidate
 				}
 			}
-			for _, created := range stateCommit.created {
+			for _, created := range allCreated {
 				effective[created.columns.ID] = created.session
+			}
+			for id, candidate := range stateCommit.cascadeCandidates {
+				effective[id] = candidate
 			}
 			for _, session := range effective {
 				projectID, err := wireuuid.Normalize(metadataString(session, "project_id"))
@@ -566,6 +570,9 @@ func (s *LiveSessions) applySessionChangesWithTree(ctx context.Context, changes 
 			for _, created := range stateCommit.created {
 				effective[created.columns.ID] = created.session
 			}
+			for _, discarded := range stateCommit.discarded {
+				effective[discarded.columns.ID] = discarded.session
+			}
 		}
 		removedSet := make(map[string]bool, len(removals))
 		for _, item := range items {
@@ -573,6 +580,19 @@ func (s *LiveSessions) applySessionChangesWithTree(ctx context.Context, changes 
 				removedSet[item.id] = true
 			} else {
 				effective[item.id] = item.change.Candidate
+			}
+		}
+		if stateCommit != nil {
+			for id, candidate := range stateCommit.cascadeCandidates {
+				candidateID, err := sessionID(candidate)
+				if err != nil || candidateID != id || !removedSet[id] {
+					s.mu.Unlock()
+					return ErrSessionWriteConflict
+				}
+				effective[id] = candidate
+			}
+			for _, discarded := range stateCommit.discarded {
+				removedSet[discarded.columns.ID] = true
 			}
 		}
 		expected := archivedDescendants(effective)
@@ -770,6 +790,9 @@ func (s *LiveSessions) applySessionChangesWithTree(ctx context.Context, changes 
 			s.sessions[id] = cloneSession(created.session)
 			baseline := stateCommit.baselines[i]
 			s.updates[id] = &liveUpdate{baseline: baseline, columns: cloneColumns(created.columns), ephemeral: created.write == nil}
+		}
+		for _, discarded := range stateCommit.discarded {
+			s.removed[discarded.columns.ID] = struct{}{}
 		}
 	}
 	if projectRemoval != nil && projectRemoval.project.ID != "" {
