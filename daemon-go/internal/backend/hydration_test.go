@@ -585,6 +585,7 @@ func compareMetadataEditsWithRust(t *testing.T, client *websocket.Conn, session 
 	if err := json.Unmarshal(encoded, &expected); err != nil {
 		t.Fatal(err)
 	}
+	columns := storage.SessionColumns{ID: fixtureID, ProjectID: fixtureProject, Title: "Task", Provider: "codex", Status: "idle", CreatedAt: 1, UpdatedAt: 2}
 	for i, tc := range cases {
 		edit, err := storage.DecodeTaskMetadataEdit(json.RawMessage(tc.edit))
 		if err != nil {
@@ -620,6 +621,20 @@ func compareMetadataEditsWithRust(t *testing.T, client *websocket.Conn, session 
 		}
 		got := sessions[0].(map[string]any)
 		session = got
+		expected["metadata_revision"], _ = json.Marshal(got["metadata_revision"])
+		expected["updated_at"], _ = json.Marshal(got["updated_at"])
+		columns, err = storage.TaskMetadataColumns(columns, expected)
+		if err != nil {
+			t.Fatalf("metadata columns for %s: %v", tc.edit, err)
+		}
+		projection, err := storage.ProjectSession(columns)
+		if err != nil {
+			t.Fatal(err)
+		}
+		projectionJSON, _ := json.Marshal(projection)
+		if err = json.Unmarshal(projectionJSON, &projection); err != nil {
+			t.Fatal(err)
+		}
 		for _, key := range tc.fields {
 			var value any
 			if err := json.Unmarshal(expected[key], &value); err != nil {
@@ -630,6 +645,18 @@ func compareMetadataEditsWithRust(t *testing.T, client *websocket.Conn, session 
 			}
 			if !reflect.DeepEqual(value, got[key]) {
 				t.Fatalf("edit %s field %s: Rust=%v Go=%v", tc.edit, key, got[key], value)
+			}
+			if key == "workspace" {
+				// Rust backfills an empty worktree name when reading the saved
+				// column, but its immediate command reply retains the empty name.
+				workspace := projection[key].(map[string]any)
+				if workspace["name"] != "fixture-worktree" {
+					t.Fatalf("stored workspace name: %+v", workspace)
+				}
+				continue
+			}
+			if !reflect.DeepEqual(projection[key], got[key]) {
+				t.Fatalf("edit %s stored field %s: Rust=%v Go=%v", tc.edit, key, got[key], projection[key])
 			}
 		}
 	}

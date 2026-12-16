@@ -383,4 +383,47 @@ func TestLiveUpdateBatchIsAtomic(t *testing.T) {
 	if err = conn.QueryRowContext(ctx, `SELECT count(*) FROM messages WHERE content='parent updated'`).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("parent update: %d %v", count, err)
 	}
+	parent, err = live.Get(columns[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rename, err := DecodeTaskMetadataEdit(json.RawMessage(`{"type":"rename","title":"  durable title  "}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	config, err := DecodeTaskMetadataEdit(json.RawMessage(`{"type":"configuration","configuration":{"provider":"claude","options":{"mode":"ask","model":"chosen","reasoningEffort":"high","serviceTier":"fast","contextWindow":"long"}},"auto_route":true,"route_decision":null}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := PlanTaskMetadataBatch(TaskMetadataContext{Sessions: []map[string]json.RawMessage{parent}, Now: func() uint64 { return 100 }}, []TaskMetadataUpdate{{SessionID: columns[0].ID, Edit: rename}, {SessionID: columns[0].ID, Edit: config}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate = plan.Sessions[0]
+	newColumns, err := TaskMetadataColumns(columns[0], candidate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = live.ApplySessionUpdates(ctx, []LiveSessionChange{{Expected: parent, Candidate: candidate, Columns: newColumns}}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := querySessionColumns(ctx, conn, columns[0].ID)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("reload columns: %v %v", rows, err)
+	}
+	projection, err := ProjectSession(rows[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string]any{"title": "durable title", "provider": "claude", "runtime_mode": "ask", "model": "chosen", "reasoning_effort": "high", "service_tier": "fast", "context_window": "long", "auto_route": true} {
+		if projection[key] != want {
+			t.Errorf("reload %s=%v want %v", key, projection[key], want)
+		}
+	}
+	if rows[0].MetadataRevision != 2 || rows[0].UpdatedAt != 100 {
+		t.Fatalf("metadata revision/timestamp: %+v", rows[0])
+	}
+	if err = conn.QueryRowContext(ctx, `SELECT count(*) FROM messages WHERE content='parent updated'`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("metadata edit damaged transcript: %d %v", count, err)
+	}
 }
