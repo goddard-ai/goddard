@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"github.com/gorilla/websocket"
 )
 
@@ -149,8 +150,12 @@ func TestSnapshotMatchesRustBossView(t *testing.T) {
 	if err != nil || unchangedRevision != revision {
 		t.Fatalf("unchanged Rust snapshot bumped revision: %d, %v", unchangedRevision, err)
 	}
+	batch, err := storage.PrepareSessionColumnBatch([]storage.SessionColumnWrite{{Columns: storage.SessionColumns{ID: bossSession, ProjectID: projectID, Title: "Boss fixture", Provider: "codex", Status: "idle", CreatedAt: 1, UpdatedAt: 1, BossManaged: true}, DetailLoaded: false}}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
 	newRevision, err := SaveSnapshotWithSession(context.Background(), db, &revision, changed, func(ctx context.Context, conn *sql.Conn) error {
-		_, err := conn.ExecContext(ctx, `INSERT INTO sessions(id,project_id,title,provider,status,created_at,updated_at,boss_managed) VALUES(?,?,?,?,?,?,?,?)`, bossSession, projectID, "Boss fixture", "codex", "idle", 1, 1, 1)
+		_, err := batch.Write(ctx, conn)
 		return err
 	})
 	if err != nil || newRevision != revision+1 {

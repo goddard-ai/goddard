@@ -36,6 +36,10 @@ func TestSharedSessionAndBossCommit(t *testing.T) {
 	}
 	updated := []byte(`{"sessionId":"00000000-0000-4000-8000-000000000001","employees":[]}`)
 	id := "00000000-0000-4000-8000-000000000001"
+	batch, err := storage.PrepareSessionColumnBatch([]storage.SessionColumnWrite{{Columns: storage.SessionColumns{ID: id, ProjectID: "00000000-0000-4000-8000-000000000002", Title: "Boss", Provider: "codex", Status: "idle", CreatedAt: 1, UpdatedAt: 1, BossManaged: true}}}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
 	calls := 0
 	session := func(ctx context.Context, conn *sql.Conn) error {
 		calls++
@@ -46,7 +50,7 @@ func TestSharedSessionAndBossCommit(t *testing.T) {
 		if sync != 2 {
 			t.Errorf("shared commit synchronous = %d, want FULL", sync)
 		}
-		_, err := conn.ExecContext(ctx, `INSERT INTO sessions(id,project_id,title,provider,status,created_at,updated_at,boss_managed) VALUES(?,?,?,?,?,?,?,?)`, id, "00000000-0000-4000-8000-000000000002", "Boss", "codex", "idle", 1, 1, 1)
+		_, err := batch.Write(ctx, conn)
 		return err
 	}
 	assertUnchanged := func() {
