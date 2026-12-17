@@ -286,6 +286,13 @@ func TestIntegrationProxyMatchesRust(t *testing.T) {
 			t.Fatal("reused connection did not reach upstream")
 		}
 	}
+	upstream.CloseClientConnections()
+	upstream.Close()
+	rustFailure := send(rustBase, "/mcp/synthetic", "synthetic-master")
+	goFailure := send(goServer.URL, "/mcp/synthetic", "synthetic-master")
+	if rustFailure.status != http.StatusBadGateway || !reflect.DeepEqual(rustFailure, goFailure) {
+		t.Fatalf("unreachable upstream differs: Rust=%+v Go=%+v", rustFailure, goFailure)
+	}
 }
 
 func TestGrokDisabledCleanupMatchesRust(t *testing.T) {
