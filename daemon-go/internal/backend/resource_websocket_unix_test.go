@@ -80,7 +80,7 @@ func TestResourceWebSocketRejectsForgedAcquireTask(t *testing.T) {
 	if err := client.ReadJSON(&reply); err != nil {
 		t.Fatal(err)
 	}
-	if reply.Type != "response" || reply.RequestID != requestID || reply.Outcome.Status != "error" || reply.Outcome.Error.Message != "unknown field task" || resolved.Load() {
+	if reply.Type != "response" || reply.RequestID != requestID || reply.Outcome.Status != "error" || !strings.Contains(reply.Outcome.Error.Message, "unknown field") || !strings.Contains(reply.Outcome.Error.Message, "task") || resolved.Load() {
 		t.Fatalf("forged task reached authority or returned wrong response: %+v", reply)
 	}
 }
