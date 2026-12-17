@@ -103,6 +103,73 @@ func TestExperimentalConnectionRoundTrip(t *testing.T) {
 	}
 }
 
+func TestExperimentalConnectionReleasesOwnershipAfterTransportLoss(t *testing.T) {
+	hub, err := NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := &connectionBackend{hub: hub}
+	dispatcher := &Dispatcher{Hub: hub, Cache: &ResponseCache{}, Backend: backend}
+	connection := &ExperimentalConnection{Dispatcher: dispatcher, Runtime: NewRuntimeQueues(dispatcher)}
+	done := make(chan struct{})
+	server := httptest.NewServer(&Server{
+		ProtocolVersion: 21, PrimaryToken: "secret", Capabilities: HelloCapabilities{DaemonVersion: "test"},
+		Pair: func(context.Context, string) PairDecision { return PairDecision{} },
+		Handle: func(ctx context.Context, conn *websocket.Conn, admission Admission) {
+			defer close(done)
+			connection.Handle(ctx, conn, admission)
+		},
+	})
+	defer server.Close()
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/v1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	const id = "00000000-0000-4000-8000-000000000001"
+	if err = conn.WriteJSON(map[string]any{"type": "hello", "protocolVersion": 21, "token": "secret", "clientId": id}); err != nil {
+		t.Fatal(err)
+	}
+	var hello map[string]any
+	if err = conn.ReadJSON(&hello); err != nil || hello["type"] != "hello" {
+		t.Fatalf("hello failed: %v", err)
+	}
+	if err = conn.WriteJSON(map[string]any{"type": "request", "requestId": id, "sessionId": id, "runtimeId": id, "command": map[string]any{"type": "getSettings"}}); err != nil {
+		t.Fatal(err)
+	}
+	var reply map[string]any
+	if err = conn.ReadJSON(&reply); err != nil || reply["type"] != "response" || reply["requestId"] != id {
+		t.Fatalf("subscription barrier failed: %v", err)
+	}
+	hub.mu.Lock()
+	if len(hub.subscribers) != 1 {
+		hub.mu.Unlock()
+		t.Fatal("expected one subscriber")
+	}
+	var subscriberID uint64
+	for subscriberID = range hub.subscribers {
+	}
+	hub.mu.Unlock()
+	subscription := &Subscription{id: subscriberID, owner: hub}
+	if !hub.ClaimTerminal("terminal", "runtime", subscription, nil) {
+		t.Fatal("terminal claim failed")
+	}
+	if err = conn.UnderlyingConn().Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("connection handler did not stop")
+	}
+	hub.mu.Lock()
+	defer hub.mu.Unlock()
+	if len(hub.subscribers) != 0 || len(hub.terminalOwners) != 0 {
+		t.Fatal("lost connection retained a subscriber or terminal owner")
+	}
+}
+
 func TestExperimentalConnectionAgentIsolation(t *testing.T) {
 	hub, _ := NewHub()
 	backend := &connectionBackend{hub: hub}
