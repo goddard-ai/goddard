@@ -478,8 +478,9 @@ func TestExperimentalConnectionAgentIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	var reply struct {
-		Type    string `json:"type"`
-		Outcome struct {
+		Type      string `json:"type"`
+		RequestID string `json:"requestId"`
+		Outcome   struct {
 			Status string `json:"status"`
 			Error  struct {
 				Message string `json:"message"`
@@ -488,6 +489,13 @@ func TestExperimentalConnectionAgentIsolation(t *testing.T) {
 	}
 	if err := conn.ReadJSON(&reply); err != nil || reply.Type != "response" || reply.Outcome.Status != "error" || !strings.Contains(reply.Outcome.Error.Message, "agent credential") {
 		t.Fatalf("agent reply %+v %v", reply, err)
+	}
+	const credentialRequestID = "00000000-0000-4000-8000-000000000004"
+	if err := conn.WriteJSON(map[string]any{"type": "request", "requestId": credentialRequestID, "sessionId": session, "runtimeId": runtime, "command": map[string]any{"type": "getInferenceCredential", "provider": "vercelGateway"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.ReadJSON(&reply); err != nil || reply.Type != "response" || reply.RequestID != credentialRequestID || reply.Outcome.Status != "error" || !strings.Contains(reply.Outcome.Error.Message, "agent credential") {
+		t.Fatal("scoped credential request was not rejected")
 	}
 	if backend.calls.Load() != 0 {
 		t.Fatal("disallowed request reached backend")
