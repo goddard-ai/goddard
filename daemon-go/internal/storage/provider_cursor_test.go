@@ -12,6 +12,8 @@ func TestProviderCursorVariantsAndInvalidData(t *testing.T) {
 		{`{"provider":"codex","threadId":"x"}`, "codex", "threadId"},
 		{`{"provider":"claude","sessionId":"x","resumeAt":"m"}`, "claude", "sessionId"},
 		{`{"provider":"cursor","sessionId":"x","forkContext":"c"}`, "cursor", "sessionId"},
+		{`{"provider":"devin","sessionId":"x"}`, "devin", "sessionId"},
+		{`{"provider":"droid","sessionId":"x"}`, "droid", "sessionId"},
 		{`{"provider":"openCode2","sessionId":"x","directory":"/p"}`, "openCode", "sessionId"},
 		{`{"provider":"muse","sessionId":"x","viewCursor":"v"}`, "muse", "sessionId"},
 		{`{"provider":"ohMyPi","sessionId":"x","sessionFile":"/f"}`, "ohMyPi", "sessionId"},

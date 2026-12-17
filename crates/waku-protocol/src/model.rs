@@ -8143,11 +8143,16 @@ mod tests {
         assert!(ProviderKind::Pi.supports_model_discovery());
     }
 
+    #[test]
     fn devin_cursor_round_trips_with_its_wire_tag() {
         let cursor = ProviderResumeCursor::from_session_id(ProviderKind::Devin, "ses_dev".into());
         let json = serde_json::to_string(&cursor).unwrap();
         assert!(json.contains("\"provider\":\"devin\""), "{json}");
         assert!(json.contains("\"sessionId\":\"ses_dev\""), "{json}");
+        assert_eq!(
+            serde_json::from_str::<ProviderResumeCursor>(&json).unwrap(),
+            cursor
+        );
         assert_eq!(cursor.provider(), ProviderKind::Devin);
         assert_eq!(cursor.native_id(), "ses_dev");
         assert_eq!(
@@ -8162,6 +8167,10 @@ mod tests {
         let json = serde_json::to_string(&cursor).unwrap();
         assert!(json.contains("\"provider\":\"droid\""), "{json}");
         assert!(json.contains("\"sessionId\":\"ses_dro\""), "{json}");
+        assert_eq!(
+            serde_json::from_str::<ProviderResumeCursor>(&json).unwrap(),
+            cursor
+        );
         assert_eq!(cursor.provider(), ProviderKind::Droid);
         assert_eq!(cursor.native_id(), "ses_dro");
         assert_eq!(
