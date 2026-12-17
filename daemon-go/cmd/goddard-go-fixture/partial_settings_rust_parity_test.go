@@ -193,6 +193,26 @@ func TestFixtureSettingsMatchRustOverWebSocket(t *testing.T) {
 			if !ok || len(rules) != 0 {
 				t.Fatal("explicitly empty automatic prompt rules were not preserved")
 			}
+			if err := cmd.Process.Kill(); err != nil {
+				t.Fatal(err)
+			}
+			_ = cmd.Wait()
+			restart := exec.Command(cmd.Path, cmd.Args[1:]...)
+			restart.Env = cmd.Env
+			restartOutput, err := restart.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = restart.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = restart.Process.Kill(); _ = restart.Wait() })
+			address = awaitCommandFixtureAddress(t, restartOutput)
+			source = connect("40000000-0000-4000-8000-000000000003")
+			rules, ok = settings(send(7, map[string]any{"type": "getSettings"}))["auto_prompts"].([]any)
+			if !ok || len(rules) != 0 {
+				t.Fatal("empty automatic prompt rules did not survive restart")
+			}
 		})
 	}
 	if catalogs["go"] != nil && catalogs["rust"] != nil && !reflect.DeepEqual(catalogs["go"], catalogs["rust"]) {
