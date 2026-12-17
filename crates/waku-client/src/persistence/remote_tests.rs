@@ -126,6 +126,88 @@ impl Drop for StoreFixture {
 }
 
 #[test]
+fn desktop_preferences_and_state_remain_separate_files() {
+    let local = DaemonFixture::with_handler(|command| match command {
+        Command::LoadTaskState => Some(ResponsePayload::TaskState {
+            projects: Vec::new(),
+            sessions: Vec::new(),
+            default_cwd: PathBuf::from("/fixture"),
+            projectless_root: None,
+        }),
+        _ => None,
+    });
+    let fixture = StoreFixture::new(&local);
+    let mut state = fixture.store.load().unwrap();
+    state.theme.mode = waku_protocol::theme::ThemeMode::Light;
+    state.language = AppLanguage::SimplifiedChinese;
+    state.sidebar_width = 301.0;
+    fixture.store.save_app_settings(&state).unwrap();
+    fixture.store.save_app_state(&state).unwrap();
+
+    let settings_text = fs::read_to_string(&fixture.store.app_settings_path).unwrap();
+    assert!(settings_text.contains('\n'));
+    let settings: serde_json::Value = serde_json::from_str(&settings_text).unwrap();
+    assert_eq!(
+        settings["theme"],
+        serde_json::json!({"mode": "light", "light": "light", "dark": "dark"})
+    );
+    assert_eq!(settings["language"], "simplified-chinese");
+    for key in [
+        "computer_use_enabled",
+        "computer_use_experiment_enabled",
+        "computer_use_allowed_apps",
+        "disabled_providers",
+        "provider_binary_overrides",
+        "version",
+        "app_state_version",
+        "selected_project",
+        "selected_session",
+        "last_provider",
+        "last_model",
+        "last_reasoning_effort",
+        "last_service_tier",
+        "last_context_window",
+        "remembered_model_traits",
+        "sidebar_visible",
+        "right_panel_visible",
+        "sidebar_width",
+        "right_panel_width",
+        "analytics_id",
+    ] {
+        assert!(
+            settings.get(key).is_none(),
+            "{key} leaked into app settings"
+        );
+    }
+    let app_state: serde_json::Value =
+        serde_json::from_slice(&fs::read(&fixture.store.app_state_path).unwrap()).unwrap();
+    assert_eq!(app_state["sidebar_width"], 301.0);
+    assert_eq!(app_state["app_state_version"], APP_STATE_VERSION);
+    for key in [
+        "analytics_enabled",
+        "favorite_models",
+        "theme",
+        "language",
+        "computer_use_enabled",
+        "computer_use_experiment_enabled",
+        "computer_use_allowed_apps",
+        "disabled_providers",
+        "provider_binary_overrides",
+    ] {
+        assert!(app_state.get(key).is_none(), "{key} leaked into app state");
+    }
+
+    fs::write(
+        &fixture.store.app_settings_path,
+        settings_text.replace("simplified-chinese", "english"),
+    )
+    .unwrap();
+    let restored = fixture.store.load().unwrap();
+    assert_eq!(restored.language, AppLanguage::English);
+    assert_eq!(restored.sidebar_width, 301.0);
+}
+
+#[test]
 fn offline_remote_submissions_survive_local_checkpoint_and_restart() {
     let local = DaemonFixture::with_handler(|command| match command {
         Command::LoadTaskState => Some(ResponsePayload::TaskState {
