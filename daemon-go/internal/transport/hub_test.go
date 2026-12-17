@@ -6,6 +6,41 @@ import (
 	"testing"
 )
 
+func TestHubDeliversAndReplaysEmptyQueuedMessages(t *testing.T) {
+	hub, err := NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub.BeginRuntime("session", "runtime")
+	live, err := hub.Subscribe(Admission{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub.Emit("session", "runtime", DriverEvent{Kind: "queuedMessagesChanged", Payload: json.RawMessage(`{"messages":[]}`)}, true)
+	check := func(message HubMessage) {
+		t.Helper()
+		if message.Type != "event" || message.Event.Kind != "queuedMessagesChanged" || string(message.Event.Payload) != `{"messages":[]}` {
+			t.Fatalf("queue event changed: %+v", message)
+		}
+	}
+	select {
+	case message := <-live.Messages:
+		check(message)
+	default:
+		t.Fatal("live queue event missing")
+	}
+	replay, err := hub.Subscribe(Admission{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case message := <-replay.Messages:
+		check(message)
+	default:
+		t.Fatal("replayed queue event missing")
+	}
+}
+
 func TestHubReplayAndRuntimeReplacement(t *testing.T) {
 	hub, err := NewHub()
 	if err != nil {
