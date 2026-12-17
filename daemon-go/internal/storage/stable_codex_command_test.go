@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func TestCodexCommandProjectionAndUnsupportedShapes(t *testing.T) {
+func TestCodexCommandProjection(t *testing.T) {
 	activity, work, err := codexCommandActivity(json.RawMessage(`{"type":"commandExecution","id":"one","command":"  git status  ","cwd":"/repo","status":"failed","exitCode":2,"durationMs":35,"processId":123,"aggregatedOutput":"fatal\n"}`), true, 4000)
 	if err != nil || activity["arguments"] != "git status" || activity["display_target"] != "git status" || activity["output"] != "fatal\n\nExit code: 2" || activity["detail"] != "fatal" || activity["failed"] != true {
 		t.Fatalf("activity: %+v %v", activity, err)
@@ -16,11 +16,6 @@ func TestCodexCommandProjectionAndUnsupportedShapes(t *testing.T) {
 	activity, work, err = codexCommandActivity(json.RawMessage(`{"type":"commandExecution","id":"two","command":"run","status":"failed","aggregatedOutput":"{\"stdout\":\"failure\"}"}`), true, 4000)
 	if err != nil || activity["output"] != "failure" || activity["detail"] != `{"stdout":"failure"}` || work["output"] != `{"stdout":"failure"}` {
 		t.Fatalf("structured failure: activity=%+v work=%+v err=%v", activity, work, err)
-	}
-	for _, raw := range []string{} {
-		if _, _, err := codexCommandActivity(json.RawMessage(raw), true, 4000); err == nil {
-			t.Fatalf("unsupported command accepted: %s", raw)
-		}
 	}
 }
 

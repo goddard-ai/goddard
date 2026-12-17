@@ -150,3 +150,50 @@ func TestCodexCommandNestedOutputMatchesRustProjection(t *testing.T) {
 		t.Errorf("command output differs: Rust %#v, Go %#v", rust["output"], activity["output"])
 	}
 }
+
+func TestCodexUnknownAndCompoundActionsMatchRust(t *testing.T) {
+	binary := os.Getenv("GODDARD_PROJECTION_ORACLE")
+	if binary == "" {
+		t.Skip("set GODDARD_PROJECTION_ORACLE to the Rust projection oracle")
+	}
+	for _, tc := range []struct{ name, actions string }{
+		{"unknown", `[{"type":"unknown","command":"sed -i '' file.txt"}]`},
+		{"compound", `[{"type":"search","command":"rg needle src","query":"needle","path":"src"},{"type":"read","command":"cat src/main.rs","name":"main.rs","path":"/tmp/waku/src/main.rs"}]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			item := json.RawMessage(`{"id":"cmd","type":"commandExecution","command":"inspect files","cwd":"/tmp/waku","commandActions":` + tc.actions + `}`)
+			delta := []byte(`{"method":"item/completed","params":{"threadId":"thread","turnId":"turn","item":` + string(item) + `}}`)
+			cmd := exec.Command(binary)
+			cmd.Stdin = bytes.NewReader(delta)
+			output, err := cmd.Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var events []struct {
+				Kind    string         `json:"kind"`
+				Payload map[string]any `json:"payload"`
+			}
+			if err := json.Unmarshal(output, &events); err != nil {
+				t.Fatal(err)
+			}
+			activity, _, err := codexCommandActivity(item, true, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, event := range events {
+				if event.Kind == "richActivity" {
+					if event.Payload["kind"] != "command" || event.Payload["title"] != "inspect files" {
+						t.Fatalf("unexpected Rust activity: %+v", event.Payload)
+					}
+					for _, key := range []string{"kind", "title"} {
+						if !reflect.DeepEqual(event.Payload[key], activity[key]) {
+							t.Errorf("%s differs: Rust %#v, Go %#v", key, event.Payload[key], activity[key])
+						}
+					}
+					return
+				}
+			}
+			t.Fatal("Rust activity missing")
+		})
+	}
+}
