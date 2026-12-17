@@ -179,6 +179,7 @@ func TestIntegrationProxyMatchesRust(t *testing.T) {
 		status      int
 		body        string
 		contentType string
+		rawBody     string
 	}
 	send := func(base, path, token string) result {
 		t.Helper()
@@ -209,7 +210,7 @@ func TestIntegrationProxyMatchesRust(t *testing.T) {
 			normalized, _ := json.Marshal(obj)
 			body = string(normalized)
 		}
-		return result{resp.StatusCode, body, resp.Header.Get("Content-Type")}
+		return result{resp.StatusCode, body, resp.Header.Get("Content-Type"), string(raw)}
 	}
 	for _, tc := range []struct{ path, token string }{{"/mcp/synthetic", "wrong"}, {"/mcp/missing", "synthetic-master"}, {"/wrong", "synthetic-master"}, {"/mcp/synthetic?query=1", "synthetic-master"}, {"/mcp/synthetic", "synthetic-master"}, {"/mcp/synthetic/", "synthetic-master"}} {
 		rust := send(rustBase, tc.path, tc.token)
@@ -292,6 +293,28 @@ func TestIntegrationProxyMatchesRust(t *testing.T) {
 	goFailure := send(goServer.URL, "/mcp/synthetic", "synthetic-master")
 	if rustFailure.status != http.StatusBadGateway || !reflect.DeepEqual(rustFailure, goFailure) {
 		t.Fatalf("unreachable upstream differs: Rust=%+v Go=%+v", rustFailure, goFailure)
+	}
+	readRawFailure := func(base string) string {
+		t.Helper()
+		req, err := http.NewRequest("POST", base+"/mcp/synthetic", strings.NewReader("synthetic payload"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer synthetic-master")
+		response, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		body, err := io.ReadAll(response.Body)
+		if err != nil || response.StatusCode != http.StatusBadGateway || response.ContentLength != int64(len(body)) {
+			t.Fatalf("invalid error framing: status=%d length=%d actual=%d err=%v", response.StatusCode, response.ContentLength, len(body), err)
+		}
+		return string(body)
+	}
+	rustRaw, goRaw := readRawFailure(rustBase), readRawFailure(goServer.URL)
+	if rustRaw != goRaw {
+		t.Fatalf("raw error bodies differ: Rust=%q Go=%q", rustRaw, goRaw)
 	}
 }
 
