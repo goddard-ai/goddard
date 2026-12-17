@@ -200,6 +200,13 @@ func TestExperimentalConnectionDeliversPopulatedQueueEvent(t *testing.T) {
 		if err != nil || strings.TrimSpace(string(output)) != "ready" {
 			t.Fatalf("Rust client could not decode replayed queue event: %q %v", output, err)
 		}
+		hub.Emit(id, id, event, true)
+		resumed := exec.CommandContext(ctx, os.Getenv("GODDARD_RUST_QUEUE_CLIENT"), server.Listener.Addr().String(), hub.epoch)
+		resumed.Env = []string{"PATH=" + os.Getenv("PATH")}
+		output, err = resumed.CombinedOutput()
+		if err != nil || strings.TrimSpace(string(output)) != "ready" {
+			t.Fatalf("Rust client could not resume after cursor: %q %v", output, err)
+		}
 	}
 }
 

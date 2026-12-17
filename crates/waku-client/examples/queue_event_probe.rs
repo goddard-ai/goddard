@@ -5,16 +5,30 @@ use std::time::Duration;
 
 use uuid::Uuid;
 use waku_client::{
-    DaemonClient, event_from_wire,
+    DaemonClient, ReplayCursor, event_from_wire,
     model::{DriverEvent, QueuedMessageSource},
 };
 
 fn main() -> anyhow::Result<()> {
-    let address = std::env::args()
-        .nth(1)
+    let mut args = std::env::args().skip(1);
+    let address = args
+        .next()
         .ok_or_else(|| anyhow::anyhow!("missing address"))?;
     let id = Uuid::parse_str("00000000-0000-4000-8000-000000000001")?;
-    let client = DaemonClient::connect(&address, "secret".into())?;
+    let (resume_from, expected_sequence) = if let Some(epoch) = args.next() {
+        (
+            vec![ReplayCursor {
+                session_id: id,
+                runtime_id: id,
+                epoch: Uuid::parse_str(&epoch)?,
+                sequence: 1,
+            }],
+            2,
+        )
+    } else {
+        (Vec::new(), 1)
+    };
+    let client = DaemonClient::connect_with_resume(&address, "secret".into(), resume_from)?;
     let events = client.subscribe(id, id);
     if !client.probe(Duration::from_secs(5)) {
         anyhow::bail!("subscription barrier failed");
@@ -22,6 +36,9 @@ fn main() -> anyhow::Result<()> {
     println!("ready");
     io::stdout().flush()?;
     let event = events.recv_timeout(Duration::from_secs(5))?;
+    if event.sequence != expected_sequence {
+        anyhow::bail!("unexpected replay sequence {}", event.sequence);
+    }
     let DriverEvent::QueuedMessagesChanged { messages } = event_from_wire(event.event)? else {
         anyhow::bail!("unexpected driver event");
     };
