@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -231,6 +233,58 @@ func TestIntegrationProxyMatchesRust(t *testing.T) {
 	case <-upstreamRequests:
 		t.Fatal("denied request reached upstream")
 	default:
+	}
+	checkReusedConnection := func(address string) {
+		t.Helper()
+		conn, err := net.DialTimeout("tcp", address, 3*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+		reader := bufio.NewReader(conn)
+		for i := 0; i < 2; i++ {
+			if _, err := fmt.Fprint(conn, "POST /mcp/synthetic HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer synthetic-master\r\nX-Fixture: synthetic\r\nContent-Length: 17\r\n\r\nsynthetic payload"); err != nil {
+				t.Fatal(err)
+			}
+			var head strings.Builder
+			transferHeaders := 0
+			for {
+				line, err := reader.ReadString('\n')
+				if err != nil {
+					t.Fatal(err)
+				}
+				head.WriteString(line)
+				if name, _, ok := strings.Cut(line, ":"); ok && strings.EqualFold(name, "transfer-encoding") {
+					transferHeaders++
+				}
+				if line == "\r\n" {
+					break
+				}
+			}
+			if transferHeaders != 1 {
+				t.Fatalf("response %d has %d transfer-encoding headers", i, transferHeaders)
+			}
+			reader = bufio.NewReader(io.MultiReader(strings.NewReader(head.String()), reader))
+			response, err := http.ReadResponse(reader, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := io.ReadAll(response.Body)
+			_ = response.Body.Close()
+			if err != nil || response.StatusCode != 200 || len(response.TransferEncoding) != 1 || response.TransferEncoding[0] != "chunked" || string(body) != "data: synthetic\n\n" {
+				t.Fatalf("reused response %d: status=%d encoding=%v body=%q err=%v", i, response.StatusCode, response.TransferEncoding, body, err)
+			}
+		}
+	}
+	checkReusedConnection(parsed.Host)
+	checkReusedConnection(goServer.Listener.Addr().String())
+	for i := 0; i < 4; i++ {
+		select {
+		case <-upstreamRequests:
+		case <-time.After(5 * time.Second):
+			t.Fatal("reused connection did not reach upstream")
+		}
 	}
 }
 
