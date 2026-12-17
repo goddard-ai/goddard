@@ -227,5 +227,30 @@ func TestAttachmentWireAndDiskMatchRust(t *testing.T) {
 			}
 		}
 	}
-
+	if os.Getenv("GODDARD_LARGE_COMPAT") == "1" {
+		// The encoded requests are roughly 43 MiB each, so keep this
+		// boundary comparison opt-in rather than slowing ordinary runs.
+		part := make([]byte, 16*1024*1024+1)
+		half := base64.StdEncoding.EncodeToString(part[:len(part)-1])
+		over := base64.StdEncoding.EncodeToString(part)
+		for i, second := range []string{half, over} {
+			command := map[string]any{"type": "importAttachment", "name": "boundary", "upload": map[string]any{"kind": "directory", "entries": []any{
+				map[string]any{"relativePath": "first", "dataBase64": half},
+				map[string]any{"relativePath": "nested/second", "dataBase64": second},
+			}}}
+			for _, conn := range []*websocket.Conn{rust, candidate} {
+				_ = conn.SetReadDeadline(time.Now().Add(60 * time.Second))
+				out := send(conn, fmt.Sprintf("00000000-0000-4000-8000-%012d", 900+i), command)
+				want := "ok"
+				if i == 1 {
+					want = "error"
+				}
+				if out["status"] != want {
+					t.Fatalf("directory size boundary %d: %+v", i, out)
+				}
+			}
+		}
+	} else {
+		t.Log("set GODDARD_LARGE_COMPAT=1 to compare the directory size boundary")
+	}
 }
