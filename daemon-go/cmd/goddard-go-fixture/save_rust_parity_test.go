@@ -111,7 +111,7 @@ func TestFixtureTaskStateSaveOverWebSocket(t *testing.T) {
 			largeOutput := strings.Repeat("x", 64*1024)
 			syntheticBytes := bytes.Repeat([]byte{0x5a}, 8192)
 			dataURL := "data:image/png;base64," + base64.StdEncoding.EncodeToString(syntheticBytes)
-			session["transcript_blocks"] = []any{map[string]any{"after_message": 2, "content": map[string]any{"kind": "activities", "data": []any{map[string]any{"id": "00000000-0000-4000-8000-000000000017", "kind": "tool", "title": "work", "detail": "small", "output": largeOutput, "image_urls": []any{dataURL}, "complete": true}}}}}
+			session["transcript_blocks"] = []any{map[string]any{"after_message": 2, "content": map[string]any{"kind": "activities", "data": []any{map[string]any{"id": "00000000-0000-4000-8000-000000000017", "kind": "tool", "title": "work", "tool_name": "image_gen", "detail": "small", "output": largeOutput, "image_urls": []any{dataURL}, "complete": true}}}}}
 			largeSaved := payload(send(17, map[string]any{"type": "saveTaskState", "projects": []any{}, "liveSessionIds": []any{}, "sessions": []any{session}}))["sessions"].([]any)
 			if len(largeSaved) != 1 {
 				t.Fatalf("large save: %+v", largeSaved)
@@ -129,6 +129,29 @@ func TestFixtureTaskStateSaveOverWebSocket(t *testing.T) {
 			storedBytes, err := storage.NewBlobStore(root).Read(ref)
 			if err != nil || !bytes.Equal(storedBytes, syntheticBytes) {
 				t.Fatalf("stored synthetic payload differs: %v", err)
+			}
+			windowPayload := payload(send(22, map[string]any{"type": "readTranscriptWindow", "request": map[string]any{"sessionId": fixtureSession, "target": map[string]any{"kind": "latest"}}}))
+			window, ok := windowPayload["window"].(map[string]any)
+			if !ok {
+				t.Fatal("missing transcript window")
+			}
+			foundImage := false
+			for _, entry := range window["entries"].([]any) {
+				data := entry.(map[string]any)["data"].(map[string]any)
+				if data["kind"] != "activity" {
+					continue
+				}
+				activity := data["activity"].(map[string]any)
+				if activity["id"] == "00000000-0000-4000-8000-000000000017" {
+					urls, ok := activity["image_urls"].([]any)
+					if !ok || len(urls) != 1 || urls[0] != ref {
+						t.Fatalf("window did not preserve blob reference: %+v", activity)
+					}
+					foundImage = true
+				}
+			}
+			if !foundImage {
+				t.Fatal("generated image activity missing from transcript window")
 			}
 			db, err := sql.Open("sqlite3", filepath.Join(root, "app.db"))
 			if err != nil {
