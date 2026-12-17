@@ -82,8 +82,9 @@ carry the information the judgment actually needs.
   chain; markers just don't render). The exception is permission review,
   which fails closed: anything but an explicit `clear` escalates to the
   user.
-- Gate the spend on whether the answer can act. Status markers and action
-  predictions evaluate only the selected session and queue the rest;
+- Gate the spend on whether the answer can act. Status markers and turn-based action
+  predictions evaluate only the latest settled turn of the selected idle session
+  when its prompt queue is empty; pending turns coalesce to the latest;
   model handoffs are opt-in (`phase_routing_enabled`, default off) and run
   only before a visible follow-up prompt on an Auto task that started on
   Hard, including legacy planning overrides. Both Medium and Hard must map

@@ -7938,7 +7938,7 @@ impl Waku {
                     );
                 }
             }
-            self.finish_active_turn_with_analytics(
+            let finished = self.finish_active_turn_with_analytics(
                 session_id,
                 TurnStatus::Interrupted,
                 crate::analytics::TurnOutcome::Cancelled,
@@ -7953,6 +7953,9 @@ impl Waku {
             {
                 turn.interruption = Some(waku_protocol::model::TurnInterruption::You);
             }
+            let turn_id = finished.map(|(id, _)| id);
+            self.note_turn_finished_for_status_markers(session_id, turn_id, None, cx);
+            self.note_turn_finished_for_action_predictions(session_id, turn_id, None, cx);
         }
         if has_active_turn {
             self.capture_latest_turn_checkpoint_for(session_id);

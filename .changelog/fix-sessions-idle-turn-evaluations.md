@@ -1,0 +1,1 @@
+- Status markers and suggested actions now wait until the selected task is idle and its follow-up queue is empty.

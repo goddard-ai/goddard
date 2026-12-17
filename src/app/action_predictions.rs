@@ -840,6 +840,11 @@ impl Waku {
         let Some(turn_id) = turn_id else {
             return;
         };
+        if !self.state.sessions.iter().any(|session| {
+            session.id == session_id && session.turns.last().is_some_and(|turn| turn.id == turn_id)
+        }) {
+            return;
+        }
         if !self.state.action_predictions_enabled {
             return;
         }
@@ -852,27 +857,34 @@ impl Waku {
         {
             return;
         }
-        if self.state.selected_session == Some(session_id) {
-            self.request_action_prediction_eval(session_id, turn_id, summary, cx);
-        } else {
-            self.pending_action_prediction_turns
-                .entry(session_id)
-                .or_default()
-                .push((turn_id, summary));
-        }
+        self.pending_action_prediction_turns
+            .insert(session_id, vec![(turn_id, summary)]);
+        self.drain_pending_action_prediction_turns(session_id, cx);
     }
 
-    /// Evaluate every turn that settled while `session_id` was off screen.
-    /// Called when the session becomes the selected one.
+    /// Evaluate the newest pending turn once the selected session is eligible.
     pub(super) fn drain_pending_action_prediction_turns(
         &mut self,
         session_id: Uuid,
         cx: &mut Context<Self>,
     ) {
-        let Some(pending) = self.pending_action_prediction_turns.remove(&session_id) else {
+        let eligible = self.state.selected_session == Some(session_id)
+            && self
+                .pending_action_prediction_turns
+                .get(&session_id)
+                .and_then(|pending| pending.last())
+                .is_some_and(|(turn_id, _)| {
+                    self.state.sessions.iter().any(|session| {
+                        session.id == session_id
+                            && super::status_markers::turn_eval_eligible(session, *turn_id)
+                    })
+                });
+        if !eligible {
             return;
-        };
-        for (turn_id, summary) in pending {
+        }
+        if let Some(mut pending) = self.pending_action_prediction_turns.remove(&session_id)
+            && let Some((turn_id, summary)) = pending.pop()
+        {
             self.request_action_prediction_eval(session_id, turn_id, summary, cx);
         }
     }
@@ -1014,6 +1026,21 @@ impl Waku {
             changed = true;
             match result {
                 Ok(evaluation) => {
+                    if self.state.selected_session != Some(session_id)
+                        || !self.state.sessions.iter().any(|session| {
+                            session.id == session_id
+                                && super::status_markers::turn_eval_eligible(session, turn_id)
+                        })
+                    {
+                        if self.state.sessions.iter().any(|session| {
+                            session.id == session_id
+                                && session.turns.last().is_some_and(|turn| turn.id == turn_id)
+                        }) {
+                            self.pending_action_prediction_turns
+                                .entry(session_id).or_insert_with(|| vec![(turn_id, None)]);
+                        }
+                        continue;
+                    }
                     self.log_prediction(session_id, turn_id, &evaluation, cx);
                 }
                 Err(error) => {

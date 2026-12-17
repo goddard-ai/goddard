@@ -1416,21 +1416,13 @@ impl Waku {
                 if success {
                     self.runtime_auto_resumes.remove(&session_id);
                 }
-                // A natural end is the only finish the status-marker eval
-                // scores; failed and interrupted turns keep their own status.
+                self.note_turn_finished_for_status_markers(
+                    session_id, finished_turn_id, summary.clone(), cx,
+                );
+                self.note_turn_finished_for_action_predictions(
+                    session_id, finished_turn_id, summary.clone(), cx,
+                );
                 if success {
-                    self.note_turn_finished_for_status_markers(
-                        session_id,
-                        finished_turn_id,
-                        summary.clone(),
-                        cx,
-                    );
-                    self.note_turn_finished_for_action_predictions(
-                        session_id,
-                        finished_turn_id,
-                        summary.clone(),
-                        cx,
-                    );
                     self.check_session_title_quality(
                         session_id,
                         finished_turn_id,

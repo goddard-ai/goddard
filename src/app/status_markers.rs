@@ -8,9 +8,8 @@
 //! markers render as chips on the response footer: colored icon and name,
 //! dim confidence percent.
 //!
-//! Evals are spend, so they only run for the session on screen. A turn that
-//! ends while its session is unselected queues behind it and is scored when
-//! that session is next opened. The backend call and the decision-log write
+//! Evaluations run for the latest settled turn of the selected idle session
+//! once its follow-up queue is empty. Off-screen turns coalesce to the newest. The backend call and the decision-log write
 //! stay daemon-side behind `Command::Evaluate`; this file is the app-side
 //! seam, the same shape `routing.rs` takes.
 
@@ -1254,6 +1253,15 @@ fn sidebar_marker(evaluation: &Evaluation) -> Option<SidebarStatusMarker> {
         .min_by_key(|marker| !matches!(marker.tone, MarkerTone::Danger))
 }
 
+pub(super) fn turn_eval_eligible(session: &AgentSession, turn_id: Uuid) -> bool {
+    session.status == SessionStatus::Idle
+        && session.queued_messages.is_empty()
+        && session
+            .turns
+            .last()
+            .is_some_and(|turn| turn.id == turn_id && turn.status != TurnStatus::Running)
+}
+
 impl Waku {
     pub(super) fn session_awaits_continue(&self, session: &AgentSession) -> bool {
         let evaluation = session
@@ -1466,6 +1474,11 @@ impl Waku {
         let Some(turn_id) = turn_id else {
             return;
         };
+        if !self.state.sessions.iter().any(|session| {
+            session.id == session_id && session.turns.last().is_some_and(|turn| turn.id == turn_id)
+        }) {
+            return;
+        }
         if !self.state.status_markers_enabled {
             return;
         }
@@ -1478,27 +1491,34 @@ impl Waku {
         {
             return;
         }
-        if self.state.selected_session == Some(session_id) {
-            self.request_status_marker_eval(session_id, turn_id, summary, cx);
-        } else {
-            self.pending_status_marker_turns
-                .entry(session_id)
-                .or_default()
-                .push((turn_id, summary));
-        }
+        self.pending_status_marker_turns
+            .insert(session_id, vec![(turn_id, summary)]);
+        self.drain_pending_status_marker_turns(session_id, cx);
     }
 
-    /// Evaluate every turn that settled while `session_id` was off screen.
-    /// Called when the session becomes the selected one.
+    /// Evaluate the newest pending turn once the selected session is eligible.
     pub(super) fn drain_pending_status_marker_turns(
         &mut self,
         session_id: Uuid,
         cx: &mut Context<Self>,
     ) {
-        let Some(pending) = self.pending_status_marker_turns.remove(&session_id) else {
+        let eligible = self.state.selected_session == Some(session_id)
+            && self
+                .pending_status_marker_turns
+                .get(&session_id)
+                .and_then(|pending| pending.last())
+                .is_some_and(|(turn_id, _)| {
+                    self.state.sessions.iter().any(|session| {
+                        session.id == session_id
+                            && super::status_markers::turn_eval_eligible(session, *turn_id)
+                    })
+                });
+        if !eligible {
             return;
-        };
-        for (turn_id, summary) in pending {
+        }
+        if let Some(mut pending) = self.pending_status_marker_turns.remove(&session_id)
+            && let Some((turn_id, summary)) = pending.pop()
+        {
             self.request_status_marker_eval(session_id, turn_id, summary, cx);
         }
     }
@@ -1622,6 +1642,16 @@ impl Waku {
                     {
                         // Ownership may have changed while the evaluation
                         // was in flight; employee chats never land markers.
+                        if self.state.selected_session != Some(session.id)
+                            || !turn_eval_eligible(session, turn_id)
+                        {
+                            let session_id = session.id;
+                            if session.turns.last().is_some_and(|turn| turn.id == turn_id) {
+                                self.pending_status_marker_turns
+                                    .entry(session_id).or_insert_with(|| vec![(turn_id, None)]);
+                            }
+                            continue;
+                        }
                         if self.session_is_employee(session) {
                             continue;
                         }
@@ -1665,7 +1695,7 @@ impl Waku {
                             self.turn_status_suggestions.insert(turn_id, actions);
                         }
                     } else {
-                        verdict.missing_check = None;
+                        continue;
                     }
                     self.turn_status_markers.insert(turn_id, verdict);
                 }
@@ -2217,6 +2247,28 @@ mod tests {
                 .map(|(id, probability)| (id.to_string(), *probability))
                 .collect(),
         }
+    }
+
+    #[test]
+    fn turn_evaluation_requires_latest_settled_turn_and_empty_idle_session() {
+        let mut session = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
+        let first = session.begin_turn("first");
+        assert!(!turn_eval_eligible(&session, first));
+        session.finish_active_turn(TurnStatus::Completed);
+        session.status = SessionStatus::Idle;
+        assert!(turn_eval_eligible(&session, first));
+        session.queued_messages.push(QueuedMessage::new("follow up"));
+        assert!(!turn_eval_eligible(&session, first));
+        session.queued_messages.clear();
+        session.status = SessionStatus::Working;
+        assert!(!turn_eval_eligible(&session, first));
+        session.status = SessionStatus::Idle;
+        let second = session.begin_turn("second");
+        assert!(!turn_eval_eligible(&session, first));
+        assert!(!turn_eval_eligible(&session, second));
+        session.finish_active_turn(TurnStatus::Completed);
+        assert!(turn_eval_eligible(&session, second));
+        assert!(!turn_eval_eligible(&session, first));
     }
 
     #[test]

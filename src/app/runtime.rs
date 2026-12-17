@@ -8452,6 +8452,8 @@ impl Waku {
             session.messages.retain(|message| message.id != message_id);
         }
         self.queued_annotations.remove(&message_id);
+        self.drain_pending_status_marker_turns(session_id, cx);
+        self.drain_pending_action_prediction_turns(session_id, cx);
         self.save();
         cx.notify();
     }
@@ -8531,6 +8533,8 @@ impl Waku {
             .unwrap_or_default();
         self.restore_composer_submission(session_id, submission, cx);
         self.focus_queued_message_composer(session_id, window, cx);
+        self.drain_pending_status_marker_turns(session_id, cx);
+        self.drain_pending_action_prediction_turns(session_id, cx);
         self.save();
         cx.notify();
     }
@@ -8640,6 +8644,8 @@ impl Waku {
                     }
                 }
                 waku.drain_queued_message(session_id, cx);
+                waku.drain_pending_status_marker_turns(session_id, cx);
+                waku.drain_pending_action_prediction_turns(session_id, cx);
                 cx.notify();
             });
         })
@@ -10518,6 +10524,10 @@ impl Waku {
             self.refresh_composer_sources(cx);
         }
         self.maybe_refresh_background_work(cx);
+        if let Some(session_id) = self.state.selected_session {
+            self.drain_pending_status_marker_turns(session_id, cx);
+            self.drain_pending_action_prediction_turns(session_id, cx);
+        }
         // A finished turn asks for a checkpoint from a handler with no
         // `Context`; this is where that `git` work leaves the UI thread.
         self.start_pending_checkpoint_captures(cx);
