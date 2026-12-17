@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -120,6 +121,19 @@ func TestAttachmentWireAndDiskMatchRust(t *testing.T) {
 			}
 			sourcePath := filepath.Join(item.from, "attachments", strings.TrimPrefix(ref, "waku-attachment:v2:"))
 			destPath := filepath.Join(item.to, "attachments", strings.TrimPrefix(ref, "waku-attachment:v2:"))
+			if i == 2 && runtime.GOOS != "windows" {
+				archive, err := os.Stat(filepath.Join(sourcePath, "archive", item.a["name"].(string)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				working, err := os.Stat(item.a["path"].(string))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if archive.Mode().Perm()&0222 != 0 || working.Mode().Perm()&0200 == 0 {
+					t.Fatalf("archive or working permissions: archive=%v working=%v", archive.Mode(), working.Mode())
+				}
+			}
 			err = filepath.Walk(sourcePath, func(path string, info os.FileInfo, err error) error {
 				if err != nil {
 					return err
