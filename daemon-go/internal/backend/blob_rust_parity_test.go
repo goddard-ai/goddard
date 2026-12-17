@@ -157,7 +157,7 @@ func TestBlobWireAndDiskMatchRust(t *testing.T) {
 				}
 			}
 		}
-		for i, id := range []string{"00000000-0000-4000-8000-000000000011", "00000000-0000-4000-8000-000000000012", "00000000-0000-4000-8000-000000000013"} {
+		for i, id := range []string{"00000000-0000-4000-8000-000000000011", "00000000-0000-4000-8000-000000000012", "00000000-0000-4000-8000-000000000013", "00000000-0000-4000-8000-000000000014"} {
 			dir := filepath.Join(root, "attachments", id)
 			if err := os.MkdirAll(dir, 0755); err != nil {
 				t.Fatal(err)
@@ -165,14 +165,14 @@ func TestBlobWireAndDiskMatchRust(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, "payload"), []byte("synthetic"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			if i < 2 {
+			if i < 2 || i == 3 {
 				old := time.Now().Add(-2 * time.Hour)
 				if err := os.Chtimes(dir, old, old); err != nil {
 					t.Fatal(err)
 				}
 			}
 		}
-		draft := `{"refs":["waku-blob:aa-live.bin","waku-attachment:v2:00000000-0000-4000-8000-000000000011"]}`
+		draft := `{"refs":["waku-blob:aa-live.bin","waku-attachment:v2:00000000-0000-4000-8000-000000000011","waku-attachment:00000000-0000-4000-8000-000000000014"]}`
 		if err := os.WriteFile(filepath.Join(root, "composer-drafts.json"), []byte(draft), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -190,7 +190,7 @@ func TestBlobWireAndDiskMatchRust(t *testing.T) {
 				t.Fatalf("blob sweep %s %s: %v", root, name, err)
 			}
 		}
-		for i, id := range []string{"00000000-0000-4000-8000-000000000011", "00000000-0000-4000-8000-000000000012", "00000000-0000-4000-8000-000000000013"} {
+		for i, id := range []string{"00000000-0000-4000-8000-000000000011", "00000000-0000-4000-8000-000000000012", "00000000-0000-4000-8000-000000000013", "00000000-0000-4000-8000-000000000014"} {
 			_, err := os.Stat(filepath.Join(root, "attachments", id))
 			if (err == nil) != (i != 1) {
 				t.Fatalf("attachment sweep %s %s: %v", root, id, err)
