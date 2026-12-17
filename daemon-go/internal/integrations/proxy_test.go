@@ -3,6 +3,7 @@ package integrations
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -13,6 +14,44 @@ import (
 	"testing"
 	"time"
 )
+
+func TestProxyUnreachableUpstreamReturnsFramedJSON(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := listener.Addr().String()
+	if err = listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	proxy, err := NewProxy("fixture-token", func(context.Context, string) (*Upstream, error) {
+		return &Upstream{URL: "http://" + address}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(proxy)
+	defer server.Close()
+	req, err := http.NewRequest("POST", server.URL+"/mcp/fixture", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer fixture-token")
+	client := &http.Client{Timeout: 5 * time.Second}
+	response, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result map[string]any
+	if response.StatusCode != http.StatusBadGateway || response.ContentLength != int64(len(body)) || json.Unmarshal(body, &result) != nil || result["error"] == nil {
+		t.Fatalf("unexpected upstream failure: status=%d length=%d body=%q", response.StatusCode, response.ContentLength, body)
+	}
+}
 
 func TestProxyStreamsChunkedSSEOnReusedConnection(t *testing.T) {
 	const event = "data: first\n\n"
