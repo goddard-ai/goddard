@@ -103,6 +103,51 @@ func TestExperimentalConnectionRoundTrip(t *testing.T) {
 	}
 }
 
+func TestExperimentalConnectionDeliversPopulatedQueueEvent(t *testing.T) {
+	hub, err := NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dispatcher := &Dispatcher{Hub: hub, Cache: &ResponseCache{}, Backend: &connectionBackend{hub: hub}}
+	connection := &ExperimentalConnection{Dispatcher: dispatcher, Runtime: NewRuntimeQueues(dispatcher)}
+	server := httptest.NewServer(&Server{ProtocolVersion: 21, PrimaryToken: "secret", Pair: func(context.Context, string) PairDecision { return PairDecision{} }, Handle: connection.Handle})
+	defer server.Close()
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/v1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	const id = "00000000-0000-4000-8000-000000000001"
+	if err = conn.WriteJSON(map[string]any{"type": "hello", "protocolVersion": 21, "token": "secret", "clientId": id}); err != nil {
+		t.Fatal(err)
+	}
+	var hello map[string]any
+	if err = conn.ReadJSON(&hello); err != nil || hello["type"] != "hello" {
+		t.Fatalf("hello: %+v %v", hello, err)
+	}
+	if err = conn.WriteJSON(map[string]any{"type": "request", "requestId": id, "sessionId": id, "runtimeId": id, "command": map[string]any{"type": "getSettings"}}); err != nil {
+		t.Fatal(err)
+	}
+	var barrier map[string]any
+	if err = conn.ReadJSON(&barrier); err != nil || barrier["type"] != "response" {
+		t.Fatalf("subscription barrier: %+v %v", barrier, err)
+	}
+	const payload = `{"messages":[{"id":"00000000-0000-4000-8000-000000000002","content":"parked agent prompt","created_at":1,"source":{"agent":{"sentBy":"00000000-0000-4000-8000-000000000003"}}}]}`
+	hub.BeginRuntime(id, id)
+	hub.Emit(id, id, DriverEvent{Kind: "queuedMessagesChanged", Payload: json.RawMessage(payload)}, true)
+	var message struct {
+		Type  string      `json:"type"`
+		Event DriverEvent `json:"event"`
+	}
+	if err = conn.ReadJSON(&message); err != nil {
+		t.Fatal(err)
+	}
+	if message.Type != "event" || message.Event.Kind != "queuedMessagesChanged" || string(message.Event.Payload) != payload {
+		t.Fatalf("queue event changed: %+v", message)
+	}
+}
+
 func TestExperimentalConnectionReleasesOwnershipAfterTransportLoss(t *testing.T) {
 	hub, err := NewHub()
 	if err != nil {
