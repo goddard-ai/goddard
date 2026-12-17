@@ -90,6 +90,7 @@ func TestAttachmentWireAndDiskMatchRust(t *testing.T) {
 		t.Fatal(err)
 	}
 	commands = append(commands, map[string]any{"type": "importPathAttachment", "path": source})
+	var rustDirectory, goDirectory map[string]any
 	for i, command := range commands {
 		id := fmt.Sprintf("00000000-0000-4000-8000-%012d", 400+i)
 		want, got := send(rust, id, command), send(candidate, id, command)
@@ -98,6 +99,9 @@ func TestAttachmentWireAndDiskMatchRust(t *testing.T) {
 		}
 		wa := want["payload"].(map[string]any)["attachment"].(map[string]any)
 		ga := got["payload"].(map[string]any)["attachment"].(map[string]any)
+		if i == 1 {
+			rustDirectory, goDirectory = wa, ga
+		}
 		if want["payload"].(map[string]any)["type"] != got["payload"].(map[string]any)["type"] || wa["name"] != ga["name"] || wa["isDir"] != ga["isDir"] {
 			t.Fatalf("metadata Rust=%+v Go=%+v", wa, ga)
 		}
@@ -174,6 +178,37 @@ func TestAttachmentWireAndDiskMatchRust(t *testing.T) {
 				out = send(item.c, fmt.Sprintf("00000000-0000-4000-8000-%012d", 700+i), map[string]any{"type": "readAttachment", "reference": ref, "path": path})
 				if out["status"] != "ok" || out["payload"].(map[string]any)["bytes"] != base64.StdEncoding.EncodeToString([]byte("original")) {
 					t.Fatalf("cross-read after removal: %+v", out)
+				}
+			}
+		}
+	}
+	for _, side := range []struct {
+		root      string
+		client    *websocket.Conn
+		directory map[string]any
+	}{{rustRoot, rust, rustDirectory}, {goRoot, candidate, goDirectory}} {
+		for i, name := range []string{"working", "archive"} {
+			legacyID := fmt.Sprintf("00000000-0000-4000-8000-%012d", 800+i)
+			legacyRoot := filepath.Join(side.root, "attachments", legacyID)
+			if err := os.MkdirAll(legacyRoot, 0755); err != nil {
+				t.Fatal(err)
+			}
+			legacyPath := filepath.Join(legacyRoot, name)
+			if err := os.WriteFile(legacyPath, []byte("legacy"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			legacyRef := "waku-attachment:" + legacyID
+			id := func(n int) string { return fmt.Sprintf("00000000-0000-4000-8000-%012d", n+10*i) }
+			out := send(side.client, id(810), map[string]any{"type": "readAttachment", "reference": legacyRef, "path": legacyPath})
+			if out["status"] != "ok" || out["payload"].(map[string]any)["bytes"] != base64.StdEncoding.EncodeToString([]byte("legacy")) {
+				t.Fatalf("legacy %s read: %+v", name, out)
+			}
+			for j, command := range []map[string]any{
+				{"type": "readAttachment", "reference": side.directory["reference"], "path": legacyPath},
+				{"type": "readAttachment", "reference": legacyRef, "path": filepath.Join(side.directory["path"].(string), "nested", "notes.txt")},
+			} {
+				if out := send(side.client, id(811+j), command); out["status"] != "error" {
+					t.Fatalf("cross-reference accepted: %+v", out)
 				}
 			}
 		}
