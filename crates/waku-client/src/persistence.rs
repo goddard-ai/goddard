@@ -6240,6 +6240,49 @@ mod tests {
     }
 
     #[test]
+    fn new_sessions_inherit_model_traits_only_for_the_last_provider() {
+        let mut state = PersistedState::fresh(PathBuf::from("/tmp/project"));
+        state.last_provider = ProviderKind::Grok;
+        state.last_model = Some("grok-code-fast-1".into());
+        state.last_reasoning_effort = Some("high".into());
+        state.last_service_tier = Some("fast".into());
+
+        let remembered = state.new_session(state.projects[0].id, ProviderKind::Grok);
+        let other = state.new_session(state.projects[0].id, ProviderKind::Codex);
+        assert_eq!(remembered.model.as_deref(), Some("grok-code-fast-1"));
+        assert_eq!(remembered.reasoning_effort.as_deref(), Some("high"));
+        assert_eq!(remembered.service_tier.as_deref(), Some("fast"));
+        assert!(other.model.is_none());
+        assert!(other.reasoning_effort.is_none());
+        assert!(other.service_tier.is_none());
+    }
+
+    #[test]
+    fn remembered_model_traits_are_scoped_by_provider_and_model() {
+        let mut state = PersistedState::empty();
+        state.remember_model_traits(
+            ProviderKind::Codex,
+            "gpt-5.6-sol",
+            Some("max".into()),
+            Some("fast".into()),
+            None,
+        );
+
+        assert_eq!(
+            state.model_traits_for(ProviderKind::Claude, "claude-opus-5"),
+            (None, None, None)
+        );
+        assert_eq!(
+            state.model_traits_for(ProviderKind::Codex, "gpt-5.6-terra"),
+            (None, None, None)
+        );
+        assert_eq!(
+            state.model_traits_for(ProviderKind::Codex, "gpt-5.6-sol"),
+            (Some("max".into()), Some("fast".into()), None)
+        );
+    }
+
+    #[test]
     fn partial_app_settings_keep_desktop_defaults() {
         let settings: AppSettings = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
 
