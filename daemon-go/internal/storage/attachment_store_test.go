@@ -9,6 +9,23 @@ import (
 	"testing"
 )
 
+func TestAttachmentImportSizeBoundary(t *testing.T) {
+	const limit = 32 * 1024 * 1024
+	store := NewAttachmentStore(t.TempDir())
+	payload := make([]byte, limit+1)
+	attachment, err := store.Import("boundary.bin", false, []AttachmentEntry{{Data: payload[:limit]}})
+	if err != nil {
+		t.Fatalf("maximum-size attachment rejected: %v", err)
+	}
+	info, err := os.Stat(attachment.Path)
+	if err != nil || info.Size() != limit {
+		t.Fatalf("maximum-size attachment: %v %v", info, err)
+	}
+	if _, err = store.Import("too-large.bin", false, []AttachmentEntry{{Data: payload}}); err == nil {
+		t.Fatal("attachment above maximum size accepted")
+	}
+}
+
 func TestAttachmentSnapshotsPreserveOriginalAndLegacyReads(t *testing.T) {
 	root := t.TempDir()
 	store := NewAttachmentStore(root)
