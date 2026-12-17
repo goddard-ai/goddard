@@ -12,6 +12,41 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+func TestServerHelloReportsBuildCommitAndVersion(t *testing.T) {
+	commit := "abc1234"
+	server := &Server{
+		ProtocolVersion: 21,
+		PrimaryToken:    "secret",
+		Capabilities:    HelloCapabilities{DaemonVersion: "fixture-version", DaemonCommit: &commit},
+		Pair:            func(context.Context, string) PairDecision { return PairDecision{} },
+		Handle: func(_ context.Context, conn *websocket.Conn, _ Admission) {
+			_, _, _ = conn.ReadMessage()
+		},
+	}
+	httpServer := httptest.NewServer(server)
+	defer httpServer.Close()
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(httpServer.URL, "http")+"/v1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if err := conn.WriteJSON(map[string]any{"type": "hello", "protocolVersion": 21, "token": "secret", "clientId": "00000000-0000-4000-8000-000000000001"}); err != nil {
+		t.Fatal(err)
+	}
+	var hello struct {
+		Type          string `json:"type"`
+		DaemonVersion string `json:"daemonVersion"`
+		DaemonCommit  string `json:"daemonCommit"`
+	}
+	if err := conn.ReadJSON(&hello); err != nil {
+		t.Fatal(err)
+	}
+	if hello.Type != "hello" || hello.DaemonVersion != "fixture-version" || hello.DaemonCommit != commit {
+		t.Fatalf("hello: %+v", hello)
+	}
+}
+
 func TestServerAdmissionAndPairing(t *testing.T) {
 	admitted := make(chan Admission, 2)
 	decisions := make(chan string, 1)
