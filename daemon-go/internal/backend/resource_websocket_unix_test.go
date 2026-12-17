@@ -4,6 +4,7 @@ package backend
 
 import (
 	"context"
+	"net"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
@@ -58,14 +59,16 @@ func TestResourceWebSocketRejectsForgedAcquireTask(t *testing.T) {
 	if err := client.ReadJSON(&hello); err != nil || hello.Type != "hello" {
 		t.Fatalf("hello: %+v %v", hello, err)
 	}
-	if err := client.WriteJSON(map[string]any{
-		"type": "request", "requestId": requestID, "sessionId": task, "runtimeId": task,
-		"command": map[string]any{"type": "agentResources", "operation": map[string]any{
-			"action": "acquire", "resources": map[string]any{"native_builds": 1}, "purpose": "test", "holder_pid": 42,
-			"task": "20000000-0000-4000-8000-000000000002",
-		}},
-	}); err != nil {
-		t.Fatal(err)
+	for _, id := range []string{"00000000-0000-0000-0000-000000000000", requestID} {
+		if err := client.WriteJSON(map[string]any{
+			"type": "request", "requestId": id, "sessionId": task, "runtimeId": task,
+			"command": map[string]any{"type": "agentResources", "operation": map[string]any{
+				"action": "acquire", "resources": map[string]any{"native_builds": 1}, "purpose": "test", "holder_pid": 42,
+				"task": "20000000-0000-4000-8000-000000000002",
+			}},
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	var reply struct {
 		Type      string `json:"type"`
@@ -82,5 +85,13 @@ func TestResourceWebSocketRejectsForgedAcquireTask(t *testing.T) {
 	}
 	if reply.Type != "response" || reply.RequestID != requestID || reply.Outcome.Status != "error" || !strings.Contains(reply.Outcome.Error.Message, "unknown field") || !strings.Contains(reply.Outcome.Error.Message, "task") || resolved.Load() {
 		t.Fatalf("forged task reached authority or returned wrong response: %+v", reply)
+	}
+	if err := client.SetReadDeadline(time.Now().Add(200 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := client.ReadMessage(); err == nil {
+		t.Fatal("nil-ID request received an additional response")
+	} else if timeout, ok := err.(net.Error); !ok || !timeout.Timeout() {
+		t.Fatalf("connection closed unexpectedly: %v", err)
 	}
 }
