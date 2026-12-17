@@ -233,11 +233,25 @@ func TestHubTerminalOwnershipAndTargetedEvents(t *testing.T) {
 		t.Fatalf("old owner received event: %+v", event)
 	default:
 	}
-	if !hub.EmitTo("terminal", "runtime", DriverEvent{Kind: "privateIntent", Payload: json.RawMessage(`null`)}, first) {
+	const intent = `{"title":"terminal","cwd":"/tmp","command":null}`
+	if !hub.EmitTo("terminal", "runtime", DriverEvent{Kind: "bossTerminalIntent", Payload: json.RawMessage(intent)}, first) {
 		t.Fatal("target delivery failed")
 	}
-	if event := <-first.Messages; event.Sequence != 4 {
+	if event := <-first.Messages; event.Sequence != 4 || event.Event.Kind != "bossTerminalIntent" || string(event.Event.Payload) != intent {
 		t.Fatalf("target: %+v", event)
+	}
+	select {
+	case event := <-second.Messages:
+		t.Fatalf("targeted event reached another subscriber: %+v", event)
+	default:
+	}
+	if hub.EmitTo("terminal", "stale-runtime", DriverEvent{Kind: "stale"}, first) {
+		t.Fatal("targeted event accepted a stale runtime")
+	}
+	select {
+	case event := <-first.Messages:
+		t.Fatalf("stale runtime reached subscriber: %+v", event)
+	default:
 	}
 	replay, _ := hub.Subscribe(Admission{}, "terminal")
 	select {
