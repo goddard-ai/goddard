@@ -49,6 +49,13 @@ func TestDispatcherScopeAndRetries(t *testing.T) {
 	if err != nil || result.Executed || !strings.Contains(string(result.Outcome), "agent credential") || backend.calls != 1 {
 		t.Fatalf("agent rejection %+v %v", result, err)
 	}
+	// Even a credential request reusing a cached primary request ID must be
+	// rejected before the backend or cached response can reveal anything.
+	request.Command = json.RawMessage(`{"type":"getInferenceCredential","provider":"vercelGateway"}`)
+	result, err = d.Dispatch(context.Background(), request, Admission{AgentTask: "agent"})
+	if err != nil || result.Executed || !result.Respond || !strings.Contains(string(result.Outcome), "agent credential") || backend.calls != 1 {
+		t.Fatalf("scoped credential request was not rejected before dispatch")
+	}
 	request.RequestID = "agent-id"
 	request.Command = json.RawMessage(`{"type":"agentReadSession"}`)
 	result, err = d.Dispatch(context.Background(), request, Admission{AgentTask: "agent"})
