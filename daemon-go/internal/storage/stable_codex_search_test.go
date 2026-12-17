@@ -1,8 +1,11 @@
 package storage
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 )
@@ -19,6 +22,35 @@ func TestCodexSearchTitles(t *testing.T) {
 		if err != nil || activity["title"] != tc.title || activity["title_i18n"].(map[string]any)["key"] != tc.key || (tc.target != "" && activity["display_target"] != tc.target) {
 			t.Fatalf("search: %+v %v", activity, err)
 		}
+	}
+}
+
+func TestCodexUnknownCitationMatchesRust(t *testing.T) {
+	binary := os.Getenv("GODDARD_PROJECTION_ORACLE")
+	if binary == "" {
+		t.Skip("set GODDARD_PROJECTION_ORACLE to the Rust projection oracle")
+	}
+	delta := json.RawMessage(`{"method":"item/agentMessage/delta","params":{"threadId":"thread","turnId":"turn","itemId":"message","delta":"Claim.\ue200cite\ue202turn9search0\ue201 After."}}`)
+	cmd := exec.Command(binary)
+	cmd.Stdin = bytes.NewReader(delta)
+	output, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var events []struct {
+		Kind    string `json:"kind"`
+		Payload string `json:"payload"`
+	}
+	if err = json.Unmarshal(output, &events); err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 || events[0].Kind != "textDelta" || events[0].Payload != "Claim. After." {
+		t.Fatalf("unexpected Rust citation projection: %+v", events)
+	}
+	thread := "thread"
+	projected, err := projectCodexText(delta, &StableProjectionState{CodexThread: &thread})
+	if err != nil || projected.kind != "text" || projected.text != events[0].Payload {
+		t.Fatalf("Go citation projection differs: %+v %v", projected, err)
 	}
 }
 
