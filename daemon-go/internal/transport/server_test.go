@@ -47,6 +47,51 @@ func TestServerHelloReportsBuildCommitAndVersion(t *testing.T) {
 	}
 }
 
+func TestServerPairingDeclineDoesNotReturnToken(t *testing.T) {
+	decision := make(chan struct{})
+	defer close(decision)
+	server := &Server{
+		ProtocolVersion: 21,
+		Pair: func(ctx context.Context, name string) PairDecision {
+			if name != "phone" {
+				t.Errorf("unexpected device name: %q", name)
+			}
+			select {
+			case <-decision:
+			case <-ctx.Done():
+			}
+			return PairDecision{Granted: false, Token: "must-not-leak", DeclineMessage: "declined"}
+		},
+		Handle: func(context.Context, *websocket.Conn, Admission) {},
+	}
+	httpServer := httptest.NewServer(server)
+	defer httpServer.Close()
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(httpServer.URL, "http")+"/v1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if err := conn.WriteJSON(map[string]any{"type": "pairRequest", "protocolVersion": 21, "deviceName": "phone"}); err != nil {
+		t.Fatal(err)
+	}
+	var pending map[string]any
+	if err := conn.ReadJSON(&pending); err != nil || pending["type"] != "pairPending" {
+		t.Fatalf("pending: %+v %v", pending, err)
+	}
+	decision <- struct{}{}
+	var declined map[string]any
+	if err := conn.ReadJSON(&declined); err != nil {
+		t.Fatal(err)
+	}
+	if declined["type"] != "pairDeclined" || declined["message"] != "declined" {
+		t.Fatalf("declined: %+v", declined)
+	}
+	if _, ok := declined["token"]; ok {
+		t.Fatal("declined pairing returned a token")
+	}
+}
+
 func TestServerAdmissionAndPairing(t *testing.T) {
 	admitted := make(chan Admission, 2)
 	decisions := make(chan string, 1)
