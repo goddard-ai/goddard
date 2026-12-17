@@ -155,25 +155,35 @@ func TestServerRepliesToClosingHandshake(t *testing.T) {
 		},
 	})
 	defer server.Close()
-	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/v1", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-	if err = conn.WriteJSON(map[string]any{"type": "hello", "protocolVersion": 21, "token": "secret", "clientId": "00000000-0000-4000-8000-000000000001"}); err != nil {
-		t.Fatal(err)
-	}
-	var hello map[string]any
-	if err = conn.ReadJSON(&hello); err != nil || hello["type"] != "hello" {
-		t.Fatalf("hello failed: %v", err)
-	}
-	if err = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	_, _, err = conn.ReadMessage()
-	var closeError *websocket.CloseError
-	if !errors.As(err, &closeError) || closeError.Code != websocket.CloseNormalClosure {
-		t.Fatalf("expected normal closing reply, got %v", err)
+	for _, tc := range []struct {
+		name string
+		code int
+	}{
+		{"normal status", websocket.CloseNormalClosure},
+		{"empty payload", websocket.CloseNoStatusReceived},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/v1", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+			if err = conn.WriteJSON(map[string]any{"type": "hello", "protocolVersion": 21, "token": "secret", "clientId": "00000000-0000-4000-8000-000000000001"}); err != nil {
+				t.Fatal(err)
+			}
+			var hello map[string]any
+			if err = conn.ReadJSON(&hello); err != nil || hello["type"] != "hello" {
+				t.Fatalf("hello failed: %v", err)
+			}
+			if err = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(tc.code, ""), time.Now().Add(time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			_, _, err = conn.ReadMessage()
+			var closeError *websocket.CloseError
+			if !errors.As(err, &closeError) || closeError.Code != tc.code {
+				t.Fatalf("expected closing reply with code %d, got %v", tc.code, err)
+			}
+		})
 	}
 }
