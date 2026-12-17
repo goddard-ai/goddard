@@ -1,0 +1,1 @@
+- Long Codex tasks can reopen after an interrupted turn without downloading the entire transcript.

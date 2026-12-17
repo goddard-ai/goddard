@@ -1,4 +1,5 @@
 use super::*;
+use waku_protocol::transcript::TranscriptWindow;
 
 const SESSION_NAVIGATION_WAIT: Duration = Duration::from_millis(100);
 
@@ -82,6 +83,61 @@ impl SessionHydrations {
             .chain(self.queued.iter())
             .chain(self.retrying.iter())
     }
+}
+
+type OpenPage = (
+    AgentSession,
+    Option<usize>,
+    super::transcript_window::TranscriptViewState,
+);
+
+pub(super) fn open_transcript_page(
+    session_id: Uuid,
+    anchored: Option<anyhow::Result<TranscriptWindow>>,
+    latest: impl FnOnce() -> anyhow::Result<TranscriptWindow>,
+) -> std::io::Result<Option<OpenPage>> {
+    let usable = |page: &TranscriptWindow| {
+        !page.entries.is_empty()
+            && page
+                .session_header
+                .as_ref()
+                .is_some_and(|s| s.id == session_id)
+    };
+    let mut page = match anchored {
+        Some(Ok(page)) if usable(&page) => page,
+        fallback => {
+            match fallback {
+                Some(Err(error)) => {
+                    eprintln!("transcript anchor read failed for {session_id}: {error}")
+                }
+                Some(Ok(_)) => eprintln!("unusable transcript anchor page for {session_id}"),
+                None => {}
+            }
+            latest().map_err(std::io::Error::other)?
+        }
+    };
+    // Empty or unindexed tasks still need the legacy detail lookup.
+    if page.entries.is_empty() && page.entry_count == 0 {
+        eprintln!("empty transcript index for {session_id}, falling back to HydrateSession");
+        return Ok(None);
+    }
+    if !usable(&page) {
+        return Err(std::io::Error::other("invalid transcript page"));
+    }
+    let mut session = *page.session_header.take().expect("validated page header");
+    let view = super::transcript_window::materialize_session(&mut session, &page);
+    session.migrate_legacy_state();
+    // A checkpoint is keyed by the absolute turn count. Keep the view so
+    // the partial transcript can never be saved as a full replacement.
+    let interrupted = if page.has_more_after {
+        None
+    } else {
+        settle_idle_session_detail(&mut session)
+    };
+    if interrupted.is_some() {
+        eprintln!("settled interrupted turn for {session_id} from transcript page");
+    }
+    Ok(Some((session, interrupted, view)))
 }
 
 pub(super) fn settle_idle_session_detail(session: &mut AgentSession) -> Option<usize> {
@@ -1256,34 +1312,20 @@ impl Waku {
                 let result = cx
                     .background_executor()
                     .spawn(async move {
-                        let window = windowed.then(|| match anchor {
-                            Some(entry_id) => super::transcript_preload::read_window_around_entry(
-                                &client, session_id, entry_id,
-                            )
-                            .or_else(|_| {
-                                super::transcript_preload::read_latest_window(
-                                    &client, session_id, None,
+                        if windowed {
+                            let anchored = anchor.map(|entry_id| {
+                                super::transcript_preload::read_window_around_entry(
+                                    &client, session_id, entry_id,
                                 )
-                            }),
-                            None => super::transcript_preload::read_latest_window(
-                                &client, session_id, cached,
-                            ),
-                        });
-                        if let Some(Ok(mut window)) = window
-                            && let Some(header) = window.session_header.take()
-                            && header.id == session_id
-                            && !window.entries.is_empty()
-                        {
-                            let mut session = *header;
-                            let view = super::transcript_window::materialize_session(
-                                &mut session,
-                                &window,
-                            );
-                            session.migrate_legacy_state();
-                            // Recovering an orphaned turn can write a checkpoint
-                            // and change history. Use full detail for that repair.
-                            if settle_idle_session_detail(&mut session).is_none() {
-                                return Ok((session, None, Some(view)));
+                            });
+                            if let Some((session, interrupted, view)) =
+                                open_transcript_page(session_id, anchored, || {
+                                    super::transcript_preload::read_latest_window(
+                                        &client, session_id, cached,
+                                    )
+                                })?
+                            {
+                                return Ok((session, interrupted, Some(view)));
                             }
                         }
                         let mut session =

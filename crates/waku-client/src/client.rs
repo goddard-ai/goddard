@@ -1238,6 +1238,10 @@ fn run_client(
             Ok(_) => {}
             Err(tungstenite::Error::Io(error)) if retryable_io(&error) => {}
             Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => break,
+            Err(tungstenite::Error::Capacity(error)) => {
+                eprintln!("daemon WebSocket capacity exceeded: {error}");
+                break;
+            }
             Err(_) => break,
         }
     }

@@ -1567,6 +1567,51 @@ mod tests {
         }
     }
 
+    #[test]
+    fn open_long_transcript_keeps_interrupted_tail_paged() {
+        let mut header = session();
+        let id = header.id;
+        header.begin_turn("partial");
+        let mut turn = header.turns.pop().unwrap();
+        turn.turn_count = 1034;
+        header.status = SessionStatus::Idle;
+        let mut tail = window(
+            id,
+            vec![message_entry(20432, "partial", 3544)],
+            3544,
+            true,
+            false,
+        );
+        tail.turns.push(turn);
+        tail.session_header = Some(Box::new(header));
+        tail.entry_count = 20432;
+        for anchor in [None, Some(Err(anyhow::anyhow!("missing anchor")))] {
+            let (loaded, interrupted, view) =
+                super::super::sessions::open_transcript_page(id, anchor, || Ok(tail.clone()))
+                    .unwrap()
+                    .unwrap();
+            assert_eq!(interrupted, Some(1034));
+            assert_eq!(loaded.turns[0].status, TurnStatus::Interrupted);
+            assert!(view.has_more_before);
+        }
+        // A failed page read must enter the retry path, never legacy hydration.
+        assert!(
+            super::super::sessions::open_transcript_page(id, None, || {
+                anyhow::bail!("temporarily unavailable")
+            })
+            .is_err()
+        );
+        tail.has_more_after = true;
+        let (_, interrupted, view) =
+            super::super::sessions::open_transcript_page(id, Some(Ok(tail)), || {
+                panic!("unexpected tail read")
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(interrupted, None);
+        assert!(view.has_more_after);
+    }
+
     fn session() -> AgentSession {
         AgentSession::new(Uuid::new_v4(), ProviderKind::Codex)
     }
