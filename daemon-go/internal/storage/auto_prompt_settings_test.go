@@ -70,6 +70,24 @@ func TestAutoPromptRefreshOnlyUntouchedShippedVersions(t *testing.T) {
 	if RefreshUntouchedAutoPromptRules(edited) || !reflect.DeepEqual(edited, before) {
 		t.Fatal("customized first rule or later duplicate was changed")
 	}
+	thresholdEdited := DefaultAutoPromptRules()[0]
+	thresholdEdited.Enabled = true
+	thresholdEdited.Threshold = autoPromptNumber(0.9)
+	custom := DefaultAutoPromptRules()[0]
+	custom.ID = "00000000-0000-0000-0000-000000000001"
+	custom.Enabled = true
+	rules := []AutoPromptRule{thresholdEdited, custom}
+	beforeJSON, err := json.Marshal(rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if RefreshUntouchedAutoPromptRules(rules) {
+		t.Fatal("threshold-edited or custom rule was refreshed")
+	}
+	afterJSON, err := json.Marshal(rules)
+	if err != nil || string(afterJSON) != string(beforeJSON) {
+		t.Fatalf("threshold-edited or custom rule changed: %s %v", afterJSON, err)
+	}
 	if RefreshUntouchedAutoPromptRules([]AutoPromptRule{}) {
 		t.Fatal("empty rule list changed")
 	}
