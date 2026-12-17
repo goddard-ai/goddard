@@ -137,7 +137,20 @@ fn desktop_preferences_and_state_remain_separate_files() {
         _ => None,
     });
     let fixture = StoreFixture::new(&local);
+    assert!(!fixture.store.app_settings_path.exists());
+    assert!(!fixture.store.app_state_path.exists());
     let mut state = fixture.store.load().unwrap();
+    let initial_settings: serde_json::Value =
+        serde_json::from_slice(&fs::read(&fixture.store.app_settings_path).unwrap()).unwrap();
+    let initial_state: serde_json::Value =
+        serde_json::from_slice(&fs::read(&fixture.store.app_state_path).unwrap()).unwrap();
+    assert_eq!(initial_settings["analytics_enabled"], true);
+    assert!(initial_settings.get("analytics_id").is_none());
+    assert_eq!(
+        initial_state["analytics_id"],
+        state.analytics_id.to_string()
+    );
+    assert!(initial_state.get("analytics_enabled").is_none());
     state.theme.mode = waku_protocol::theme::ThemeMode::Light;
     state.language = AppLanguage::SimplifiedChinese;
     state.sidebar_width = 301.0;
