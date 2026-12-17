@@ -3,7 +3,9 @@ package integrations
 import (
 	"bufio"
 	"context"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,6 +13,50 @@ import (
 	"testing"
 	"time"
 )
+
+func TestProxyStreamsChunkedSSEOnReusedConnection(t *testing.T) {
+	const event = "data: first\n\n"
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, event)
+		w.(http.Flusher).Flush()
+	}))
+	defer upstream.Close()
+	proxy, err := NewProxy("fixture-token", func(context.Context, string) (*Upstream, error) {
+		return &Upstream{URL: upstream.URL}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(proxy)
+	defer server.Close()
+	conn, err := net.DialTimeout("tcp", server.Listener.Addr().String(), 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	reader := bufio.NewReader(conn)
+	for i := 0; i < 2; i++ {
+		if _, err := fmt.Fprintf(conn, "POST /mcp/fixture HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer fixture-token\r\nContent-Length: 2\r\n\r\n{}"); err != nil {
+			t.Fatal(err)
+		}
+		response, err := http.ReadResponse(reader, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		if err != nil || response.StatusCode != 200 || len(response.TransferEncoding) != 1 || response.TransferEncoding[0] != "chunked" || string(body) != event {
+			t.Fatalf("response %d: status=%d encoding=%v body=%q err=%v", i, response.StatusCode, response.TransferEncoding, body, err)
+		}
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("upstream received %d requests", calls.Load())
+	}
+}
 
 func TestProxyGrantsAndCredentialBoundary(t *testing.T) {
 	var calls atomic.Int32
