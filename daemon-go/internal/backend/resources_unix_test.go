@@ -148,6 +148,41 @@ func TestResourceBackendRejectsUnauthorizedRequests(t *testing.T) {
 	}
 }
 
+func TestResourceStatusCommandReturnsWirePayload(t *testing.T) {
+	const task = "10000000-0000-4000-8000-000000000001"
+	broker, err := resourcebroker.New(filepath.Join(t.TempDir(), "broker"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := resourcebroker.NewTurnOwner(task, broker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &ResourcesBackend{IsBoss: func(string) bool { return false }, Resolve: func(context.Context, string, string) (*resourcebroker.TurnOwner, uint32, func(context.Context, string) (string, error), func(), error) {
+		return owner, 0, nil, func() {}, nil
+	}}
+	req := transport.Request{Command: json.RawMessage(`{"type":"agentResources","operation":{"action":"status","id":null}}`)}
+	raw, err := b.Handle(context.Background(), req, task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var response struct {
+		Status  string `json:"status"`
+		Payload struct {
+			Type   string `json:"type"`
+			Status struct {
+				Reservations []json.RawMessage `json:"reservations"`
+			} `json:"status"`
+		} `json:"payload"`
+	}
+	if err := json.Unmarshal(raw, &response); err != nil {
+		t.Fatal(err)
+	}
+	if response.Status != "ok" || response.Payload.Type != "agentResources" || response.Payload.Status.Reservations == nil || len(response.Payload.Status.Reservations) != 0 {
+		t.Fatalf("unexpected resource status response: %s", raw)
+	}
+}
+
 func TestResourceBackendReanchorsUnscopedLease(t *testing.T) {
 	const task = "10000000-0000-4000-8000-000000000001"
 	broker, err := resourcebroker.New(filepath.Join(t.TempDir(), "broker"))
