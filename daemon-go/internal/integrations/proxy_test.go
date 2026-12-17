@@ -17,11 +17,16 @@ import (
 func TestProxyStreamsChunkedSSEOnReusedConnection(t *testing.T) {
 	const event = "data: first\n\n"
 	var calls atomic.Int32
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	release := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = io.WriteString(w, event)
 		w.(http.Flusher).Flush()
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
 	}))
 	defer upstream.Close()
 	proxy, err := NewProxy("fixture-token", func(context.Context, string) (*Upstream, error) {
@@ -66,10 +71,20 @@ func TestProxyStreamsChunkedSSEOnReusedConnection(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		body, err := io.ReadAll(response.Body)
+		body := make([]byte, len(event))
+		_, err = io.ReadFull(response.Body, body)
+		if err != nil || string(body) != event {
+			t.Fatalf("response %d did not stream before upstream completion: %q %v", i, body, err)
+		}
+		select {
+		case release <- struct{}{}:
+		case <-time.After(3 * time.Second):
+			t.Fatal("upstream did not await release")
+		}
+		rest, err := io.ReadAll(response.Body)
 		_ = response.Body.Close()
-		if err != nil || response.StatusCode != 200 || len(response.TransferEncoding) != 1 || response.TransferEncoding[0] != "chunked" || string(body) != event {
-			t.Fatalf("response %d: status=%d encoding=%v body=%q err=%v", i, response.StatusCode, response.TransferEncoding, body, err)
+		if err != nil || len(rest) != 0 || response.StatusCode != 200 || len(response.TransferEncoding) != 1 || response.TransferEncoding[0] != "chunked" {
+			t.Fatalf("response %d: status=%d encoding=%v remaining=%q err=%v", i, response.StatusCode, response.TransferEncoding, rest, err)
 		}
 	}
 	if calls.Load() != 2 {
