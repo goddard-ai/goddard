@@ -6240,6 +6240,21 @@ mod tests {
     }
 
     #[test]
+    fn partial_app_settings_keep_desktop_defaults() {
+        let settings: AppSettings = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
+
+        assert_eq!(
+            settings.theme,
+            ThemeSettings {
+                mode: waku_protocol::theme::ThemeMode::Dark,
+                ..ThemeSettings::default()
+            }
+        );
+        assert_eq!(settings.language, AppLanguage::System);
+        assert!(settings.analytics_enabled);
+    }
+
+    #[test]
     fn default_workspace_defaults_to_last_used_and_persists_as_an_app_preference() {
         let defaults: AppSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(defaults.default_workspace, DefaultWorkspace::LastUsed);
