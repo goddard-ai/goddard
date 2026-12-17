@@ -676,3 +676,54 @@ fn transcript_search_reports_partial_total_and_disconnected_host_failures() {
     let settled = rx.iter().last().unwrap();
     assert_eq!((settled.pending, settled.failed, settled.total), (0, 1, 1));
 }
+
+#[test]
+fn legacy_desktop_selection_backfills_from_selected_session() {
+    let project = Project::from_path(PathBuf::from("/fixture"));
+    let mut session = AgentSession::new(project.id, ProviderKind::Codex);
+    session.begin_turn("Started");
+    session.finish_active_turn(waku_protocol::model::TurnStatus::Completed);
+    session.model = Some("gpt-5.6-luna".into());
+    session.reasoning_effort = Some("xhigh".into());
+    session.service_tier = Some("fast".into());
+    let selected = session.id;
+    let stored_project = project.clone();
+    let stored_session = session.clone();
+    let local = DaemonFixture::with_handler(move |command| match command {
+        Command::LoadTaskState => Some(ResponsePayload::TaskState {
+            projects: vec![stored_project.clone()],
+            sessions: vec![stored_session.list_projection()],
+            default_cwd: PathBuf::from("/fixture"),
+            projectless_root: None,
+        }),
+        Command::HydrateSession { session_id } if *session_id == selected => {
+            Some(ResponsePayload::Session {
+                session: Some(stored_session.clone()),
+            })
+        }
+        _ => None,
+    });
+    let fixture = StoreFixture::new(&local);
+    let mut original = PersistedState::empty();
+    original.selected_project = Some(project.id);
+    original.selected_session = Some(selected);
+    original.projects.push(project);
+    original.sessions.push(session);
+    let mut old_state = serde_json::to_value(original.app_state()).unwrap();
+    for key in ["last_model", "last_reasoning_effort", "last_service_tier"] {
+        old_state.as_object_mut().unwrap().remove(key);
+    }
+    fs::create_dir_all(&fixture.root).unwrap();
+    fs::write(
+        &fixture.store.app_state_path,
+        serde_json::to_vec(&old_state).unwrap(),
+    )
+    .unwrap();
+
+    let mut restored = fixture.store.load().unwrap();
+    fixture.store.hydrate(&mut restored.sessions[0]).unwrap();
+    restored.backfill_remembered_selection();
+    assert_eq!(restored.last_model.as_deref(), Some("gpt-5.6-luna"));
+    assert_eq!(restored.last_reasoning_effort.as_deref(), Some("xhigh"));
+    assert_eq!(restored.last_service_tier.as_deref(), Some("fast"));
+}
