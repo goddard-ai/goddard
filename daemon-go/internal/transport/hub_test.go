@@ -41,6 +41,43 @@ func TestHubDeliversAndReplaysEmptyQueuedMessages(t *testing.T) {
 	}
 }
 
+func TestHubSessionFilterIsolatesReplayAndLiveEvents(t *testing.T) {
+	hub, err := NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const a, b, runtime = "session-a", "session-b", "runtime"
+	hub.BeginRuntime(a, runtime)
+	hub.BeginRuntime(b, runtime)
+	hub.Emit(a, runtime, DriverEvent{Kind: "textDelta", Payload: json.RawMessage(`1`)}, true)
+	hub.Emit(b, runtime, DriverEvent{Kind: "textDelta", Payload: json.RawMessage(`1`)}, true)
+	stream, err := hub.Subscribe(Admission{}, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hub.Unsubscribe(stream)
+	check := func(sequence uint64) {
+		t.Helper()
+		select {
+		case got := <-stream.Messages:
+			if got.SessionID != a || got.Sequence != sequence {
+				t.Fatalf("unexpected filtered event: %+v", got)
+			}
+		default:
+			t.Fatal("expected filtered event")
+		}
+		select {
+		case got := <-stream.Messages:
+			t.Fatalf("unexpected additional event: %+v", got)
+		default:
+		}
+	}
+	check(1)
+	hub.Emit(b, runtime, DriverEvent{Kind: "textDelta", Payload: json.RawMessage(`2`)}, true)
+	hub.Emit(a, runtime, DriverEvent{Kind: "textDelta", Payload: json.RawMessage(`2`)}, true)
+	check(2)
+}
+
 func TestHubReplayAndRuntimeReplacement(t *testing.T) {
 	hub, err := NewHub()
 	if err != nil {
