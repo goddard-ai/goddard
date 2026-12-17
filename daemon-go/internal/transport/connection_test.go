@@ -207,6 +207,34 @@ func TestExperimentalConnectionDeliversPopulatedQueueEvent(t *testing.T) {
 		if err != nil || strings.TrimSpace(string(output)) != "ready" {
 			t.Fatalf("Rust client could not resume after cursor: %q %v", output, err)
 		}
+	} else {
+		hub.Emit(id, id, event, true)
+	}
+	raw, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/v1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	_ = raw.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if err = raw.WriteJSON(map[string]any{"type": "hello", "protocolVersion": 21, "token": "secret", "clientId": id,
+		"resumeFrom": []any{map[string]any{"sessionId": id, "runtimeId": id, "epoch": hub.epoch, "sequence": 1}}}); err != nil {
+		t.Fatal(err)
+	}
+	var rawHello map[string]any
+	if err = raw.ReadJSON(&rawHello); err != nil || rawHello["type"] != "hello" {
+		t.Fatalf("resume hello: %+v %v", rawHello, err)
+	}
+	var replay struct {
+		Type     string      `json:"type"`
+		Sequence uint64      `json:"sequence"`
+		Event    DriverEvent `json:"event"`
+	}
+	if err = raw.ReadJSON(&replay); err != nil || replay.Type != "event" || replay.Sequence != 2 || replay.Event.Kind != event.Kind || string(replay.Event.Payload) != string(event.Payload) {
+		t.Fatalf("raw replay: %+v %v", replay, err)
+	}
+	_ = raw.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+	if err = raw.ReadJSON(&replay); err == nil || !os.IsTimeout(err) {
+		t.Fatalf("unexpected extra replay or read failure: %+v %v", replay, err)
 	}
 }
 
