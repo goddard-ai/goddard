@@ -617,6 +617,17 @@ mod tests {
             panic!("an empty snapshot failed its wire round trip");
         };
         assert!(messages.is_empty());
+
+        let fixture = include_str!("../tests/fixtures/queued-agent-event.json");
+        let expected: serde_json::Value = serde_json::from_str(fixture).unwrap();
+        let wire: WireDriverEvent = serde_json::from_str(fixture).unwrap();
+        let DriverEvent::QueuedMessagesChanged { messages } = event_from_wire(wire).unwrap() else {
+            panic!("the shared queue event failed to decode");
+        };
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].content, "parked agent prompt");
+        let restored = event_to_wire(DriverEvent::QueuedMessagesChanged { messages }).unwrap();
+        assert_eq!(serde_json::to_value(restored).unwrap(), expected);
     }
 
     #[test]

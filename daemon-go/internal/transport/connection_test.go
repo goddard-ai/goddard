@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -133,9 +135,16 @@ func TestExperimentalConnectionDeliversPopulatedQueueEvent(t *testing.T) {
 	if err = conn.ReadJSON(&barrier); err != nil || barrier["type"] != "response" {
 		t.Fatalf("subscription barrier: %+v %v", barrier, err)
 	}
-	const payload = `{"messages":[{"id":"00000000-0000-4000-8000-000000000002","content":"parked agent prompt","created_at":1,"source":{"agent":{"sentBy":"00000000-0000-4000-8000-000000000003"}}}]}`
+	fixture, err := os.ReadFile(filepath.Join("..", "..", "..", "crates", "waku-protocol", "tests", "fixtures", "queued-agent-event.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var event DriverEvent
+	if err = json.Unmarshal(fixture, &event); err != nil {
+		t.Fatal(err)
+	}
 	hub.BeginRuntime(id, id)
-	hub.Emit(id, id, DriverEvent{Kind: "queuedMessagesChanged", Payload: json.RawMessage(payload)}, true)
+	hub.Emit(id, id, event, true)
 	var message struct {
 		Type  string      `json:"type"`
 		Event DriverEvent `json:"event"`
@@ -143,7 +152,7 @@ func TestExperimentalConnectionDeliversPopulatedQueueEvent(t *testing.T) {
 	if err = conn.ReadJSON(&message); err != nil {
 		t.Fatal(err)
 	}
-	if message.Type != "event" || message.Event.Kind != "queuedMessagesChanged" || string(message.Event.Payload) != payload {
+	if message.Type != "event" || message.Event.Kind != event.Kind || string(message.Event.Payload) != string(event.Payload) {
 		t.Fatalf("queue event changed: %+v", message)
 	}
 }
