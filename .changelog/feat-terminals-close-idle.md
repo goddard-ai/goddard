@@ -1,0 +1,1 @@
+- Close idle terminals across projects from the command palette, while leaving terminals with a running command open.

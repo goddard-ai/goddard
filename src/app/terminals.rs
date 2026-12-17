@@ -3407,6 +3407,59 @@ impl Waku {
         Some(pinned)
     }
 
+    pub(super) fn request_close_idle_terminals(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ids: Vec<_> = self
+            .right_panel_terminals
+            .iter()
+            .filter_map(|(id, terminal)| (!terminal.read(cx).command_running()).then_some(*id))
+            .collect();
+        if ids.is_empty() {
+            self.show_toast(tr!("terminal.no_idle_terminals"));
+            return;
+        }
+        let message = tr!("terminal.close_idle_confirm", count = ids.len());
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            &message,
+            Some(&tr!("terminal.close_idle_detail")),
+            &[
+                gpui::PromptButton::cancel(tr!("common.cancel")),
+                gpui::PromptButton::ok(tr!("terminal.close_idle_action")),
+            ],
+            cx,
+        );
+        cx.spawn(async move |waku, cx| {
+            if answer.await.ok().map(prompt_answer_index) != Some(1) {
+                return;
+            }
+            let _ = waku.update(cx, |waku, cx| {
+                let total = ids.len();
+                let mut closed = 0;
+                for id in ids {
+                    if waku
+                        .right_panel_terminals
+                        .get(&id)
+                        .is_some_and(|terminal| !terminal.read(cx).command_running())
+                    {
+                        waku.close_terminal_pane(id, cx);
+                        closed += 1;
+                    }
+                }
+                waku.show_toast(tr!(
+                    "terminal.closed_idle_count",
+                    count = closed,
+                    skipped = total - closed
+                ));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Close a terminal wherever it lives — the active session's tab
     /// strip, a background session's stored surfaces, or the global list.
     /// An anchor takes its whole group down; a pane's own close is a

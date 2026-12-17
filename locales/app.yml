@@ -172,6 +172,18 @@ command_palette.new_task_in:
   en: New task in…
 command_palette.new_terminal_in:
   en: New terminal in…
+command_palette.close_idle_terminals:
+  en: Close idle terminals
+terminal.no_idle_terminals:
+  en: No idle terminals to close.
+terminal.close_idle_confirm:
+  en: Close %{count} idle terminal(s)?
+terminal.close_idle_detail:
+  en: Terminal contents will be lost, and any background jobs may be stopped. Terminals reporting a running command will be left open.
+terminal.close_idle_action:
+  en: Close terminals
+terminal.closed_idle_count:
+  en: Closed %{count} idle terminal(s); skipped %{skipped}.
 command_palette.new_task_in_placeholder:
   en: Search directories to create a new task in…
 command_palette.directories:

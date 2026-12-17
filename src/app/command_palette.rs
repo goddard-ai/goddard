@@ -228,6 +228,7 @@ enum PaletteAction {
     /// "New terminal in…" — the project picker; the pick floats a fresh
     /// terminal rooted at the project.
     NewTerminalIn,
+    CloseIdleTerminals,
     SplitTerminalRight,
     SplitTerminalDown,
     NavigateTerminal(Uuid, terminals::TerminalCheckoutTarget),
@@ -2879,6 +2880,15 @@ impl Waku {
                 None,
                 PaletteAction::NewTerminalIn,
                 "new terminal in project directory shell console floating",
+                next(),
+            ),
+            CommandPaletteItem::command(
+                PaletteSection::Commands,
+                tr!("command_palette.close_idle_terminals"),
+                "icons/terminal-square.svg",
+                None,
+                PaletteAction::CloseIdleTerminals,
+                "close idle terminals shell console cleanup",
                 next(),
             ),
             CommandPaletteItem::command(
@@ -6650,6 +6660,9 @@ impl Waku {
                 if !self.open_terminal_project_switcher(window, cx) {
                     self.new_terminal_action(&NewTerminal, window, cx);
                 }
+            }
+            PaletteAction::CloseIdleTerminals => {
+                self.request_close_idle_terminals(window, cx);
             }
             PaletteAction::NavigateTerminal(id, target) => {
                 self.navigate_terminal_checkout(id, target, cx);
