@@ -43,6 +43,25 @@ func TestProxyStreamsChunkedSSEOnReusedConnection(t *testing.T) {
 		if _, err := fmt.Fprintf(conn, "POST /mcp/fixture HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer fixture-token\r\nContent-Length: 2\r\n\r\n{}"); err != nil {
 			t.Fatal(err)
 		}
+		var head strings.Builder
+		transferHeaders := 0
+		for {
+			line, err := reader.ReadString('\n')
+			if err != nil {
+				t.Fatal(err)
+			}
+			head.WriteString(line)
+			if name, _, ok := strings.Cut(line, ":"); ok && strings.EqualFold(name, "transfer-encoding") {
+				transferHeaders++
+			}
+			if line == "\r\n" {
+				break
+			}
+		}
+		if transferHeaders != 1 {
+			t.Fatalf("response %d has %d transfer-encoding headers: %s", i, transferHeaders, head.String())
+		}
+		reader = bufio.NewReader(io.MultiReader(strings.NewReader(head.String()), reader))
 		response, err := http.ReadResponse(reader, nil)
 		if err != nil {
 			t.Fatal(err)
