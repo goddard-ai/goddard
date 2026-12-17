@@ -155,7 +155,8 @@ func TestAttachmentWireAndDiskMatchRust(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			path := filepath.Join(item.to, relative)
+			workingPath := filepath.Join(item.to, relative)
+			path := workingPath
 			if item.a["isDir"] == true {
 				path = filepath.Join(path, "nested", "notes.txt")
 			}
@@ -166,11 +167,11 @@ func TestAttachmentWireAndDiskMatchRust(t *testing.T) {
 			if out["status"] != "ok" || out["payload"].(map[string]any)["bytes"] != base64.StdEncoding.EncodeToString([]byte("original")) {
 				t.Fatalf("cross-read: %+v", out)
 			}
-			if i == 2 {
-				if err := os.Remove(path); err != nil {
+			if i == 1 || i == 2 {
+				if err := os.RemoveAll(workingPath); err != nil {
 					t.Fatal(err)
 				}
-				out = send(item.c, "00000000-0000-4000-8000-000000000702", map[string]any{"type": "readAttachment", "reference": ref, "path": path})
+				out = send(item.c, fmt.Sprintf("00000000-0000-4000-8000-%012d", 700+i), map[string]any{"type": "readAttachment", "reference": ref, "path": path})
 				if out["status"] != "ok" || out["payload"].(map[string]any)["bytes"] != base64.StdEncoding.EncodeToString([]byte("original")) {
 					t.Fatalf("cross-read after removal: %+v", out)
 				}
