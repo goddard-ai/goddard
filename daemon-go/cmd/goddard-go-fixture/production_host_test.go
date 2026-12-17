@@ -24,6 +24,8 @@ func TestFixtureProcessWithProductionCodexHost(t *testing.T) {
 	if hostBinary == "" {
 		t.Skip("set GODDARD_RUNTIME_HOST_BINARY to the production runtime host")
 	}
+	t.Setenv("GODDARD_AGENT_TOKEN", "synthetic-agent-token")
+	t.Setenv("GODDARD_DAEMON_ADDRESS", "synthetic-daemon-address")
 	root, migrations := prepareFixture(t)
 	hostRoot := filepath.Join(t.TempDir(), "runtime")
 	codexFixture, err := os.ReadFile("../../../crates/waku-runtime-codex/tests/app_server_fixture.py")
@@ -109,6 +111,21 @@ func TestFixtureProcessWithProductionCodexHost(t *testing.T) {
 	options := map[string]any{"provider": "codex", "binary": codexBinary, "cwd": root, "mode": "autoAcceptEdits", "computerUseEnabled": false}
 	first, client := connect()
 	send(client, "00000000-0000-4000-8000-000000000043", runtime, map[string]any{"type": "start", "options": options})
+	var inherited []string
+	environment, err := os.ReadFile(filepath.Join(root, "provider-environment.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = json.Unmarshal(environment, &inherited); err != nil {
+		t.Fatal(err)
+	}
+	names := make(map[string]bool, len(inherited))
+	for _, name := range inherited {
+		names[name] = true
+	}
+	if names["GODDARD_AGENT_TOKEN"] || names["GODDARD_DAEMON_ADDRESS"] || names["GODDARD_DAEMON_TOKEN"] {
+		t.Fatalf("unexpected provider environment names: %v", inherited)
+	}
 	turn, message := "00000000-0000-4000-8000-000000000044", "00000000-0000-4000-8000-000000000045"
 	badRequest := "00000000-0000-4000-8000-000000000052"
 	if err = client.WriteJSON(map[string]any{"type": "request", "requestId": badRequest, "sessionId": fixtureSession, "runtimeId": runtime, "command": map[string]any{"type": "promptWithConfiguration", "prompt": "must-not-run", "configuration": map[string]any{"provider": "devin", "options": map[string]any{"mode": "autoAcceptEdits"}}}}); err != nil {
