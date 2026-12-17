@@ -151,6 +151,34 @@ fn desktop_preferences_and_state_remain_separate_files() {
         state.analytics_id.to_string()
     );
     assert!(initial_state.get("analytics_enabled").is_none());
+    assert!(state.sidebar_visible);
+    assert!(!state.right_panel_visible);
+    let mut old_state = initial_state.clone();
+    old_state.as_object_mut().unwrap().remove("sidebar_visible");
+    old_state
+        .as_object_mut()
+        .unwrap()
+        .remove("right_panel_visible");
+    let old_state: AppState = serde_json::from_value(old_state).unwrap();
+    assert!(old_state.sidebar_visible);
+    assert!(!old_state.right_panel_visible);
+
+    state.analytics_enabled = false;
+    let mut analytics_settings = serde_json::to_value(state.app_settings()).unwrap();
+    let analytics_restored: AppSettings =
+        serde_json::from_value(analytics_settings.clone()).unwrap();
+    assert!(!analytics_restored.analytics_enabled);
+    assert!(analytics_settings.get("analytics_id").is_none());
+    let analytics_state: AppState =
+        serde_json::from_value(serde_json::to_value(state.app_state()).unwrap()).unwrap();
+    assert_eq!(analytics_state.analytics_id, state.analytics_id);
+    analytics_settings
+        .as_object_mut()
+        .unwrap()
+        .remove("analytics_enabled");
+    let analytics_default: AppSettings = serde_json::from_value(analytics_settings).unwrap();
+    assert!(analytics_default.analytics_enabled);
+
     state.theme.mode = waku_protocol::theme::ThemeMode::Light;
     state.language = AppLanguage::SimplifiedChinese;
     state.sidebar_width = 301.0;
@@ -218,6 +246,18 @@ fn desktop_preferences_and_state_remain_separate_files() {
     let restored = fixture.store.load().unwrap();
     assert_eq!(restored.language, AppLanguage::English);
     assert_eq!(restored.sidebar_width, 301.0);
+
+    fs::write(
+        &fixture.store.app_state_path,
+        r#"{"version":1,"sidebar_width":333.0,"right_panel_visible":true}"#,
+    )
+    .unwrap();
+    let restored = fixture.store.load().unwrap();
+    assert_eq!(restored.sidebar_width, DEFAULT_SIDEBAR_WIDTH);
+    assert!(!restored.right_panel_visible);
+    let rewritten: serde_json::Value =
+        serde_json::from_slice(&fs::read(&fixture.store.app_state_path).unwrap()).unwrap();
+    assert_eq!(rewritten["app_state_version"], APP_STATE_VERSION);
 }
 
 #[test]
