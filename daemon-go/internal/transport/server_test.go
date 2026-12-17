@@ -145,14 +145,18 @@ func TestServerAdmissionAndPairing(t *testing.T) {
 }
 
 func TestServerRepliesToClosingHandshake(t *testing.T) {
+	hub, err := NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dispatcher := &Dispatcher{Hub: hub, Cache: &ResponseCache{}, Backend: &connectionBackend{hub: hub}}
+	connection := &ExperimentalConnection{Dispatcher: dispatcher, Runtime: NewRuntimeQueues(dispatcher)}
 	server := httptest.NewServer(&Server{
 		ProtocolVersion: 21,
 		PrimaryToken:    "secret",
 		Capabilities:    HelloCapabilities{DaemonVersion: "test"},
 		Pair:            func(context.Context, string) PairDecision { return PairDecision{} },
-		Handle: func(_ context.Context, conn *websocket.Conn, _ Admission) {
-			_, _, _ = conn.ReadMessage()
-		},
+		Handle:          connection.Handle,
 	})
 	defer server.Close()
 	for _, tc := range []struct {
