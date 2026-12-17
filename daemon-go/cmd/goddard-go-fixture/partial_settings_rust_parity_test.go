@@ -14,6 +14,7 @@ import (
 
 func TestFixtureSettingsMatchRustOverWebSocket(t *testing.T) {
 	catalogs := map[string]any{}
+	autoPrompts := map[string]any{}
 
 	for _, kind := range []string{"go", "rust"} {
 		t.Run(kind, func(t *testing.T) {
@@ -119,6 +120,15 @@ func TestFixtureSettingsMatchRustOverWebSocket(t *testing.T) {
 				t.Fatal("enabled composer drafts unavailable")
 			}
 			doc := settings(send(1, map[string]any{"type": "getSettings"}))
+			rules, ok := doc["auto_prompts"].([]any)
+			if !ok || len(rules) == 0 {
+				t.Fatal("missing default automatic prompt rules")
+			}
+			firstRule, ok := rules[0].(map[string]any)
+			if !ok || firstRule["enabled"] != false {
+				t.Fatal("shipped automatic prompt rule must start disabled")
+			}
+			autoPrompts[kind] = rules
 			expectedServers := []any{
 				map[string]any{"id": "synthetic-stdio", "transport": "stdio", "command": "fixture-command", "args": []any{"hello"}, "env": map[string]any{"EXAMPLE": "synthetic"}, "providers": []any{"openCode"}},
 				map[string]any{"id": "synthetic-http", "name": "Remote", "transport": "http", "url": "https://example.invalid/mcp", "headers": map[string]any{"Authorization": "synthetic"}},
@@ -172,9 +182,23 @@ func TestFixtureSettingsMatchRustOverWebSocket(t *testing.T) {
 			if current["qa_branch"] != "fixture-settings" || current["agent_settings_enabled"] != false || current["composer_drafts_experiment_enabled"] != false {
 				t.Fatal("settings did not persist")
 			}
+			current["auto_prompts"] = []any{}
+			if out := send(5, map[string]any{"type": "updateSettings", "settings": current}); out["status"] != "ok" {
+				t.Fatal("empty automatic prompt rules rejected")
+			}
+			if err := peer.ReadJSON(&event); err != nil || event["type"] != "settingsChanged" {
+				t.Fatal("automatic prompt settings notification missing")
+			}
+			rules, ok = settings(send(6, map[string]any{"type": "getSettings"}))["auto_prompts"].([]any)
+			if !ok || len(rules) != 0 {
+				t.Fatal("explicitly empty automatic prompt rules were not preserved")
+			}
 		})
 	}
 	if catalogs["go"] != nil && catalogs["rust"] != nil && !reflect.DeepEqual(catalogs["go"], catalogs["rust"]) {
 		t.Fatal("integration catalog differs from Rust")
+	}
+	if autoPrompts["go"] != nil && autoPrompts["rust"] != nil && !reflect.DeepEqual(autoPrompts["go"], autoPrompts["rust"]) {
+		t.Fatal("automatic prompt defaults differ from Rust")
 	}
 }
