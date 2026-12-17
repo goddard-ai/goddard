@@ -105,4 +105,19 @@ func TestTranscriptWindowKnownRevisionKeepsCursorAndOmitsEntries(t *testing.T) {
 	if cursor.RuntimeID != "00000000-0000-4000-8000-000000000004" || cursor.Epoch != "00000000-0000-4000-8000-000000000005" || cursor.Sequence != 5 {
 		t.Fatalf("conditional cursor: %+v", cursor)
 	}
+	wire, err := json.Marshal(unchanged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal(wire, &payload); err != nil {
+		t.Fatal(err)
+	}
+	var wireCursor map[string]json.RawMessage
+	if err := json.Unmarshal(payload["eventCursor"], &wireCursor); err != nil {
+		t.Fatalf("eventCursor wire field: %v", err)
+	}
+	if len(wireCursor) != 3 || string(wireCursor["runtime_id"]) != `"00000000-0000-4000-8000-000000000004"` || string(wireCursor["epoch"]) != `"00000000-0000-4000-8000-000000000005"` || string(wireCursor["sequence"]) != "5" {
+		t.Fatalf("eventCursor wire fields: %s", payload["eventCursor"])
+	}
 }
