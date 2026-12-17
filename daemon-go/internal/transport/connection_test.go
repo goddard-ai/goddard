@@ -210,31 +210,46 @@ func TestExperimentalConnectionDeliversPopulatedQueueEvent(t *testing.T) {
 	} else {
 		hub.Emit(id, id, event, true)
 	}
-	raw, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/v1", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer raw.Close()
-	_ = raw.SetReadDeadline(time.Now().Add(5 * time.Second))
-	if err = raw.WriteJSON(map[string]any{"type": "hello", "protocolVersion": 21, "token": "secret", "clientId": id,
-		"resumeFrom": []any{map[string]any{"sessionId": id, "runtimeId": id, "epoch": hub.epoch, "sequence": 1}}}); err != nil {
-		t.Fatal(err)
-	}
-	var rawHello map[string]any
-	if err = raw.ReadJSON(&rawHello); err != nil || rawHello["type"] != "hello" {
-		t.Fatalf("resume hello: %+v %v", rawHello, err)
-	}
-	var replay struct {
-		Type     string      `json:"type"`
-		Sequence uint64      `json:"sequence"`
-		Event    DriverEvent `json:"event"`
-	}
-	if err = raw.ReadJSON(&replay); err != nil || replay.Type != "event" || replay.Sequence != 2 || replay.Event.Kind != event.Kind || string(replay.Event.Payload) != string(event.Payload) {
-		t.Fatalf("raw replay: %+v %v", replay, err)
-	}
-	_ = raw.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
-	if err = raw.ReadJSON(&replay); err == nil || !os.IsTimeout(err) {
-		t.Fatalf("unexpected extra replay or read failure: %+v %v", replay, err)
+	for _, tc := range []struct {
+		name     string
+		epoch    string
+		sequence uint64
+		want     []uint64
+	}{
+		{"current cursor", hub.epoch, 1, []uint64{2}},
+		{"stale epoch", "00000000-0000-4000-8000-000000000099", 2, []uint64{1, 2}},
+		{"already current", hub.epoch, 2, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/v1", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer raw.Close()
+			_ = raw.SetReadDeadline(time.Now().Add(5 * time.Second))
+			if err = raw.WriteJSON(map[string]any{"type": "hello", "protocolVersion": 21, "token": "secret", "clientId": id,
+				"resumeFrom": []any{map[string]any{"sessionId": id, "runtimeId": id, "epoch": tc.epoch, "sequence": tc.sequence}}}); err != nil {
+				t.Fatal(err)
+			}
+			var rawHello map[string]any
+			if err = raw.ReadJSON(&rawHello); err != nil || rawHello["type"] != "hello" {
+				t.Fatalf("resume hello: %+v %v", rawHello, err)
+			}
+			var replay struct {
+				Type     string      `json:"type"`
+				Sequence uint64      `json:"sequence"`
+				Event    DriverEvent `json:"event"`
+			}
+			for _, sequence := range tc.want {
+				if err = raw.ReadJSON(&replay); err != nil || replay.Type != "event" || replay.Sequence != sequence || replay.Event.Kind != event.Kind || string(replay.Event.Payload) != string(event.Payload) {
+					t.Fatalf("raw replay: %+v %v", replay, err)
+				}
+			}
+			_ = raw.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+			if err = raw.ReadJSON(&replay); err == nil || !os.IsTimeout(err) {
+				t.Fatalf("unexpected extra replay or read failure: %+v %v", replay, err)
+			}
+		})
 	}
 }
 
