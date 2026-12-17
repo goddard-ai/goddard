@@ -148,6 +148,21 @@ func TestResourceBackendRejectsUnauthorizedRequests(t *testing.T) {
 	}
 }
 
+func TestResourceBackendRejectsForgedAcquireTask(t *testing.T) {
+	const task = "10000000-0000-4000-8000-000000000001"
+	resolved := false
+	b := &ResourcesBackend{IsBoss: func(string) bool { return false }, Resolve: func(context.Context, string, string) (*resourcebroker.TurnOwner, uint32, func(context.Context, string) (string, error), func(), error) {
+		resolved = true
+		return nil, 0, nil, func() {}, nil
+	}}
+	for _, forged := range []string{"forged", "20000000-0000-4000-8000-000000000002"} {
+		req := transport.Request{Command: json.RawMessage(fmt.Sprintf(`{"type":"agentResources","operation":{"action":"acquire","resources":{"native_builds":1},"purpose":"test","holder_pid":42,"task":%q}}`, forged))}
+		if _, err := b.Handle(context.Background(), req, task); err == nil || resolved {
+			t.Fatalf("forged task %q was accepted or reached authority lookup: %v", forged, err)
+		}
+	}
+}
+
 func TestResourceStatusCommandReturnsWirePayload(t *testing.T) {
 	const task = "10000000-0000-4000-8000-000000000001"
 	broker, err := resourcebroker.New(filepath.Join(t.TempDir(), "broker"))
