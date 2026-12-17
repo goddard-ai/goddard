@@ -75,7 +75,7 @@ func TestAgentIngressAuthorizesBeforeBackendAndReturnsPayload(t *testing.T) {
 	const task = "10000000-0000-4000-8000-000000000001"
 	const runtime = "10000000-0000-4000-8000-000000000002"
 	const request = "10000000-0000-4000-8000-000000000003"
-	for _, subject := range []string{`{"type":"getSettings"}`, `{"type":"start","type":"agentScratch"}`, `null`} {
+	for _, subject := range []string{`{"type":"getSettings"}`, `{"type":"getInferenceCredential","provider":"vercelGateway"}`, `{"type":"start","type":"agentScratch"}`, `null`} {
 		result := ExecuteAgentIngress(context.Background(), backend, task, runtime, request, json.RawMessage(subject))
 		if !strings.Contains(string(result), `"outcome":"failed"`) || backend.calls != 0 {
 			t.Fatalf("unauthorized command: %s", result)
