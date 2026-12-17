@@ -19,6 +19,15 @@ func TestFixtureSettingsMatchRustOverWebSocket(t *testing.T) {
 	for _, kind := range []string{"go", "rust"} {
 		t.Run(kind, func(t *testing.T) {
 			root, migrations := prepareFixture(t)
+			desktopFiles := map[string]string{
+				"app.json":   `{"theme":"dark","desktopOnly":"keep"}`,
+				"state.json": `{"app_state_version":1,"desktopOnly":"keep"}`,
+			}
+			for name, content := range desktopFiles {
+				if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			initial := `{"integrations":[{"id":"linear","variantId":"read","providers":["openCode2"]},{"id":"github","variantId":"write","auth":"connected"},{"id":"synthetic-three","variantId":"none","auth":"ready"}],"mcp_servers":[{"id":"synthetic-stdio","transport":"stdio","command":"fixture-command","args":["hello"],"env":{"EXAMPLE":"synthetic"},"providers":["openCode2"]},{"id":"synthetic-http","name":"Remote","transport":"http","url":"https://example.invalid/mcp","headers":{"Authorization":"synthetic"}}]}`
 			if err := os.WriteFile(filepath.Join(root, "settings.json"), []byte(initial), 0600); err != nil {
 				t.Fatal(err)
@@ -212,6 +221,12 @@ func TestFixtureSettingsMatchRustOverWebSocket(t *testing.T) {
 			rules, ok = settings(send(7, map[string]any{"type": "getSettings"}))["auto_prompts"].([]any)
 			if !ok || len(rules) != 0 {
 				t.Fatal("empty automatic prompt rules did not survive restart")
+			}
+			for name, expected := range desktopFiles {
+				actual, err := os.ReadFile(filepath.Join(root, name))
+				if err != nil || string(actual) != expected {
+					t.Fatalf("daemon changed desktop-owned %s: %v", name, err)
+				}
 			}
 		})
 	}
