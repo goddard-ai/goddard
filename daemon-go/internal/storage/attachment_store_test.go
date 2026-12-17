@@ -26,6 +26,23 @@ func TestAttachmentImportSizeBoundary(t *testing.T) {
 	}
 }
 
+func TestAttachmentDirectoryAggregateSizeBoundary(t *testing.T) {
+	const limit = 32 * 1024 * 1024
+	store := NewAttachmentStore(t.TempDir())
+	part := make([]byte, limit/2+1)
+	entries := []AttachmentEntry{
+		{RelativePath: "first", Data: part[:limit/2]},
+		{RelativePath: "nested/second", Data: part[:limit/2]},
+	}
+	if _, err := store.Import("directory", true, entries); err != nil {
+		t.Fatalf("maximum-size directory rejected: %v", err)
+	}
+	entries[1].Data = part
+	if _, err := store.Import("too-large", true, entries); err == nil {
+		t.Fatal("directory above aggregate size limit accepted")
+	}
+}
+
 func TestAttachmentSnapshotsPreserveOriginalAndLegacyReads(t *testing.T) {
 	root := t.TempDir()
 	store := NewAttachmentStore(root)
