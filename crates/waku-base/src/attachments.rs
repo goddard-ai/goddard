@@ -436,6 +436,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn directory_upload_enforces_aggregate_size_boundary() {
+        let root = std::env::temp_dir().join(format!("waku-attachments-limit-{}", Uuid::new_v4()));
+        let store = AttachmentStore::new(root.clone());
+        let half = vec![0; 16 * 1024 * 1024];
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&half);
+        let mut extra = half;
+        extra.push(0);
+        let encoded_extra = base64::engine::general_purpose::STANDARD.encode(&extra);
+        let upload = |second: String| AttachmentUpload::Directory {
+            entries: vec![
+                AttachmentUploadEntry {
+                    relative_path: "first".into(),
+                    data_base64: encoded.clone(),
+                },
+                AttachmentUploadEntry {
+                    relative_path: "nested/second".into(),
+                    data_base64: second,
+                },
+            ],
+        };
+
+        assert!(store.import("directory", upload(encoded.clone())).is_ok());
+        assert!(store.import("too-large", upload(encoded_extra)).is_err());
+        remove_materialization(&root).unwrap();
+    }
+
+    #[test]
     fn rejects_parent_components() {
         assert!(safe_relative_path(Path::new("../secret")).is_err());
         assert!(safe_relative_path(Path::new("nested/file.txt")).is_ok());
