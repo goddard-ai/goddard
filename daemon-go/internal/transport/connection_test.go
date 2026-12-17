@@ -1,11 +1,14 @@
 package transport
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -143,6 +146,34 @@ func TestExperimentalConnectionDeliversPopulatedQueueEvent(t *testing.T) {
 	if err = json.Unmarshal(fixture, &event); err != nil {
 		t.Fatal(err)
 	}
+	var rustClient *exec.Cmd
+	var rustErrors bytes.Buffer
+	if binary := os.Getenv("GODDARD_RUST_QUEUE_CLIENT"); binary != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		rustClient = exec.CommandContext(ctx, binary, server.Listener.Addr().String())
+		rustClient.Env = []string{"PATH=" + os.Getenv("PATH")}
+		rustClient.Stderr = &rustErrors
+		stdout, err := rustClient.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = rustClient.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if rustClient != nil {
+				_ = rustClient.Process.Kill()
+				_ = rustClient.Wait()
+			}
+		}()
+		ready, err := bufio.NewReader(stdout).ReadString('\n')
+		if err != nil || strings.TrimSpace(ready) != "ready" {
+			t.Fatalf("Rust client did not subscribe: %q %v", ready, err)
+		}
+	} else {
+		t.Log("set GODDARD_RUST_QUEUE_CLIENT to test a connected Rust client")
+	}
 	hub.BeginRuntime(id, id)
 	hub.Emit(id, id, event, true)
 	var message struct {
@@ -154,6 +185,13 @@ func TestExperimentalConnectionDeliversPopulatedQueueEvent(t *testing.T) {
 	}
 	if message.Type != "event" || message.Event.Kind != event.Kind || string(message.Event.Payload) != string(event.Payload) {
 		t.Fatalf("queue event changed: %+v", message)
+	}
+	if rustClient != nil {
+		err := rustClient.Wait()
+		rustClient = nil
+		if err != nil {
+			t.Fatalf("Rust client could not decode queue event: %v %s", err, rustErrors.String())
+		}
 	}
 }
 
