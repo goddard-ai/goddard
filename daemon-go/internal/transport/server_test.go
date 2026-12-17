@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -141,4 +142,38 @@ func TestServerAdmissionAndPairing(t *testing.T) {
 			t.Fatalf("%#v", reply)
 		}
 	})
+}
+
+func TestServerRepliesToClosingHandshake(t *testing.T) {
+	server := httptest.NewServer(&Server{
+		ProtocolVersion: 21,
+		PrimaryToken:    "secret",
+		Capabilities:    HelloCapabilities{DaemonVersion: "test"},
+		Pair:            func(context.Context, string) PairDecision { return PairDecision{} },
+		Handle: func(_ context.Context, conn *websocket.Conn, _ Admission) {
+			_, _, _ = conn.ReadMessage()
+		},
+	})
+	defer server.Close()
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/v1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if err = conn.WriteJSON(map[string]any{"type": "hello", "protocolVersion": 21, "token": "secret", "clientId": "00000000-0000-4000-8000-000000000001"}); err != nil {
+		t.Fatal(err)
+	}
+	var hello map[string]any
+	if err = conn.ReadJSON(&hello); err != nil || hello["type"] != "hello" {
+		t.Fatalf("hello failed: %v", err)
+	}
+	if err = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = conn.ReadMessage()
+	var closeError *websocket.CloseError
+	if !errors.As(err, &closeError) || closeError.Code != websocket.CloseNormalClosure {
+		t.Fatalf("expected normal closing reply, got %v", err)
+	}
 }
