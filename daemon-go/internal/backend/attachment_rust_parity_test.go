@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -238,15 +239,34 @@ func TestAttachmentWireAndDiskMatchRust(t *testing.T) {
 				map[string]any{"relativePath": "first", "dataBase64": half},
 				map[string]any{"relativePath": "nested/second", "dataBase64": second},
 			}}}
-			for _, conn := range []*websocket.Conn{rust, candidate} {
-				_ = conn.SetReadDeadline(time.Now().Add(60 * time.Second))
-				out := send(conn, fmt.Sprintf("00000000-0000-4000-8000-%012d", 900+i), command)
+			for _, side := range []struct {
+				conn *websocket.Conn
+				root string
+			}{{rust, rustRoot}, {candidate, goRoot}} {
+				entries := func() []string {
+					t.Helper()
+					items, err := os.ReadDir(filepath.Join(side.root, "attachments"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					names := make([]string, 0, len(items))
+					for _, item := range items {
+						names = append(names, item.Name())
+					}
+					return names
+				}
+				before := entries()
+				_ = side.conn.SetReadDeadline(time.Now().Add(60 * time.Second))
+				out := send(side.conn, fmt.Sprintf("00000000-0000-4000-8000-%012d", 900+i), command)
 				want := "ok"
 				if i == 1 {
 					want = "error"
 				}
 				if out["status"] != want {
 					t.Fatalf("directory size boundary %d: %+v", i, out)
+				}
+				if i == 1 && !reflect.DeepEqual(before, entries()) {
+					t.Fatal("oversized directory left an attachment or staging entry")
 				}
 			}
 		}
