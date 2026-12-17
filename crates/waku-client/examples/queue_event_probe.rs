@@ -15,12 +15,15 @@ fn main() -> anyhow::Result<()> {
         .next()
         .ok_or_else(|| anyhow::anyhow!("missing address"))?;
     let id = Uuid::parse_str("00000000-0000-4000-8000-000000000001")?;
-    let (resume_from, expected_sequence) = if let Some(epoch) = args.next() {
+    let mode = args.next();
+    let (resume_from, expected_sequence) = if mode.as_deref() == Some("terminal") {
+        (Vec::new(), 3)
+    } else if let Some(epoch) = mode.as_deref() {
         (
             vec![ReplayCursor {
                 session_id: id,
                 runtime_id: id,
-                epoch: Uuid::parse_str(&epoch)?,
+                epoch: Uuid::parse_str(epoch)?,
                 sequence: 1,
             }],
             2,
@@ -39,7 +42,23 @@ fn main() -> anyhow::Result<()> {
     if event.sequence != expected_sequence {
         anyhow::bail!("unexpected replay sequence {}", event.sequence);
     }
-    let DriverEvent::QueuedMessagesChanged { messages } = event_from_wire(event.event)? else {
+    let decoded = event_from_wire(event.event)?;
+    if mode.as_deref() == Some("terminal") {
+        let DriverEvent::BossTerminalIntent {
+            title,
+            cwd,
+            command,
+        } = decoded
+        else {
+            anyhow::bail!("unexpected terminal event");
+        };
+        if title != "terminal" || cwd != "/tmp" || command.as_deref() != Some("printf test") {
+            anyhow::bail!("terminal intent changed");
+        }
+        client.shutdown();
+        return Ok(());
+    }
+    let DriverEvent::QueuedMessagesChanged { messages } = decoded else {
         anyhow::bail!("unexpected driver event");
     };
     if messages.len() != 1

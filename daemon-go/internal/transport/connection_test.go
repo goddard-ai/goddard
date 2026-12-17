@@ -325,6 +325,61 @@ func TestExperimentalConnectionTargetsTerminalIntent(t *testing.T) {
 	late := connect()
 	defer late.Close()
 	assertNoEvent(late)
+	if binary := os.Getenv("GODDARD_RUST_QUEUE_CLIENT"); binary != "" {
+		hub.mu.Lock()
+		before := make(map[uint64]bool, len(hub.subscribers))
+		for id := range hub.subscribers {
+			before[id] = true
+		}
+		hub.mu.Unlock()
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		child := exec.CommandContext(ctx, binary, server.Listener.Addr().String(), "terminal")
+		child.Env = []string{"PATH=" + os.Getenv("PATH")}
+		var stderr bytes.Buffer
+		child.Stderr = &stderr
+		stdout, err := child.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = child.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if child != nil {
+				_ = child.Process.Kill()
+				_ = child.Wait()
+			}
+		}()
+		ready, err := bufio.NewReader(stdout).ReadString('\n')
+		if err != nil || strings.TrimSpace(ready) != "ready" {
+			t.Fatalf("Rust client did not subscribe: %q %v", ready, err)
+		}
+		hub.mu.Lock()
+		var rustID uint64
+		added := 0
+		for subscriber := range hub.subscribers {
+			if !before[subscriber] {
+				rustID = subscriber
+				added++
+			}
+		}
+		hub.mu.Unlock()
+		if added != 1 {
+			t.Fatalf("expected one Rust subscriber, found %d", added)
+		}
+		payload := json.RawMessage(`{"title":"terminal","cwd":"/tmp","command":"printf test"}`)
+		if !hub.EmitTo(id, id, DriverEvent{Kind: "bossTerminalIntent", Payload: payload}, &Subscription{id: rustID, owner: hub}) {
+			t.Fatal("Rust-targeted event rejected")
+		}
+		err = child.Wait()
+		child = nil
+		if err != nil {
+			t.Fatalf("Rust client could not decode terminal intent: %v %s", err, stderr.String())
+		}
+	} else {
+		t.Log("set GODDARD_RUST_QUEUE_CLIENT to test a connected Rust client")
+	}
 }
 
 func TestExperimentalConnectionReleasesOwnershipAfterTransportLoss(t *testing.T) {
