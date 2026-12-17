@@ -106,7 +106,7 @@ const STREAM_COMMIT_MS = 120;
 
 function deferrableEvent(event: SequencedEvent): boolean {
   const kind = event.event.kind;
-  return kind === 'textDelta' || kind === 'reasoningDelta' || kind === 'usageUpdated';
+  return kind === 'textItem' || kind === 'textDelta' || kind === 'reasoningDelta' || kind === 'usageUpdated';
 }
 
 interface RuntimeContextValue {
@@ -539,22 +539,27 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
         drainQueue: false,
         removeRuntime: false,
       };
-      let run: { kind: 'textDelta' | 'reasoningDelta'; text: string; envelope: SequencedEvent } | null = null;
+      let run: { kind: 'textDelta' | 'reasoningDelta' | 'textItem'; itemId?: string; text: string; envelope: SequencedEvent } | null = null;
       const flushRun = () => {
         if (!run) return;
-        reduceOne(state, { ...run.envelope, event: { kind: run.kind, payload: run.text } });
+        const payload = run.itemId ? { id: run.itemId, text: run.text, complete: false } : run.text;
+        reduceOne(state, { ...run.envelope, event: { kind: run.kind, payload } });
         run = null;
       };
       for (const event of batch) {
         if (!shouldApplyRuntimeEvent(state.current, event)) continue;
-        const kind = event.event.kind;
-        if ((kind === 'textDelta' || kind === 'reasoningDelta') && typeof event.event.payload === 'string') {
-          if (run && run.kind === kind) {
-            run.text += event.event.payload;
+        const { kind, payload } = event.event;
+        const item = kind === 'textItem' && payload && typeof payload === 'object' && !Array.isArray(payload)
+          && payload.complete === false && typeof payload.id === 'string' && typeof payload.text === 'string'
+          ? { id: payload.id, text: payload.text } : null;
+        const text = item?.text ?? payload;
+        if ((kind === 'textDelta' || kind === 'reasoningDelta' || (kind === 'textItem' && item)) && typeof text === 'string') {
+          if (run && run.kind === kind && run.itemId === item?.id) {
+            run.text += text;
             run.envelope = event;
           } else {
             flushRun();
-            run = { kind, text: event.event.payload, envelope: event };
+            run = { kind, itemId: item?.id, text, envelope: event };
           }
           continue;
         }

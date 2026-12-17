@@ -648,6 +648,18 @@ describe('mobile runtime history', () => {
     expect(f.commands.filter((command) => command.type === 'hydrateSession')).toHaveLength(1);
   });
 
+  test('a single flush preserves separate Codex items and applies full text once', async () => {
+    const f = fixture();
+    f.queryClient.setQueryData(f.key, f.history);
+    await f.runtime.attachSession(f.history);
+    f.emit('textItem', { id: 'a', text: 'first', complete: false });
+    f.emit('textItem', { id: 'a', text: ' part', complete: false });
+    f.emit('textItem', { id: 'b', text: 'part', complete: false });
+    f.emit('textItem', { id: 'b', text: 'second part', complete: true });
+    f.emit('availableCommands', []);
+    expect(f.current().messages.slice(-2).map((message) => message.content)).toEqual(['first part', 'second part']);
+  });
+
   test('keeps the latest streamed history when the query cache is evicted before two desktop steers', async () => {
     const f = fixture();
     f.queryClient.setQueryData(f.key, f.history);

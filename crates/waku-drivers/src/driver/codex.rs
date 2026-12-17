@@ -1983,8 +1983,6 @@ struct CodexStreamState {
     next_citation_number: usize,
     /// Item id and part index of the reasoning chunk currently streaming.
     reasoning_part: Option<(String, u64)>,
-    /// Item id of the agent message currently streaming.
-    agent_message_item: Option<String>,
 }
 
 impl CodexStreamState {
@@ -1995,7 +1993,6 @@ impl CodexStreamState {
         self.citation_buffer.clear();
         self.next_citation_number = 1;
         self.reasoning_part = None;
-        self.agent_message_item = None;
     }
 
     fn capture_citations(&mut self, item: &Value) {
@@ -2614,17 +2611,19 @@ fn handle_codex_message(
             if let Some(delta) = params.get("delta").and_then(Value::as_str) {
                 let delta = stream_state.rewrite_citation_delta(delta);
                 if !delta.is_empty() {
-                    // A turn can produce several agentMessage items — interim
-                    // commentary updates as well as the final answer — and the
-                    // deltas carry no separator of their own, so consecutive
-                    // items would run together without a boundary here.
-                    if let Some(item_id) = params.get("itemId").and_then(Value::as_str) {
-                        let previous = stream_state.agent_message_item.replace(item_id.to_owned());
-                        if previous.is_some_and(|previous| previous != item_id) {
-                            let _ = events.send(DriverEvent::TextDelta("\n\n".to_owned()));
-                        }
-                    }
-                    let _ = events.send(DriverEvent::TextDelta(delta));
+                    let event = match params
+                        .get("itemId")
+                        .and_then(Value::as_str)
+                        .filter(|id| !id.is_empty())
+                    {
+                        Some(id) => DriverEvent::TextItem(crate::model::TextItem {
+                            id: id.into(),
+                            text: delta,
+                            complete: false,
+                        }),
+                        None => DriverEvent::TextDelta(delta),
+                    };
+                    let _ = events.send(event);
                 }
             }
         }
@@ -2691,6 +2690,26 @@ fn handle_codex_message(
                 }
                 stream_state.capture_citations(item);
                 let complete = method == "item/completed";
+                if item.get("type").and_then(Value::as_str) == Some("agentMessage") {
+                    if complete
+                        && let Some(id) = item
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .filter(|id| !id.is_empty())
+                    {
+                        stream_state.citation_buffer.clear();
+                        let text = stream_state.rewrite_citation_delta(
+                            item.get("text").and_then(Value::as_str).unwrap_or_default(),
+                        );
+                        stream_state.citation_buffer.clear();
+                        let _ = events.send(DriverEvent::TextItem(crate::model::TextItem {
+                            id: id.into(),
+                            text,
+                            complete: true,
+                        }));
+                    }
+                    return;
+                }
                 if item.get("type").and_then(Value::as_str) == Some("contextCompaction") {
                     // `thread/compact/start` reports through the item's
                     // started/completed lifecycle; the id is stable across
@@ -3679,6 +3698,7 @@ mod tests {
                     .recv_timeout(deadline.saturating_duration_since(Instant::now()))
                     .unwrap()
                 {
+                    DriverEvent::TextItem(item) if !item.complete => text.push_str(&item.text),
                     DriverEvent::TextDelta(delta) => text.push_str(&delta),
                     DriverEvent::TurnFinished { success, .. } => {
                         assert!(success);
@@ -3830,6 +3850,7 @@ mod tests {
                     DriverEvent::Connected { provider_cursor } => {
                         eprintln!("live fork test cursor: {provider_cursor:?}");
                     }
+                    DriverEvent::TextItem(item) if !item.complete => text.push_str(&item.text),
                     DriverEvent::TextDelta(delta) => text.push_str(&delta),
                     DriverEvent::TurnFinished {
                         success,
@@ -4660,7 +4681,7 @@ mod tests {
         let mut stream_state = CodexStreamState::default();
 
         let deltas = [
-            ("item-1", "Checking the file."),
+            ("item-1", "the file."),
             ("item-2", "The bug"),
             ("item-2", " is in the parser."),
         ];
@@ -4688,15 +4709,32 @@ mod tests {
             );
         }
 
-        let mut text = String::new();
-        while let Ok(event) = event_rx.try_recv() {
-            match event {
-                DriverEvent::TextDelta(delta) => text.push_str(&delta),
-                other => panic!("expected text deltas, got {other:?}"),
-            }
+        handle_codex_message(
+            json!({"method":"item/completed", "params":{"threadId":"thread-1","turnId":"turn-1","item":{"type":"agentMessage","id":"item-1","text":"I am checking the file."}}}),
+            &thread_id,
+            &turn_id,
+            &turn_ids,
+            &pending_rollbacks,
+            &pending_steers,
+            &background_rpcs,
+            &goal_rpcs,
+            &goal_commands,
+            &event_tx,
+            &mut stream_state,
+        );
+        let mut session = crate::model::AgentSession::new(
+            uuid::Uuid::new_v4(),
+            crate::model::ProviderKind::Codex,
+        );
+        session.begin_turn("Investigate");
+        for event in event_rx.try_iter() {
+            let wire = waku_protocol::event_to_wire(event).unwrap();
+            let event = waku_protocol::event_from_wire(wire).unwrap();
+            waku_protocol::streaming::apply_assistant_text(&mut session, &event, true);
         }
-
-        assert_eq!(text, "Checking the file.\n\nThe bug is in the parser.");
+        assert_eq!(session.messages.len(), 3);
+        assert_eq!(session.messages[1].content, "I am checking the file.");
+        assert_eq!(session.messages[2].content, "The bug is in the parser.");
     }
 
     #[test]

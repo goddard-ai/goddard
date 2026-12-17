@@ -886,7 +886,7 @@ fn read_window_messages(
                 CAST(substr(CAST(COALESCE(display_content, '') AS BLOB), 1, {inline_cap}) AS BLOB),
                 CASE WHEN display_content IS NULL THEN NULL ELSE octet_length(display_content) END,
                 attachments, atoms, created_at, streaming, sent_by_task, hidden,
-                notice, context_mark, report_trigger, reference_context
+                notice, context_mark, report_trigger, reference_context, provider_item_id
          FROM messages
          WHERE session_id = ?1 AND position IN ({placeholders})"
     );
@@ -929,6 +929,7 @@ fn read_window_messages(
                 row.get(15)?,
                 row.get(16)?,
                 row.get(17)?,
+                row.get(18)?,
             );
             Ok((position, columns, content_bytes, display_bytes))
         })

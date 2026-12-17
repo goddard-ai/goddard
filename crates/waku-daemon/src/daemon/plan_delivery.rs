@@ -550,7 +550,13 @@ impl PlanGate {
     /// drain follow-ups as though implementation had completed.
     pub(super) fn observe(&self, event: &DriverEvent) -> bool {
         let mut review = self.review.lock();
-        if let DriverEvent::TextDelta(text) = event {
+        if let DriverEvent::TextDelta(text)
+        | DriverEvent::TextItem(crate::model::TextItem {
+            text,
+            complete: false,
+            ..
+        }) = event
+        {
             // Reports can be long; retain a bounded tail so a trailing
             // control notice stays observable in every phase.
             review.response.push_str(text);

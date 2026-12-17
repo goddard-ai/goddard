@@ -280,6 +280,13 @@ export function reduceRuntimeEvent(
       session.status = 'background'
       break
     }
+    case 'textItem': {
+      const item = asRecord(payload)
+      if (item && typeof item.id === 'string' && typeof item.text === 'string' && acceptsTurnOutput(session)) {
+        appendText(session, item.text, clock, item.id, item.complete === true)
+      }
+      break
+    }
     case 'textDelta':
       if (typeof payload === 'string' && acceptsTurnOutput(session)) {
         appendText(session, payload, clock)
@@ -567,20 +574,30 @@ function adoptSubmittedPrompt(
   session.last_reply_at = now
 }
 
-function appendText(session: AgentSession, delta: string, clock: ReducerClock) {
-  if (!delta) return
+function appendText(session: AgentSession, delta: string, clock: ReducerClock, itemId?: string, complete = false) {
+  if (!delta && !complete) return
   completeReasoning(session)
+  const turnId = activeTurn(session)?.id ?? null
   const previous = session.messages.at(-1)
-  if (previous?.role === 'assistant' && previous.streaming) {
-    previous.content += delta
-  } else {
+  const existing = itemId
+    ? session.messages.find((message) =>
+        message.turn_id === turnId && message.role === 'assistant' && message.provider_item_id === itemId)
+    : previous?.role === 'assistant' && previous.streaming && !previous.provider_item_id && previous.turn_id === turnId
+      ? previous
+      : undefined
+  if (existing) {
+    if (delta) existing.content = complete ? delta : existing.content + delta
+    existing.streaming = !complete
+  } else if (delta) {
+    if (previous?.role === 'assistant') previous.streaming = false
     session.messages.push({
       id: clock.randomUUID(),
-      turn_id: activeTurn(session)?.id ?? null,
+      turn_id: turnId,
+      provider_item_id: itemId,
       role: 'assistant',
       content: delta,
       created_at: clock.nowSeconds(),
-      streaming: true,
+      streaming: !complete,
     })
   }
 }
@@ -618,8 +635,6 @@ function upsertActivity(
   incoming: ActivityItem,
   _clock: ReducerClock,
 ) {
-  finishStreamingMessages(session)
-  completeReasoning(session)
   for (const block of [...session.transcript_blocks].reverse()) {
     const activities = ensureActivities(block)
     const matching = [...activities].reverse().find((activity) =>
@@ -646,6 +661,8 @@ function upsertActivity(
     })
     return
   }
+  finishStreamingMessages(session)
+  completeReasoning(session)
   pushActivity(session, incoming)
 }
 

@@ -19,6 +19,19 @@ const SUBMISSION = {
   messageId: '20000000-0000-4000-8000-000000000002',
 }
 
+test('Codex completion restores an interrupted message without overwriting the next item', () => {
+  let session = apply(runningSession(), 'turnStarted', null)
+  session = apply(session, 'textItem', { id: 'a', text: 'the file', complete: false })
+  session = apply(session, 'activity', { id: 'tool', title: 'Read file' })
+  session = apply(session, 'textItem', { id: 'a', text: '.', complete: false })
+  session = apply(session, 'textItem', { id: 'b', text: 'next step', complete: false })
+  session = apply(session, 'textItem', { id: 'a', text: 'Checking the file.', complete: true })
+  expect(session.messages.slice(-2).map((m) => [m.content, m.streaming])).toEqual([
+    ['Checking the file.', false],
+    ['next step', true],
+  ])
+})
+
 test('a remote Stop stays interrupted through its settle and the next prompt streams', () => {
   const stopped = reduceRuntimeEvent(runningSession(), event('turnCancelled', null), clock)
   expect(stopped.settled).toBe(false)

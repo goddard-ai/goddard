@@ -4332,6 +4332,8 @@ impl ReportTrigger {
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
 pub struct Message {
     pub id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_item_id: Option<String>,
     #[serde(default)]
     pub turn_id: Option<Uuid>,
     pub role: MessageRole,
@@ -4389,6 +4391,7 @@ impl Message {
         Self {
             id: Uuid::new_v4(),
             turn_id: None,
+            provider_item_id: None,
             role,
             content: content.into(),
             notice: None,
@@ -4922,8 +4925,17 @@ pub enum SandboxSetupStatus {
     Ready,
 }
 
+/// An incremental chunk, or the authoritative full text at item completion.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TextItem {
+    pub id: String,
+    pub text: String,
+    pub complete: bool,
+}
+
 #[derive(Clone, Debug)]
 pub enum DriverEvent {
+    TextItem(TextItem),
     /// A daemon-authored transcript message independent of any running turn.
     TranscriptMessage(Box<Message>),
     /// Daemon-assigned identity for an autonomous provider turn.

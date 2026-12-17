@@ -29,7 +29,7 @@ use crate::usage::PlanUsage;
 use crate::usage_history::{UsageHistory, UsageWindow};
 use crate::workspace::{WorkspaceOperation, WorkspaceResult};
 
-pub const PROTOCOL_VERSION: u32 = 21;
+pub const PROTOCOL_VERSION: u32 = 22;
 pub const MAX_WIRE_MESSAGE_BYTES: usize = 48 * 1024 * 1024;
 pub const DAEMON_TOKEN_ENV: &str = "GODDARD_DAEMON_TOKEN";
 pub const DAEMON_ADDRESS_ENV: &str = "GODDARD_DAEMON_ADDRESS";
@@ -1331,7 +1331,7 @@ impl WireDriverEvent {
     /// without an open transcript. Terminal and friend routing is independent.
     pub fn is_task_detail(&self) -> bool {
         match self.kind.as_str() {
-            "textDelta" | "reasoningDelta" | "activity" | "usageUpdated" => true,
+            "textItem" | "textDelta" | "reasoningDelta" | "activity" | "usageUpdated" => true,
             "richActivity" => !matches!(
                 self.payload.get("tool_name").and_then(Value::as_str),
                 Some(crate::model::BOSS_SUMMON_TOOL_NAME | crate::model::MEMORY_RECORD_TOOL_NAME)

@@ -65,14 +65,14 @@ impl Waku {
         &mut self,
         session_id: Uuid,
         runtime: &mut SessionRuntime,
-        delta: String,
+        event: &DriverEvent,
     ) {
         let previous_phase = runtime.stream_phase;
         if previous_phase == Some(StreamPhase::Reasoning) {
             self.complete_reasoning_activity(session_id);
         }
         let continuing = previous_phase == Some(StreamPhase::Text);
-        append_text_delta_to_session(&mut self.state.sessions, session_id, continuing, delta);
+        append_text_delta_to_session(&mut self.state.sessions, session_id, continuing, event);
         if runtime.detail_visible.is_none() {
             self.state.mark_session_dirty(session_id);
         }
@@ -714,9 +714,9 @@ impl Waku {
                     self.splice_active_transcript_rows_after_visibility_change(previous_kinds);
                 }
             }
-            DriverEvent::TextDelta(delta) => {
+            DriverEvent::TextItem(_) | DriverEvent::TextDelta(_) => {
                 if self.accepts_turn_output(session_id) {
-                    self.append_text_delta(session_id, runtime, delta);
+                    self.append_text_delta(session_id, runtime, &event);
                 }
             }
             DriverEvent::ReasoningDelta(delta) => {
@@ -1884,16 +1884,11 @@ fn note_configuration_activation(session: &mut AgentSession, generation: u64, re
 
 pub(super) fn stream_delta_kind(event: &DriverEvent) -> Option<StreamDeltaKind> {
     match event {
-        DriverEvent::TextDelta(_) => Some(StreamDeltaKind::Text),
+        DriverEvent::TextItem(waku_protocol::model::TextItem {
+            complete: false, ..
+        })
+        | DriverEvent::TextDelta(_) => Some(StreamDeltaKind::Text),
         DriverEvent::ReasoningDelta(_) => Some(StreamDeltaKind::Reasoning),
-        _ => None,
-    }
-}
-
-pub(super) fn stream_delta_text(event: &DriverEvent, kind: StreamDeltaKind) -> Option<&str> {
-    match (kind, event) {
-        (StreamDeltaKind::Text, DriverEvent::TextDelta(text))
-        | (StreamDeltaKind::Reasoning, DriverEvent::ReasoningDelta(text)) => Some(text),
         _ => None,
     }
 }
@@ -1931,6 +1926,7 @@ pub(super) fn pop_stream_batch(
 ) -> Option<DriverEvent> {
     let mut chunk = String::new();
     let mut latest_cursor = None;
+    let mut item_id = None;
     for _ in 0..max_events {
         // Coalescing itself is bounded; one run of adjacent token deltas must
         // not consume an entire recovery backlog before the pump can yield.
@@ -1941,9 +1937,20 @@ pub(super) fn pop_stream_batch(
             Some(DriverEvent::RuntimeEventCursorAdvanced(_)) => {
                 latest_cursor = events.pop_front();
             }
-            Some(event) if stream_delta_text(event, kind).is_some() => {
+            Some(event) if stream_delta_kind(event) == Some(kind) => {
+                let id = match event {
+                    DriverEvent::TextItem(item) => Some(&item.id),
+                    _ => None,
+                };
+                if !chunk.is_empty() && item_id.as_ref() != id {
+                    break;
+                }
                 let event = events.pop_front()?;
                 match (kind, event) {
+                    (StreamDeltaKind::Text, DriverEvent::TextItem(item)) => {
+                        item_id = Some(item.id);
+                        chunk.push_str(&item.text);
+                    }
                     (StreamDeltaKind::Text, DriverEvent::TextDelta(text)) => {
                         chunk.push_str(&text);
                     }
@@ -1960,63 +1967,29 @@ pub(super) fn pop_stream_batch(
         events.push_front(cursor);
     }
     match kind {
-        StreamDeltaKind::Text => Some(DriverEvent::TextDelta(chunk)),
+        StreamDeltaKind::Text => Some(match item_id {
+            Some(id) => DriverEvent::TextItem(waku_protocol::model::TextItem {
+                id,
+                text: chunk,
+                complete: false,
+            }),
+            None => DriverEvent::TextDelta(chunk),
+        }),
         StreamDeltaKind::Reasoning => Some(DriverEvent::ReasoningDelta(chunk)),
     }
 }
 
 pub(super) use waku_protocol::streaming::push_reasoning_delta;
-use waku_protocol::streaming::text_delta_rejoins;
-
 pub(super) fn append_text_delta_to_session(
     sessions: &mut [AgentSession],
     session_id: Uuid,
     continuing: bool,
-    delta: String,
+    event: &DriverEvent,
 ) {
     let Some(session) = sessions.iter_mut().find(|session| session.id == session_id) else {
         return;
     };
-    if !continuing {
-        for message in &mut session.messages {
-            if message.role == MessageRole::Assistant && message.streaming {
-                message.streaming = false;
-            }
-        }
-    }
-    let existing = if continuing {
-        session
-            .messages
-            .iter_mut()
-            .rev()
-            .find(|message| message.role == MessageRole::Assistant && message.streaming)
-    } else {
-        // An interleaved activity is not a boundary in the provider's own
-        // message: it dispatches tool calls wherever a sentence happens to
-        // be, and its transcript keeps the text as one. Rejoin the last
-        // assistant text when it clearly ended mid-thought and the delta
-        // reads as its continuation — a completed sentence still opens a
-        // fresh row.
-        let turn_id = session.active_turn_id();
-        session.messages.last_mut().filter(|message| {
-            message.role == MessageRole::Assistant
-                && turn_id.is_some_and(|id| message.turn_id == Some(id))
-                && message.notice.is_none()
-                && !message.hidden
-                && text_delta_rejoins(&message.content, &delta)
-        })
-    };
-    if let Some(message) = existing {
-        message.content.push_str(&delta);
-        message.streaming = true;
-    } else {
-        let mut message = session
-            .active_turn_id()
-            .map(|turn_id| Message::new_for_turn(MessageRole::Assistant, delta.clone(), turn_id))
-            .unwrap_or_else(|| Message::new(MessageRole::Assistant, delta));
-        message.streaming = true;
-        session.messages.push(message);
-    }
+    waku_protocol::streaming::apply_assistant_text(session, event, continuing);
     session.updated_at = unix_time();
 }
 

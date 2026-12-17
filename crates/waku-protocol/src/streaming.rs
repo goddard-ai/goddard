@@ -125,20 +125,60 @@ pub fn push_reasoning_delta(content: &mut String, pending_newlines: &mut usize, 
     content.push_str(delta);
 }
 
-/// Whether a text delta resumes a message a mid-stream boundary cut off.
-/// Providers emit token-granular chunks and dispatch tool calls wherever a
-/// sentence happens to be, so a split lands mid-thought while their own
-/// transcript keeps the text as one message. `previous` must read as
-/// unfinished — no terminal punctuation — and `delta` must not open a fresh
-/// sentence.
-pub fn text_delta_rejoins(previous: &str, delta: &str) -> bool {
-    let ends_mid_thought = previous
-        .trim_end()
-        .chars()
-        .next_back()
-        .is_some_and(|c| !matches!(c, '.' | '!' | '?' | ':' | '…'));
-    let opens_fresh = delta.chars().next().is_some_and(char::is_uppercase);
-    ends_mid_thought && !opens_fresh
+/// Provider IDs are scoped to the active turn. Anonymous streams can only
+/// extend the open tail until an activity closes it.
+pub fn apply_assistant_text(
+    session: &mut crate::model::AgentSession,
+    event: &crate::model::DriverEvent,
+    continuing: bool,
+) {
+    use crate::model::{DriverEvent, MessageRole};
+    let (text, item_id, complete) = match event {
+        DriverEvent::TextDelta(text) => (text.as_str(), None, false),
+        DriverEvent::TextItem(item) => (item.text.as_str(), Some(item.id.as_str()), item.complete),
+        _ => return,
+    };
+    let turn = session.active_turn_id();
+    let matches = |m: &crate::model::Message| {
+        m.turn_id == turn
+            && m.role == MessageRole::Assistant
+            && !m.hidden
+            && m.notice.is_none()
+            && m.provider_item_id.as_deref() == item_id
+    };
+    let existing = if item_id.is_some() {
+        session
+            .messages
+            .iter_mut()
+            .rev()
+            .take_while(|m| m.turn_id.is_none() || m.turn_id == turn)
+            .find(|m| matches(m))
+    } else {
+        session
+            .messages
+            .last_mut()
+            .filter(|m| continuing && m.streaming && matches(m))
+    };
+    if let Some(message) = existing {
+        if complete {
+            if !text.is_empty() {
+                text.clone_into(&mut message.content);
+            }
+        } else {
+            message.content.push_str(text);
+        }
+        message.streaming = !complete;
+    } else if !text.is_empty() {
+        if let Some(last) = session.messages.last_mut()
+            && last.role == MessageRole::Assistant
+        {
+            last.streaming = false;
+        }
+        session.push_message(MessageRole::Assistant, text);
+        let message = session.messages.last_mut().unwrap();
+        message.provider_item_id = item_id.map(str::to_owned);
+        message.streaming = !complete;
+    }
 }
 
 #[cfg(test)]

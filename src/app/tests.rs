@@ -4127,7 +4127,7 @@ fn conversation_navigation_preview_does_not_change_during_a_running_turn() {
         std::slice::from_mut(&mut session),
         session_id,
         false,
-        "Partial".to_owned(),
+        &DriverEvent::TextDelta("Partial".to_owned()),
     );
     let rows = [Message(0), Message(1)];
     let before = transcript_navigation_turns(&session, &rows);
@@ -4136,7 +4136,7 @@ fn conversation_navigation_preview_does_not_change_during_a_running_turn() {
         std::slice::from_mut(&mut session),
         session_id,
         true,
-        " response".to_owned(),
+        &DriverEvent::TextDelta(" response".to_owned()),
     );
     let during = transcript_navigation_turns(&session, &rows);
 
@@ -4710,6 +4710,30 @@ fn stream_batches_commit_full_adjacent_text_and_preserve_event_order() {
 }
 
 #[test]
+fn text_batches_stop_at_provider_item_and_completion_boundaries() {
+    let item = |id: &str, text: &str, complete| {
+        DriverEvent::TextItem(waku_protocol::model::TextItem {
+            id: id.into(),
+            text: text.into(),
+            complete,
+        })
+    };
+    let mut events = VecDeque::from([
+        item("a", "first", false),
+        item("a", " part", false),
+        item("b", "second", false),
+        item("b", "second", true),
+    ]);
+    for (id, text) in [("a", "first part"), ("b", "second")] {
+        assert!(matches!(
+            pop_stream_batch(&mut events, StreamDeltaKind::Text, &mut 0, usize::MAX),
+            Some(DriverEvent::TextItem(item)) if item.id == id && item.text == text && !item.complete
+        ));
+    }
+    assert!(matches!(events.front(), Some(DriverEvent::TextItem(item)) if item.complete));
+}
+
+#[test]
 fn startup_replay_batches_preserve_text_and_never_advance_the_cursor_past_applied_output() {
     let runtime_id = Uuid::new_v4();
     let epoch = Uuid::new_v4();
@@ -4887,11 +4911,11 @@ fn stream_parts_keep_targeting_the_running_session_after_selection_changes() {
     let visible_id = visible.id;
     let mut sessions = vec![running, visible];
 
-    append_text_delta_to_session(&mut sessions, running_id, false, "first".into());
+    append_text_delta_to_session(&mut sessions, running_id, false, &DriverEvent::TextDelta("first".into()));
     // Navigation changes only which task is rendered. The runtime keeps
     // emitting with its own task ID while another task is visible.
     let selected_session = visible_id;
-    append_text_delta_to_session(&mut sessions, running_id, true, " second".into());
+    append_text_delta_to_session(&mut sessions, running_id, true, &DriverEvent::TextDelta(" second".into()));
 
     assert_eq!(selected_session, visible_id);
     assert_eq!(sessions[0].messages[1].content, "first second");
@@ -4945,7 +4969,7 @@ fn an_activity_update_rewrites_its_row_without_opening_a_new_one() {
 }
 
 #[test]
-fn a_text_delta_rejoins_the_message_an_interleaved_activity_cut_off() {
+fn anonymous_text_starts_a_new_row_after_an_activity() {
     let project_id = Uuid::new_v4();
     let mut session = AgentSession::new(project_id, ProviderKind::Devin);
     session.begin_turn("Rebase");
@@ -4956,10 +4980,8 @@ fn a_text_delta_rejoins_the_message_an_interleaved_activity_cut_off() {
         &mut sessions,
         session_id,
         false,
-        "All conflicts are adjacent".into(),
+        &DriverEvent::TextDelta("All conflicts are adjacent".into()),
     );
-    // The provider dispatched a tool mid-sentence; its own transcript keeps
-    // the narration as one message.
     push_transcript_activity(
         &mut sessions[0],
         ActivityItem::new(
@@ -4975,15 +4997,19 @@ fn a_text_delta_rejoins_the_message_an_interleaved_activity_cut_off() {
         &mut sessions,
         session_id,
         false,
-        " additions — union resolutions".into(),
+        &DriverEvent::TextDelta(" additions — union resolutions".into()),
     );
 
-    assert_eq!(sessions[0].messages.len(), 2);
+    assert_eq!(sessions[0].messages.len(), 3);
     assert_eq!(
         sessions[0].messages[1].content,
-        "All conflicts are adjacent additions — union resolutions"
+        "All conflicts are adjacent"
     );
-    assert!(sessions[0].messages[1].streaming);
+    assert_eq!(
+        sessions[0].messages[2].content,
+        " additions — union resolutions"
+    );
+    assert!(sessions[0].messages[2].streaming);
 }
 
 #[test]
@@ -4998,7 +5024,7 @@ fn a_text_delta_opens_a_fresh_row_after_a_completed_sentence() {
         &mut sessions,
         session_id,
         false,
-        "The rebase is done.".into(),
+        &DriverEvent::TextDelta("The rebase is done.".into()),
     );
     push_transcript_activity(
         &mut sessions[0],
@@ -5009,7 +5035,7 @@ fn a_text_delta_opens_a_fresh_row_after_a_completed_sentence() {
         &mut sessions,
         session_id,
         false,
-        "Everything passed.".into(),
+        &DriverEvent::TextDelta("Everything passed.".into()),
     );
 
     assert_eq!(sessions[0].messages.len(), 3);
@@ -5031,21 +5057,21 @@ fn a_text_delta_does_not_rejoin_across_turns_or_notices() {
         &mut sessions,
         session_id,
         false,
-        "Let me check the file".into(),
+        &DriverEvent::TextDelta("Let me check the file".into()),
     );
     push_transcript_activity(
         &mut sessions[0],
         ActivityItem::new(None, ActivityKind::Command, "Ran ls", None, true),
         false,
     );
-    append_text_delta_to_session(&mut sessions, session_id, false, "Now I see it.".into());
+    append_text_delta_to_session(&mut sessions, session_id, false, &DriverEvent::TextDelta("Now I see it.".into()));
     assert_eq!(sessions[0].messages.len(), 3);
     assert_eq!(sessions[0].messages[1].content, "Let me check the file");
     assert_eq!(sessions[0].messages[2].content, "Now I see it.");
 
     // Once the turn settles, nothing stitches new text onto it.
     sessions[0].finish_active_turn(TurnStatus::Completed);
-    append_text_delta_to_session(&mut sessions, session_id, false, "stray tail".into());
+    append_text_delta_to_session(&mut sessions, session_id, false, &DriverEvent::TextDelta("stray tail".into()));
     assert_eq!(sessions[0].messages.len(), 4);
     assert_eq!(sessions[0].messages[3].content, "stray tail");
     assert!(sessions[0].messages[3].turn_id.is_none());

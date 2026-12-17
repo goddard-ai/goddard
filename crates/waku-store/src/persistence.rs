@@ -3689,7 +3689,7 @@ pub(crate) fn read_session_detail(
         .prepare(
             "SELECT id, turn_id, role, content, display_content, attachments, atoms,
                     created_at, streaming, sent_by_task, hidden, notice, context_mark,
-                    report_trigger, reference_context
+                    report_trigger, reference_context, provider_item_id
              FROM messages WHERE session_id = ?1 ORDER BY position",
         )
         .map_err(to_io_error)?;
@@ -3711,6 +3711,7 @@ pub(crate) fn read_session_detail(
                 row.get::<_, Option<String>>(12)?,
                 row.get::<_, Option<String>>(13)?,
                 row.get::<_, Option<String>>(14)?,
+                row.get::<_, Option<String>>(15)?,
             ))
         })
         .map_err(to_io_error)?
@@ -3782,6 +3783,7 @@ pub(crate) type MessageColumns = (
     Option<String>,
     Option<String>,
     Option<String>,
+    Option<String>,
 );
 
 pub(crate) fn message_from_row(row: MessageColumns) -> Option<Message> {
@@ -3801,8 +3803,10 @@ pub(crate) fn message_from_row(row: MessageColumns) -> Option<Message> {
         _legacy_context_mark,
         report_trigger,
         reference_context,
+        provider_item_id,
     ) = row;
     Some(Message {
+        provider_item_id,
         id: Uuid::parse_str(&id).ok()?,
         turn_id: turn_id.as_deref().and_then(|id| Uuid::parse_str(id).ok()),
         role: match role.as_str() {
@@ -4172,8 +4176,8 @@ fn is_terminal_checkpoint(checkpoint: &Checkpoint) -> bool {
 const UPSERT_MESSAGE: &str = "INSERT INTO messages(
          id, session_id, turn_id, position, role, content, display_content,
          attachments, atoms, created_at, streaming, sent_by_task, hidden, notice,
-         report_trigger, reference_context
-     ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+         report_trigger, reference_context, provider_item_id
+     ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
      ON CONFLICT(id) DO UPDATE SET
          session_id = excluded.session_id,
          turn_id    = excluded.turn_id,
@@ -4189,7 +4193,8 @@ const UPSERT_MESSAGE: &str = "INSERT INTO messages(
          hidden     = excluded.hidden,
          notice     = excluded.notice,
          report_trigger = excluded.report_trigger,
-         reference_context = excluded.reference_context";
+         reference_context = excluded.reference_context,
+         provider_item_id = excluded.provider_item_id";
 
 fn message_role_tag(role: MessageRole) -> &'static str {
     match role {
@@ -4405,6 +4410,7 @@ fn write_messages(
                 notice,
                 report_trigger,
                 reference_context,
+                message.provider_item_id,
             ])
             .map_err(to_io_error)?;
     }
@@ -4509,6 +4515,9 @@ pub(crate) fn message_fingerprint(message: &Message, position: usize) -> u64 {
         }
     } else {
         fold(0);
+    }
+    if let Some(id) = &message.provider_item_id {
+        fold(fingerprint(id));
     }
     if let Some(context) = &message.reference_context {
         fold(1);
@@ -7686,6 +7695,7 @@ mod tests {
         state.sessions[0].finish_active_turn(crate::model::TurnStatus::Completed);
         state.sessions[0].begin_hidden_turn("Continue the current task if able.");
         state.sessions[0].push_message(MessageRole::Assistant, "kept going");
+        state.sessions[0].messages.last_mut().unwrap().provider_item_id = Some("item-1".into());
         state.sessions[0].finish_active_turn(crate::model::TurnStatus::Completed);
         state.sessions[0].messages[0].reference_context = Some(crate::model::ReferenceContext {
             project_root: "/employee-project".into(),
@@ -7732,6 +7742,7 @@ mod tests {
             assert_eq!(restored.streaming, expected.streaming);
             assert_eq!(restored.hidden, expected.hidden);
             assert_eq!(restored.reference_context, expected.reference_context);
+            assert_eq!(restored.provider_item_id, expected.provider_item_id);
         }
         assert!(messages[3].hidden, "the continue nudge survives the save");
 

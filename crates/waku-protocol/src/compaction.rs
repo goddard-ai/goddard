@@ -96,7 +96,9 @@ impl CompactionMonitor {
                     }
                 }
             }
-            DriverEvent::TextDelta(text) | DriverEvent::ReasoningDelta(text)
+            DriverEvent::TextItem(crate::model::TextItem { text, .. })
+            | DriverEvent::TextDelta(text)
+            | DriverEvent::ReasoningDelta(text)
                 if !text.trim().is_empty() =>
             {
                 self.activity(now);

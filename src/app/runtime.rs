@@ -10704,7 +10704,9 @@ impl Waku {
                 // second, sailing straight past the 120 ms commit floor.
                 markdown_changed |= matches!(
                     event,
-                    DriverEvent::TextDelta(_) | DriverEvent::ReasoningDelta(_)
+                    DriverEvent::TextItem(_)
+                        | DriverEvent::TextDelta(_)
+                        | DriverEvent::ReasoningDelta(_)
                 );
                 if background_output_delta {
                     // The registry batches log text into SharedString at 10Hz;

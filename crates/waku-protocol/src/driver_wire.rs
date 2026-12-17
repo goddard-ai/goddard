@@ -67,6 +67,7 @@ pub fn event_to_wire(event: DriverEvent) -> anyhow::Result<WireDriverEvent> {
         DriverEvent::TurnStarted => ("turnStarted", Value::Null),
         DriverEvent::TurnCancelled => ("turnCancelled", Value::Null),
         DriverEvent::TurnParked => ("turnParked", Value::Null),
+        DriverEvent::TextItem(item) => ("textItem", serde_json::to_value(item)?),
         DriverEvent::TextDelta(text) => ("textDelta", Value::String(text)),
         DriverEvent::ReasoningDelta(text) => ("reasoningDelta", Value::String(text)),
         DriverEvent::Activity {
@@ -272,6 +273,7 @@ pub fn event_from_wire(event: WireDriverEvent) -> anyhow::Result<DriverEvent> {
         "transcriptMessage" => {
             DriverEvent::TranscriptMessage(Box::new(serde_json::from_value(payload)?))
         }
+        "textItem" => DriverEvent::TextItem(serde_json::from_value(payload)?),
         "textDelta" => DriverEvent::TextDelta(serde_json::from_value(payload)?),
         "reasoningDelta" => DriverEvent::ReasoningDelta(serde_json::from_value(payload)?),
         "activity" => {

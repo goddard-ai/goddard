@@ -6,7 +6,7 @@ import type { ReferenceContext } from "./ReferenceContext";
 import type { ReportTrigger } from "./ReportTrigger";
 import type { TranscriptNotice } from "./TranscriptNotice";
 
-export type Message = { id: string, turn_id: string | null, role: MessageRole, content: string,
+export type Message = { id: string, provider_item_id?: string | null, turn_id: string | null, role: MessageRole, content: string,
 /**
  * Structured rendering of a system row; `None` for ordinary messages.
  * Clients without the variant fall back to `content`.

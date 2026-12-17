@@ -174,6 +174,7 @@ export const messages = sqliteTable(
      *  delivered, so the transcript can mark which report woke the turn. */
     reportTrigger: text("report_trigger"),
     referenceContext: text("reference_context"),
+    providerItemId: text("provider_item_id"),
     /** Provider-facing text no client renders — the internal "continue" nudge. */
     hidden: integer("hidden", { mode: "boolean" }).notNull().default(false),
   },

@@ -3902,7 +3902,7 @@ for line in sys.stdin:
         loop {
             match rx.recv_timeout(Duration::from_secs(10)).unwrap() {
                 DriverEvent::TurnStarted => started += 1,
-                DriverEvent::TextDelta(delta) => text.push_str(&delta),
+                DriverEvent::TextItem(item) => text.push_str(&item.text),
                 DriverEvent::ReasoningDelta(delta) => reasoning.push_str(&delta),
                 DriverEvent::Permission {
                     request_id,
@@ -4021,6 +4021,7 @@ for line in sys.stdin:
                     break;
                 }
                 DriverEvent::TurnStarted
+                | DriverEvent::TextItem(_)
                 | DriverEvent::TextDelta(_)
                 | DriverEvent::ReasoningDelta(_) => {
                     panic!("acknowledged provider output replayed after backend replacement");

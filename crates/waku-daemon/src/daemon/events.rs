@@ -70,6 +70,7 @@ pub(super) fn record_event_with_prompt(
             event,
             DriverEvent::TurnStarted
                 | DriverEvent::TurnParked
+                | DriverEvent::TextItem(_)
                 | DriverEvent::TextDelta(_)
                 | DriverEvent::ReasoningDelta(_)
                 | DriverEvent::Activity { .. }
@@ -208,8 +209,7 @@ pub(super) fn record_event_with_prompt(
             session.interrupt_active_turn(crate::model::TurnInterruption::You);
             session.status = SessionStatus::Idle;
         }
-        DriverEvent::TextDelta(text) => {
-            let turn = session.active_turn_id();
+        DriverEvent::TextItem(_) | DriverEvent::TextDelta(_) => {
             if let Some(item) = session
                 .transcript_blocks
                 .last_mut()
@@ -222,27 +222,7 @@ pub(super) fn record_event_with_prompt(
                     reasoning.finished_at_ms = crate::model::unix_time_millis();
                 }
             }
-            let boundary = session.transcript_blocks.last().is_some_and(|block| {
-                block.turn_id == turn && block.after_message == session.messages.len()
-            });
-            if session.messages.last().is_some_and(|message| {
-                message.role == MessageRole::Assistant
-                    && message.turn_id == turn
-                    && (!boundary
-                        || waku_protocol::streaming::text_delta_rejoins(&message.content, text))
-            }) {
-                let message = session
-                    .messages
-                    .last_mut()
-                    .expect("checked last assistant message");
-                message.content.push_str(text);
-                message.streaming = true;
-            } else {
-                session.push_message(MessageRole::Assistant, text);
-                if let Some(message) = session.messages.last_mut() {
-                    message.streaming = true;
-                }
-            }
+            waku_protocol::streaming::apply_assistant_text(session, event, true);
         }
         DriverEvent::ReasoningDelta(text) => {
             if text.is_empty() {
@@ -281,9 +261,6 @@ pub(super) fn record_event_with_prompt(
             detail,
             complete,
         } => {
-            if let Some(message) = session.messages.last_mut() {
-                message.streaming = false;
-            }
             activity = Some(ActivityItem::new(
                 id.clone(),
                 *kind,
@@ -293,11 +270,6 @@ pub(super) fn record_event_with_prompt(
             ));
         }
         DriverEvent::RichActivity(item) => {
-            if item.mcp_status_server().is_none()
-                && let Some(message) = session.messages.last_mut()
-            {
-                message.streaming = false;
-            }
             activity = Some(item.clone());
         }
         DriverEvent::GoalUpdated(goal) => {
@@ -381,6 +353,11 @@ pub(super) fn record_event_with_prompt(
             item.id = existing.id;
             *existing = item;
         } else {
+            if item.mcp_status_server().is_none()
+                && let Some(message) = session.messages.last_mut()
+            {
+                message.streaming = false;
+            }
             if !session.transcript_blocks.last().is_some_and(|block| {
                 block.turn_id == turn && block.after_message == session.messages.len()
             }) {
@@ -416,7 +393,8 @@ pub(super) fn record_event_with_prompt(
 fn stream_projection_event(event: &DriverEvent) -> bool {
     matches!(
         event,
-        DriverEvent::TextDelta(_)
+        DriverEvent::TextItem(_)
+            | DriverEvent::TextDelta(_)
             | DriverEvent::ReasoningDelta(_)
             | DriverEvent::UsageUpdated { .. }
             | DriverEvent::Activity {
@@ -920,7 +898,8 @@ pub(super) fn forward_driver_events(
             event => {
                 if matches!(
                     &event,
-                    DriverEvent::TextDelta(_)
+                    DriverEvent::TextItem(_)
+                        | DriverEvent::TextDelta(_)
                         | DriverEvent::TurnStarted
                         | DriverEvent::TurnFinished { .. }
                         | DriverEvent::Activity { .. }
@@ -1346,7 +1325,8 @@ pub(super) fn forward_driver_events(
         // subscriber that missed them reconciles from the session snapshot.
         let ephemeral = matches!(
             &event,
-            DriverEvent::TextDelta(_)
+            DriverEvent::TextItem(_)
+                | DriverEvent::TextDelta(_)
                 | DriverEvent::ReasoningDelta(_)
                 | DriverEvent::BackgroundWork(BackgroundWorkEvent::OutputDelta { .. })
         );
