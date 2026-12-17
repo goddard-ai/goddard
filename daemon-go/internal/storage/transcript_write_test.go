@@ -91,3 +91,54 @@ func TestTranscriptIndexRevisionAndAtomicRollback(t *testing.T) {
 		t.Fatalf("obsolete payload count %d: %v", count, err)
 	}
 }
+
+func TestTranscriptIndexRepairsPayloadDeletedByAnotherConnection(t *testing.T) {
+	ctx := context.Background()
+	db, conn := sqliteConn(t, filepath.Join(t.TempDir(), "app.db"))
+	defer db.Close()
+	defer conn.Close()
+	if _, err := ApplyMigrations(ctx, conn, repositoryMigrations(t)); err != nil {
+		t.Fatal(err)
+	}
+	const session = "00000000-0000-4000-8000-000000000001"
+	const activity = "00000000-0000-4000-8000-000000000002"
+	batch, err := PrepareTranscriptIndex(TranscriptIndexInput{SessionID: session, QueuedMessages: `[]`, SessionHeader: `{}`, Entries: []TranscriptIndexEntry{{ID: activity, Kind: "activity", Payloads: []TranscriptIndexPayload{{Field: "output", Content: []byte("output text")}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func() {
+		t.Helper()
+		if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := batch.Write(ctx, conn); err != nil {
+			_, _ = conn.ExecContext(ctx, "ROLLBACK")
+			t.Fatal(err)
+		}
+		if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write()
+	other, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deleted, err := other.ExecContext(ctx, `DELETE FROM transcript_payloads WHERE session_id=? AND entry_id=?`, session, activity)
+	if err != nil {
+		_ = other.Close()
+		t.Fatal(err)
+	}
+	if count, err := deleted.RowsAffected(); err != nil || count != 1 {
+		_ = other.Close()
+		t.Fatalf("expected to delete one payload: %d %v", count, err)
+	}
+	if err = other.Close(); err != nil {
+		t.Fatal(err)
+	}
+	write()
+	var content []byte
+	if err = conn.QueryRowContext(ctx, `SELECT content FROM transcript_payloads WHERE session_id=? AND entry_id=? AND field='output'`, session, activity).Scan(&content); err != nil || string(content) != "output text" {
+		t.Fatalf("payload was not restored: %q %v", content, err)
+	}
+}
