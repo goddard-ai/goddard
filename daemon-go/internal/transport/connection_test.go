@@ -253,6 +253,80 @@ func TestExperimentalConnectionDeliversPopulatedQueueEvent(t *testing.T) {
 	}
 }
 
+func TestExperimentalConnectionTargetsTerminalIntent(t *testing.T) {
+	hub, err := NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dispatcher := &Dispatcher{Hub: hub, Cache: &ResponseCache{}, Backend: &connectionBackend{hub: hub}}
+	connection := &ExperimentalConnection{Dispatcher: dispatcher, Runtime: NewRuntimeQueues(dispatcher)}
+	server := httptest.NewServer(&Server{ProtocolVersion: 21, PrimaryToken: "secret", Pair: func(context.Context, string) PairDecision { return PairDecision{} }, Handle: connection.Handle})
+	defer server.Close()
+	const id = "00000000-0000-4000-8000-000000000001"
+	hub.BeginRuntime(id, id)
+	connect := func() *websocket.Conn {
+		t.Helper()
+		conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/v1", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		if err = conn.WriteJSON(map[string]any{"type": "hello", "protocolVersion": 21, "token": "secret", "clientId": id}); err != nil {
+			t.Fatal(err)
+		}
+		var hello map[string]any
+		if err = conn.ReadJSON(&hello); err != nil || hello["type"] != "hello" {
+			t.Fatalf("hello: %+v %v", hello, err)
+		}
+		if err = conn.WriteJSON(map[string]any{"type": "request", "requestId": id, "sessionId": id, "runtimeId": id, "command": map[string]any{"type": "getSettings"}}); err != nil {
+			t.Fatal(err)
+		}
+		var barrier map[string]any
+		if err = conn.ReadJSON(&barrier); err != nil || barrier["type"] != "response" {
+			t.Fatalf("subscription barrier: %+v %v", barrier, err)
+		}
+		return conn
+	}
+	first := connect()
+	defer first.Close()
+	hub.mu.Lock()
+	if len(hub.subscribers) != 1 {
+		hub.mu.Unlock()
+		t.Fatal("expected one subscriber")
+	}
+	var targetID uint64
+	for targetID = range hub.subscribers {
+	}
+	hub.mu.Unlock()
+	target := &Subscription{id: targetID, owner: hub}
+	other := connect()
+	defer other.Close()
+	for _, payload := range []string{`{"title":"terminal","cwd":"/tmp","command":null}`, `{"title":"terminal","cwd":"/tmp","command":"printf test"}`} {
+		if !hub.EmitTo(id, id, DriverEvent{Kind: "bossTerminalIntent", Payload: json.RawMessage(payload)}, target) {
+			t.Fatal("targeted event rejected")
+		}
+		var message struct {
+			Type  string      `json:"type"`
+			Event DriverEvent `json:"event"`
+		}
+		if err = first.ReadJSON(&message); err != nil || message.Type != "event" || message.Event.Kind != "bossTerminalIntent" || string(message.Event.Payload) != payload {
+			t.Fatalf("target event: %+v %v", message, err)
+		}
+	}
+	assertNoEvent := func(conn *websocket.Conn) {
+		t.Helper()
+		_ = conn.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+		var message map[string]any
+		if err := conn.ReadJSON(&message); err == nil || !os.IsTimeout(err) {
+			t.Fatalf("unexpected event or read failure: %+v %v", message, err)
+		}
+	}
+	assertNoEvent(other)
+	late := connect()
+	defer late.Close()
+	assertNoEvent(late)
+}
+
 func TestExperimentalConnectionReleasesOwnershipAfterTransportLoss(t *testing.T) {
 	hub, err := NewHub()
 	if err != nil {
