@@ -100,6 +100,11 @@ func TestAttachmentWireAndDiskMatchRust(t *testing.T) {
 		if want["payload"].(map[string]any)["type"] != got["payload"].(map[string]any)["type"] || wa["name"] != ga["name"] || wa["isDir"] != ga["isDir"] {
 			t.Fatalf("metadata Rust=%+v Go=%+v", wa, ga)
 		}
+		if i == 2 {
+			if err := os.WriteFile(source, []byte("source changed"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
 		for _, item := range []struct {
 			from, to string
 			a        map[string]any
@@ -146,6 +151,15 @@ func TestAttachmentWireAndDiskMatchRust(t *testing.T) {
 			out := send(item.c, fmt.Sprintf("00000000-0000-4000-8000-%012d", 500+i), map[string]any{"type": "readAttachment", "reference": ref, "path": path})
 			if out["status"] != "ok" || out["payload"].(map[string]any)["bytes"] != base64.StdEncoding.EncodeToString([]byte("original")) {
 				t.Fatalf("cross-read: %+v", out)
+			}
+			if i == 2 {
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+				out = send(item.c, "00000000-0000-4000-8000-000000000702", map[string]any{"type": "readAttachment", "reference": ref, "path": path})
+				if out["status"] != "ok" || out["payload"].(map[string]any)["bytes"] != base64.StdEncoding.EncodeToString([]byte("original")) {
+					t.Fatalf("cross-read after removal: %+v", out)
+				}
 			}
 		}
 	}
