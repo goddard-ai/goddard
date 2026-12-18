@@ -35,6 +35,13 @@ export function GitPanel({
   const [revision, setRevision] = useState(0)
   const [pending, setPending] = useState(false)
   const busy = useRef(false)
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
   const commitKey = `goddard.one.pending-commit:${JSON.stringify([daemon, cwd])}`
   const [message, setMessage] = useState('')
   const [confirmAll, setConfirmAll] = useState(false)
@@ -47,14 +54,14 @@ export function GitPanel({
     }
   })
 
-  async function generateMessage() {
+  async function generateMessage(): Promise<string | null> {
     if (
       busy.current ||
       loading ||
       !snapshot ||
       (!snapshot.staged.length && !snapshot.unstaged.length)
     )
-      return
+      return null
     busy.current = true
     setPending(true)
     setActionError(null)
@@ -86,11 +93,16 @@ export function GitPanel({
       })
       if (response.type !== 'workspace' || response.result.type !== 'commitMessage')
         throw new Error('Could not generate a commit message.')
-      setMessage(response.result.message)
+      if (!mounted.current) return null
+      const generated = response.result.message.trim()
+      if (!generated) throw new Error('The provider returned an empty commit message.')
+      setMessage(generated)
+      return generated
     } catch (cause) {
       setActionError(
         cause instanceof Error ? cause.message : 'Could not generate a commit message.',
       )
+      return null
     } finally {
       busy.current = false
       setPending(false)
@@ -128,8 +140,16 @@ export function GitPanel({
     }
   }
 
-  async function commit(includeUnstaged: boolean) {
-    if (busy.current || loading || uncertain || !message.trim() || !snapshot) return
+  async function commit(includeUnstaged: boolean, commitMessage = message) {
+    if (
+      busy.current ||
+      loading ||
+      uncertain ||
+      !commitMessage.trim() ||
+      !snapshot ||
+      !mounted.current
+    )
+      return
     if (
       includeUnstaged
         ? snapshot.staged.length || !snapshot.unstaged.length
@@ -152,7 +172,7 @@ export function GitPanel({
         operation: {
           type: 'commit',
           cwd,
-          message: message.trim(),
+          message: commitMessage.trim(),
           include_unstaged: includeUnstaged,
           push: false,
         },
@@ -172,9 +192,15 @@ export function GitPanel({
     }
   }
 
+  async function commitWithMessage(includeUnstaged: boolean) {
+    setConfirmAll(false)
+    const commitMessage = message.trim() || (await generateMessage())
+    if (commitMessage && mounted.current) await commit(includeUnstaged, commitMessage)
+  }
+
   function submitCommit() {
-    if (pending || loading || uncertain || confirmAll || !snapshot || !message.trim()) return
-    if (snapshot.staged.length) void commit(false)
+    if (pending || loading || uncertain || confirmAll || !snapshot) return
+    if (snapshot.staged.length) void commitWithMessage(false)
     else if (snapshot.unstaged.length) setConfirmAll(true)
   }
 
@@ -408,8 +434,7 @@ export function GitPanel({
               pending ||
               loading ||
               uncertain ||
-              (!snapshot.staged.length && !snapshot.unstaged.length) ||
-              !message.trim()
+              (!snapshot.staged.length && !snapshot.unstaged.length)
             }
             onClick={submitCommit}
           >
@@ -424,7 +449,11 @@ export function GitPanel({
               }}
             >
               <p>Nothing is staged. Commit all changes, including untracked files?</p>
-              <button type="button" disabled={pending || loading} onClick={() => void commit(true)}>
+              <button
+                type="button"
+                disabled={pending || loading}
+                onClick={() => void commitWithMessage(true)}
+              >
                 Commit all changes
               </button>
               <button type="button" onClick={() => setConfirmAll(false)}>
