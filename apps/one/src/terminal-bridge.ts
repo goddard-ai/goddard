@@ -33,7 +33,7 @@ export class TerminalBridge {
   constructor(
     client: WakuClient,
     id: string,
-    owner: string,
+    owner: string | undefined,
     cwd: string,
     private readonly events: {
       write: (base64: string) => Promise<void>

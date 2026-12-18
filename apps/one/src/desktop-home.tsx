@@ -13,7 +13,7 @@ import {
   type ProviderKind,
   type ResponsePayload,
 } from '@waku/client'
-import { ProcessInfo } from 'one/macos/Foundation'
+import { FileManager, NSURL, ProcessInfo } from 'one/macos/Foundation'
 import { NSApplication } from 'one/macos/AppKit'
 import { One } from 'one'
 import { ContextMenu, Input } from 'one/ui'
@@ -65,6 +65,7 @@ import { createTaskNotifications } from './task-notifications.macos'
 import { createAttentionNavigation } from './attention-navigation'
 import { ModelOptions } from './model-options'
 import { TranscriptView } from './transcript-view'
+import { TerminalView } from './terminal-view.macos'
 import type { SavedTranscript } from './transcript-data'
 import type { TranscriptPosition } from './transcript-position'
 import styles from './desktop-home.style'
@@ -391,7 +392,21 @@ export default function Home() {
   const focusedProject =
     taskState?.projects.find((project) => project.id === focusedProjectId) ?? null
   const [connectedClient, setConnectedClient] = useState<WakuClient | null>(null)
-  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null)
+  const [selectedTaskId, setSelectedTask] = useState<string | null>(null)
+  const [selectedTerminalId, setSelectedTerminalId] = useState<string | null>(null)
+  const [terminals, setTerminals] = useState<
+    Array<{
+      id: string
+      cwd: string
+      title: string
+      error: string | null
+    }>
+  >([])
+  const [terminalsExpanded, setTerminalsExpanded] = useState(false)
+  function setSelectedTaskId(id: string | null) {
+    setSelectedTerminalId(null)
+    setSelectedTask(id)
+  }
   const [searchLanding, setSearchLanding] = useState<{
     taskId: string
     messageId: string
@@ -611,12 +626,19 @@ export default function Home() {
       taskNotifications.observe(
         taskState.sessions,
         taskState.projects,
-        selectedTaskId,
+        selectedTerminalId ? null : selectedTaskId,
         connectedClient,
         focusedProject?.id ?? null,
       )
     else taskNotifications.reset()
-  }, [connectedClient, taskState, taskNotifications, selectedTaskId, focusedProject?.id])
+  }, [
+    connectedClient,
+    taskState,
+    taskNotifications,
+    selectedTaskId,
+    selectedTerminalId,
+    focusedProject?.id,
+  ])
 
   useEffect(() => {
     if (connectedClient && selectedTaskId && draftTask?.id !== selectedTaskId)
@@ -1151,7 +1173,13 @@ export default function Home() {
       ? (selectedTask.workspace.baseBranch ?? null)
       : null
   useEffect(() => {
-    if (!connectedClient || !selectedTask || draftTask?.id === selectedTask.id) return
+    if (
+      !connectedClient ||
+      !selectedTask ||
+      selectedTerminalId ||
+      draftTask?.id === selectedTask.id
+    )
+      return
     let timer: ReturnType<typeof setTimeout> | undefined
     let active = false
     let focusGeneration = 0
@@ -1204,6 +1232,7 @@ export default function Home() {
     connectedClient,
     selectedTask?.id,
     selectedTask?.last_reply_at,
+    selectedTerminalId,
     draftTask?.id,
     unseen$,
     desktopPreferences.taskReadDelaySeconds,
@@ -1812,7 +1841,7 @@ export default function Home() {
       <TaskRow
         key={task.id}
         task={task}
-        selected={selectedTaskId === task.id}
+        selected={!selectedTerminalId && selectedTaskId === task.id}
         unread={hasUnseenReply(task, unseen.watermarks)}
         relatedAbove={connected(tasks[index - 1])}
         relatedBelow={connected(tasks[index + 1])}
@@ -1833,6 +1862,56 @@ export default function Home() {
       />
     )
   }
+
+  function openTerminals(cycle = true) {
+    if (!connectedClient) return
+    setTerminalsExpanded(true)
+    if (terminals.length) {
+      const index = terminals.findIndex((terminal) => terminal.id === selectedTerminalId)
+      if (cycle && index >= 0 && terminals.length === 1) {
+        setTerminalsExpanded(false)
+        return
+      }
+      setSelectedTerminalId(
+        terminals[
+          index < 0 ? terminals.length - 1 : cycle ? (index + 1) % terminals.length : index
+        ]!.id,
+      )
+      return
+    }
+    const localHome = NSURL.initString(FileManager.default.homeDirectoryForCurrentUser)?.path
+    const cwd = daemonConfig.kind === 'external' ? gitCwd : localHome
+    if (!cwd) {
+      setWorkspaceError('Could not determine a directory for the terminal.')
+      return
+    }
+    const terminal = { id: crypto.randomUUID(), cwd, title: 'Terminal', error: null }
+    setTerminals([terminal])
+    setSelectedTerminalId(terminal.id)
+  }
+
+  useEffect(() => {
+    const onKeyDown = (raw: Event) => {
+      const event = raw as unknown as KeyboardEvent
+      if (
+        event.defaultPrevented ||
+        !event.metaKey ||
+        !event.shiftKey ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.isComposing ||
+        event.key.toLowerCase() !== 't' ||
+        commandPaletteOpen ||
+        projectPickerOpen ||
+        imageViewerOpen
+      )
+        return
+      event.preventDefault()
+      openTerminals()
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  })
 
   return (
     <main className="workspace">
@@ -1855,6 +1934,47 @@ export default function Home() {
             </svg>
             Search
           </button>
+          {phase === 'connected' && (
+            <section className="project-group">
+              <button
+                type="button"
+                className={`project-name ${styles.dormantHeader}`}
+                aria-expanded={terminalsExpanded}
+                onClick={() => {
+                  if (terminalsExpanded) setTerminalsExpanded(false)
+                  else openTerminals(false)
+                }}
+              >
+                <svg
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  aria-hidden="true"
+                >
+                  <path d={terminalsExpanded ? 'm6 9 6 6 6-6' : 'm9 6 6 6-6 6'} />
+                </svg>
+                Terminals
+              </button>
+              {terminalsExpanded && (
+                <div className="task-list">
+                  {terminals.map((terminal) => (
+                    <button
+                      key={terminal.id}
+                      type="button"
+                      className="task-row"
+                      aria-current={selectedTerminalId === terminal.id ? 'true' : undefined}
+                      onClick={() => setSelectedTerminalId(terminal.id)}
+                    >
+                      {terminal.title}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
           {pinnedTasks.length > 0 && (
             <section className="project-group">
               {renderGroupToggle('pinned', 'Pinned')}
@@ -2129,7 +2249,10 @@ export default function Home() {
         </div>
       </aside>
 
-      <section aria-label="Task" className={`main-panel ${styles.mainPanel}`}>
+      <section
+        aria-label="Task"
+        className={`${selectedTerminalId ? styles.hiddenTerminalSurface : 'main-panel'} ${styles.mainPanel}`}
+      >
         <header className="task-header">
           {selectedTask ? taskTitle(selectedTask.title, selectedTask.auto_title) : ''}
           {gitCwd && connectedClient && (
@@ -2647,7 +2770,51 @@ export default function Home() {
           />
         )}
       </section>
-      {gitPanelOpen && gitCwd && connectedClient && selectedTask && (
+      {connectedClient &&
+        terminals.map((terminal) => (
+          <section
+            key={terminal.id}
+            aria-label="Terminal"
+            className={
+              selectedTerminalId === terminal.id ? 'main-panel' : styles.hiddenTerminalSurface
+            }
+          >
+            <header className="task-header">
+              {terminal.cwd.split('/').filter(Boolean).at(-1) || terminal.cwd}
+            </header>
+            {terminal.error && (
+              <div role="status" className="error-message">
+                {terminal.error}
+              </div>
+            )}
+            <TerminalView
+              client={connectedClient}
+              id={terminal.id}
+              cwd={terminal.cwd}
+              active={selectedTerminalId === terminal.id}
+              onTitle={(title) =>
+                setTerminals((current) =>
+                  current.map((item) =>
+                    item.id === terminal.id ? { ...item, title: title.trim() || 'Terminal' } : item,
+                  ),
+                )
+              }
+              onExit={() =>
+                setTerminals((current) =>
+                  current.map((item) =>
+                    item.id === terminal.id ? { ...item, error: 'Terminal process exited.' } : item,
+                  ),
+                )
+              }
+              onError={(error) =>
+                setTerminals((current) =>
+                  current.map((item) => (item.id === terminal.id ? { ...item, error } : item)),
+                )
+              }
+            />
+          </section>
+        ))}
+      {!selectedTerminalId && gitPanelOpen && gitCwd && connectedClient && selectedTask && (
         <GitPanel
           key={`${selectedTask.id}:${gitCwd}`}
           client={connectedClient}

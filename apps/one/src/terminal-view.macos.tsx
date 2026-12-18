@@ -1,6 +1,7 @@
 import type { WakuClient } from '@waku/client'
 import { macOS } from 'one/macos'
 import { Bundle, FileManager, ProcessInfo } from 'one/macos/Foundation'
+import { NSApplication } from 'one/macos/AppKit'
 import { WKWebView, WKWebViewConfiguration } from 'one/macos/WebKit'
 import { useEffect, useRef, useState } from 'react'
 import { TerminalBridge } from './terminal-bridge'
@@ -11,14 +12,16 @@ export function TerminalView({
   id,
   owner,
   cwd,
+  active,
   onTitle,
   onExit,
   onError,
 }: {
   client: WakuClient
   id: string
-  owner: string
+  owner?: string
   cwd: string
+  active: boolean
   onTitle: (title: string) => void
   onExit: () => void
   onError: (message: string) => void
@@ -26,6 +29,15 @@ export function TerminalView({
   const [view, setView] = useState<WKWebView | null>(null)
   const callbacks = useRef({ onTitle, onExit, onError })
   callbacks.current = { onTitle, onExit, onError }
+
+  useEffect(() => {
+    if (!view || !active) return
+    void NSApplication.shared
+      .then(async (app) => {
+        if (await app.isActive) await view.evaluateJavaScript('window.terminalFocus?.()')
+      })
+      .catch(() => {})
+  }, [view, active])
 
   useEffect(() => {
     setView(null)

@@ -2,6 +2,7 @@ import { css } from '../styled-system/css/index.mjs'
 
 export default {
   mainPanel: css({ position: 'relative' }),
+  hiddenTerminalSurface: css({ display: 'none' }),
   sidebarSearch: css({
     display: 'flex',
     alignItems: 'center',

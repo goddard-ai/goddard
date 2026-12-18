@@ -16,7 +16,7 @@ export class TerminalSession {
   constructor(
     private readonly client: WakuClient,
     private readonly id: string,
-    private readonly owner: string,
+    private readonly owner: string | undefined,
     private readonly cwd: string,
     private readonly events: {
       output: (bytes: Uint8Array) => void

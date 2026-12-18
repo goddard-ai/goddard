@@ -6,6 +6,7 @@ declare global {
   interface Window {
     webkit: { messageHandlers: { terminal: { postMessage(value: unknown): void } } }
     terminalWrite?: (base64: string) => void
+    terminalFocus?: () => void
     terminalWasm: string
   }
 }
@@ -23,10 +24,13 @@ void (async () => {
       autoResize: true,
       cursorBlink: true,
       onData: (data) => send({ type: 'input', data }),
-      onResize: (cols, rows) => send({ type: 'resize', cols, rows }),
+      onResize: (cols, rows) => {
+        if (cols > 0 && rows > 0) send({ type: 'resize', cols, rows })
+      },
       onTitle: (title) => send({ type: 'title', title }),
     })
     await terminal.init()
+    window.terminalFocus = () => terminal.focus()
     window.terminalWrite = (base64) => {
       const binary = atob(base64)
       const bytes = new Uint8Array(binary.length)

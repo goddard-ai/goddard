@@ -2,6 +2,31 @@ import { expect, test } from 'bun:test'
 import type { WakuClient } from '@waku/client'
 import { TerminalSession } from './terminal-session'
 
+test('standalone terminals open without claiming a task owner', async () => {
+  let command: unknown
+  const client = {
+    subscribe: () => () => {},
+    request: async (value: unknown) => {
+      command = value
+      return {}
+    },
+    notify: async () => {},
+  } as unknown as WakuClient
+  const terminal = new TerminalSession(client, 'terminal', undefined, '/home/alec', {
+    output() {},
+    exit() {},
+    error() {},
+  })
+  await terminal.open(80, 24)
+  expect(JSON.parse(JSON.stringify(command))).toEqual({
+    type: 'openTerminal',
+    cwd: '/home/alec',
+    cols: 80,
+    rows: 24,
+  })
+  await terminal.close()
+})
+
 test('closing during terminal startup closes the PTY once it opens', async () => {
   let resolve!: (value: unknown) => void
   const requests: string[] = []
