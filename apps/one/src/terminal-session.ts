@@ -12,6 +12,11 @@ export class TerminalSession {
   private unsubscribe: (() => void) | undefined
   private opening: Promise<void> | undefined
   private closing: Promise<void> | undefined
+  private unsubscribeConnection: (() => void) | undefined
+  private disconnected = false
+  private connectionEpoch = 0
+  private size = { cols: 80, rows: 24 }
+  private replayBuffer: Uint8Array[] | undefined
 
   constructor(
     private readonly client: WakuClient,
@@ -22,7 +27,9 @@ export class TerminalSession {
       output: (bytes: Uint8Array) => void
       exit: () => void
       error: (message: string) => void
+      reset?: () => Promise<void>
     },
+    private readonly resume = false,
   ) {}
 
   open(cols: number, rows: number): Promise<void> {
@@ -34,6 +41,7 @@ export class TerminalSession {
     } catch (cause) {
       return Promise.reject(cause)
     }
+    this.size = { cols, rows }
     this.unsubscribe = this.client.subscribe(this.id, this.id, (event) => {
       if (this.disposed) return
       if (event.event.kind === 'terminalOutput') {
@@ -43,7 +51,8 @@ export class TerminalSession {
           const raw = atob(payload.data)
           const bytes = new Uint8Array(raw.length)
           for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i)
-          this.events.output(bytes)
+          if (this.replayBuffer) this.replayBuffer.push(bytes)
+          else this.events.output(bytes)
         } catch {
           this.events.error('Could not decode terminal output.')
         }
@@ -56,18 +65,42 @@ export class TerminalSession {
         )
       }
     })
+    if (typeof this.client.subscribeConnectionState === 'function') {
+      this.unsubscribeConnection = this.client.subscribeConnectionState((state) => {
+        if (this.disposed || this.exited) return
+        if (state === 'disconnected') {
+          this.disconnected = true
+          this.connectionEpoch++
+        }
+        if (state === 'connected' && this.disconnected) {
+          this.disconnected = false
+          this.opening = this.reattach().catch((cause) => {
+            if (!this.disposed)
+              this.events.error(
+                cause instanceof Error ? cause.message : 'Terminal reconnect failed.',
+              )
+            throw cause
+          })
+          void this.opening.catch(() => {})
+        }
+      })
+    }
+    const openingEpoch = this.connectionEpoch
     this.opening = this.client
       .request(
-        { type: 'openTerminal', cwd: this.cwd, cols, rows, owner: this.owner },
+        this.resume
+          ? { type: 'resizeTerminal', cols, rows }
+          : { type: 'openTerminal', cwd: this.cwd, cols, rows, owner: this.owner },
         this.id,
         this.id,
       )
       .then(() => {})
       .catch((cause) => {
+        if (this.client.connected === false || this.connectionEpoch !== openingEpoch) throw cause
         this.unsubscribe?.()
         this.unsubscribe = undefined
         // The daemon may have opened the PTY before its reply was lost.
-        void this.closeRemote().catch(() => {})
+        if (!this.resume) void this.closeRemote().catch(() => {})
         throw cause
       })
     return this.opening
@@ -87,11 +120,12 @@ export class TerminalSession {
     if (this.disposed || this.exited || !this.opening) return
     await this.opening
     if (this.disposed || this.exited) return
+    this.size = { cols: terminalSize(cols), rows: terminalSize(rows) }
     await this.client.notify(
       {
         type: 'resizeTerminal',
-        cols: terminalSize(cols),
-        rows: terminalSize(rows),
+        cols: this.size.cols,
+        rows: this.size.rows,
       },
       this.id,
       this.id,
@@ -110,6 +144,8 @@ export class TerminalSession {
       return
     }
     this.disposed = true
+    this.unsubscribeConnection?.()
+    this.unsubscribeConnection = undefined
     this.unsubscribe?.()
     this.unsubscribe = undefined
     if (this.opening) {
@@ -118,6 +154,32 @@ export class TerminalSession {
       } finally {
         await this.closeRemote()
       }
+    }
+  }
+
+  private async reattach(): Promise<void> {
+    const epoch = this.connectionEpoch
+    const buffer = this.replayBuffer ?? []
+    this.replayBuffer = buffer
+    try {
+      const response = await this.client.request(
+        { type: 'resizeTerminal', ...this.size },
+        this.id,
+        this.id,
+      )
+      if (response.type !== 'ack') throw new Error('The daemon could not reconnect the terminal.')
+      if (this.disposed || this.connectionEpoch !== epoch) return
+      await this.events.reset?.()
+      if (this.disposed || this.connectionEpoch !== epoch) return
+      this.replayBuffer = undefined
+      for (const bytes of buffer) this.events.output(bytes)
+    } catch (cause) {
+      // Keep the existing screen if the claim fails; any received data is still useful.
+      if (!this.disposed && this.connectionEpoch === epoch) {
+        this.replayBuffer = undefined
+        for (const bytes of buffer) this.events.output(bytes)
+      }
+      throw cause
     }
   }
 

@@ -7,6 +7,7 @@ declare global {
     webkit: { messageHandlers: { terminal: { postMessage(value: unknown): void } } }
     terminalWrite?: (base64: string) => void
     terminalFocus?: () => void
+    terminalReset?: () => void
     terminalWasm: string
   }
 }
@@ -53,6 +54,7 @@ void (async () => {
     })
     await terminal.init()
     window.terminalFocus = () => terminal.focus()
+    window.terminalReset = () => terminal.write('\x1bc')
     window.terminalWrite = (base64) => {
       const binary = atob(base64)
       const bytes = new Uint8Array(binary.length)

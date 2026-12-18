@@ -33,6 +33,7 @@ export function TerminalView({
   onFocusChange: (focused: boolean) => void
 }) {
   const [view, setView] = useState<WKWebView | null>(null)
+  const started = useRef(false)
   const callbacks = useRef({ onTitle, onExit, onError, onShortcut, onFocusChange })
   callbacks.current = { onTitle, onExit, onError, onShortcut, onFocusChange }
 
@@ -72,16 +73,29 @@ export function TerminalView({
         config,
       )
       if (disposed) return
-      bridge = new TerminalBridge(client, id, owner, cwd, {
-        write: async (base64) => {
-          await webview.evaluateJavaScript(`window.terminalWrite(${JSON.stringify(base64)})`)
+      bridge = new TerminalBridge(
+        client,
+        id,
+        owner,
+        cwd,
+        {
+          write: async (base64) => {
+            await webview.evaluateJavaScript(`window.terminalWrite(${JSON.stringify(base64)})`)
+          },
+          title: (title) => callbacks.current.onTitle(title),
+          exit: () => callbacks.current.onExit(),
+          error: (message) => callbacks.current.onError(message),
+          shortcut: (shortcut) => callbacks.current.onShortcut(shortcut),
+          focus: (focused) => callbacks.current.onFocusChange(focused),
+          reset: async () => {
+            await webview.evaluateJavaScript('window.terminalReset?.()')
+          },
+          started: () => {
+            started.current = true
+          },
         },
-        title: (title) => callbacks.current.onTitle(title),
-        exit: () => callbacks.current.onExit(),
-        error: (message) => callbacks.current.onError(message),
-        shortcut: (shortcut) => callbacks.current.onShortcut(shortcut),
-        focus: (focused) => callbacks.current.onFocusChange(focused),
-      })
+        started.current,
+      )
       await controller.addName(
         {
           userContentControllerDidReceive: (_controller, message) => {

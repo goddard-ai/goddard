@@ -393,6 +393,8 @@ export default function Home() {
   const focusedProject =
     taskState?.projects.find((project) => project.id === focusedProjectId) ?? null
   const [connectedClient, setConnectedClient] = useState<WakuClient | null>(null)
+  const terminalClient = useRef<WakuClient | null>(null)
+  if (connectedClient) terminalClient.current = connectedClient
   const [selectedTaskId, setSelectedTask] = useState<string | null>(null)
   const [selectedTerminalId, setSelectedTerminalId] = useState<string | null>(null)
   const [terminals, setTerminals] = useState<
@@ -3001,7 +3003,7 @@ export default function Home() {
           />
         )}
       </section>
-      {connectedClient &&
+      {terminalClient.current &&
         terminals.map((terminal) => (
           <section
             key={terminal.id}
@@ -3080,7 +3082,7 @@ export default function Home() {
               </div>
             )}
             <TerminalView
-              client={connectedClient}
+              client={terminalClient.current!}
               id={terminal.id}
               owner={terminal.owner}
               cwd={terminal.cwd}

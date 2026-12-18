@@ -42,25 +42,39 @@ export class TerminalBridge {
       error: (message: string) => void
       shortcut?: (shortcut: 'close' | 'cycle' | 'focus') => void
       focus?: (focused: boolean) => void
+      reset?: () => Promise<void>
+      started?: () => void
     },
+    resume = false,
   ) {
-    this.session = new TerminalSession(client, id, owner, cwd, {
-      output: (bytes) => {
-        let binary = ''
-        for (let index = 0; index < bytes.length; index += 32768)
-          binary += String.fromCharCode(...bytes.subarray(index, index + 32768))
-        const base64 = btoa(binary)
-        this.output = this.output
-          .then(() => (this.disposed ? undefined : this.events.write(base64)))
-          .catch((cause) => this.fail(cause))
+    this.session = new TerminalSession(
+      client,
+      id,
+      owner,
+      cwd,
+      {
+        output: (bytes) => {
+          let binary = ''
+          for (let index = 0; index < bytes.length; index += 32768)
+            binary += String.fromCharCode(...bytes.subarray(index, index + 32768))
+          const base64 = btoa(binary)
+          this.output = this.output
+            .then(() => (this.disposed ? undefined : this.events.write(base64)))
+            .catch((cause) => this.fail(cause))
+        },
+        exit: () => {
+          if (!this.disposed) this.events.exit()
+        },
+        error: (message) => {
+          if (!this.disposed) this.events.error(message)
+        },
+        reset: () => {
+          this.output = this.output.then(() => (this.disposed ? undefined : this.events.reset?.()))
+          return this.output
+        },
       },
-      exit: () => {
-        if (!this.disposed) this.events.exit()
-      },
-      error: (message) => {
-        if (!this.disposed) this.events.error(message)
-      },
-    })
+      resume,
+    )
   }
 
   receive(value: unknown): void {
@@ -87,6 +101,7 @@ export class TerminalBridge {
     }
     if (message.type === 'ready' && !this.ready && this.validSize(message)) {
       this.ready = true
+      this.events.started?.()
       this.enqueue(() => this.session.open(message.cols as number, message.rows as number))
     } else if (this.ready && message.type === 'input' && typeof message.data === 'string') {
       const data = encodeUtf8(message.data)
