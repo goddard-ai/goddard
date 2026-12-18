@@ -93,3 +93,32 @@ test('terminal shortcut messages are restricted and ignored after close', async 
   expect(shortcuts).toEqual(['close', 'cycle', 'focus'])
   expect(focus).toEqual([true])
 })
+
+test('terminal output reports titles while forwarding the original bytes', async () => {
+  let output!: (event: unknown) => void
+  const client = {
+    subscribe: (_id: string, _runtime: string, listener: typeof output) => {
+      output = listener
+      return () => {}
+    },
+    request: async () => ({ type: 'ack' }),
+  } as unknown as WakuClient
+  const titles: string[] = []
+  const forwarded: string[] = []
+  const bridge = new TerminalBridge(client, 'terminal', undefined, '/work', {
+    write: async (data) => {
+      forwarded.push(atob(data))
+    },
+    title: (title) => titles.push(title),
+    exit() {},
+    error() {},
+  })
+  bridge.receive({ type: 'ready', cols: 80, rows: 24 })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  for (const data of ['before\x1b]2;Build', 'ing\x07after'])
+    output({ event: { kind: 'terminalOutput', payload: { data: btoa(data) } } })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(titles).toEqual(['Building'])
+  expect(forwarded.join('')).toBe('before\x1b]2;Building\x07after')
+  await bridge.close()
+})

@@ -1,5 +1,6 @@
 import type { WakuClient } from '@waku/client'
 import { TerminalSession } from './terminal-session'
+import { TerminalTitleParser } from './terminal-title'
 
 // Avoid relying on TextEncoder in the native JavaScript runtime.
 function encodeUtf8(text: string): Uint8Array {
@@ -47,6 +48,9 @@ export class TerminalBridge {
     },
     resume = false,
   ) {
+    const titles = new TerminalTitleParser((event) => {
+      if (!this.disposed && event.type === 'title') this.events.title(event.title)
+    })
     this.session = new TerminalSession(
       client,
       id,
@@ -54,6 +58,7 @@ export class TerminalBridge {
       cwd,
       {
         output: (bytes) => {
+          titles.write(bytes)
           let binary = ''
           for (let index = 0; index < bytes.length; index += 32768)
             binary += String.fromCharCode(...bytes.subarray(index, index + 32768))
@@ -69,6 +74,7 @@ export class TerminalBridge {
           if (!this.disposed) this.events.error(message)
         },
         reset: () => {
+          titles.reset()
           this.output = this.output.then(() => (this.disposed ? undefined : this.events.reset?.()))
           return this.output
         },
