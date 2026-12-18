@@ -1,0 +1,1 @@
+- Keep the commit message available after an interrupted Git panel commit, so it can be reviewed before retrying.

@@ -6,6 +6,7 @@ import { GitHistory } from './git-history'
 import { GitFileDiff } from './git-file-diff'
 import { GitBranchPicker } from './git-branch-picker'
 import { GitLanding } from './git-landing'
+import { readCommitIntent, saveCommitIntent } from './git-commit-journal'
 
 type Snapshot = Extract<Awaited<ReturnType<WakuClient['request']>>, { type: 'workspace' }>['result']
 type GitSnapshot = Extract<Snapshot, { type: 'gitPanel' }>['snapshot']
@@ -59,7 +60,14 @@ export function GitPanel({
       return 'unknown'
     }
   })
-  const [message, setMessage] = useState('')
+  const [message, setMessage] = useState(() => {
+    if (task.incognito) return ''
+    try {
+      return readCommitIntent(localStorage, commitKey)?.message ?? ''
+    } catch {
+      return ''
+    }
+  })
   const [confirmAll, setConfirmAll] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
   const [uncertain, setUncertain] = useState(() => {
@@ -75,6 +83,8 @@ export function GitPanel({
       busy.current ||
       landingBusy ||
       loading ||
+      uncertain ||
+      syncState ||
       !snapshot ||
       (!snapshot.staged.length && !snapshot.unstaged.length)
     )
@@ -276,7 +286,13 @@ export function GitPanel({
       return
     setConfirmAll(false)
     try {
-      localStorage.setItem(commitKey, 'pending')
+      saveCommitIntent(
+        localStorage,
+        commitKey,
+        commitMessage.trim(),
+        includeUnstaged,
+        Boolean(task.incognito),
+      )
     } catch {
       setActionError('Could not save commit state. Check local storage and try again.')
       return
@@ -377,7 +393,7 @@ export function GitPanel({
   }, [])
 
   async function changeStage(path: string, staged: boolean) {
-    if (busy.current || landingBusy || loading || !snapshot) return
+    if (busy.current || landingBusy || loading || uncertain || syncState || !snapshot) return
     const files = staged ? snapshot.staged : snapshot.unstaged
     if (!files.some((file) => file.path === path)) return
     busy.current = true
@@ -607,7 +623,7 @@ export function GitPanel({
                 </button>
                 <button
                   type="button"
-                  disabled={pending || landingBusy || loading}
+                  disabled={pending || landingBusy || loading || uncertain || !!syncState}
                   onClick={() => void changeStage(file.path, staged)}
                 >
                   {staged ? 'Unstage' : 'Stage'}
