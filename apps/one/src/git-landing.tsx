@@ -5,6 +5,7 @@ export function GitLanding({
   client,
   taskId,
   cwd,
+  daemon,
   base,
   target,
   disabled,
@@ -15,6 +16,7 @@ export function GitLanding({
   client: WakuClient
   taskId: string
   cwd: string
+  daemon: string
   base: string | null
   target: string | null
   disabled: boolean
@@ -34,6 +36,30 @@ export function GitLanding({
   const [actionError, setActionError] = useState<string | null>(null)
   const [aborting, setAborting] = useState(false)
   const abortInFlight = useRef(false)
+  const jobId = view.job?.id ?? null
+  const acknowledgementKey = jobId
+    ? `goddard.one.landing-ack:${JSON.stringify([daemon, cwd, jobId])}`
+    : null
+  useEffect(() => {
+    setAcknowledged(null)
+    if (!acknowledgementKey || !jobId) return
+    try {
+      if (localStorage.getItem(acknowledgementKey) === 'resolved') setAcknowledged(jobId)
+    } catch {
+      // Keep the conflict visible when its acknowledgement cannot be read.
+    }
+  }, [acknowledgementKey, jobId])
+
+  function acknowledgeConflict() {
+    if (!acknowledgementKey || !jobId) return
+    try {
+      localStorage.setItem(acknowledgementKey, 'resolved')
+      setAcknowledged(jobId)
+      onChanged()
+    } catch {
+      setActionError('Could not save the landing resolution state.')
+    }
+  }
   const busy =
     view.phase === 'submitting' ||
     view.phase === 'canceling' ||
@@ -58,8 +84,7 @@ export function GitLanding({
       )
       if (response.type !== 'workspace' || response.result.type !== 'ack')
         throw new Error('Could not confirm that the landing was aborted.')
-      setAcknowledged(view.job?.id ?? null)
-      onChanged()
+      acknowledgeConflict()
     } catch (cause) {
       setActionError(
         `${cause instanceof Error ? cause.message : 'Could not abort the landing.'} Check the checkout before retrying.`,
@@ -165,14 +190,7 @@ export function GitLanding({
           <button type="button" disabled={aborting} onClick={() => void abortLanding()}>
             {aborting ? 'Aborting…' : 'Abort landing'}
           </button>
-          <button
-            type="button"
-            disabled={aborting}
-            onClick={() => {
-              setAcknowledged(view.job?.id ?? null)
-              onChanged()
-            }}
-          >
+          <button type="button" disabled={aborting} onClick={acknowledgeConflict}>
             I resolved the landing
           </button>
         </div>

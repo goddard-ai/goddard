@@ -509,6 +509,7 @@ export function GitPanel({
           client={client}
           taskId={task.id}
           cwd={cwd}
+          daemon={daemon}
           base={base}
           target={snapshot?.land_target?.branch ?? null}
           disabled={
