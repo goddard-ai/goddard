@@ -1,0 +1,1 @@
+- In the One desktop app, keep a queued follow-up when saving its edited draft fails or the composer changes during the save.
