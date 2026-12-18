@@ -25,6 +25,7 @@ export function GitHistory({
   const [error, setError] = useState<string | null>(null)
   const [selected, setSelected] = useState<string | null>(null)
   const [patch, setPatch] = useState<string | null>(null)
+  const selectedCommit = commits.find((commit) => commit.sha === selected)
 
   useEffect(() => {
     setPages(1)
@@ -110,7 +111,19 @@ export function GitHistory({
       )}
       {selected && (
         <section>
-          <h3>Commit {selected.slice(0, 8)}</h3>
+          <h3>{selectedCommit?.subject ?? `Commit ${selected.slice(0, 8)}`}</h3>
+          {selectedCommit && (
+            <div>
+              <p>
+                {selectedCommit.short_sha} · {selectedCommit.author} ·{' '}
+                {new Date(selectedCommit.authored_at * 1000).toLocaleString()}
+              </p>
+              {selectedCommit.body && <pre className={styles.patch}>{selectedCommit.body}</pre>}
+              <p>
+                +{selectedCommit.additions} −{selectedCommit.deletions}
+              </p>
+            </div>
+          )}
           {patch === null ? (
             !error && <p role="status">Loading diff…</p>
           ) : (
