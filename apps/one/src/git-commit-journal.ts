@@ -1,4 +1,24 @@
-type CommitIntent = { version: 1; message: string; includeUnstaged: boolean }
+import type { WakuClient } from '@waku/client'
+
+type CommitIntent = {
+  version: 1
+  message: string
+  includeUnstaged: boolean
+  headBefore?: string | null
+}
+
+/** A missing reference means the history read failed, not an unborn repository. */
+export async function readCommitHead(
+  client: WakuClient,
+  cwd: string,
+): Promise<string | null | undefined> {
+  const response = await client
+    .request({ type: 'workspace', operation: { type: 'listCommits', cwd, skip: 0, limit: 1 } })
+    .catch(() => null)
+  return response?.type === 'workspace' && response.result.type === 'commits'
+    ? (response.result.entries[0]?.sha ?? null)
+    : undefined
+}
 
 /** Save enough to recover the user's message without ever retrying a commit automatically. */
 export function saveCommitIntent(
@@ -7,8 +27,9 @@ export function saveCommitIntent(
   message: string,
   includeUnstaged: boolean,
   incognito: boolean,
+  headBefore?: string | null,
 ): void {
-  const intent: CommitIntent = { version: 1, message, includeUnstaged }
+  const intent: CommitIntent = { version: 1, message, includeUnstaged, headBefore }
   storage.setItem(key, incognito ? 'pending' : JSON.stringify(intent))
 }
 
@@ -21,7 +42,10 @@ export function readCommitIntent(storage: Storage, key: string): CommitIntent | 
     const intent = value as Partial<CommitIntent>
     return intent.version === 1 &&
       typeof intent.message === 'string' &&
-      typeof intent.includeUnstaged === 'boolean'
+      typeof intent.includeUnstaged === 'boolean' &&
+      (intent.headBefore === undefined ||
+        intent.headBefore === null ||
+        typeof intent.headBefore === 'string')
       ? (intent as CommitIntent)
       : null
   } catch {

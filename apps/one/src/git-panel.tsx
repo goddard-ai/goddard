@@ -6,7 +6,7 @@ import { GitHistory } from './git-history'
 import { GitFileDiff } from './git-file-diff'
 import { GitBranchPicker } from './git-branch-picker'
 import { GitLanding } from './git-landing'
-import { readCommitIntent, saveCommitIntent } from './git-commit-journal'
+import { readCommitHead, readCommitIntent, saveCommitIntent } from './git-commit-journal'
 import { discardGitFile, gitDiscardTarget, type GitDiscardTarget } from './git-discard'
 import { GitFilePreview } from './git-file-preview'
 import type { GitFileTarget } from './git-file-content'
@@ -48,6 +48,8 @@ export function GitPanel({
   const updateLandingBusy = useCallback((value: boolean) => setLandingBusy(value), [])
   const busy = useRef(false)
   const mounted = useRef(true)
+  const incognito = useRef(Boolean(task.incognito))
+  incognito.current = Boolean(task.incognito)
   useEffect(() => {
     mounted.current = true
     return () => {
@@ -63,14 +65,15 @@ export function GitPanel({
       return 'unknown'
     }
   })
-  const [message, setMessage] = useState(() => {
-    if (task.incognito) return ''
+  const [commitIntent, setCommitIntent] = useState(() => {
+    if (task.incognito) return null
     try {
-      return readCommitIntent(localStorage, commitKey)?.message ?? ''
+      return readCommitIntent(localStorage, commitKey)
     } catch {
-      return ''
+      return null
     }
   })
+  const [message, setMessage] = useState(() => (commitIntent ? commitIntent.message : ''))
   const [confirmAll, setConfirmAll] = useState(false)
   const [discardTarget, setDiscardTarget] = useState<GitDiscardTarget | null>(null)
   const [fileTarget, setFileTarget] = useState<GitFileTarget | null>(null)
@@ -290,22 +293,30 @@ export function GitPanel({
     )
       return
     setConfirmAll(false)
-    try {
-      saveCommitIntent(
-        localStorage,
-        commitKey,
-        commitMessage.trim(),
-        includeUnstaged,
-        Boolean(task.incognito),
-      )
-    } catch {
-      setActionError('Could not save commit state. Check local storage and try again.')
-      return
-    }
     busy.current = true
     setPending(true)
     setActionError(null)
+    let attempted = false
     try {
+      const headBefore = await readCommitHead(client, cwd)
+      if (!mounted.current) return
+      if (incognito.current !== Boolean(task.incognito))
+        throw new Error('Task privacy changed. Review the commit and try again.')
+      try {
+        saveCommitIntent(
+          localStorage,
+          commitKey,
+          commitMessage.trim(),
+          includeUnstaged,
+          Boolean(task.incognito),
+          headBefore,
+        )
+      } catch {
+        throw new Error('Could not save commit state. Check local storage and try again.')
+      }
+      if (!task.incognito)
+        setCommitIntent({ version: 1, message: commitMessage.trim(), includeUnstaged, headBefore })
+      attempted = true
       const response = await client.request({
         type: 'workspace',
         operation: {
@@ -319,15 +330,16 @@ export function GitPanel({
       if (response.type !== 'workspace' || response.result.type !== 'ack')
         throw new Error('The daemon did not confirm the commit.')
       localStorage.removeItem(commitKey)
+      setCommitIntent(null)
       setMessage('')
       setSelection(null)
     } catch (cause) {
-      setUncertain(true)
+      if (attempted) setUncertain(true)
       setActionError(cause instanceof Error ? cause.message : 'Could not confirm the commit.')
     } finally {
       busy.current = false
       setPending(false)
-      setRevision((value) => value + 1)
+      if (attempted) setRevision((value) => value + 1)
     }
   }
 
@@ -642,11 +654,24 @@ export function GitPanel({
       {uncertain && (
         <div role="alert">
           The commit outcome is unknown. Check the Git history before trying again.{' '}
+          {commitIntent && (
+            <p>
+              {commitIntent.headBefore === undefined
+                ? 'The previous HEAD was not recorded.'
+                : commitIntent.headBefore === null
+                  ? 'No commit existed when history was checked.'
+                  : `HEAD when history was checked: ${commitIntent.headBefore}.`}{' '}
+              {commitIntent.includeUnstaged
+                ? 'All changes were requested.'
+                : 'Staged changes were requested.'}
+            </p>
+          )}
           <button
             type="button"
             onClick={() => {
               try {
                 localStorage.removeItem(commitKey)
+                setCommitIntent(null)
                 setUncertain(false)
               } catch {
                 setActionError('Could not update commit state.')

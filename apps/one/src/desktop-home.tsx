@@ -3326,7 +3326,7 @@ export default function Home() {
       </AlertDialog.Root>
       {!selectedTerminalId && gitPanelOpen && gitCwd && connectedClient && selectedTask && (
         <GitPanel
-          key={`${selectedTask.id}:${gitCwd}`}
+          key={JSON.stringify([daemonIdentity, selectedTask.id, gitCwd])}
           client={connectedClient}
           cwd={gitCwd}
           base={gitBase}
