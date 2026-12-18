@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import styles from './git-panel.style'
 import { GitHistory } from './git-history'
 import { GitFileDiff } from './git-file-diff'
+import { GitBranchPicker } from './git-branch-picker'
 
 type Snapshot = Extract<Awaited<ReturnType<WakuClient['request']>>, { type: 'workspace' }>['result']
 type GitSnapshot = Extract<Snapshot, { type: 'gitPanel' }>['snapshot']
@@ -14,6 +15,7 @@ export function GitPanel({
   base,
   daemon,
   task,
+  onWorkspaceChanged,
   onClose,
 }: {
   client: WakuClient
@@ -21,6 +23,7 @@ export function GitPanel({
   base: string | null
   daemon: string
   task: AgentSession
+  onWorkspaceChanged: () => void
   onClose: () => void
 }) {
   const [snapshot, setSnapshot] = useState<GitSnapshot>(null)
@@ -407,6 +410,21 @@ export function GitPanel({
       {error && <p role="alert">{error}</p>}
       {actionError && <p role="alert">{actionError}</p>}
       {notice && <p role="status">{notice}</p>}
+      <GitBranchPicker
+        client={client}
+        cwd={cwd}
+        task={task}
+        disabled={pending || loading || uncertain || !!syncState}
+        revision={revision}
+        onPendingChange={(value) => {
+          busy.current = value
+          setPending(value)
+        }}
+        onChanged={() => {
+          setRevision((value) => value + 1)
+          onWorkspaceChanged()
+        }}
+      />
       {syncState && (
         <div role="alert">
           <p>

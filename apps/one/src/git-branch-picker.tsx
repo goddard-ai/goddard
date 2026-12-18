@@ -1,0 +1,157 @@
+import type { AgentSession, WakuClient } from '@waku/client'
+import { useEffect, useRef, useState } from 'react'
+
+type Result = Extract<Awaited<ReturnType<WakuClient['request']>>, { type: 'workspace' }>['result']
+type Branches = Extract<Result, { type: 'branches' }>['snapshot']
+
+export function GitBranchPicker({
+  client,
+  cwd,
+  task,
+  disabled,
+  revision,
+  onChanged,
+  onPendingChange,
+}: {
+  client: WakuClient
+  cwd: string
+  task: AgentSession
+  disabled: boolean
+  revision: number
+  onChanged: () => void
+  onPendingChange: (pending: boolean) => void
+}) {
+  const [snapshot, setSnapshot] = useState<Branches>(null)
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const active = useRef(true)
+  useEffect(() => {
+    active.current = true
+    return () => {
+      active.current = false
+    }
+  }, [])
+  useEffect(() => {
+    let active = true
+    setSnapshot(null)
+    void client
+      .request({ type: 'workspace', operation: { type: 'inspectBranches', cwd } })
+      .then((response) => {
+        if (!active) return
+        if (response.type !== 'workspace' || response.result.type !== 'branches')
+          throw new Error('Could not load branches.')
+        setSnapshot(response.result.snapshot)
+      })
+      .catch((cause) => {
+        if (active) setError(cause instanceof Error ? cause.message : 'Could not load branches.')
+      })
+    return () => {
+      active = false
+    }
+  }, [client, cwd, revision])
+
+  async function checkout(branch: string) {
+    if (pending || disabled || !snapshot || branch === snapshot.current) return
+    onPendingChange(true)
+    setPending(true)
+    setError(null)
+    let changed = false
+    let attempted = false
+    try {
+      const state = await client.request({ type: 'loadTaskState' })
+      if (state.type !== 'taskState') throw new Error('Could not load task state.')
+      const current = state.sessions.find((item) => item.id === task.id)
+      if (
+        !current ||
+        current.metadata_revision !== task.metadata_revision ||
+        ['connecting', 'working', 'waiting', 'background'].includes(current.status)
+      )
+        throw new Error('The task changed or is running. Refresh and try again.')
+      const workspace = current.workspace
+      if (
+        workspace?.kind === 'worktree'
+          ? workspace.path !== cwd || !!workspace.adoptedBy || !current.turns.length
+          : workspace?.kind !== 'local' ||
+            state.projects.find((project) => project.id === current.project_id)?.path !== cwd
+      )
+        throw new Error('The task workspace changed. Refresh and try again.')
+      if (!active.current) return
+      attempted = true
+      const response = await client.request({
+        type: 'workspace',
+        operation: { type: 'checkoutBranch', cwd, branch, create: false },
+      })
+      if (response.type !== 'workspace' || response.result.type !== 'branchChanged')
+        throw new Error('Could not confirm the branch change.')
+      changed = true
+      if (workspace?.kind === 'worktree') {
+        const previous = {
+          type: 'workspace' as const,
+          workspace,
+          moved_from: current.workspace_moved_from ?? null,
+        }
+        const saved = await client.request({
+          type: 'applySidebarIntent',
+          intent: {
+            client_id: crypto.randomUUID(),
+            generation: 1,
+            operation_id: crypto.randomUUID(),
+            expected_revision: current.metadata_revision ?? 0,
+            expected: { type: 'task', id: current.id, edit: previous },
+            edit: {
+              type: 'task',
+              id: current.id,
+              edit: {
+                ...previous,
+                workspace: { ...workspace, branch: response.result.snapshot.current },
+              },
+            },
+          },
+        })
+        if (saved.type !== 'sidebarIntent' || saved.result.type !== 'task')
+          throw new Error('The task metadata was not updated.')
+      }
+      onChanged()
+    } catch (cause) {
+      setError(
+        `${changed ? 'Branch changed, but task metadata may be out of date. ' : attempted ? 'The checkout may have changed. Check its current branch before retrying. ' : ''}${cause instanceof Error ? cause.message : 'Could not change branches.'}`,
+      )
+      onChanged()
+    } finally {
+      setPending(false)
+      onPendingChange(false)
+    }
+  }
+
+  const unavailable =
+    disabled ||
+    pending ||
+    ['connecting', 'working', 'waiting', 'background'].includes(task.status) ||
+    (task.workspace?.kind === 'worktree' && !task.turns.length)
+  return (
+    <div>
+      <label>
+        Branch{' '}
+        <select
+          aria-label="Branch"
+          value={snapshot?.current ?? ''}
+          disabled={unavailable || !snapshot}
+          onChange={(event) => void checkout(event.target.value)}
+        >
+          {!snapshot?.current && (
+            <option value="" disabled>
+              {snapshot?.detached_head ?? 'Detached HEAD'}
+            </option>
+          )}
+          {snapshot?.branches.map((branch) => (
+            <option key={branch.name} value={branch.name} disabled={branch.checked_out_elsewhere}>
+              {branch.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      {pending && <span role="status">Switching branch…</span>}
+      {error && <p role="alert">{error}</p>}
+    </div>
+  )
+}

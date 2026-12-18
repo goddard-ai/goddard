@@ -2642,6 +2642,7 @@ export default function Home() {
           base={gitBase}
           daemon={daemonIdentity}
           task={selectedTask}
+          onWorkspaceChanged={() => refreshWorkspace.current?.()}
           onClose={() => setGitPanelOpen(false)}
         />
       )}
