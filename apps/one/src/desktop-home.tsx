@@ -122,7 +122,8 @@ function TaskRow({
   relatedBelow?: boolean
 }) {
   const title = taskTitle(task.title, task.auto_title)
-  const status = taskStatusLabel(task.status, unread)
+  const landed = task.work_activity?.landed ?? false
+  const status = taskStatusLabel(task.status, unread, landed)
   const [editing, setEditing] = useState(false)
   const [value, setValue] = useState('')
   const [saving, setSaving] = useState(false)
@@ -178,7 +179,7 @@ function TaskRow({
             }
           }}
         />
-        <TaskStatus status={task.status} unread={unread} />
+        <TaskStatus status={task.status} unread={unread} landed={landed} />
         {renameError && <span role="alert">{renameError}</span>}
       </div>
     )
@@ -209,7 +210,7 @@ function TaskRow({
             />
           )}
           <span className={styles.taskTitle}>{title}</span>
-          <TaskStatus status={task.status} unread={unread} />
+          <TaskStatus status={task.status} unread={unread} landed={landed} />
         </button>
       </ContextMenu.Trigger>
       <ContextMenu.Popup className={styles.taskMenu}>
