@@ -311,6 +311,8 @@ export function GitPanel({
       })
       .catch((cause) => {
         if (active) {
+          setSnapshot(null)
+          setSelection(null)
           setError(cause instanceof Error ? cause.message : 'Could not load Git status.')
           setLoading(false)
         }
@@ -339,7 +341,9 @@ export function GitPanel({
   }, [])
 
   async function changeStage(path: string, staged: boolean) {
-    if (busy.current) return
+    if (busy.current || loading || !snapshot) return
+    const files = staged ? snapshot.staged : snapshot.unstaged
+    if (!files.some((file) => file.path === path)) return
     busy.current = true
     setPending(true)
     setActionError(null)
