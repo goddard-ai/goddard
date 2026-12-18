@@ -2654,7 +2654,10 @@ export default function Home() {
           base={gitBase}
           daemon={daemonIdentity}
           task={selectedTask}
-          onWorkspaceChanged={() => refreshWorkspace.current?.()}
+          onWorkspaceChanged={() => {
+            refreshWorkspace.current?.()
+            if (selectedTaskRef.current?.id === selectedTask.id) void transcript$.retry(connectedClient)
+          }}
           onResolveConflict={async (prompt) => {
             if (selectedTaskRef.current?.id !== selectedTask.id)
               throw new Error('The selected task changed.')

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 type Props = {
   client: WakuClient
   taskId: string
+  historyGeneration: number
   cwd: string
   daemon: string
   base: string | null
@@ -43,6 +44,7 @@ export function GitLanding(props: Props) {
 function QueuedLanding({
   client,
   taskId,
+  historyGeneration,
   cwd,
   daemon,
   base,
@@ -94,6 +96,33 @@ function QueuedLanding({
     view.job?.state === 'queued' ||
     view.job?.state === 'running'
   const outcome = view.job?.result?.type === 'land' ? view.job.result.outcome : null
+  async function saveReceipt(
+    landed: Extract<NonNullable<typeof outcome>, { landed: unknown }>['landed'],
+  ) {
+    if (!client.landingReceiptsAvailable) return
+    const id = store.get(taskId, cwd).job?.id
+    if (!id) throw new Error('The landing completed, but its receipt identity is unavailable.')
+    const receipt = {
+      id,
+      turn_id: null,
+      role: 'system' as const,
+      content: `Landed on ${landed.base}`,
+      notice: {
+        type: 'landed' as const,
+        base: landed.base,
+        commits: landed.commits,
+        ahead: landed.ahead,
+      },
+      created_at: Math.floor(Date.now() / 1000),
+      streaming: false,
+    }
+    const response = await client.request(
+      { type: 'saveLandingReceipt', historyGeneration, receipt, settled: false },
+      taskId,
+    )
+    if (response.type !== 'ack')
+      throw new Error('The daemon did not acknowledge the landing notice.')
+  }
   const conflict = !!outcome && 'conflict' in outcome && acknowledged !== view.job?.id
   useEffect(() => {
     onBusyChange(!!busy || aborting || view.phase === 'unavailable' || conflict)
@@ -155,8 +184,15 @@ function QueuedLanding({
               setConfirming(false)
               void store
                 .land(taskId, cwd, base)
-                .then(onChanged)
-                .catch(() => onChanged())
+                .then(async (result) => {
+                  if ('landed' in result) await saveReceipt(result.landed)
+                })
+                .catch((cause) =>
+                  setActionError(
+                    cause instanceof Error ? cause.message : 'Could not save landing notice.',
+                  ),
+                )
+                .finally(onChanged)
             }}
           >
             Land changes

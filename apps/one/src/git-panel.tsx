@@ -540,6 +540,7 @@ export function GitPanel({
         <GitLanding
           client={client}
           taskId={task.id}
+          historyGeneration={task.history_generation ?? 0}
           cwd={cwd}
           daemon={daemon}
           base={base}

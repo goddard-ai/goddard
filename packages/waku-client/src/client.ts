@@ -162,6 +162,7 @@ export class WakuClient {
   private disconnectReason: string | null = null;
   private daemonVersion: string | null = null;
   private supportsLandingQueue = false;
+  private supportsLandingReceipts = false;
   private supportsTranscriptWindows = false;
   private supportsTaskViews = false;
   private landingListeners = new Set<(queueId: string, revision: number) => void>();
@@ -201,6 +202,7 @@ export class WakuClient {
   createOperationId(): string { return this.randomUUID(); }
 
   get landingQueueAvailable(): boolean { return this.supportsLandingQueue; }
+  get landingReceiptsAvailable(): boolean { return this.supportsLandingReceipts; }
 
   get transcriptWindowsAvailable(): boolean { return this.supportsTranscriptWindows; }
 
@@ -321,6 +323,7 @@ export class WakuClient {
             }
             this.daemonVersion = message.daemonVersion;
             this.supportsLandingQueue = message.landingQueueAvailable ?? false;
+            this.supportsLandingReceipts = message.landingReceiptsAvailable ?? false;
             this.supportsTranscriptWindows = message.transcriptWindowsAvailable ?? false;
             this.supportsTaskViews = message.taskViewsAvailable ?? false;
             this.daemonCommit = message.daemonCommit;
