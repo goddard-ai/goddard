@@ -602,6 +602,37 @@ fn clicking_a_task_terminal_opens_its_task_and_focuses_its_panel(cx: &mut gpui::
 }
 
 #[gpui::test]
+fn a_terminal_requested_by_a_background_task_opens_in_its_panel(cx: &mut gpui::TestAppContext) {
+    let (fixture, cx) = open_waku_fixture(cx);
+    let workspace = &fixture.sessions.project.path;
+    std::fs::create_dir(workspace).unwrap();
+    let owner = fixture.sessions.today.id;
+    let other = fixture.sessions.yesterday.id;
+
+    fixture.view.update(cx, |app, cx| {
+        app.request_session_activation(other, SessionActivationTransition::Visit, cx);
+        app.set_right_panel_visible(false, cx);
+        app.task_terminal_tx.send((DaemonKey::Local, owner)).unwrap();
+        assert!(app.drain_task_terminal_events(cx));
+        assert_eq!(app.state.selected_session, Some(other));
+        assert!(!app.right_panel_visible);
+
+        app.request_session_activation(owner, SessionActivationTransition::Visit, cx);
+        assert!(app.right_panel_visible);
+        let terminal_id = app
+            .active_right_panel_surface()
+            .and_then(RightPanelSurface::terminal_id)
+            .unwrap();
+        let record = &app.terminal_records[&terminal_id];
+        assert_eq!(record.session, Some(owner));
+        assert_eq!(
+            app.terminal_spawn_directory(record).as_deref(),
+            Some(workspace.as_path())
+        );
+    });
+}
+
+#[gpui::test]
 fn command_j_reopens_the_terminal_when_its_workspace_returns(cx: &mut gpui::TestAppContext) {
     let (fixture, cx) = open_waku_fixture(cx);
     let workspace = &fixture.sessions.project.path;

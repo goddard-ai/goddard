@@ -1939,6 +1939,7 @@ impl Waku {
         let automations_updates = self.automations_tx.clone();
         let boss_updates = self.boss_tx.clone();
         let speech_updates = self.speech_tx.clone();
+        let task_terminal_updates = self.task_terminal_tx.clone();
         let wireframe_updates = self.wireframe_tx.clone();
         let wireframe_comment_updates = self.wireframe_comment_tx.clone();
         let boss_browse_updates = self.boss_browse_tx.clone();
@@ -1996,6 +1997,7 @@ impl Waku {
                     let review = client.subscribe_review();
                     let session_closed = client.subscribe_friend_session_closed();
                     let speech = client.subscribe_speech();
+                    let task_terminals = client.subscribe_task_terminals();
                     let wireframes = client.subscribe_wireframes();
                     let wireframe_comments = client.subscribe_wireframe_comments();
                     let _ = wireframe_comment_updates.send((key, None));
@@ -2166,6 +2168,16 @@ impl Waku {
                                     break replacement;
                                 };
                                 if speech_updates.send((key, request_id, parts)).is_err() {
+                                    return;
+                                }
+                                signal_event_pump(&event_wake);
+                            }
+                            recv(task_terminals) -> request => {
+                                let Ok(session_id) = request else {
+                                    let Ok(replacement) = clients.recv() else { return; };
+                                    break replacement;
+                                };
+                                if task_terminal_updates.send((key, session_id)).is_err() {
                                     return;
                                 }
                                 signal_event_pump(&event_wake);
@@ -10494,6 +10506,7 @@ impl Waku {
             | self.drain_discovery_events(cx)
             | self.drain_automations_events(cx)
             | self.drain_boss_events(cx)
+            | self.drain_task_terminal_events(cx)
             | self.drain_wireframe_events(cx)
             | self.drain_wireframe_comment_events(cx)
             | self.drain_boss_browse_events(cx)

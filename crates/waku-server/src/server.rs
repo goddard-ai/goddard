@@ -1363,6 +1363,16 @@ impl EventSink {
             .broadcast_speech(request_id, parts, Some(self.source_subscriber_id))
     }
 
+    /// Ask connected desktop clients to open a task's terminal tab.
+    pub fn task_terminal_requested(&self, session_id: Uuid) {
+        let mut state = self.hub.state.lock();
+        Hub::broadcast(
+            &mut state,
+            &ServerMessage::TaskTerminalRequested { session_id },
+            Some(self.source_subscriber_id),
+        );
+    }
+
     /// Ask connected desktop clients to preview a validated task wireframe.
     pub fn wireframe_preview_requested(&self, session_id: Uuid, path: String) {
         let mut state = self.hub.state.lock();
@@ -4287,6 +4297,7 @@ fn is_agent_command(command: &Command) -> bool {
         Command::Boss { .. }
             | Command::AgentCreateSession { .. }
             | Command::AgentPrompt { .. }
+            | Command::AgentOpenTerminal
             | Command::AgentWireframe { .. }
             | Command::WireframeComments { .. }
             | Command::AgentRenameSelf { .. }
@@ -4865,6 +4876,7 @@ fn command_kind(command: &Command) -> &'static str {
         Command::CloseSession => "closeSession",
         Command::AgentCreateSession { .. } => "agentCreateSession",
         Command::AgentPrompt { .. } => "agentPrompt",
+        Command::AgentOpenTerminal => "agentOpenTerminal",
         Command::AgentWireframe { .. } => "agentWireframe",
         Command::WireframeComments { .. } => "wireframeComments",
         Command::AgentRenameSelf { .. } => "agentRenameSelf",

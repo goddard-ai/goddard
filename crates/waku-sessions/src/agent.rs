@@ -990,6 +990,11 @@ pub fn surface_instruction(command: &str, scope: &AgentSurfaceScope) -> String {
     instruction.push_str(&format!(
         "\n- `wireframe PATH.wireframe.json` — validate a wireframe file relative to this task's workspace and open its right-panel preview in a connected desktop client. Write the file first; requires Settings → Experiments → Wireframes. `{command} wireframe --help` describes the JSON format. Available to normal tasks as well as planning sessions."
     ));
+    if !scope.boss {
+        instruction.push_str(&format!(
+            "\n- `terminal open` — in ordinary tasks, use `{command} terminal open` when the user asks for an interactive shell in the task's desktop right panel. The shell starts in the task's workspace."
+        ));
+    }
     if scope.task_tools {
         instruction.push_str(&format!(
             "\n- `create` — when the user asks you to create, start, or \

@@ -2951,6 +2951,16 @@ impl Backend for WakuBackend {
                     sender, task_id, thread_id, provider, prompt, delivery, events,
                 )
             }
+            Command::AgentOpenTerminal => {
+                let caller = agent.ok_or_else(|| {
+                    anyhow!("opening a task terminal requires a scoped task credential")
+                })?;
+                if self.boss.is_managed(caller) || !self.session_active(caller) {
+                    bail!("opening a task terminal requires an active ordinary task");
+                }
+                events.task_terminal_requested(caller);
+                Ok(ResponsePayload::Ack)
+            }
             Command::AgentWireframe { path } => self.agent_wireframe(agent, &path, &events),
             Command::WireframeComments {
                 path,

@@ -4313,6 +4313,8 @@ pub struct Waku {
     /// `(daemon, request id, utterance fragments)` for the speech pipeline.
     speech_tx: Sender<(waku_client::DaemonKey, Uuid, Vec<String>)>,
     speech_events: Receiver<(waku_client::DaemonKey, Uuid, Vec<String>)>,
+    task_terminal_tx: Sender<(waku_client::DaemonKey, Uuid)>,
+    task_terminal_events: Receiver<(waku_client::DaemonKey, Uuid)>,
     wireframe_tx: Sender<(waku_client::DaemonKey, Uuid, String)>,
     wireframe_events: Receiver<(waku_client::DaemonKey, Uuid, String)>,
     wireframe_comment_tx: Sender<(waku_client::DaemonKey, Option<(Uuid, String)>)>,
@@ -6481,6 +6483,7 @@ impl Waku {
         let (automations_tx, automations_events) = unbounded();
         let (boss_tx, boss_events) = unbounded();
         let (speech_tx, speech_events) = unbounded();
+        let (task_terminal_tx, task_terminal_events) = unbounded();
         let (wireframe_tx, wireframe_events) = unbounded();
         let (wireframe_comment_tx, wireframe_comment_events) = unbounded();
         let (boss_browse_tx, boss_browse_events) = unbounded();
@@ -8387,6 +8390,8 @@ impl Waku {
                 boss_events,
                 speech_tx,
                 speech_events,
+                task_terminal_tx,
+                task_terminal_events,
                 wireframe_tx,
                 wireframe_events,
                 wireframe_comment_tx,

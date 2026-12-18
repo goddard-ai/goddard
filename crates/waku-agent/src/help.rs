@@ -115,6 +115,7 @@ fn authority(path: &str) -> &str {
         p if p.starts_with("computer ") => {
             "Context-dependent; Computer Use must be enabled and granted; read the bundled Computer Use skill first; existing approval prompts apply"
         }
+        "terminal open" => "Ordinary task credential and a connected desktop client",
         p if p == "wireframe" || p.starts_with("wireframe comment ") => {
             "Any scoped task, including planning sessions; Wireframes experiment must be enabled"
         }
@@ -176,6 +177,7 @@ fn purpose(path: &str) -> &str {
         "boss instructions retire" => {
             "Retire or supersede a user obligation with recorded evidence."
         }
+        "terminal open" => "Request an interactive shell in this task’s desktop right panel.",
         "wireframe" => {
             "Validate a workspace wireframe and request its preview in the owning task’s right panel."
         }

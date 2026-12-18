@@ -646,7 +646,13 @@ fn a_scoped_agent_token_reaches_only_agent_commands() {
         })
         .unwrap();
     let backend = WakuBackend::new(settings, StateStore::daemon(root.join("app.db"))).unwrap();
-    let sender_id = Uuid::new_v4();
+    let project = Project::from_path(root.join("repo"));
+    let mut sender = AgentSession::new(project.id, ProviderKind::Codex);
+    sender.provider_cursor = Some(crate::model::ProviderResumeCursor::from_session_id(
+        ProviderKind::Codex,
+        "sender-thread".into(),
+    ));
+    let sender_id = sender.id;
     let agent_token = backend.agent.mint(sender_id);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
@@ -680,7 +686,6 @@ fn a_scoped_agent_token_reaches_only_agent_commands() {
     let human = DaemonClient::connect(&address.to_string(), "secret".into()).unwrap();
 
     // A target task the daemon knows but has never run.
-    let project = Project::from_path(root.join("repo"));
     let mut target = AgentSession::new(project.id, ProviderKind::Codex);
     target.provider_cursor = Some(crate::model::ProviderResumeCursor::from_session_id(
         ProviderKind::Codex,
@@ -694,11 +699,36 @@ fn a_scoped_agent_token_reaches_only_agent_commands() {
             Command::SaveTaskState {
                 projects: vec![project],
                 live_session_ids: vec![],
-                sessions: vec![target],
+                sessions: vec![sender, target],
                 session_tails: Vec::new(),
             },
         )
         .unwrap();
+
+    // Even a different task ID in the request envelope cannot redirect the terminal.
+    let terminals = human.subscribe_task_terminals();
+    assert!(matches!(
+        agent
+            .request(target_id, Uuid::nil(), Command::AgentOpenTerminal)
+            .unwrap(),
+        ResponsePayload::Ack
+    ));
+    assert_eq!(
+        terminals
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap(),
+        sender_id
+    );
+    let error = human
+        .request(sender_id, Uuid::nil(), Command::AgentOpenTerminal)
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("requires a scoped task credential"),
+        "{error}"
+    );
+    assert!(terminals.try_recv().is_err());
 
     // The credential is confined to the agent command surface.
     for command in [

@@ -196,6 +196,7 @@ pub(super) fn handle_driver_command(
         | Command::CloseSession
         | Command::AgentCreateSession { .. }
         | Command::AgentPrompt { .. }
+        | Command::AgentOpenTerminal
         | Command::AgentWireframe { .. }
         | Command::WireframeComments { .. }
         | Command::AgentRenameSelf { .. }

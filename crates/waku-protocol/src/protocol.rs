@@ -805,6 +805,8 @@ pub enum Command {
         #[serde(default)]
         delivery: AgentPromptDelivery,
     },
+    /// Ask connected desktop clients to open a shell for the authenticated task.
+    AgentOpenTerminal,
     /// Validate a workspace wireframe and request its preview in connected desktop clients.
     AgentWireframe {
         path: String,
@@ -1461,6 +1463,10 @@ pub enum ServerMessage {
         session_id: Uuid,
         url: String,
         title: Option<String>,
+    },
+    /// Live-only request to open a shell in the owning task's right panel.
+    TaskTerminalRequested {
+        session_id: Uuid,
     },
     /// Live-only request to preview a validated wireframe in its owning task.
     WireframePreviewRequested {

@@ -68,6 +68,7 @@ gate for ordinary task/settings writes; role grants and human-review requirement
 still apply. Employees report actionable blockers with boss report-blocker and
 results at turn end; task prompts and steer-supervisor are unavailable to them.
 Find code context with goddard-agent map --text QUESTION.
+Open a shell for the user with goddard-agent terminal open.
 Inspect workspace files and Git changes with goddard-agent workspace --help.
 Run goddard-agent boss --help for usage, authority, outcomes and recovery.";
 
@@ -858,6 +859,11 @@ fn leaf_schema(path: &str) -> serde_json::Value {
             json!({"json":{"path":"this task's scratch pool root","entries":"named scratch folders that already exist"}}),
             "goddard-agent scratch list".to_owned(),
         ),
+        "terminal open" => (
+            json!({}),
+            json!({"json":{"ok":"true when the display request is accepted"}}),
+            "goddard-agent terminal open".to_owned(),
+        ),
         "wireframe" => (
             json!({"PATH":{"positional":true,"required":true,"type":"workspace-relative .wireframe.html or .wireframe.json file"},"description":"Write the document, then validate it and request a right-panel preview. HTML previews use the active Goddard theme on macOS and Windows. Requires Settings → Experiments → Wireframes. See formatGuide for authoring and anchored comments."}),
             json!({"accepted":{"ok":true},"meaning":"document validated and preview request broadcast; does not confirm a client opened it"}),
@@ -948,6 +954,7 @@ fn schema() -> serde_json::Value {
         "workspace read",
         "workspace status",
         "workspace diff",
+        "terminal open",
         "wireframe",
         "wireframe comment add",
         "wireframe comment list",
@@ -1441,9 +1448,15 @@ fn run() -> anyhow::Result<()> {
                 other => bail!("daemon returned an unexpected response: {other:?}"),
             }
         }
-        "wireframe" | "rename" | "archive" | "ask" => {
+        "terminal" | "wireframe" | "rename" | "archive" | "ask" => {
             let args: Vec<String> = arguments.collect();
             let command = match subcommand.as_str() {
+                "terminal" => {
+                    if args.len() != 1 || args[0] != "open" {
+                        bail!("usage: goddard-agent terminal open");
+                    }
+                    Command::AgentOpenTerminal
+                }
                 "wireframe" => wireframe::command(args)?,
                 "rename" => {
                     let (pos, _) = flags(args, &[], true)?;

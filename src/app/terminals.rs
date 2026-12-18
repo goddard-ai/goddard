@@ -1467,6 +1467,73 @@ impl Waku {
         )
     }
 
+    pub(super) fn drain_task_terminal_events(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut changed = false;
+        while let Ok((key, session_id)) = self.task_terminal_events.try_recv() {
+            if self.daemons.session_owner(session_id) != key {
+                continue;
+            }
+            let Some(session) = self
+                .state
+                .sessions
+                .iter()
+                .find(|session| session.id == session_id && session.archived_at.is_none())
+            else {
+                continue;
+            };
+            // Side chats share their parent's strip.
+            let owner_id = session.side_chat_of.unwrap_or(session_id);
+            if !self
+                .state
+                .sessions
+                .iter()
+                .any(|owner| owner.id == owner_id && owner.archived_at.is_none())
+                || self.boss_ui.managed.contains(&owner_id)
+            {
+                continue;
+            }
+            let Some(directory) = self
+                .workspace_path_for_session(session)
+                .map(Path::to_path_buf)
+            else {
+                continue;
+            };
+            // The terminal spawner routes by path. A colliding checkout on
+            // another host must never cause a shell to open on that host.
+            if self.daemon_key_for_path(&directory) != key {
+                continue;
+            }
+
+            self.sync_right_panel_owner(cx);
+            let Some(terminal_id) = self.create_terminal(directory, Some(owner_id), None, cx)
+            else {
+                continue;
+            };
+            let owner = RightPanelOwner::Session(owner_id);
+            if self.right_panel_live_owner == owner {
+                if let Some(index) = self
+                    .right_panel_surfaces
+                    .iter()
+                    .position(|surface| surface.terminal_id() == Some(terminal_id))
+                {
+                    self.right_panel_active_surface = Some(index);
+                    self.reveal_right_panel_tab(index);
+                    self.set_right_panel_visible(true, cx);
+                }
+            } else if let Some(panel) = self.right_panel_states.get_mut(&owner) {
+                let index = panel.surfaces.len() - 1;
+                panel.active_surface = Some(index);
+                panel.pending_tab_reveal = Some(index);
+                panel.visible = true;
+            }
+            changed = true;
+        }
+        if changed {
+            self.save();
+        }
+        changed
+    }
+
     /// A terminal tab running a bare program rather than a shell or a
     /// custom-command script — the sandbox sign-in `shuru run` argv lands
     /// here.
