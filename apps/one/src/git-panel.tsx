@@ -37,6 +37,7 @@ export function GitPanel({
   const commitKey = `goddard.one.pending-commit:${JSON.stringify([daemon, cwd])}`
   const [message, setMessage] = useState('')
   const [confirmAll, setConfirmAll] = useState(false)
+  const [notice, setNotice] = useState<string | null>(null)
   const [uncertain, setUncertain] = useState(() => {
     try {
       return localStorage.getItem(commitKey) !== null
@@ -92,6 +93,37 @@ export function GitPanel({
     } finally {
       busy.current = false
       setPending(false)
+    }
+  }
+
+  async function push() {
+    if (
+      busy.current ||
+      loading ||
+      uncertain ||
+      !snapshot?.can_push ||
+      snapshot.staged.length ||
+      snapshot.unstaged.length ||
+      (snapshot.upstream?.behind ?? 0) > 0
+    )
+      return
+    busy.current = true
+    setPending(true)
+    setActionError(null)
+    setNotice(null)
+    try {
+      const response = await client.request({ type: 'workspace', operation: { type: 'push', cwd } })
+      if (response.type !== 'workspace' || response.result.type !== 'ack')
+        throw new Error('The daemon did not confirm the push.')
+      setNotice('Push completed.')
+    } catch (cause) {
+      setActionError(
+        `${cause instanceof Error ? cause.message : 'Could not confirm the push.'} Check the remote before retrying.`,
+      )
+    } finally {
+      busy.current = false
+      setPending(false)
+      setRevision((value) => value + 1)
     }
   }
 
@@ -230,6 +262,13 @@ export function GitPanel({
       {loading && <p role="status">Loading changes…</p>}
       {error && <p role="alert">{error}</p>}
       {actionError && <p role="alert">{actionError}</p>}
+      {notice && <p role="status">{notice}</p>}
+      {snapshot?.upstream && (
+        <p>
+          {snapshot.upstream.name} · {snapshot.upstream.ahead} ahead · {snapshot.upstream.behind}{' '}
+          behind
+        </p>
+      )}
       {uncertain && (
         <div role="alert">
           The commit outcome is unknown. Check the Git history before trying again.{' '}
@@ -303,6 +342,22 @@ export function GitPanel({
           >
             Generate message
           </button>
+          {snapshot.can_push && (
+            <button
+              type="button"
+              disabled={
+                pending ||
+                loading ||
+                uncertain ||
+                !!snapshot.staged.length ||
+                !!snapshot.unstaged.length ||
+                (snapshot.upstream?.behind ?? 0) > 0
+              }
+              onClick={() => void push()}
+            >
+              Push
+            </button>
+          )}
           <button
             type="button"
             disabled={
