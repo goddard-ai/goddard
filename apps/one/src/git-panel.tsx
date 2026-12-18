@@ -1,4 +1,5 @@
 import type { WakuClient } from '@waku/client'
+import { TextArea } from 'one/ui'
 import { useEffect, useRef, useState } from 'react'
 import styles from './git-panel.style'
 
@@ -9,11 +10,13 @@ export function GitPanel({
   client,
   cwd,
   base,
+  daemon,
   onClose,
 }: {
   client: WakuClient
   cwd: string
   base: string | null
+  daemon: string
   onClose: () => void
 }) {
   const [snapshot, setSnapshot] = useState<GitSnapshot>(null)
@@ -28,6 +31,52 @@ export function GitPanel({
   const [revision, setRevision] = useState(0)
   const [pending, setPending] = useState(false)
   const busy = useRef(false)
+  const commitKey = `goddard.one.pending-commit:${JSON.stringify([daemon, cwd])}`
+  const [message, setMessage] = useState('')
+  const [uncertain, setUncertain] = useState(() => {
+    try {
+      return localStorage.getItem(commitKey) !== null
+    } catch {
+      return true
+    }
+  })
+
+  async function commit() {
+    if (busy.current || uncertain || !message.trim() || !snapshot?.staged.length) return
+    try {
+      localStorage.setItem(commitKey, 'pending')
+    } catch {
+      setActionError('Could not save commit state. Check local storage and try again.')
+      return
+    }
+    busy.current = true
+    setPending(true)
+    setActionError(null)
+    try {
+      const response = await client.request({
+        type: 'workspace',
+        operation: {
+          type: 'commit',
+          cwd,
+          message: message.trim(),
+          include_unstaged: false,
+          push: false,
+        },
+      })
+      if (response.type !== 'workspace' || response.result.type !== 'ack')
+        throw new Error('The daemon did not confirm the commit.')
+      localStorage.removeItem(commitKey)
+      setMessage('')
+      setSelection(null)
+    } catch (cause) {
+      setUncertain(true)
+      setActionError(cause instanceof Error ? cause.message : 'Could not confirm the commit.')
+    } finally {
+      busy.current = false
+      setPending(false)
+      setRevision((value) => value + 1)
+    }
+  }
 
   useEffect(() => {
     let active = true
@@ -120,6 +169,24 @@ export function GitPanel({
       {loading && <p role="status">Loading changes…</p>}
       {error && <p role="alert">{error}</p>}
       {actionError && <p role="alert">{actionError}</p>}
+      {uncertain && (
+        <div role="alert">
+          The commit outcome is unknown. Check the Git history before trying again.{' '}
+          <button
+            type="button"
+            onClick={() => {
+              try {
+                localStorage.removeItem(commitKey)
+                setUncertain(false)
+              } catch {
+                setActionError('Could not update commit state.')
+              }
+            }}
+          >
+            I checked the history
+          </button>
+        </div>
+      )}
       {!loading && !error && !snapshot && <p>No Git repository found.</p>}
       {snapshot &&
         (
@@ -153,6 +220,23 @@ export function GitPanel({
             ))}
           </section>
         ))}
+      {snapshot && (
+        <div>
+          <TextArea
+            aria-label="Commit message"
+            placeholder="Commit message"
+            value={message}
+            onValueChange={setMessage}
+          />
+          <button
+            type="button"
+            disabled={pending || loading || uncertain || !snapshot.staged.length || !message.trim()}
+            onClick={() => void commit()}
+          >
+            Commit staged changes
+          </button>
+        </div>
+      )}
       {selection && (
         <section>
           <h3>{selection.path}</h3>

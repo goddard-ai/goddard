@@ -2619,6 +2619,7 @@ export default function Home() {
           client={connectedClient}
           cwd={gitCwd}
           base={gitBase}
+          daemon={daemonIdentity}
           onClose={() => setGitPanelOpen(false)}
         />
       )}
