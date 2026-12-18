@@ -2643,6 +2643,17 @@ export default function Home() {
           daemon={daemonIdentity}
           task={selectedTask}
           onWorkspaceChanged={() => refreshWorkspace.current?.()}
+          onResolveConflict={async (prompt) => {
+            if (selectedTaskRef.current?.id !== selectedTask.id)
+              throw new Error('The selected task changed.')
+            const existing = drafts$.drafts[selectedTask.id]?.draft.text ?? ''
+            drafts$.edit(selectedTask, existing ? `${existing}\n\n${prompt}` : prompt)
+            await drafts$.save(selectedTask)
+            setComposerFocus((current) => ({
+              taskId: selectedTask.id,
+              sequence: (current?.sequence ?? 0) + 1,
+            }))
+          }}
           onClose={() => setGitPanelOpen(false)}
         />
       )}

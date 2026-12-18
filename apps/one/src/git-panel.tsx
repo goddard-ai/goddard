@@ -16,6 +16,7 @@ export function GitPanel({
   daemon,
   task,
   onWorkspaceChanged,
+  onResolveConflict,
   onClose,
 }: {
   client: WakuClient
@@ -24,6 +25,7 @@ export function GitPanel({
   daemon: string
   task: AgentSession
   onWorkspaceChanged: () => void
+  onResolveConflict: (prompt: string) => Promise<void>
   onClose: () => void
 }) {
   const [snapshot, setSnapshot] = useState<GitSnapshot>(null)
@@ -432,6 +434,34 @@ export function GitPanel({
               ? 'Sync may be incomplete. Check the checkout before continuing.'
               : syncState}
           </p>
+          {syncState.startsWith('Conflict during ') && (
+            <button
+              type="button"
+              disabled={pending}
+              onClick={() => {
+                if (busy.current) return
+                busy.current = true
+                setPending(true)
+                const prompt = syncState.startsWith('Conflict during merge')
+                  ? 'The `git pull` merge in this repository stopped on conflicts. Resolve the conflicts in the working tree and complete the merge.'
+                  : 'The `git pull --rebase` in this repository stopped on conflicts. Resolve the conflicts in the working tree and continue the rebase.'
+                void onResolveConflict(prompt)
+                  .catch((cause) =>
+                    setActionError(
+                      cause instanceof Error
+                        ? cause.message
+                        : 'Could not prepare the resolution prompt.',
+                    ),
+                  )
+                  .finally(() => {
+                    busy.current = false
+                    setPending(false)
+                  })
+              }}
+            >
+              Resolve in chat
+            </button>
+          )}
           <button type="button" disabled={pending} onClick={() => void abortSync()}>
             Abort sync
           </button>
