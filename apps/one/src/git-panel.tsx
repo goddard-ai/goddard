@@ -191,7 +191,13 @@ export function GitPanel({
         if (!active) return
         if (response.type !== 'workspace' || response.result.type !== 'gitPanel')
           throw new Error('Could not load Git status.')
-        setSnapshot(response.result.snapshot)
+        const next = response.result.snapshot
+        setSnapshot(next)
+        setSelection((current) => {
+          if (!current || !next) return null
+          const files = current.staged ? next.staged : next.unstaged
+          return files.some((file) => file.path === current.path) ? current : null
+        })
         setLoading(false)
       })
       .catch((cause) => {
@@ -267,7 +273,7 @@ export function GitPanel({
     return () => {
       active = false
     }
-  }, [client, cwd, selection])
+  }, [client, cwd, selection, revision])
 
   return (
     <aside aria-label="Git" className={styles.panel}>
