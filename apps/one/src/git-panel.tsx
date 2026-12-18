@@ -171,6 +171,12 @@ export function GitPanel({
     }
   }
 
+  function submitCommit() {
+    if (pending || loading || uncertain || confirmAll || !snapshot || !message.trim()) return
+    if (snapshot.staged.length) void commit(false)
+    else if (snapshot.unstaged.length) setConfirmAll(true)
+  }
+
   useEffect(() => {
     let active = true
     setLoading(true)
@@ -328,6 +334,19 @@ export function GitPanel({
             value={message}
             readOnly={pending}
             onValueChange={setMessage}
+            onKeyDown={(event) => {
+              if (
+                event.key !== 'Enter' ||
+                !event.metaKey ||
+                event.altKey ||
+                event.ctrlKey ||
+                event.shiftKey ||
+                event.nativeEvent.isComposing
+              )
+                return
+              event.preventDefault()
+              submitCommit()
+            }}
           />
           <button
             type="button"
@@ -367,7 +386,7 @@ export function GitPanel({
               (!snapshot.staged.length && !snapshot.unstaged.length) ||
               !message.trim()
             }
-            onClick={() => (snapshot.staged.length ? void commit(false) : setConfirmAll(true))}
+            onClick={submitCommit}
           >
             {snapshot.staged.length ? 'Commit staged changes' : 'Commit changes'}
           </button>
