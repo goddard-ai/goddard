@@ -24,6 +24,7 @@ import { createButton } from 'onyxia/pandacss'
 import { capturePosition, positionIndex, type TranscriptPosition } from './transcript-position'
 import { AttachmentPreview } from './attachment-preview'
 import { ActivityDiff } from './activity-diff'
+import { LandedNotice } from './landed-notice'
 import { ActivityImage } from './activity-image'
 import type { WakuClient } from '@waku/client'
 
@@ -369,6 +370,7 @@ export function TranscriptView({
         )
       }
       if (row.kind === 'reasoning') return <div className="transcript-activity">{row.content}</div>
+      if (row.message.notice?.type === 'landed') return <LandedNotice notice={row.message.notice} />
       const content = atomVisibleText(row.message.display_content ?? row.message.content)
       return (
         <div
