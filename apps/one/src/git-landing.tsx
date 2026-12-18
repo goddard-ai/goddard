@@ -1,5 +1,5 @@
 import { landingStore, type WakuClient } from '@waku/client'
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 
 export function GitLanding({
   client,
@@ -32,6 +32,8 @@ export function GitLanding({
   const [confirming, setConfirming] = useState(false)
   const [acknowledged, setAcknowledged] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
+  const [aborting, setAborting] = useState(false)
+  const abortInFlight = useRef(false)
   const busy =
     view.phase === 'submitting' ||
     view.phase === 'canceling' ||
@@ -40,9 +42,33 @@ export function GitLanding({
   const outcome = view.job?.result?.type === 'land' ? view.job.result.outcome : null
   const conflict = !!outcome && 'conflict' in outcome && acknowledged !== view.job?.id
   useEffect(() => {
-    onBusyChange(!!busy || view.phase === 'unavailable' || conflict)
+    onBusyChange(!!busy || aborting || view.phase === 'unavailable' || conflict)
     return () => onBusyChange(false)
-  }, [busy, view.phase, conflict, onBusyChange])
+  }, [busy, aborting, view.phase, conflict, onBusyChange])
+
+  async function abortLanding() {
+    if (abortInFlight.current || !conflict) return
+    abortInFlight.current = true
+    setAborting(true)
+    setActionError(null)
+    try {
+      const response = await client.request(
+        { type: 'workspace', operation: { type: 'abortSync', cwd } },
+        taskId,
+      )
+      if (response.type !== 'workspace' || response.result.type !== 'ack')
+        throw new Error('Could not confirm that the landing was aborted.')
+      setAcknowledged(view.job?.id ?? null)
+      onChanged()
+    } catch (cause) {
+      setActionError(
+        `${cause instanceof Error ? cause.message : 'Could not abort the landing.'} Check the checkout before retrying.`,
+      )
+    } finally {
+      abortInFlight.current = false
+      setAborting(false)
+    }
+  }
   return (
     <section>
       {target && (
@@ -124,6 +150,7 @@ export function GitLanding({
           </p>
           <button
             type="button"
+            disabled={aborting}
             onClick={() => {
               const description = `Landing onto ${outcome.conflict.base} stopped on conflicts. Resolve the conflicts, complete the ${outcome.conflict.in_progress}, and finish landing the worktree onto ${outcome.conflict.base}.`
               void onResolveConflict(description).catch((cause) =>
@@ -135,8 +162,12 @@ export function GitLanding({
           >
             Resolve in chat
           </button>
+          <button type="button" disabled={aborting} onClick={() => void abortLanding()}>
+            {aborting ? 'Aborting…' : 'Abort landing'}
+          </button>
           <button
             type="button"
+            disabled={aborting}
             onClick={() => {
               setAcknowledged(view.job?.id ?? null)
               onChanged()
