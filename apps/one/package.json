@@ -4,14 +4,17 @@
   "type": "module",
   "scripts": {
     "styles": "panda build",
-    "dev": "bun run styles && bun scripts/one.ts dev --target macos",
+    "terminal-assets": "bun scripts/build-terminal.ts",
+    "dev": "bun run styles && bun run terminal-assets && bun scripts/one.ts dev --target macos",
     "check": "bun run styles && bun scripts/one.ts check --target macos",
-    "build": "bun run styles && bun scripts/build-macos.ts"
+    "build": "bun run styles && bun run terminal-assets && bun scripts/build-macos.ts"
   },
   "dependencies": {
     "@ui-sdk/core": "0.1.0-beta.24",
     "@ui-sdk/react": "0.1.0-beta.24",
     "@waku/client": "workspace:*",
+    "@wterm/dom": "0.3.3",
+    "@wterm/ghostty": "0.3.3",
     "one": "3.10.0",
     "onyxia": "1.0.0-beta.6",
     "valtio": "^2.3.2"

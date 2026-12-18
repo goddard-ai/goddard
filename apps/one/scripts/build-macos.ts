@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { chmodSync, copyFileSync, existsSync } from 'node:fs'
+import { chmodSync, copyFileSync, cpSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -39,6 +39,9 @@ run(
   appDirectory,
 )
 const bundle = join(appDirectory, '.one/native/macos/Goddard.app')
+cpSync(join(repository, 'temp/one-terminal'), join(bundle, 'Contents/Resources/terminal'), {
+  recursive: true,
+})
 const bundledDaemon = join(bundle, 'Contents/MacOS/goddard-daemon')
 copyFileSync(daemon, bundledDaemon)
 chmodSync(bundledDaemon, 0o755)
