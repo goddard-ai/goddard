@@ -3,8 +3,12 @@ import type { WakuClient } from '@waku/client'
 /** Retries explicit terminal closes after a connection returns. */
 export function createTerminalCloseQueue() {
   const pending = new Set<string>()
+  const held = new Set<string>()
   const inFlight = new Set<string>()
   let client: WakuClient | null = null
+  let storage: Storage | null = null
+  let prefix = ''
+  let restored = false
   let timer: ReturnType<typeof setTimeout> | undefined
   let disposed = false
 
@@ -12,14 +16,14 @@ export function createTerminalCloseQueue() {
     if (disposed || !client || !client.connected) return
     const current = client
     for (const id of pending) {
-      if (inFlight.has(id)) continue
+      if (inFlight.has(id) || held.has(id)) continue
       inFlight.add(id)
       void current
         .request({ type: 'closeTerminal' }, id, id, { timeoutMs: 5000 })
         .then((response) => {
           if (response.type !== 'ack')
             throw new Error('The daemon did not confirm terminal closure.')
-          pending.delete(id)
+          confirm(id)
         })
         .catch(() => {})
         .finally(() => {
@@ -35,10 +39,56 @@ export function createTerminalCloseQueue() {
     }
   }
 
+  function confirm(id: string) {
+    if (storage && prefix) storage.removeItem(prefix + id)
+    pending.delete(id)
+    held.delete(id)
+  }
+
   return {
-    enqueue(id: string) {
-      if (!disposed) {
-        pending.add(id)
+    restore(source: Storage | null, scope: string) {
+      if (disposed || restored) return
+      restored = true
+      storage = source
+      prefix = `goddard.one.terminal-close.v1:${encodeURIComponent(scope)}:`
+      if (!storage) return
+      try {
+        for (let index = 0; index < storage.length; index++) {
+          const key = storage.key(index)
+          if (!key?.startsWith(prefix)) continue
+          const id = key.slice(prefix.length)
+          if (
+            /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id) &&
+            storage.getItem(key) === '1'
+          )
+            pending.add(id)
+        }
+      } catch {
+        storage = null
+      }
+      flush()
+    },
+    stage(id: string): boolean {
+      if (disposed) return false
+      pending.add(id)
+      held.add(id)
+      if (!storage || !prefix) return false
+      try {
+        storage.setItem(prefix + id, '1')
+        return true
+      } catch {
+        return false
+      }
+    },
+    release(id: string) {
+      held.delete(id)
+      flush()
+    },
+    confirm(id: string) {
+      try {
+        confirm(id)
+      } catch {
+        held.delete(id)
         flush()
       }
     },

@@ -80,6 +80,13 @@ type ConnectionPhase = 'unconfigured' | 'connecting' | 'connected' | 'disconnect
 
 const daemonConfig = externalDaemonConfig(ProcessInfo.processInfo.environment)
 const daemonIdentity = daemonConfig.kind === 'external' ? daemonConfig.address : 'local'
+const terminalCloseScope =
+  daemonConfig.kind === 'external'
+    ? JSON.stringify(['external', daemonConfig.address])
+    : JSON.stringify([
+        'local',
+        ProcessInfo.processInfo.environment.GODDARD_DEV_DATA_DIR?.trim() || 'default',
+      ])
 
 function taskTitle(title: string, automaticTitle: string | null | undefined) {
   const explicitTitle = title.trim()
@@ -398,6 +405,13 @@ export default function Home() {
   if (connectedClient) terminalClient.current = connectedClient
   const terminalCloseQueue = useMemo(createTerminalCloseQueue, [])
   const terminalCloseIntents = useRef(new Set<string>())
+  useEffect(() => {
+    let storage: Storage | null = null
+    try {
+      storage = globalThis.localStorage
+    } catch {}
+    terminalCloseQueue.restore(storage, terminalCloseScope)
+  }, [terminalCloseQueue])
   useEffect(() => {
     terminalCloseQueue.setClient(connectedClient)
   }, [terminalCloseQueue, connectedClient])
@@ -1974,6 +1988,10 @@ export default function Home() {
 
   function closeTerminal(id: string) {
     terminalCloseIntents.current.add(id)
+    if (!terminalCloseQueue.stage(id))
+      setWorkspaceError(
+        'Could not save the pending terminal close; keep the app open until it reconnects.',
+      )
     const terminal = terminals.find((item) => item.id === id)
     const remaining = terminals.filter((terminal) => terminal.id !== id)
     setTerminals(remaining)
@@ -3103,7 +3121,8 @@ export default function Home() {
               }
               onDisposed={(closed) => {
                 if (!terminalCloseIntents.current.delete(terminal.id)) return
-                if (!closed) terminalCloseQueue.enqueue(terminal.id)
+                if (closed) terminalCloseQueue.confirm(terminal.id)
+                else terminalCloseQueue.release(terminal.id)
               }}
               onTitle={(title) =>
                 setTerminals((current) =>

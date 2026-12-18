@@ -2,6 +2,85 @@ import { expect, test } from 'bun:test'
 import type { WakuClient } from '@waku/client'
 import { createTerminalCloseQueue } from './terminal-close-queue'
 
+function memoryStorage(): Storage {
+  const values = new Map<string, string>()
+  return {
+    get length() {
+      return values.size
+    },
+    clear() {
+      values.clear()
+    },
+    getItem(key) {
+      return values.get(key) ?? null
+    },
+    key(index) {
+      return [...values.keys()][index] ?? null
+    },
+    removeItem(key) {
+      values.delete(key)
+    },
+    setItem(key, value) {
+      values.set(key, value)
+    },
+  }
+}
+
+test('a staged close survives restart and is scoped to its daemon endpoint', async () => {
+  const storage = memoryStorage()
+  const id = 'ed55618b-4a31-4f4c-81d7-ff98b920cf1f'
+  const first = createTerminalCloseQueue()
+  first.restore(storage, 'daemon-a')
+  expect(first.stage(id)).toBe(true)
+  first.dispose()
+
+  const calls: string[] = []
+  const client = {
+    connected: true,
+    request: async (_command: unknown, terminal: string) => {
+      calls.push(terminal)
+      return { type: 'ack' }
+    },
+  } as unknown as WakuClient
+  const other = createTerminalCloseQueue()
+  other.restore(storage, 'daemon-b')
+  other.setClient(client)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(calls).toEqual([])
+  other.dispose()
+
+  const restored = createTerminalCloseQueue()
+  restored.restore(storage, 'daemon-a')
+  restored.setClient(client)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(calls).toEqual([id])
+  expect(storage.length).toBe(0)
+  restored.dispose()
+})
+
+test('an intent stays staged until its renderer has finished closing', async () => {
+  const storage = memoryStorage()
+  const id = '76bb94c0-c1d2-4820-9de8-80e79a17f875'
+  const calls: string[] = []
+  const client = {
+    connected: true,
+    request: async (_command: unknown, terminal: string) => {
+      calls.push(terminal)
+      return { type: 'ack' }
+    },
+  } as unknown as WakuClient
+  const queue = createTerminalCloseQueue()
+  queue.restore(storage, 'daemon')
+  queue.setClient(client)
+  expect(queue.stage(id)).toBe(true)
+  expect(calls).toEqual([])
+  queue.release(id)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(calls).toEqual([id])
+  expect(storage.length).toBe(0)
+  queue.dispose()
+})
+
 test('failed terminal closes are retried on reconnect with the original terminal identity', async () => {
   const calls: Array<{ id: string; runtime: string; type: string }> = []
   let fail!: (cause: Error) => void
@@ -23,8 +102,10 @@ test('failed terminal closes are retried on reconnect with the original terminal
   } as unknown as WakuClient
   const queue = createTerminalCloseQueue()
   queue.setClient(first)
-  queue.enqueue('terminal-id')
-  queue.enqueue('terminal-id')
+  queue.stage('terminal-id')
+  queue.release('terminal-id')
+  queue.stage('terminal-id')
+  queue.release('terminal-id')
   queue.setClient(null)
   queue.setClient(second)
   fail(new Error('connection lost'))
