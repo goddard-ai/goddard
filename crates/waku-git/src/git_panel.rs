@@ -4,6 +4,7 @@
 //! panel's render path only ever sees the returned snapshots.
 
 use std::collections::HashMap;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -225,18 +226,50 @@ pub fn file_at_ref(cwd: &Path, path: &str, git_ref: &str) -> anyhow::Result<Stri
 /// file's own directory.
 pub fn ignore(cwd: &Path, path: &str) -> anyhow::Result<()> {
     ensure_repository(cwd)?;
+    if path.is_empty()
+        || path.starts_with('/')
+        || path.contains(['\n', '\r', '\0'])
+        || path
+            .split('/')
+            .any(|component| matches!(component, "." | ".."))
+    {
+        bail!("the path cannot be represented safely in .gitignore");
+    }
+    let mut pattern = String::from("/");
+    for character in path.chars() {
+        if matches!(character, '\\' | '*' | '?' | '[' | ']' | ' ' | '#' | '!') {
+            pattern.push('\\');
+        }
+        pattern.push(character);
+    }
     let root = git_stdout(cwd, &["rev-parse", "--show-toplevel"])?;
     let gitignore = Path::new(root.trim()).join(".gitignore");
-    let mut contents = std::fs::read_to_string(&gitignore).unwrap_or_default();
-    if contents.lines().any(|line| line.trim() == path) {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).append(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    #[cfg(not(unix))]
+    if std::fs::symlink_metadata(&gitignore).is_ok_and(|metadata| metadata.file_type().is_symlink())
+    {
+        bail!(".gitignore is a symbolic link");
+    }
+    let mut file = options.open(&gitignore).context("open .gitignore")?;
+    let mut contents = String::new();
+    file.read_to_string(&mut contents)
+        .context("read .gitignore")?;
+    if contents.lines().any(|line| line == pattern || line == path) {
         return Ok(());
     }
-    if !contents.is_empty() && !contents.ends_with('\n') {
-        contents.push('\n');
-    }
-    contents.push_str(path);
-    contents.push('\n');
-    std::fs::write(&gitignore, contents)?;
+    let separator = if !contents.is_empty() && !contents.ends_with('\n') {
+        "\n"
+    } else {
+        ""
+    };
+    file.write_all(format!("{separator}{pattern}\n").as_bytes())
+        .context("append to .gitignore")?;
     Ok(())
 }
 
@@ -1312,6 +1345,44 @@ mod host_tests {
         run_git(&directory, &["config", "user.email", "test@example.com"]);
         run_git(&directory, &["config", "user.name", "Test"]);
         directory
+    }
+
+    #[test]
+    fn ignore_adds_a_literal_root_relative_pattern_without_overwriting_existing_data() {
+        let cwd = repository();
+        let gitignore = cwd.join(".gitignore");
+        std::fs::write(&gitignore, "existing-no-newline").unwrap();
+        let path = "[cache]* !.txt";
+        ignore(&cwd, path).unwrap();
+        ignore(&cwd, path).unwrap();
+        let contents = std::fs::read_to_string(&gitignore).unwrap();
+        assert_eq!(contents, "existing-no-newline\n/\\[cache\\]\\*\\ \\!.txt\n");
+        let check = |candidate: &str| {
+            Command::new("git")
+                .args(["check-ignore", "-q", "--no-index", "--", candidate])
+                .current_dir(&cwd)
+                .status()
+                .unwrap()
+                .success()
+        };
+        assert!(check(path));
+        assert!(!check("cacheABC !.txt"));
+        std::fs::write(&gitignore, [0xff, 0xfe]).unwrap();
+        assert!(ignore(&cwd, "other").is_err());
+        assert_eq!(std::fs::read(&gitignore).unwrap(), [0xff, 0xfe]);
+        std::fs::remove_dir_all(cwd).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ignore_does_not_follow_a_gitignore_symlink() {
+        let cwd = repository();
+        let target = cwd.join("protected");
+        std::fs::write(&target, "untouched").unwrap();
+        std::os::unix::fs::symlink(&target, cwd.join(".gitignore")).unwrap();
+        assert!(ignore(&cwd, "file").is_err());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "untouched");
+        std::fs::remove_dir_all(cwd).unwrap();
     }
 
     #[test]

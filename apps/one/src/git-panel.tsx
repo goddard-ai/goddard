@@ -438,6 +438,32 @@ export function GitPanel({
     }
   }
 
+  async function ignoreFile(path: string) {
+    if (busy.current || landingBusy || loading || uncertain || syncState || !snapshot) return
+    if (![...snapshot.staged, ...snapshot.unstaged].some((file) => file.path === path)) return
+    busy.current = true
+    setPending(true)
+    setActionError(null)
+    try {
+      const response = await client.request({
+        type: 'workspace',
+        operation: { type: 'ignoreFile', cwd, path },
+      })
+      if (response.type !== 'workspace' || response.result.type !== 'ack')
+        throw new Error('The daemon did not confirm the ignore rule.')
+      setSelection(null)
+      onWorkspaceChanged()
+    } catch (cause) {
+      setActionError(
+        `${cause instanceof Error ? cause.message : 'Could not update .gitignore.'} Check .gitignore before trying again.`,
+      )
+    } finally {
+      busy.current = false
+      setPending(false)
+      setRevision((value) => value + 1)
+    }
+  }
+
   useEffect(() => {
     if (!selection) return
     let active = true
@@ -655,6 +681,13 @@ export function GitPanel({
                       onClick={() => setDiscardTarget(gitDiscardTarget(snapshot, file.path))}
                     >
                       Discard changes
+                    </ContextMenu.Item>
+                    <ContextMenu.Item
+                      className={styles.fileMenuItem}
+                      disabled={pending || landingBusy || loading || uncertain || !!syncState}
+                      onClick={() => void ignoreFile(file.path)}
+                    >
+                      Add to .gitignore
                     </ContextMenu.Item>
                   </ContextMenu.Popup>
                 </ContextMenu.Root>

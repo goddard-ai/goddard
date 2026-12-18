@@ -1,0 +1,1 @@
+- Add a file to .gitignore from the Git panel without treating special characters in its name as patterns.
