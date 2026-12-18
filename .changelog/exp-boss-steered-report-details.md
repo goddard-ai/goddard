@@ -1,0 +1,1 @@
+- Fixed Boss employee reports losing their details when delivered into a paused task and restored after a restart.
