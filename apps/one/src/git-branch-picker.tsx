@@ -1,4 +1,5 @@
 import type { AgentSession, WakuClient } from '@waku/client'
+import { Input } from 'one/ui'
 import { useEffect, useRef, useState } from 'react'
 
 type Result = Extract<Awaited<ReturnType<WakuClient['request']>>, { type: 'workspace' }>['result']
@@ -24,6 +25,8 @@ export function GitBranchPicker({
   const [snapshot, setSnapshot] = useState<Branches>(null)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [creating, setCreating] = useState(false)
+  const [name, setName] = useState('')
   const active = useRef(true)
   useEffect(() => {
     active.current = true
@@ -50,8 +53,9 @@ export function GitBranchPicker({
     }
   }, [client, cwd, revision])
 
-  async function checkout(branch: string) {
-    if (pending || disabled || !snapshot || branch === snapshot.current) return
+  async function checkout(branch: string, create = false) {
+    branch = branch.trim()
+    if (pending || disabled || !snapshot || !branch || branch === snapshot.current) return
     onPendingChange(true)
     setPending(true)
     setError(null)
@@ -70,8 +74,8 @@ export function GitBranchPicker({
       const workspace = current.workspace
       if (
         workspace?.kind === 'worktree'
-          ? workspace.path !== cwd || !!workspace.adoptedBy || !current.turns.length
-          : workspace?.kind !== 'local' ||
+          ? workspace.path !== cwd || !!workspace.adoptedBy || (!create && !current.turns.length)
+          : (workspace != null && workspace.kind !== 'local') ||
             state.projects.find((project) => project.id === current.project_id)?.path !== cwd
       )
         throw new Error('The task workspace changed. Refresh and try again.')
@@ -79,7 +83,7 @@ export function GitBranchPicker({
       attempted = true
       const response = await client.request({
         type: 'workspace',
-        operation: { type: 'checkoutBranch', cwd, branch, create: false },
+        operation: { type: 'checkoutBranch', cwd, branch, create },
       })
       if (response.type !== 'workspace' || response.result.type !== 'branchChanged')
         throw new Error('Could not confirm the branch change.')
@@ -111,6 +115,8 @@ export function GitBranchPicker({
         if (saved.type !== 'sidebarIntent' || saved.result.type !== 'task')
           throw new Error('The task metadata was not updated.')
       }
+      setCreating(false)
+      setName('')
       onChanged()
     } catch (cause) {
       setError(
@@ -128,6 +134,8 @@ export function GitBranchPicker({
     pending ||
     ['connecting', 'working', 'waiting', 'background'].includes(task.status) ||
     (task.workspace?.kind === 'worktree' && !task.turns.length)
+  const creationUnavailable =
+    disabled || pending || ['connecting', 'working', 'waiting', 'background'].includes(task.status)
   return (
     <div>
       <label>
@@ -150,6 +158,41 @@ export function GitBranchPicker({
           ))}
         </select>
       </label>
+      {!creating ? (
+        <button
+          type="button"
+          disabled={creationUnavailable || !snapshot}
+          onClick={() => setCreating(true)}
+        >
+          New branch
+        </button>
+      ) : (
+        <div>
+          <Input
+            aria-label="New branch name"
+            value={name}
+            onValueChange={setName}
+            disabled={creationUnavailable}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') setCreating(false)
+              if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                event.preventDefault()
+                void checkout(name, true)
+              }
+            }}
+          />
+          <button
+            type="button"
+            disabled={creationUnavailable || !name.trim()}
+            onClick={() => void checkout(name, true)}
+          >
+            Create branch
+          </button>
+          <button type="button" disabled={pending} onClick={() => setCreating(false)}>
+            Cancel
+          </button>
+        </div>
+      )}
       {pending && <span role="status">Switching branch…</span>}
       {error && <p role="alert">{error}</p>}
     </div>
