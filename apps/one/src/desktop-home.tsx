@@ -68,6 +68,7 @@ import { TranscriptView } from './transcript-view'
 import { TerminalView } from './terminal-view.macos'
 import { reconcileTerminalOwnership, type DetachedTerminalReason } from './terminal-ownership'
 import { createTerminalCloseQueue } from './terminal-close-queue'
+import { terminalHome } from './terminal-home'
 import type { SavedTranscript } from './transcript-data'
 import type { TranscriptPosition } from './transcript-position'
 import styles from './desktop-home.style'
@@ -435,7 +436,21 @@ export default function Home() {
   const [focusedTerminalId, setFocusedTerminalId] = useState<string | null>(null)
   const [terminalFocusRequest, setTerminalFocusRequest] = useState(0)
   const [terminalByTask, setTerminalByTask] = useState<Record<string, string>>({})
+  const terminalHomeGeneration = useRef(0)
+  const terminalHomePending = useRef<number | null>(null)
+  const terminalHomeMounted = useRef(true)
+  useEffect(() => {
+    terminalHomeGeneration.current++
+  }, [connectedClient])
+  useEffect(() => {
+    terminalHomeMounted.current = true
+    return () => {
+      terminalHomeMounted.current = false
+      terminalHomeGeneration.current++
+    }
+  }, [])
   function setSelectedTaskId(id: string | null) {
+    terminalHomeGeneration.current++
     setSelectedTerminalId(null)
     setSelectedTask(id)
   }
@@ -1913,6 +1928,7 @@ export default function Home() {
   }
 
   function createTerminal(cwd: string, owner?: string) {
+    terminalHomeGeneration.current++
     const terminal = {
       id: crypto.randomUUID(),
       cwd,
@@ -1931,6 +1947,7 @@ export default function Home() {
   }
 
   function selectTerminal(terminal: (typeof terminals)[number]) {
+    terminalHomeGeneration.current++
     if (terminal.owner && !terminal.detached) {
       setSelectedTaskId(terminal.owner)
       setTerminalByTask((current) => ({ ...current, [terminal.owner!]: terminal.id }))
@@ -1948,6 +1965,7 @@ export default function Home() {
       selectedTask.boss_managed
     )
       return
+    terminalHomeGeneration.current++
     const activePanel = terminals.find(
       (terminal) =>
         terminal.id === terminalByTask[selectedTask.id] &&
@@ -1980,10 +1998,34 @@ export default function Home() {
     const home = NSURL.initString(FileManager.default.homeDirectoryForCurrentUser)?.path
     const cwd = selected?.cwd ?? gitCwd ?? (daemonConfig.kind !== 'external' ? home : null)
     if (!cwd) {
-      setWorkspaceError('Could not determine a directory for the terminal.')
+      if (connectedClient) void createHomeTerminal(connectedClient)
       return
     }
     createTerminal(cwd)
+  }
+
+  async function createHomeTerminal(client: WakuClient) {
+    if (terminalHomePending.current === terminalHomeGeneration.current) return
+    const generation = ++terminalHomeGeneration.current
+    terminalHomePending.current = generation
+    try {
+      const cwd = await terminalHome(client)
+      if (
+        !terminalHomeMounted.current ||
+        generation !== terminalHomeGeneration.current ||
+        terminalClient.current !== client ||
+        !client.connected
+      )
+        return
+      createTerminal(cwd)
+    } catch (cause) {
+      if (terminalHomeMounted.current && generation === terminalHomeGeneration.current)
+        setWorkspaceError(
+          cause instanceof Error ? cause.message : 'Could not determine the daemon home directory.',
+        )
+    } finally {
+      if (terminalHomePending.current === generation) terminalHomePending.current = null
+    }
   }
 
   function closeTerminal(id: string) {
@@ -2036,7 +2078,11 @@ export default function Home() {
       return
     }
     const localHome = NSURL.initString(FileManager.default.homeDirectoryForCurrentUser)?.path
-    const cwd = daemonConfig.kind === 'external' ? gitCwd : localHome
+    if (daemonConfig.kind === 'external') {
+      void createHomeTerminal(connectedClient)
+      return
+    }
+    const cwd = localHome
     if (!cwd) {
       setWorkspaceError('Could not determine a directory for the terminal.')
       return
@@ -2118,8 +2164,10 @@ export default function Home() {
                   className={`project-name ${styles.dormantHeader}`}
                   aria-expanded={terminalsExpanded}
                   onClick={() => {
-                    if (terminalsExpanded) setTerminalsExpanded(false)
-                    else openTerminals(false)
+                    if (terminalsExpanded) {
+                      terminalHomeGeneration.current++
+                      setTerminalsExpanded(false)
+                    } else openTerminals(false)
                   }}
                 >
                   <svg
