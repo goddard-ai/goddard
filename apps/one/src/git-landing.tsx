@@ -1,18 +1,7 @@
 import { landingStore, type WakuClient } from '@waku/client'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 
-export function GitLanding({
-  client,
-  taskId,
-  cwd,
-  daemon,
-  base,
-  target,
-  disabled,
-  onChanged,
-  onBusyChange,
-  onResolveConflict,
-}: {
+type Props = {
   client: WakuClient
   taskId: string
   cwd: string
@@ -23,7 +12,46 @@ export function GitLanding({
   onChanged: () => void
   onBusyChange: (busy: boolean) => void
   onResolveConflict: (prompt: string) => Promise<void>
-}) {
+}
+
+export function GitLanding(props: Props) {
+  const legacyKey = `goddard.one.legacy-landing:${JSON.stringify([props.daemon, props.cwd])}`
+  const [legacyPending, setLegacyPending] = useState(() => {
+    try {
+      return localStorage.getItem(legacyKey) !== null
+    } catch {
+      return true
+    }
+  })
+  if (!props.client.landingQueueAvailable || legacyPending)
+    return (
+      <LegacyLanding
+        {...props}
+        onChanged={() => {
+          try {
+            setLegacyPending(localStorage.getItem(legacyKey) !== null)
+          } catch {
+            setLegacyPending(true)
+          }
+          props.onChanged()
+        }}
+      />
+    )
+  return <QueuedLanding {...props} />
+}
+
+function QueuedLanding({
+  client,
+  taskId,
+  cwd,
+  daemon,
+  base,
+  target,
+  disabled,
+  onChanged,
+  onBusyChange,
+  onResolveConflict,
+}: Props) {
   const store = landingStore(client)
   const subscribe = useCallback(
     (listener: () => void) => store.subscribe(taskId, cwd, listener),
@@ -138,7 +166,6 @@ export function GitLanding({
           </button>
         </div>
       )}
-      {!client.landingQueueAvailable && target && <p>Landing is unavailable on this daemon.</p>}
       {view.phase === 'unavailable' && (
         <p role="alert">
           {view.error}{' '}
@@ -196,6 +223,168 @@ export function GitLanding({
         </div>
       )}
       {actionError && <p role="alert">{actionError}</p>}
+    </section>
+  )
+}
+
+function LegacyLanding({
+  client,
+  taskId,
+  cwd,
+  daemon,
+  base,
+  target,
+  disabled,
+  onChanged,
+  onBusyChange,
+  onResolveConflict,
+}: Props) {
+  const key = `goddard.one.legacy-landing:${JSON.stringify([daemon, cwd])}`
+  const [state, setState] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem(key)
+    } catch {
+      return 'unknown'
+    }
+  })
+  const [confirming, setConfirming] = useState(false)
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+  const busy = useRef(false)
+  useEffect(() => {
+    onBusyChange(pending || !!state)
+    return () => onBusyChange(false)
+  }, [pending, state, onBusyChange])
+  function clearState() {
+    try {
+      localStorage.removeItem(key)
+      setState(null)
+      onChanged()
+    } catch {
+      setError('Could not update landing state.')
+    }
+  }
+  async function land() {
+    if (busy.current || state || disabled) return
+    try {
+      localStorage.setItem(key, 'pending')
+      setState('pending')
+      onChanged()
+    } catch {
+      setError('Could not save landing state.')
+      return
+    }
+    busy.current = true
+    setPending(true)
+    setError(null)
+    try {
+      const response = await client.request(
+        { type: 'workspace', operation: { type: 'land', cwd, base, strategy: 'rebase' } },
+        taskId,
+      )
+      if (response.type !== 'workspace' || response.result.type !== 'land')
+        throw new Error('Could not confirm the landing.')
+      const outcome = response.result.outcome
+      if ('conflict' in outcome) {
+        const description = `Landing onto ${outcome.conflict.base} stopped on conflicts. Resolve the ${outcome.conflict.in_progress} and finish landing. ${outcome.conflict.files.join(', ')}`
+        localStorage.setItem(key, description)
+        setState(description)
+      } else {
+        clearState()
+        setNotice('Landing completed.')
+      }
+    } catch (cause) {
+      setError(
+        `${cause instanceof Error ? cause.message : 'Could not confirm the landing.'} Check the checkout before retrying.`,
+      )
+    } finally {
+      busy.current = false
+      setPending(false)
+      onChanged()
+    }
+  }
+  async function abort() {
+    if (busy.current || !state) return
+    busy.current = true
+    setPending(true)
+    try {
+      const response = await client.request(
+        { type: 'workspace', operation: { type: 'abortSync', cwd } },
+        taskId,
+      )
+      if (response.type !== 'workspace' || response.result.type !== 'ack')
+        throw new Error('Could not confirm that landing was aborted.')
+      clearState()
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not abort landing.')
+    } finally {
+      busy.current = false
+      setPending(false)
+      onChanged()
+    }
+  }
+  return (
+    <section>
+      {target && (
+        <button
+          type="button"
+          disabled={disabled || pending || !!state}
+          onClick={() => setConfirming(true)}
+        >
+          Land onto {target}
+        </button>
+      )}
+      {confirming && (
+        <div role="dialog" aria-label="Land changes">
+          <p>Land this worktree’s commits onto {target}?</p>
+          <button
+            type="button"
+            disabled={disabled || pending || !!state}
+            onClick={() => {
+              setConfirming(false)
+              void land()
+            }}
+          >
+            Land changes
+          </button>
+          <button type="button" onClick={() => setConfirming(false)}>
+            Cancel
+          </button>
+        </div>
+      )}
+      {pending && <p role="status">Landing operation in progress…</p>}
+      {state && !pending && (
+        <div role="alert">
+          <p>
+            {state === 'pending' || state === 'unknown'
+              ? 'The landing outcome is unknown. Check the checkout before continuing.'
+              : state}
+          </p>
+          {state.startsWith('Landing onto ') && (
+            <button
+              type="button"
+              onClick={() =>
+                void onResolveConflict(state).catch((cause) =>
+                  setError(
+                    cause instanceof Error ? cause.message : 'Could not prepare resolution prompt.',
+                  ),
+                )
+              }
+            >
+              Resolve in chat
+            </button>
+          )}
+          <button type="button" onClick={() => void abort()}>
+            Abort landing
+          </button>
+          <button type="button" onClick={clearState}>
+            I checked the checkout
+          </button>
+        </div>
+      )}
+      {error && <p role="alert">{error}</p>}
+      {notice && <p role="status">{notice}</p>}
     </section>
   )
 }
