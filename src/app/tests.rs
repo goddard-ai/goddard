@@ -5838,7 +5838,11 @@ fn a_hidden_prompt_renders_no_row_but_keeps_its_turn() {
     session.push_message(MessageRole::Assistant, "Built it.");
     session.finish_active_turn(TurnStatus::Interrupted);
 
-    let continued = session.begin_hidden_turn("Continue the current task if able.");
+    session.pending_model_switch = Some(crate::model::PendingModelSwitch {
+        from: "gpt-5".into(),
+        to: "gpt-5-mini".into(),
+    });
+    let continued = session.begin_resumed_turn(CONTINUE_PROMPT, Some("gpt-5-mini"));
     session.push_message(MessageRole::Assistant, "Kept going.");
     session.finish_active_turn(TurnStatus::Completed);
 
@@ -5850,9 +5854,10 @@ fn a_hidden_prompt_renders_no_row_but_keeps_its_turn() {
             Message(1),
             ResponseFooter(session.turns[0].id, 1),
             Message(3),
-            ResponseFooter(continued, 3),
+            Message(4),
+            ResponseFooter(continued, 4),
         ],
-        "the hidden prompt at index 2 produces no row"
+        "the model switch at index 3 is visible and the hidden prompt at index 2 has no row"
     );
     // The rail offers only the prompts a human typed, and the hidden prompt
     // still ends the previous turn's preview — "Kept going." must not leak

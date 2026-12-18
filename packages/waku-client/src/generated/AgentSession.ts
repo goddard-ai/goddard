@@ -92,8 +92,8 @@ spawn_group_root?: string | null, provider: ProviderKind,
  */
 antigravity_acp?: boolean, model?: string | null,
 /**
- * A same-provider model change to note after this session's next visible
- * user prompt. Kept pending so choosing a model alone doesn't add a row.
+ * A same-provider model change to note on the next visible prompt or
+ * empty-composer continuation. Choosing a model alone doesn't add a row.
  */
 pending_model_switch?: PendingModelSwitch | null, runtime_mode: RuntimeMode,
 /**

@@ -1906,8 +1906,8 @@ pub struct AgentSession {
     pub antigravity_acp: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// A same-provider model change to note after this session's next visible
-    /// user prompt. Kept pending so choosing a model alone doesn't add a row.
+    /// A same-provider model change to note on the next visible prompt or
+    /// empty-composer continuation. Choosing a model alone doesn't add a row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_model_switch: Option<PendingModelSwitch>,
     pub runtime_mode: RuntimeMode,
@@ -3048,7 +3048,9 @@ impl AgentSession {
         attachments: Vec<MessageAttachment>,
         atoms: Vec<MessageAtom>,
     ) -> Uuid {
-        self.begin_turn_inner(prompt, display_content, attachments, atoms, false)
+        let turn_id = self.begin_turn_inner(prompt, display_content, attachments, atoms, false);
+        self.show_pending_model_switch();
+        turn_id
     }
 
     /// Begin a turn whose prompt is provider-facing only — the internal
@@ -3057,6 +3059,20 @@ impl AgentSession {
     /// no transcript row renders it.
     pub fn begin_hidden_turn(&mut self, prompt: impl Into<String>) -> Uuid {
         self.begin_turn_inner(prompt, None, Vec::new(), Vec::new(), true)
+    }
+
+    /// Begin an empty-composer continuation and show a pending model change
+    /// when the continuation's settings select that model.
+    pub fn begin_resumed_turn(&mut self, prompt: impl Into<String>, model: Option<&str>) -> Uuid {
+        let turn_id = self.begin_hidden_turn(prompt);
+        if self
+            .pending_model_switch
+            .as_ref()
+            .is_some_and(|switch| model == Some(switch.to.as_str()))
+        {
+            self.show_pending_model_switch();
+        }
+        turn_id
     }
 
     fn begin_turn_inner(
@@ -3091,7 +3107,12 @@ impl AgentSession {
         );
         prompt.hidden = hidden;
         self.messages.push(prompt);
-        if !hidden && let Some(switch) = self.pending_model_switch.take() {
+        self.last_reply_at = Some(now);
+        id
+    }
+
+    fn show_pending_model_switch(&mut self) {
+        if let Some(switch) = self.pending_model_switch.take() {
             self.push_notice_message(
                 MessageRole::System,
                 tr!(
@@ -3104,8 +3125,6 @@ impl AgentSession {
                 },
             );
         }
-        self.last_reply_at = Some(now);
-        id
     }
 
     /// Begin a turn the provider runs on its own — Codex goal continuation
@@ -3783,8 +3802,8 @@ pub enum TranscriptNoticeStatus {
     ModelSwitched,
 }
 
-/// Model IDs staged at selection time and added to the transcript only when
-/// the user submits the next visible prompt.
+/// Model IDs staged at selection time and shown with the next visible
+/// prompt or empty-composer continuation.
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
 pub struct PendingModelSwitch {
     pub from: String,
@@ -8861,6 +8880,44 @@ mod tests {
             None,
         ));
         assert_eq!(session.messages.last().unwrap().visible_content(), prompt);
+    }
+
+    #[test]
+    fn empty_resume_shows_the_pending_model_switch_once() {
+        let mut session = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
+        session.begin_turn("Start the task");
+        session.finish_active_turn(TurnStatus::Interrupted);
+        session.pending_model_switch = Some(PendingModelSwitch {
+            from: "gpt-5".into(),
+            to: "gpt-5-mini".into(),
+        });
+        session.begin_hidden_turn("Check the active goal again");
+        session.finish_active_turn(TurnStatus::Interrupted);
+        assert!(session.pending_model_switch.is_some());
+
+        let continuation = "Continue the current task if able.";
+        session.begin_resumed_turn(continuation, Some("gpt-5"));
+        session.finish_active_turn(TurnStatus::Interrupted);
+        assert!(session.pending_model_switch.is_some());
+
+        let resumed_turn = session.begin_resumed_turn(continuation, Some("gpt-5-mini"));
+        let [prompt, notice] = &session.messages[3..] else {
+            panic!("the continuation should add a hidden prompt and a model switch notice");
+        };
+        assert!(prompt.hidden);
+        assert!(!notice.hidden);
+        assert_eq!(notice.turn_id, Some(resumed_turn));
+        assert!(matches!(
+            notice.notice,
+            Some(TranscriptNotice::Status {
+                kind: TranscriptNoticeStatus::ModelSwitched,
+            })
+        ));
+        assert!(session.pending_model_switch.is_none());
+
+        session.finish_active_turn(TurnStatus::Completed);
+        session.begin_turn("Next prompt");
+        assert_eq!(session.messages.len(), 6);
     }
 
     #[test]

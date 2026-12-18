@@ -9600,7 +9600,13 @@ impl Waku {
                 if !hidden {
                     session.set_title_from_prompt(&human_prompt);
                 }
-                let turn_id = if hidden {
+                let turn_id = if hidden && prompt == CONTINUE_PROMPT {
+                    let resume_model = submission
+                        .configuration
+                        .as_ref()
+                        .and_then(|configuration| configuration.options.model.as_deref());
+                    session.begin_resumed_turn(&prompt, resume_model)
+                } else if hidden {
                     session.begin_hidden_turn(&prompt)
                 } else {
                     session.begin_turn_with_presentation(
