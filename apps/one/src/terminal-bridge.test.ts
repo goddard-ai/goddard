@@ -9,6 +9,7 @@ test('terminal bridge waits for the renderer and preserves input and resize orde
     subscribe: () => () => {},
     request: (command: { type: string }) => {
       calls.push(command)
+      if (command.type === 'closeTerminal') return Promise.resolve({ type: 'ack' })
       return new Promise((resolve) => {
         resolveOpen = resolve
       })

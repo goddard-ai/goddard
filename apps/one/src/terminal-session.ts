@@ -96,6 +96,7 @@ export class TerminalSession {
       )
       .then(() => {})
       .catch((cause) => {
+        if (this.disposed) throw cause
         if (this.client.connected === false || this.connectionEpoch !== openingEpoch) throw cause
         this.unsubscribe?.()
         this.unsubscribe = undefined
@@ -157,6 +158,15 @@ export class TerminalSession {
     }
   }
 
+  detach(): void {
+    if (this.disposed) return
+    this.disposed = true
+    this.unsubscribeConnection?.()
+    this.unsubscribeConnection = undefined
+    this.unsubscribe?.()
+    this.unsubscribe = undefined
+  }
+
   private async reattach(): Promise<void> {
     const epoch = this.connectionEpoch
     const buffer = this.replayBuffer ?? []
@@ -185,7 +195,10 @@ export class TerminalSession {
 
   private async closeRemote(): Promise<void> {
     this.closing ??= this.client
-      .notify({ type: 'closeTerminal' }, this.id, this.id)
+      .request({ type: 'closeTerminal' }, this.id, this.id, { timeoutMs: 5000 })
+      .then((response) => {
+        if (response.type !== 'ack') throw new Error('The daemon did not confirm terminal closure.')
+      })
       .catch((cause) => {
         this.closing = undefined
         throw cause

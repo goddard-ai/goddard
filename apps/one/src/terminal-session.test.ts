@@ -8,7 +8,7 @@ test('standalone terminals open without claiming a task owner', async () => {
     subscribe: () => () => {},
     request: async (value: unknown) => {
       command = value
-      return {}
+      return { type: 'ack' }
     },
     notify: async () => {},
   } as unknown as WakuClient
@@ -33,7 +33,7 @@ test('task terminals carry their owning task to the daemon', async () => {
     subscribe: () => () => {},
     request: async (value: unknown) => {
       command = value
-      return {}
+      return { type: 'ack' }
     },
     notify: async () => {},
   } as unknown as WakuClient
@@ -129,7 +129,7 @@ test('replayed output waits for a successful claim before resetting the screen',
       return () => {}
     },
     request: (command: { type: string }) =>
-      command.type === 'openTerminal'
+      command.type !== 'resizeTerminal'
         ? Promise.resolve({ type: 'ack' })
         : new Promise((resolve) => {
             acknowledge = resolve
@@ -200,10 +200,15 @@ test('closing during terminal startup closes the PTY once it opens', async () =>
   const requests: string[] = []
   const client = {
     subscribe: () => () => requests.push('unsubscribe'),
-    request: () =>
-      new Promise((done) => {
+    request: (command: { type: string }) => {
+      if (command.type === 'closeTerminal') {
+        requests.push(command.type)
+        return Promise.resolve({ type: 'ack' })
+      }
+      return new Promise((done) => {
         resolve = done
-      }),
+      })
+    },
     notify: async (command: { type: string }) => {
       requests.push(command.type)
     },
@@ -220,12 +225,39 @@ test('closing during terminal startup closes the PTY once it opens', async () =>
   expect(requests).toEqual(['unsubscribe', 'closeTerminal'])
 })
 
+test('detaching during startup does not close a shell for the replacement client', async () => {
+  let rejectOpen!: (cause: Error) => void
+  const calls: string[] = []
+  const client = {
+    connected: true,
+    subscribe: () => () => {},
+    request: (command: { type: string }) => {
+      calls.push(command.type)
+      return new Promise((_resolve, reject) => {
+        rejectOpen = reject
+      })
+    },
+  } as unknown as WakuClient
+  const terminal = new TerminalSession(client, 'terminal', 'task', '/work', {
+    output() {},
+    exit() {},
+    error() {},
+  })
+  const opening = terminal.open(80, 24)
+  terminal.detach()
+  rejectOpen(new Error('connection replaced'))
+  await expect(opening).rejects.toThrow('connection replaced')
+  expect(calls).toEqual(['openTerminal'])
+})
+
 test('a failed open response still attempts to close a possibly opened PTY', async () => {
   const requests: string[] = []
   const client = {
     subscribe: () => () => {},
-    request: async () => {
-      throw new Error('connection lost')
+    request: async (command: { type: string }) => {
+      if (command.type === 'openTerminal') throw new Error('connection lost')
+      requests.push(command.type)
+      return { type: 'ack' }
     },
     notify: async (command: { type: string }) => {
       requests.push(command.type)

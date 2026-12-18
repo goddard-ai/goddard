@@ -67,6 +67,7 @@ import { ModelOptions } from './model-options'
 import { TranscriptView } from './transcript-view'
 import { TerminalView } from './terminal-view.macos'
 import { reconcileTerminalOwnership, type DetachedTerminalReason } from './terminal-ownership'
+import { createTerminalCloseQueue } from './terminal-close-queue'
 import type { SavedTranscript } from './transcript-data'
 import type { TranscriptPosition } from './transcript-position'
 import styles from './desktop-home.style'
@@ -395,6 +396,12 @@ export default function Home() {
   const [connectedClient, setConnectedClient] = useState<WakuClient | null>(null)
   const terminalClient = useRef<WakuClient | null>(null)
   if (connectedClient) terminalClient.current = connectedClient
+  const terminalCloseQueue = useMemo(createTerminalCloseQueue, [])
+  const terminalCloseIntents = useRef(new Set<string>())
+  useEffect(() => {
+    terminalCloseQueue.setClient(connectedClient)
+  }, [terminalCloseQueue, connectedClient])
+  useEffect(() => () => terminalCloseQueue.dispose(), [terminalCloseQueue])
   const [selectedTaskId, setSelectedTask] = useState<string | null>(null)
   const [selectedTerminalId, setSelectedTerminalId] = useState<string | null>(null)
   const [terminals, setTerminals] = useState<
@@ -1966,6 +1973,7 @@ export default function Home() {
   }
 
   function closeTerminal(id: string) {
+    terminalCloseIntents.current.add(id)
     const terminal = terminals.find((item) => item.id === id)
     const remaining = terminals.filter((terminal) => terminal.id !== id)
     setTerminals(remaining)
@@ -3093,6 +3101,10 @@ export default function Home() {
                   focused ? terminal.id : current === terminal.id ? null : current,
                 )
               }
+              onDisposed={(closed) => {
+                if (!terminalCloseIntents.current.delete(terminal.id)) return
+                if (!closed) terminalCloseQueue.enqueue(terminal.id)
+              }}
               onTitle={(title) =>
                 setTerminals((current) =>
                   current.map((item) =>

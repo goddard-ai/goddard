@@ -117,6 +117,12 @@ export class TerminalBridge {
     await this.session.close()
   }
 
+  detach(): void {
+    if (this.disposed) return
+    this.disposed = true
+    this.session.detach()
+  }
+
   private validSize(message: Record<string, unknown>): boolean {
     return (
       typeof message.cols === 'number' &&

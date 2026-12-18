@@ -19,6 +19,7 @@ export function TerminalView({
   onError,
   onShortcut,
   onFocusChange,
+  onDisposed,
 }: {
   client: WakuClient
   id: string
@@ -31,11 +32,14 @@ export function TerminalView({
   onError: (message: string) => void
   onShortcut: (shortcut: 'close' | 'cycle' | 'focus') => void
   onFocusChange: (focused: boolean) => void
+  onDisposed: (closed: boolean) => void
 }) {
   const [view, setView] = useState<WKWebView | null>(null)
   const started = useRef(false)
-  const callbacks = useRef({ onTitle, onExit, onError, onShortcut, onFocusChange })
-  callbacks.current = { onTitle, onExit, onError, onShortcut, onFocusChange }
+  const latestClient = useRef(client)
+  latestClient.current = client
+  const callbacks = useRef({ onTitle, onExit, onError, onShortcut, onFocusChange, onDisposed })
+  callbacks.current = { onTitle, onExit, onError, onShortcut, onFocusChange, onDisposed }
 
   useEffect(() => {
     if (!view || !active) return
@@ -130,7 +134,16 @@ export function TerminalView({
     return () => {
       disposed = true
       if (controller) void controller.removeScriptMessageHandlerForName('terminal').catch(() => {})
-      if (bridge) void bridge.close().catch(() => {})
+      if (bridge && latestClient.current !== client) {
+        bridge.detach()
+        return
+      }
+      if (bridge)
+        void bridge.close().then(
+          () => callbacks.current.onDisposed(true),
+          () => callbacks.current.onDisposed(false),
+        )
+      else callbacks.current.onDisposed(true)
     }
   }, [client, id, owner, cwd])
 
