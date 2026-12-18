@@ -50,6 +50,7 @@ import { createProjectlessProject, isProjectlessPath } from './projectless'
 import { ProjectPicker } from './project-picker'
 import { CommandPalette } from './command-palette'
 import { TranscriptFind } from './transcript-find'
+import { GitPanel } from './git-panel'
 import { addProject } from './projects'
 import { createCheckpointCoordinator } from './checkpoint-coordinator'
 import { createUnseenReplies, hasUnseenReply } from './unseen-replies'
@@ -325,6 +326,7 @@ function TaskRow({
 }
 
 export default function Home() {
+  const [gitPanelOpen, setGitPanelOpen] = useState(false)
   const [desktopPreferences, setDesktopPreferences] = useState({
     enterSteers: false,
     taskReadDelaySeconds: 4,
@@ -1123,6 +1125,18 @@ export default function Home() {
     draftTask?.id === selectedTaskId
       ? draftTask
       : taskState?.sessions.find((task) => task.id === selectedTaskId)
+  const gitCwd =
+    selectedTask?.workspace?.kind === 'worktree'
+      ? selectedTask.workspace.adoptedBy
+        ? null
+        : selectedTask.workspace.path
+      : selectedTask?.workspace?.kind === 'newWorktree'
+        ? null
+        : (projects.find((project) => project.id === selectedTask?.project_id)?.path ?? null)
+  const gitBase =
+    selectedTask?.workspace?.kind === 'worktree'
+      ? (selectedTask.workspace.baseBranch ?? null)
+      : null
   useEffect(() => {
     if (!connectedClient || !selectedTask || draftTask?.id === selectedTask.id) return
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -2105,6 +2119,31 @@ export default function Home() {
       <section aria-label="Task" className={`main-panel ${styles.mainPanel}`}>
         <header className="task-header">
           {selectedTask ? taskTitle(selectedTask.title, selectedTask.auto_title) : ''}
+          {gitCwd && connectedClient && (
+            <button
+              type="button"
+              aria-label="Git"
+              aria-expanded={gitPanelOpen}
+              onClick={() => setGitPanelOpen(!gitPanelOpen)}
+            >
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <line x1="6" x2="6" y1="3" y2="15" />
+                <circle cx="18" cy="6" r="3" />
+                <circle cx="6" cy="18" r="3" />
+                <path d="M18 9a9 9 0 0 1-9 9" />
+              </svg>
+            </button>
+          )}
           {activeLanding && (
             <button
               type="button"
@@ -2574,6 +2613,15 @@ export default function Home() {
           />
         )}
       </section>
+      {gitPanelOpen && gitCwd && connectedClient && selectedTask && (
+        <GitPanel
+          key={`${selectedTask.id}:${gitCwd}`}
+          client={connectedClient}
+          cwd={gitCwd}
+          base={gitBase}
+          onClose={() => setGitPanelOpen(false)}
+        />
+      )}
       {commandPaletteOpen && (
         <CommandPalette
           tasks={taskState?.sessions ?? []}
