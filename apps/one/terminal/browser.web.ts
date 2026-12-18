@@ -6,6 +6,7 @@ declare global {
   interface Window {
     webkit: { messageHandlers: { terminal: { postMessage(value: unknown): void } } }
     terminalWrite?: (base64: string) => void
+    terminalWasm: string
   }
 }
 
@@ -15,7 +16,7 @@ const container = document.querySelector<HTMLElement>('#terminal')!
 void (async () => {
   try {
     const core = await GhosttyCore.load({
-      wasmPath: new URL('ghostty-vt.wasm', location.href).href,
+      wasmPath: window.terminalWasm,
     })
     const terminal = new WTerm(container, {
       core,

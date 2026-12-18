@@ -14,14 +14,18 @@ if (!requiredVersion) {
 }
 
 const localPrefix = join(appDirectory, '.one-cli')
-const cliPrefix = process.env.ONE_CLI_PREFIX ?? (
-  existsSync(join(localPrefix, 'bin', 'one')) ? localPrefix : undefined
-)
+const cliPrefix =
+  process.env.ONE_CLI_PREFIX ??
+  (existsSync(join(localPrefix, 'bin', 'one')) ? localPrefix : undefined)
 const env = cliPrefix ? { ...process.env, ONE_CLI_PREFIX: cliPrefix } : process.env
 const versionResult = spawnSync('one', ['version'], { encoding: 'utf8', env })
 const installedVersion = versionResult.stdout?.trim()
 
-if (versionResult.error || versionResult.status !== 0 || installedVersion !== `one v${requiredVersion}`) {
+if (
+  versionResult.error ||
+  versionResult.status !== 0 ||
+  installedVersion !== `one v${requiredVersion}`
+) {
   console.error(
     `One CLI ${requiredVersion} is required; found ${installedVersion || versionResult.error?.message || 'no version output'}.`,
   )
@@ -35,7 +39,16 @@ if (!command) {
   process.exit(1)
 }
 
-const result = spawnSync('one', [command, ...args], { stdio: 'inherit', env })
+const runtimeEnv =
+  command === 'dev'
+    ? {
+        ...env,
+        GODDARD_ONE_TERMINAL_ASSETS: fileURLToPath(
+          new URL('../../../temp/one-terminal', import.meta.url),
+        ),
+      }
+    : env
+const result = spawnSync('one', [command, ...args], { stdio: 'inherit', env: runtimeEnv })
 if (result.error) {
   console.error(result.error.message)
   process.exitCode = 1

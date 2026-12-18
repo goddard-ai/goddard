@@ -1,0 +1,111 @@
+import type { WakuClient } from '@waku/client'
+import { TerminalSession } from './terminal-session'
+
+// Avoid relying on TextEncoder in the native JavaScript runtime.
+function encodeUtf8(text: string): Uint8Array {
+  const bytes: number[] = []
+  for (const char of text) {
+    let code = char.codePointAt(0)!
+    if (code >= 0xd800 && code <= 0xdfff) code = 0xfffd
+    if (code < 0x80) bytes.push(code)
+    else if (code < 0x800) bytes.push(0xc0 | (code >> 6), 0x80 | (code & 63))
+    else if (code < 0x10000)
+      bytes.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 63), 0x80 | (code & 63))
+    else
+      bytes.push(
+        0xf0 | (code >> 18),
+        0x80 | ((code >> 12) & 63),
+        0x80 | ((code >> 6) & 63),
+        0x80 | (code & 63),
+      )
+  }
+  return new Uint8Array(bytes)
+}
+
+/** Owns message ordering and the lifetime of one renderer and daemon PTY. */
+export class TerminalBridge {
+  private readonly session: TerminalSession
+  private operations = Promise.resolve()
+  private output = Promise.resolve()
+  private ready = false
+  private disposed = false
+
+  constructor(
+    client: WakuClient,
+    id: string,
+    owner: string,
+    cwd: string,
+    private readonly events: {
+      write: (base64: string) => Promise<void>
+      title: (title: string) => void
+      exit: () => void
+      error: (message: string) => void
+    },
+  ) {
+    this.session = new TerminalSession(client, id, owner, cwd, {
+      output: (bytes) => {
+        let binary = ''
+        for (let index = 0; index < bytes.length; index += 32768)
+          binary += String.fromCharCode(...bytes.subarray(index, index + 32768))
+        const base64 = btoa(binary)
+        this.output = this.output
+          .then(() => (this.disposed ? undefined : this.events.write(base64)))
+          .catch((cause) => this.fail(cause))
+      },
+      exit: () => {
+        if (!this.disposed) this.events.exit()
+      },
+      error: (message) => {
+        if (!this.disposed) this.events.error(message)
+      },
+    })
+  }
+
+  receive(value: unknown): void {
+    if (this.disposed || !value || typeof value !== 'object') return
+    const message = value as Record<string, unknown>
+    if (message.type === 'error' && typeof message.message === 'string') {
+      this.events.error(message.message)
+      return
+    }
+    if (message.type === 'title' && typeof message.title === 'string') {
+      this.events.title(message.title)
+      return
+    }
+    if (message.type === 'ready' && !this.ready && this.validSize(message)) {
+      this.ready = true
+      this.enqueue(() => this.session.open(message.cols as number, message.rows as number))
+    } else if (this.ready && message.type === 'input' && typeof message.data === 'string') {
+      const data = encodeUtf8(message.data)
+      this.enqueue(() => this.session.write(data))
+    } else if (this.ready && message.type === 'resize' && this.validSize(message)) {
+      this.enqueue(() => this.session.resize(message.cols as number, message.rows as number))
+    }
+  }
+
+  async close(): Promise<void> {
+    if (this.disposed) return
+    this.disposed = true
+    await this.session.close()
+  }
+
+  private validSize(message: Record<string, unknown>): boolean {
+    return (
+      typeof message.cols === 'number' &&
+      Number.isFinite(message.cols) &&
+      typeof message.rows === 'number' &&
+      Number.isFinite(message.rows)
+    )
+  }
+
+  private enqueue(action: () => Promise<void>): void {
+    this.operations = this.operations
+      .then(() => (this.disposed ? undefined : action()))
+      .catch((cause) => this.fail(cause))
+  }
+
+  private fail(cause: unknown): void {
+    if (!this.disposed)
+      this.events.error(cause instanceof Error ? cause.message : 'Terminal failed.')
+  }
+}

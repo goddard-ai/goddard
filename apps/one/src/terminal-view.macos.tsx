@@ -1,0 +1,96 @@
+import type { WakuClient } from '@waku/client'
+import { macOS } from 'one/macos'
+import { Bundle, FileManager, ProcessInfo } from 'one/macos/Foundation'
+import { WKWebView, WKWebViewConfiguration } from 'one/macos/WebKit'
+import { useEffect, useRef, useState } from 'react'
+import { TerminalBridge } from './terminal-bridge'
+
+/** An isolated native WebKit surface for the local terminal renderer. */
+export function TerminalView({
+  client,
+  id,
+  owner,
+  cwd,
+  onTitle,
+  onExit,
+  onError,
+}: {
+  client: WakuClient
+  id: string
+  owner: string
+  cwd: string
+  onTitle: (title: string) => void
+  onExit: () => void
+  onError: (message: string) => void
+}) {
+  const [view, setView] = useState<WKWebView | null>(null)
+  const callbacks = useRef({ onTitle, onExit, onError })
+  callbacks.current = { onTitle, onExit, onError }
+
+  useEffect(() => {
+    setView(null)
+    let disposed = false
+    let controller: Awaited<WKWebViewConfiguration['userContentController']> | undefined
+    let bridge: TerminalBridge | undefined
+    let messages = Promise.resolve()
+    void (async () => {
+      const path =
+        ProcessInfo.processInfo.environment.GODDARD_ONE_TERMINAL_ASSETS ||
+        (Bundle.main.resourcePath ? `${Bundle.main.resourcePath}/terminal` : null)
+      const data = path && FileManager.default.contents(`${path}/index.html`)
+      if (!data) throw new Error('Terminal renderer assets are unavailable.')
+      const config = await WKWebViewConfiguration.init()
+      controller = await config.userContentController
+      const webview = await WKWebView.initFrameConfiguration(
+        { x: 0, y: 0, width: 0, height: 0 },
+        config,
+      )
+      if (disposed) return
+      bridge = new TerminalBridge(client, id, owner, cwd, {
+        write: async (base64) => {
+          await webview.evaluateJavaScript(`window.terminalWrite(${JSON.stringify(base64)})`)
+        },
+        title: (title) => callbacks.current.onTitle(title),
+        exit: () => callbacks.current.onExit(),
+        error: (message) => callbacks.current.onError(message),
+      })
+      await controller.addName(
+        {
+          userContentControllerDidReceive: (_controller, message) => {
+            messages = messages
+              .then(async () => {
+                if (disposed || !(await (await message.frameInfo).isMainFrame)) return
+                const body = await message.body
+                if (!disposed) bridge?.receive(body)
+              })
+              .catch((cause) => {
+                if (!disposed)
+                  callbacks.current.onError(
+                    cause instanceof Error ? cause.message : 'Terminal message failed.',
+                  )
+              })
+          },
+        },
+        'terminal',
+      )
+      if (disposed) {
+        await controller.removeScriptMessageHandlerForName('terminal')
+        return
+      }
+      setView(webview)
+      await webview.loadHTMLString(new TextDecoder().decode(data), null)
+    })().catch((cause) => {
+      if (!disposed)
+        callbacks.current.onError(
+          cause instanceof Error ? cause.message : 'Terminal could not start.',
+        )
+    })
+    return () => {
+      disposed = true
+      if (controller) void controller.removeScriptMessageHandlerForName('terminal').catch(() => {})
+      if (bridge) void bridge.close().catch(() => {})
+    }
+  }, [client, id, owner, cwd])
+
+  return view ? <macOS.AppKitView view={view} style={{ flex: 1 }} /> : null
+}

@@ -1,0 +1,69 @@
+import { expect, test } from 'bun:test'
+import type { WakuClient } from '@waku/client'
+import { TerminalBridge } from './terminal-bridge'
+
+test('terminal bridge waits for the renderer and preserves input and resize order', async () => {
+  const calls: Array<{ type: string; data?: string }> = []
+  let resolveOpen!: (value: unknown) => void
+  const client = {
+    subscribe: () => () => {},
+    request: (command: { type: string }) => {
+      calls.push(command)
+      return new Promise((resolve) => {
+        resolveOpen = resolve
+      })
+    },
+    notify: async (command: { type: string; data?: string }) => {
+      calls.push(command)
+    },
+  } as unknown as WakuClient
+  const errors: string[] = []
+  const bridge = new TerminalBridge(client, 'terminal', 'task', '/work', {
+    write: async () => {},
+    title() {},
+    exit() {},
+    error: (message) => errors.push(message),
+  })
+  bridge.receive({ type: 'input', data: 'ignored' })
+  bridge.receive({ type: 'ready', cols: 80, rows: 24 })
+  bridge.receive({ type: 'ready', cols: 20, rows: 10 })
+  bridge.receive({ type: 'input', data: 'A😀\ud800' })
+  bridge.receive({ type: 'resize', cols: 100, rows: 30 })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(calls.map((call) => call.type)).toEqual(['openTerminal'])
+  resolveOpen({ type: 'ack' })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(calls.map((call) => call.type)).toEqual([
+    'openTerminal',
+    'writeTerminal',
+    'resizeTerminal',
+  ])
+  expect(calls[1]?.data).toBe(btoa('A\xf0\x9f\x98\x80\xef\xbf\xbd'))
+  expect(errors).toEqual([])
+  await bridge.close()
+  expect(calls.at(-1)?.type).toBe('closeTerminal')
+})
+
+test('closing before a queued open does not create a PTY', async () => {
+  const calls: string[] = []
+  const client = {
+    subscribe: () => () => {},
+    request: async () => {
+      calls.push('open')
+      return {}
+    },
+    notify: async () => {
+      calls.push('close')
+    },
+  } as unknown as WakuClient
+  const bridge = new TerminalBridge(client, 'terminal', 'task', '/work', {
+    write: async () => {},
+    title() {},
+    exit() {},
+    error() {},
+  })
+  bridge.receive({ type: 'ready', cols: 80, rows: 24 })
+  await bridge.close()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(calls).toEqual([])
+})
