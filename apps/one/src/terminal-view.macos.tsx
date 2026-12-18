@@ -127,10 +127,15 @@ export function TerminalView({
       }
       setView(webview)
       const preferences = readMacDesktopPreferences()
-      const html = terminalHtmlWithFont(new TextDecoder().decode(data), {
-        family: preferences.codeFontFamily,
-        size: preferences.terminalFontSize,
-      })
+      const html = terminalHtmlWithFont(
+        new TextDecoder().decode(data),
+        { family: preferences.codeFontFamily, size: preferences.terminalFontSize },
+        {
+          mode: preferences.themeMode,
+          light: preferences.lightPalette,
+          dark: preferences.darkPalette,
+        },
+      )
       await webview.loadHTMLString(html, null)
     })().catch((cause) => {
       if (!disposed)

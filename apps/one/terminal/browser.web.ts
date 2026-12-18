@@ -2,6 +2,12 @@ import { WTerm } from '@wterm/dom'
 import { GhosttyCore } from '@wterm/ghostty'
 import '@wterm/dom/css'
 import { shellControlKey } from './control-keys'
+import {
+  activeTerminalPalette,
+  terminalPaletteSequence,
+  type TerminalPalette,
+  type TerminalTheme,
+} from './palette'
 
 declare global {
   interface Window {
@@ -11,6 +17,8 @@ declare global {
     terminalReset?: () => void
     terminalWasm: string
     terminalFont?: { family: string | null; size: number }
+    terminalTheme?: TerminalTheme | null
+    terminalPalettes: Record<string, TerminalPalette>
   }
 }
 
@@ -68,9 +76,31 @@ void (async () => {
       if (family)
         container.style.setProperty('--term-font-family', `${JSON.stringify(family)}, monospace`)
     }
+    const theme = window.terminalTheme ?? { mode: 'system', light: 'light', dark: 'dark' }
+    const systemAppearance = window.matchMedia('(prefers-color-scheme: dark)')
+    const applyPalette = () => {
+      const palette = activeTerminalPalette(
+        window.terminalPalettes,
+        theme,
+        systemAppearance.matches,
+      )
+      container.style.setProperty('--term-fg', palette.foreground)
+      container.style.setProperty('--term-bg', palette.background)
+      container.style.setProperty('--term-cursor', palette.foreground)
+      document.body.style.background = palette.background
+      palette.ansi.forEach((color, index) =>
+        container.style.setProperty(`--term-color-${index}`, color),
+      )
+      terminal.write(terminalPaletteSequence(palette))
+    }
     await terminal.init()
+    applyPalette()
+    if (theme.mode === 'system') systemAppearance.addEventListener('change', applyPalette)
     window.terminalFocus = () => terminal.focus()
-    window.terminalReset = () => terminal.write('\x1bc')
+    window.terminalReset = () => {
+      terminal.write('\x1bc')
+      applyPalette()
+    }
     window.terminalWrite = (base64) => {
       const binary = atob(base64)
       const bytes = new Uint8Array(binary.length)

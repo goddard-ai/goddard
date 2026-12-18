@@ -21,9 +21,17 @@ export function terminalFont(settings: {
 }
 
 /** Install settings before the renderer measures its cell dimensions. */
-export function terminalHtmlWithFont(html: string, font: TerminalFont): string {
+export function terminalHtmlWithFont(
+  html: string,
+  font: TerminalFont,
+  theme?: { mode: 'system' | 'light' | 'dark'; light: string; dark: string },
+): string {
   const marker = '<script type="module">'
   if (!html.includes(marker)) throw new Error('Terminal renderer assets are invalid.')
   const json = JSON.stringify(font).replaceAll('<', '\\u003c')
-  return html.replace(marker, `${marker}window.terminalFont=${json};`)
+  const themeJson = JSON.stringify(theme ?? null).replaceAll('<', '\\u003c')
+  return html.replace(
+    marker,
+    `${marker}window.terminalFont=${json};window.terminalTheme=${themeJson};`,
+  )
 }
