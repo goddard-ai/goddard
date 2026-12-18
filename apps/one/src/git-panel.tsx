@@ -1,5 +1,5 @@
 import type { WakuClient } from '@waku/client'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import styles from './git-panel.style'
 
 type Snapshot = Extract<Awaited<ReturnType<WakuClient['request']>>, { type: 'workspace' }>['result']
@@ -19,11 +19,15 @@ export function GitPanel({
   const [snapshot, setSnapshot] = useState<GitSnapshot>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [actionError, setActionError] = useState<string | null>(null)
   const [selection, setSelection] = useState<{
     path: string
     staged: boolean
   } | null>(null)
   const [patch, setPatch] = useState<string | null>(null)
+  const [revision, setRevision] = useState(0)
+  const [pending, setPending] = useState(false)
+  const busy = useRef(false)
 
   useEffect(() => {
     let active = true
@@ -50,7 +54,29 @@ export function GitPanel({
     return () => {
       active = false
     }
-  }, [client, cwd, base])
+  }, [client, cwd, base, revision])
+
+  async function changeStage(path: string, staged: boolean) {
+    if (busy.current) return
+    busy.current = true
+    setPending(true)
+    setActionError(null)
+    try {
+      const response = await client.request({
+        type: 'workspace',
+        operation: { type: staged ? 'unstageFile' : 'stageFile', cwd, path },
+      })
+      if (response.type !== 'workspace' || response.result.type !== 'ack')
+        throw new Error('Could not update staging.')
+      setSelection(null)
+    } catch (cause) {
+      setActionError(cause instanceof Error ? cause.message : 'Could not update staging.')
+    } finally {
+      busy.current = false
+      setPending(false)
+      setRevision((value) => value + 1)
+    }
+  }
 
   useEffect(() => {
     if (!selection) return
@@ -80,12 +106,20 @@ export function GitPanel({
     <aside aria-label="Git" className={styles.panel}>
       <div className={styles.header}>
         <strong>{snapshot?.branch ?? 'Git'}</strong>
+        <button
+          type="button"
+          disabled={loading || pending}
+          onClick={() => setRevision((value) => value + 1)}
+        >
+          Refresh
+        </button>
         <button type="button" onClick={onClose}>
           Close
         </button>
       </div>
       {loading && <p role="status">Loading changes…</p>}
       {error && <p role="alert">{error}</p>}
+      {actionError && <p role="alert">{actionError}</p>}
       {!loading && !error && !snapshot && <p>No Git repository found.</p>}
       {snapshot &&
         (
@@ -99,15 +133,23 @@ export function GitPanel({
               {label} ({files.length})
             </h3>
             {files.map((file) => (
-              <button
-                className={styles.row}
-                type="button"
-                key={file.path}
-                onClick={() => setSelection({ path: file.path, staged })}
-              >
-                <span>{file.status}</span>
-                <span>{file.path}</span>
-              </button>
+              <div className={styles.file} key={file.path}>
+                <button
+                  className={styles.row}
+                  type="button"
+                  onClick={() => setSelection({ path: file.path, staged })}
+                >
+                  <span>{file.status}</span>
+                  <span>{file.path}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={pending || loading}
+                  onClick={() => void changeStage(file.path, staged)}
+                >
+                  {staged ? 'Unstage' : 'Stage'}
+                </button>
+              </div>
             ))}
           </section>
         ))}

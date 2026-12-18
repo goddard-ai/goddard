@@ -28,6 +28,7 @@ export default {
     color: 'inherit',
     cursor: 'pointer',
   }),
+  file: css({ display: 'flex', alignItems: 'center' }),
   patch: css({
     whiteSpace: 'pre-wrap',
     overflowWrap: 'anywhere',
