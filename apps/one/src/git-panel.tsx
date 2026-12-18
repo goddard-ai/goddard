@@ -2,6 +2,7 @@ import type { WakuClient } from '@waku/client'
 import { TextArea } from 'one/ui'
 import { useEffect, useRef, useState } from 'react'
 import styles from './git-panel.style'
+import { GitHistory } from './git-history'
 
 type Snapshot = Extract<Awaited<ReturnType<WakuClient['request']>>, { type: 'workspace' }>['result']
 type GitSnapshot = Extract<Snapshot, { type: 'gitPanel' }>['snapshot']
@@ -247,6 +248,7 @@ export function GitPanel({
           )}
         </section>
       )}
+      <GitHistory client={client} cwd={cwd} revision={revision} />
     </aside>
   )
 }
