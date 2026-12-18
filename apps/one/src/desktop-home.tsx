@@ -51,6 +51,7 @@ import { ProjectPicker } from './project-picker'
 import { CommandPalette } from './command-palette'
 import { TranscriptFind } from './transcript-find'
 import { GitPanel } from './git-panel'
+import { WorktreeBasePicker } from './worktree-base-picker'
 import { addProject } from './projects'
 import { createCheckpointCoordinator } from './checkpoint-coordinator'
 import { createUnseenReplies, hasUnseenReply } from './unseen-replies'
@@ -2433,6 +2434,26 @@ export default function Home() {
                 <option value="newWorktree">New worktree</option>
               </select>
             </label>
+            {draftTask.workspace?.kind === 'newWorktree' &&
+              connectedClient &&
+              projects.find((project) => project.id === draftTask.project_id) && (
+                <WorktreeBasePicker
+                  key={draftTask.id}
+                  client={connectedClient}
+                  projectPath={
+                    projects.find((project) => project.id === draftTask.project_id)!.path
+                  }
+                  value={draftTask.workspace.baseBranch ?? null}
+                  disabled={preparedDrafts.current.has(draftTask.id)}
+                  onChange={(baseBranch) =>
+                    setDraftTask((current) =>
+                      current?.id === draftTask.id && current.workspace?.kind === 'newWorktree'
+                        ? { ...current, workspace: { kind: 'newWorktree', baseBranch } }
+                        : current,
+                    )
+                  }
+                />
+              )}
           </div>
         )}
         {selectedTask && connectedClient && (
