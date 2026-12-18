@@ -204,6 +204,24 @@ export function GitPanel({
     }
   }, [client, cwd, base, revision])
 
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const refreshOnFocus = () => {
+      if (document.visibilityState !== 'visible' || busy.current) return
+      if (timer !== undefined) clearTimeout(timer)
+      timer = setTimeout(() => {
+        if (!busy.current) setRevision((value) => value + 1)
+      }, 250)
+    }
+    window.addEventListener('focus', refreshOnFocus)
+    document.addEventListener('visibilitychange', refreshOnFocus)
+    return () => {
+      if (timer !== undefined) clearTimeout(timer)
+      window.removeEventListener('focus', refreshOnFocus)
+      document.removeEventListener('visibilitychange', refreshOnFocus)
+    }
+  }, [])
+
   async function changeStage(path: string, staged: boolean) {
     if (busy.current) return
     busy.current = true
