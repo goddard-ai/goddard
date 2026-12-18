@@ -1,0 +1,1 @@
+- Pressing Cmd+W in a focused right-panel terminal closes that terminal pane first. Running commands still prompt for confirmation.

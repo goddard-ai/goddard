@@ -7226,6 +7226,10 @@ impl Waku {
             return;
         }
         if self.right_panel_content_visible() {
+            if let Some(terminal_id) = self.focused_right_panel_terminal(window, cx) {
+                self.request_close_terminal_pane(terminal_id, window, cx);
+                return;
+            }
             let panel_had_focus = self.right_panel_focus.contains_focused(window, cx);
             self.set_right_panel_visible(false, cx);
             if panel_had_focus {

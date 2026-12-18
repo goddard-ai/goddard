@@ -9938,7 +9938,9 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
-    fn close_shortcut_hides_right_panel_without_closing_its_tab(cx: &mut gpui::TestAppContext) {
+    fn close_shortcut_closes_focused_right_panel_terminal_or_hides_panel(
+        cx: &mut gpui::TestAppContext,
+    ) {
         use super::super::RightPanelSurface;
 
         let (_env, dir) = isolated_env();
@@ -9967,6 +9969,37 @@ mod live_employee_approvals {
         vcx.run_until_parked();
         read_app(vcx, &view, |waku| {
             assert!(!waku.right_panel_visible);
+            assert_eq!(
+                waku.active_right_panel_surface(),
+                Some(&RightPanelSurface::Files)
+            );
+        });
+
+        let terminal_id = update_app(vcx, &view, |waku, _, cx| {
+            let terminal_id = waku
+                .create_terminal(
+                    waku.state.projects[0].path.clone(),
+                    waku.state.selected_session,
+                    None,
+                    cx,
+                )
+                .unwrap();
+            waku.right_panel_active_surface = Some(waku.right_panel_surfaces.len() - 1);
+            waku.set_right_panel_visible(true, cx);
+            terminal_id
+        });
+        vcx.run_until_parked();
+        update_app(vcx, &view, |waku, window, cx| {
+            let focus = waku.right_panel_terminals[&terminal_id]
+                .read(cx)
+                .focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+        vcx.simulate_keystrokes("secondary-w");
+        vcx.run_until_parked();
+        read_app(vcx, &view, |waku| {
+            assert!(!waku.terminal_records.contains_key(&terminal_id));
+            assert!(waku.right_panel_visible);
             assert_eq!(
                 waku.active_right_panel_surface(),
                 Some(&RightPanelSurface::Files)
