@@ -1,1 +1,1 @@
-- Tasks stay unread during quick visits. They clear after four seconds of viewing or when a message is accepted. Change the delay in General settings.
+- Opening an unread task marks it as read immediately by default. Set a delay in General settings to keep tasks unread during quick visits.

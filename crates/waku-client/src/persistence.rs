@@ -1374,7 +1374,7 @@ impl GitHubFeatures {
     }
 }
 
-const DEFAULT_TASK_READ_DELAY_SECONDS: u32 = 4;
+const DEFAULT_TASK_READ_DELAY_SECONDS: u32 = 0;
 
 fn default_task_read_delay_seconds() -> u32 {
     DEFAULT_TASK_READ_DELAY_SECONDS
@@ -6026,18 +6026,18 @@ mod tests {
     }
 
     #[test]
-    fn task_read_delay_defaults_to_four_and_persists_immediate_mode() {
+    fn task_read_delay_defaults_to_immediate_and_preserves_saved_delay() {
         let defaults: AppSettings = serde_json::from_str("{}").unwrap();
-        assert_eq!(defaults.task_read_delay_seconds, 4);
+        assert_eq!(defaults.task_read_delay_seconds, 0);
 
         let mut state = PersistedState::empty();
-        assert_eq!(state.task_read_delay_seconds, 4);
-        state.task_read_delay_seconds = 0;
+        assert_eq!(state.task_read_delay_seconds, 0);
+        state.task_read_delay_seconds = 4;
         let settings = serde_json::to_value(state.app_settings()).unwrap();
-        assert_eq!(settings["task_read_delay_seconds"], 0);
+        assert_eq!(settings["task_read_delay_seconds"], 4);
         let mut restored = PersistedState::empty();
         restored.apply_app_settings(serde_json::from_value(settings).unwrap());
-        assert_eq!(restored.task_read_delay_seconds, 0);
+        assert_eq!(restored.task_read_delay_seconds, 4);
     }
 
     #[test]

@@ -3,16 +3,16 @@ import type { AgentSession } from '@waku/client';
 import {
   hydratePersistentStorage,
   persistentStorageSync,
+  TASK_READ_DELAY_KEY,
 } from './composer-preferences-store';
 
 const STORAGE_KEY = 'waku.mobile.unseen-replies.v1';
 
-const READ_DELAY_KEY = 'waku.mobile.task-read-delay';
-export const DEFAULT_TASK_READ_DELAY_SECONDS = 4;
+export const DEFAULT_TASK_READ_DELAY_SECONDS = 0;
 
 export async function loadTaskReadDelay(): Promise<number> {
   await hydratePersistentStorage();
-  const stored = persistentStorageSync()?.getItem(READ_DELAY_KEY);
+  const stored = persistentStorageSync()?.getItem(TASK_READ_DELAY_KEY);
   const seconds = stored == null ? NaN : Number(stored);
   return Number.isInteger(seconds) && seconds >= 0 && seconds <= 15
     ? seconds
@@ -20,7 +20,7 @@ export async function loadTaskReadDelay(): Promise<number> {
 }
 
 export function saveTaskReadDelay(seconds: number): void {
-  persistentStorageSync()?.setItem(READ_DELAY_KEY, String(seconds));
+  persistentStorageSync()?.setItem(TASK_READ_DELAY_KEY, String(seconds));
 }
 
 /** sessionId → the newest `last_reply_at` the user has had on screen. The
