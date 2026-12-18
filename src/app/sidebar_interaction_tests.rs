@@ -602,6 +602,62 @@ fn clicking_a_task_terminal_opens_its_task_and_focuses_its_panel(cx: &mut gpui::
 }
 
 #[gpui::test]
+fn command_j_reopens_the_terminal_when_its_workspace_returns(cx: &mut gpui::TestAppContext) {
+    let (fixture, cx) = open_waku_fixture(cx);
+    let workspace = &fixture.sessions.project.path;
+    let parked_workspace = fixture._data_dir.join("parked-workspace");
+    std::fs::create_dir(workspace).unwrap();
+    fixture.view.update(cx, |this, cx| {
+        this.request_session_activation(
+            fixture.sessions.today.id,
+            SessionActivationTransition::Visit,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let app = fixture.view.read(cx);
+        assert_eq!(app.state.selected_session, Some(fixture.sessions.today.id));
+        window.focus(&app.composer_focus(cx), cx);
+    });
+    cx.simulate_keystrokes("secondary-j");
+    let terminal_id = fixture.view.read_with(cx, |app, _| {
+        let terminal_id = app
+            .active_right_panel_surface()
+            .and_then(RightPanelSurface::terminal_id)
+            .expect("Command-J should open the terminal tab");
+        assert!(app.right_panel_terminals.contains_key(&terminal_id));
+        terminal_id
+    });
+
+    std::fs::rename(workspace, &parked_workspace).unwrap();
+    cx.update(|window, cx| {
+        fixture.view.update(cx, |app, cx| {
+            app.ensure_right_panel_terminals(cx);
+            assert!(!app.right_panel_terminals.contains_key(&terminal_id));
+            window.focus(&app.composer_focus(cx), cx);
+        });
+    });
+    std::fs::rename(&parked_workspace, workspace).unwrap();
+
+    cx.simulate_keystrokes("secondary-j");
+    cx.update(|window, cx| {
+        window.simulate_next_frame(cx);
+        let app = fixture.view.read(cx);
+        assert_eq!(
+            app.focused_right_panel_terminal(window, cx),
+            Some(terminal_id)
+        );
+        assert_eq!(
+            app.right_panel_terminals[&terminal_id]
+                .read(cx)
+                .spawn_directory(),
+            workspace
+        );
+    });
+}
+
+#[gpui::test]
 fn sidebar_landed_group_tracks_latest_activity(cx: &mut gpui::TestAppContext) {
     let (fixture, cx) = open_waku_fixture(cx);
     let first = fixture.sessions.today.id;

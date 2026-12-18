@@ -9056,40 +9056,31 @@ impl Waku {
             self.right_panel_terminals.remove(&terminal_id);
             return;
         }
+        let Some(terminal) = self.right_panel_terminals.get(&terminal_id) else {
+            // The record keeps its workspace anchor when the view is removed
+            // while that directory is missing. Recreate the view once it returns.
+            self.spawn_terminal_entity(terminal_id, working_directory, cx);
+            return;
+        };
         let spawned_at = self
             .terminal_records
             .get(&terminal_id)
-            .and_then(|record| record.workspace_directory.clone())
-            .or_else(|| {
-                self.right_panel_terminals
-                    .get(&terminal_id)
-                    .map(|terminal| terminal.read(cx).spawn_directory().to_path_buf())
-            });
-        match spawned_at {
-            None => self.spawn_terminal_entity(terminal_id, working_directory, cx),
-            // A workspace-tracking terminal follows the workspace when it
-            // moves — its workspace anchor is the test, never the live cwd,
-            // so a `cd` inside the shell can't read as a move. A terminal
-            // spawned at a recorded directory stays where it was put.
-            Some(spawned_at) if workspace_bound && spawned_at != working_directory => {
-                // Respawning is invisible for a terminal that has only ever
-                // shown a prompt, but one that has run anything holds work
-                // the PTY kill would destroy — or a launch line it would
-                // re-run — so it detaches to the Terminals group instead.
-                let has_run = self
-                    .right_panel_terminals
-                    .get(&terminal_id)
-                    .is_some_and(|terminal| terminal.read(cx).last_command_started_at().is_some())
-                    || self
-                        .right_panel_terminal_programs
-                        .contains_key(&terminal_id);
-                if has_run {
-                    self.detach_terminal_to_group(terminal_id, cx);
-                } else {
-                    self.spawn_terminal_entity(terminal_id, working_directory, cx);
-                }
+            .and_then(|record| record.workspace_directory.as_deref())
+            .unwrap_or_else(|| terminal.read(cx).spawn_directory());
+        // A workspace-tracking terminal follows its workspace anchor. A
+        // shell's live cwd can change independently through `cd`.
+        if workspace_bound && spawned_at != working_directory {
+            // Keep a shell that has run commands alive. Detaching also
+            // avoids rerunning an explicitly launched program.
+            let has_run = terminal.read(cx).last_command_started_at().is_some()
+                || self
+                    .right_panel_terminal_programs
+                    .contains_key(&terminal_id);
+            if has_run {
+                self.detach_terminal_to_group(terminal_id, cx);
+            } else {
+                self.spawn_terminal_entity(terminal_id, working_directory, cx);
             }
-            Some(_) => {}
         }
     }
 

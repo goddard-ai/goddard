@@ -1,0 +1,1 @@
+- Command-J reopens the right-panel terminal after its workspace becomes available again.
