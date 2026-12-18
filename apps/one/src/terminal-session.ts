@@ -94,7 +94,14 @@ export class TerminalSession {
         this.id,
         this.id,
       )
-      .then(() => {})
+      .then((response) => {
+        if (response.type !== 'ack')
+          throw new Error(
+            this.resume
+              ? 'The daemon did not confirm terminal reconnection.'
+              : 'The daemon did not confirm terminal startup.',
+          )
+      })
       .catch((cause) => {
         if (this.disposed) throw cause
         if (this.client.connected === false || this.connectionEpoch !== openingEpoch) throw cause

@@ -273,6 +273,27 @@ test('a failed open response still attempts to close a possibly opened PTY', asy
   expect(requests).toEqual(['closeTerminal'])
 })
 
+test('unexpected startup replies do not enable terminal input and trigger cleanup', async () => {
+  const calls: string[] = []
+  const client = {
+    subscribe: () => () => {},
+    request: async (command: { type: string }) => {
+      calls.push(command.type)
+      return command.type === 'openTerminal' ? { type: 'settings' } : { type: 'ack' }
+    },
+    notify: async (command: { type: string }) => calls.push(command.type),
+  } as unknown as WakuClient
+  const terminal = new TerminalSession(client, 'terminal', 'task', '/work', {
+    output() {},
+    exit() {},
+    error() {},
+  })
+  await expect(terminal.open(80, 24)).rejects.toThrow('did not confirm terminal startup')
+  await expect(terminal.write(new Uint8Array([97]))).rejects.toThrow('did not confirm')
+  await expect(terminal.close()).rejects.toThrow('did not confirm')
+  expect(calls).toEqual(['openTerminal', 'closeTerminal'])
+})
+
 test('terminal dimensions are valid wire integers on open and resize', async () => {
   const commands: Array<Record<string, unknown>> = []
   const client = {
