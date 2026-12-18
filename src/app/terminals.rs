@@ -3407,15 +3407,28 @@ impl Waku {
         Some(pinned)
     }
 
+    fn terminal_row_is_idle(&self, terminal_id: Uuid, cx: &App) -> bool {
+        let Some(record) = self.terminal_records.get(&terminal_id) else {
+            return false;
+        };
+        record.pane_of.is_none()
+            && std::iter::once(terminal_id)
+                .chain(record.panes.iter().copied())
+                .all(|id| {
+                    self.right_panel_terminals
+                        .get(&id)
+                        .is_none_or(|terminal| !terminal.read(cx).command_running())
+                })
+    }
+
     pub(super) fn request_close_idle_terminals(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let ids: Vec<_> = self
-            .right_panel_terminals
-            .iter()
-            .filter_map(|(id, terminal)| (!terminal.read(cx).command_running()).then_some(*id))
+        let mut ids: Vec<_> = self
+            .sidebar_terminal_ids()
+            .filter(|&id| self.terminal_row_is_idle(id, cx))
             .collect();
         if ids.is_empty() {
             self.show_toast(tr!("terminal.no_idle_terminals"));
@@ -3437,15 +3450,14 @@ impl Waku {
                 return;
             }
             let _ = waku.update(cx, |waku, cx| {
+                // Closing the selected terminal activates a neighbor. Close
+                // it last so that neighbor won't be another cleanup candidate.
+                ids.sort_by_key(|id| Some(*id) == waku.selected_terminal);
                 let total = ids.len();
                 let mut closed = 0;
                 for id in ids {
-                    if waku
-                        .right_panel_terminals
-                        .get(&id)
-                        .is_some_and(|terminal| !terminal.read(cx).command_running())
-                    {
-                        waku.close_terminal_pane(id, cx);
+                    if waku.terminal_row_is_idle(id, cx) {
+                        waku.close_terminal(id, cx);
                         closed += 1;
                     }
                 }

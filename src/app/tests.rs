@@ -10028,6 +10028,62 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
+    fn close_idle_terminals_closes_restored_rows_and_rechecks_split_panes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_env, dir) = isolated_env();
+        let daemon = FakeDaemon::start(
+            dir.clone(),
+            Project::from_path(dir.clone()),
+            Vec::new(),
+            boss_state(None, Vec::new()),
+        );
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        let [restored, idle, idle_pane, busy, busy_pane] = std::array::from_fn(|_| Uuid::new_v4());
+
+        update_app(vcx, &view, |waku, window, cx| {
+            for id in [restored, idle, idle_pane, busy, busy_pane] {
+                waku.register_terminal(id, None, Some(dir.clone()));
+            }
+            waku.terminal_records.get_mut(&restored).unwrap().pinned = true;
+            for (anchor, pane) in [(idle, idle_pane), (busy, busy_pane)] {
+                waku.terminal_records.get_mut(&anchor).unwrap().panes = vec![pane];
+                waku.terminal_records.get_mut(&pane).unwrap().pane_of = Some(anchor);
+            }
+            waku.request_close_idle_terminals(window, cx);
+        });
+        assert_eq!(
+            cx.pending_prompt().unwrap().0,
+            tr!("terminal.close_idle_confirm", count = 3)
+        );
+
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.right_panel_terminal_commands.insert(
+                busy_pane,
+                crate::persistence::CustomCommand::new("sleep 60".into()),
+            );
+            waku.spawn_terminal_entity(busy_pane, dir, cx);
+            assert!(
+                waku.right_panel_terminals[&busy_pane]
+                    .read(cx)
+                    .command_running()
+            );
+        });
+        cx.simulate_prompt_answer(&tr!("terminal.close_idle_action"));
+        vcx.run_until_parked();
+
+        update_app(vcx, &view, |waku, window, cx| {
+            assert_eq!(waku.sidebar_terminal_ids().collect::<Vec<_>>(), vec![busy]);
+            assert!(!waku.terminal_records.contains_key(&idle_pane));
+            assert_eq!(waku.terminal_group_panes(busy), vec![busy, busy_pane]);
+            waku.request_close_idle_terminals(window, cx);
+            waku.close_terminal(busy, cx);
+        });
+        assert!(!cx.has_pending_prompt());
+    }
+
+    #[gpui::test]
     fn file_drop_stages_and_restores_an_attachment_in_the_side_chat(cx: &mut gpui::TestAppContext) {
         let (_env, dir) = isolated_env();
         let project = Project::from_path(dir.clone());
