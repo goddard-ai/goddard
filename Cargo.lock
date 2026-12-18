@@ -11531,6 +11531,7 @@ dependencies = [
  "uuid",
  "waku-base",
  "waku-client",
+ "waku-exec",
  "waku-localization",
  "waku-protocol",
  "waku-ui",

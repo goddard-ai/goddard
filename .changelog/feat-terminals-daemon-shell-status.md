@@ -1,0 +1,1 @@
+- Daemon-owned terminals now report their working directory and command status for supported shells, matching the desktop terminal.

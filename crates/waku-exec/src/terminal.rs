@@ -56,15 +56,24 @@ mod platform {
             cols: u16,
             rows: u16,
             events: impl TerminalEventSink,
+            scripts_directory: &std::path::Path,
         ) -> anyhow::Result<Self> {
+            if !cwd.is_dir() {
+                bail!(
+                    "terminal working directory does not exist: {}",
+                    cwd.display()
+                );
+            }
             let shell = crate::command_env::default_terminal_shell();
             let shell_args = crate::command_env::default_terminal_shell_args(&shell);
-            Self::open_with_shell(
+            let integration = crate::shell_integration::install(&shell, scripts_directory);
+            Self::open_with_shell_integration(
                 cwd,
                 cols,
                 rows,
                 events,
                 Shell::new(shell.to_string_lossy().into_owned(), shell_args),
+                integration,
             )
         }
 
@@ -106,6 +115,17 @@ mod platform {
             events: impl TerminalEventSink,
             shell: Shell,
         ) -> anyhow::Result<Self> {
+            Self::open_with_shell_integration(cwd, cols, rows, events, shell, false)
+        }
+
+        fn open_with_shell_integration(
+            cwd: &std::path::Path,
+            cols: u16,
+            rows: u16,
+            events: impl TerminalEventSink,
+            shell: Shell,
+            integration: bool,
+        ) -> anyhow::Result<Self> {
             if !cwd.is_dir() {
                 bail!(
                     "terminal working directory does not exist: {}",
@@ -127,6 +147,10 @@ mod platform {
             }
             options.env.insert("TERM".into(), "xterm-256color".into());
             options.env.insert("COLORTERM".into(), "truecolor".into());
+            if integration {
+                options.env.insert("GODDARD".into(), "1".into());
+                options.env.insert("WAKU".into(), "1".into());
+            }
 
             let size = window_size(cols, rows);
             let pty = tty::new(&options, size, 0)
@@ -316,6 +340,7 @@ impl DaemonTerminal {
         _cols: u16,
         _rows: u16,
         _events: impl TerminalEventSink,
+        _scripts_directory: &Path,
     ) -> anyhow::Result<Self> {
         bail!("daemon terminals are not supported on this platform")
     }

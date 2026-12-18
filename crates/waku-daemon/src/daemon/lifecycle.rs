@@ -825,7 +825,17 @@ impl WakuBackend {
                 &self.task_store.path().with_file_name("commands"),
             );
         }
-        crate::terminal::DaemonTerminal::open(cwd, cols, rows, events)
+        let scripts_directory = if cfg!(debug_assertions)
+            || std::env::var_os("GODDARD_DEV_DATA_DIR").is_some_and(|value| !value.is_empty())
+        {
+            self.task_store.path().with_file_name("shell-integration")
+        } else {
+            dirs::home_dir()
+                .unwrap_or_else(std::env::temp_dir)
+                .join(waku_protocol::identity::HOME_DIRECTORY_NAME)
+                .join("shell-integration")
+        };
+        crate::terminal::DaemonTerminal::open(cwd, cols, rows, events, &scripts_directory)
     }
 
     /// Capture and persist one ending checkpoint exactly once per daemon.
