@@ -69,6 +69,7 @@ import { TerminalView } from './terminal-view.macos'
 import { reconcileTerminalOwnership, type DetachedTerminalReason } from './terminal-ownership'
 import { createTerminalCloseQueue } from './terminal-close-queue'
 import { terminalHome } from './terminal-home'
+import { forkResponse } from './response-fork'
 import type { SavedTranscript } from './transcript-data'
 import type { TranscriptPosition } from './transcript-position'
 import styles from './desktop-home.style'
@@ -419,6 +420,11 @@ export default function Home() {
   useEffect(() => () => terminalCloseQueue.dispose(), [terminalCloseQueue])
   const [selectedTaskId, setSelectedTask] = useState<string | null>(null)
   const [selectedTerminalId, setSelectedTerminalId] = useState<string | null>(null)
+  const selectedTerminalRef = useRef(selectedTerminalId)
+  selectedTerminalRef.current = selectedTerminalId
+  const forkingTasks = useRef(new Set<string>())
+  const [forkingTaskIds, setForkingTaskIds] = useState<Set<string>>(() => new Set())
+  const [forkNotices, setForkNotices] = useState<Record<string, string>>({})
   const [terminals, setTerminals] = useState<
     Array<{
       id: string
@@ -1927,6 +1933,58 @@ export default function Home() {
     )
   }
 
+  async function forkTaskResponse(
+    task: AgentSession,
+    turnCount: number,
+    turnId: string,
+    historyGeneration: number,
+  ) {
+    const client = connectedClientRef.current
+    if (!client?.connected || forkingTasks.current.has(task.id)) return
+    forkingTasks.current.add(task.id)
+    setForkingTaskIds(new Set(forkingTasks.current))
+    setForkNotices((current) => {
+      const next = { ...current }
+      delete next[task.id]
+      return next
+    })
+    const navigation = navigationVersion.current
+    try {
+      const result = await forkResponse(client, task.id, { turnId, turnCount, historyGeneration })
+      if (connectedClientRef.current !== client) return
+      setTaskState((current) =>
+        current && current.sessions.some((item) => item.id === result.session.id)
+          ? current
+          : current
+            ? { ...current, sessions: [...current.sessions, result.session] }
+            : current,
+      )
+      refreshWorkspace.current?.()
+      if (result.warning)
+        setForkNotices((current) => ({
+          ...current,
+          [result.session.id]:
+            `Task forked, but its checkpoints could not all be copied: ${result.warning}`,
+        }))
+      if (
+        navigationVersion.current === navigation &&
+        selectedTaskRef.current?.id === task.id &&
+        !selectedTerminalRef.current
+      ) {
+        navigationVersion.current++
+        setSelectedTaskId(result.session.id)
+      }
+    } catch (cause) {
+      setForkNotices((current) => ({
+        ...current,
+        [task.id]: `Could not confirm the fork. Check the task list before retrying. ${cause instanceof Error ? cause.message : ''}`,
+      }))
+    } finally {
+      forkingTasks.current.delete(task.id)
+      setForkingTaskIds(new Set(forkingTasks.current))
+    }
+  }
+
   function createTerminal(cwd: string, owner?: string) {
     terminalHomeGeneration.current++
     const terminal = {
@@ -2624,6 +2682,12 @@ export default function Home() {
         !error ? (
           <TranscriptView
             client={connectedClient}
+            task={selectedTask}
+            forking={forkingTaskIds.has(selectedTask.id)}
+            forkNotice={forkNotices[selectedTask.id]}
+            onFork={(turnCount, turnId, historyGeneration) =>
+              void forkTaskResponse(selectedTask, turnCount, turnId, historyGeneration)
+            }
             workspacePath={gitCwd}
             key={`${selectedTaskId}:${activeLanding?.key ?? 'latest'}`}
             data={

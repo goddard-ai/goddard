@@ -27,6 +27,8 @@ import { ActivityDiff } from './activity-diff'
 import { LandedNotice } from './landed-notice'
 import { ActivityImage } from './activity-image'
 import type { WakuClient } from '@waku/client'
+import type { AgentSession } from '@waku/client'
+import { forkableTurns } from './response-fork'
 
 const CopyButton = createButton(styles.copyButton)
 
@@ -101,6 +103,10 @@ export function TranscriptView({
   revealActivityId,
   revealActivityRow,
   workspacePath,
+  task,
+  forking,
+  forkNotice,
+  onFork,
 }: {
   client: WakuClient | null
   data: SavedTranscript
@@ -125,6 +131,10 @@ export function TranscriptView({
   revealActivityId?: string
   revealActivityRow?: string
   workspacePath?: string | null
+  task: AgentSession
+  forking: boolean
+  forkNotice?: string
+  onFork: (turnCount: number, turnId: string, historyGeneration: number) => void
 }) {
   const [previewError, setPreviewError] = useState<string | null>(null)
   const rows = useMemo(() => {
@@ -216,6 +226,13 @@ export function TranscriptView({
     () => (live ? liveAssistantCopies(live) : assistantCopies(data)),
     [data, live],
   )
+  const responseForks = useMemo(() => {
+    const header =
+      live?.session ?? (data.kind === 'legacy' ? data.session : (data.window.sessionHeader ?? null))
+    const turns =
+      live?.session.turns ?? (data.kind === 'legacy' ? data.session.turns : data.window.turns)
+    return forkableTurns(task, header, turns)
+  }, [task, data, live])
   const [expanded, setExpanded] = useState<Set<string>>(
     () =>
       new Set(
@@ -448,6 +465,42 @@ export function TranscriptView({
                 content={responseCopies.get(row.message.id) ?? messageCopyText(row.message)}
               />
             )}
+          {row.message.role === 'assistant' &&
+            row.message.turn_id &&
+            responseCopies.has(row.message.id) &&
+            responseForks.has(row.message.turn_id) && (
+              <CopyButton
+                type="button"
+                aria-label="Fork from response"
+                disabled={forking}
+                onClick={() => {
+                  const header =
+                    live?.session ??
+                    (data.kind === 'legacy' ? data.session : data.window.sessionHeader)
+                  if (header)
+                    onFork(
+                      responseForks.get(row.message.turn_id!)!,
+                      row.message.turn_id!,
+                      header.history_generation ?? 0,
+                    )
+                }}
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M2 12h9L21 2" />
+                  <path d="M13 2h8v8" />
+                  <path d="m13 14 8 8" />
+                  <path d="M13 22h8v-8" />
+                </svg>
+              </CopyButton>
+            )}
           {row.partial &&
             (row.payload?.available ? (
               <button
@@ -472,6 +525,11 @@ export function TranscriptView({
       onMoreActivity,
       loadingPayload,
       responseCopies,
+      responseForks,
+      data,
+      live,
+      forking,
+      onFork,
       refreshing,
       disablePaging,
       removablePreviews,
@@ -482,6 +540,11 @@ export function TranscriptView({
   const hasEarlier = data.kind === 'window' && data.window.hasMoreBefore
   return (
     <div className="transcript-surface">
+      {forkNotice && (
+        <div className="transcript-status" role="status">
+          {forkNotice}
+        </div>
+      )}
       {(error || refreshing) && (
         <div className="transcript-status" role="status">
           <span>{error ?? 'Refreshing task…'}</span>
