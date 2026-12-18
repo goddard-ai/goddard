@@ -1,10 +1,11 @@
 import type { AgentSession, WakuClient } from '@waku/client'
 import { TextArea } from 'one/ui'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import styles from './git-panel.style'
 import { GitHistory } from './git-history'
 import { GitFileDiff } from './git-file-diff'
 import { GitBranchPicker } from './git-branch-picker'
+import { GitLanding } from './git-landing'
 
 type Snapshot = Extract<Awaited<ReturnType<WakuClient['request']>>, { type: 'workspace' }>['result']
 type GitSnapshot = Extract<Snapshot, { type: 'gitPanel' }>['snapshot']
@@ -39,6 +40,8 @@ export function GitPanel({
   const [patch, setPatch] = useState<string | null>(null)
   const [revision, setRevision] = useState(0)
   const [pending, setPending] = useState(false)
+  const [landingBusy, setLandingBusy] = useState(false)
+  const updateLandingBusy = useCallback((value: boolean) => setLandingBusy(value), [])
   const busy = useRef(false)
   const mounted = useRef(true)
   useEffect(() => {
@@ -70,6 +73,7 @@ export function GitPanel({
   async function generateMessage(): Promise<string | null> {
     if (
       busy.current ||
+      landingBusy ||
       loading ||
       !snapshot ||
       (!snapshot.staged.length && !snapshot.unstaged.length)
@@ -125,6 +129,7 @@ export function GitPanel({
   async function sync() {
     if (
       busy.current ||
+      landingBusy ||
       loading ||
       uncertain ||
       syncState ||
@@ -198,6 +203,7 @@ export function GitPanel({
   async function push() {
     if (
       busy.current ||
+      landingBusy ||
       loading ||
       uncertain ||
       syncState ||
@@ -230,6 +236,7 @@ export function GitPanel({
   async function commit(includeUnstaged: boolean, commitMessage = message) {
     if (
       busy.current ||
+      landingBusy ||
       loading ||
       uncertain ||
       syncState ||
@@ -287,7 +294,8 @@ export function GitPanel({
   }
 
   function submitCommit() {
-    if (pending || loading || uncertain || syncState || confirmAll || !snapshot) return
+    if (pending || landingBusy || loading || uncertain || syncState || confirmAll || !snapshot)
+      return
     if (snapshot.staged.length) void commitWithMessage(false)
     else if (snapshot.unstaged.length) setConfirmAll(true)
   }
@@ -346,7 +354,7 @@ export function GitPanel({
   }, [])
 
   async function changeStage(path: string, staged: boolean) {
-    if (busy.current || loading || !snapshot) return
+    if (busy.current || landingBusy || loading || !snapshot) return
     const files = staged ? snapshot.staged : snapshot.unstaged
     if (!files.some((file) => file.path === path)) return
     busy.current = true
@@ -416,7 +424,7 @@ export function GitPanel({
         client={client}
         cwd={cwd}
         task={task}
-        disabled={pending || loading || uncertain || !!syncState}
+        disabled={pending || landingBusy || loading || uncertain || !!syncState}
         revision={revision}
         onPendingChange={(value) => {
           busy.current = value
@@ -490,11 +498,33 @@ export function GitPanel({
       {snapshot?.upstream && snapshot.upstream.behind > 0 && (
         <button
           type="button"
-          disabled={pending || loading || uncertain || !!syncState}
+          disabled={pending || landingBusy || loading || uncertain || !!syncState}
           onClick={() => void sync()}
         >
           Sync
         </button>
+      )}
+      {task.workspace?.kind === 'worktree' && (
+        <GitLanding
+          client={client}
+          taskId={task.id}
+          cwd={cwd}
+          base={base}
+          target={snapshot?.land_target?.branch ?? null}
+          disabled={
+            pending ||
+            loading ||
+            uncertain ||
+            !!syncState ||
+            ['connecting', 'working', 'waiting', 'background'].includes(task.status)
+          }
+          onBusyChange={updateLandingBusy}
+          onResolveConflict={onResolveConflict}
+          onChanged={() => {
+            setRevision((value) => value + 1)
+            onWorkspaceChanged()
+          }}
+        />
       )}
       {uncertain && (
         <div role="alert">
@@ -543,7 +573,7 @@ export function GitPanel({
                 </button>
                 <button
                   type="button"
-                  disabled={pending || loading}
+                  disabled={pending || landingBusy || loading}
                   onClick={() => void changeStage(file.path, staged)}
                 >
                   {staged ? 'Unstage' : 'Stage'}
@@ -578,6 +608,7 @@ export function GitPanel({
             type="button"
             disabled={
               pending ||
+              landingBusy ||
               loading ||
               uncertain ||
               !!syncState ||
@@ -593,6 +624,7 @@ export function GitPanel({
               type="button"
               disabled={
                 pending ||
+                landingBusy ||
                 loading ||
                 uncertain ||
                 !!syncState ||
@@ -609,6 +641,7 @@ export function GitPanel({
             type="button"
             disabled={
               pending ||
+              landingBusy ||
               loading ||
               uncertain ||
               !!syncState ||
