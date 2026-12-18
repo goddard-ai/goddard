@@ -100,6 +100,7 @@ export function TranscriptView({
   onRemovePreview,
   revealActivityId,
   revealActivityRow,
+  workspacePath,
 }: {
   client: WakuClient | null
   data: SavedTranscript
@@ -123,6 +124,7 @@ export function TranscriptView({
   onRemovePreview?: (id: string) => Promise<void>
   revealActivityId?: string
   revealActivityRow?: string
+  workspacePath?: string | null
 }) {
   const [previewError, setPreviewError] = useState<string | null>(null)
   const rows = useMemo(() => {
@@ -370,7 +372,10 @@ export function TranscriptView({
         )
       }
       if (row.kind === 'reasoning') return <div className="transcript-activity">{row.content}</div>
-      if (row.message.notice?.type === 'landed') return <LandedNotice notice={row.message.notice} />
+      if (row.message.notice?.type === 'landed')
+        return (
+          <LandedNotice notice={row.message.notice} client={client} cwd={workspacePath ?? null} />
+        )
       const content = atomVisibleText(row.message.display_content ?? row.message.content)
       return (
         <div
@@ -440,6 +445,7 @@ export function TranscriptView({
     [
       expanded,
       client,
+      workspacePath,
       onMoreMessage,
       onMoreActivity,
       loadingPayload,

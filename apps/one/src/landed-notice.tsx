@@ -1,11 +1,16 @@
-import type { TranscriptNotice } from '@waku/client'
+import type { TranscriptNotice, WakuClient } from '@waku/client'
 import { useState } from 'react'
+import { LandedPush } from './landed-push'
 import styles from './landed-notice.style'
 
 export function LandedNotice({
   notice,
+  client,
+  cwd,
 }: {
   notice: Extract<TranscriptNotice, { type: 'landed' }>
+  client: WakuClient | null
+  cwd: string | null
 }) {
   const [expanded, setExpanded] = useState(false)
   const [showAll, setShowAll] = useState(false)
@@ -38,6 +43,7 @@ export function LandedNotice({
       </button>
       {expanded && (
         <div className={styles.body}>
+          {client && cwd && <LandedPush client={client} cwd={cwd} base={notice.base} />}
           {commits.map((commit) => (
             <div className={styles.commit} key={commit.sha}>
               <span className={styles.hash}>{commit.short_sha}</span>

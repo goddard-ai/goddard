@@ -2194,6 +2194,7 @@ export default function Home() {
         !error ? (
           <TranscriptView
             client={connectedClient}
+            workspacePath={gitCwd}
             key={`${selectedTaskId}:${activeLanding?.key ?? 'latest'}`}
             data={
               visibleLive
@@ -2656,7 +2657,8 @@ export default function Home() {
           task={selectedTask}
           onWorkspaceChanged={() => {
             refreshWorkspace.current?.()
-            if (selectedTaskRef.current?.id === selectedTask.id) void transcript$.retry(connectedClient)
+            if (selectedTaskRef.current?.id === selectedTask.id)
+              void transcript$.retry(connectedClient)
           }}
           onResolveConflict={async (prompt) => {
             if (selectedTaskRef.current?.id !== selectedTask.id)
