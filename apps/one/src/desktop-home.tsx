@@ -47,6 +47,7 @@ import { PermissionCard, UserInputCard } from './attention-card'
 import { PromptDeliveryUncertainError, sendPrompt } from './send-prompt'
 import { createFollowUpStore } from './follow-up-store'
 import { FollowUpList } from './follow-up-list'
+import { queuedFollowUpEditText } from './queued-follow-up-edit'
 import { activateNewTask, newTask, prepareNewTask } from './new-task'
 import { createProjectlessProject, isProjectlessPath } from './projectless'
 import { ProjectPicker } from './project-picker'
@@ -2868,7 +2869,7 @@ export default function Home() {
                 existing?.annotations?.length
               )
                 throw new Error('Clear the composer before editing a queued message.')
-              drafts$.edit(selectedTask, message.display_content ?? message.content)
+              drafts$.edit(selectedTask, queuedFollowUpEditText(message))
               if (message.attachments?.length)
                 drafts$.setAttachments(selectedTask, [...message.attachments])
               await drafts$.save(selectedTask)

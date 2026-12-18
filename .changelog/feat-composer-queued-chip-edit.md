@@ -1,0 +1,1 @@
+- In the One desktop app, edit queued follow-ups containing pasted text or reference chips; their full text returns to the composer.

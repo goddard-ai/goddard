@@ -1,6 +1,7 @@
 import styles from './follow-up-list.style'
 import { atomVisibleText, type QueuedMessage } from '@waku/client'
 import { useState } from 'react'
+import { canEditQueuedFollowUp } from './queued-follow-up-edit'
 
 export function FollowUpList({
   messages,
@@ -37,27 +38,26 @@ export function FollowUpList({
             {atomVisibleText(message.display_content ?? message.content) ||
               message.attachments?.map((attachment) => attachment.name).join(', ')}
           </div>
-          {!message.atoms?.length &&
-            (!message.attachments?.length || message.display_content != null) && (
-              <button
-                className="retry-button"
-                type="button"
-                disabled={pending !== null || !!steering[message.id]}
-                onClick={() => {
-                  setPending(message.id)
-                  setLocalError(null)
-                  void edit(message)
-                    .catch((cause) =>
-                      setLocalError(
-                        cause instanceof Error ? cause.message : 'Could not edit follow-up.',
-                      ),
-                    )
-                    .finally(() => setPending(null))
-                }}
-              >
-                Edit
-              </button>
-            )}
+          {canEditQueuedFollowUp(message) && (
+            <button
+              className="retry-button"
+              type="button"
+              disabled={pending !== null || !!steering[message.id]}
+              onClick={() => {
+                setPending(message.id)
+                setLocalError(null)
+                void edit(message)
+                  .catch((cause) =>
+                    setLocalError(
+                      cause instanceof Error ? cause.message : 'Could not edit follow-up.',
+                    ),
+                  )
+                  .finally(() => setPending(null))
+              }}
+            >
+              Edit
+            </button>
+          )}
           {canSteer && (
             <button
               className="retry-button"
