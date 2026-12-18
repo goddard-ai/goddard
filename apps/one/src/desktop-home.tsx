@@ -66,6 +66,7 @@ import { createAttentionNavigation } from './attention-navigation'
 import { ModelOptions } from './model-options'
 import { TranscriptView } from './transcript-view'
 import { TerminalView } from './terminal-view.macos'
+import { reconcileTerminalOwnership, type DetachedTerminalReason } from './terminal-ownership'
 import type { SavedTranscript } from './transcript-data'
 import type { TranscriptPosition } from './transcript-position'
 import styles from './desktop-home.style'
@@ -402,6 +403,7 @@ export default function Home() {
       error: string | null
       exited: boolean
       owner?: string
+      detached?: DetachedTerminalReason
     }>
   >([])
   const [terminalsExpanded, setTerminalsExpanded] = useState(false)
@@ -840,6 +842,23 @@ export default function Home() {
   }, [connectedClient, selectedTaskId, phase, transcript$, draftTask?.id, activeLanding?.key])
 
   const projects = taskState?.projects ?? []
+  useEffect(() => {
+    if (!taskState) return
+    const projectPaths = new Map(taskState.projects.map((project) => [project.id, project.path]))
+    const workspaces = new Map(
+      taskState.sessions.map((task): [string, string | null] => [
+        task.id,
+        task.workspace?.kind === 'worktree'
+          ? task.workspace.adoptedBy
+            ? null
+            : task.workspace.path
+          : task.workspace?.kind === 'newWorktree'
+            ? null
+            : (projectPaths.get(task.project_id) ?? null),
+      ]),
+    )
+    setTerminals((current) => reconcileTerminalOwnership(current, workspaces))
+  }, [taskState])
   const projectlessProjects = projects.filter((project) =>
     isProjectlessPath(project.path, taskState?.projectlessRoot),
   )
@@ -1889,7 +1908,7 @@ export default function Home() {
   }
 
   function selectTerminal(terminal: (typeof terminals)[number]) {
-    if (terminal.owner) {
+    if (terminal.owner && !terminal.detached) {
       setSelectedTaskId(terminal.owner)
       setTerminalByTask((current) => ({ ...current, [terminal.owner!]: terminal.id }))
       setTerminalPanelVisible(true)
@@ -1906,7 +1925,13 @@ export default function Home() {
       selectedTask.boss_managed
     )
       return
-    if (terminalPanelVisible && terminalByTask[selectedTask.id]) {
+    const activePanel = terminals.find(
+      (terminal) =>
+        terminal.id === terminalByTask[selectedTask.id] &&
+        !terminal.detached &&
+        terminal.cwd === gitCwd,
+    )
+    if (terminalPanelVisible && activePanel) {
       if (focusedTerminalId === terminalByTask[selectedTask.id]) {
         setTerminalPanelVisible(false)
         setComposerFocus((current) => ({
@@ -1916,7 +1941,10 @@ export default function Home() {
       } else setTerminalFocusRequest((current) => current + 1)
       return
     }
-    const existing = terminals.findLast((terminal) => terminal.owner === selectedTask.id)
+    const existing = terminals.findLast(
+      (terminal) =>
+        terminal.owner === selectedTask.id && !terminal.detached && terminal.cwd === gitCwd,
+    )
     if (existing) {
       setTerminalByTask((current) => ({ ...current, [selectedTask.id]: existing.id }))
       setTerminalPanelVisible(true)
@@ -1940,10 +1968,12 @@ export default function Home() {
     const remaining = terminals.filter((terminal) => terminal.id !== id)
     setTerminals(remaining)
     if (selectedTerminalId === id)
-      setSelectedTerminalId(remaining.filter((item) => !item.owner).at(-1)?.id ?? null)
-    if (terminal?.owner && terminalByTask[terminal.owner] === id) {
+      setSelectedTerminalId(
+        remaining.filter((item) => !item.owner || item.detached).at(-1)?.id ?? null,
+      )
+    if (terminal?.owner && !terminal.detached && terminalByTask[terminal.owner] === id) {
       const owner = terminal.owner
-      const replacement = remaining.findLast((item) => item.owner === owner)
+      const replacement = remaining.findLast((item) => item.owner === owner && !item.detached)
       setTerminalByTask((current) => {
         const next = { ...current }
         if (replacement) next[owner] = replacement.id
@@ -1993,7 +2023,9 @@ export default function Home() {
         !selectedTerminalId &&
         terminalPanelVisible &&
         terminal.owner &&
+        !terminal.detached &&
         terminal.owner === selectedTaskId &&
+        terminal.cwd === gitCwd &&
         terminalByTask[terminal.owner] === terminal.id,
       )
     )
@@ -2111,6 +2143,8 @@ export default function Home() {
                             selectedTerminalId === terminal.id ||
                             (terminalPanelVisible &&
                               terminal.owner === selectedTaskId &&
+                              !terminal.detached &&
+                              terminal.cwd === gitCwd &&
                               terminalByTask[terminal.owner] === terminal.id)
                               ? 'true'
                               : undefined
@@ -2425,7 +2459,15 @@ export default function Home() {
               <button
                 type="button"
                 aria-label="Terminal"
-                aria-expanded={terminalPanelVisible && !!terminalByTask[selectedTask.id]}
+                aria-expanded={
+                  terminalPanelVisible &&
+                  terminals.some(
+                    (item) =>
+                      item.id === terminalByTask[selectedTask.id] &&
+                      !item.detached &&
+                      item.cwd === gitCwd,
+                  )
+                }
                 onClick={toggleTaskTerminal}
               >
                 <svg
@@ -2966,17 +3008,17 @@ export default function Home() {
             aria-label="Terminal"
             className={
               terminalIsVisible(terminal)
-                ? terminal.owner
+                ? terminal.owner && !terminal.detached
                   ? styles.terminalPanel
                   : 'main-panel'
                 : styles.hiddenTerminalSurface
             }
           >
             <header className="task-header">
-              {terminal.owner ? (
+              {terminal.owner && !terminal.detached ? (
                 <div className={styles.terminalTabs}>
                   {terminals
-                    .filter((item) => item.owner === terminal.owner)
+                    .filter((item) => item.owner === terminal.owner && !item.detached)
                     .map((item) => (
                       <button
                         key={item.id}
@@ -3025,6 +3067,13 @@ export default function Home() {
                 terminal.cwd.split('/').filter(Boolean).at(-1) || terminal.cwd
               )}
             </header>
+            {terminal.detached && (
+              <div role="status" className="error-message">
+                {terminal.detached === 'workspace-changed'
+                  ? 'This terminal remains in the task’s previous workspace.'
+                  : 'This terminal’s task was removed; the daemon may have closed its shell.'}
+              </div>
+            )}
             {terminal.error && (
               <div role="status" className="error-message">
                 {terminal.error}
