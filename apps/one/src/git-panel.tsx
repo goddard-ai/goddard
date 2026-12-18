@@ -487,6 +487,11 @@ export function GitPanel({
                 >
                   <span>{file.status}</span>
                   <span>{file.path}</span>
+                  {(file.additions > 0 || file.deletions > 0) && (
+                    <span aria-label={`${file.additions} additions, ${file.deletions} deletions`}>
+                      +{file.additions} −{file.deletions}
+                    </span>
+                  )}
                 </button>
                 <button
                   type="button"
