@@ -27,6 +27,26 @@ test('standalone terminals open without claiming a task owner', async () => {
   await terminal.close()
 })
 
+test('task terminals carry their owning task to the daemon', async () => {
+  let command: unknown
+  const client = {
+    subscribe: () => () => {},
+    request: async (value: unknown) => {
+      command = value
+      return {}
+    },
+    notify: async () => {},
+  } as unknown as WakuClient
+  const terminal = new TerminalSession(client, 'terminal', 'task-id', '/worktree', {
+    output() {},
+    exit() {},
+    error() {},
+  })
+  await terminal.open(80, 24)
+  expect(command).toMatchObject({ type: 'openTerminal', owner: 'task-id', cwd: '/worktree' })
+  await terminal.close()
+})
+
 test('closing during terminal startup closes the PTY once it opens', async () => {
   let resolve!: (value: unknown) => void
   const requests: string[] = []

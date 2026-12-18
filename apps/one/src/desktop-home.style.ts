@@ -3,6 +3,23 @@ import { css } from '../styled-system/css/index.mjs'
 export default {
   mainPanel: css({ position: 'relative' }),
   hiddenTerminalSurface: css({ display: 'none' }),
+  terminalPanel: css({
+    display: 'flex',
+    flexDirection: 'column',
+    flexShrink: '0',
+    width: '360px',
+    minWidth: '0',
+    borderLeft: '1px solid var(--hairline)',
+    background: 'var(--raised)',
+    color: 'var(--text)',
+  }),
+  terminalTabs: css({
+    display: 'flex',
+    alignItems: 'center',
+    gap: '4px',
+    overflowX: 'auto',
+    width: '100%',
+  }),
   terminalGroupHeader: css({ display: 'flex', alignItems: 'center' }),
   terminalCompose: css({
     display: 'flex',

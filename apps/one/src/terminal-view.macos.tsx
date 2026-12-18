@@ -1,7 +1,7 @@
 import type { WakuClient } from '@waku/client'
 import { macOS } from 'one/macos'
 import { Bundle, FileManager, ProcessInfo } from 'one/macos/Foundation'
-import { NSApplication } from 'one/macos/AppKit'
+import { NSApplication, type NSResponder } from 'one/macos/AppKit'
 import { WKWebView, WKWebViewConfiguration } from 'one/macos/WebKit'
 import { useEffect, useRef, useState } from 'react'
 import { TerminalBridge } from './terminal-bridge'
@@ -13,33 +13,45 @@ export function TerminalView({
   owner,
   cwd,
   active,
+  focusRequest,
   onTitle,
   onExit,
   onError,
   onShortcut,
+  onFocusChange,
 }: {
   client: WakuClient
   id: string
   owner?: string
   cwd: string
   active: boolean
+  focusRequest: number
   onTitle: (title: string) => void
   onExit: () => void
   onError: (message: string) => void
-  onShortcut: (shortcut: 'close' | 'cycle') => void
+  onShortcut: (shortcut: 'close' | 'cycle' | 'focus') => void
+  onFocusChange: (focused: boolean) => void
 }) {
   const [view, setView] = useState<WKWebView | null>(null)
-  const callbacks = useRef({ onTitle, onExit, onError, onShortcut })
-  callbacks.current = { onTitle, onExit, onError, onShortcut }
+  const callbacks = useRef({ onTitle, onExit, onError, onShortcut, onFocusChange })
+  callbacks.current = { onTitle, onExit, onError, onShortcut, onFocusChange }
 
   useEffect(() => {
     if (!view || !active) return
+    let cancelled = false
     void NSApplication.shared
       .then(async (app) => {
-        if (await app.isActive) await view.evaluateJavaScript('window.terminalFocus?.()')
+        if ((await app.isActive) && !cancelled) {
+          const window = await app.keyWindow
+          if (window && !cancelled) await window.makeFirstResponder(view as unknown as NSResponder)
+          if (!cancelled) await view.evaluateJavaScript('window.terminalFocus?.()')
+        }
       })
       .catch(() => {})
-  }, [view, active])
+    return () => {
+      cancelled = true
+    }
+  }, [view, active, focusRequest])
 
   useEffect(() => {
     setView(null)
@@ -68,6 +80,7 @@ export function TerminalView({
         exit: () => callbacks.current.onExit(),
         error: (message) => callbacks.current.onError(message),
         shortcut: (shortcut) => callbacks.current.onShortcut(shortcut),
+        focus: (focused) => callbacks.current.onFocusChange(focused),
       })
       await controller.addName(
         {

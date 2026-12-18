@@ -13,13 +13,21 @@ declare global {
 
 const send = (value: unknown) => window.webkit.messageHandlers.terminal.postMessage(value)
 const container = document.querySelector<HTMLElement>('#terminal')!
+document.addEventListener('focusin', () => send({ type: 'focus', focused: true }))
+document.addEventListener('focusout', () => send({ type: 'focus', focused: false }))
 document.addEventListener(
   'keydown',
   (event) => {
     if (!event.metaKey || event.ctrlKey || event.altKey || event.isComposing) return
     const key = event.key.toLowerCase()
     const shortcut =
-      event.shiftKey && key === 't' ? 'cycle' : !event.shiftKey && key === 'w' ? 'close' : null
+      event.shiftKey && key === 't'
+        ? 'cycle'
+        : !event.shiftKey && key === 'w'
+          ? 'close'
+          : !event.shiftKey && key === 'j'
+            ? 'focus'
+            : null
     if (!shortcut) return
     event.preventDefault()
     event.stopPropagation()

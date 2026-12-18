@@ -71,17 +71,24 @@ test('closing before a queued open does not create a PTY', async () => {
 test('terminal shortcut messages are restricted and ignored after close', async () => {
   const client = {} as WakuClient
   const shortcuts: string[] = []
+  const focus: boolean[] = []
   const bridge = new TerminalBridge(client, 'terminal', undefined, '/work', {
     write: async () => {},
     title() {},
     exit() {},
     error() {},
     shortcut: (shortcut) => shortcuts.push(shortcut),
+    focus: (focused) => focus.push(focused),
   })
   bridge.receive({ type: 'shortcut', shortcut: 'close' })
   bridge.receive({ type: 'shortcut', shortcut: 'cycle' })
+  bridge.receive({ type: 'shortcut', shortcut: 'focus' })
   bridge.receive({ type: 'shortcut', shortcut: 'other' })
+  bridge.receive({ type: 'focus', focused: true })
+  bridge.receive({ type: 'focus', focused: 'yes' })
   await bridge.close()
   bridge.receive({ type: 'shortcut', shortcut: 'close' })
-  expect(shortcuts).toEqual(['close', 'cycle'])
+  bridge.receive({ type: 'focus', focused: false })
+  expect(shortcuts).toEqual(['close', 'cycle', 'focus'])
+  expect(focus).toEqual([true])
 })

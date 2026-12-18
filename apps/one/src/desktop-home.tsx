@@ -401,10 +401,15 @@ export default function Home() {
       title: string
       error: string | null
       exited: boolean
+      owner?: string
     }>
   >([])
   const [terminalsExpanded, setTerminalsExpanded] = useState(false)
   const [terminalToClose, setTerminalToClose] = useState<string | null>(null)
+  const [terminalPanelVisible, setTerminalPanelVisible] = useState(false)
+  const [focusedTerminalId, setFocusedTerminalId] = useState<string | null>(null)
+  const [terminalFocusRequest, setTerminalFocusRequest] = useState(0)
+  const [terminalByTask, setTerminalByTask] = useState<Record<string, string>>({})
   function setSelectedTaskId(id: string | null) {
     setSelectedTerminalId(null)
     setSelectedTask(id)
@@ -1865,11 +1870,58 @@ export default function Home() {
     )
   }
 
-  function createTerminal(cwd: string) {
-    const terminal = { id: crypto.randomUUID(), cwd, title: 'Terminal', error: null, exited: false }
+  function createTerminal(cwd: string, owner?: string) {
+    const terminal = {
+      id: crypto.randomUUID(),
+      cwd,
+      owner,
+      title: 'Terminal',
+      error: null,
+      exited: false,
+    }
     setTerminals((current) => [...current, terminal])
     setTerminalsExpanded(true)
-    setSelectedTerminalId(terminal.id)
+    if (owner) {
+      setTerminalByTask((current) => ({ ...current, [owner]: terminal.id }))
+      setTerminalPanelVisible(true)
+      setSelectedTerminalId(null)
+    } else setSelectedTerminalId(terminal.id)
+  }
+
+  function selectTerminal(terminal: (typeof terminals)[number]) {
+    if (terminal.owner) {
+      setSelectedTaskId(terminal.owner)
+      setTerminalByTask((current) => ({ ...current, [terminal.owner!]: terminal.id }))
+      setTerminalPanelVisible(true)
+    } else setSelectedTerminalId(terminal.id)
+  }
+
+  function toggleTaskTerminal() {
+    if (selectedTerminalId) return
+    if (
+      !connectedClient ||
+      !selectedTask ||
+      !gitCwd ||
+      draftTask?.id === selectedTask.id ||
+      selectedTask.boss_managed
+    )
+      return
+    if (terminalPanelVisible && terminalByTask[selectedTask.id]) {
+      if (focusedTerminalId === terminalByTask[selectedTask.id]) {
+        setTerminalPanelVisible(false)
+        setComposerFocus((current) => ({
+          taskId: selectedTask.id,
+          sequence: (current?.sequence ?? 0) + 1,
+        }))
+      } else setTerminalFocusRequest((current) => current + 1)
+      return
+    }
+    const existing = terminals.findLast((terminal) => terminal.owner === selectedTask.id)
+    if (existing) {
+      setTerminalByTask((current) => ({ ...current, [selectedTask.id]: existing.id }))
+      setTerminalPanelVisible(true)
+      setSelectedTerminalId(null)
+    } else createTerminal(gitCwd, selectedTask.id)
   }
 
   function createAnotherTerminal() {
@@ -1884,9 +1936,21 @@ export default function Home() {
   }
 
   function closeTerminal(id: string) {
+    const terminal = terminals.find((item) => item.id === id)
     const remaining = terminals.filter((terminal) => terminal.id !== id)
     setTerminals(remaining)
-    if (selectedTerminalId === id) setSelectedTerminalId(remaining.at(-1)?.id ?? null)
+    if (selectedTerminalId === id)
+      setSelectedTerminalId(remaining.filter((item) => !item.owner).at(-1)?.id ?? null)
+    if (terminal?.owner && terminalByTask[terminal.owner] === id) {
+      const owner = terminal.owner
+      const replacement = remaining.findLast((item) => item.owner === owner)
+      setTerminalByTask((current) => {
+        const next = { ...current }
+        if (replacement) next[owner] = replacement.id
+        else delete next[owner]
+        return next
+      })
+    }
     setTerminalToClose(null)
   }
 
@@ -1906,10 +1970,10 @@ export default function Home() {
         setTerminalsExpanded(false)
         return
       }
-      setSelectedTerminalId(
+      selectTerminal(
         terminals[
           index < 0 ? terminals.length - 1 : cycle ? (index + 1) % terminals.length : index
-        ]!.id,
+        ]!,
       )
       return
     }
@@ -1920,6 +1984,19 @@ export default function Home() {
       return
     }
     createTerminal(cwd)
+  }
+
+  function terminalIsVisible(terminal: (typeof terminals)[number]) {
+    return (
+      selectedTerminalId === terminal.id ||
+      Boolean(
+        !selectedTerminalId &&
+        terminalPanelVisible &&
+        terminal.owner &&
+        terminal.owner === selectedTaskId &&
+        terminalByTask[terminal.owner] === terminal.id,
+      )
+    )
   }
 
   useEffect(() => {
@@ -1943,6 +2020,9 @@ export default function Home() {
       } else if (!event.shiftKey && event.key.toLowerCase() === 'w' && selectedTerminalId) {
         event.preventDefault()
         requestCloseTerminal(selectedTerminalId)
+      } else if (!event.shiftKey && event.key.toLowerCase() === 'j') {
+        event.preventDefault()
+        toggleTaskTerminal()
       }
     }
     document.addEventListener('keydown', onKeyDown)
@@ -2027,8 +2107,18 @@ export default function Home() {
                         <button
                           type="button"
                           className="task-row"
-                          aria-current={selectedTerminalId === terminal.id ? 'true' : undefined}
-                          onClick={() => setSelectedTerminalId(terminal.id)}
+                          aria-current={
+                            selectedTerminalId === terminal.id ||
+                            (terminalPanelVisible &&
+                              terminal.owner === selectedTaskId &&
+                              terminalByTask[terminal.owner] === terminal.id)
+                              ? 'true'
+                              : undefined
+                          }
+                          onClick={() => {
+                            navigationVersion.current++
+                            selectTerminal(terminal)
+                          }}
                         >
                           {terminal.title}
                         </button>
@@ -2327,6 +2417,33 @@ export default function Home() {
       >
         <header className="task-header">
           {selectedTask ? taskTitle(selectedTask.title, selectedTask.auto_title) : ''}
+          {gitCwd &&
+            connectedClient &&
+            selectedTask &&
+            !selectedTask.boss_managed &&
+            draftTask?.id !== selectedTask.id && (
+              <button
+                type="button"
+                aria-label="Terminal"
+                aria-expanded={terminalPanelVisible && !!terminalByTask[selectedTask.id]}
+                onClick={toggleTaskTerminal}
+              >
+                <svg
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="m8 9 3 3-3 3m5 0h3" />
+                  <path d="M3 6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+                </svg>
+              </button>
+            )}
           {gitCwd && connectedClient && (
             <button
               type="button"
@@ -2848,11 +2965,65 @@ export default function Home() {
             key={terminal.id}
             aria-label="Terminal"
             className={
-              selectedTerminalId === terminal.id ? 'main-panel' : styles.hiddenTerminalSurface
+              terminalIsVisible(terminal)
+                ? terminal.owner
+                  ? styles.terminalPanel
+                  : 'main-panel'
+                : styles.hiddenTerminalSurface
             }
           >
             <header className="task-header">
-              {terminal.cwd.split('/').filter(Boolean).at(-1) || terminal.cwd}
+              {terminal.owner ? (
+                <div className={styles.terminalTabs}>
+                  {terminals
+                    .filter((item) => item.owner === terminal.owner)
+                    .map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        aria-current={item.id === terminal.id ? 'true' : undefined}
+                        onClick={() => selectTerminal(item)}
+                      >
+                        {item.title}
+                      </button>
+                    ))}
+                  <button
+                    type="button"
+                    aria-label="New task terminal"
+                    onClick={() => createTerminal(terminal.cwd, terminal.owner)}
+                  >
+                    <svg
+                      width="14"
+                      height="14"
+                      viewBox="0 0 56 56"
+                      fill="currentColor"
+                      aria-hidden="true"
+                    >
+                      <path d="M27.988 47.734c1.149 0 2.11-.914 2.11-2.039V30.11h15.14c1.125 0 2.11-.96 2.11-2.109c0-1.148-.985-2.086-2.11-2.086h-15.14v-15.61c0-1.124-.961-2.038-2.11-2.038-1.148 0-2.086.914-2.086 2.039v15.61h-15.14c-1.125 0-2.11.937-2.11 2.085s.985 2.11 2.11 2.11h15.14v15.585c0 1.125.938 2.04 2.086 2.04" />
+                    </svg>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Close terminal"
+                    onClick={() => requestCloseTerminal(terminal.id)}
+                  >
+                    <svg
+                      width="14"
+                      height="14"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      aria-hidden="true"
+                    >
+                      <path d="m6 6 12 12M18 6 6 18" />
+                    </svg>
+                  </button>
+                </div>
+              ) : (
+                terminal.cwd.split('/').filter(Boolean).at(-1) || terminal.cwd
+              )}
             </header>
             {terminal.error && (
               <div role="status" className="error-message">
@@ -2862,8 +3033,15 @@ export default function Home() {
             <TerminalView
               client={connectedClient}
               id={terminal.id}
+              owner={terminal.owner}
               cwd={terminal.cwd}
-              active={selectedTerminalId === terminal.id}
+              active={terminalIsVisible(terminal)}
+              focusRequest={terminalFocusRequest}
+              onFocusChange={(focused) =>
+                setFocusedTerminalId((current) =>
+                  focused ? terminal.id : current === terminal.id ? null : current,
+                )
+              }
               onTitle={(title) =>
                 setTerminals((current) =>
                   current.map((item) =>
@@ -2886,9 +3064,10 @@ export default function Home() {
                 )
               }
               onShortcut={(shortcut) => {
-                if (selectedTerminalId !== terminal.id || terminalToClose) return
+                if (!terminalIsVisible(terminal) || terminalToClose) return
                 if (shortcut === 'close') requestCloseTerminal(terminal.id)
-                else openTerminals()
+                else if (shortcut === 'cycle') openTerminals()
+                else toggleTaskTerminal()
               }}
             />
           </section>

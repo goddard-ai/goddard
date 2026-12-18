@@ -40,7 +40,8 @@ export class TerminalBridge {
       title: (title: string) => void
       exit: () => void
       error: (message: string) => void
-      shortcut?: (shortcut: 'close' | 'cycle') => void
+      shortcut?: (shortcut: 'close' | 'cycle' | 'focus') => void
+      focus?: (focused: boolean) => void
     },
   ) {
     this.session = new TerminalSession(client, id, owner, cwd, {
@@ -65,9 +66,13 @@ export class TerminalBridge {
   receive(value: unknown): void {
     if (this.disposed || !value || typeof value !== 'object') return
     const message = value as Record<string, unknown>
+    if (message.type === 'focus' && typeof message.focused === 'boolean') {
+      this.events.focus?.(message.focused)
+      return
+    }
     if (
       message.type === 'shortcut' &&
-      (message.shortcut === 'close' || message.shortcut === 'cycle')
+      (message.shortcut === 'close' || message.shortcut === 'cycle' || message.shortcut === 'focus')
     ) {
       this.events.shortcut?.(message.shortcut)
       return
