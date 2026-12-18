@@ -47,3 +47,30 @@ test('a failed open response still attempts to close a possibly opened PTY', asy
   await expect(terminal.close()).rejects.toThrow('connection lost')
   expect(requests).toEqual(['closeTerminal'])
 })
+
+test('terminal dimensions are valid wire integers on open and resize', async () => {
+  const commands: Array<Record<string, unknown>> = []
+  const client = {
+    subscribe: () => () => {},
+    request: async (command: Record<string, unknown>) => {
+      commands.push(command)
+      return { type: 'ack' }
+    },
+    notify: async (command: Record<string, unknown>) => {
+      commands.push(command)
+    },
+  } as unknown as WakuClient
+  const terminal = new TerminalSession(client, 'terminal', 'task', '/work', {
+    output() {},
+    exit() {},
+    error() {},
+  })
+  await expect(terminal.open(Number.NaN, 24)).rejects.toThrow('finite')
+  await terminal.open(0, 70000)
+  await terminal.resize(123.9, 0)
+  await expect(terminal.resize(Infinity, 24)).rejects.toThrow('finite')
+  expect(commands).toEqual([
+    { type: 'openTerminal', cwd: '/work', cols: 1, rows: 65535, owner: 'task' },
+    { type: 'resizeTerminal', cols: 123, rows: 1 },
+  ])
+})

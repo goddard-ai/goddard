@@ -1,5 +1,10 @@
 import type { WakuClient } from '@waku/client'
 
+function terminalSize(value: number): number {
+  if (!Number.isFinite(value)) throw new Error('Terminal dimensions must be finite.')
+  return Math.max(1, Math.min(65535, Math.trunc(value)))
+}
+
 /** Owns one daemon PTY independently of the terminal renderer. */
 export class TerminalSession {
   private disposed = false
@@ -23,6 +28,12 @@ export class TerminalSession {
   open(cols: number, rows: number): Promise<void> {
     if (this.opening) return this.opening
     if (this.disposed) return Promise.reject(new Error('Terminal is closed.'))
+    try {
+      cols = terminalSize(cols)
+      rows = terminalSize(rows)
+    } catch (cause) {
+      return Promise.reject(cause)
+    }
     this.unsubscribe = this.client.subscribe(this.id, this.id, (event) => {
       if (this.disposed) return
       if (event.event.kind === 'terminalOutput') {
@@ -79,8 +90,8 @@ export class TerminalSession {
     await this.client.notify(
       {
         type: 'resizeTerminal',
-        cols: Math.max(1, Math.min(65535, Math.trunc(cols))),
-        rows: Math.max(1, Math.min(65535, Math.trunc(rows))),
+        cols: terminalSize(cols),
+        rows: terminalSize(rows),
       },
       this.id,
       this.id,
