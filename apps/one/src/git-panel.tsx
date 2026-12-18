@@ -233,6 +233,29 @@ export function GitPanel({
     }
   }
 
+  async function fetchUpstream() {
+    if (busy.current || landingBusy || loading || !snapshot?.upstream) return
+    busy.current = true
+    setPending(true)
+    setActionError(null)
+    setNotice(null)
+    try {
+      const response = await client.request({
+        type: 'workspace',
+        operation: { type: 'fetchUpstream', cwd, base: snapshot.branch },
+      })
+      if (response.type !== 'workspace' || response.result.type !== 'bool')
+        throw new Error('Could not confirm the fetch.')
+      setNotice(response.result.value ? 'Upstream updated.' : 'No remote upstream to fetch.')
+    } catch (cause) {
+      setActionError(cause instanceof Error ? cause.message : 'Could not fetch upstream.')
+    } finally {
+      busy.current = false
+      setPending(false)
+      setRevision((value) => value + 1)
+    }
+  }
+
   async function commit(includeUnstaged: boolean, commitMessage = message) {
     if (
       busy.current ||
@@ -490,10 +513,19 @@ export function GitPanel({
         </div>
       )}
       {snapshot?.upstream && (
-        <p>
-          {snapshot.upstream.name} · {snapshot.upstream.ahead} ahead · {snapshot.upstream.behind}{' '}
-          behind
-        </p>
+        <div>
+          <p>
+            {snapshot.upstream.name} · {snapshot.upstream.ahead} ahead · {snapshot.upstream.behind}{' '}
+            behind
+          </p>
+          <button
+            type="button"
+            disabled={pending || landingBusy || loading}
+            onClick={() => void fetchUpstream()}
+          >
+            Fetch upstream
+          </button>
+        </div>
       )}
       {snapshot?.upstream && snapshot.upstream.behind > 0 && (
         <button
