@@ -1,6 +1,7 @@
 import { WTerm } from '@wterm/dom'
 import { GhosttyCore } from '@wterm/ghostty'
 import '@wterm/dom/css'
+import { shellControlKey } from './control-keys'
 
 declare global {
   interface Window {
@@ -19,6 +20,13 @@ document.addEventListener('focusout', () => send({ type: 'focus', focused: false
 document.addEventListener(
   'keydown',
   (event) => {
+    const control = shellControlKey(event)
+    if (control) {
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      send({ type: 'input', data: control })
+      return
+    }
     if (!event.metaKey || event.ctrlKey || event.altKey || event.isComposing) return
     const key = event.key.toLowerCase()
     const shortcut =
