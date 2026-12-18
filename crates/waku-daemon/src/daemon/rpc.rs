@@ -2104,11 +2104,32 @@ impl Backend for WakuBackend {
                 let binary = self.provider_binary(ProviderKind::Codex)?;
                 // Read all display text for the missing suffix, including gaps
                 // longer than the catalog import's 100-turn preview window.
-                let history = crate::codex_session::provider_session_history(
+                // A refresh can race the initial view registration. Only a
+                // previously observed detail view can be withdrawn. Legacy
+                // clients have no view registration at all.
+                let observed = std::cell::Cell::new(false);
+                let withdrawn = std::cell::Cell::new(false);
+                let cancelled = || {
+                    if events.observes_task_detail() {
+                        observed.set(true);
+                    } else if observed.get() {
+                        withdrawn.set(true);
+                    }
+                    withdrawn.get() || cancellation.is_cancelled()
+                };
+                let history = crate::codex_session::provider_session_history_cancellable(
                     &binary,
                     baseline.thread_id(),
                     usize::MAX,
-                )?;
+                    Some(&cancelled),
+                );
+                if withdrawn.get() {
+                    return Ok(ResponsePayload::ProviderSessionHistory {
+                        history: Default::default(),
+                        resolved_cwd: None,
+                    });
+                }
+                let history = history?;
                 let (current, batch) = {
                     let mut state = self.task_state.lock();
                     let session = state.sessions.iter_mut().find(|s| s.id == session_id);

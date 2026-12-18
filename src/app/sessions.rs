@@ -942,6 +942,22 @@ impl Waku {
                 .remove(&session_id);
             return;
         };
+        let progress_id = std::rc::Rc::new(std::cell::Cell::new(None));
+        let progress = cx.spawn({
+            let progress_id = progress_id.clone();
+            async move |waku, cx| {
+                cx.background_executor().timer(Duration::from_secs(5)).await;
+                let _ = waku.update(cx, |waku, cx| {
+                    if waku.state.selected_session == Some(session_id) && waku.toast.is_none() {
+                        progress_id.set(Some(waku.show_progress_toast(
+                            tr!("session.refreshing_codex_history"),
+                            Duration::from_secs(5),
+                        )));
+                        cx.notify();
+                    }
+                });
+            }
+        });
         cx.spawn(async move |waku, cx| {
             let result = cx
                 .background_executor()
@@ -953,7 +969,12 @@ impl Waku {
                     )
                 })
                 .await;
+            drop(progress);
             let _ = waku.update(cx, |waku, cx| {
+                if let Some(id) = progress_id.get() {
+                    waku.dismiss_operation_toast(Some(id));
+                    cx.notify();
+                }
                 waku.session_hydrations
                     .provider_refreshes
                     .remove(&session_id);

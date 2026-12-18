@@ -4192,6 +4192,8 @@ session.agent_stopped_reason:
 session.daemon_restarted_resuming:
   en: The Goddard daemon restarted — resuming the interrupted turn
 
+session.refreshing_codex_history:
+  en: Refreshing Codex history…
 errors.open_session:
   en: "Could not open that session: %{error}"
 errors.voice_briefing:

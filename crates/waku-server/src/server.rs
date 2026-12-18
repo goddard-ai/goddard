@@ -1326,6 +1326,18 @@ impl EventSink {
         Ok(())
     }
 
+    /// Only the requesting connection can withdraw its interest in a refresh.
+    pub fn observes_task_detail(&self) -> bool {
+        self.hub
+            .state
+            .lock()
+            .subscribers
+            .get(&self.source_subscriber_id)
+            .and_then(|subscriber| subscriber.task_views.as_ref())
+            .and_then(|views| views.get(&self.session_id))
+            .is_some_and(|(_, detail, _)| *detail)
+    }
+
     pub fn task_views_enabled(&self) -> bool {
         self.hub
             .state
@@ -6436,12 +6448,14 @@ mod tests {
         assert!(sink.set_task_view(true, 3, Default::default()));
         // A delayed hide from rapid navigation cannot cancel the newer view.
         assert!(!sink.set_task_view(false, 2, Default::default()));
+        assert!(sink.observes_task_detail());
         sink.send_ephemeral(WireDriverEvent::new("textDelta", "visible".into()))
             .unwrap();
         assert!(
             matches!(filtered.try_recv().unwrap(), ServerMessage::Event(e) if e.event.payload == "visible")
         );
         assert!(sink.set_task_view(false, 4, Default::default()));
+        assert!(!sink.observes_task_detail());
         sink.send_ephemeral(WireDriverEvent::new("reasoningDelta", "hidden".into()))
             .unwrap();
         sink.send(WireDriverEvent::new(

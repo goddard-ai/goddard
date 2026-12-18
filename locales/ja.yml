@@ -1454,6 +1454,7 @@ session.agent_declined_turn: エージェントはこのターンを辞退しま
 session.agent_stopped_reason: "エージェントが停止しました：%{reason}"
 session.daemon_restarted_resuming: Goddard デーモンが再起動しました — 中断されたターンを再開しています
 
+session.refreshing_codex_history: "Codex の履歴を更新しています…"
 errors.open_session: "そのタスクを開けませんでした：%{error}"
 errors.create_projectless_task: "~/.goddard/projects 内にタスクを作成できませんでした：%{error}"
 errors.save_projectless_migration: "プロジェクトなしタスクの移行を保存できませんでした：%{error}"
