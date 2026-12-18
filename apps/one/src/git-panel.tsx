@@ -1,4 +1,4 @@
-import type { WakuClient } from '@waku/client'
+import type { AgentSession, WakuClient } from '@waku/client'
 import { TextArea } from 'one/ui'
 import { useEffect, useRef, useState } from 'react'
 import styles from './git-panel.style'
@@ -12,12 +12,14 @@ export function GitPanel({
   cwd,
   base,
   daemon,
+  task,
   onClose,
 }: {
   client: WakuClient
   cwd: string
   base: string | null
   daemon: string
+  task: AgentSession
   onClose: () => void
 }) {
   const [snapshot, setSnapshot] = useState<GitSnapshot>(null)
@@ -42,6 +44,56 @@ export function GitPanel({
       return true
     }
   })
+
+  async function generateMessage() {
+    if (
+      busy.current ||
+      loading ||
+      !snapshot ||
+      (!snapshot.staged.length && !snapshot.unstaged.length)
+    )
+      return
+    busy.current = true
+    setPending(true)
+    setActionError(null)
+    try {
+      const settings = await client.request({ type: 'getSettings' })
+      if (settings.type !== 'settings') throw new Error('Could not load provider settings.')
+      const probe = await client.request({
+        type: 'probeProvider',
+        provider: task.provider,
+        binaryOverride: settings.settings.provider_binary_overrides?.[task.provider] ?? null,
+        discoverModels: false,
+        probeVersion: false,
+      })
+      if (probe.type !== 'providerProbe' || !probe.probe.installed || !probe.probe.path)
+        throw new Error('The task provider is unavailable.')
+      const response = await client.request({
+        type: 'workspace',
+        operation: {
+          type: 'generateCommitMessage',
+          cwd,
+          include_unstaged: !snapshot.staged.length,
+          invocation: {
+            provider: task.provider,
+            binary: probe.probe.path,
+            model: task.model ?? null,
+            reasoning_effort: task.reasoning_effort ?? null,
+          },
+        },
+      })
+      if (response.type !== 'workspace' || response.result.type !== 'commitMessage')
+        throw new Error('Could not generate a commit message.')
+      setMessage(response.result.message)
+    } catch (cause) {
+      setActionError(
+        cause instanceof Error ? cause.message : 'Could not generate a commit message.',
+      )
+    } finally {
+      busy.current = false
+      setPending(false)
+    }
+  }
 
   async function commit(includeUnstaged: boolean) {
     if (busy.current || loading || uncertain || !message.trim() || !snapshot) return
@@ -235,8 +287,22 @@ export function GitPanel({
             aria-label="Commit message"
             placeholder="Commit message"
             value={message}
+            readOnly={pending}
             onValueChange={setMessage}
           />
+          <button
+            type="button"
+            disabled={
+              pending ||
+              loading ||
+              uncertain ||
+              Boolean(message.trim()) ||
+              (!snapshot.staged.length && !snapshot.unstaged.length)
+            }
+            onClick={() => void generateMessage()}
+          >
+            Generate message
+          </button>
           <button
             type="button"
             disabled={

@@ -2620,6 +2620,7 @@ export default function Home() {
           cwd={gitCwd}
           base={gitBase}
           daemon={daemonIdentity}
+          task={selectedTask}
           onClose={() => setGitPanelOpen(false)}
         />
       )}
