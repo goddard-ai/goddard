@@ -692,6 +692,12 @@ export function GitPanel({
                   <ContextMenu.Popup className={styles.fileMenu}>
                     <ContextMenu.Item
                       className={styles.fileMenuItem}
+                      onClick={() => setSelection({ path: file.path, staged })}
+                    >
+                      Open changes
+                    </ContextMenu.Item>
+                    <ContextMenu.Item
+                      className={styles.fileMenuItem}
                       disabled={pending || landingBusy || loading || file.status.startsWith('D')}
                       onClick={() => setFileTarget({ path: file.path, source: 'worktree' })}
                     >
@@ -716,6 +722,13 @@ export function GitPanel({
                       onClick={() => setDiscardTarget(gitDiscardTarget(snapshot, file.path))}
                     >
                       Discard changes
+                    </ContextMenu.Item>
+                    <ContextMenu.Item
+                      className={styles.fileMenuItem}
+                      disabled={pending || landingBusy || loading || uncertain || !!syncState}
+                      onClick={() => void changeStage(file.path, staged)}
+                    >
+                      {staged ? 'Unstage changes' : 'Stage changes'}
                     </ContextMenu.Item>
                     <ContextMenu.Item
                       className={styles.fileMenuItem}

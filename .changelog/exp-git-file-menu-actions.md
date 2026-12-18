@@ -1,0 +1,1 @@
+- Open a diff or stage and unstage changes from the Git file context menu.
