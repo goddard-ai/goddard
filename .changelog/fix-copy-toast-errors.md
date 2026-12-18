@@ -1,0 +1,1 @@
+- Select and copy error messages and their details directly from desktop notifications.

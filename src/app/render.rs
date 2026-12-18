@@ -1605,13 +1605,14 @@ impl Waku {
                 .text_size(sp(11.5))
                 .line_height(sp(15.0))
                 .text_color(theme.text_tertiary)
-                .children(lines.into_iter().map(|line| {
-                    div()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .overflow_hidden()
-                        .child(SharedString::from(line))
-                }))
+                .whitespace_normal()
+                .child(md::render::plain_text(
+                    lines.join("\n"),
+                    text_ctx.families().code.clone(),
+                    FontWeight::NORMAL,
+                    theme.text_tertiary,
+                    &text_ctx,
+                ))
         });
 
         let action_button = action.map(|action| {
@@ -1772,6 +1773,16 @@ impl Waku {
                 div()
                     .id(SharedString::from(format!("toast-{generation}")))
                     .occlude()
+                    .focusable()
+                    .key_context("Toast")
+                    .on_action(cx.listener(|this, _: &crate::input::Copy, _, cx| {
+                        if let Some(item) = this.toast_selection.selection.borrow().clipboard_item()
+                        {
+                            cx.write_to_clipboard(item);
+                        } else {
+                            cx.propagate();
+                        }
+                    }))
                     .max_w(px(560.0))
                     .min_w_0()
                     // A command's output tail republishes on a ~125ms

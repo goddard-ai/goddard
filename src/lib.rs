@@ -1089,6 +1089,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         ),
         KeyBinding::new("secondary-alt-p", ToggleSessionPin, Some("Workspace")),
         KeyBinding::new("secondary-c", CopySelection, Some("Workspace")),
+        KeyBinding::new("secondary-c", input::Copy, Some("Toast")),
         KeyBinding::new("secondary-shift-c", CopyWorkingDirectory, Some("Workspace")),
         // Find and replace in the right panel's file editor, on the
         // conventional VS Code bindings. The primary shortcut + G cycles matches from
