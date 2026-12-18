@@ -1,0 +1,1 @@
+- Discard a file's staged and unstaged changes from the Git panel after reviewing a confirmation.

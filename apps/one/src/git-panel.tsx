@@ -1,5 +1,5 @@
 import type { AgentSession, WakuClient } from '@waku/client'
-import { TextArea } from 'one/ui'
+import { AlertDialog, ContextMenu, TextArea } from 'one/ui'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import styles from './git-panel.style'
 import { GitHistory } from './git-history'
@@ -7,6 +7,7 @@ import { GitFileDiff } from './git-file-diff'
 import { GitBranchPicker } from './git-branch-picker'
 import { GitLanding } from './git-landing'
 import { readCommitIntent, saveCommitIntent } from './git-commit-journal'
+import { discardGitFile, gitDiscardTarget, type GitDiscardTarget } from './git-discard'
 
 type Snapshot = Extract<Awaited<ReturnType<WakuClient['request']>>, { type: 'workspace' }>['result']
 type GitSnapshot = Extract<Snapshot, { type: 'gitPanel' }>['snapshot']
@@ -69,6 +70,7 @@ export function GitPanel({
     }
   })
   const [confirmAll, setConfirmAll] = useState(false)
+  const [discardTarget, setDiscardTarget] = useState<GitDiscardTarget | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [uncertain, setUncertain] = useState(() => {
     try {
@@ -416,6 +418,26 @@ export function GitPanel({
     }
   }
 
+  async function confirmDiscard() {
+    const target = discardTarget
+    if (!target || busy.current || landingBusy || loading || uncertain || syncState) return
+    busy.current = true
+    setPending(true)
+    setActionError(null)
+    setDiscardTarget(null)
+    try {
+      await discardGitFile(client, cwd, base, target, () => mounted.current && client.connected)
+      setSelection(null)
+      onWorkspaceChanged()
+    } catch (cause) {
+      setActionError(cause instanceof Error ? cause.message : 'Could not discard changes.')
+    } finally {
+      busy.current = false
+      setPending(false)
+      setRevision((value) => value + 1)
+    }
+  }
+
   useEffect(() => {
     if (!selection) return
     let active = true
@@ -608,19 +630,34 @@ export function GitPanel({
             </h3>
             {files.map((file) => (
               <div className={styles.file} key={file.path}>
-                <button
-                  className={styles.row}
-                  type="button"
-                  onClick={() => setSelection({ path: file.path, staged })}
-                >
-                  <span>{file.status}</span>
-                  <span>{file.path}</span>
-                  {(file.additions > 0 || file.deletions > 0) && (
-                    <span aria-label={`${file.additions} additions, ${file.deletions} deletions`}>
-                      +{file.additions} −{file.deletions}
-                    </span>
-                  )}
-                </button>
+                <ContextMenu.Root>
+                  <ContextMenu.Trigger>
+                    <button
+                      className={styles.row}
+                      type="button"
+                      onClick={() => setSelection({ path: file.path, staged })}
+                    >
+                      <span>{file.status}</span>
+                      <span>{file.path}</span>
+                      {(file.additions > 0 || file.deletions > 0) && (
+                        <span
+                          aria-label={`${file.additions} additions, ${file.deletions} deletions`}
+                        >
+                          +{file.additions} −{file.deletions}
+                        </span>
+                      )}
+                    </button>
+                  </ContextMenu.Trigger>
+                  <ContextMenu.Popup className={styles.fileMenu}>
+                    <ContextMenu.Item
+                      className={styles.fileMenuItem}
+                      disabled={pending || landingBusy || loading || uncertain || !!syncState}
+                      onClick={() => setDiscardTarget(gitDiscardTarget(snapshot, file.path))}
+                    >
+                      Discard changes
+                    </ContextMenu.Item>
+                  </ContextMenu.Popup>
+                </ContextMenu.Root>
                 <button
                   type="button"
                   disabled={pending || landingBusy || loading || uncertain || !!syncState}
@@ -738,6 +775,34 @@ export function GitPanel({
           )}
         </section>
       )}
+      <AlertDialog.Root
+        open={discardTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setDiscardTarget(null)
+        }}
+      >
+        <AlertDialog.Viewport>
+          <AlertDialog.Backdrop />
+          <AlertDialog.Popup className={styles.discardDialog}>
+            <AlertDialog.Title>
+              {discardTarget?.deletesFile ? 'Delete untracked changes?' : 'Discard changes?'}
+            </AlertDialog.Title>
+            <AlertDialog.Description>
+              {discardTarget?.deletesFile
+                ? `This permanently deletes ${discardTarget.path} and any contents, including staged and unstaged changes.`
+                : `This restores ${discardTarget?.path ?? 'the file'} to HEAD, discarding its staged and unstaged changes.`}
+            </AlertDialog.Description>
+            <button
+              type="button"
+              disabled={pending || landingBusy || loading || uncertain || !!syncState}
+              onClick={() => void confirmDiscard()}
+            >
+              {discardTarget?.deletesFile ? 'Delete changes' : 'Discard changes'}
+            </button>
+            <AlertDialog.Close>Cancel</AlertDialog.Close>
+          </AlertDialog.Popup>
+        </AlertDialog.Viewport>
+      </AlertDialog.Root>
       <GitHistory client={client} cwd={cwd} revision={revision} />
     </aside>
   )
