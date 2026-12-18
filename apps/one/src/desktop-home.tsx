@@ -1335,13 +1335,27 @@ export default function Home() {
             : entry.data.activity.id === activeLanding.messageId,
         )
       : undefined
+  const legacyLandingBlock =
+    activeLanding && savedTranscript?.kind === 'legacy'
+      ? savedTranscript.session.transcript_blocks.findIndex(
+          (block) =>
+            block.content.kind === 'activities' &&
+            block.content.data.some((activity) => activity.id === activeLanding.messageId),
+        )
+      : -1
   const landingActivityId =
-    landingEntry?.data.kind === 'activity' ? landingEntry.data.activity.id : undefined
+    landingEntry?.data.kind === 'activity'
+      ? landingEntry.data.activity.id
+      : legacyLandingBlock >= 0
+        ? activeLanding?.messageId
+        : undefined
   const landingRowKey = activeLanding
     ? landingActivityId
-      ? landingEntry?.blockIndex == null
-        ? `activity-${landingActivityId}`
-        : `block-${landingEntry.blockIndex}`
+      ? legacyLandingBlock >= 0
+        ? `block-${legacyLandingBlock}`
+        : landingEntry?.blockIndex == null
+          ? `activity-${landingActivityId}`
+          : `block-${landingEntry.blockIndex}`
       : `message-${activeLanding.messageId}`
     : undefined
 

@@ -1,6 +1,7 @@
 import type { TranscriptFindCursor, TranscriptFindMatch, WakuClient } from '@waku/client'
 import { Input } from 'one/ui'
 import { useEffect, useRef, useState } from 'react'
+import { findLegacyTranscript } from './legacy-transcript-find'
 import styles from './transcript-find.style'
 
 /** Search the daemon's retained transcript without loading its full history. */
@@ -12,11 +13,11 @@ export function TranscriptFind({
 }: {
   client: WakuClient
   taskId: string
-  onFind: (match: TranscriptFindMatch) => void
+  onFind: (match: Pick<TranscriptFindMatch, 'entryId'>) => void
   onClose: () => void
 }) {
   const [query, setQuery] = useState('')
-  const [matches, setMatches] = useState<TranscriptFindMatch[]>([])
+  const [matches, setMatches] = useState<Pick<TranscriptFindMatch, 'entryId'>[]>([])
   const [selected, setSelected] = useState(0)
   const [loading, setLoading] = useState(false)
   const [complete, setComplete] = useState(false)
@@ -33,14 +34,21 @@ export function TranscriptFind({
       setLoading(false)
       return
     }
-    if (!client.transcriptWindowsAvailable) {
-      setLoading(false)
-      setError('Transcript search is unavailable on this daemon.')
-      return
-    }
     setLoading(true)
     const timer = setTimeout(() => {
       void (async () => {
+        if (!client.transcriptWindowsAvailable) {
+          const response = await client.request({ type: 'hydrateSession', sessionId: taskId })
+          if (!active) return
+          if (response.type !== 'session' || !response.session || response.session.id !== taskId)
+            throw new Error('Could not search this transcript.')
+          const result = await findLegacyTranscript(response.session, query, () => active)
+          if (!active || !result) return
+          setMatches(result.matches)
+          setComplete(result.complete)
+          if (result.matches.length) find.current(result.matches[0]!)
+          return
+        }
         let cursor: TranscriptFindCursor | null = null
         let revision: number | undefined
         let found: TranscriptFindMatch[] = []
