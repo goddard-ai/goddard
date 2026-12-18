@@ -6,6 +6,7 @@ export class TerminalSession {
   private exited = false
   private unsubscribe: (() => void) | undefined
   private opening: Promise<void> | undefined
+  private closing: Promise<void> | undefined
 
   constructor(
     private readonly client: WakuClient,
@@ -54,6 +55,8 @@ export class TerminalSession {
       .catch((cause) => {
         this.unsubscribe?.()
         this.unsubscribe = undefined
+        // The daemon may have opened the PTY before its reply was lost.
+        void this.closeRemote().catch(() => {})
         throw cause
       })
     return this.opening
@@ -85,7 +88,16 @@ export class TerminalSession {
   }
 
   async close(): Promise<void> {
-    if (this.disposed) return
+    if (this.disposed) {
+      if (this.opening) {
+        try {
+          await this.opening
+        } finally {
+          await this.closeRemote()
+        }
+      }
+      return
+    }
     this.disposed = true
     this.unsubscribe?.()
     this.unsubscribe = undefined
@@ -99,6 +111,12 @@ export class TerminalSession {
   }
 
   private async closeRemote(): Promise<void> {
-    await this.client.notify({ type: 'closeTerminal' }, this.id, this.id)
+    this.closing ??= this.client
+      .notify({ type: 'closeTerminal' }, this.id, this.id)
+      .catch((cause) => {
+        this.closing = undefined
+        throw cause
+      })
+    await this.closing
   }
 }

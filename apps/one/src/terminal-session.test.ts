@@ -26,3 +26,24 @@ test('closing during terminal startup closes the PTY once it opens', async () =>
   await Promise.all([open, close])
   expect(requests).toEqual(['unsubscribe', 'closeTerminal'])
 })
+
+test('a failed open response still attempts to close a possibly opened PTY', async () => {
+  const requests: string[] = []
+  const client = {
+    subscribe: () => () => {},
+    request: async () => {
+      throw new Error('connection lost')
+    },
+    notify: async (command: { type: string }) => {
+      requests.push(command.type)
+    },
+  } as unknown as WakuClient
+  const terminal = new TerminalSession(client, 'terminal', 'task', '/work', {
+    output() {},
+    exit() {},
+    error() {},
+  })
+  await expect(terminal.open(80, 24)).rejects.toThrow('connection lost')
+  await expect(terminal.close()).rejects.toThrow('connection lost')
+  expect(requests).toEqual(['closeTerminal'])
+})
