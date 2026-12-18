@@ -34,6 +34,7 @@ export function GitPanel({
   const busy = useRef(false)
   const commitKey = `goddard.one.pending-commit:${JSON.stringify([daemon, cwd])}`
   const [message, setMessage] = useState('')
+  const [confirmAll, setConfirmAll] = useState(false)
   const [uncertain, setUncertain] = useState(() => {
     try {
       return localStorage.getItem(commitKey) !== null
@@ -42,8 +43,15 @@ export function GitPanel({
     }
   })
 
-  async function commit() {
-    if (busy.current || uncertain || !message.trim() || !snapshot?.staged.length) return
+  async function commit(includeUnstaged: boolean) {
+    if (busy.current || loading || uncertain || !message.trim() || !snapshot) return
+    if (
+      includeUnstaged
+        ? snapshot.staged.length || !snapshot.unstaged.length
+        : !snapshot.staged.length
+    )
+      return
+    setConfirmAll(false)
     try {
       localStorage.setItem(commitKey, 'pending')
     } catch {
@@ -60,7 +68,7 @@ export function GitPanel({
           type: 'commit',
           cwd,
           message: message.trim(),
-          include_unstaged: false,
+          include_unstaged: includeUnstaged,
           push: false,
         },
       })
@@ -231,11 +239,34 @@ export function GitPanel({
           />
           <button
             type="button"
-            disabled={pending || loading || uncertain || !snapshot.staged.length || !message.trim()}
-            onClick={() => void commit()}
+            disabled={
+              pending ||
+              loading ||
+              uncertain ||
+              (!snapshot.staged.length && !snapshot.unstaged.length) ||
+              !message.trim()
+            }
+            onClick={() => (snapshot.staged.length ? void commit(false) : setConfirmAll(true))}
           >
-            Commit staged changes
+            {snapshot.staged.length ? 'Commit staged changes' : 'Commit changes'}
           </button>
+          {confirmAll && (
+            <div
+              role="dialog"
+              aria-label="Commit all changes"
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') setConfirmAll(false)
+              }}
+            >
+              <p>Nothing is staged. Commit all changes, including untracked files?</p>
+              <button type="button" disabled={pending || loading} onClick={() => void commit(true)}>
+                Commit all changes
+              </button>
+              <button type="button" onClick={() => setConfirmAll(false)}>
+                Cancel
+              </button>
+            </div>
+          )}
         </div>
       )}
       {selection && (
