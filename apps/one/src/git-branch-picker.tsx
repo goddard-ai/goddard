@@ -27,6 +27,7 @@ export function GitBranchPicker({
   const [error, setError] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
   const [name, setName] = useState('')
+  const [resetBase, setResetBase] = useState<string | null>(null)
   const active = useRef(true)
   useEffect(() => {
     active.current = true
@@ -53,7 +54,7 @@ export function GitBranchPicker({
     }
   }, [client, cwd, revision])
 
-  async function checkout(branch: string, create = false) {
+  async function checkout(branch: string, create = false, reset = false) {
     branch = branch.trim()
     if (pending || disabled || !snapshot || !branch || branch === snapshot.current) return
     onPendingChange(true)
@@ -74,7 +75,9 @@ export function GitBranchPicker({
       const workspace = current.workspace
       if (
         workspace?.kind === 'worktree'
-          ? workspace.path !== cwd || !!workspace.adoptedBy || (!create && !current.turns.length)
+          ? workspace.path !== cwd ||
+            !!workspace.adoptedBy ||
+            (reset ? !!current.turns.length : !create && !current.turns.length)
           : (workspace != null && workspace.kind !== 'local') ||
             state.projects.find((project) => project.id === current.project_id)?.path !== cwd
       )
@@ -83,7 +86,9 @@ export function GitBranchPicker({
       attempted = true
       const response = await client.request({
         type: 'workspace',
-        operation: { type: 'checkoutBranch', cwd, branch, create },
+        operation: reset
+          ? { type: 'resetWorktree', path: cwd, base_ref: branch }
+          : { type: 'checkoutBranch', cwd, branch, create },
       })
       if (response.type !== 'workspace' || response.result.type !== 'branchChanged')
         throw new Error('Could not confirm the branch change.')
@@ -107,7 +112,9 @@ export function GitBranchPicker({
               id: current.id,
               edit: {
                 ...previous,
-                workspace: { ...workspace, branch: response.result.snapshot.current },
+                workspace: reset
+                  ? { ...workspace, branch: null, baseBranch: branch }
+                  : { ...workspace, branch: response.result.snapshot.current },
               },
             },
           },
@@ -117,6 +124,7 @@ export function GitBranchPicker({
       }
       setCreating(false)
       setName('')
+      setResetBase(null)
       onChanged()
     } catch (cause) {
       setError(
@@ -129,11 +137,9 @@ export function GitBranchPicker({
     }
   }
 
+  const selectingBase = task.workspace?.kind === 'worktree' && !task.turns.length
   const unavailable =
-    disabled ||
-    pending ||
-    ['connecting', 'working', 'waiting', 'background'].includes(task.status) ||
-    (task.workspace?.kind === 'worktree' && !task.turns.length)
+    disabled || pending || ['connecting', 'working', 'waiting', 'background'].includes(task.status)
   const creationUnavailable =
     disabled || pending || ['connecting', 'working', 'waiting', 'background'].includes(task.status)
   return (
@@ -142,9 +148,17 @@ export function GitBranchPicker({
         Branch{' '}
         <select
           aria-label="Branch"
-          value={snapshot?.current ?? ''}
+          value={
+            selectingBase
+              ? (snapshot?.current ??
+                (task.workspace?.kind === 'worktree' ? task.workspace.baseBranch : null) ??
+                '')
+              : (snapshot?.current ?? '')
+          }
           disabled={unavailable || !snapshot}
-          onChange={(event) => void checkout(event.target.value)}
+          onChange={(event) =>
+            selectingBase ? setResetBase(event.target.value) : void checkout(event.target.value)
+          }
         >
           {!snapshot?.current && (
             <option value="" disabled>
@@ -152,12 +166,40 @@ export function GitBranchPicker({
             </option>
           )}
           {snapshot?.branches.map((branch) => (
-            <option key={branch.name} value={branch.name} disabled={branch.checked_out_elsewhere}>
+            <option
+              key={branch.name}
+              value={branch.name}
+              disabled={!selectingBase && branch.checked_out_elsewhere}
+            >
               {branch.name}
             </option>
           ))}
         </select>
       </label>
+      {resetBase && (
+        <div
+          role="dialog"
+          aria-label="Change worktree base"
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') setResetBase(null)
+          }}
+        >
+          <p>
+            Change the worktree base to {resetBase}? This discards uncommitted changes in the
+            worktree.
+          </p>
+          <button
+            type="button"
+            disabled={unavailable}
+            onClick={() => void checkout(resetBase, false, true)}
+          >
+            Discard changes and change base
+          </button>
+          <button type="button" disabled={pending} onClick={() => setResetBase(null)}>
+            Cancel
+          </button>
+        </div>
+      )}
       {!creating ? (
         <button
           type="button"
