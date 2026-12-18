@@ -1,14 +1,33 @@
-import { atomPayloadContent, type AgentSession, type QueuedMessage } from '@waku/client'
+import {
+  atomPayloadContent,
+  attachmentPromptToken,
+  type AgentSession,
+  type QueuedMessage,
+} from '@waku/client'
 import type { createComposerDraftStore } from './composer-draft-store'
 
 export function canEditQueuedFollowUp(message: QueuedMessage): boolean {
-  return !message.attachments?.length || message.display_content != null
+  return legacyAttachmentText(message) !== null
 }
 
 export function queuedFollowUpEditText(message: QueuedMessage): string {
-  if (!canEditQueuedFollowUp(message))
+  const text = legacyAttachmentText(message)
+  if (text === null)
     throw new Error('This queued message cannot be safely restored to the composer.')
-  return atomPayloadContent(message.display_content ?? message.content, message.atoms)
+  return message.display_content == null && message.attachments?.length
+    ? text
+    : atomPayloadContent(text, message.atoms)
+}
+
+function legacyAttachmentText(message: QueuedMessage): string | null {
+  if (message.display_content != null) return message.display_content
+  if (!message.attachments?.length) return message.content
+  const suffix = message.attachments.map(attachmentPromptToken).join(' ')
+  if (message.content === suffix) return ''
+  if (!message.content.endsWith(` ${suffix}`)) return null
+  const text = message.content.slice(0, -suffix.length - 1)
+  // Sending trims the draft; only recover a suffix if re-sending preserves the prompt.
+  return text && text.trim() === text ? text : null
 }
 
 export async function restoreQueuedFollowUp(

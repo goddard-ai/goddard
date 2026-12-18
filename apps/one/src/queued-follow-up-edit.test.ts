@@ -102,9 +102,24 @@ test('editing still works when draft persistence is intentionally disabled', asy
   expect(removals).toBe(1)
 })
 
-test('legacy attachments without original display text remain protected', () => {
+test('legacy attachment suffixes restore without duplicating mentions on resend', () => {
   const message = {
-    content: 'review @file',
+    content: 'review @file @file [session "Other" (task_id: task-2)]',
+    display_content: null,
+    attachments: [
+      { path: '/work/file', mention: 'file', name: 'file', is_dir: false, is_image: false },
+      { path: '/work/file', mention: 'file', name: 'file', is_dir: false, is_image: false },
+      { path: '', mention: '', name: 'Other', is_dir: false, is_image: false, session_id: 'task-2' },
+    ],
+  } as unknown as QueuedMessage
+  expect(canEditQueuedFollowUp(message)).toBe(true)
+  expect(queuedFollowUpEditText(message)).toBe('review')
+  expect(queuedFollowUpEditText({ ...message, content: message.content.slice(7) })).toBe('')
+})
+
+test('legacy attachments with an unrecognized prompt remain protected', () => {
+  const message = {
+    content: 'review a file',
     display_content: null,
     attachments: [
       { path: '/work/file', mention: 'file', name: 'file', is_dir: false, is_image: false },
@@ -112,4 +127,5 @@ test('legacy attachments without original display text remain protected', () => 
   } as unknown as QueuedMessage
   expect(canEditQueuedFollowUp(message)).toBe(false)
   expect(() => queuedFollowUpEditText(message)).toThrow('cannot be safely restored')
+  expect(canEditQueuedFollowUp({ ...message, content: 'review  @file' })).toBe(false)
 })
