@@ -20,6 +20,8 @@ import { AlertDialog, ContextMenu, Input } from 'one/ui'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSnapshot } from 'onyxia/valtio'
 import { createTranscriptStore } from './transcript-store'
+import { applyTerminalShellEvent, type TerminalShellState } from './terminal-shell-state'
+import { TerminalActivity } from './terminal-activity'
 import { createDaemonConnection } from './daemon-connection'
 import { externalDaemonConfig } from './daemon-config'
 import { localWorkspaceExists, restoreMissingWorktree } from './worktree-restoration.macos'
@@ -432,6 +434,7 @@ export default function Home() {
       title: string
       error: string | null
       exited: boolean
+      shell: TerminalShellState
       owner?: string
       detached?: DetachedTerminalReason
     }>
@@ -1994,6 +1997,7 @@ export default function Home() {
       title: 'Terminal',
       error: null,
       exited: false,
+      shell: { workingDirectory: cwd, running: false, lastExit: null },
     }
     setTerminals((current) => [...current, terminal])
     setTerminalsExpanded(true)
@@ -2054,7 +2058,8 @@ export default function Home() {
   function createAnotherTerminal() {
     const selected = terminals.find((terminal) => terminal.id === selectedTerminalId)
     const home = NSURL.initString(FileManager.default.homeDirectoryForCurrentUser)?.path
-    const cwd = selected?.cwd ?? gitCwd ?? (daemonConfig.kind !== 'external' ? home : null)
+    const cwd =
+      selected?.shell.workingDirectory ?? gitCwd ?? (daemonConfig.kind !== 'external' ? home : null)
     if (!cwd) {
       if (connectedClient) void createHomeTerminal(connectedClient)
       return
@@ -2272,7 +2277,7 @@ export default function Home() {
                       <ContextMenu.Trigger>
                         <button
                           type="button"
-                          className="task-row"
+                          className={`task-row ${styles.terminalRow}`}
                           aria-current={
                             selectedTerminalId === terminal.id ||
                             (terminalPanelVisible &&
@@ -2288,7 +2293,11 @@ export default function Home() {
                             selectTerminal(terminal)
                           }}
                         >
-                          {terminal.title}
+                          <span className={styles.terminalRowTitle}>{terminal.title}</span>
+                          <TerminalActivity
+                            running={terminal.shell.running}
+                            lastExit={terminal.shell.lastExit}
+                          />
                         </button>
                       </ContextMenu.Trigger>
                       <ContextMenu.Popup className={styles.taskMenu}>
@@ -3204,7 +3213,8 @@ export default function Home() {
                   </button>
                 </div>
               ) : (
-                terminal.cwd.split('/').filter(Boolean).at(-1) || terminal.cwd
+                terminal.shell.workingDirectory.split('/').filter(Boolean).at(-1) ||
+                terminal.shell.workingDirectory
               )}
             </header>
             {terminal.detached && (
@@ -3243,11 +3253,25 @@ export default function Home() {
                   ),
                 )
               }
+              onShellEvent={(event) =>
+                setTerminals((current) =>
+                  current.map((item) =>
+                    item.id === terminal.id
+                      ? { ...item, shell: applyTerminalShellEvent(item.shell, event) }
+                      : item,
+                  ),
+                )
+              }
               onExit={() =>
                 setTerminals((current) =>
                   current.map((item) =>
                     item.id === terminal.id
-                      ? { ...item, exited: true, error: 'Terminal process exited.' }
+                      ? {
+                          ...item,
+                          exited: true,
+                          shell: { ...item.shell, running: false },
+                          error: 'Terminal process exited.',
+                        }
                       : item,
                   ),
                 )

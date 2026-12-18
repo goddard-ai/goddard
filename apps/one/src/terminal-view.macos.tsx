@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from 'react'
 import { TerminalBridge } from './terminal-bridge'
 import { readMacDesktopPreferences } from './composer-preferences.macos'
 import { terminalHtmlWithFont } from './terminal-font'
+import type { TerminalTitleEvent } from './terminal-title'
 
 /** An isolated native WebKit surface for the local terminal renderer. */
 export function TerminalView({
@@ -17,6 +18,7 @@ export function TerminalView({
   active,
   focusRequest,
   onTitle,
+  onShellEvent,
   onExit,
   onError,
   onShortcut,
@@ -30,6 +32,7 @@ export function TerminalView({
   active: boolean
   focusRequest: number
   onTitle: (title: string) => void
+  onShellEvent: (event: Exclude<TerminalTitleEvent, { type: 'title' }>) => void
   onExit: () => void
   onError: (message: string) => void
   onShortcut: (shortcut: 'close' | 'cycle' | 'focus') => void
@@ -40,8 +43,24 @@ export function TerminalView({
   const started = useRef(false)
   const latestClient = useRef(client)
   latestClient.current = client
-  const callbacks = useRef({ onTitle, onExit, onError, onShortcut, onFocusChange, onDisposed })
-  callbacks.current = { onTitle, onExit, onError, onShortcut, onFocusChange, onDisposed }
+  const callbacks = useRef({
+    onTitle,
+    onShellEvent,
+    onExit,
+    onError,
+    onShortcut,
+    onFocusChange,
+    onDisposed,
+  })
+  callbacks.current = {
+    onTitle,
+    onShellEvent,
+    onExit,
+    onError,
+    onShortcut,
+    onFocusChange,
+    onDisposed,
+  }
 
   useEffect(() => {
     if (!view || !active) return
@@ -89,6 +108,7 @@ export function TerminalView({
             await webview.evaluateJavaScript(`window.terminalWrite(${JSON.stringify(base64)})`)
           },
           title: (title) => callbacks.current.onTitle(title),
+          shellEvent: (event) => callbacks.current.onShellEvent(event),
           exit: () => callbacks.current.onExit(),
           error: (message) => callbacks.current.onError(message),
           shortcut: (shortcut) => callbacks.current.onShortcut(shortcut),

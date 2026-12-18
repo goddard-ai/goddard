@@ -105,20 +105,23 @@ test('terminal output reports titles while forwarding the original bytes', async
   } as unknown as WakuClient
   const titles: string[] = []
   const forwarded: string[] = []
+  const shellEvents: string[] = []
   const bridge = new TerminalBridge(client, 'terminal', undefined, '/work', {
     write: async (data) => {
       forwarded.push(atob(data))
     },
     title: (title) => titles.push(title),
+    shellEvent: (event) => shellEvents.push(event.type),
     exit() {},
     error() {},
   })
   bridge.receive({ type: 'ready', cols: 80, rows: 24 })
   await new Promise((resolve) => setTimeout(resolve, 0))
-  for (const data of ['before\x1b]2;Build', 'ing\x07after'])
+  for (const data of ['before\x1b]2;Build', 'ing\x07after\x1b]2;goddard-shell:begin\x07'])
     output({ event: { kind: 'terminalOutput', payload: { data: btoa(data) } } })
   await new Promise((resolve) => setTimeout(resolve, 0))
   expect(titles).toEqual(['Building'])
-  expect(forwarded.join('')).toBe('before\x1b]2;Building\x07after')
+  expect(shellEvents).toEqual(['begin'])
+  expect(forwarded.join('')).toBe('before\x1b]2;Building\x07after\x1b]2;goddard-shell:begin\x07')
   await bridge.close()
 })

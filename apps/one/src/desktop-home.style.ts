@@ -21,6 +21,8 @@ export default {
     width: '100%',
   }),
   terminalGroupHeader: css({ display: 'flex', alignItems: 'center' }),
+  terminalRow: css({ display: 'flex', alignItems: 'center', gap: '6px' }),
+  terminalRowTitle: css({ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }),
   terminalCompose: css({
     display: 'flex',
     alignItems: 'center',

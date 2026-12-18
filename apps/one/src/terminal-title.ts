@@ -3,6 +3,7 @@ export type TerminalTitleEvent =
   | { type: 'cwd'; path: string }
   | { type: 'begin' }
   | { type: 'end'; code: number }
+  | { type: 'command-exit'; code: number }
 
 /** Read OSC title reports across PTY chunks without changing the rendered byte stream. */
 export class TerminalTitleParser {
@@ -63,11 +64,11 @@ export class TerminalTitleParser {
     if (shell === 'begin') return this.emit({ type: 'begin' })
     if (shell?.startsWith('cwd:') && shell.length > 4)
       return this.emit({ type: 'cwd', path: shell.slice(4) })
-    const ended = /^(?:goddard|waku)-(?:shell:end|command-exit):\s*([+-]?\d+)\s*$/.exec(value)
+    const ended = /^(?:goddard|waku)-(shell:end|command-exit):\s*([+-]?\d+)\s*$/.exec(value)
     if (ended) {
-      const code = Number(ended[1])
+      const code = Number(ended[2])
       if (Number.isInteger(code) && code >= -2147483648 && code <= 2147483647)
-        return this.emit({ type: 'end', code })
+        return this.emit({ type: ended[1] === 'command-exit' ? 'command-exit' : 'end', code })
     }
     this.emit({ type: 'title', title: value })
   }

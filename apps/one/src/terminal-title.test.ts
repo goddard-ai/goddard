@@ -16,7 +16,7 @@ test('reads UTF-8 titles and shell reports across arbitrary PTY chunk boundaries
     { type: 'begin' },
     { type: 'cwd', path: '/tmp/a b' },
     { type: 'end', code: 127 },
-    { type: 'end', code: 0 },
+    { type: 'command-exit', code: 0 },
   ])
 })
 
