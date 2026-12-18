@@ -43,6 +43,14 @@ export function GitPanel({
     }
   }, [])
   const commitKey = `goddard.one.pending-commit:${JSON.stringify([daemon, cwd])}`
+  const syncKey = `goddard.one.pending-sync:${JSON.stringify([daemon, cwd])}`
+  const [syncState, setSyncState] = useState(() => {
+    try {
+      return localStorage.getItem(syncKey)
+    } catch {
+      return 'unknown'
+    }
+  })
   const [message, setMessage] = useState('')
   const [confirmAll, setConfirmAll] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
@@ -109,11 +117,85 @@ export function GitPanel({
     }
   }
 
+  async function sync() {
+    if (
+      busy.current ||
+      loading ||
+      uncertain ||
+      syncState ||
+      !snapshot?.upstream ||
+      snapshot.upstream.behind <= 0
+    )
+      return
+    try {
+      localStorage.setItem(syncKey, 'pending')
+    } catch {
+      setActionError('Could not save sync state.')
+      return
+    }
+    setSyncState('pending')
+    busy.current = true
+    setPending(true)
+    setActionError(null)
+    setNotice(null)
+    try {
+      const response = await client.request({
+        type: 'workspace',
+        operation: { type: 'pullUpstream', cwd, strategy: 'rebase' },
+      })
+      if (response.type !== 'workspace' || response.result.type !== 'pull')
+        throw new Error('The daemon did not confirm the sync.')
+      const outcome = response.result.outcome
+      if (typeof outcome === 'object' && 'conflict' in outcome) {
+        const detail = `Conflict during ${outcome.conflict.in_progress}${outcome.conflict.files.length ? ': ' + outcome.conflict.files.join(', ') : '.'}`
+        localStorage.setItem(syncKey, detail)
+        setSyncState(detail)
+      } else {
+        localStorage.removeItem(syncKey)
+        setSyncState(null)
+        setNotice('Sync completed.')
+      }
+    } catch (cause) {
+      setActionError(
+        `${cause instanceof Error ? cause.message : 'Could not confirm sync.'} Check the checkout before continuing.`,
+      )
+    } finally {
+      busy.current = false
+      setPending(false)
+      setRevision((value) => value + 1)
+    }
+  }
+
+  async function abortSync() {
+    if (busy.current || !syncState) return
+    busy.current = true
+    setPending(true)
+    setActionError(null)
+    try {
+      const response = await client.request({
+        type: 'workspace',
+        operation: { type: 'abortSync', cwd },
+      })
+      if (response.type !== 'workspace' || response.result.type !== 'ack')
+        throw new Error('The daemon did not confirm that sync was aborted.')
+      localStorage.removeItem(syncKey)
+      setSyncState(null)
+      setNotice('Sync aborted.')
+    } catch (cause) {
+      setActionError(cause instanceof Error ? cause.message : 'Could not abort sync.')
+    } finally {
+      busy.current = false
+      setPending(false)
+      setRevision((value) => value + 1)
+    }
+  }
+
   async function push() {
     if (
       busy.current ||
       loading ||
       uncertain ||
+      syncState ||
       !snapshot?.can_push ||
       snapshot.staged.length ||
       snapshot.unstaged.length ||
@@ -145,6 +227,7 @@ export function GitPanel({
       busy.current ||
       loading ||
       uncertain ||
+      syncState ||
       !commitMessage.trim() ||
       !snapshot ||
       !mounted.current
@@ -199,7 +282,7 @@ export function GitPanel({
   }
 
   function submitCommit() {
-    if (pending || loading || uncertain || confirmAll || !snapshot) return
+    if (pending || loading || uncertain || syncState || confirmAll || !snapshot) return
     if (snapshot.staged.length) void commitWithMessage(false)
     else if (snapshot.unstaged.length) setConfirmAll(true)
   }
@@ -320,11 +403,46 @@ export function GitPanel({
       {error && <p role="alert">{error}</p>}
       {actionError && <p role="alert">{actionError}</p>}
       {notice && <p role="status">{notice}</p>}
+      {syncState && (
+        <div role="alert">
+          <p>
+            {syncState === 'pending' || syncState === 'unknown'
+              ? 'Sync may be incomplete. Check the checkout before continuing.'
+              : syncState}
+          </p>
+          <button type="button" disabled={pending} onClick={() => void abortSync()}>
+            Abort sync
+          </button>
+          <button
+            type="button"
+            disabled={pending}
+            onClick={() => {
+              try {
+                localStorage.removeItem(syncKey)
+                setSyncState(null)
+              } catch {
+                setActionError('Could not update sync state.')
+              }
+            }}
+          >
+            I resolved the sync
+          </button>
+        </div>
+      )}
       {snapshot?.upstream && (
         <p>
           {snapshot.upstream.name} · {snapshot.upstream.ahead} ahead · {snapshot.upstream.behind}{' '}
           behind
         </p>
+      )}
+      {snapshot?.upstream && snapshot.upstream.behind > 0 && (
+        <button
+          type="button"
+          disabled={pending || loading || uncertain || !!syncState}
+          onClick={() => void sync()}
+        >
+          Sync
+        </button>
       )}
       {uncertain && (
         <div role="alert">
@@ -405,6 +523,7 @@ export function GitPanel({
               pending ||
               loading ||
               uncertain ||
+              !!syncState ||
               Boolean(message.trim()) ||
               (!snapshot.staged.length && !snapshot.unstaged.length)
             }
@@ -419,6 +538,7 @@ export function GitPanel({
                 pending ||
                 loading ||
                 uncertain ||
+                !!syncState ||
                 !!snapshot.staged.length ||
                 !!snapshot.unstaged.length ||
                 (snapshot.upstream?.behind ?? 0) > 0
@@ -434,6 +554,7 @@ export function GitPanel({
               pending ||
               loading ||
               uncertain ||
+              !!syncState ||
               (!snapshot.staged.length && !snapshot.unstaged.length)
             }
             onClick={submitCommit}
