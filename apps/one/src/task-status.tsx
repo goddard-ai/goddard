@@ -1,23 +1,36 @@
 import type { SessionStatus } from '@waku/client'
 import styles from './task-status.style'
 
-export function taskStatusLabel(status: SessionStatus, unread: boolean, landed = false): string {
+export function taskStatusLabel(
+  status: SessionStatus,
+  unread: boolean,
+  landed = false,
+  landConflict = false,
+): string {
   if (status === 'connecting') return 'Connecting'
   if (status === 'working') return 'Working'
   if (status === 'waiting') return 'Waiting for input'
   if (status === 'background') return 'Working in background'
   if (status === 'failed') return 'Failed'
-  return unread ? 'Unread reply' : landed ? 'Landed' : ''
+  return landConflict
+    ? 'Landing stopped on rebase conflicts'
+    : unread
+      ? 'Unread reply'
+      : landed
+        ? 'Landed'
+        : ''
 }
 
 export function TaskStatus({
   status,
   unread,
   landed = false,
+  landConflict = false,
 }: {
   status: SessionStatus
   unread: boolean
   landed?: boolean
+  landConflict?: boolean
 }) {
   const common = {
     width: 12,
@@ -54,8 +67,8 @@ export function TaskStatus({
           <path d="m6 6 12 12M18 6 6 18" />
         </svg>
       )}
-      {status === 'idle' && unread && <span className={styles.unread} />}
-      {status === 'idle' && !unread && landed && (
+      {status === 'idle' && unread && !landConflict && <span className={styles.unread} />}
+      {status === 'idle' && (landConflict || (!unread && landed)) && (
         <svg {...common} className={styles.landed}>
           <path d="M20 6 9 17l-5-5" />
         </svg>
