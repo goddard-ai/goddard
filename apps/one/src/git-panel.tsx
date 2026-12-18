@@ -3,6 +3,7 @@ import { TextArea } from 'one/ui'
 import { useEffect, useRef, useState } from 'react'
 import styles from './git-panel.style'
 import { GitHistory } from './git-history'
+import { GitFileDiff } from './git-file-diff'
 
 type Snapshot = Extract<Awaited<ReturnType<WakuClient['request']>>, { type: 'workspace' }>['result']
 type GitSnapshot = Extract<Snapshot, { type: 'gitPanel' }>['snapshot']
@@ -433,7 +434,11 @@ export function GitPanel({
           {patch === null ? (
             !error && <p role="status">Loading diff…</p>
           ) : (
-            <pre className={styles.patch}>{patch || 'No text diff available.'}</pre>
+            <GitFileDiff
+              key={`${selection.path}:${selection.staged}`}
+              path={selection.path}
+              patch={patch}
+            />
           )}
         </section>
       )}
