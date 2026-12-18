@@ -1,4 +1,5 @@
 import { FileManager, NSURL, ProcessInfo } from 'one/macos/Foundation'
+import { terminalFont } from './terminal-font'
 
 /** Read existing desktop preferences without changing their settings file. */
 export function readMacDesktopPreferences(): {
@@ -11,6 +12,7 @@ export function readMacDesktopPreferences(): {
   codeFontFamily: string | null
   uiFontSize: number
   codeFontSize: number
+  terminalFontSize: number
   notifyTurnFinished: boolean
   notifyWaitingInput: boolean
   completionSoundEnabled: boolean
@@ -33,6 +35,7 @@ export function readMacDesktopPreferences(): {
     codeFontFamily: null,
     uiFontSize: 14,
     codeFontSize: 13,
+    terminalFontSize: 13,
     notifyTurnFinished: true,
     notifyWaitingInput: true,
     completionSoundEnabled: false,
@@ -68,6 +71,7 @@ export function readMacDesktopPreferences(): {
       code_font_family?: unknown
       ui_font_size?: unknown
       code_font_size?: unknown
+      terminal_font_size?: unknown
       notify_turn_finished?: unknown
       notify_waiting_input?: unknown
       completion_sound_enabled?: unknown
@@ -103,6 +107,7 @@ export function readMacDesktopPreferences(): {
       themeMode,
       uiFontSize: fontSize(value.ui_font_size, 14),
       codeFontSize: fontSize(value.code_font_size, 13),
+      terminalFontSize: terminalFont(value).size,
       notifyTurnFinished: value.notify_turn_finished !== false,
       notifyWaitingInput: value.notify_waiting_input !== false,
       completionSoundEnabled: value.completion_sound_enabled === true,

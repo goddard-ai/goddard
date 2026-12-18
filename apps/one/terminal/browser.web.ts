@@ -10,6 +10,7 @@ declare global {
     terminalFocus?: () => void
     terminalReset?: () => void
     terminalWasm: string
+    terminalFont?: { family: string | null; size: number }
   }
 }
 
@@ -60,6 +61,13 @@ void (async () => {
       },
       onTitle: (title) => send({ type: 'title', title }),
     })
+    if (window.terminalFont) {
+      const { family, size } = window.terminalFont
+      container.style.setProperty('--term-font-size', `${size}px`)
+      container.style.setProperty('--term-row-height', `${(size * 18) / 12.5}px`)
+      if (family)
+        container.style.setProperty('--term-font-family', `${JSON.stringify(family)}, monospace`)
+    }
     await terminal.init()
     window.terminalFocus = () => terminal.focus()
     window.terminalReset = () => terminal.write('\x1bc')

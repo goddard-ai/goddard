@@ -5,6 +5,8 @@ import { NSApplication, type NSResponder } from 'one/macos/AppKit'
 import { WKWebView, WKWebViewConfiguration } from 'one/macos/WebKit'
 import { useEffect, useRef, useState } from 'react'
 import { TerminalBridge } from './terminal-bridge'
+import { readMacDesktopPreferences } from './composer-preferences.macos'
+import { terminalHtmlWithFont } from './terminal-font'
 
 /** An isolated native WebKit surface for the local terminal renderer. */
 export function TerminalView({
@@ -124,7 +126,12 @@ export function TerminalView({
         return
       }
       setView(webview)
-      await webview.loadHTMLString(new TextDecoder().decode(data), null)
+      const preferences = readMacDesktopPreferences()
+      const html = terminalHtmlWithFont(new TextDecoder().decode(data), {
+        family: preferences.codeFontFamily,
+        size: preferences.terminalFontSize,
+      })
+      await webview.loadHTMLString(html, null)
     })().catch((cause) => {
       if (!disposed)
         callbacks.current.onError(
