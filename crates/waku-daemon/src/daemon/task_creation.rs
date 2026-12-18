@@ -122,8 +122,9 @@ impl WakuBackend {
         {
             bail!("worktree sessions require a base branch");
         }
-        let project = dunce::canonicalize(&project)
-            .with_context(|| format!("project path {} does not exist", project.display()))?;
+        let requested = project;
+        let project = dunce::canonicalize(&requested)
+            .with_context(|| format!("project path {} does not exist", requested.display()))?;
         let resolved = self.resolve_agent_task_selection(
             sender,
             &selection,
@@ -131,7 +132,7 @@ impl WakuBackend {
             &prompt,
             employee.is_some(),
         )?;
-        let (project_id, project_path) = self.register_agent_project(&project)?;
+        let (project_id, project_path) = self.register_agent_project(&requested, &project)?;
         let mut session = AgentSession::new(project_id, resolved.provider);
         if let Some(title) = selection.title.as_deref() {
             session.set_title(title);
@@ -284,18 +285,17 @@ impl WakuBackend {
         Ok(())
     }
 
-    /// The project row an agent task runs in — an existing project resolves
-    /// by its canonical path; an unknown path registers only as a primary
-    /// checkout (linked worktrees can never be projects).
-    pub(super) fn register_agent_project(&self, project: &Path) -> anyhow::Result<(Uuid, PathBuf)> {
+    /// Keep the requested spelling so a registered symlink can be selected explicitly.
+    pub(super) fn register_agent_project(
+        &self,
+        requested: &Path,
+        project: &Path,
+    ) -> anyhow::Result<(Uuid, PathBuf)> {
         let mut state = self.task_state.lock();
-        match state
-            .projects
-            .iter()
-            .find(|existing| dunce::canonicalize(&existing.path).is_ok_and(|path| path == project))
-            .map(|existing| (existing.id, existing.path.clone()))
-        {
-            Some(found) => Ok(found),
+        match agent_project_match(&state.projects, requested, project, |path| {
+            dunce::canonicalize(path).is_ok_and(|resolved| resolved == project)
+        })? {
+            Some(found) => Ok((found.id, found.path.clone())),
             None => {
                 if crate::worktree::is_linked_worktree(project) {
                     bail!(
@@ -741,4 +741,72 @@ fn project_memory_block(digest: Option<&str>, granted_buckets: usize) -> String 
     }
     block.push_str("\n</project-memory>");
     block
+}
+
+/// A chat workspace can symlink to a checkout. Following that link must
+/// never give an ordinary project request the chat's search scope.
+fn agent_project_match<'a>(
+    projects: &'a [Project],
+    requested: &Path,
+    canonical: &Path,
+    resolves_to_checkout: impl Fn(&Path) -> bool,
+) -> anyhow::Result<Option<&'a Project>> {
+    if let Some(exact) = projects.iter().find(|p| p.path == requested) {
+        return Ok(Some(exact));
+    }
+    if let Some(checkout) = projects.iter().find(|p| p.path == canonical) {
+        return Ok(Some(checkout));
+    }
+    let mut aliases = projects
+        .iter()
+        .filter(|p| !p.is_projectless() && resolves_to_checkout(&p.path));
+    let first = aliases.next();
+    if aliases.next().is_some() {
+        bail!(
+            "multiple projects resolve to {}; specify a registered project path",
+            canonical.display()
+        );
+    }
+    Ok(first)
+}
+
+#[test]
+fn agent_project_match_keeps_chat_aliases_out_of_checkout_scope() {
+    let chat = waku_protocol::projectless::workspace_root()
+        .unwrap()
+        .join("new-chat");
+    let checkout = Path::new("/dev/listcoral");
+    let alias = Path::new("/dev/atomlist");
+    let mut rows = [chat.clone(), alias.to_owned(), checkout.to_owned()].map(Project::from_path);
+    // All three catalog paths resolve to the same checkout.
+    for _ in 0..rows.len() {
+        for requested in [checkout, alias, chat.as_path()] {
+            let found = agent_project_match(&rows, requested, checkout, |_| true)
+                .unwrap()
+                .unwrap();
+            assert_eq!(found.path, requested);
+        }
+        rows.rotate_left(1);
+    }
+    assert!(
+        agent_project_match(&rows[..1], checkout, checkout, |_| true)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        agent_project_match(&rows[..2], checkout, checkout, |_| true)
+            .unwrap()
+            .unwrap()
+            .path,
+        alias
+    );
+    let other = Path::new("/dev/other");
+    assert_eq!(
+        agent_project_match(&rows, other, checkout, |_| true)
+            .unwrap()
+            .unwrap()
+            .path,
+        checkout
+    );
+    assert!(agent_project_match(&rows, other, other, |_| true).is_err());
 }

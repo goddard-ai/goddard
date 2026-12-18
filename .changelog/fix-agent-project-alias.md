@@ -1,0 +1,1 @@
+- Fixed tasks created with `goddard-agent create` appearing under Chat when a chat workspace linked to the requested project.

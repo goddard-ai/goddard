@@ -9401,7 +9401,10 @@ fn boss_summon_rejects_unadoptable_worktrees() {
     let mut live_session = AgentSession::new(
         fixture
             .backend
-            .register_agent_project(&dunce::canonicalize(&fixture.project).unwrap())
+            .register_agent_project(
+                &fixture.project,
+                &dunce::canonicalize(&fixture.project).unwrap(),
+            )
             .unwrap()
             .0,
         ProviderKind::Codex,

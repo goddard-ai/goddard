@@ -1002,7 +1002,7 @@ impl WakuBackend {
             None => {
                 let project = dunce::canonicalize(Path::new(&ticket.project))
                     .with_context(|| format!("project path {} does not exist", ticket.project))?;
-                self.register_agent_project(&project)?
+                self.register_agent_project(&project, &project)?
             }
         };
         let (workspace, adopted_from) = match ticket.workspace.unwrap_or_default() {
@@ -1954,7 +1954,7 @@ impl WakuBackend {
             None => {
                 let project = dunce::canonicalize(Path::new(&ticket.project))
                     .with_context(|| format!("project path {} does not exist", ticket.project))?;
-                self.register_agent_project(&project)?.0
+                self.register_agent_project(&project, &project)?.0
             }
         };
         let mut session = AgentSession::new(project_id, resolved.provider);
