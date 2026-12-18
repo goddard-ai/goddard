@@ -15,6 +15,11 @@ const forkProviders = new Set<ProviderKind>([
   'pi',
 ])
 
+/** Both turn-aware provider operations share this capability list in the daemon. */
+export function supportsConversationHistoryEditing(provider: ProviderKind): boolean {
+  return forkProviders.has(provider)
+}
+
 export function forkableTurns(
   task: AgentSession,
   header: AgentSession | null,
@@ -26,7 +31,7 @@ export function forkableTurns(
     header.id !== task.id ||
     task.archived_at != null ||
     (task.status !== 'idle' && task.status !== 'failed') ||
-    !forkProviders.has(task.provider) ||
+    !supportsConversationHistoryEditing(task.provider) ||
     header.provider !== task.provider ||
     !header.provider_cursor ||
     header.provider_cursor.provider !== task.provider
