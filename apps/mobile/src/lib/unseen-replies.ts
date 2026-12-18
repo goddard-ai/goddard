@@ -8,18 +8,25 @@ import {
 
 const STORAGE_KEY = 'waku.mobile.unseen-replies.v1';
 
-export const DEFAULT_TASK_READ_DELAY_SECONDS = 0;
+export type TaskReadDelaySeconds = 0 | 1.5 | 3 | 8;
 
-export async function loadTaskReadDelay(): Promise<number> {
+export async function loadTaskReadDelay(): Promise<TaskReadDelaySeconds> {
   await hydratePersistentStorage();
   const stored = persistentStorageSync()?.getItem(TASK_READ_DELAY_KEY);
-  const seconds = stored == null ? NaN : Number(stored);
-  return Number.isInteger(seconds) && seconds >= 0 && seconds <= 15
-    ? seconds
-    : DEFAULT_TASK_READ_DELAY_SECONDS;
+  switch (Number(stored)) {
+    case 1.5:
+      return 1.5;
+    case 3:
+    case 4:
+      return 3;
+    case 8:
+      return 8;
+    default:
+      return 0;
+  }
 }
 
-export function saveTaskReadDelay(seconds: number): void {
+export function saveTaskReadDelay(seconds: TaskReadDelaySeconds): void {
   persistentStorageSync()?.setItem(TASK_READ_DELAY_KEY, String(seconds));
 }
 

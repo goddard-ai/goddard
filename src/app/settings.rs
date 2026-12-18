@@ -2242,13 +2242,15 @@ impl Waku {
                 search,
             ),
             {
-                let delay = self.state.task_read_delay_seconds;
-                let label = |seconds: u32| {
-                    if seconds == 0 {
-                        tr!("settings.task_read_delay_immediate")
-                    } else {
-                        tr!("settings.task_read_delay_seconds", count = seconds)
-                    }
+                let delay = self.state.task_read_delay;
+                let label = |choice: TaskReadDelay| match choice {
+                    TaskReadDelay::Immediately => tr!("settings.task_read_delay_immediate"),
+                    TaskReadDelay::Short => tr!("settings.task_read_delay_short"),
+                    TaskReadDelay::Long => tr!("settings.task_read_delay_long"),
+                    _ => tr!(
+                        "settings.task_read_delay_seconds",
+                        count = choice.duration().as_secs()
+                    ),
                 };
                 let weak = cx.entity().downgrade();
                 let handle = self.menu_handle("task-read-delay", cx);
@@ -2261,20 +2263,27 @@ impl Waku {
                     &handle,
                     MenuAlign::BelowRight,
                     move |_| {
-                        [0, 2, 4, 8, 15]
-                            .into_iter()
-                            .map(|seconds| {
-                                let weak = weak.clone();
-                                MenuItem::new(label(seconds), move |_, cx| {
-                                    let _ = weak.update(cx, |this, cx| {
-                                        this.state.task_read_delay_seconds = seconds;
-                                        this.save();
-                                        cx.notify();
-                                    });
-                                })
-                                .selected(seconds == delay)
+                        [
+                            TaskReadDelay::Immediately,
+                            TaskReadDelay::Short,
+                            TaskReadDelay::TwoSeconds,
+                            TaskReadDelay::Long,
+                            TaskReadDelay::EightSeconds,
+                            TaskReadDelay::FifteenSeconds,
+                        ]
+                        .into_iter()
+                        .map(|choice| {
+                            let weak = weak.clone();
+                            MenuItem::new(label(choice), move |_, cx| {
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.state.task_read_delay = choice;
+                                    this.save();
+                                    cx.notify();
+                                });
                             })
-                            .collect()
+                            .selected(choice == delay)
+                        })
+                        .collect()
                     },
                 );
                 setting_card(

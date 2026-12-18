@@ -41,6 +41,7 @@ import {
   useScreenHeaderInset,
   type HeaderActionSpec,
 } from '@/components/screen-header';
+import { Sheet, SheetRow } from '@/components/sheet';
 import {
   TaskSurfaceSheet,
   type TaskSurface,
@@ -66,7 +67,19 @@ import {
   forkableTurnIds,
   rewindableTurnIds,
 } from '@/lib/session-presentation';
-import { loadTaskReadDelay, markSessionRepliesSeen, saveTaskReadDelay } from '@/lib/unseen-replies';
+import {
+  loadTaskReadDelay,
+  markSessionRepliesSeen,
+  saveTaskReadDelay,
+  type TaskReadDelaySeconds,
+} from '@/lib/unseen-replies';
+
+const TASK_READ_DELAY_OPTIONS = [
+  { seconds: 0, label: 'Immediately' },
+  { seconds: 1.5, label: 'Short (1.5 seconds)' },
+  { seconds: 3, label: 'Long (3 seconds)' },
+  { seconds: 8, label: '8 seconds' },
+] as const;
 
 const SURFACE_MENU_COMMANDS = [
   { id: 'terminal', title: 'Terminal', symbol: 'terminal' },
@@ -137,6 +150,7 @@ export function SessionView({
   const [taskSurface, setTaskSurface] = useState<TaskSurface | null>(null);
   const [taskSurfaceOpen, setTaskSurfaceOpen] = useState(false);
   const [modelSheetOpen, setModelSheetOpen] = useState(false);
+  const [readDelaySelection, setReadDelaySelection] = useState<TaskReadDelaySeconds | null>(null);
   const [renaming, setRenaming] = useState(false);
   const [turnRefs, setTurnRefs] = useState<ReadonlySet<number> | null>(null);
   const [findOpen, setFindOpen] = useState(false);
@@ -162,7 +176,7 @@ export function SessionView({
   }, [daemon.phase, runtime.attachSession, session?.id, running]);
 
   const daemonAddress = daemon.activeProfile?.address;
-  const [taskReadDelay, setTaskReadDelay] = useState<number>();
+  const [readDelayRevision, setReadDelayRevision] = useState(0);
   const visibleSessionId = session?.id === mountedTranscriptSessionId ? session?.id : undefined;
   const readVisitReady = useRef(false);
   useFocusEffect(useCallback(() => {
@@ -175,7 +189,7 @@ export function SessionView({
       readVisitReady.current = false;
       const generation = ++visit;
       if (state !== 'active') return;
-      const seconds = taskReadDelay ?? await loadTaskReadDelay();
+      const seconds = await loadTaskReadDelay();
       if (stopped || generation !== visit) return;
       const markRead = () => {
         const current = sessionRef.current;
@@ -194,7 +208,7 @@ export function SessionView({
       readVisitReady.current = false;
       subscription.remove();
     };
-  }, [daemonAddress, taskReadDelay, visibleSessionId]));
+  }, [daemonAddress, readDelayRevision, visibleSessionId]));
 
   useEffect(() => {
     if (readVisitReady.current && daemonAddress && session?.id === visibleSessionId && session) {
@@ -208,6 +222,7 @@ export function SessionView({
     setTaskSurfaceOpen(false);
     setTaskSurface(null);
     setModelSheetOpen(false);
+    setReadDelaySelection(null);
     setFindOpen(false);
     setFindQuery('');
     setFindIndex(0);
@@ -358,18 +373,7 @@ export function SessionView({
       } else if (command === 'rollback') {
         confirmRollback();
       } else if (command === 'read-delay') {
-        Alert.alert(
-          'Task read delay',
-          'Choose how long to view a task before it is marked read.',
-          [0, 4, 8].map((seconds) => ({
-            text: seconds === 0 ? 'Immediately' : `${seconds} seconds`,
-            onPress: () => {
-              void loadTaskReadDelay().then(() => saveTaskReadDelay(seconds));
-              setTaskReadDelay(seconds);
-            },
-          })),
-          { cancelable: true },
-        );
+        void loadTaskReadDelay().then(setReadDelaySelection);
       } else if (command === 'reload') {
         void queryRef.current.refetch();
       } else if (command === 'delete') {
@@ -805,6 +809,23 @@ export function SessionView({
           visible={modelSheetOpen}
         />
       )}
+      <Sheet
+        onDismiss={() => setReadDelaySelection(null)}
+        title="Task read delay"
+        visible={readDelaySelection !== null}>
+        {TASK_READ_DELAY_OPTIONS.map(({ seconds, label }) => (
+          <SheetRow
+            key={seconds}
+            label={label}
+            onPress={() => {
+              saveTaskReadDelay(seconds);
+              setReadDelayRevision((revision) => revision + 1);
+              setReadDelaySelection(null);
+            }}
+            selected={readDelaySelection === seconds}
+          />
+        ))}
+      </Sheet>
       {session && (
         <RenameDialog
           initialValue={displaySessionTitle(session)}

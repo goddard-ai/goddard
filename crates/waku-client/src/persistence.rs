@@ -14,6 +14,7 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
@@ -1374,18 +1375,61 @@ impl GitHubFeatures {
     }
 }
 
-const DEFAULT_TASK_READ_DELAY_SECONDS: u32 = 0;
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskReadDelay {
+    #[default]
+    Immediately,
+    Short,
+    TwoSeconds,
+    Long,
+    EightSeconds,
+    FifteenSeconds,
+}
 
-fn default_task_read_delay_seconds() -> u32 {
-    DEFAULT_TASK_READ_DELAY_SECONDS
+impl TaskReadDelay {
+    pub fn duration(self) -> Duration {
+        match self {
+            Self::Immediately => Duration::ZERO,
+            Self::Short => Duration::from_millis(1500),
+            Self::TwoSeconds => Duration::from_secs(2),
+            Self::Long => Duration::from_secs(3),
+            Self::EightSeconds => Duration::from_secs(8),
+            Self::FifteenSeconds => Duration::from_secs(15),
+        }
+    }
+}
+
+fn deserialize_task_read_delay<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<TaskReadDelay, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum SavedDelay {
+        Choice(TaskReadDelay),
+        Seconds(u32),
+    }
+
+    Ok(match SavedDelay::deserialize(deserializer)? {
+        SavedDelay::Choice(choice) => choice,
+        SavedDelay::Seconds(2) => TaskReadDelay::TwoSeconds,
+        SavedDelay::Seconds(4) => TaskReadDelay::Long,
+        SavedDelay::Seconds(8) => TaskReadDelay::EightSeconds,
+        SavedDelay::Seconds(15) => TaskReadDelay::FifteenSeconds,
+        SavedDelay::Seconds(_) => TaskReadDelay::Immediately,
+    })
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub struct AppSettings {
     pub analytics_enabled: bool,
-    #[serde(default = "default_task_read_delay_seconds")]
-    pub task_read_delay_seconds: u32,
+    #[serde(
+        default,
+        alias = "task_read_delay_seconds",
+        deserialize_with = "deserialize_task_read_delay"
+    )]
+    pub task_read_delay: TaskReadDelay,
     pub favorite_models: Vec<FavoriteModel>,
     /// Auto routing occupies this slot in the combined favorite order.
     #[serde(default)]
@@ -1760,7 +1804,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             analytics_enabled: default_analytics_enabled(),
-            task_read_delay_seconds: default_task_read_delay_seconds(),
+            task_read_delay: TaskReadDelay::default(),
             favorite_models: Vec::new(),
             auto_favorite_position: None,
             auto_favorite_eligible: false,
@@ -2232,8 +2276,12 @@ pub struct PersistedState {
     pub analytics_id: Uuid,
     #[serde(default = "default_analytics_enabled")]
     pub analytics_enabled: bool,
-    #[serde(default = "default_task_read_delay_seconds")]
-    pub task_read_delay_seconds: u32,
+    #[serde(
+        default,
+        alias = "task_read_delay_seconds",
+        deserialize_with = "deserialize_task_read_delay"
+    )]
+    pub task_read_delay: TaskReadDelay,
     pub projects: Vec<Project>,
     pub sessions: Vec<AgentSession>,
     pub selected_project: Option<Uuid>,
@@ -3001,7 +3049,7 @@ impl PersistedState {
             version: STATE_VERSION,
             analytics_id: Uuid::new_v4(),
             analytics_enabled: true,
-            task_read_delay_seconds: default_task_read_delay_seconds(),
+            task_read_delay: TaskReadDelay::default(),
             projects: Vec::new(),
             sessions: Vec::new(),
             selected_project: None,
@@ -3639,7 +3687,7 @@ impl PersistedState {
     fn app_settings(&self) -> AppSettings {
         AppSettings {
             analytics_enabled: self.analytics_enabled,
-            task_read_delay_seconds: self.task_read_delay_seconds,
+            task_read_delay: self.task_read_delay,
             favorite_models: self.favorite_models.clone(),
             auto_favorite_position: self.auto_favorite_position,
             auto_favorite_eligible: self.auto_favorite_eligible,
@@ -3844,7 +3892,7 @@ impl PersistedState {
 
     fn apply_app_settings(&mut self, settings: AppSettings) {
         self.analytics_enabled = settings.analytics_enabled;
-        self.task_read_delay_seconds = settings.task_read_delay_seconds;
+        self.task_read_delay = settings.task_read_delay;
         self.favorite_models = settings.favorite_models;
         self.auto_favorite_position = settings.auto_favorite_position;
         self.auto_favorite_eligible = settings.auto_favorite_eligible;
@@ -6028,16 +6076,27 @@ mod tests {
     #[test]
     fn task_read_delay_defaults_to_immediate_and_preserves_saved_delay() {
         let defaults: AppSettings = serde_json::from_str("{}").unwrap();
-        assert_eq!(defaults.task_read_delay_seconds, 0);
+        assert_eq!(defaults.task_read_delay, TaskReadDelay::Immediately);
 
         let mut state = PersistedState::empty();
-        assert_eq!(state.task_read_delay_seconds, 0);
-        state.task_read_delay_seconds = 4;
+        assert_eq!(state.task_read_delay, TaskReadDelay::Immediately);
+        state.task_read_delay = TaskReadDelay::Short;
         let settings = serde_json::to_value(state.app_settings()).unwrap();
-        assert_eq!(settings["task_read_delay_seconds"], 4);
+        assert_eq!(settings["task_read_delay"], "short");
         let mut restored = PersistedState::empty();
         restored.apply_app_settings(serde_json::from_value(settings).unwrap());
-        assert_eq!(restored.task_read_delay_seconds, 4);
+        assert_eq!(
+            restored.task_read_delay.duration(),
+            Duration::from_millis(1500)
+        );
+
+        let legacy = serde_json::from_str(r#"{"task_read_delay_seconds":4}"#).unwrap();
+        restored.apply_app_settings(legacy);
+        assert_eq!(restored.task_read_delay, TaskReadDelay::Long);
+        assert_eq!(restored.task_read_delay.duration(), Duration::from_secs(3));
+        let settings = serde_json::to_value(restored.app_settings()).unwrap();
+        assert_eq!(settings["task_read_delay"], "long");
+        assert!(settings.get("task_read_delay_seconds").is_none());
     }
 
     #[test]

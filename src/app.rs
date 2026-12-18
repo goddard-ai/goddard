@@ -71,8 +71,8 @@ use crate::persistence::{
     PersistedRightPanelState, PersistedRightPanelSurface, PersistedSettingsPage,
     PersistedSidebarGroup, PersistedState, PersistedTerminal, PersistedTranscriptScrollPosition,
     PersistedWindowState, RecentModelUse, SidebarDraftPreviewColor, SidebarGrouping,
-    SidebarOrdering, SidebarProjectOrdering, StateStore, TerminalLinkModifier, UpdateChannel,
-    VoiceBriefingSummaryModel, VoiceBriefingTtsModel,
+    SidebarOrdering, SidebarProjectOrdering, StateStore, TaskReadDelay, TerminalLinkModifier,
+    UpdateChannel, VoiceBriefingSummaryModel, VoiceBriefingTtsModel,
 };
 use crate::query::{Query, QueryCache};
 use crate::review_diff::{Snapshot as ReviewDiffSnapshot, Source as ReviewDiffSource};
@@ -2723,7 +2723,7 @@ pub struct Waku {
     /// continues down the sidebar from the departed row's slot instead.
     attention_when_selected: Option<Uuid>,
     /// Each visible transcript owns one countdown for its current visit.
-    task_read_visits: [Option<(Uuid, u32, gpui::Task<()>)>; 2],
+    task_read_visits: [Option<(Uuid, TaskReadDelay, gpui::Task<()>)>; 2],
     /// A turn settled while this session was on screen — selected or
     /// pending activation — the other half of that signal. Kept across the
     /// pending activation's landing, cleared when a different session is

@@ -1690,7 +1690,7 @@ impl Waku {
     }
 
     pub(super) fn sync_task_read_visits(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let delay = self.state.task_read_delay_seconds;
+        let delay = self.state.task_read_delay;
         let handle = window.window_handle();
         for (slot, visible) in self
             .visible_task_read_sessions(window)
@@ -1699,7 +1699,7 @@ impl Waku {
         {
             if self.task_read_visits[slot]
                 .as_ref()
-                .map(|(id, seconds, _)| (*id, *seconds))
+                .map(|(id, delay, _)| (*id, *delay))
                 == visible.map(|id| (id, delay))
             {
                 continue;
@@ -1712,13 +1712,11 @@ impl Waku {
             });
             self.task_read_visits[slot] = visible.map(|id| {
                 let task = cx.spawn(async move |waku, cx| {
-                    cx.background_executor()
-                        .timer(std::time::Duration::from_secs(delay.into()))
-                        .await;
+                    cx.background_executor().timer(delay.duration()).await;
                     let _ = handle.update(cx, |_, window, cx| {
                         let _ = waku.update(cx, |waku, cx| {
                             if waku.visible_task_read_sessions(window)[slot] == Some(id)
-                                && waku.state.task_read_delay_seconds == delay
+                                && waku.state.task_read_delay == delay
                                 && waku.state.sessions.iter().any(|session| {
                                     session.id == id && session.detail_loaded
                                 })
