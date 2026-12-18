@@ -143,6 +143,9 @@ fn receive_permit<'a>(
 
 #[derive(Default)]
 struct LabelStats {
+    waiting: u32,
+    slow_waits: u64,
+    slow_holds: u64,
     spawns: u64,
     in_flight: u32,
     hold_ms: u64,
@@ -154,6 +157,37 @@ struct LabelStats {
 fn stats() -> &'static Mutex<HashMap<String, LabelStats>> {
     static STATS: OnceLock<Mutex<HashMap<String, LabelStats>>> = OnceLock::new();
     STATS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Aggregate only, without executable names or argument-derived labels.
+/// Wait and hold counters are cumulative so two samplers cannot consume
+/// each other's evidence. In-flight includes callers still waiting.
+#[derive(Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Activity {
+    pub in_flight: u64,
+    pub git_in_flight: u64,
+    pub waiting: u64,
+    pub wait_ms: u64,
+    pub hold_ms: u64,
+    pub slow_waits: u64,
+    pub slow_holds: u64,
+}
+
+pub fn activity() -> Activity {
+    let mut result = Activity::default();
+    for (label, entry) in stats().lock().expect("subprocess stats lock").iter() {
+        result.in_flight += u64::from(entry.in_flight);
+        if label == "git" || label.starts_with("git:") {
+            result.git_in_flight += u64::from(entry.in_flight);
+        }
+        result.waiting += u64::from(entry.waiting);
+        result.wait_ms += entry.wait_ms;
+        result.hold_ms += entry.hold_ms;
+        result.slow_holds += entry.slow_holds;
+        result.slow_waits += entry.slow_waits;
+    }
+    result
 }
 
 /// The wire snapshot `crate::stats` folds into each `daemon-stats.jsonl`
@@ -198,6 +232,7 @@ impl Drop for Permit {
             entry.in_flight = entry.in_flight.saturating_sub(1);
             entry.spawns += 1;
             entry.hold_ms += held_ms;
+            entry.slow_holds += u64::from(held_ms >= 5_000);
             entry.max_hold_ms = entry.max_hold_ms.max(held_ms);
         }
         // Try-send rather than send: a full channel would mean a bug
@@ -224,7 +259,9 @@ fn acquire_cancellable_on(
 ) -> io::Result<Permit> {
     {
         let mut stats = stats().lock().expect("subprocess stats lock");
-        stats.entry(label.clone()).or_default().in_flight += 1;
+        let entry = stats.entry(label.clone()).or_default();
+        entry.in_flight += 1;
+        entry.waiting += 1;
     }
     let waited = Instant::now();
     let interactive = match INTERACTIVE.get() {
@@ -257,6 +294,8 @@ fn acquire_cancellable_on(
     {
         let mut stats = stats().lock().expect("subprocess stats lock");
         let entry = stats.entry(label.clone()).or_default();
+        entry.waiting -= 1;
+        entry.slow_waits += u64::from(wait_ms >= 1_000);
         entry.wait_ms += wait_ms;
         entry.max_wait_ms = entry.max_wait_ms.max(wait_ms);
         if slot.is_none() || expired || cancelled {
