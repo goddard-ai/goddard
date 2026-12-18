@@ -1,5 +1,4 @@
 import type { TranscriptNotice, WakuClient } from '@waku/client'
-import { useState } from 'react'
 import { LandedPush } from './landed-push'
 import styles from './landed-notice.style'
 
@@ -7,13 +6,19 @@ export function LandedNotice({
   notice,
   client,
   cwd,
+  expanded,
+  showAll,
+  onExpandedChange,
+  onShowAllChange,
 }: {
   notice: Extract<TranscriptNotice, { type: 'landed' }>
   client: WakuClient | null
   cwd: string | null
+  expanded: boolean
+  showAll: boolean
+  onExpandedChange: (value: boolean) => void
+  onShowAllChange: (value: boolean) => void
 }) {
-  const [expanded, setExpanded] = useState(false)
-  const [showAll, setShowAll] = useState(false)
   const commits = showAll ? notice.commits : notice.commits.slice(0, 5)
   const unloaded = Math.max(0, notice.ahead - notice.commits.length)
   return (
@@ -22,7 +27,7 @@ export function LandedNotice({
         type="button"
         className={styles.header}
         aria-expanded={expanded}
-        onClick={() => setExpanded(!expanded)}
+        onClick={() => onExpandedChange(!expanded)}
       >
         <svg
           width="12"
@@ -51,12 +56,12 @@ export function LandedNotice({
             </div>
           ))}
           {!showAll && notice.commits.length > 5 && (
-            <button type="button" onClick={() => setShowAll(true)}>
+            <button type="button" onClick={() => onShowAllChange(true)}>
               Show {notice.commits.length - 5} more
             </button>
           )}
           {showAll && notice.commits.length > 5 && (
-            <button type="button" onClick={() => setShowAll(false)}>
+            <button type="button" onClick={() => onShowAllChange(false)}>
               Show less
             </button>
           )}

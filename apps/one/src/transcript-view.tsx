@@ -374,7 +374,29 @@ export function TranscriptView({
       if (row.kind === 'reasoning') return <div className="transcript-activity">{row.content}</div>
       if (row.message.notice?.type === 'landed')
         return (
-          <LandedNotice notice={row.message.notice} client={client} cwd={workspacePath ?? null} />
+          <LandedNotice
+            notice={row.message.notice}
+            client={client}
+            cwd={workspacePath ?? null}
+            expanded={expanded.has(`landed-${row.message.id}`)}
+            showAll={expanded.has(`landed-all-${row.message.id}`)}
+            onExpandedChange={(value) =>
+              setExpanded((previous) => {
+                const next = new Set(previous)
+                if (value) next.add(`landed-${row.message.id}`)
+                else next.delete(`landed-${row.message.id}`)
+                return next
+              })
+            }
+            onShowAllChange={(value) =>
+              setExpanded((previous) => {
+                const next = new Set(previous)
+                if (value) next.add(`landed-all-${row.message.id}`)
+                else next.delete(`landed-all-${row.message.id}`)
+                return next
+              })
+            }
+          />
         )
       const content = atomVisibleText(row.message.display_content ?? row.message.content)
       return (
