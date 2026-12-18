@@ -67,3 +67,21 @@ test('closing before a queued open does not create a PTY', async () => {
   await new Promise((resolve) => setTimeout(resolve, 0))
   expect(calls).toEqual([])
 })
+
+test('terminal shortcut messages are restricted and ignored after close', async () => {
+  const client = {} as WakuClient
+  const shortcuts: string[] = []
+  const bridge = new TerminalBridge(client, 'terminal', undefined, '/work', {
+    write: async () => {},
+    title() {},
+    exit() {},
+    error() {},
+    shortcut: (shortcut) => shortcuts.push(shortcut),
+  })
+  bridge.receive({ type: 'shortcut', shortcut: 'close' })
+  bridge.receive({ type: 'shortcut', shortcut: 'cycle' })
+  bridge.receive({ type: 'shortcut', shortcut: 'other' })
+  await bridge.close()
+  bridge.receive({ type: 'shortcut', shortcut: 'close' })
+  expect(shortcuts).toEqual(['close', 'cycle'])
+})

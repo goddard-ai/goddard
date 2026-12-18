@@ -16,7 +16,7 @@ import {
 import { FileManager, NSURL, ProcessInfo } from 'one/macos/Foundation'
 import { NSApplication } from 'one/macos/AppKit'
 import { One } from 'one'
-import { ContextMenu, Input } from 'one/ui'
+import { AlertDialog, ContextMenu, Input } from 'one/ui'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSnapshot } from 'onyxia/valtio'
 import { createTranscriptStore } from './transcript-store'
@@ -400,9 +400,11 @@ export default function Home() {
       cwd: string
       title: string
       error: string | null
+      exited: boolean
     }>
   >([])
   const [terminalsExpanded, setTerminalsExpanded] = useState(false)
+  const [terminalToClose, setTerminalToClose] = useState<string | null>(null)
   function setSelectedTaskId(id: string | null) {
     setSelectedTerminalId(null)
     setSelectedTask(id)
@@ -1863,6 +1865,38 @@ export default function Home() {
     )
   }
 
+  function createTerminal(cwd: string) {
+    const terminal = { id: crypto.randomUUID(), cwd, title: 'Terminal', error: null, exited: false }
+    setTerminals((current) => [...current, terminal])
+    setTerminalsExpanded(true)
+    setSelectedTerminalId(terminal.id)
+  }
+
+  function createAnotherTerminal() {
+    const selected = terminals.find((terminal) => terminal.id === selectedTerminalId)
+    const home = NSURL.initString(FileManager.default.homeDirectoryForCurrentUser)?.path
+    const cwd = selected?.cwd ?? gitCwd ?? (daemonConfig.kind !== 'external' ? home : null)
+    if (!cwd) {
+      setWorkspaceError('Could not determine a directory for the terminal.')
+      return
+    }
+    createTerminal(cwd)
+  }
+
+  function closeTerminal(id: string) {
+    const remaining = terminals.filter((terminal) => terminal.id !== id)
+    setTerminals(remaining)
+    if (selectedTerminalId === id) setSelectedTerminalId(remaining.at(-1)?.id ?? null)
+    setTerminalToClose(null)
+  }
+
+  function requestCloseTerminal(id: string) {
+    const terminal = terminals.find((item) => item.id === id)
+    if (!terminal) return
+    if (terminal.exited) closeTerminal(id)
+    else setTerminalToClose(id)
+  }
+
   function openTerminals(cycle = true) {
     if (!connectedClient) return
     setTerminalsExpanded(true)
@@ -1885,9 +1919,7 @@ export default function Home() {
       setWorkspaceError('Could not determine a directory for the terminal.')
       return
     }
-    const terminal = { id: crypto.randomUUID(), cwd, title: 'Terminal', error: null }
-    setTerminals([terminal])
-    setSelectedTerminalId(terminal.id)
+    createTerminal(cwd)
   }
 
   useEffect(() => {
@@ -1896,18 +1928,22 @@ export default function Home() {
       if (
         event.defaultPrevented ||
         !event.metaKey ||
-        !event.shiftKey ||
         event.altKey ||
         event.ctrlKey ||
         event.isComposing ||
-        event.key.toLowerCase() !== 't' ||
         commandPaletteOpen ||
         projectPickerOpen ||
-        imageViewerOpen
+        imageViewerOpen ||
+        terminalToClose
       )
         return
-      event.preventDefault()
-      openTerminals()
+      if (event.shiftKey && event.key.toLowerCase() === 't') {
+        event.preventDefault()
+        openTerminals()
+      } else if (!event.shiftKey && event.key.toLowerCase() === 'w' && selectedTerminalId) {
+        event.preventDefault()
+        requestCloseTerminal(selectedTerminalId)
+      }
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
@@ -1936,40 +1972,76 @@ export default function Home() {
           </button>
           {phase === 'connected' && (
             <section className="project-group">
-              <button
-                type="button"
-                className={`project-name ${styles.dormantHeader}`}
-                aria-expanded={terminalsExpanded}
-                onClick={() => {
-                  if (terminalsExpanded) setTerminalsExpanded(false)
-                  else openTerminals(false)
-                }}
-              >
-                <svg
-                  width="12"
-                  height="12"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  aria-hidden="true"
+              <div className={styles.terminalGroupHeader}>
+                <button
+                  type="button"
+                  className={`project-name ${styles.dormantHeader}`}
+                  aria-expanded={terminalsExpanded}
+                  onClick={() => {
+                    if (terminalsExpanded) setTerminalsExpanded(false)
+                    else openTerminals(false)
+                  }}
                 >
-                  <path d={terminalsExpanded ? 'm6 9 6 6 6-6' : 'm9 6 6 6-6 6'} />
-                </svg>
-                Terminals
-              </button>
+                  <svg
+                    width="12"
+                    height="12"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    aria-hidden="true"
+                  >
+                    <path d={terminalsExpanded ? 'm6 9 6 6 6-6' : 'm9 6 6 6-6 6'} />
+                  </svg>
+                  Terminals
+                </button>
+                <button
+                  type="button"
+                  className={styles.terminalCompose}
+                  aria-label="New terminal"
+                  onClick={createAnotherTerminal}
+                >
+                  <svg
+                    width="14"
+                    height="14"
+                    viewBox="0 0 20 20"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.4"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <g transform="translate(2.5 2.5)">
+                      <path d="M11.1874 1.3376 12.0124.5126a1.75 1.75 0 0 1 2.475 2.475l-.825.825M11.1874 1.3376 6.2037 6.3213a3.5 3.5 0 0 0-.868 1.5331L4.894 9.6209a.4.4 0 0 0 .485.485l1.7666-.4416a3.5 3.5 0 0 0 1.5331-.868l4.9837-4.9837M10.9046 1.6204l2.475 2.475" />
+                      <path d="M13.333 8.75c0 2.74 0 4.109-.756 5.031a2.5 2.5 0 0 1-.462.462C11.193 15 9.823 15 7.083 15h-.416C3.524 15 1.953 15 .976 14.024 0 13.047 0 11.476 0 8.333v-.416c0-2.74 0-4.109.757-5.032a2.5 2.5 0 0 1 .462-.462C2.14 1.667 3.51 1.667 6.25 1.667" />
+                    </g>
+                  </svg>
+                </button>
+              </div>
               {terminalsExpanded && (
                 <div className="task-list">
                   {terminals.map((terminal) => (
-                    <button
-                      key={terminal.id}
-                      type="button"
-                      className="task-row"
-                      aria-current={selectedTerminalId === terminal.id ? 'true' : undefined}
-                      onClick={() => setSelectedTerminalId(terminal.id)}
-                    >
-                      {terminal.title}
-                    </button>
+                    <ContextMenu.Root key={terminal.id}>
+                      <ContextMenu.Trigger>
+                        <button
+                          type="button"
+                          className="task-row"
+                          aria-current={selectedTerminalId === terminal.id ? 'true' : undefined}
+                          onClick={() => setSelectedTerminalId(terminal.id)}
+                        >
+                          {terminal.title}
+                        </button>
+                      </ContextMenu.Trigger>
+                      <ContextMenu.Popup className={styles.taskMenu}>
+                        <ContextMenu.Item
+                          className={styles.taskMenuItem}
+                          onClick={() => requestCloseTerminal(terminal.id)}
+                        >
+                          Close terminal
+                        </ContextMenu.Item>
+                      </ContextMenu.Popup>
+                    </ContextMenu.Root>
                   ))}
                 </div>
               )}
@@ -2802,7 +2874,9 @@ export default function Home() {
               onExit={() =>
                 setTerminals((current) =>
                   current.map((item) =>
-                    item.id === terminal.id ? { ...item, error: 'Terminal process exited.' } : item,
+                    item.id === terminal.id
+                      ? { ...item, exited: true, error: 'Terminal process exited.' }
+                      : item,
                   ),
                 )
               }
@@ -2811,9 +2885,42 @@ export default function Home() {
                   current.map((item) => (item.id === terminal.id ? { ...item, error } : item)),
                 )
               }
+              onShortcut={(shortcut) => {
+                if (selectedTerminalId !== terminal.id || terminalToClose) return
+                if (shortcut === 'close') requestCloseTerminal(terminal.id)
+                else openTerminals()
+              }}
             />
           </section>
         ))}
+      <AlertDialog.Root
+        open={terminalToClose !== null}
+        onOpenChange={(open) => {
+          if (!open) setTerminalToClose(null)
+        }}
+      >
+        <AlertDialog.Viewport>
+          <AlertDialog.Backdrop />
+          <AlertDialog.Popup className={styles.terminalCloseDialog}>
+            <AlertDialog.Title>
+              Kill {terminals.find((item) => item.id === terminalToClose)?.title || 'this terminal'}
+              ?
+            </AlertDialog.Title>
+            <AlertDialog.Description>
+              Closing the terminal will stop its shell and any running command.
+            </AlertDialog.Description>
+            <button
+              type="button"
+              onClick={() => {
+                if (terminalToClose) closeTerminal(terminalToClose)
+              }}
+            >
+              Kill Terminal
+            </button>
+            <AlertDialog.Close>Cancel</AlertDialog.Close>
+          </AlertDialog.Popup>
+        </AlertDialog.Viewport>
+      </AlertDialog.Root>
       {!selectedTerminalId && gitPanelOpen && gitCwd && connectedClient && selectedTask && (
         <GitPanel
           key={`${selectedTask.id}:${gitCwd}`}

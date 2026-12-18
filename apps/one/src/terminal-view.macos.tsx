@@ -16,6 +16,7 @@ export function TerminalView({
   onTitle,
   onExit,
   onError,
+  onShortcut,
 }: {
   client: WakuClient
   id: string
@@ -25,10 +26,11 @@ export function TerminalView({
   onTitle: (title: string) => void
   onExit: () => void
   onError: (message: string) => void
+  onShortcut: (shortcut: 'close' | 'cycle') => void
 }) {
   const [view, setView] = useState<WKWebView | null>(null)
-  const callbacks = useRef({ onTitle, onExit, onError })
-  callbacks.current = { onTitle, onExit, onError }
+  const callbacks = useRef({ onTitle, onExit, onError, onShortcut })
+  callbacks.current = { onTitle, onExit, onError, onShortcut }
 
   useEffect(() => {
     if (!view || !active) return
@@ -65,6 +67,7 @@ export function TerminalView({
         title: (title) => callbacks.current.onTitle(title),
         exit: () => callbacks.current.onExit(),
         error: (message) => callbacks.current.onError(message),
+        shortcut: (shortcut) => callbacks.current.onShortcut(shortcut),
       })
       await controller.addName(
         {

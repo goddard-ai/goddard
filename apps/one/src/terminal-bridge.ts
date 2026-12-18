@@ -40,6 +40,7 @@ export class TerminalBridge {
       title: (title: string) => void
       exit: () => void
       error: (message: string) => void
+      shortcut?: (shortcut: 'close' | 'cycle') => void
     },
   ) {
     this.session = new TerminalSession(client, id, owner, cwd, {
@@ -64,6 +65,13 @@ export class TerminalBridge {
   receive(value: unknown): void {
     if (this.disposed || !value || typeof value !== 'object') return
     const message = value as Record<string, unknown>
+    if (
+      message.type === 'shortcut' &&
+      (message.shortcut === 'close' || message.shortcut === 'cycle')
+    ) {
+      this.events.shortcut?.(message.shortcut)
+      return
+    }
     if (message.type === 'error' && typeof message.message === 'string') {
       this.events.error(message.message)
       return

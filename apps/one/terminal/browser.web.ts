@@ -13,6 +13,20 @@ declare global {
 
 const send = (value: unknown) => window.webkit.messageHandlers.terminal.postMessage(value)
 const container = document.querySelector<HTMLElement>('#terminal')!
+document.addEventListener(
+  'keydown',
+  (event) => {
+    if (!event.metaKey || event.ctrlKey || event.altKey || event.isComposing) return
+    const key = event.key.toLowerCase()
+    const shortcut =
+      event.shiftKey && key === 't' ? 'cycle' : !event.shiftKey && key === 'w' ? 'close' : null
+    if (!shortcut) return
+    event.preventDefault()
+    event.stopPropagation()
+    send({ type: 'shortcut', shortcut })
+  },
+  true,
+)
 
 void (async () => {
   try {
