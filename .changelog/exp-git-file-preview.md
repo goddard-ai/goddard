@@ -1,0 +1,1 @@
+- Open read-only previews of a changed file or its HEAD version from the Git panel.

@@ -8,6 +8,8 @@ import { GitBranchPicker } from './git-branch-picker'
 import { GitLanding } from './git-landing'
 import { readCommitIntent, saveCommitIntent } from './git-commit-journal'
 import { discardGitFile, gitDiscardTarget, type GitDiscardTarget } from './git-discard'
+import { GitFilePreview } from './git-file-preview'
+import type { GitFileTarget } from './git-file-content'
 
 type Snapshot = Extract<Awaited<ReturnType<WakuClient['request']>>, { type: 'workspace' }>['result']
 type GitSnapshot = Extract<Snapshot, { type: 'gitPanel' }>['snapshot']
@@ -71,6 +73,7 @@ export function GitPanel({
   })
   const [confirmAll, setConfirmAll] = useState(false)
   const [discardTarget, setDiscardTarget] = useState<GitDiscardTarget | null>(null)
+  const [fileTarget, setFileTarget] = useState<GitFileTarget | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [uncertain, setUncertain] = useState(() => {
     try {
@@ -488,6 +491,18 @@ export function GitPanel({
     }
   }, [client, cwd, selection, revision])
 
+  if (fileTarget)
+    return (
+      <aside aria-label="Git" className={styles.panel}>
+        <GitFilePreview
+          client={client}
+          cwd={cwd}
+          target={fileTarget}
+          onClose={() => setFileTarget(null)}
+        />
+      </aside>
+    )
+
   return (
     <aside aria-label="Git" className={styles.panel}>
       <div className={styles.header}>
@@ -675,6 +690,26 @@ export function GitPanel({
                     </button>
                   </ContextMenu.Trigger>
                   <ContextMenu.Popup className={styles.fileMenu}>
+                    <ContextMenu.Item
+                      className={styles.fileMenuItem}
+                      disabled={pending || landingBusy || loading || file.status.startsWith('D')}
+                      onClick={() => setFileTarget({ path: file.path, source: 'worktree' })}
+                    >
+                      Open file
+                    </ContextMenu.Item>
+                    <ContextMenu.Item
+                      className={styles.fileMenuItem}
+                      disabled={
+                        pending ||
+                        landingBusy ||
+                        loading ||
+                        file.untracked ||
+                        /^[ACR]/.test(file.status)
+                      }
+                      onClick={() => setFileTarget({ path: file.path, source: 'head' })}
+                    >
+                      Open file (HEAD)
+                    </ContextMenu.Item>
                     <ContextMenu.Item
                       className={styles.fileMenuItem}
                       disabled={pending || landingBusy || loading || uncertain || !!syncState}

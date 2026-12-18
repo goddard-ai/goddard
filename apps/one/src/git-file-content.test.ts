@@ -1,0 +1,66 @@
+import { expect, test } from 'bun:test'
+import type { WakuClient } from '@waku/client'
+import { readGitFile } from './git-file-content'
+
+test('reads worktree and HEAD content from the selected daemon workspace', async () => {
+  const requests: unknown[] = []
+  const client = {
+    request: async (request: { operation: { type: string } }) => {
+      requests.push(request)
+      if (request.operation.type === 'inspectBranchMetadata')
+        return {
+          type: 'workspace',
+          result: { type: 'branchMetadata', snapshot: { repository: '/remote/repo' } },
+        }
+      return { type: 'workspace', result: { type: 'textFile', content: 'line\n' } }
+    },
+  } as unknown as WakuClient
+  expect(
+    await readGitFile(client, '/remote/repo/subdir', { path: 'a.txt', source: 'worktree' }),
+  ).toBe('line\n')
+  expect(await readGitFile(client, '/remote/repo/subdir', { path: 'a.txt', source: 'head' })).toBe(
+    'line\n',
+  )
+  expect(requests).toEqual([
+    {
+      type: 'workspace',
+      operation: { type: 'inspectBranchMetadata', cwd: '/remote/repo/subdir', identity_only: true },
+    },
+    {
+      type: 'workspace',
+      operation: { type: 'readTextFile', root: '/remote/repo', relative_path: 'a.txt' },
+    },
+    {
+      type: 'workspace',
+      operation: { type: 'inspectBranchMetadata', cwd: '/remote/repo/subdir', identity_only: true },
+    },
+    {
+      type: 'workspace',
+      operation: { type: 'readFileAtRef', cwd: '/remote/repo', path: 'a.txt', git_ref: 'HEAD' },
+    },
+  ])
+})
+
+test('rejects invalid replies and files too large for the preview', async () => {
+  const client = (result: unknown) =>
+    ({
+      request: async ({ operation }: { operation: { type: string } }) =>
+        operation.type === 'inspectBranchMetadata'
+          ? {
+              type: 'workspace',
+              result: { type: 'branchMetadata', snapshot: { repository: '/repo' } },
+            }
+          : result,
+    }) as unknown as WakuClient
+  const target = { path: 'a', source: 'head' } as const
+  await expect(readGitFile(client({ type: 'ack' }), '/repo', target)).rejects.toThrow(
+    'Could not load',
+  )
+  await expect(
+    readGitFile(
+      client({ type: 'workspace', result: { type: 'textFile', content: 'x'.repeat(1_000_001) } }),
+      '/repo',
+      target,
+    ),
+  ).rejects.toThrow('too large')
+})
