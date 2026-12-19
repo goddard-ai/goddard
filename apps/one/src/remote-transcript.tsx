@@ -128,11 +128,11 @@ export function RemoteTranscript({
   const task =
     catalog && 'type' in catalog ? catalog.sessions.find((item) => item.id === sessionId) : null
   if (!task || !identity) return null
+  const currentVisit = client && selection.captureVisit(hostId, sessionId, client)
   const actions = remoteComposerActions(
     client,
     () =>
-      selection.state.hostId === hostId &&
-      selection.state.sessionId === sessionId &&
+      !!currentVisit?.() &&
       workspace.remotes.identityFor(hostId) === identity &&
       workspace.remotes.clientFor(hostId) === client,
     async (session) => {

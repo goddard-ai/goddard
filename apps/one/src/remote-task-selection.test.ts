@@ -107,3 +107,23 @@ test('remote reading positions survive leaving the transcript and stay scoped to
   expect(selection.position(host, '0')).toBeUndefined()
   selection.dispose()
 })
+
+test('returning to the same transport and task never revives an earlier composer visit', async () => {
+  const client = {
+    request: async () => ({ type: 'session', session: { id: 'same' } }),
+  } as unknown as WakuClient
+  const selection = createRemoteTaskSelection(
+    proxy({}),
+    async () => ({ client }),
+    () => ({ client, task: { status: 'idle' } }),
+  )
+  const target = { hostId: 'host', identity: {}, projectId: 'project', sessionId: 'same' }
+  await selection.select(target)
+  const original = selection.captureVisit('host', 'same', client)
+  expect(original()).toBe(true)
+  selection.clear()
+  await selection.select(target)
+  expect(original()).toBe(false)
+  expect(selection.captureVisit('host', 'same', client)()).toBe(true)
+  selection.dispose()
+})

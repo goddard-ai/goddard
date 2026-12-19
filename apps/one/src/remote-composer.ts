@@ -1,3 +1,4 @@
+import { sameSessionRuntimeOptions } from '@waku/client'
 import type { AgentSession, MessageAttachment, QueuedMessage, WakuClient } from '@waku/client'
 import { createComposerDraftStore } from './composer-draft-store'
 import type { RemoteQueue } from './remote-follow-ups'
@@ -60,6 +61,11 @@ export function remoteComposerActions(
         response.session.archived_at != null
       )
         throw new Error('The remote task is unavailable.')
+      const workspace = response.session.workspace
+      if (workspace?.kind === 'worktree' && workspace.adoptedBy)
+        throw new Error('This task cannot be resumed in its current workspace.')
+      if (!sameSessionRuntimeOptions(task, response.session))
+        throw new Error('Task settings changed. Reload the task before sending.')
       if (annotations) {
         const session = response.session
         let root = session.workspace?.kind === 'worktree' ? session.workspace.path : undefined

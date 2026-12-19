@@ -71,8 +71,8 @@ test('prompt and cancellation use the selected runtime and stop after a host swi
   expect(calls).not.toContain('promptWithConfiguration')
 })
 
-test('remote direct and queued annotation delivery preserves separate provider and visible text', async () => {
-  const annotations = prepareAnnotationSubmission(
+function annotated(text: string) {
+  return prepareAnnotationSubmission(
     [
       {
         id: 1,
@@ -81,8 +81,12 @@ test('remote direct and queued annotation delivery preserves separate provider a
         comment: 'note',
       },
     ],
-    'fix',
+    text,
   )
+}
+
+test('remote direct and queued annotation delivery preserves separate provider and visible text', async () => {
+  const annotations = annotated('fix')
   const calls: any[] = []
   let working = false
   const client = {
@@ -125,4 +129,31 @@ test('remote direct and queued annotation delivery preserves separate provider a
     display_content: annotations.bubble,
   })
   queue.setClient(null)
+})
+
+test('remote queueing checks ownership and provider settings before resolving annotations', async () => {
+  for (const change of [
+    { workspace: { kind: 'worktree', path: '/remote', adoptedBy: 'next' } },
+    { provider: 'claude' },
+  ]) {
+    const calls: string[] = []
+    const client = {
+      connected: true,
+      async request(command: { type: string }) {
+        calls.push(command.type)
+        return { type: 'session', session: { ...task, status: 'working', ...change } }
+      },
+    } as unknown as WakuClient
+    const actions = remoteComposerActions(
+      client,
+      () => true,
+      async () => {},
+      () => {},
+      async () => [],
+    )
+    await expect(actions.send(task, '/review', [], false, annotated('/review'))).rejects.toThrow(
+      /workspace|settings changed/,
+    )
+    expect(calls).toEqual(['hydrateSession'])
+  }
 })
