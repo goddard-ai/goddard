@@ -25,7 +25,8 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSnapshot } from 'onyxia/valtio'
 import { createTranscriptStore } from './transcript-store'
 import { applyTerminalShellEvent, type TerminalShellState } from './terminal-shell-state'
-import { TerminalActivity } from './terminal-activity'
+import { TerminalSidebarRow } from './terminal-sidebar-row'
+import { confirmedTerminalRow, terminalRows, withoutTerminal } from './terminal-sidebar'
 import { createDaemonConnection } from './daemon-connection'
 import { externalDaemonConfig } from './daemon-config'
 import { restoreTaskWorkspace } from './workspace-restoration'
@@ -507,12 +508,14 @@ export default function Home() {
       exited: boolean
       shell: TerminalShellState
       owner?: string
+      pinned?: boolean
+      customTitle?: string
       launchDirectory?: string
       detached?: DetachedTerminalReason
     }>
   >([])
   const [terminalsExpanded, setTerminalsExpanded] = useState(false)
-  const [terminalToClose, setTerminalToClose] = useState<string | null>(null)
+  const [terminalToClose, setTerminalToClose] = useState<string[] | null>(null)
   const [cardHeight, setCardHeight] = useState(() =>
     terminalCardHeight(typeof window === 'undefined' ? 0 : window.innerHeight),
   )
@@ -2358,31 +2361,42 @@ export default function Home() {
     }
   }
 
-  function closeTerminal(id: string) {
-    terminalCloseIntents.current.add(id)
-    if (!terminalCloseQueue.stage(id))
-      setWorkspaceError(
-        'Could not save the pending terminal close; keep the app open until it reconnects.',
-      )
+  const sidebarTerminals = useMemo(() => terminalRows(terminals, paneGroups), [terminals, paneGroups])
+
+  function closeTerminal(ids: string[]) {
+    const id = ids[0]
+    const row = confirmedTerminalRow(sidebarTerminals, ids)
+    if (!row) {
+      setTerminalToClose(null)
+      setWorkspaceError('The terminal group changed. Review it before closing.')
+      return
+    }
+    for (const target of ids) {
+      terminalCloseIntents.current.add(target)
+      if (!terminalCloseQueue.stage(target))
+        setWorkspaceError(
+          'Could not save the pending terminal close; keep the app open until it reconnects.',
+        )
+    }
     const terminal = terminals.find((item) => item.id === id)
-    const remaining = terminals.filter((terminal) => terminal.id !== id)
+    const remaining = withoutTerminal(terminals, row.members, ids)
     setTerminals(remaining)
-    const survivor = paneIds(paneGroup(paneGroups, id)).find((item) => item !== id)
-    setPaneGroups((groups) => removePane(groups, id))
-    if (paneZoom === id || (survivor && visibleIds.length === 2 && visibleIds.includes(id))) setPaneZoom(null)
+    const survivor = row.members.find((item) => !ids.includes(item.id))?.id
+    setPaneGroups((groups) => ids.reduce(removePane, groups))
+    if (paneZoom && (ids.includes(paneZoom) || (visibleIds.length === 2 && visibleIds.includes(id))))
+      setPaneZoom(null)
     if (survivor && terminal && terminalIsVisible(terminal)) {
       setPaneFocus(survivor)
       setTerminalFocusRequest((current) => current + 1)
     }
-    if (standaloneDock === id) setStandaloneDock(survivor ?? null)
-    if (selectedTerminalId === id && survivor) setSelectedTerminalId(survivor)
-    else if (selectedTerminalId === id && terminal?.owner && !terminal.detached)
-      setSelectedTerminalId(null)
-    else if (selectedTerminalId === id)
-      setSelectedTerminalId(
-        remaining.filter((item) => !item.owner || item.detached).at(-1)?.id ?? null,
-      )
-    if (terminal?.owner && !terminal.detached && terminalByTask[terminal.owner] === id) {
+    if (standaloneDock && ids.includes(standaloneDock)) setStandaloneDock(survivor ?? null)
+    if (selectedTerminalId && ids.includes(selectedTerminalId)) {
+      const fallback = terminal?.owner && !terminal.detached
+        ? null
+        : remaining.findLast((item) => !item.owner || item.detached)?.id
+      setSelectedTerminalId(survivor ?? fallback ?? null)
+    }
+    if (terminal?.owner && !terminal.detached && ids.includes(terminalByTask[terminal.owner])) {
       const owner = terminal.owner
       const replacement = remaining.find((item) => item.id === survivor) ??
         remaining.findLast((item) => item.owner === owner && !item.detached)
@@ -2399,24 +2413,24 @@ export default function Home() {
   function requestCloseTerminal(id: string) {
     const terminal = terminals.find((item) => item.id === id)
     if (!terminal) return
-    if (terminal.exited) closeTerminal(id)
-    else setTerminalToClose(id)
+    if (terminal.exited) closeTerminal([id])
+    else setTerminalToClose([id])
   }
 
   function openTerminals(cycle = true) {
     if (!connectedClient) return
     setTerminalsExpanded(true)
-    if (terminals.length) {
-      const index = terminals.findIndex((terminal) => terminal.id === selectedTerminalId)
-      if (cycle && index >= 0 && terminals.length === 1) {
+    if (sidebarTerminals.length) {
+      const index = sidebarTerminals.findIndex((row) =>
+        row.members.some((terminal) => terminal.id === surfaceId),
+      )
+      if (cycle && index >= 0 && sidebarTerminals.length === 1) {
         setTerminalsExpanded(false)
         return
       }
-      selectTerminal(
-        terminals[
-          index < 0 ? terminals.length - 1 : cycle ? (index + 1) % terminals.length : index
-        ]!,
-      )
+      const next = index < 0 ? sidebarTerminals.length - 1 :
+        cycle ? (index + 1) % sidebarTerminals.length : index
+      selectTerminal(sidebarTerminals[next].anchor)
       return
     }
     const localHome = NSURL.initString(FileManager.default.homeDirectoryForCurrentUser)?.path
@@ -2432,6 +2446,7 @@ export default function Home() {
     createTerminal(cwd)
   }
 
+  const closingTerminal = terminals.find((item) => item.id === terminalToClose?.[0])
   const surfaceId = selectedTerminalId ?? standaloneDock ??
     (terminalPanelVisible && selectedTaskId ? terminalByTask[selectedTaskId] : null)
   const surface = terminals.find((item) => item.id === surfaceId)
@@ -2636,34 +2651,30 @@ export default function Home() {
               </div>
               {terminalsExpanded && (
                 <div className="task-list">
-                  {terminals.map((terminal) => (
-                    <ContextMenu.Root key={terminal.id}>
-                      <ContextMenu.Trigger>
-                        <button
-                          type="button"
-                          className={`task-row ${styles.terminalRow}`}
-                          aria-current={terminalIsVisible(terminal) ? 'true' : undefined}
-                          onClick={() => {
-                            navigationVersion.current++
-                            selectTerminal(terminal)
-                          }}
-                        >
-                          <span className={styles.terminalRowTitle}>{terminal.title}</span>
-                          <TerminalActivity
-                            running={terminal.shell.running}
-                            lastExit={terminal.shell.lastExit}
-                          />
-                        </button>
-                      </ContextMenu.Trigger>
-                      <ContextMenu.Popup className={styles.taskMenu}>
-                        <ContextMenu.Item
-                          className={styles.taskMenuItem}
-                          onClick={() => requestCloseTerminal(terminal.id)}
-                        >
-                          Close terminal
-                        </ContextMenu.Item>
-                      </ContextMenu.Popup>
-                    </ContextMenu.Root>
+                  {sidebarTerminals.map(({ anchor, members, running, lastExit }) => (
+                    <TerminalSidebarRow
+                      key={anchor.id}
+                      title={anchor.customTitle ?? anchor.title}
+                      selected={(!anchor.owner || !!anchor.detached) && members.some(terminalIsVisible)}
+                      pinned={!!anchor.pinned}
+                      running={running}
+                      lastExit={lastExit}
+                      grouped={members.length > 1}
+                      select={() => {
+                        navigationVersion.current++
+                        selectTerminal(anchor)
+                      }}
+                      rename={(customTitle) => setTerminals((items) =>
+                        items.map((item) => item.id === anchor.id ? { ...item, customTitle } : item),
+                      )}
+                      pin={() => setTerminals((items) =>
+                        items.map((item) => item.id === anchor.id ? { ...item, pinned: !item.pinned } : item),
+                      )}
+                      close={() => {
+                        if (members.length === 1) requestCloseTerminal(anchor.id)
+                        else setTerminalToClose(members.map((item) => item.id))
+                      }}
+                    />
                   ))}
                 </div>
               )}
@@ -3068,7 +3079,7 @@ export default function Home() {
                 {!terminalIsVisible(terminal) ? null : !selectedTerminalId || split ? (
                   <TerminalCardHeader
                     actions={paneMenu(terminal)}
-                    title={terminal.title}
+                    title={terminal.customTitle ?? terminal.title}
                     location={terminalCardLocation(terminal.shell.workingDirectory, projects)}
                     armed={terminalEscapeArm?.id === terminal.id}
                     expand={() => toggleTerminalMaximize(terminal)}
@@ -3076,7 +3087,7 @@ export default function Home() {
                   />
                 ) : terminal.owner && !terminal.detached ? (
                   <div className={styles.terminalTabs}>
-                    {terminals
+                    {sidebarTerminals.map((row) => row.anchor)
                       .filter((item) => item.owner === terminal.owner && !item.detached)
                       .map((item) => (
                         <button
@@ -3085,7 +3096,7 @@ export default function Home() {
                           aria-current={item.id === terminal.id ? 'true' : undefined}
                           onClick={() => selectTerminal(item)}
                         >
-                          {item.title}
+                          {item.customTitle ?? item.title}
                         </button>
                       ))}
                     <button
@@ -3726,11 +3737,14 @@ export default function Home() {
           <AlertDialog.Backdrop />
           <AlertDialog.Popup className={styles.terminalCloseDialog}>
             <AlertDialog.Title>
-              Kill {terminals.find((item) => item.id === terminalToClose)?.title || 'this terminal'}
-              ?
+              {terminalToClose && terminalToClose.length > 1
+                ? `Kill all ${terminalToClose.length} terminal panes?`
+                : `Kill ${closingTerminal?.customTitle || closingTerminal?.title || 'this terminal'}?`}
             </AlertDialog.Title>
             <AlertDialog.Description>
-              Closing the terminal will stop its shell and any running command.
+              {terminalToClose && terminalToClose.length > 1
+                ? 'Closing this group will stop every shell and running command in it.'
+                : 'Closing the terminal will stop its shell and any running command.'}
             </AlertDialog.Description>
             <button
               type="button"

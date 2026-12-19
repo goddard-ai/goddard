@@ -1,0 +1,61 @@
+import { paneIds, type PaneTree } from './terminal-panes'
+
+type Member = { id: string; pinned?: boolean; shell: { running: boolean; lastExit: number | null } }
+
+// Creation order determines the anchor even if a newer pane splits the
+// leftmost cell, placing it before an older sibling in the layout tree.
+export function terminalRows<T extends Member>(items: T[], groups: PaneTree[]) {
+  const membership = new Map<string, string>()
+  for (const group of groups) {
+    const ids = paneIds(group)
+    for (const id of ids) membership.set(id, ids[0])
+  }
+  const grouped = new Map<string, T[]>()
+  for (const item of items) {
+    const key = membership.get(item.id) ?? item.id
+    const row = grouped.get(key)
+    if (row) row.push(item)
+    else grouped.set(key, [item])
+  }
+  return [...grouped.values()]
+    .map((members) => {
+      const anchor = members[0]
+      const failed = members.find(
+        (item) => item.shell.lastExit != null && item.shell.lastExit !== 0,
+      )
+      return {
+        anchor,
+        members,
+        running: members.some((item) => item.shell.running),
+        lastExit: failed?.shell.lastExit ?? anchor.shell.lastExit,
+      }
+    })
+    .sort((a, b) => Number(!!b.anchor.pinned) - Number(!!a.anchor.pinned))
+}
+
+export function withoutTerminal<T extends Member>(
+  items: T[],
+  members: T[],
+  removed: readonly string[],
+) {
+  const remaining = items.filter((item) => !removed.includes(item.id))
+  const anchor = members[0]
+  const next = members.find((item) => !removed.includes(item.id))
+  if (!anchor || !next || anchor === next) return remaining
+  const promoted = remaining.filter((item) => item !== next)
+  promoted.splice(items.indexOf(anchor), 0, anchor.pinned ? { ...next, pinned: true } : next)
+  return promoted
+}
+
+// A single-pane close follows its PTY. A group confirmation covers only the
+// exact members listed when the confirmation opened.
+export function confirmedTerminalRow<T extends Member>(
+  rows: readonly { members: T[] }[],
+  ids: readonly string[],
+) {
+  const row = rows.find((entry) => entry.members.some((item) => item.id === ids[0]))
+  if (!row) return
+  if (ids.length === 1) return row
+  if (row.members.length === ids.length && row.members.every((item) => ids.includes(item.id)))
+    return row
+}
