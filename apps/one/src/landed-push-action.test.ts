@@ -30,3 +30,28 @@ test('landed push rechecks the upstream and never retries an uncertain push', as
   await expect(push()).rejects.toThrow('lost acknowledgement')
   expect(calls).toEqual(['basePushState', 'basePushState', 'pushBase'])
 })
+
+test('navigation during the upstream read stops the original push', async () => {
+  let finish!: () => void
+  const wait = new Promise<void>((resolve) => {
+    finish = resolve
+  })
+  let active = true
+  const calls: string[] = []
+  const client = {
+    connected: true,
+    async request({ operation }: { operation: { type: string } }) {
+      calls.push(operation.type)
+      await wait
+      return {
+        type: 'workspace',
+        result: { type: 'basePushState', state: { upstream: 'origin/main', ahead: 1 } },
+      }
+    },
+  } as unknown as WakuClient
+  const pending = pushLandedBase(client, '/repo', 'main', 'origin/main', () => active)
+  active = false
+  finish()
+  await expect(pending).rejects.toThrow('checkout changed')
+  expect(calls).toEqual(['basePushState'])
+})
