@@ -276,10 +276,17 @@ func TestFixtureProcessServesCatalogAndHydration(t *testing.T) {
 			t.Fatalf("worktrees: %+v", result)
 		}
 	}
+	repository := filepath.Join(workspace, "repository")
+	if err := os.Mkdir(repository, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repository, "note.txt"), []byte("fixture workspace"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	git := func(args ...string) {
 		t.Helper()
 		command := exec.Command("git", args...)
-		command.Dir = workspace
+		command.Dir = repository
 		command.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
 		if out, err := command.CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %s %v", args, out, err)
@@ -292,7 +299,7 @@ func TestFixtureProcessServesCatalogAndHydration(t *testing.T) {
 	git("add", "note.txt")
 	git("commit", "--quiet", "-m", "base")
 	checkoutID := "00000000-0000-4000-8000-000000000908"
-	if err := ws.WriteJSON(map[string]any{"type": "request", "requestId": checkoutID, "sessionId": fixtureSession, "runtimeId": fixtureSession, "command": map[string]any{"type": "workspace", "operation": map[string]any{"type": "checkoutBranch", "cwd": workspace, "branch": "fixture-topic", "create": true}}}); err != nil {
+	if err := ws.WriteJSON(map[string]any{"type": "request", "requestId": checkoutID, "sessionId": fixtureSession, "runtimeId": fixtureSession, "command": map[string]any{"type": "workspace", "operation": map[string]any{"type": "checkoutBranch", "cwd": repository, "branch": "fixture-topic", "create": true}}}); err != nil {
 		t.Fatal(err)
 	}
 	var checkoutReply map[string]any
@@ -303,6 +310,23 @@ func TestFixtureProcessServesCatalogAndHydration(t *testing.T) {
 	if checkoutReply["requestId"] != checkoutID || checkoutOutcome["status"] != "ok" || checkoutOutcome["payload"].(map[string]any)["result"].(map[string]any)["snapshot"].(map[string]any)["current"] != "fixture-topic" {
 		t.Fatalf("checkout: %+v", checkoutReply)
 	}
+	worktreeID := "00000000-0000-4000-8000-000000000909"
+	if err := ws.WriteJSON(map[string]any{"type": "request", "requestId": worktreeID, "sessionId": fixtureSession, "runtimeId": fixtureSession, "command": map[string]any{"type": "workspace", "operation": map[string]any{"type": "createWorktree", "project_path": repository, "name": "fixture-worktree", "base_ref": "fixture-topic"}}}); err != nil {
+		t.Fatal(err)
+	}
+	var worktreeReply map[string]any
+	if err := ws.ReadJSON(&worktreeReply); err != nil {
+		t.Fatal(err)
+	}
+	worktreeOutcome := worktreeReply["outcome"].(map[string]any)
+	if worktreeReply["requestId"] != worktreeID || worktreeOutcome["status"] != "ok" {
+		t.Fatalf("worktree creation: %+v", worktreeReply)
+	}
+	created := worktreeOutcome["payload"].(map[string]any)["result"].(map[string]any)["worktree"].(map[string]any)
+	if data, err := os.ReadFile(filepath.Join(created["path"].(string), "note.txt")); err != nil || string(data) != "fixture workspace" {
+		t.Fatalf("created worktree: %q %v", data, err)
+	}
+
 	for i, command := range []map[string]any{{"type": "loadTaskState"}, {"type": "hydrateSession", "sessionId": fixtureSession}} {
 		requestID := "00000000-0000-4000-8000-00000000000" + string(rune('4'+i))
 		if err := ws.WriteJSON(map[string]any{"type": "request", "requestId": requestID, "sessionId": fixtureSession, "runtimeId": fixtureSession, "command": command}); err != nil {

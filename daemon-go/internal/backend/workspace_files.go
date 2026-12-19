@@ -46,15 +46,50 @@ func (b *WorkspaceFileBackend) Handle(ctx context.Context, request transport.Req
 	if json.Unmarshal(op["type"], &action) != nil {
 		return nil, errors.New("invalid workspace operation")
 	}
-	if action != "readTextFile" && action != "readBinaryFile" && action != "writeTextFile" && action != "listTree" && action != "browseDirectory" && action != "listProjectFiles" && action != "searchDirectories" && action != "inspectBranchMetadata" && action != "inspectUpstreamStatus" && action != "inspectBranches" && action != "gitCommonDir" && action != "listWorktrees" && action != "listRepoBranches" && action != "checkoutBranch" {
+	if action != "readTextFile" && action != "readBinaryFile" && action != "writeTextFile" && action != "listTree" && action != "browseDirectory" && action != "listProjectFiles" && action != "searchDirectories" && action != "inspectBranchMetadata" && action != "inspectUpstreamStatus" && action != "inspectBranches" && action != "gitCommonDir" && action != "listWorktrees" && action != "listRepoBranches" && action != "checkoutBranch" && action != "createWorktree" {
 		return b.fallback(ctx, request, agent)
 	}
 	if agent != "" {
 		return nil, errors.New("an agent credential may only run agent commands")
 	}
-	op, err = exactObject(fields["operation"], "type", "root", "relative_path", "content", "expanded_paths", "path", "cap", "listing", "roots", "max_depth", "cwd", "identity_only", "skip_status", "branch", "create")
+	op, err = exactObject(fields["operation"], "type", "root", "relative_path", "content", "expanded_paths", "path", "cap", "listing", "roots", "max_depth", "cwd", "identity_only", "skip_status", "branch", "create", "project_path", "name", "base_ref", "sync_default_branch", "sync_branches")
 	if err != nil {
 		return nil, err
+	}
+	if action == "createWorktree" {
+		var project string
+		if err := requiredWorkspaceString(op, "project_path", &project); err != nil {
+			return nil, err
+		}
+		var name, base *string
+		for key, dest := range map[string]**string{"name": &name, "base_ref": &base} {
+			if raw, ok := op[key]; ok && json.Unmarshal(raw, dest) != nil {
+				return nil, fmt.Errorf("invalid %s", key)
+			}
+		}
+		var syncDefault bool
+		if raw, ok := op["sync_default_branch"]; ok && (string(raw) == "null" || json.Unmarshal(raw, &syncDefault) != nil) {
+			return nil, errors.New("invalid sync_default_branch")
+		}
+		var syncBranches []string
+		if raw, ok := op["sync_branches"]; ok {
+			var entries []json.RawMessage
+			if json.Unmarshal(raw, &entries) != nil || entries == nil {
+				return nil, errors.New("invalid sync_branches")
+			}
+			for _, entry := range entries {
+				var value string
+				if string(entry) == "null" || json.Unmarshal(entry, &value) != nil {
+					return nil, errors.New("invalid sync branch")
+				}
+				syncBranches = append(syncBranches, value)
+			}
+		}
+		created, err := createWorkspaceWorktree(ctx, project, name, base, syncDefault, syncBranches)
+		if err != nil {
+			return nil, err
+		}
+		return workspaceResult(map[string]any{"type": "worktreeCreated", "worktree": created})
 	}
 	if action == "checkoutBranch" {
 		var cwd, branch string
