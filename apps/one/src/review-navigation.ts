@@ -1,6 +1,10 @@
 import type { WorkspaceReviewSource } from './workspace-review-data'
 
 export type ReviewSelection = { label: string | null; index: number }
+export type ReviewTreeMemory = {
+  directories: ReadonlySet<string>
+  expanded: ReadonlySet<string>
+}
 
 type StableSource = Exclude<WorkspaceReviewSource, object>
 
@@ -14,8 +18,26 @@ function sourceKey(source: WorkspaceReviewSource): string {
 export function createReviewNavigation() {
   let source: StableSource = 'uncommitted'
   const selections = new Map<string, ReviewSelection>()
+  let filter = ''
+  let tree: { key: string; state: ReviewTreeMemory } | null = null
   return {
     source: () => source,
+    filter: () => filter,
+    rememberFilter(value: string) {
+      filter = value
+    },
+    tree(next: WorkspaceReviewSource) {
+      return tree?.key === sourceKey(next) ? tree.state : null
+    },
+    rememberTree(next: WorkspaceReviewSource, state: ReviewTreeMemory) {
+      tree = {
+        key: sourceKey(next),
+        state: { directories: new Set(state.directories), expanded: new Set(state.expanded) },
+      }
+    },
+    clearTree() {
+      tree = null
+    },
     rememberSource(next: WorkspaceReviewSource) {
       // A last-turn reference can become stale while the panel is closed.
       source = typeof next === 'string' ? next : 'uncommitted'

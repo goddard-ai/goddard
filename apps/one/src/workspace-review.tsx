@@ -5,7 +5,7 @@ import { ReviewLinks } from './git-review-links'
 import type { ReviewedPatch } from './git-reviewed-patch'
 import type { WakuClient } from '@waku/client'
 import { useCallback, useEffect, useState } from 'react'
-import type { ReviewNavigation, ReviewSelection } from './review-navigation'
+import type { ReviewNavigation, ReviewSelection, ReviewTreeMemory } from './review-navigation'
 import { ReviewFiles } from './review-files'
 import {
   readWorkspaceReview,
@@ -55,6 +55,14 @@ export function WorkspaceReview({
   const rememberSelection = useCallback(
     (selection: ReviewSelection) => navigation.rememberSelection(source, selection),
     [navigation, source],
+  )
+  const rememberTree = useCallback(
+    (tree: ReviewTreeMemory) => navigation.rememberTree(source, tree),
+    [navigation, source],
+  )
+  const rememberFilter = useCallback(
+    (filter: string) => navigation.rememberFilter(filter),
+    [navigation],
   )
   useEffect(() => {
     navigation.rememberSource(source)
@@ -174,6 +182,7 @@ export function WorkspaceReview({
             setRefresh((value) => value + 1)
             return
           }
+          navigation.clearTree()
           setRouteTarget(null)
           setError(null)
           setLoading(true)
@@ -217,7 +226,11 @@ export function WorkspaceReview({
             completeContext={current.completeContext}
             initialPath={source === routeTarget?.source ? routeTarget.path : null}
             initialSelection={navigation.selection(source)}
+            initialTree={navigation.tree(source)}
+            initialFilter={navigation.filter()}
             onSelectionChange={rememberSelection}
+            onTreeChange={rememberTree}
+            onFilterChange={rememberFilter}
           />
         </ReviewLinks>
       )}

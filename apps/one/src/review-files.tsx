@@ -27,7 +27,7 @@ import {
   type ReviewTreeRow,
 } from './review-tree'
 import type { ReviewFile } from './workspace-review-data'
-import type { ReviewSelection } from './review-navigation'
+import type { ReviewSelection, ReviewTreeMemory } from './review-navigation'
 import styles from './review-files.style'
 
 const ReviewTreeButton = createButton(() => styles.row)
@@ -37,7 +37,11 @@ export function ReviewFiles({
   files,
   initialPath,
   initialSelection,
+  initialTree,
+  initialFilter,
   onSelectionChange,
+  onTreeChange,
+  onFilterChange,
   completeContext,
   onSelectFile,
   onTruncated,
@@ -46,7 +50,11 @@ export function ReviewFiles({
   files: readonly ReviewFile[]
   initialPath?: string | null
   initialSelection?: ReviewSelection | null
+  initialTree?: ReviewTreeMemory | null
+  initialFilter?: string
   onSelectionChange?: (selection: ReviewSelection) => void
+  onTreeChange?: (tree: ReviewTreeMemory) => void
+  onFilterChange?: (filter: string) => void
   completeContext: boolean
   onTruncated?: () => void
   onSelectFile?: (index: number) => void
@@ -54,13 +62,18 @@ export function ReviewFiles({
   const panel = useRef<HTMLDivElement>(null)
   const directories = useMemo(() => reviewDirectories(files), [files])
   const previousDirectories = useRef(directories)
-  const [expanded, setExpanded] = useState(() => new Set(directories))
+  const [expanded, setExpanded] = useState(() =>
+    initialTree
+      ? reconcileReviewDirectories(initialTree.directories, initialTree.expanded, directories)
+      : new Set(directories),
+  )
+  const expandedRef = useRef(expanded)
   const commit = !!onSelectFile
   const [selected, setSelected] = useState(() =>
     initialReviewSelection(files, initialPath, initialSelection),
   )
   const [jump, setJump] = useState(0)
-  const [filter, setFilter] = useState('')
+  const [filter, setFilter] = useState(initialFilter ?? '')
   const list = useRef<VirtualListHandle>(null)
   const viewport = useRef({ y: 0, height: 0 })
   const rowHeight = commit ? 26 : 30
@@ -70,9 +83,12 @@ export function ReviewFiles({
   const [focused, setFocused] = useState(false)
   useEffect(() => {
     const previous = previousDirectories.current
-    setExpanded((current) => reconcileReviewDirectories(previous, current, directories))
+    const next = reconcileReviewDirectories(previous, expandedRef.current, directories)
+    expandedRef.current = next
+    setExpanded(next)
     previousDirectories.current = directories
-  }, [directories])
+    onTreeChange?.({ directories, expanded: next })
+  }, [directories, onTreeChange])
   const selectedIndex = reviewSelectionIndex(files, selected)
   useEffect(() => {
     const label = files[selectedIndex]?.label ?? null
@@ -85,11 +101,11 @@ export function ReviewFiles({
   }, [files, selectedIndex, onSelectionChange])
   const rows = useMemo(() => reviewTreeRows(files, expanded, filter), [files, expanded, filter])
   function toggle(path: string) {
-    setExpanded((current) => {
-      const next = new Set(current)
-      if (!next.delete(path)) next.add(path)
-      return next
-    })
+    const next = new Set(expandedRef.current)
+    if (!next.delete(path)) next.add(path)
+    expandedRef.current = next
+    setExpanded(next)
+    onTreeChange?.({ directories, expanded: next })
   }
   const cursorIndex = useMemo(
     () => reviewCursorIndex(rows, cursor, selectedIndex),
@@ -169,7 +185,10 @@ export function ReviewFiles({
                 aria-label="Filter files"
                 placeholder="Filter files…"
                 value={filter}
-                onValueChange={setFilter}
+                onValueChange={(value) => {
+                  setFilter(value)
+                  onFilterChange?.(value)
+                }}
               />
             </div>
           </div>
