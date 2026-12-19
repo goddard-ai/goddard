@@ -4987,6 +4987,7 @@ function DesktopWorkspace() {
           git={paletteGitCommands()}
           onAddRemoteHost={remoteWorkspace ? () => setDaemonSettings('add') : undefined}
           onDaemonSettings={remoteWorkspace ? () => setDaemonSettings('hosts') : undefined}
+          onGoToInbox={desktopPreferences.githubInbox ? () => setInboxOpen(true) : undefined}
           onUndoArchive={archive.undo}
           terminalActions={
             paletteTerminalId ? terminalActions.current.get(paletteTerminalId) : undefined

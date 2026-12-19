@@ -56,6 +56,7 @@ export function CommandPalette({
   onNewTask,
   onAddRemoteHost,
   onDaemonSettings,
+  onGoToInbox,
 }: {
   startSync: boolean
   sync: SyncPickerContext
@@ -79,6 +80,7 @@ export function CommandPalette({
   onNewTask: () => void
   onAddRemoteHost?: () => void
   onDaemonSettings?: () => void
+  onGoToInbox?: () => void
 }) {
   const [openedAt] = useState(() => performance.now())
   const input = useRef<HTMLInputElement>(null)
@@ -397,6 +399,18 @@ export function CommandPalette({
         onClose()
         onNewTask()
       })
+      if (onGoToInbox)
+        add(
+          'go-to-inbox',
+          'Go to Inbox',
+          undefined,
+          0,
+          () => {
+            onClose()
+            onGoToInbox()
+          },
+          'go to inbox notifications github review queue',
+        )
       if (onDaemonSettings)
         add(
           'daemon-settings',
@@ -611,6 +625,7 @@ export function CommandPalette({
     onNewTask,
     onAddRemoteHost,
     onDaemonSettings,
+    onGoToInbox,
   ])
   const prompt =
     mode === 'base'
