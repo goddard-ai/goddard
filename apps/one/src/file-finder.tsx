@@ -48,7 +48,7 @@ export function FileFinder({
   root: string
   /** Undefined means a checkout; null means the default base of a planned worktree. */
   baseRef?: string | null
-  task: AgentSession
+  task: AgentSession | null
   previousFocus: HTMLElement | null
   canRestoreFocus: () => boolean
   onClose: () => void
@@ -80,7 +80,7 @@ export function FileFinder({
     setError(null)
     void (async () => {
       let links: string[] = []
-      if (baseRef !== undefined) {
+      if (baseRef !== undefined && initialTask.current) {
         let snapshot = initialTask.current
         if (snapshot.detail_loaded === false) {
           try {

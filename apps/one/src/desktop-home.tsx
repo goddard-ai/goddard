@@ -34,13 +34,14 @@ import { watchTaskRead } from './task-read.macos'
 import { One } from 'one'
 import { AlertDialog, ContextMenu } from 'one/ui'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useSnapshot } from 'onyxia/valtio'
+import { subscribe, useSnapshot } from 'onyxia/valtio'
 import { createTranscriptStore } from './transcript-store'
 import { applyTerminalShellEvent } from './terminal-shell-state'
 import { TerminalSidebarRow } from './terminal-sidebar-row'
 import { confirmedTerminalRow, terminalRows, withoutTerminal } from './terminal-sidebar'
 import { createDaemonConnection } from './daemon-connection'
 import { daemonTreeScope, externalDaemonConfig } from './daemon-config'
+import { useRemoteTreeScope } from './workspace-tree-persistence'
 import { restoreDormantWorkspace } from './restore-dormant-workspace'
 import {
   sidebarDateGroup,
@@ -72,6 +73,8 @@ import { createProjectlessProject, isProjectlessPath } from './projectless'
 import { ProjectPicker } from './project-picker'
 import { CommandPalette } from './command-palette'
 import { FileFinder } from './file-finder'
+import { FinderProjectSwitcher, type FinderProject } from './finder-project-switcher'
+import type { DaemonOwner } from './daemon-routing'
 import { TranscriptFind } from './transcript-find'
 import { GitPanel } from './git-panel'
 import { GitFilePreview } from './git-file-preview'
@@ -142,6 +145,15 @@ type ConnectionPhase = 'unconfigured' | 'connecting' | 'connected' | 'disconnect
 
 const daemonConfig = externalDaemonConfig(ProcessInfo.processInfo.environment)
 const daemonIdentity = daemonConfig.kind === 'external' ? daemonConfig.address : 'local'
+const remoteFinderScopes = new WeakMap<object, string>()
+function remoteFinderScope(identity: object, hostId: string): string {
+  let scope = remoteFinderScopes.get(identity)
+  if (!scope) {
+    scope = JSON.stringify(['remote', hostId, crypto.randomUUID()])
+    remoteFinderScopes.set(identity, scope)
+  }
+  return scope
+}
 const terminalCloseScope =
   daemonConfig.kind === 'external'
     ? JSON.stringify(['external', daemonConfig.address])
@@ -172,6 +184,25 @@ function DesktopWorkspace() {
   const remoteFocus = useRef<(() => void) | null>(null)
   const [gitPanelOpen, setGitPanelOpen] = useState(false)
   const [fileFinderOpen, setFileFinderOpen] = useState(false)
+  const [finderProjectPickerOpen, setFinderProjectPickerOpen] = useState(false)
+  const [finderProjectError, setFinderProjectError] = useState<string | null>(null)
+  const [finderProjectConnecting, setFinderProjectConnecting] = useState(false)
+  const finderProjectRequest = useRef(0)
+  const [finderProject, setFinderProject] = useState<{
+    id: string
+    path: string
+    owner: DaemonOwner
+    client: WakuClient
+    scope: string
+    hostIdentity?: object
+  } | null>(null)
+  const [remoteFinderProjects, setRemoteFinderProjects] = useState<FinderProject[]>([])
+  const [projectFile, setProjectFile] = useState<{
+    id: string
+    projectId: string
+    cwd: string
+    target: GitFileTarget
+  } | null>(null)
   const fileFinderPreviousFocus = useRef<HTMLElement | null>(null)
   const [fileToOpen, setFileToOpen] = useState<{
     id: string
@@ -308,6 +339,11 @@ function DesktopWorkspace() {
   function setSelectedTaskId(id: string | null) {
     workspaceCatalogs.current?.selection.clear()
     terminalHomeGeneration.current++
+    finderProjectRequest.current++
+    setFinderProjectConnecting(false)
+    setFinderProject(null)
+    setProjectFile(null)
+    setFinderProjectPickerOpen(false)
     setSelectedTerminalId(null)
     setSelectedTask(id)
   }
@@ -345,6 +381,11 @@ function DesktopWorkspace() {
   const [primaryTreeScope, setPrimaryTreeScope] = useState<string | null>(
     daemonConfig.kind === 'unconfigured' ? 'local' : null,
   )
+  const finderTreeScope = useRemoteTreeScope(
+    remoteWorkspace?.remotes ?? null,
+    finderProject?.owner.kind === 'remote' ? finderProject.owner.hostId : null,
+    finderProject?.hostIdentity ?? null,
+  )
   useEffect(() => {
     let active = true
     void daemonTreeScope(daemonConfig)
@@ -356,6 +397,28 @@ function DesktopWorkspace() {
       active = false
     }
   }, [])
+  useEffect(() => {
+    if (!remoteWorkspace) return
+    const { remotes } = remoteWorkspace
+    const publishProjects = () => {
+      const found: FinderProject[] = []
+      for (const [hostId, host] of Object.entries(remotes.state.hosts)) {
+        const catalog = host.catalog
+        if (!catalog) continue
+        const recent = new Map<string, number>()
+        for (const task of catalog.sessions)
+          recent.set(task.project_id, Math.max(recent.get(task.project_id) ?? 0, task.last_reply_at ?? task.created_at))
+        for (const project of catalog.projects)
+          if (!project.temporary && project.kind !== 'friends' &&
+            !isProjectlessPath(project.path, catalog.projectlessRoot))
+            found.push({ id: project.id, name: project.name, path: project.path, owner: { kind: 'remote', hostId }, recent: recent.get(project.id) ?? 0 })
+      }
+      setRemoteFinderProjects(found)
+    }
+    const unsubscribeProjects = subscribe(remotes.state, publishProjects, true)
+    publishProjects()
+    return unsubscribeProjects
+  }, [remoteWorkspace])
   const remoteSelected = useRemoteSelection(remoteWorkspace)
   useEffect(
     () =>
@@ -853,6 +916,29 @@ function DesktopWorkspace() {
   const allOrdinaryProjects = projects.filter(
     (project) => !isProjectlessPath(project.path, taskState?.projectlessRoot),
   )
+  const finderProjects = useMemo(() => {
+    const recent = new Map<string, number>()
+    for (const task of taskState?.sessions ?? [])
+      recent.set(
+        task.project_id,
+        Math.max(recent.get(task.project_id) ?? 0, sidebarTaskTimestamp(task)),
+      )
+    const local: FinderProject[] = (taskState?.projects ?? [])
+      .filter(
+        (project) =>
+          !project.temporary &&
+          project.kind !== 'friends' &&
+          !isProjectlessPath(project.path, taskState?.projectlessRoot),
+      )
+      .map((project) => ({
+        id: project.id,
+        name: project.name,
+        path: project.path,
+        owner: { kind: 'local' },
+        recent: recent.get(project.id) ?? 0,
+      }))
+    return [...local, ...remoteFinderProjects].sort((a, b) => b.recent - a.recent)
+  }, [taskState, remoteFinderProjects])
   const ordinaryProjects = focusedProject
     ? allOrdinaryProjects.filter((project) => project.id === focusedProject.id)
     : allOrdinaryProjects
@@ -1447,10 +1533,11 @@ function DesktopWorkspace() {
         ? null
         : (projects.find((project) => project.id === selectedTask?.project_id)?.path ?? null)
   const finderBase =
-    selectedTask?.workspace?.kind === 'newWorktree'
+    !finderProject && selectedTask?.workspace?.kind === 'newWorktree'
       ? (selectedTask.workspace.baseBranch ?? null)
       : undefined
   const finderCwd =
+    finderProject?.path ??
     gitCwd ??
     (finderBase !== undefined
       ? (projects.find((project) => project.id === selectedTask?.project_id)?.path ?? null)
@@ -1458,13 +1545,83 @@ function DesktopWorkspace() {
   const finderScope = JSON.stringify([
     finderCwd,
     finderBase === undefined ? ['working'] : ['base', finderBase],
+    finderProject ? [finderProject.scope, finderProject.id] : null,
   ])
   const finderScopeRef = useRef(finderScope)
   finderScopeRef.current = finderScope
+  const finderClient = finderProject?.client ?? connectedClient
+  const finderCatalog = useRef(taskState)
+  finderCatalog.current = taskState
+  function finderProjectConnected() {
+    if (!finderProject) return false
+    if (finderProject.owner.kind === 'local')
+      return connectedClientRef.current === finderProject.client && finderProject.client.connected &&
+        Boolean(finderCatalog.current?.projects.some(
+          (project) => project.id === finderProject.id && project.path === finderProject.path,
+        ))
+    try {
+      const catalogs = workspaceCatalogs.current
+      if (!catalogs || catalogs.identityFor(finderProject.owner.hostId) !== finderProject.hostIdentity)
+        return false
+      if (!catalogs.hosts[finderProject.owner.hostId]?.catalog?.projects.some(
+        (project) => project.id === finderProject.id && project.path === finderProject.path,
+      )) return false
+      return catalogs.routing.clientForProject(finderProject.owner, finderProject.id) ===
+        finderProject.client && finderProject.client.connected
+    } catch {
+      return false
+    }
+  }
   useEffect(() => {
-    if (fileFinderOpen && (!selectedTask || !finderCwd || !connectedClient || phase !== 'connected'))
+    if (!connectedClient || phase !== 'connected') {
+      finderProjectRequest.current++
+      setFinderProjectConnecting(false)
+      setFinderProjectPickerOpen(false)
+    }
+  }, [connectedClient, phase])
+  useEffect(() => {
+    if (!finderProject || finderProject.owner.kind !== 'remote' || !finderProject.hostIdentity) return
+    const catalogs = workspaceCatalogs.current
+    if (catalogs?.identityFor(finderProject.owner.hostId) !== finderProject.hostIdentity) return
+    if (!finderProjects.some((project) => project.id === finderProject.id &&
+      project.path === finderProject.path && JSON.stringify(project.owner) === JSON.stringify(finderProject.owner))) return
+    try {
+      const client = catalogs.routing.clientForProject(finderProject.owner, finderProject.id)
+      if (client !== finderProject.client && client.connected)
+        setFinderProject((current) =>
+          current && current.hostIdentity === finderProject.hostIdentity && current.client === finderProject.client
+            ? { ...current, client }
+            : current,
+        )
+    } catch {
+      // Keep the original editor and its unsaved text while the host is offline.
+    }
+  }, [finderProject, remoteFinderProjects, finderProjects])
+  useEffect(() => {
+    if (!finderProject) return
+    // A removed or repointed remote can still have unsaved text in its editor.
+    // Keep that view available on its original client until the user leaves it.
+    if (finderProject.owner.kind === 'remote') return
+    if (
+      finderProjects.some(
+        (project) =>
+          project.id === finderProject.id &&
+          project.path === finderProject.path &&
+          JSON.stringify(project.owner) === JSON.stringify(finderProject.owner),
+      )
+    ) return
+    setFileFinderOpen(false)
+    setFinderProject(null)
+    setProjectFile(null)
+  }, [finderProject, finderProjects])
+  useEffect(() => {
+    if (
+      fileFinderOpen &&
+      (!(selectedTask || finderProject) || !finderCwd || !finderClient ||
+        (finderProject ? !finderProjectConnected() : phase !== 'connected'))
+    )
       setFileFinderOpen(false)
-  }, [fileFinderOpen, selectedTask, finderCwd, connectedClient, phase])
+  }, [fileFinderOpen, selectedTask, finderProject, finderCwd, finderClient, phase, remoteFinderProjects])
   const gitBase =
     selectedTask?.workspace?.kind === 'worktree'
       ? (selectedTask.workspace.baseBranch ?? null)
@@ -1746,6 +1903,7 @@ function DesktopWorkspace() {
         ((selectedTaskId && connectedClient) || (remoteSelected && !selectedTerminalId)) &&
         !commandPaletteOpen &&
         !fileFinderOpen &&
+        !finderProjectPickerOpen &&
         !projectPickerOpen &&
         !imageViewerOpen
       ) {
@@ -1762,6 +1920,7 @@ function DesktopWorkspace() {
     connectedClient,
     commandPaletteOpen,
     fileFinderOpen,
+    finderProjectPickerOpen,
     projectPickerOpen,
     imageViewerOpen,
   ])
@@ -1777,6 +1936,7 @@ function DesktopWorkspace() {
         event.key.toLowerCase() === 'k' &&
         !event.isComposing &&
         !fileFinderOpen &&
+        !finderProjectPickerOpen &&
         !projectPickerOpen &&
         !imageViewerOpen
       ) {
@@ -1787,7 +1947,7 @@ function DesktopWorkspace() {
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
-  }, [projectPickerOpen, imageViewerOpen, fileFinderOpen, focusedTerminalId])
+  }, [projectPickerOpen, imageViewerOpen, fileFinderOpen, finderProjectPickerOpen, focusedTerminalId])
 
   useEffect(() => {
     const onKeyDown = (raw: Event) => {
@@ -1799,8 +1959,6 @@ function DesktopWorkspace() {
         event.shiftKey ||
         event.isComposing ||
         event.key.toLowerCase() !== 'p' ||
-        !selectedTask ||
-        !finderCwd ||
         !connectedClient ||
         phase !== 'connected' ||
         projectPickerOpen ||
@@ -1809,16 +1967,39 @@ function DesktopWorkspace() {
         return
       if (
         !fileFinderOpen &&
+        !finderProjectPickerOpen &&
         document.querySelector('[role="dialog"], [role="menu"]') &&
         !commandPaletteOpen
       )
         return
       event.preventDefault()
+      if (finderProjectPickerOpen) {
+        finderProjectRequest.current++
+        setFinderProjectConnecting(false)
+        setFinderProjectPickerOpen(false)
+        fileFinderPreviousFocus.current?.focus()
+        return
+      }
       if (!fileFinderOpen)
         fileFinderPreviousFocus.current = commandPaletteOpen
           ? null
           : (document.activeElement as HTMLElement | null)
       setCommandPaletteOpen(false)
+      if (finderProject && !finderProjectConnected()) {
+        finderProjectRequest.current++
+        setFinderProjectError(null)
+        setFinderProjectPickerOpen(true)
+        return
+      }
+      if (!finderCwd) {
+        if (finderProjects.length) {
+          finderProjectRequest.current++
+          setFinderProjectError(null)
+          setFinderProjectPickerOpen(true)
+        }
+        else setWorkspaceError('Add a project to search its files.')
+        return
+      }
       setFileFinderOpen((open) => !open)
     }
     document.addEventListener('keydown', onKeyDown)
@@ -1831,6 +2012,10 @@ function DesktopWorkspace() {
     projectPickerOpen,
     imageViewerOpen,
     fileFinderOpen,
+    finderProjectPickerOpen,
+    finderProjects,
+    finderProject,
+    remoteFinderProjects,
     commandPaletteOpen,
   ])
 
@@ -3765,7 +3950,7 @@ function DesktopWorkspace() {
           </AlertDialog.Popup>
         </AlertDialog.Viewport>
       </AlertDialog.Root>
-      {!selectedTerminalId && gitPanelOpen && gitCwd && connectedClient && selectedTask && (
+      {!projectFile && !selectedTerminalId && gitPanelOpen && gitCwd && connectedClient && selectedTask && (
         <GitPanel
           key={JSON.stringify([daemonIdentity, selectedTask.id, gitCwd])}
           client={connectedClient}
@@ -3805,7 +3990,7 @@ function DesktopWorkspace() {
           onClose={() => setGitPanelOpen(false)}
         />
       )}
-      {!selectedTerminalId &&
+      {!projectFile && !selectedTerminalId &&
         gitPanelOpen &&
         finderBase !== undefined &&
         finderCwd &&
@@ -3841,27 +4026,108 @@ function DesktopWorkspace() {
             />
           </aside>
         )}
-      {fileFinderOpen && selectedTask && finderCwd && connectedClient && phase === 'connected' && (
+      {finderProjectPickerOpen && connectedClient && (
+        <FinderProjectSwitcher
+          projects={finderProjects}
+          error={finderProjectError}
+          connecting={finderProjectConnecting}
+          onClose={() => {
+            finderProjectRequest.current++
+            setFinderProjectConnecting(false)
+            setFinderProjectPickerOpen(false)
+            fileFinderPreviousFocus.current?.focus()
+          }}
+          onSelect={async (project) => {
+            if (connectedClientRef.current !== connectedClient ||
+              !finderProjects.some((item) => item.id === project.id && item.path === project.path &&
+                JSON.stringify(item.owner) === JSON.stringify(project.owner))) return
+            const request = ++finderProjectRequest.current
+            setFinderProjectConnecting(true)
+            setFinderProjectError(null)
+            let ownerClient: WakuClient
+            let hostIdentity: object | undefined
+            try {
+              if (project.owner.kind === 'local') ownerClient = connectedClient
+              else {
+                const catalogs = workspaceCatalogs.current
+                if (!catalogs) throw new Error('The remote host is unavailable.')
+                const result = await catalogs.connectRemoteProject(project.owner.hostId, project.id, project.path)
+                ownerClient = result.client
+                hostIdentity = result.identity
+              }
+              if (!ownerClient?.connected) throw new Error('The remote daemon is disconnected.')
+              if (finderProjectRequest.current !== request || connectedClientRef.current !== connectedClient) return
+              setFinderProject({
+                id: project.id,
+                path: project.path,
+                owner: project.owner,
+                client: ownerClient,
+                hostIdentity,
+                scope: project.owner.kind === 'remote'
+                  ? remoteFinderScope(hostIdentity!, project.owner.hostId)
+                  : daemonIdentity,
+              })
+              setProjectFile(null)
+              setFinderProjectPickerOpen(false)
+              setFileFinderOpen(true)
+            } catch {
+              if (finderProjectRequest.current === request)
+                setFinderProjectError('Could not connect to the remote project.')
+            } finally {
+              if (finderProjectRequest.current === request) setFinderProjectConnecting(false)
+            }
+          }}
+        />
+      )}
+      {projectFile && finderProject && projectFile.projectId === finderProject.id &&
+        projectFile.cwd === finderProject.path && (
+          <aside aria-label="Files" className={gitPanelStyles.panel}>
+            <GitFilePreview
+              key={JSON.stringify([finderProject.scope, projectFile.projectId, projectFile.cwd])}
+              client={finderProject.client}
+              cwd={projectFile.cwd}
+              daemon={finderProject.scope}
+              taskId={`project:${projectFile.projectId}`}
+              treeScope={finderProject.owner.kind === 'local' ? primaryTreeScope : finderTreeScope}
+              treeOwner={finderProject.scope}
+              privateTask={false}
+              workspaceRevision={0}
+              target={projectFile.target}
+              onOpen={(target) => setProjectFile((current) =>
+                current?.id === projectFile.id ? { ...current, id: crypto.randomUUID(), target } : current,
+              )}
+              onClose={() => setProjectFile(null)}
+            />
+          </aside>
+        )}
+      {fileFinderOpen && (selectedTask || finderProject) && finderCwd && finderClient &&
+        (finderProject ? finderProjectConnected() : phase === 'connected') && (
         <FileFinder
-          key={JSON.stringify([daemonIdentity, selectedTask.id, finderScope])}
-          client={connectedClient}
+          key={JSON.stringify([daemonIdentity, finderProject?.id ?? selectedTask?.id, finderScope])}
+          client={finderClient}
           root={finderCwd}
           baseRef={finderBase}
-          task={selectedTask}
+          task={finderProject ? null : selectedTask ?? null}
           previousFocus={fileFinderPreviousFocus.current}
           canRestoreFocus={() =>
-            selectedTaskRef.current?.id === selectedTask.id &&
-            connectedClientRef.current === connectedClient &&
+            (finderProject ? finderProjectConnected() :
+              selectedTaskRef.current?.id === selectedTask?.id && connectedClientRef.current === finderClient) &&
             finderScopeRef.current === finderScope
           }
           onClose={() => setFileFinderOpen(false)}
           onSelect={(target) => {
             if (
-              selectedTaskRef.current?.id !== selectedTask.id ||
-              connectedClientRef.current !== connectedClient ||
+              (finderProject ? !finderProjectConnected() :
+                selectedTaskRef.current?.id !== selectedTask?.id || connectedClientRef.current !== finderClient) ||
               finderScopeRef.current !== finderScope
             )
               return
+            if (finderProject) {
+              setProjectFile({ id: crypto.randomUUID(), projectId: finderProject.id, cwd: finderCwd, target })
+              setFileFinderOpen(false)
+              return
+            }
+            if (!selectedTask) return
             setFileToOpen({
               id: crypto.randomUUID(),
               taskId: selectedTask.id,

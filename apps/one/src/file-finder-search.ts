@@ -1,9 +1,24 @@
-import type { FileEntry } from '@waku/client'
+import type { FileEntry, Project } from '@waku/client'
 import { fuzzyScore } from '@waku/client/fuzzy-search'
 import type { GitFileTarget } from './git-file-content'
 
 export function isWindowsWorkspacePath(path: string): boolean {
   return /^[a-z]:[\\/]/i.test(path) || path.startsWith('\\\\')
+}
+
+/** Rank a preordered recent-project list without changing its original order on ties. */
+export function rankFinderProjects<T extends Pick<Project, 'name' | 'path'>>(
+  projects: readonly T[],
+  query: string,
+): T[] {
+  const ranked = projects.flatMap((project, index) => {
+    const name = fuzzyScore(query, project.name)
+    const path = fuzzyScore(query, project.path)
+    if (name == null && path == null) return []
+    return [{ project, index, score: Math.max(name ?? -Infinity, path ?? -Infinity) }]
+  })
+  if (query.trim()) ranked.sort((a, b) => b.score - a.score || a.index - b.index)
+  return ranked.slice(0, query.trim() ? 50 : 10).map(({ project }) => project)
 }
 
 /** Keep the finder inside the selected workspace while sharing Git editor drafts. */
@@ -38,7 +53,7 @@ export function fileFinderMatchRanges(path: string, query: string): Array<[numbe
   if (!needle) return []
   let lowered = ''
   const offsets: Array<[number, number]> = []
-  for (let start = 0; start < path.length; ) {
+  for (let start = 0; start < path.length;) {
     const character = String.fromCodePoint(path.codePointAt(start)!)
     const end = start + character.length
     const lower = character.toLocaleLowerCase()

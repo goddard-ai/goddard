@@ -1,0 +1,125 @@
+import type { Project } from '@waku/client'
+import type { DaemonOwner } from './daemon-routing'
+import { Input } from 'one/ui'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { fileFinderSelection } from './file-finder-navigation'
+import { rankFinderProjects } from './file-finder-search'
+import styles from './finder-project-switcher.style'
+
+export type FinderProject = Pick<Project, 'id' | 'name' | 'path'> & {
+  owner: DaemonOwner
+  recent: number
+}
+
+export function FinderProjectSwitcher({
+  projects,
+  error,
+  connecting,
+  onClose,
+  onSelect,
+}: {
+  projects: readonly FinderProject[]
+  error?: string | null
+  connecting: boolean
+  onClose(): void
+  onSelect(project: FinderProject): void
+}) {
+  const [query, setQuery] = useState('')
+  const [selected, setSelected] = useState(0)
+  const rows = useRef<Array<HTMLButtonElement | null>>([])
+  const results = useMemo(() => rankFinderProjects(projects, query), [projects, query])
+  const index = Math.min(selected, Math.max(0, results.length - 1))
+  useEffect(() => {
+    if (results.length) rows.current[index]?.scrollIntoView({ block: 'nearest' })
+  }, [index, results])
+  return (
+    <div className={styles.overlay} onClick={onClose}>
+      <section
+        role="dialog"
+        aria-modal="true"
+        aria-label="Choose a project to search"
+        className={styles.card}
+        onClick={(event) => event.stopPropagation()}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape') {
+            event.preventDefault()
+            event.stopPropagation()
+            onClose()
+            return
+          }
+          const next = fileFinderSelection(
+            {
+              key: event.key,
+              ctrlKey: event.ctrlKey,
+              metaKey: event.metaKey,
+              altKey: event.altKey,
+              shiftKey: event.shiftKey,
+              isComposing: event.nativeEvent.isComposing,
+            },
+            index,
+            results.length,
+          )
+          if (next !== null) {
+            event.preventDefault()
+            event.stopPropagation()
+            setSelected(next)
+          } else if (
+            !connecting &&
+            event.key === 'Enter' &&
+            !event.nativeEvent.isComposing &&
+            results[index]
+          ) {
+            event.preventDefault()
+            onSelect(results[index]!)
+          }
+        }}
+      >
+        <Input
+          autoFocus
+          className={styles.input}
+          aria-label="Choose a project to search"
+          placeholder="Choose a project to search…"
+          value={query}
+          onValueChange={(value) => {
+            setQuery(value)
+            setSelected(0)
+          }}
+        />
+        <div role="listbox" aria-label="Projects" className={styles.list}>
+          {results.length > 0 && (
+            <div className={styles.heading}>{query.trim() ? 'Project' : 'Recently used'}</div>
+          )}
+          {results.map((project, position) => (
+            <button
+              ref={(element) => {
+                rows.current[position] = element
+              }}
+              key={JSON.stringify([project.owner, project.id])}
+              type="button"
+              disabled={connecting}
+              role="option"
+              aria-selected={position === index}
+              className={styles.row}
+              onMouseEnter={() => setSelected(position)}
+              onClick={() => onSelect(project)}
+            >
+              <span className={styles.name}>{project.name}</span>
+              <span className={styles.path}>{project.path}</span>
+            </button>
+          ))}
+          {!results.length && <div className={styles.heading}>No results</div>}
+          {connecting && (
+            <div role="status" className={styles.heading}>
+              Connecting…
+            </div>
+          )}
+          {error && (
+            <div role="alert" className={styles.heading}>
+              {error}
+            </div>
+          )}
+        </div>
+      </section>
+    </div>
+  )
+}

@@ -1,5 +1,11 @@
 import { expect, test } from 'bun:test'
-import { fileFinderMatchRanges, fileFinderTarget, rankFileFinderResults } from './file-finder-search'
+import type { Project } from '@waku/client'
+import {
+  fileFinderMatchRanges,
+  fileFinderTarget,
+  rankFileFinderResults,
+  rankFinderProjects,
+} from './file-finder-search'
 
 test('keeps project scope while mapping paths to the Git editor', () => {
   expect(fileFinderTarget('/repo/subdir', '/repo', 'src/a.ts')).toEqual({
@@ -55,4 +61,23 @@ test('highlights the same contiguous or fuzzy path characters used by ranking', 
   const unicode = 'src/😀-file.ts'
   const ranges = fileFinderMatchRanges(unicode, '😀f')
   expect(ranges.map(([start, end]) => unicode.slice(start, end))).toEqual(['😀', 'f'])
+})
+
+test('project search uses name and path and preserves recent order when empty', () => {
+  const projects = [
+    { id: 'a', name: 'Goddard', path: '/work/desktop' },
+    { id: 'b', name: 'One', path: '/work/framework' },
+  ] as Project[]
+  expect(rankFinderProjects(projects, '').map((project) => project.id)).toEqual(['a', 'b'])
+  expect(rankFinderProjects(projects, 'framework').map((project) => project.id)).toEqual(['b'])
+  expect(rankFinderProjects(projects, 'gdrd').map((project) => project.id)).toEqual(['a'])
+  expect(rankFinderProjects(projects, 'unknown')).toEqual([])
+})
+
+test('project search keeps identical local and remote project IDs separately', () => {
+  const projects = [
+    { id: 'shared', name: 'App', path: '/repo', owner: { kind: 'local' } },
+    { id: 'shared', name: 'App', path: '/repo', owner: { kind: 'remote', hostId: 'host' } },
+  ]
+  expect(rankFinderProjects(projects, 'app')).toEqual(projects)
 })
