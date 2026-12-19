@@ -2246,6 +2246,7 @@ function DesktopWorkspace() {
     remoteFinderOpen,
     remoteRow,
     remoteWorkspace,
+    activeRemoteDraft,
     remoteTaskFileScope?.key,
     remoteFinderClient,
   ])
