@@ -398,6 +398,12 @@ export function RemoteTranscript({
         <Composer
           compact={compact}
           onLand={onLand}
+          onRename={(title) =>
+            workspace.catalogs.renameRemoteTask(
+              { hostId, identity, projectId: task.project_id, sessionId },
+              title,
+            )
+          }
           focusRequest={focus}
           onFocusHandled={() => setFocus(undefined)}
           key={key + ':composer'}

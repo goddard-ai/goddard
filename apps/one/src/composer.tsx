@@ -1,3 +1,4 @@
+import { renameTitle } from './rename-submission'
 import { prepareAnnotationSubmission, type AnnotationSubmission } from './annotation-submission'
 import styles from './composer.style'
 import type { AgentSession, MessageAttachment, WakuClient } from '@waku/client'
@@ -23,6 +24,7 @@ export function Composer({
   store,
   compact,
   onLand,
+  onRename,
   send,
   allowAnnotations = false,
   stop,
@@ -38,6 +40,7 @@ export function Composer({
   store: Store
   allowAnnotations?: boolean
   compact: CompactTarget | null
+  onRename: (title: string) => Promise<void>
   onLand: (task: AgentSession, client: WakuClient) => void
   send: (
     task: AgentSession,
@@ -218,6 +221,15 @@ export function Composer({
     if (!store.beginSend(task.id)) return
     setSendError(null)
     try {
+      const title = renameTitle(text)
+      if (title) {
+        await onRename(title)
+        if (store.drafts[draftTarget.id]?.version === version) {
+          store.edit(draftTarget, '')
+          void store.save(draftTarget).catch(() => {})
+        }
+        return
+      }
       if (
         text.trim() === '/compact' &&
         await consumeCompact(

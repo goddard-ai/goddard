@@ -1,3 +1,4 @@
+import { renameDraft } from './rename-submission'
 import { terminalHistory } from './terminal-history.macos'
 import { readMacLegacyTerminals } from './legacy-terminal-state.macos'
 import { relaunchTerminal, replacePaneId } from './terminal-relaunch'
@@ -3533,6 +3534,18 @@ export default function Home() {
           <Composer
             compact={compactTarget()}
             onLand={landFromComposer}
+            onRename={async (title) => {
+              if (draftTask?.id === selectedTask.id && !preparedDrafts.current.has(selectedTask.id)) {
+                setDraftTasks((current) => {
+                  const draft = current[selectedTask.id]
+                  return draft ? { ...current, [draft.id]: renameDraft(draft, title) } : current
+                })
+                return
+              }
+              if (connectedClientRef.current !== connectedClient)
+                throw new Error('The daemon connection changed.')
+              await renameTask(selectedTask, title)
+            }}
             client={connectedClient}
             enterSteers={desktopPreferences.enterSteers}
             escapeBlocked={Boolean(
