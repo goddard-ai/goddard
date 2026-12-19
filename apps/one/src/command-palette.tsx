@@ -1,3 +1,9 @@
+import {
+  compactContext,
+  reservedCompact,
+  supportsCompact,
+  type CompactTarget,
+} from './compact-context'
 import { GitCommitDialog } from './git-commit-dialog'
 import type { PaletteGit } from './palette-git'
 import { unarchiveResults } from './palette-unarchive'
@@ -25,6 +31,7 @@ type Entry = {
 
 /** The task and project commands of the desktop command palette. */
 export function CommandPalette({
+  compact,
   git,
   tasks,
   remoteTasks,
@@ -48,6 +55,7 @@ export function CommandPalette({
   tasks: readonly AgentSession[]
   remoteTasks: ReadonlyMap<string, RemotePaletteTask>
   onSelectRemote: (target: RemotePaletteTask['target'], messageId?: string) => void
+  compact: CompactTarget | null
   git?: PaletteGit | null
   projects: readonly Project[]
   allProjects: readonly Project[]
@@ -67,6 +75,23 @@ export function CommandPalette({
 }) {
   const input = useRef<HTMLInputElement>(null)
   const rows = useRef<Array<HTMLButtonElement | null>>([])
+  const compactScope = compact
+    ? JSON.stringify([compact.task.id, compact.task.provider, compact.cwd])
+    : null
+  const [advertised, setAdvertised] = useState<{ scope: string; client: WakuClient } | null>(null)
+  useEffect(() => {
+    if (!compact || !compactScope || reservedCompact(compact.task)) return
+    let active = true
+    void supportsCompact(compact)
+      .then((supported) => {
+        if (active && supported && compact.current())
+          setAdvertised({ scope: compactScope, client: compact.client })
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [compactScope, compact?.client])
   const [commit, setCommit] = useState<PaletteGit['commit']>(null)
   const [query, setQuery] = useState('')
   const [mode, setMode] = useState<'main' | 'focus' | 'unarchive' | 'base'>('main')
@@ -220,6 +245,27 @@ export function CommandPalette({
           onClose()
         })
     } else {
+      if (
+        compact &&
+        (reservedCompact(compact.task) ||
+          (advertised?.scope === compactScope && advertised.client === compact.client))
+      )
+        add(
+          'compact-context',
+          'Compact context',
+          undefined,
+          0,
+          () => {
+            onClose()
+            void compactContext(compact).catch((cause) => {
+              if (compact.current())
+                compact.notify(
+                  cause instanceof Error ? cause.message : 'Could not compact context.',
+                )
+            })
+          },
+          'compact compress context window tokens reduce shrink summarize',
+        )
       if (git?.commit)
         add(
           'git-commit',
@@ -473,6 +519,9 @@ export function CommandPalette({
       .slice(0, 60)
   }, [
     query,
+    compact,
+    compactScope,
+    advertised,
     git,
     picker,
     mode,

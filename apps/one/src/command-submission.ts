@@ -57,6 +57,18 @@ export async function resolveAnnotatedCommand(
     .filter(Boolean)
     .join(' ')
   if (!body.startsWith('/') && !body.includes('[skill ')) return annotations
+  const commands = await discoverTaskCommands(client, task, projectRoot)
+  return {
+    ...annotations,
+    providerBody: resolveCommandSubmission(task.provider, body, commands),
+  }
+}
+
+export async function discoverTaskCommands(
+  client: WakuClient,
+  task: AgentSession,
+  projectRoot: string,
+) {
   const settings = await client.request({ type: 'getSettings' })
   if (settings.type !== 'settings') throw new Error('Could not load provider settings.')
   const result = await client.request({
@@ -70,8 +82,5 @@ export async function resolveAnnotatedCommand(
   })
   if (result.type !== 'workspace' || result.result.type !== 'slashCommands')
     throw new Error('Could not load commands for this task. The draft was kept.')
-  return {
-    ...annotations,
-    providerBody: resolveCommandSubmission(task.provider, body, result.result.commands),
-  }
+  return result.result.commands
 }

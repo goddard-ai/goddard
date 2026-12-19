@@ -1,3 +1,4 @@
+import type { CompactTarget } from './compact-context'
 import { watchTaskRead } from './task-read.macos'
 import { CheckpointAlert } from './checkpoint-alert'
 import { missingTranscriptMessage } from './transcript-position'
@@ -50,6 +51,7 @@ export function RemoteTranscript({
   gitOpen,
   toggleGit,
   focusComposer,
+  compact,
   onLand,
   findOpen,
   closeFind,
@@ -59,6 +61,7 @@ export function RemoteTranscript({
   readDelay: number
   gitOpen: boolean
   toggleGit: () => void
+  compact: CompactTarget | null
   onLand: (task: AgentSession, client: WakuClient) => void
   focusComposer: React.RefObject<(() => void) | null>
   findOpen: boolean
@@ -393,6 +396,7 @@ export function RemoteTranscript({
         />
         {annotationError && <div role="alert">{annotationError}</div>}
         <Composer
+          compact={compact}
           onLand={onLand}
           focusRequest={focus}
           onFocusHandled={() => setFocus(undefined)}

@@ -104,6 +104,7 @@ import { remotePaletteTasks } from './remote-palette'
 import { remoteAttention } from './remote-attention'
 import { remoteDateGroups } from './remote-date-groups'
 import { RemoteDateRow, RemoteProjectSidebar, useRemoteRows } from './remote-sidebar'
+import type { CompactTarget } from './compact-context'
 import { dispatchComposerLand } from './landing-submission'
 import { ambientGitCheckout, paletteGit } from './palette-git'
 import { RemoteGitPanel } from './remote-git-panel'
@@ -1227,6 +1228,42 @@ export default function Home() {
       : null
   const remoteRow = remoteSelected && !selectedTerminalId ? remoteDates.targets.get(remoteSelected) : undefined
   const ambientGitRef = useRef<string | null>(null)
+  function compactTarget(): CompactTarget | null {
+    if (selectedTerminalId) return null
+    const notify = (message: string) =>
+      setTaskToast(({ version }) => ({ message, version: version + 1, archive: false }))
+    const navigation = navigationVersion.current
+    if (remoteSelected) {
+      if (!remoteWorkspace || !remoteRow || remoteRow.status) return null
+      const { hostId, identity, sessionId, projectId } = remoteRow.target
+      const { catalogs } = remoteWorkspace
+      const client = catalogs.clientFor(hostId)
+      const task = remoteRow.task as AgentSession
+      const cwd = task.workspace?.kind === 'worktree'
+        ? task.workspace.path
+        : catalogs.hosts[hostId]?.catalog?.projects.find((row) => row.id === projectId)?.path
+      if (!client || !cwd || catalogs.identityFor(hostId) !== identity) return null
+      const visiting = catalogs.selection.captureVisit(hostId, sessionId, client)
+      return {
+        client, task, cwd, notify, draft: false,
+        current: () => visiting() && catalogs.identityFor(hostId) === identity,
+        observe: (session) => catalogs.selection.live.open(client, session),
+      }
+    }
+    const task = selectedTask
+    const client = connectedClient
+    if (!task || !client) return null
+    const cwd = task.workspace?.kind === 'worktree'
+      ? task.workspace.path
+      : projects.find((project) => project.id === task.project_id)?.path
+    if (!cwd) return null
+    return {
+      client, task, cwd, notify, draft: task.id === draftTask?.id,
+      current: () => navigationVersion.current === navigation && connectedClientRef.current === client &&
+        selectedTaskRef.current?.id === task.id && !selectedTerminalRef.current,
+      observe: (session) => live$.open(client, session),
+    }
+  }
   function landFromComposer(task: AgentSession, client: WakuClient) {
     dispatchComposerLand(task, client, paletteGitCommands(true)?.land ?? null, (message) =>
       setTaskToast(({ version }) => ({ message, version: version + 1, archive: false })),
@@ -2868,6 +2905,7 @@ export default function Home() {
       >
         {remoteSelected && remoteWorkspace && !selectedTerminalId && (
           <RemoteTranscript
+            compact={compactTarget()}
             onLand={landFromComposer}
             readDelay={desktopPreferences.taskReadDelaySeconds}
             terminalActions={terminalActions.current}
@@ -3492,6 +3530,7 @@ export default function Home() {
         )}
         {selectedTask && (
           <Composer
+            compact={compactTarget()}
             onLand={landFromComposer}
             client={connectedClient}
             enterSteers={desktopPreferences.enterSteers}
@@ -3805,6 +3844,7 @@ export default function Home() {
       )}
       {commandPaletteOpen && (
         <CommandPalette
+          compact={compactTarget()}
           git={paletteGitCommands()}
           onAddRemoteHost={remoteWorkspace ? () => setDaemonSettings('add') : undefined}
           onDaemonSettings={remoteWorkspace ? () => setDaemonSettings('hosts') : undefined}

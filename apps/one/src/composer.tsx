@@ -1,6 +1,7 @@
 import { prepareAnnotationSubmission, type AnnotationSubmission } from './annotation-submission'
 import styles from './composer.style'
 import type { AgentSession, MessageAttachment, WakuClient } from '@waku/client'
+import { consumeCompact, type CompactTarget } from './compact-context'
 import { consumeLandSubmission } from './landing-submission'
 import { TextArea } from 'one/ui'
 import { useSnapshot } from 'onyxia/valtio'
@@ -19,6 +20,7 @@ const SendButton = createButton(styles.sendButton)
 export function Composer({
   task,
   store,
+  compact,
   onLand,
   send,
   allowAnnotations = false,
@@ -34,6 +36,7 @@ export function Composer({
   task: AgentSession
   store: Store
   allowAnnotations?: boolean
+  compact: CompactTarget | null
   onLand: (task: AgentSession, client: WakuClient) => void
   send: (
     task: AgentSession,
@@ -180,6 +183,19 @@ export function Composer({
     if (!store.beginSend(task.id)) return
     setSendError(null)
     try {
+      if (
+        text.trim() === '/compact' &&
+        await consumeCompact(
+          text,
+          compact?.task.id === task.id && compact.client === client ? compact : null,
+          () => store.drafts[draftTarget.id]?.version === version,
+          () => {
+            store.edit(draftTarget, '')
+            void store.save(draftTarget).catch(() => {})
+          },
+        )
+      )
+        return
       const annotations = slot.draft.annotations?.length
         ? prepareAnnotationSubmission(
             slot.draft.annotations.map((annotation) => ({
