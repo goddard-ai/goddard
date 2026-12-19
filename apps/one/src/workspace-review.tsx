@@ -4,7 +4,8 @@ import { ReviewToolbar } from './workspace-review-toolbar'
 import { ReviewLinks } from './git-review-links'
 import type { ReviewedPatch } from './git-reviewed-patch'
 import type { WakuClient } from '@waku/client'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
+import type { ReviewNavigation, ReviewSelection } from './review-navigation'
 import { ReviewFiles } from './review-files'
 import {
   readWorkspaceReview,
@@ -21,6 +22,7 @@ import styles from './workspace-review.style'
 
 export function WorkspaceReview({
   tree,
+  navigation,
   treeScope,
   privateTask,
   local,
@@ -33,6 +35,7 @@ export function WorkspaceReview({
   onClose,
 }: {
   tree: WorkspaceTreeState
+  navigation: ReviewNavigation
   treeScope: string | null
   privateTask: boolean
   local: boolean
@@ -45,8 +48,17 @@ export function WorkspaceReview({
   onClose: () => void
 }) {
   useWorkspaceTreePersistence(tree, treeScope, taskId, cwd, privateTask)
-  const [source, setSource] = useState<WorkspaceReviewSource>(() => target?.source ?? 'uncommitted')
+  const [source, setSource] = useState<WorkspaceReviewSource>(
+    () => target?.source ?? navigation.source(),
+  )
   const [routeTarget, setRouteTarget] = useState(target)
+  const rememberSelection = useCallback(
+    (selection: ReviewSelection) => navigation.rememberSelection(source, selection),
+    [navigation, source],
+  )
+  useEffect(() => {
+    navigation.rememberSource(source)
+  }, [navigation, source])
   const [data, setData] = useState<{
     client: WakuClient
     cwd: string
@@ -166,6 +178,7 @@ export function WorkspaceReview({
           setError(null)
           setLoading(true)
           setData(null)
+          navigation.rememberSource(next)
           setSource(next)
         }}
       />
@@ -203,6 +216,8 @@ export function WorkspaceReview({
             }
             completeContext={current.completeContext}
             initialPath={source === routeTarget?.source ? routeTarget.path : null}
+            initialSelection={navigation.selection(source)}
+            onSelectionChange={rememberSelection}
           />
         </ReviewLinks>
       )}

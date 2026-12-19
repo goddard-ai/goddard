@@ -1,4 +1,5 @@
 import type { ReviewFile } from './workspace-review-data'
+import type { ReviewSelection } from './review-navigation'
 
 export type ReviewTreeRow =
   | { kind: 'directory'; key: string; path: string; name: string; depth: number; expanded: boolean }
@@ -9,6 +10,16 @@ export function selectReviewFile(
   path: string | null | undefined,
 ): string | null {
   return files.find((file) => file.label === path)?.label ?? files[0]?.label ?? null
+}
+
+/** An explicit Git-panel target wins over a previously visited file. */
+export function initialReviewSelection(
+  files: readonly ReviewFile[],
+  path: string | null | undefined,
+  saved: ReviewSelection | null | undefined,
+): ReviewSelection {
+  if (path != null) return { label: selectReviewFile(files, path), index: 0 }
+  return saved ?? { label: selectReviewFile(files, null), index: 0 }
 }
 
 export function reviewDirectories(files: readonly ReviewFile[]): Set<string> {

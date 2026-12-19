@@ -20,13 +20,14 @@ import {
   reviewDirectories,
   reviewCursorIndex,
   reviewTreeRows,
-  selectReviewFile,
+  initialReviewSelection,
   reviewSelectionIndex,
   reviewTreeKey,
   reviewRowAlignment,
   type ReviewTreeRow,
 } from './review-tree'
 import type { ReviewFile } from './workspace-review-data'
+import type { ReviewSelection } from './review-navigation'
 import styles from './review-files.style'
 
 const ReviewTreeButton = createButton(() => styles.row)
@@ -35,6 +36,8 @@ export function ReviewFiles({
   treeState,
   files,
   initialPath,
+  initialSelection,
+  onSelectionChange,
   completeContext,
   onSelectFile,
   onTruncated,
@@ -42,6 +45,8 @@ export function ReviewFiles({
   treeState?: WorkspaceTreeState
   files: readonly ReviewFile[]
   initialPath?: string | null
+  initialSelection?: ReviewSelection | null
+  onSelectionChange?: (selection: ReviewSelection) => void
   completeContext: boolean
   onTruncated?: () => void
   onSelectFile?: (index: number) => void
@@ -51,10 +56,9 @@ export function ReviewFiles({
   const previousDirectories = useRef(directories)
   const [expanded, setExpanded] = useState(() => new Set(directories))
   const commit = !!onSelectFile
-  const [selected, setSelected] = useState(() => ({
-    label: selectReviewFile(files, initialPath),
-    index: 0,
-  }))
+  const [selected, setSelected] = useState(() =>
+    initialReviewSelection(files, initialPath, initialSelection),
+  )
   const [jump, setJump] = useState(0)
   const [filter, setFilter] = useState('')
   const list = useRef<VirtualListHandle>(null)
@@ -75,6 +79,10 @@ export function ReviewFiles({
     if (selected.index !== selectedIndex || selected.label !== label)
       setSelected({ label, index: selectedIndex })
   }, [files, selected, selectedIndex])
+  useEffect(() => {
+    const file = files[selectedIndex]
+    if (file) onSelectionChange?.({ label: file.label, index: selectedIndex })
+  }, [files, selectedIndex, onSelectionChange])
   const rows = useMemo(() => reviewTreeRows(files, expanded, filter), [files, expanded, filter])
   function toggle(path: string) {
     setExpanded((current) => {
@@ -101,7 +109,9 @@ export function ReviewFiles({
   function activate(row: ReviewTreeRow) {
     if (row.kind === 'directory') toggle(row.path)
     else {
-      setSelected({ label: files[row.index]!.label, index: row.index })
+      const selection = { label: files[row.index]!.label, index: row.index }
+      setSelected(selection)
+      onSelectionChange?.(selection)
       setJump((value) => value + 1)
       onSelectFile?.(row.index)
     }

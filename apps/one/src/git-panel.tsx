@@ -1,3 +1,4 @@
+import { reviewNavigation } from './review-navigation'
 import { useCommitOverview } from './git-commit-overview'
 import { ReviewFiles } from './review-files'
 import { generateSubject } from './git-dialog-actions'
@@ -664,7 +665,9 @@ function ReadyGitPanel({
     return (
       <aside aria-label="Git" className={styles.reviewPanel}>
         <WorkspaceReview
+          key={JSON.stringify([treeOwner, task.id, cwd, !!task.incognito])}
           tree={workspaceTreeState(treeOwner, task.id, cwd)}
+          navigation={reviewNavigation(treeOwner, task.id, cwd, !!task.incognito)}
           treeScope={treeScope}
           privateTask={!!task.incognito}
           local={daemon === 'local'}
