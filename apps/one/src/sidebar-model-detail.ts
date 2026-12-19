@@ -21,17 +21,58 @@ const providers: Record<ProviderKind, { name: string; icon: keyof typeof provide
   pi: { name: 'Pi', icon: 'pi' },
 }
 
+/** Mirror the daemon's packed model matching, including Cursor's CLI aliases. */
+export function sidebarCatalogModel(
+  models: readonly ProviderModel[],
+  requested: string,
+  provider: ProviderKind,
+) {
+  const aliases = [requested]
+  if (provider === 'cursor') {
+    if (requested.startsWith('cursor-')) aliases.push(requested.slice(7))
+    if (requested === 'auto') aliases.push('default')
+    else if (requested === 'default') aliases.push('auto')
+    const match = /^claude-([^-]+)-(haiku|opus|sonnet)(?:-(.+))?$/.exec(requested)
+    if (match) {
+      const alias = `claude-${match[2]}-${match[1]!.replaceAll('.', '-')}${match[3] ? '-' + match[3] : ''}`
+      if (!aliases.includes(alias)) aliases.push(alias)
+    }
+  }
+  for (const alias of aliases) {
+    const model = models.find((item) => item.id === alias)
+    if (model) return { model, suffix: '' }
+  }
+  let best: { model: ProviderModel; suffix: string } | undefined
+  for (const alias of aliases)
+    for (const model of models) {
+      if (alias.startsWith(model.id + '-') && (!best || model.id.length >= best.model.id.length))
+        best = { model, suffix: alias.slice(model.id.length + 1) }
+    }
+  return best
+}
+
+function suffixEffort(suffix: string, model: ProviderModel) {
+  const parts = suffix.split('-')
+  const extraHigh = suffix.includes('extra-high') || parts.includes('xhigh')
+  if (extraHigh) {
+    const option = model.reasoning_efforts.find((item) => item.id === 'xhigh')
+    if (option) return option
+  }
+  return model.reasoning_efforts.find((item) => parts.includes(item.id))
+}
+
 export function sidebarModelDetail(
   task: Pick<AgentSession, 'provider' | 'model' | 'reasoning_effort'>,
   models: readonly ProviderModel[],
 ) {
-  const model = task.model
-    ? models.find((item) => item.id === task.model)
-    : (models.find((item) => item.is_default) ?? models[0])
+  const packed = task.model ? sidebarCatalogModel(models, task.model, task.provider) : undefined
+  const model = task.model ? packed?.model : (models.find((item) => item.is_default) ?? models[0])
   const label = model?.name ?? task.model ?? providers[task.provider].name
-  const effort =
+  const explicitEffort =
     task.reasoning_effort &&
     model?.reasoning_efforts.find((item) => item.id === task.reasoning_effort)
+  const effort =
+    explicitEffort || (model && packed?.suffix ? suffixEffort(packed.suffix, model) : undefined)
   return {
     label: effort ? `${label} · ${effort.label}` : label,
     icon: providers[task.provider].icon,

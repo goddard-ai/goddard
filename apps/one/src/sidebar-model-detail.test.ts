@@ -1,6 +1,10 @@
 import { expect, test } from 'bun:test'
 import type { ProviderModel, WakuClient } from '@waku/client'
-import { sidebarModelDetail, sidebarProviderModels } from './sidebar-model-detail'
+import {
+  sidebarCatalogModel,
+  sidebarModelDetail,
+  sidebarProviderModels,
+} from './sidebar-model-detail'
 import { providerMarks } from './provider-marks'
 
 const model = {
@@ -33,6 +37,69 @@ test('sidebar model detail resolves model and effort with provider fallback', ()
   expect(
     sidebarModelDetail({ provider: 'claude', model: null, reasoning_effort: null }, []).label,
   ).toBe('Claude')
+})
+
+test('packed models resolve aliases, longest base and supported effort like the daemon', () => {
+  const catalog = [
+    { ...model, id: 'default', name: 'Default', reasoning_efforts: [] },
+    {
+      ...model,
+      id: 'grok-4.6',
+      name: 'Grok',
+      reasoning_efforts: [
+        { id: 'high', label: 'High' },
+        { id: 'xhigh', label: 'Extra High' },
+      ],
+    },
+    {
+      ...model,
+      id: 'claude-sonnet-4-6',
+      name: 'Sonnet',
+      reasoning_efforts: [{ id: 'medium', label: 'Medium' }],
+    },
+  ]
+  expect(sidebarCatalogModel(catalog, 'auto', 'cursor')?.model.id).toBe('default')
+  expect(sidebarCatalogModel(catalog, 'auto', 'grok')).toBeUndefined()
+  expect(
+    sidebarModelDetail(
+      { provider: 'cursor', model: 'cursor-grok-4.6-xhigh-fast', reasoning_effort: null },
+      catalog,
+    ).label,
+  ).toBe('Grok · Extra High')
+  expect(
+    sidebarModelDetail(
+      { provider: 'cursor', model: 'claude-4.6-sonnet-medium-thinking', reasoning_effort: null },
+      catalog,
+    ).label,
+  ).toBe('Sonnet · Medium')
+  expect(
+    sidebarModelDetail(
+      { provider: 'grok', model: 'grok-4.6-thinking-extra-high-fast', reasoning_effort: 'high' },
+      catalog,
+    ).label,
+  ).toBe('Grok · High')
+  expect(
+    sidebarModelDetail(
+      {
+        provider: 'grok',
+        model: 'grok-4.6-thinking-extra-high-fast',
+        reasoning_effort: 'unsupported',
+      },
+      catalog,
+    ).label,
+  ).toBe('Grok · Extra High')
+  const exploded = {
+    ...catalog[1]!,
+    id: 'grok-4.6-xhigh-fast',
+    name: 'Exact',
+    reasoning_efforts: [],
+  }
+  expect(
+    sidebarModelDetail({ provider: 'grok', model: exploded.id, reasoning_effort: null }, [
+      ...catalog,
+      exploded,
+    ]).label,
+  ).toBe('Exact')
 })
 
 test('rows share a provider probe only within the same daemon and provider', async () => {
