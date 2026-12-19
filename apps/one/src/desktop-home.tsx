@@ -105,6 +105,8 @@ import { GitPanelToggle } from './git-panel-toggle'
 import { RemoteTranscript, useRemoteSelection } from './remote-transcript'
 import { TranscriptView } from './transcript-view'
 import type { TerminalActions } from './terminal-checkout'
+import type { RemoteTerminalCommand } from './remote-terminals'
+import { TerminalToggle } from './terminal-toggle'
 import { TerminalView } from './terminal-view.macos'
 import { reconcileTerminalOwnership } from './terminal-ownership'
 import { createTerminalCloseQueue } from './terminal-close-queue'
@@ -430,6 +432,7 @@ function TaskRow({
 }
 
 export default function Home() {
+  const remoteTerminal = useRef<((action: RemoteTerminalCommand) => void) | null>(null)
   const remoteFocus = useRef<(() => void) | null>(null)
   const [gitPanelOpen, setGitPanelOpen] = useState(false)
   const [fileFinderOpen, setFileFinderOpen] = useState(false)
@@ -2692,6 +2695,15 @@ export default function Home() {
         terminalToClose
       )
         return
+      if (remoteSelected && !selectedTerminalId) {
+        const key = event.key.toLowerCase()
+        if (key === 't' || (key === 'j' && !event.shiftKey)) {
+          event.preventDefault()
+          if (!event.repeat)
+            remoteTerminal.current?.(key === 'j' ? 'toggle' : event.shiftKey ? 'cycle' : 'new')
+        }
+        return
+      }
       if (!event.shiftKey && event.key.toLowerCase() === 't' && connectedClient?.connected) {
         event.preventDefault()
         if (event.repeat) return
@@ -3112,6 +3124,13 @@ export default function Home() {
       >
         {remoteSelected && remoteWorkspace && !selectedTerminalId && (
           <RemoteTranscript
+            terminalActions={terminalActions.current}
+            openPalette={(id) => {
+              setPaletteTerminalId(id)
+              setCommandPaletteOpen(true)
+            }}
+            terminalCommand={remoteTerminal}
+            cardHeight={cardHeight}
             focusComposer={remoteFocus}
             gitOpen={gitPanelOpen}
             toggleGit={() => setGitPanelOpen(!gitPanelOpen)}
@@ -3127,10 +3146,8 @@ export default function Home() {
             selectedTask &&
             !selectedTask.boss_managed &&
             draftTask?.id !== selectedTask.id && (
-              <button
-                type="button"
-                aria-label="Terminal"
-                aria-expanded={
+              <TerminalToggle
+                open={
                   terminalPanelVisible &&
                   terminals.some(
                     (item) =>
@@ -3139,23 +3156,8 @@ export default function Home() {
                       item.cwd === gitCwd,
                   )
                 }
-                onClick={toggleTaskTerminal}
-              >
-                <svg
-                  width="14"
-                  height="14"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="m8 9 3 3-3 3m5 0h3" />
-                  <path d="M3 6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-                </svg>
-              </button>
+                toggle={toggleTaskTerminal}
+              />
             )}
           {gitCwd && connectedClient && (
             <GitPanelToggle open={gitPanelOpen} toggle={() => setGitPanelOpen(!gitPanelOpen)} />

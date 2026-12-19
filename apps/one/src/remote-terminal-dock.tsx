@@ -1,0 +1,275 @@
+import dockStyles from './remote-terminal-dock.style'
+import { AlertDialog } from 'one/ui'
+import { useSnapshot } from 'onyxia/valtio'
+import { useEffect, useRef, useState } from 'react'
+import type { useRemoteGit } from './remote-git-panel'
+import type { RemoteDock, RemoteTerminalCommand } from './remote-terminals'
+import type { TerminalActions } from './terminal-checkout'
+import { TerminalView } from './terminal-view.macos'
+import { TerminalToggle } from './terminal-toggle'
+import { TerminalCardHeader } from './terminal-card-header'
+import { TerminalPaneMenu } from './terminal-pane-menu'
+import { terminalCardLocation } from './terminal-card'
+import { paneFrames, paneGroup, paneIds, paneLimit, removePane } from './terminal-panes'
+import { applyTerminalShellEvent } from './terminal-shell-state'
+import styles from './desktop-home.style'
+
+export type RemoteTerminalProps = {
+  terminalCommand: React.RefObject<((action: RemoteTerminalCommand) => void) | null>
+  cardHeight: number
+  terminalActions: Map<string, TerminalActions>
+  openPalette: (id: string) => void
+}
+
+export function RemoteTerminalToggle({
+  dock,
+  command,
+}: {
+  dock: RemoteDock
+  command: RemoteTerminalProps['terminalCommand']
+}) {
+  const { visible } = useSnapshot(dock.state)
+  return <TerminalToggle open={visible} toggle={() => command.current?.('toggle')} />
+}
+
+export function RemoteTerminalDock({
+  dock,
+  git,
+  terminalCommand,
+  cardHeight,
+  terminalActions,
+  openPalette,
+  focusComposer,
+}: RemoteTerminalProps & {
+  dock: RemoteDock
+  git: NonNullable<ReturnType<typeof useRemoteGit>>
+  focusComposer: () => void
+}) {
+  const { state } = dock
+  const { panes, visible, selected, zoom, focus, groups } = useSnapshot(state)
+  const focused = useRef('')
+  const [closing, setClosing] = useState('')
+  const [armed, setArmed] = useState({ id: '', deadline: 0 })
+  const group = paneGroup([...groups], selected)
+  const ids = paneIds(group)
+  const frames = paneFrames(zoom || group)
+  const split = frames.size > 1
+  function hide() {
+    state.visible = false
+    focused.current = ''
+    setArmed({ id: '', deadline: 0 })
+    focusComposer()
+  }
+  function command(action: RemoteTerminalCommand) {
+    if (!git.current() || closing) return
+    if (action === 'new') dock.open()
+    else if (action === 'cycle') dock.cycle()
+    else if (!state.selected) dock.open()
+    else if (state.visible && focused.current) hide()
+    else {
+      state.visible = true
+      state.focus++
+    }
+  }
+  useEffect(() => {
+    terminalCommand.current = command
+    return () => {
+      terminalCommand.current = null
+    }
+  })
+  useEffect(() => {
+    if (!armed.id) return
+    const timer = setTimeout(
+      () => setArmed({ id: '', deadline: 0 }),
+      Math.max(0, armed.deadline - Date.now()),
+    )
+    return () => clearTimeout(timer)
+  }, [armed])
+  const target = panes.find((item) => item.id === closing)
+  return (
+    <>
+      <div
+        className={
+          !visible ? styles.hiddenTerminalSurface : zoom ? dockStyles.expanded : styles.paneDock
+        }
+        style={split ? { height: cardHeight } : undefined}
+      >
+        {panes.map((item, index) => {
+          const { id } = item
+          const pane = state.panes[index]!
+          if (item.closing) return null
+          const active = visible && frames.has(id)
+          function expand() {
+            state.selected = id
+            state.zoom = state.zoom === id ? '' : id
+            state.focus++
+          }
+          function exited() {
+            pane.exited = true
+            pane.shell.running = false
+            pane.error = 'Terminal process exited.'
+          }
+          function requestClose() {
+            if (pane.exited) dock.close(id)
+            else setClosing(id)
+          }
+          return (
+            <section
+              key={id}
+              aria-label="Terminal"
+              className={
+                !active
+                  ? styles.hiddenTerminalSurface
+                  : split
+                    ? styles.splitPane
+                    : styles.terminalPanel
+              }
+              style={split ? frames.get(id) : { height: zoom ? 'calc(100% - 12px)' : cardHeight }}
+            >
+              <header
+                className={styles.terminalCardHeader}
+                onKeyDown={(event) => {
+                  if (
+                    event.key !== 'Escape' ||
+                    event.repeat ||
+                    event.defaultPrevented ||
+                    event.nativeEvent.isComposing ||
+                    event.metaKey ||
+                    event.altKey ||
+                    event.shiftKey ||
+                    event.ctrlKey
+                  )
+                    return
+                  event.preventDefault()
+                  event.stopPropagation()
+                  if (!item.shell.running || (armed.id === id && armed.deadline > Date.now()))
+                    hide()
+                  else setArmed({ id, deadline: Date.now() + 3000 })
+                }}
+              >
+                {active && (
+                  <TerminalCardHeader
+                    title={item.title}
+                    location={terminalCardLocation(item.shell.workingDirectory, git.projects)}
+                    armed={armed.id === id}
+                    expand={expand}
+                    dismiss={hide}
+                    actions={
+                      <TerminalPaneMenu
+                        grouped={ids.length > 1}
+                        full={ids.length >= paneLimit}
+                        maximized={zoom === id}
+                        standalone={false}
+                        split={(down) => dock.open(id, down)}
+                        toggle={expand}
+                        moveOut={() => {
+                          state.groups = removePane(state.groups, id)
+                          dock.select(id)
+                        }}
+                        unsplit={() => {
+                          state.groups = state.groups.filter((tree) => !paneIds(tree).includes(id))
+                          dock.select(id)
+                        }}
+                      />
+                    }
+                  />
+                )}
+              </header>
+              {item.error && (
+                <div role="status" className="error-message">
+                  {item.error}
+                </div>
+              )}
+              <div className={styles.terminalCardBody}>
+                <TerminalView
+                  client={git.client}
+                  id={id}
+                  owner={git.task.id}
+                  cwd={item.cwd}
+                  historyScope={null}
+                  historyId={id}
+                  savedDirectory={item.shell.workingDirectory}
+                  resume={item.started}
+                  retain={() => !pane.closing}
+                  onStarted={() => {
+                    pane.started = true
+                  }}
+                  focusPane={selected === id}
+                  active={active}
+                  docked={active}
+                  running={item.shell.running}
+                  escapeDeadline={armed.id === id ? armed.deadline : 0}
+                  terminalActions={terminalActions}
+                  focusRequest={focus}
+                  onFocusChange={(value) => {
+                    if (value && active) {
+                      focused.current = id
+                      state.selected = id
+                    } else if (focused.current === id) focused.current = ''
+                  }}
+                  onEscape={(action, deadline) => {
+                    if (!active) return
+                    if (action === 'hide') hide()
+                    else if (action === 'arm' && deadline) setArmed({ id, deadline })
+                    else if (armed.id === id) setArmed({ id: '', deadline: 0 })
+                  }}
+                  onTitle={(title) => {
+                    pane.title = title.trim() || 'Terminal'
+                  }}
+                  onShellEvent={(event) => {
+                    pane.shell = applyTerminalShellEvent(pane.shell, event)
+                  }}
+                  onExit={exited}
+                  onMissing={exited}
+                  onError={(error) => {
+                    pane.error = error
+                  }}
+                  onDisposed={(closed) => dock.disposed(id, closed)}
+                  onShortcut={(shortcut) => {
+                    if (!active || !git.current() || closing) return
+                    if (shortcut === 'close') requestClose()
+                    else if (shortcut === 'split' || shortcut === 'new') dock.open(id)
+                    else if (shortcut === 'maximize') expand()
+                    else if (shortcut === 'palette') openPalette(id)
+                    else if (shortcut === 'cycle') dock.cycle()
+                    else hide()
+                  }}
+                />
+              </div>
+            </section>
+          )
+        })}
+      </div>
+      <AlertDialog.Root
+        open={!!target}
+        onOpenChange={(open) => {
+          if (!open) setClosing('')
+        }}
+      >
+        <AlertDialog.Viewport>
+          <AlertDialog.Backdrop />
+          <AlertDialog.Popup className={styles.terminalCloseDialog}>
+            <AlertDialog.Title>Kill {target?.title || 'this terminal'}?</AlertDialog.Title>
+            <AlertDialog.Description>
+              Closing the terminal will stop its shell and any running command.
+            </AlertDialog.Description>
+            <button
+              type="button"
+              onClick={() => {
+                if (!target || !git.current()) return
+                setClosing('')
+                const pane = state.panes.find((item) => item.id === target.id)
+                if (!pane) return
+                // Let TerminalView finish any in-flight open before sending close.
+                pane.closing = true
+              }}
+            >
+              Kill Terminal
+            </button>
+            <AlertDialog.Close>Cancel</AlertDialog.Close>
+          </AlertDialog.Popup>
+        </AlertDialog.Viewport>
+      </AlertDialog.Root>
+    </>
+  )
+}

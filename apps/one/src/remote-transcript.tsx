@@ -1,3 +1,9 @@
+import {
+  RemoteTerminalDock,
+  RemoteTerminalToggle,
+  type RemoteTerminalProps,
+} from './remote-terminal-dock'
+import { remoteDock } from './remote-terminals'
 import { GitPanelToggle } from './git-panel-toggle'
 import { useRemoteGit } from './remote-git-panel'
 import type { AgentSession, PendingPermission, PendingUserInput, QueuedMessage } from '@waku/client'
@@ -37,7 +43,8 @@ export function RemoteTranscript({
   focusComposer,
   findOpen,
   closeFind,
-}: {
+  ...terminal
+}: RemoteTerminalProps & {
   workspace: RemoteWorkspace
   gitOpen: boolean
   toggleGit: () => void
@@ -150,6 +157,7 @@ export function RemoteTranscript({
     data,
     result.targetMessage ?? undefined,
   )
+  const dock = git && !task.boss_managed ? remoteDock(identity, task.id, git.target.cwd) : null
   const title = task.title.trim()
   const rewindDisabled = {
     rewindReplacementRecorded: false,
@@ -164,6 +172,7 @@ export function RemoteTranscript({
     <>
       <header className="task-header">
         {title && title !== 'New task' ? title : task.auto_title?.trim() || 'New Task'}
+        {dock && <RemoteTerminalToggle dock={dock} command={terminal.terminalCommand} />}
         {git && <GitPanelToggle open={gitOpen} toggle={toggleGit} />}
         {searching && (
           <button
@@ -178,6 +187,15 @@ export function RemoteTranscript({
           </button>
         )}
       </header>
+      {git && dock && (
+        <RemoteTerminalDock
+          key={dock.key}
+          dock={dock}
+          git={git}
+          {...terminal}
+          focusComposer={() => focusComposer.current?.()}
+        />
+      )}
       <div ref={body} className={styles.taskBody}>
         {findOpen && client && !offline && (
           <TranscriptFind

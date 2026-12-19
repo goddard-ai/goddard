@@ -1,0 +1,41 @@
+import { expect, test } from 'bun:test'
+import { remoteDock } from './remote-terminals'
+import { paneIds } from './terminal-panes'
+
+test('remote terminals survive revisits without following a task to another checkout or transport', () => {
+  const host = {}
+  const dock = remoteDock(host, 'task', '/repo')
+  dock.open()
+  const pane = dock.state.panes[0]!
+  pane.started = true
+  dock.state.visible = false
+  const restored = remoteDock(host, 'task', '/repo')
+  expect(restored.state.panes[0]).toMatchObject({ id: pane.id, started: true })
+  expect(remoteDock({}, 'task', '/repo').state.panes).toHaveLength(0)
+  expect(remoteDock(host, 'other', '/repo').state.panes).toHaveLength(0)
+  expect(remoteDock(host, 'task', '/linked').state.panes).toHaveLength(0)
+})
+
+test('splits inherit the shell directory and failed closure keeps the original pane recoverable', () => {
+  const dock = remoteDock({}, 'task', '/repo')
+  dock.open()
+  const first = dock.state.panes[0]!
+  first.shell.workingDirectory = '/repo/sub'
+  dock.open(first.id, true)
+  const second = dock.state.panes[1]!
+  expect(second.cwd).toBe('/repo/sub')
+  expect(paneIds(dock.state.groups[0]!)).toEqual([first.id, second.id])
+  second.closing = true
+  dock.disposed(second.id, false)
+  expect(second.closing).toBe(false)
+  expect(second.error).toContain('did not confirm')
+  expect(dock.state.selected).toBe(second.id)
+  second.closing = true
+  dock.disposed(second.id, true)
+  expect(dock.state.selected).toBe(first.id)
+  expect(dock.state.groups).toHaveLength(0)
+  dock.open()
+  expect(dock.state.panes[1]?.cwd).toBe('/repo')
+  dock.cycle()
+  expect(dock.state.selected).toBe(first.id)
+})

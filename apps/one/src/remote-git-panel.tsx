@@ -20,7 +20,7 @@ export function useRemoteGit(workspace: RemoteWorkspace) {
   const current = selection.captureVisit(hostId, sessionId, client)
   const target = remoteGitTarget(hostId, task, catalog.projects)
   if (!target || !current()) return null
-  return { hostId, task, client, identity, current, target }
+  return { hostId, task, client, identity, current, target, projects: catalog.projects }
 }
 
 export function RemoteGitPanel({

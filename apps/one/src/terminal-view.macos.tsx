@@ -28,6 +28,7 @@ export function TerminalView({
   savedDirectory,
   legacyScrollbackId,
   historyScope,
+  onStarted,
   historyId,
   retain,
   docked,
@@ -52,7 +53,8 @@ export function TerminalView({
   active: boolean
   focusPane: boolean
   savedDirectory: string
-  historyScope: string
+  historyScope: string | null
+  onStarted?: () => void
   historyId: string
   legacyScrollbackId?: string
   resume: boolean
@@ -92,6 +94,7 @@ export function TerminalView({
   const latestClient = useRef(client)
   latestClient.current = client
   const callbacks = useRef({
+    onStarted,
     onTitle,
     onShellEvent,
     onMissing,
@@ -103,6 +106,7 @@ export function TerminalView({
     onDisposed,
   })
   callbacks.current = {
+    onStarted,
     onTitle,
     onShellEvent,
     onMissing,
@@ -183,11 +187,11 @@ export function TerminalView({
         config,
       )
       if (disposed) return
-      const store = () => terminalHistory(historyScope, historyId)
+      const store = () => (historyScope === null ? null : terminalHistory(historyScope, historyId))
       history = scheduleHistory({
-        enabled: () => !disposed && retain(),
+        enabled: () => historyScope !== null && !disposed && retain(),
         read: () => webview.evaluateJavaScript('window.terminalSnapshot()'),
-        save: (text) => store().save(text),
+        save: (text) => store()?.save(text),
         failed: () => callbacks.current.onError('Could not save terminal history.'),
       })
       bridge = new TerminalBridge(
@@ -224,6 +228,7 @@ export function TerminalView({
             await webview.evaluateJavaScript('window.terminalReset?.()')
           },
           started: () => {
+            callbacks.current.onStarted?.()
             firstRestore.current = false
             started.current = true
             setRendererReady(true)
@@ -297,7 +302,7 @@ export function TerminalView({
                   // through the bridge's input or shell-integration parser.
                   try {
                     const history =
-                      store().read() ??
+                      store()?.read() ??
                       (legacyScrollbackId ? readMacLegacyScrollback(legacyScrollbackId) : '')
                     if (history)
                       await webview.evaluateJavaScript(
