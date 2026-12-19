@@ -909,6 +909,10 @@ pub enum Command {
         node_id: String,
         text: String,
     },
+    FriendStatus {
+        node_id: String,
+        action: crate::friends::StatusAction,
+    },
     CancelTransfer {
         transfer_id: Uuid,
     },

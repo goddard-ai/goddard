@@ -2469,6 +2469,15 @@ impl Waku {
                     .friends
                     .iter()
                     .any(|old| old.node_id == friend.node_id);
+                if let Some(draft) = &friend.status_draft
+                    && !self
+                        .friends_state
+                        .friends
+                        .iter()
+                        .any(|f| f.status_draft.as_ref().is_some_and(|d| d.id == draft.id))
+                {
+                    self.show_toast(tr!("friends.review_status"));
+                }
                 if !known {
                     self.analytics.track(crate::analytics::Event::FriendAdded);
                 }
@@ -2729,6 +2738,13 @@ impl Waku {
     /// Send one friends command off the UI thread; results arrive through
     /// the `friendsChanged` broadcast, failures through a toast.
     pub(super) fn friends_command(&self, command: waku_client::Command, cx: &mut Context<Self>) {
+        let requested = matches!(
+            &command,
+            waku_client::Command::FriendStatus {
+                action: waku_client::friends::StatusAction::Request,
+                ..
+            }
+        );
         let client = self.daemon.client();
         cx.spawn(async move |this, cx| {
             let error = cx
@@ -2740,6 +2756,10 @@ impl Waku {
             if let Some(error) = error {
                 let _ = this.update(cx, |this, _cx| {
                     this.show_toast(tr!("friends.command_failed", error = error));
+                });
+            } else if requested {
+                let _ = this.update(cx, |this, _| {
+                    this.show_success_toast(tr!("friends.status_requested"))
                 });
             }
         })

@@ -4421,6 +4421,7 @@ fn is_long_control_wait(command: &Command) -> bool {
             | Command::ProbeFriend { .. }
             | Command::SendFriendRequest { .. }
             | Command::SendFileToFriend { .. }
+            | Command::FriendStatus { .. }
             | Command::SendMessageToFriend { .. }
             | Command::GetFriendSessions { .. }
             | Command::WatchFriendSession { .. }
@@ -4907,6 +4908,7 @@ fn command_kind(command: &Command) -> &'static str {
         Command::WithdrawFriendRequest { .. } => "withdrawFriendRequest",
         Command::RemoveFriend { .. } => "removeFriend",
         Command::SendFileToFriend { .. } => "sendFileToFriend",
+        Command::FriendStatus { .. } => "friendStatus",
         Command::SendMessageToFriend { .. } => "sendMessageToFriend",
         Command::CancelTransfer { .. } => "cancelTransfer",
         Command::ProbeFriend { .. } => "probeFriend",

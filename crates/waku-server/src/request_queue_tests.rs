@@ -33,6 +33,7 @@ impl Backend for SlowBackend {
                     | Command::GetWhistleStatus
                     | Command::SendFriendRequest { .. }
                     | Command::SendFileToFriend { .. }
+                    | Command::FriendStatus { .. }
                     | Command::SendMessageToFriend { .. }
                     | Command::GetFriendSessions { .. }
                     | Command::WatchFriendSession { .. }

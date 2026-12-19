@@ -950,6 +950,10 @@ impl Backend for WakuBackend {
                 self.share.send_chat(node_id, text)?;
                 Ok(ResponsePayload::Ack)
             }
+            Command::FriendStatus { node_id, action } => {
+                self.share.friend_status(node_id, action)?;
+                Ok(ResponsePayload::Ack)
+            }
             Command::CancelTransfer { transfer_id } => {
                 self.share.cancel_transfer(transfer_id)?;
                 Ok(ResponsePayload::Ack)

@@ -1,0 +1,1 @@
+- Request an eight-hour status update in Settings → Friends. Sharing is off by default. Choose projects per Friend and review each Codex summary or send it automatically.

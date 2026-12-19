@@ -8126,3 +8126,37 @@ transcript.mcp_retry:
   en: Retry
 transcript.mcp_connected:
   en: "%{name} connected"
+friends.request_status:
+  en: Request status
+friends.confirm_status:
+  en: "Request a status update from %{name}?"
+friends.confirm_status_detail:
+  en: Their agent will summarize the last eight hours in projects they choose. The update will arrive as a new task if they share it.
+friends.status_requested:
+  en: Status requested. Your Friend may review it before sending.
+friends.update_settings:
+  en: Status updates
+friends.update_detail:
+  en: Requests use your Codex account to summarize task titles and recent assistant replies from selected projects over the last eight hours. Changing these settings discards pending updates.
+friends.update_off:
+  en: Off
+friends.update_review:
+  en: Review first
+friends.update_auto:
+  en: Automatic
+friends.update_selected:
+  en: "%{mode} (selected)"
+friends.update_choose:
+  en: Select at least one project.
+friends.confirm_auto:
+  en: "Send updates to %{name} without review?"
+friends.confirm_auto_detail:
+  en: Summaries may include sensitive details about work in the selected projects. Use Review first to check each update.
+friends.update_draft:
+  en: Status update for review
+friends.edit_update:
+  en: Edit
+friends.review_status:
+  en: A status update is ready for review in Settings → Friends.
+friends.preparing_status:
+  en: Preparing status update…

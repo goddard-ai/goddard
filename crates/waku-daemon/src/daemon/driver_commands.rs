@@ -237,6 +237,7 @@ pub(super) fn handle_driver_command(
         | Command::WithdrawFriendRequest { .. }
         | Command::RemoveFriend { .. }
         | Command::SendFileToFriend { .. }
+        | Command::FriendStatus { .. }
         | Command::SendMessageToFriend { .. }
         | Command::CancelTransfer { .. }
         | Command::ProbeFriend { .. }

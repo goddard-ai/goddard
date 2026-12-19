@@ -3357,6 +3357,9 @@ pub struct Waku {
     /// Shared single-line editor for a friend's local nickname; one friend
     /// row borrows it at a time.
     friend_nickname_input: Entity<TextInput>,
+    friend_status_input: Entity<TextInput>,
+    editing_status: Option<Uuid>,
+    status_settings: Option<(String, waku_client::friends::StatusPolicy)>,
     /// Node id of the friend whose nickname is being edited, if any.
     editing_friend_nickname: Option<String>,
     /// Node id of the friend whose project-sharing panel is expanded in
@@ -6004,6 +6007,13 @@ impl Waku {
                 .accessibility_label(tr!("friends.display_name"))
                 .placeholder(tr!("friends.display_name_placeholder"))
         });
+        let friend_status_input = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .tab_index(0)
+                .multi_line()
+                .max_lines(12)
+                .accessibility_label(tr!("friends.update_draft"))
+        });
         let friend_nickname_input = cx.new(|cx| {
             TextInput::new(window, cx)
                 .tab_index(0)
@@ -7718,6 +7728,9 @@ impl Waku {
                 friend_name_input,
                 friend_nickname_input,
                 editing_friend_nickname: None,
+                friend_status_input,
+                editing_status: None,
+                status_settings: None,
                 expanded_share_friend: None,
                 sync_link_branches: HashMap::new(),
                 sync_branch_fetch_pending: HashSet::new(),

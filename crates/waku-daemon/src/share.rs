@@ -8,6 +8,8 @@ pub use waku_server::{
     TaskNotifier,
 };
 
+mod status;
+use status::StatusJobs;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -239,7 +241,12 @@ enum ShareCommand {
         note: Option<String>,
         reply: Sender<anyhow::Result<()>>,
     },
+    RequestStatus {
+        peer: EndpointId,
+        reply: Sender<anyhow::Result<()>>,
+    },
     SendChat {
+        status_id: Option<Uuid>,
         node_id: String,
         text: String,
         reply: Sender<anyhow::Result<()>>,
@@ -357,6 +364,7 @@ struct ShareInner {
     outgoing_tags: HashMap<Uuid, TempTag>,
     transfer_hook: Option<TransferHook>,
     chat_hook: Option<ChatHook>,
+    status: StatusJobs,
     task_notifier: Option<TaskNotifier>,
     review_notifier: Option<ReviewNotifier>,
     /// Session summaries/snapshots for friends we share with.
@@ -393,6 +401,13 @@ impl ShareInner {
                         *ok && now_ms().saturating_sub(*at) < PROBE_CACHE_MS
                     });
                     FriendInfo {
+                        status_policy: store
+                            .status_policies
+                            .get(&f.node_id)
+                            .cloned()
+                            .unwrap_or_default(),
+                        status_draft: self.status.drafts.get(&f.node_id).cloned(),
+                        status_pending: self.status.active.contains_key(&f.node_id),
                         node_id: id,
                         name: f.name.clone(),
                         nickname: f.nickname.clone(),
@@ -540,6 +555,7 @@ impl ShareService {
                 outgoing_tags: HashMap::new(),
                 transfer_hook: None,
                 chat_hook: None,
+                status: StatusJobs::default(),
                 task_notifier: None,
                 review_notifier: None,
                 session_source: None,
@@ -765,12 +781,16 @@ impl ShareService {
     pub fn remove_friend(&self, node_id: String) -> anyhow::Result<()> {
         let id = node_id.parse::<EndpointId>()?;
         {
-            let inner = self.state.lock();
+            let mut inner = self.state.lock();
             let mut store = inner.store.lock();
             if store.friends.remove(&id).is_none() {
                 anyhow::bail!("no friend with that code");
             }
-            let _ = store.save();
+            store.status_policies.remove(&id);
+            let saved = store.save();
+            drop(store);
+            inner.status.invalidate(id);
+            saved?;
         }
         // Their session feeds die with the friendship.
         revoke_session_feeds(&self.state, &id, None);
@@ -796,6 +816,7 @@ impl ShareService {
 
     pub fn send_chat(&self, node_id: String, text: String) -> anyhow::Result<()> {
         self.call(|reply| ShareCommand::SendChat {
+            status_id: None,
             node_id,
             text,
             reply,
@@ -2055,6 +2076,7 @@ fn run_runtime(
 ) -> anyhow::Result<()> {
     // A std thread forwards sync crossbeam commands into the async loop.
     let (async_tx, mut async_rx) = tokio::sync::mpsc::unbounded_channel::<ShareCommand>();
+    let status_tx = async_tx.downgrade();
     std::thread::Builder::new()
         .name("goddard-share-cmds".into())
         .spawn(move || {
@@ -2462,6 +2484,11 @@ fn run_runtime(
                 )
             },
         )
+        .with_status_handler({
+            let state = state.clone();
+            let sink = sink.clone();
+            move |peer| status::request(&state, &sink, &status_tx, peer)
+        })
         .with_chat_handler(
             // on_chat: record the message as a finished incoming row, then
             // materialize its session through the daemon-installed hook —
@@ -2869,7 +2896,16 @@ fn run_runtime(
                     publish(&state, &sink);
                     let _ = reply.send(result);
                 }
+                ShareCommand::RequestStatus {peer, reply} => {
+                    let endpoint = share_node.endpoint().clone();
+                    tokio::spawn(async move {
+                        let result = tokio::time::timeout(OFFER_TIMEOUT, friends::request_status(&endpoint, peer))
+                            .await.context("status request timed out").and_then(|r| r);
+                        let _ = reply.send(result);
+                    });
+                }
                 ShareCommand::SendChat {
+                    status_id,
                     node_id,
                     text,
                     reply,
@@ -2882,6 +2918,9 @@ fn run_runtime(
                         let transfer_id = Uuid::new_v4();
                         {
                             let mut s = state.lock();
+                            if let Some(job) = status_id {
+                                anyhow::ensure!(s.status.active.get(&id) == Some(&job), "status request cancelled");
+                            }
                             let peer_name = s
                                 .store
                                 .lock()
@@ -2907,18 +2946,23 @@ fn run_runtime(
                         publish(&state, &sink);
                         // Same dial path as offers — wait briefly for a
                         // reachable address, then bound the send.
-                        let _ =
-                            tokio::time::timeout(ONLINE_WAIT, share_node.wait_online()).await;
+                        let _ = tokio::time::timeout(ONLINE_WAIT, share_node.wait_online()).await;
                         let our_name = state.lock().store.lock().display_name.clone();
                         let result = tokio::time::timeout(
                             OFFER_TIMEOUT,
-                            friends::send_chat(share_node.endpoint(), id, &our_name, &text),
+                            friends::send_chat_if(share_node.endpoint(), id, &our_name, &text, || {
+                                let s = state.lock();
+                                s.store.lock().is_friend(&id) && status_id.is_none_or(|job| s.status.active.get(&id) == Some(&job))
+                            }),
                         )
                         .await
                         .map_err(|_| anyhow::anyhow!("message send timed out"))
                         .and_then(|r| r);
                         {
                             let mut s = state.lock();
+                            if let Some(job) = status_id {
+                                s.status.finish(id,job,result.is_ok());
+                            }
                             if let Some(t) =
                                 s.transfers.iter_mut().find(|t| t.id == transfer_id)
                             {

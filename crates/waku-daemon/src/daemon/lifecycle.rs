@@ -516,6 +516,11 @@ impl WakuBackend {
             let task_state = backend.task_state.clone();
             let task_store = backend.task_store.clone();
             let share_dir = share_dir.clone();
+            backend.share.install_status_source(
+                task_state.clone(),
+                task_store.clone(),
+                backend.settings.clone(),
+            );
             backend.share.set_chat_hook(Arc::new(move |delivery| {
                 match create_chat_session(&task_state, &task_store, &share_dir, &delivery) {
                     Ok(session_id) => Some(session_id),

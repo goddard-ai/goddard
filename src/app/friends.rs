@@ -8,8 +8,9 @@ use super::settings::{
 };
 use super::*;
 use waku_client::friends::{
-    FriendInfo, FriendSyncAlertAction, IncomingShareInfo, SharedSessionSummary, SyncAlertInfo,
-    SyncAlertKind, SyncLinkInfo, TransferDirection, TransferInfo, TransferStatus,
+    FriendInfo, FriendSyncAlertAction, IncomingShareInfo, SharedSessionSummary, StatusAction,
+    StatusMode, StatusPolicy, SyncAlertInfo, SyncAlertKind, SyncLinkInfo, TransferDirection,
+    TransferInfo, TransferStatus,
 };
 
 /// A session we're watching on a friend's shared project — the friend
@@ -472,6 +473,10 @@ impl Waku {
                 meta = format!("{meta} · {}", tr!("friends.last_seen", ago = ago));
             }
             let editing = self.editing_friend_nickname.as_deref() == Some(node_id.as_str());
+            let request_id = node_id.clone();
+            let request_name = display.clone();
+            let settings_id = node_id.clone();
+            let policy = friend.status_policy.clone();
             let send_id = node_id.clone();
             let share_id = node_id.clone();
             let remove_id = node_id.clone();
@@ -568,6 +573,24 @@ impl Waku {
                                     .child(meta),
                             ),
                     )
+                    .child(self.friends_button(
+                        SharedString::from(format!("friend-request-status-{node_id}")),
+                        tr!("friends.request_status"),
+                        &theme,
+                        move |this, cx| {
+                            this.friends_confirm_command(
+                                tr!("friends.confirm_status", name = request_name.clone()),
+                                Some(tr!("friends.confirm_status_detail")),
+                                tr!("friends.request_status"),
+                                waku_client::Command::FriendStatus {
+                                    node_id: request_id.clone(),
+                                    action: StatusAction::Request,
+                                },
+                                cx,
+                            )
+                        },
+                        cx,
+                    ))
                     .child(
                         self.friends_button(
                             SharedString::from(format!("friend-send-{node_id}")),
@@ -601,6 +624,9 @@ impl Waku {
                         move |_| {
                             let edit_weak = weak.clone();
                             let edit_id = edit_id.clone();
+                            let status_weak = weak.clone();
+                            let settings_id = settings_id.clone();
+                            let policy = policy.clone();
                             let share_weak = weak.clone();
                             let share_id = share_id.clone();
                             let remove_weak = weak.clone();
@@ -619,6 +645,13 @@ impl Waku {
                                     });
                                 })
                                 .icon("icons/pencil.svg"),
+                                MenuItem::new(tr!("friends.update_settings"), move |_, cx| {
+                                    let _ = status_weak.update(cx, |this, cx| {
+                                        this.status_settings =
+                                            Some((settings_id.clone(), policy.clone()));
+                                        cx.notify();
+                                    });
+                                }),
                                 MenuItem::new(tr!("friends.sharing"), move |_, cx| {
                                     let _ = share_weak.update(cx, |this, cx| {
                                         this.toggle_friend_share_panel(share_id.clone(), cx);
@@ -647,18 +680,25 @@ impl Waku {
                         },
                     ));
             }
-            if self.expanded_share_friend.as_deref() == Some(node_id.as_str()) {
-                friend_rows.push(
+            let mut entry = div().flex().flex_col().child(row);
+            if friend.status_pending {
+                entry = entry.child(
                     div()
-                        .flex()
-                        .flex_col()
-                        .child(row)
-                        .child(self.render_friend_share_panel(&node_id, &theme, cx))
-                        .into_any_element(),
+                        .text_size(sp(12.5))
+                        .child(tr!("friends.preparing_status")),
                 );
-            } else {
-                friend_rows.push(row.into_any_element());
+            } else if let Some(draft) = &friend.status_draft {
+                entry = entry.child(self.render_status_draft(friend, draft, &theme, cx));
             }
+            if let Some((peer, policy)) = &self.status_settings
+                && peer == &node_id
+            {
+                entry = entry.child(self.render_status_settings(friend, policy, &theme, cx));
+            }
+            if self.expanded_share_friend.as_deref() == Some(node_id.as_str()) {
+                entry = entry.child(self.render_friend_share_panel(&node_id, &theme, cx));
+            }
+            friend_rows.push(entry.into_any_element());
         }
         if friend_rows.is_empty() && !search.active() {
             friend_rows.push(
@@ -2199,4 +2239,215 @@ fn format_bytes(bytes: u64) -> String {
         unit += 1;
     }
     format!("{value:.1} {}", UNITS[unit])
+}
+
+impl Waku {
+    fn render_status_draft(
+        &self,
+        friend: &FriendInfo,
+        draft: &waku_client::friends::StatusDraft,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = draft.id;
+        let mut card = div()
+            .mt(px(10.))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .text_size(sp(13.))
+            .text_color(theme.text)
+            .child(self.friends_section_title(theme, tr!("friends.update_draft")));
+        let mut actions = div().flex().gap(px(8.));
+        if self.editing_status == Some(id) {
+            card = card.child(
+                TextField::new("status-editor", self.friend_status_input.clone())
+                    .multiline()
+                    .w_full(),
+            );
+        } else {
+            let text = draft.text.clone();
+            card = card.child(text.clone());
+            actions = actions.child(self.friends_button(
+                SharedString::from(format!("edit-{id}")),
+                tr!("friends.edit_update"),
+                theme,
+                move |this, cx| {
+                    this.editing_status = Some(id);
+                    this.friend_status_input
+                        .update(cx, |input, cx| input.set_content(text.clone(), cx));
+                    cx.notify();
+                },
+                cx,
+            ));
+        }
+        let peer = friend.node_id.clone();
+        let recipient = peer.clone();
+        let text = draft.text.clone();
+        actions = actions
+            .child(self.friends_button(
+                SharedString::from(format!("decline-{id}")),
+                tr!("friends.decline"),
+                theme,
+                move |this, cx| {
+                    this.friends_command(
+                        waku_client::Command::FriendStatus {
+                            node_id: peer.clone(),
+                            action: StatusAction::Review { id, text: None },
+                        },
+                        cx,
+                    );
+                },
+                cx,
+            ))
+            .child(self.friends_button(
+                SharedString::from(format!("send-{id}")),
+                tr!("common.send"),
+                theme,
+                move |this, cx| {
+                    let text = if this.editing_status == Some(id) {
+                        this.friend_status_input.read(cx).content().to_string()
+                    } else {
+                        text.clone()
+                    };
+                    this.friends_command(
+                        waku_client::Command::FriendStatus {
+                            node_id: recipient.clone(),
+                            action: StatusAction::Review {
+                                id,
+                                text: Some(text),
+                            },
+                        },
+                        cx,
+                    );
+                },
+                cx,
+            ));
+        card.child(actions).into_any_element()
+    }
+
+    fn render_status_settings(
+        &self,
+        friend: &FriendInfo,
+        policy: &StatusPolicy,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut modes = div().flex().flex_wrap().gap(px(6.));
+        for (mode, label) in [
+            (StatusMode::Off, tr!("friends.update_off")),
+            (StatusMode::Review, tr!("friends.update_review")),
+            (StatusMode::Automatic, tr!("friends.update_auto")),
+        ] {
+            let selected = mode == policy.mode;
+            let label = if selected {
+                tr!("friends.update_selected", mode = label)
+            } else {
+                label
+            };
+            modes = modes.child(
+                self.friends_button(
+                    SharedString::from(format!("status-{mode:?}")),
+                    label,
+                    theme,
+                    move |this, cx| {
+                        if let Some((_, draft)) = &mut this.status_settings {
+                            draft.mode = mode;
+                            cx.notify();
+                        }
+                    },
+                    cx,
+                )
+                .when(selected, |b| b.border_color(theme.accent)),
+            );
+        }
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .mt(px(12.))
+            .text_size(sp(12.5))
+            .text_color(theme.text_secondary)
+            .child(self.friends_section_title(theme, tr!("friends.update_settings")))
+            .child(tr!("friends.update_detail"))
+            .child(modes);
+        if policy.mode != StatusMode::Off {
+            for p in self
+                .state
+                .projects
+                .iter()
+                .filter(|p| !p.temporary && !p.is_friends() && p.friend_peer_id.is_none())
+            {
+                let id = p.id;
+                panel = panel.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(p.display_name())
+                        .child(toggle_switch(
+                            SharedString::from(format!("status-project-{id}")),
+                            policy.projects.contains(&id),
+                            false,
+                            *theme,
+                            cx,
+                            move |this, _window, cx| {
+                                if let Some((_, draft)) = &mut this.status_settings {
+                                    if draft.projects.contains(&id) {
+                                        draft.projects.retain(|p| *p != id);
+                                    } else {
+                                        draft.projects.push(id);
+                                    }
+                                    cx.notify();
+                                }
+                            },
+                        )),
+                );
+            }
+        }
+        let name = friend_display_name(friend).to_owned();
+        let mut actions = div().flex().gap(px(8.)).child(self.friends_button(
+            "cancel-status",
+            tr!("common.cancel"),
+            theme,
+            |this, cx| {
+                this.status_settings = None;
+                cx.notify();
+            },
+            cx,
+        ));
+        if policy.mode == StatusMode::Off || !policy.projects.is_empty() {
+            actions = actions.child(self.friends_button(
+                "save-status",
+                tr!("common.save"),
+                theme,
+                move |this, cx| {
+                    let Some((node_id, policy)) = this.status_settings.take() else {
+                        return;
+                    };
+                    let auto = policy.mode == StatusMode::Automatic;
+                    let command = waku_client::Command::FriendStatus {
+                        node_id,
+                        action: StatusAction::Configure { policy },
+                    };
+                    if auto {
+                        this.friends_confirm_command(
+                            tr!("friends.confirm_auto", name = name.clone()),
+                            Some(tr!("friends.confirm_auto_detail")),
+                            tr!("common.save"),
+                            command,
+                            cx,
+                        );
+                    } else {
+                        this.friends_command(command, cx);
+                    }
+                    cx.notify();
+                },
+                cx,
+            ));
+        } else {
+            panel = panel.child(tr!("friends.update_choose"));
+        }
+        panel.child(actions).into_any_element()
+    }
 }
