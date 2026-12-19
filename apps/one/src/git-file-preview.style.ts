@@ -32,12 +32,19 @@ export default {
     _hover: { background: 'var(--selected)' },
     _focusVisible: { outline: '2px solid var(--accent)' },
   }),
-  content: css({
+  readOnly: css({
     flex: 1,
+    minHeight: 0,
+    minWidth: 0,
     overflow: 'auto',
     whiteSpace: 'pre',
     fontFamily: 'var(--code-font-family, monospace)',
     fontSize: 'var(--code-font-size, 13px)',
+    border: 0,
+    padding: 0,
+    background: 'transparent',
+    color: 'var(--text)',
+    _focusVisible: { outline: '2px solid var(--accent)' },
   }),
   input: css({
     flex: 1,

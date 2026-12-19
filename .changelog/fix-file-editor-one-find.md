@@ -1,0 +1,1 @@
+- In the One desktop preview, use Find in an open file to navigate literal matches and replace text in editable files.

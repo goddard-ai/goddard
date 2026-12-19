@@ -1,0 +1,50 @@
+import { expect, test } from 'bun:test'
+import { fileMatches, replaceFileMatches, scanFileMatches } from './file-search'
+
+test('finds literal text case-insensitively with UTF-16 offsets and optional word boundaries', () => {
+  const text = '😀 Cat catapult CAT écat caté cat'
+  const options = { matchCase: false, wholeWord: true }
+  const result = fileMatches(text, 'cat', options)
+  expect(
+    result.matches.map(({ start, end }) => text.slice(start, end)),
+  ).toEqual(['Cat', 'CAT', 'cat'])
+  expect(result.matches[0]).toEqual({ start: 3, end: 6 })
+  expect(fileMatches('x.cat .cat', '.cat', options).matches).toEqual([
+    { start: 1, end: 5 },
+  ])
+  expect(
+    fileMatches(text, 'CAT', { ...options, matchCase: true }).matches,
+  ).toHaveLength(1)
+  expect(
+    fileMatches('a.b aab', '.', { matchCase: false, wholeWord: false }).matches,
+  ).toEqual([{ start: 1, end: 2 }])
+})
+
+test('replacement uses source offsets and preserves literal replacement text', () => {
+  const text = 'one ONE one'
+  const matches = fileMatches(text, 'one', {
+    matchCase: false,
+    wholeWord: false,
+  }).matches
+  expect(replaceFileMatches(text, matches, '$1')).toBe('$1 $1 $1')
+  expect(
+    fileMatches(text, 'one', { matchCase: false, wholeWord: false }, 2),
+  ).toMatchObject({ limited: true })
+})
+
+test('large scans yield and discard a superseded query', async () => {
+  let active = true
+  const pending = scanFileMatches(
+    'a'.repeat(30_000),
+    'a',
+    { matchCase: false, wholeWord: true },
+    () => active,
+  )
+  active = false
+  expect(await pending).toBeNull()
+  const text = 'cat '.repeat(3000)
+  const options = { matchCase: false, wholeWord: true }
+  expect(await scanFileMatches(text, 'cat', options, () => true)).toEqual(
+    fileMatches(text, 'cat', options),
+  )
+})

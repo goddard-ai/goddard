@@ -1,0 +1,339 @@
+import { Input } from 'one/ui'
+import { createButton } from 'onyxia/pandacss'
+import { useEffect, useRef, useState, type RefObject } from 'react'
+import {
+  scanFileMatches,
+  replaceFileMatches,
+  type FileMatch,
+} from './file-search'
+import { FileFindIcon } from './file-find-icons'
+import styles from './file-find.style'
+
+const Button = createButton(styles.button)
+
+type Scan = {
+  text: string
+  query: string
+  matchCase: boolean
+  wholeWord: boolean
+  matches: FileMatch[]
+  limited: boolean
+}
+
+export function FileFind({
+  text,
+  editable,
+  field,
+  seed,
+  focusRequest,
+  replaceRequest,
+  edit,
+  close,
+}: {
+  text: string
+  editable: boolean
+  field: RefObject<HTMLTextAreaElement | null>
+  seed: string
+  focusRequest: number
+  replaceRequest: number
+  edit: (text: string) => void
+  close: () => void
+}) {
+  const input = useRef<HTMLInputElement>(null)
+  const [query, setQuery] = useState(seed)
+  const [replacement, setReplacement] = useState('')
+  const [replaceOpen, setReplaceOpen] = useState(false)
+  const [matchCase, setMatchCase] = useState(false)
+  const [wholeWord, setWholeWord] = useState(false)
+  const [scan, setScan] = useState<Scan>({
+    text: '',
+    query: '',
+    matchCase: false,
+    wholeWord: false,
+    matches: [],
+    limited: false,
+  })
+  const [index, setIndex] = useState(0)
+  const valid =
+    scan.text === text &&
+    scan.query === query &&
+    scan.matchCase === matchCase &&
+    scan.wholeWord === wholeWord
+  const matches = valid ? scan.matches : []
+  const selected = matches[Math.min(index, Math.max(0, matches.length - 1))]
+
+  useEffect(() => {
+    if (seed) setQuery(seed)
+    input.current?.focus()
+    input.current?.select()
+  }, [focusRequest])
+  useEffect(() => {
+    if (replaceRequest && editable) setReplaceOpen(true)
+  }, [replaceRequest])
+  useEffect(() => {
+    let active = true
+    const timer = setTimeout(() => {
+      void scanFileMatches(
+        text,
+        query,
+        { matchCase, wholeWord },
+        () => active,
+      ).then((result) => {
+        if (!active || !result) return
+        setScan({ text, query, matchCase, wholeWord, ...result })
+        setIndex((current) =>
+          Math.min(current, Math.max(0, result.matches.length - 1)),
+        )
+      })
+    }, 60)
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
+  }, [text, query, matchCase, wholeWord])
+
+  function reveal(match: FileMatch | undefined) {
+    if (!match) return
+    if (!field.current) return
+    const element = field.current
+    element.setSelectionRange(match.start, match.end)
+    const line = text.slice(0, match.start).split('\n').length - 1
+    const height = Number.parseFloat(getComputedStyle(element).lineHeight) || 16
+    element.scrollTop = Math.max(0, line * height - element.clientHeight / 2)
+  }
+  function move(step: number) {
+    if (!matches.length) return
+    const next =
+      (Math.min(index, matches.length - 1) + step + matches.length) %
+      matches.length
+    setIndex(next)
+    reveal(matches[next])
+  }
+  useEffect(() => {
+    if (valid && document.activeElement === input.current) reveal(selected)
+  }, [scan])
+  useEffect(() => {
+    const navigate = (raw: Event) => {
+      const event = raw as unknown as KeyboardEvent
+      if (
+        event.target !== field.current ||
+        event.isComposing ||
+        !event.metaKey ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.key.toLowerCase() !== 'g'
+      )
+        return
+      event.preventDefault()
+      event.stopPropagation()
+      move(event.shiftKey ? -1 : 1)
+    }
+    document.addEventListener('keydown', navigate)
+    return () => document.removeEventListener('keydown', navigate)
+  }, [scan, index, text])
+
+  function replaceOne() {
+    if (!editable || !selected || !valid || field.current?.value !== text)
+      return
+    edit(replaceFileMatches(text, [selected], replacement))
+  }
+  function replaceAll() {
+    if (
+      !editable ||
+      !matches.length ||
+      !valid ||
+      scan.limited ||
+      field.current?.value !== text
+    )
+      return
+    edit(replaceFileMatches(text, matches, replacement))
+    setIndex(0)
+  }
+  const count = !query
+    ? ''
+    : !valid
+      ? 'Searching…'
+      : !matches.length
+        ? 'No results'
+        : `${Math.min(index, matches.length - 1) + 1} of ${matches.length}${scan.limited ? '+' : ''}`
+  return (
+    <div
+      className={styles.bar}
+      role="search"
+      aria-label="Find in file"
+      onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing) return
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          event.stopPropagation()
+          close()
+        } else if (
+          event.metaKey &&
+          !event.altKey &&
+          !event.ctrlKey &&
+          event.key.toLowerCase() === 'g'
+        ) {
+          event.preventDefault()
+          event.stopPropagation()
+          move(event.shiftKey ? -1 : 1)
+        } else if (
+          event.metaKey &&
+          event.altKey &&
+          !event.ctrlKey &&
+          event.key.toLowerCase() === 'c'
+        ) {
+          event.preventDefault()
+          event.stopPropagation()
+          setMatchCase(!matchCase)
+        } else if (
+          event.metaKey &&
+          event.altKey &&
+          !event.ctrlKey &&
+          event.key.toLowerCase() === 'w'
+        ) {
+          event.preventDefault()
+          event.stopPropagation()
+          setWholeWord(!wholeWord)
+        } else if (
+          event.metaKey &&
+          event.altKey &&
+          !event.ctrlKey &&
+          event.key === 'Enter'
+        ) {
+          event.preventDefault()
+          event.stopPropagation()
+          replaceAll()
+        } else if (event.key === 'Enter' && event.target === input.current) {
+          event.preventDefault()
+          event.stopPropagation()
+          move(event.shiftKey ? -1 : 1)
+        } else if (
+          event.metaKey &&
+          !event.ctrlKey &&
+          event.key.toLowerCase() === 'f'
+        ) {
+          event.preventDefault()
+          event.stopPropagation()
+          if (event.altKey && editable) setReplaceOpen(true)
+          input.current?.focus()
+          input.current?.select()
+        }
+      }}
+    >
+      <Button
+        type="button"
+        aria-label="Toggle replace"
+        aria-expanded={replaceOpen}
+        disabled={!editable}
+        onClick={() => setReplaceOpen(!replaceOpen)}
+      >
+        <FileFindIcon name={replaceOpen ? 'expand' : 'right'} />
+      </Button>
+      <div className={styles.rows}>
+        <div className={styles.row}>
+          <div className={styles.inputBox}>
+            <Input
+              ref={input}
+              className={styles.input}
+              aria-label="Find"
+              placeholder="Find"
+              value={query}
+              onValueChange={(value) => {
+                setQuery(value)
+                setIndex(0)
+              }}
+            />
+            <Button
+              type="button"
+              aria-label="Match case"
+              aria-pressed={matchCase}
+              onClick={() => {
+                setMatchCase(!matchCase)
+                setIndex(0)
+              }}
+            >
+              <FileFindIcon name="case" />
+            </Button>
+            <Button
+              type="button"
+              aria-label="Match whole word"
+              aria-pressed={wholeWord}
+              onClick={() => {
+                setWholeWord(!wholeWord)
+                setIndex(0)
+              }}
+            >
+              <FileFindIcon name="word" />
+            </Button>
+            <Button
+              type="button"
+              aria-label="Use regular expression (unavailable)"
+              disabled
+            >
+              <FileFindIcon name="regex" />
+            </Button>
+          </div>
+          <span className={styles.count} role="status">
+            {count}
+          </span>
+          <Button
+            type="button"
+            aria-label="Previous match"
+            disabled={!matches.length}
+            onClick={() => move(-1)}
+          >
+            <FileFindIcon name="up" />
+          </Button>
+          <Button
+            type="button"
+            aria-label="Next match"
+            disabled={!matches.length}
+            onClick={() => move(1)}
+          >
+            <FileFindIcon name="down" />
+          </Button>
+          <span className={styles.spacer} />
+          <Button type="button" aria-label="Close search" onClick={close}>
+            <FileFindIcon name="close" />
+          </Button>
+        </div>
+        {editable && replaceOpen && (
+          <div className={styles.row}>
+            <div className={styles.inputBox}>
+              <Input
+                className={styles.input}
+                aria-label="Replace"
+                placeholder="Replace"
+                value={replacement}
+                onValueChange={setReplacement}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    replaceOne()
+                  }
+                }}
+              />
+            </div>
+            <Button
+              type="button"
+              aria-label="Replace match"
+              disabled={!selected}
+              onClick={replaceOne}
+            >
+              <FileFindIcon name="replace" />
+            </Button>
+            <Button
+              type="button"
+              aria-label="Replace all matches"
+              disabled={!matches.length || scan.limited}
+              onClick={replaceAll}
+            >
+              <FileFindIcon name="all" />
+            </Button>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}

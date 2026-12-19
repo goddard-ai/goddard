@@ -1,0 +1,103 @@
+export type FileMatch = { start: number; end: number }
+const word = /[\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\u200c\u200d]/u
+
+type Options = { matchCase: boolean; wholeWord: boolean }
+
+/** Literal, non-overlapping matches in UTF-16 coordinates for DOM selections. */
+function* candidates(
+  text: string,
+  query: string,
+  options: Options,
+): Generator<FileMatch | null> {
+  if (!query) return
+  const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const expression = new RegExp(escaped, options.matchCase ? 'gu' : 'giu')
+  for (const match of text.matchAll(expression)) {
+    const start = match.index
+    const end = start + match[0].length
+    if (options.wholeWord) {
+      let before = start - 1
+      if (
+        before > 0 &&
+        text.charCodeAt(before) >= 0xdc00 &&
+        text.charCodeAt(before) <= 0xdfff
+      )
+        before--
+      const previous = start
+        ? String.fromCodePoint(text.codePointAt(before)!)
+        : undefined
+      const next =
+        end < text.length
+          ? String.fromCodePoint(text.codePointAt(end)!)
+          : undefined
+      const first = String.fromCodePoint(text.codePointAt(start)!)
+      let lastOffset = end - 1
+      if (
+        lastOffset > start &&
+        text.charCodeAt(lastOffset) >= 0xdc00 &&
+        text.charCodeAt(lastOffset) <= 0xdfff
+      )
+        lastOffset--
+      const last = String.fromCodePoint(text.codePointAt(lastOffset)!)
+      if (
+        Boolean(previous && word.test(previous)) === word.test(first) ||
+        word.test(last) === Boolean(next && word.test(next))
+      ) {
+        yield null
+        continue
+      }
+    }
+    yield { start, end }
+  }
+}
+
+export function fileMatches(
+  text: string,
+  query: string,
+  options: Options,
+  limit = 20_000,
+) {
+  const matches: FileMatch[] = []
+  for (const match of candidates(text, query, options)) {
+    if (!match) continue
+    if (matches.length === limit) return { matches, limited: true }
+    matches.push(match)
+  }
+  return { matches, limited: false }
+}
+
+/** Yield during scans so common one-character searches do not monopolize the UI. */
+export async function scanFileMatches(
+  text: string,
+  query: string,
+  options: Options,
+  current: () => boolean,
+  limit = 20_000,
+) {
+  const matches: FileMatch[] = []
+  let visited = 0
+  for (const match of candidates(text, query, options)) {
+    if (++visited % 2048 === 0) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0))
+      if (!current()) return null
+    }
+    if (!match) continue
+    if (matches.length === limit) return { matches, limited: true }
+    matches.push(match)
+  }
+  return current() ? { matches, limited: false } : null
+}
+
+export function replaceFileMatches(
+  text: string,
+  matches: readonly FileMatch[],
+  replacement: string,
+) {
+  let result = ''
+  let offset = 0
+  for (const match of matches) {
+    result += text.slice(offset, match.start) + replacement
+    offset = match.end
+  }
+  return result + text.slice(offset)
+}

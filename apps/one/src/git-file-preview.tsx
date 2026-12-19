@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'reac
 import { createGitFileEditor } from './git-file-editor-store'
 import type { GitFileTarget } from './git-file-content'
 import { filePositionOffset } from './file-position'
+import { FileFind } from './file-find'
 import { WorkspaceTree } from './workspace-tree'
 import { fileTreeParents } from './workspace-tree-data'
 import { workspaceTreeState } from './workspace-tree-state'
@@ -102,6 +103,10 @@ export function GitFilePreview({
   }, [tree, cwd, repository, target.path, target.root])
   const input = useRef<HTMLTextAreaElement | null>(null)
   const body = useRef<HTMLDivElement | null>(null)
+  const [findOpen, setFindOpen] = useState(false)
+  const [findSeed, setFindSeed] = useState('')
+  const [findFocus, setFindFocus] = useState(0)
+  const [replaceRequest, setReplaceRequest] = useState(0)
   const [annotationError, setAnnotationError] = useState<string | null>(null)
   const [panelWidth, setPanelWidth] = useState(0)
   useEffect(() => {
@@ -153,7 +158,31 @@ export function GitFilePreview({
   const dirty = state.base !== null && state.text !== state.base
   const annotationPath = state.root ? annotationWorkspacePath(cwd, state.root, target.path) : null
   return (
-    <section className={styles.panel} aria-label="File preview">
+    <section
+      className={styles.panel}
+      aria-label="File preview"
+      onKeyDown={(event) => {
+        if (
+          !event.metaKey ||
+          event.ctrlKey ||
+          event.shiftKey ||
+          event.nativeEvent.isComposing ||
+          event.repeat ||
+          event.key.toLowerCase() !== 'f'
+        ) return
+        if (event.target !== input.current) return
+        event.preventDefault()
+        event.stopPropagation()
+        const selected = input.current
+          ? input.current.value.slice(input.current.selectionStart ?? 0, input.current.selectionEnd ?? 0)
+          : ''
+        setFindSeed(selected && !selected.includes('\n') ? selected : '')
+        setFindOpen(true)
+        setFindFocus((value) => value + 1)
+        if (event.altKey && target.source === 'worktree')
+          setReplaceRequest((value) => value + 1)
+      }}
+    >
       <div ref={body} className={styles.body}>
         <div className={styles.editor}>
           <header className={styles.header}>
@@ -196,6 +225,22 @@ export function GitFilePreview({
               Close
             </button>
           </header>
+          {findOpen && state.base !== null && (
+            <FileFind
+              key={key}
+              text={state.text}
+              editable={target.source === 'worktree'}
+              field={input}
+              seed={findSeed}
+              focusRequest={findFocus}
+              replaceRequest={replaceRequest}
+              edit={editor.edit}
+              close={() => {
+                setFindOpen(false)
+                input.current?.focus()
+              }}
+            />
+          )}
           {target.source !== 'worktree' && <span>Read-only</span>}
           {state.error && <p role="alert">{state.error}</p>}
           {state.uncertain && (
@@ -269,7 +314,13 @@ export function GitFilePreview({
               Retry
             </button>
           ) : target.source !== 'worktree' ? (
-            <pre className={styles.content}>{state.text}</pre>
+            <TextArea
+              ref={input}
+              readOnly
+              aria-label={`Read ${target.path}`}
+              className={styles.readOnly}
+              value={state.text}
+            />
           ) : (
             <>
               <TextArea
