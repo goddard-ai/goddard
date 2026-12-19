@@ -47,3 +47,22 @@ export function terminalMatchIndex(count: number, current: number | null, steps:
   const base = Math.min(current ?? count - 1, count - 1)
   return (((base + steps) % count) + count) % count
 }
+
+// Results are disjoint and ordered. Include matches that start offscreen and
+// continue through the viewport, even when both endpoints are outside it.
+export function visibleTerminalMatches(
+  matches: readonly TerminalMatch[],
+  first: number,
+  last: number,
+) {
+  let low = 0
+  let high = matches.length
+  while (low < high) {
+    const mid = (low + high) >>> 1
+    if (matches[mid].end.row < first) low = mid + 1
+    else high = mid
+  }
+  let end = low
+  while (end < matches.length && matches[end].start.row <= last) end++
+  return matches.slice(low, end)
+}

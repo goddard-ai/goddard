@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { findTerminalMatches, terminalMatchIndex } from '../terminal/find'
+import { visibleTerminalMatches, findTerminalMatches, terminalMatchIndex } from '../terminal/find'
 
 test('literal terminal search spans occupied edges but stops at padded line endings', () => {
   const { matches, limited } = findTerminalMatches(
@@ -35,4 +35,17 @@ test('initial find reveals the newest result and wraps in both directions', () =
   expect(terminalMatchIndex(3, 2, 1)).toBe(0)
   expect(terminalMatchIndex(3, 0, -4)).toBe(2)
   expect(terminalMatchIndex(2, 8, 0)).toBe(1)
+})
+
+test('highlight ranges stay local to the viewport even with 20,000 results', () => {
+  const { matches } = findTerminalMatches(Array(20000).fill('x '), 'x')
+  expect(visibleTerminalMatches(matches, 15000, 15002)).toEqual(matches.slice(15000, 15003))
+  expect(visibleTerminalMatches(matches, 20000, 20020)).toEqual([])
+  expect(visibleTerminalMatches(matches, -5, 0)).toEqual([matches[0]])
+})
+test('a wrapped hit crossing the viewport remains highlighted', () => {
+  const { matches } = findTerminalMatches(['abcd', 'efgh', 'ijkl', 'mnop '], 'bcdefghijk')
+  expect(matches.length).toBe(1)
+  expect(visibleTerminalMatches(matches, 1, 1)).toEqual(matches)
+  expect(visibleTerminalMatches(matches, 3, 3)).toEqual([])
 })
