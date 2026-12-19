@@ -867,6 +867,11 @@ impl std::fmt::Display for WorkspaceRecoveryRequired {
 
 impl std::error::Error for WorkspaceRecoveryRequired {}
 
+fn workspace_preparation_notice(error: &anyhow::Error) -> String {
+    let detail = waku_client::redact_daemon_diagnostic(&format!("{error:#}"));
+    tr!("errors.send_workspace_preparation", error = detail)
+}
+
 /// Perform blocking submission preparation on the background executor.
 /// Creation eligibility is captured before the optimistic turn begins.
 pub(super) fn prepare_submission(
@@ -9928,11 +9933,12 @@ impl Waku {
                     }
                     self.splice_transcript_rows_after_visibility_change(&previous_kinds);
                 }
-                eprintln!("could not prepare the workspace for task {session_id}: {error:#}");
+                let notice = workspace_preparation_notice(&error);
+                eprintln!("task {session_id}: {notice}");
                 let needs_recovery = error.downcast_ref::<WorkspaceRecoveryRequired>().is_some();
                 if submission.from_durable_queue {
                     self.park_unconfirmed_follow_up(session_id, submission);
-                    self.show_toast(tr!("errors.send_workspace_preparation"));
+                    self.show_toast(notice);
                 } else if selected || boss_send || needs_recovery {
                     if needs_recovery && !selected && !boss_send {
                         self.enqueue_follow_up_submission(session_id, submission, cx);
@@ -9942,7 +9948,7 @@ impl Waku {
                     if needs_recovery {
                         self.show_workspace_recovery_notice(session_id);
                     } else {
-                        self.show_toast(tr!("errors.send_workspace_preparation"));
+                        self.show_toast(notice);
                     }
                 }
                 cx.notify();
@@ -11350,6 +11356,15 @@ mod task_registration_tests {
 mod workspace_recovery_tests {
     use super::*;
     use waku_protocol::{ClientMessage, ResponseOutcome, ResponsePayload, ServerMessage};
+
+    #[test]
+    fn preparation_notice_keeps_the_cause_without_exposing_remote_credentials() {
+        let error = anyhow::anyhow!("Goddard daemon is disconnected")
+            .context("creating worktree for https://user:example@example.org/repo");
+        let notice = workspace_preparation_notice(&error);
+        assert!(notice.contains("Goddard daemon is disconnected"));
+        assert!(!notice.contains("user:example"));
+    }
 
     #[test]
     fn follow_up_without_an_assignment_never_requests_a_new_checkout() {

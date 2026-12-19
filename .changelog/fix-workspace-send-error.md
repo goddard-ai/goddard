@@ -1,0 +1,1 @@
+- When workspace setup prevents a message from sending, Goddard shows the cause and confirms that it kept your message.

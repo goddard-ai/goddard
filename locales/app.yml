@@ -4308,7 +4308,7 @@ errors.store_pasted_text:
 errors.create_worktree:
   en: "Could not create the worktree: %{error}"
 errors.send_workspace_preparation:
-  en: "Message wasn’t sent because the workspace couldn’t be prepared. Try sending again."
+  en: "Your message was kept but couldn’t be sent. Workspace setup failed (%{error})."
 errors.move_to_worktree:
   en: "Could not move the task to a worktree: %{error}"
 errors.prepared_runtime_unavailable:

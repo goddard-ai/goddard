@@ -397,7 +397,7 @@ fn emit_daemon_stderr_line(
     if line.is_empty() {
         return;
     }
-    let line = redact_daemon_stderr(&line);
+    let line = redact_daemon_diagnostic(&line);
     {
         let mut lines = recent
             .lock()
@@ -414,7 +414,8 @@ fn emit_daemon_stderr_line(
     let _ = writeln!(stderr, "{line}");
 }
 
-fn redact_daemon_stderr(input: &str) -> String {
+/// Mask common credentials and the home directory before displaying or logging daemon errors.
+pub fn redact_daemon_diagnostic(input: &str) -> String {
     const SECRET_KEYS: [&str; 19] = [
         "refresh-token",
         "refresh_token",
