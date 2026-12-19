@@ -1,3 +1,5 @@
+import { TerminalCardHeader } from './terminal-card-header'
+import { terminalCardHeight, terminalCardLocation } from './terminal-card'
 import {
   WakuClient,
   promptConfigurationForSession,
@@ -508,6 +510,14 @@ export default function Home() {
   >([])
   const [terminalsExpanded, setTerminalsExpanded] = useState(false)
   const [terminalToClose, setTerminalToClose] = useState<string | null>(null)
+  const [cardHeight, setCardHeight] = useState(() =>
+    terminalCardHeight(typeof window === 'undefined' ? 0 : window.innerHeight),
+  )
+  useEffect(() => {
+    const resize = () => setCardHeight(terminalCardHeight(window.innerHeight))
+    window.addEventListener('resize', resize)
+    return () => window.removeEventListener('resize', resize)
+  }, [])
   const [standaloneDock, setStandaloneDock] = useState<string | null>(null)
   const [terminalPanelVisible, setTerminalPanelVisible] = useState(false)
   const [focusedTerminalId, setFocusedTerminalId] = useState<string | null>(null)
@@ -2865,9 +2875,9 @@ export default function Home() {
 
       <section
         aria-label="Task"
-        className={`${selectedTerminalId ? styles.hiddenTerminalSurface : 'main-panel'} ${styles.mainPanel}`}
+        className={`main-panel ${styles.mainPanel}`}
       >
-        <header className="task-header">
+        <header className={selectedTerminalId ? styles.hiddenTerminalSurface : 'task-header'}>
           {selectedTask ? taskTitle(selectedTask.title, selectedTask.auto_title) : ''}
           {gitCwd &&
             connectedClient &&
@@ -2942,6 +2952,213 @@ export default function Home() {
             </button>
           )}
         </header>
+        {terminalClient.current &&
+          terminals.map((terminal) => (
+            <section
+              key={terminal.id}
+              aria-label="Terminal"
+              style={!selectedTerminalId ? { height: cardHeight } : undefined}
+              className={
+                terminalIsVisible(terminal)
+                  ? !selectedTerminalId
+                    ? styles.terminalPanel
+                    : 'main-panel'
+                  : styles.hiddenTerminalSurface
+              }
+            >
+              <header
+                className={selectedTerminalId ? 'task-header' : styles.terminalCardHeader}
+                onKeyDown={(event) => {
+                  if (
+                    event.key !== 'Escape' ||
+                    event.repeat ||
+                    event.defaultPrevented ||
+                    event.nativeEvent.isComposing ||
+                    event.metaKey ||
+                    event.ctrlKey ||
+                    event.altKey ||
+                    event.shiftKey ||
+                    selectedTerminalId ||
+                    !terminalIsVisible(terminal)
+                  )
+                    return
+                  event.preventDefault()
+                  event.stopPropagation()
+                  const now = Date.now()
+                  if (
+                    !terminal.shell.running ||
+                    (terminalEscapeArm?.id === terminal.id && now < terminalEscapeArm.deadline)
+                  )
+                    hideDockedTerminal(terminal)
+                  else setTerminalEscapeArm({ id: terminal.id, deadline: now + 3000 })
+                }}
+              >
+                {!terminalIsVisible(terminal) ? null : !selectedTerminalId ? (
+                  <TerminalCardHeader
+                    title={terminal.title}
+                    location={terminalCardLocation(terminal.shell.workingDirectory, projects)}
+                    armed={terminalEscapeArm?.id === terminal.id}
+                    expand={() => toggleTerminalMaximize(terminal)}
+                    dismiss={() => hideDockedTerminal(terminal)}
+                  />
+                ) : terminal.owner && !terminal.detached ? (
+                  <div className={styles.terminalTabs}>
+                    {terminals
+                      .filter((item) => item.owner === terminal.owner && !item.detached)
+                      .map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          aria-current={item.id === terminal.id ? 'true' : undefined}
+                          onClick={() => selectTerminal(item)}
+                        >
+                          {item.title}
+                        </button>
+                      ))}
+                    <button
+                      type="button"
+                      aria-label="New task terminal"
+                      onClick={() => createTerminal(terminal.cwd, terminal.owner)}
+                    >
+                      <svg
+                        width="14"
+                        height="14"
+                        viewBox="0 0 56 56"
+                        fill="currentColor"
+                        aria-hidden="true"
+                      >
+                        <path d="M27.988 47.734c1.149 0 2.11-.914 2.11-2.039V30.11h15.14c1.125 0 2.11-.96 2.11-2.109c0-1.148-.985-2.086-2.11-2.086h-15.14v-15.61c0-1.124-.961-2.038-2.11-2.038-1.148 0-2.086.914-2.086 2.039v15.61h-15.14c-1.125 0-2.11.937-2.11 2.085s.985 2.11 2.11 2.11h15.14v15.585c0 1.125.938 2.04 2.086 2.04" />
+                      </svg>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Close terminal"
+                      className={
+                        terminalEscapeArm?.id === terminal.id ? styles.terminalEscapeArmed : undefined
+                      }
+                      onClick={() => requestCloseTerminal(terminal.id)}
+                    >
+                      {terminalEscapeArm?.id === terminal.id ? (
+                        'Esc'
+                      ) : (
+                        <svg
+                          width="14"
+                          height="14"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2"
+                          strokeLinecap="round"
+                          aria-hidden="true"
+                        >
+                          <path d="m6 6 12 12M18 6 6 18" />
+                        </svg>
+                      )}
+                    </button>
+                  </div>
+                ) : (
+                  terminal.shell.workingDirectory.split('/').filter(Boolean).at(-1) ||
+                  terminal.shell.workingDirectory
+                )}
+              </header>
+              {terminal.detached && (
+                <div role="status" className="error-message">
+                  {terminal.detached === 'workspace-changed'
+                    ? 'This terminal remains in the task’s previous workspace.'
+                    : 'This terminal’s task was removed; the daemon may have closed its shell.'}
+                </div>
+              )}
+              {terminal.error && (
+                <div role="status" className="error-message">
+                  {terminal.error}
+                </div>
+              )}
+              <div className={selectedTerminalId ? styles.terminalBody : styles.terminalCardBody}>
+                <TerminalView
+                  client={terminalClient.current!}
+                  id={terminal.id}
+                  owner={terminal.owner}
+                  cwd={terminal.cwd}
+                  active={terminalIsVisible(terminal)}
+                  docked={!selectedTerminalId && terminalIsVisible(terminal)}
+                  running={terminal.shell.running}
+                  escapeDeadline={
+                    terminalEscapeArm?.id === terminal.id ? terminalEscapeArm.deadline : 0
+                  }
+                  terminalActions={terminalActions.current}
+                  focusRequest={terminalFocusRequest}
+                  onFocusChange={(focused) =>
+                    setFocusedTerminalId((current) =>
+                      focused ? terminal.id : current === terminal.id ? null : current,
+                    )
+                  }
+                  onEscape={(action, deadline) => {
+                    if (action === 'clear') {
+                      setTerminalEscapeArm((current) =>
+                        current?.id === terminal.id && current.deadline === deadline ? null : current,
+                      )
+                      return
+                    }
+                    if (selectedTerminalId || !terminalIsVisible(terminal)) return
+                    if (action === 'arm' && deadline !== undefined)
+                      setTerminalEscapeArm({ id: terminal.id, deadline })
+                    else if (action === 'hide') hideDockedTerminal(terminal)
+                  }}
+                  onDisposed={(closed) => {
+                    if (!terminalCloseIntents.current.delete(terminal.id)) return
+                    if (closed) terminalCloseQueue.confirm(terminal.id)
+                    else terminalCloseQueue.release(terminal.id)
+                  }}
+                  onTitle={(title) =>
+                    setTerminals((current) =>
+                      current.map((item) =>
+                        item.id === terminal.id ? { ...item, title: title.trim() || 'Terminal' } : item,
+                      ),
+                    )
+                  }
+                  onShellEvent={(event) =>
+                    setTerminals((current) =>
+                      current.map((item) =>
+                        item.id === terminal.id
+                          ? { ...item, shell: applyTerminalShellEvent(item.shell, event) }
+                          : item,
+                      ),
+                    )
+                  }
+                  onExit={() =>
+                    setTerminals((current) =>
+                      current.map((item) =>
+                        item.id === terminal.id
+                          ? {
+                              ...item,
+                              exited: true,
+                              shell: { ...item.shell, running: false },
+                              error: 'Terminal process exited.',
+                            }
+                          : item,
+                      ),
+                    )
+                  }
+                  onError={(error) =>
+                    setTerminals((current) =>
+                      current.map((item) => (item.id === terminal.id ? { ...item, error } : item)),
+                    )
+                  }
+                  onShortcut={(shortcut) => {
+                    if (!terminalIsVisible(terminal) || terminalToClose) return
+                    if (shortcut === 'close') requestCloseTerminal(terminal.id)
+                    else if (shortcut === 'maximize') toggleTerminalMaximize(terminal)
+                    else if (shortcut === 'palette') {
+                      setPaletteTerminalId(terminal.id)
+                      setCommandPaletteOpen(true)
+                    } else if (shortcut === 'cycle') openTerminals()
+                    else toggleTaskTerminal()
+                  }}
+                />
+              </div>
+            </section>
+          ))}
+        <div className={selectedTerminalId ? styles.hiddenTerminalSurface : styles.taskBody}>
         {transcriptFindOpen && selectedTask && connectedClient && (
           <TranscriptFind
             key={selectedTask.id}
@@ -3418,202 +3635,8 @@ export default function Home() {
             }}
           />
         )}
+        </div>
       </section>
-      {terminalClient.current &&
-        terminals.map((terminal) => (
-          <section
-            key={terminal.id}
-            aria-label="Terminal"
-            className={
-              terminalIsVisible(terminal)
-                ? !selectedTerminalId
-                  ? styles.terminalPanel
-                  : 'main-panel'
-                : styles.hiddenTerminalSurface
-            }
-          >
-            <header
-              className="task-header"
-              onKeyDown={(event) => {
-                if (
-                  event.key !== 'Escape' ||
-                  event.repeat ||
-                  event.defaultPrevented ||
-                  event.nativeEvent.isComposing ||
-                  event.metaKey ||
-                  event.ctrlKey ||
-                  event.altKey ||
-                  event.shiftKey ||
-                  selectedTerminalId ||
-                  !terminalIsVisible(terminal)
-                )
-                  return
-                event.preventDefault()
-                event.stopPropagation()
-                const now = Date.now()
-                if (
-                  !terminal.shell.running ||
-                  (terminalEscapeArm?.id === terminal.id && now < terminalEscapeArm.deadline)
-                )
-                  hideDockedTerminal(terminal)
-                else setTerminalEscapeArm({ id: terminal.id, deadline: now + 3000 })
-              }}
-            >
-              {terminal.owner && !terminal.detached ? (
-                <div className={styles.terminalTabs}>
-                  {terminals
-                    .filter((item) => item.owner === terminal.owner && !item.detached)
-                    .map((item) => (
-                      <button
-                        key={item.id}
-                        type="button"
-                        aria-current={item.id === terminal.id ? 'true' : undefined}
-                        onClick={() => selectTerminal(item)}
-                      >
-                        {item.title}
-                      </button>
-                    ))}
-                  <button
-                    type="button"
-                    aria-label="New task terminal"
-                    onClick={() => createTerminal(terminal.cwd, terminal.owner)}
-                  >
-                    <svg
-                      width="14"
-                      height="14"
-                      viewBox="0 0 56 56"
-                      fill="currentColor"
-                      aria-hidden="true"
-                    >
-                      <path d="M27.988 47.734c1.149 0 2.11-.914 2.11-2.039V30.11h15.14c1.125 0 2.11-.96 2.11-2.109c0-1.148-.985-2.086-2.11-2.086h-15.14v-15.61c0-1.124-.961-2.038-2.11-2.038-1.148 0-2.086.914-2.086 2.039v15.61h-15.14c-1.125 0-2.11.937-2.11 2.085s.985 2.11 2.11 2.11h15.14v15.585c0 1.125.938 2.04 2.086 2.04" />
-                    </svg>
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="Close terminal"
-                    className={
-                      terminalEscapeArm?.id === terminal.id ? styles.terminalEscapeArmed : undefined
-                    }
-                    onClick={() => requestCloseTerminal(terminal.id)}
-                  >
-                    {terminalEscapeArm?.id === terminal.id ? (
-                      'Esc'
-                    ) : (
-                      <svg
-                        width="14"
-                        height="14"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2"
-                        strokeLinecap="round"
-                        aria-hidden="true"
-                      >
-                        <path d="m6 6 12 12M18 6 6 18" />
-                      </svg>
-                    )}
-                  </button>
-                </div>
-              ) : (
-                terminal.shell.workingDirectory.split('/').filter(Boolean).at(-1) ||
-                terminal.shell.workingDirectory
-              )}
-            </header>
-            {terminal.detached && (
-              <div role="status" className="error-message">
-                {terminal.detached === 'workspace-changed'
-                  ? 'This terminal remains in the task’s previous workspace.'
-                  : 'This terminal’s task was removed; the daemon may have closed its shell.'}
-              </div>
-            )}
-            {terminal.error && (
-              <div role="status" className="error-message">
-                {terminal.error}
-              </div>
-            )}
-            <TerminalView
-              client={terminalClient.current!}
-              id={terminal.id}
-              owner={terminal.owner}
-              cwd={terminal.cwd}
-              active={terminalIsVisible(terminal)}
-              docked={!selectedTerminalId && terminalIsVisible(terminal)}
-              running={terminal.shell.running}
-              escapeDeadline={
-                terminalEscapeArm?.id === terminal.id ? terminalEscapeArm.deadline : 0
-              }
-              terminalActions={terminalActions.current}
-              focusRequest={terminalFocusRequest}
-              onFocusChange={(focused) =>
-                setFocusedTerminalId((current) =>
-                  focused ? terminal.id : current === terminal.id ? null : current,
-                )
-              }
-              onEscape={(action, deadline) => {
-                if (action === 'clear') {
-                  setTerminalEscapeArm((current) =>
-                    current?.id === terminal.id && current.deadline === deadline ? null : current,
-                  )
-                  return
-                }
-                if (selectedTerminalId || !terminalIsVisible(terminal)) return
-                if (action === 'arm' && deadline !== undefined)
-                  setTerminalEscapeArm({ id: terminal.id, deadline })
-                else if (action === 'hide') hideDockedTerminal(terminal)
-              }}
-              onDisposed={(closed) => {
-                if (!terminalCloseIntents.current.delete(terminal.id)) return
-                if (closed) terminalCloseQueue.confirm(terminal.id)
-                else terminalCloseQueue.release(terminal.id)
-              }}
-              onTitle={(title) =>
-                setTerminals((current) =>
-                  current.map((item) =>
-                    item.id === terminal.id ? { ...item, title: title.trim() || 'Terminal' } : item,
-                  ),
-                )
-              }
-              onShellEvent={(event) =>
-                setTerminals((current) =>
-                  current.map((item) =>
-                    item.id === terminal.id
-                      ? { ...item, shell: applyTerminalShellEvent(item.shell, event) }
-                      : item,
-                  ),
-                )
-              }
-              onExit={() =>
-                setTerminals((current) =>
-                  current.map((item) =>
-                    item.id === terminal.id
-                      ? {
-                          ...item,
-                          exited: true,
-                          shell: { ...item.shell, running: false },
-                          error: 'Terminal process exited.',
-                        }
-                      : item,
-                  ),
-                )
-              }
-              onError={(error) =>
-                setTerminals((current) =>
-                  current.map((item) => (item.id === terminal.id ? { ...item, error } : item)),
-                )
-              }
-              onShortcut={(shortcut) => {
-                if (!terminalIsVisible(terminal) || terminalToClose) return
-                if (shortcut === 'close') requestCloseTerminal(terminal.id)
-                else if (shortcut === 'maximize') toggleTerminalMaximize(terminal)
-                else if (shortcut === 'palette') {
-                  setPaletteTerminalId(terminal.id)
-                  setCommandPaletteOpen(true)
-                } else if (shortcut === 'cycle') openTerminals()
-                else toggleTaskTerminal()
-              }}
-            />
-          </section>
-        ))}
       <AlertDialog.Root
         open={terminalToClose !== null}
         onOpenChange={(open) => {
