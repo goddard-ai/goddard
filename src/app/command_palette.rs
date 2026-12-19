@@ -259,6 +259,7 @@ enum PaletteAction {
     FocusComposer,
     CreateDraft,
     ViewDrafts,
+    HiddenDrafts,
     OpenRecentPrompts,
     RestoreRecentPrompt(usize),
     CopyIdentifier(PaletteIdentifier),
@@ -1076,7 +1077,7 @@ impl Waku {
         cx: &mut Context<Self>,
     ) {
         self.close_command_palette(window, cx);
-        self.open_drafts_page(window, cx);
+        self.view_composer_drafts(false, window, cx);
     }
 
     pub(super) fn unarchive_action(
@@ -3667,7 +3668,16 @@ impl Waku {
             "icons/compose.svg",
             Some(ShortcutHint::action(&crate::ViewDrafts)),
             PaletteAction::ViewDrafts,
-            "view open drafts list page saved",
+            "view open drafts list saved",
+            next(),
+        ));
+        commands.push(CommandPaletteItem::command(
+            PaletteSection::Commands,
+            tr!("command_palette.hidden_drafts"),
+            "icons/compose.svg",
+            None,
+            PaletteAction::HiddenDrafts,
+            "view hidden drafts",
             next(),
         ));
         let can_focus_project = self.can_focus_project();
@@ -6945,7 +6955,8 @@ impl Waku {
             PaletteAction::FocusComposer => self.focus_composer_action(&FocusComposer, window, cx),
             PaletteAction::CreateDraft => self.create_saved_draft(window, cx),
             PaletteAction::DoubleCheck => self.start_double_check(cx),
-            PaletteAction::ViewDrafts => self.open_drafts_page(window, cx),
+            PaletteAction::ViewDrafts => self.view_composer_drafts(false, window, cx),
+            PaletteAction::HiddenDrafts => self.view_composer_drafts(true, window, cx),
             PaletteAction::CopyIdentifier(identifier) => {
                 if let Some(value) = identifier.value(self.selected_session()) {
                     cx.write_to_clipboard(ClipboardItem::new_string(value));

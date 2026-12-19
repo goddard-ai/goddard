@@ -543,12 +543,11 @@ impl Waku {
         // The page claims the main area — a selected terminal gives way and
         // the Terminals group folds, same as picking a chat does, unless the
         // user opened the group deliberately. The selected task stays
-        // selected underneath, the same contract the Drafts, Automations,
+        // selected underneath, the same contract the Automations,
         // and Inbox pages share: closing the page uncovers it, and any
         // activation clears the page.
         self.selected_terminal = None;
         self.pending_session_activation = None;
-        self.drafts_page = false;
         self.automations_page = false;
         self.boss_ui.page = None;
         self.automations_detail = None;

@@ -244,7 +244,8 @@ impl Global for ActiveComposerEnterSwap {}
 /// operand, where it only inspects contexts *below* `Composer` — the menu's
 /// context sits above it, the negation never sees it, and this binding
 /// shadows the popup's `enter` → `ConfirmEntry`.
-const COMPOSER_ENTER_CONTEXT: &str = "(Composer > TextInput) && !ComposerAutocomplete";
+const COMPOSER_ENTER_CONTEXT: &str =
+    "(Composer > TextInput) && !ComposerAutocomplete && !DraftPicker";
 
 /// Publish the composer Enter mode and rebind the pair. Later registrations
 /// outrank earlier ones in the keymap, so each call appends whichever pair

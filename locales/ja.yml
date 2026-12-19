@@ -2108,7 +2108,6 @@ keybind.reason.modal_nav: 組み込みのリスト操作 — このバージョ�
 keybind.reason.hand_rolled: ターミナルが直接処理 — 変更できません
 shortcuts.projects_page: プロジェクト
 
-a11y.draft_edit: 下書きテキスト
 a11y.sync_branch: ブランチを同期
 automations.advanced: 詳細設定
 automations.cancel: キャンセル
@@ -2248,6 +2247,7 @@ command_palette.resume_not_installed_hint: "ターミナルセッションを再
 command_palette.resume_unsupported: このプロバイダーはセッションを一覧できません
 command_palette.resume_unsupported_hint: "%{provider} は再開できるターミナルセッションを公開していません。"
 command_palette.sync_branch: ブランチを同期…
+command_palette.hidden_drafts: 非表示の下書きを表示
 command_palette.view_drafts: 下書きを表示
 common.save: 保存
 composer.pasted_block: ペーストしたテキスト
@@ -2289,33 +2289,12 @@ daemon.remote_unreachable: そのホストには接続されていません
 daemon.ssh_password_label: パスワードまたはパスフレーズ
 daemon.ssh_password_submit: 接続
 daemon.ssh_password_title: SSH 認証
-drafts.attachments: "添付ファイル %{count} 件"
-drafts.edit_cancel: キャンセル
-drafts.edit_placeholder: 下書きを編集
-drafts.edit_save: 保存
-drafts.empty_hidden: 非表示の下書きはありません
-drafts.empty_hidden_hint: 非表示の下書きは、再表示または削除するまでここに保持されます
-drafts.empty_hint: 「下書きを作成」で入力欄の内容をここに保存できます
-drafts.empty_title: 下書きはありません
-drafts.menu.delete: 削除
-drafts.menu.edit: 編集
-drafts.menu.hide: 隠す
-drafts.menu.unhide: 再表示
 drafts.menu.use: 使う
-drafts.missing_project: 削除されたプロジェクト
-drafts.missing_target: この下書きが書かれたタスクはもう存在しません
-drafts.missing_task: 削除されたタスク
-drafts.new_task_in: "%{project} で新しいタスク"
 drafts.no_composer: 下書きを保存できる入力欄がありません
-drafts.no_match: 一致する下書きはありません
-drafts.no_match_hint: 別の検索語を試してください
 drafts.nothing_to_save: 入力欄が空です — 保存するものがありません
 drafts.save_action: 下書きを保存
 drafts.saved_toast: 下書きに保存しました
-drafts.search: 下書きを検索
 drafts.title: 下書き
-drafts.view_drafts: 下書き
-drafts.view_hidden: 非表示
 drafts.view_tooltip: 下書きを表示
 errors.provider_terminal_sessions_local_only: "%{provider} のセッションにはローカルデーモンが必要です — このワークスペースはリモートホストにあります"
 errors.remote_connect: "%{name} に接続できませんでした：%{error}"

@@ -3506,7 +3506,7 @@ impl Waku {
         remap_atoms_for_splice(&composer, &mut chat.atoms, splice, &planning, &avatars, cx);
     }
 
-    fn attachment_draft_key(&self, surface: &ComposerCard) -> Option<ComposerDraftKey> {
+    pub(super) fn attachment_draft_key(&self, surface: &ComposerCard) -> Option<ComposerDraftKey> {
         match surface {
             ComposerCard::Main => self.composer_draft_key(),
             ComposerCard::SideChat {
@@ -6413,7 +6413,6 @@ impl Waku {
             && self.selected_terminal.is_none()
             && self.projects_page.is_none()
             && !self.notifications.open
-            && !self.drafts_page
             && !self.automations_page
             && self.boss_ui.page.is_none()
             && !self
@@ -6988,6 +6987,15 @@ impl Waku {
             }
         };
         let autocomplete_loading = autocomplete.is_some() && !autocomplete_actionable;
+        let draft_ready = !has_draft
+            && !prompt_blocked
+            && autocomplete.is_none()
+            && composer.read(cx).content(cx).is_empty();
+        let draft_count = if draft_ready {
+            self.available_drafts(surface, false).count()
+        } else {
+            0
+        };
         // Files dragged in from the OS light the card up as a drop target and
         // stage as attachment chips. The wash arrives pre-blended because a
         // drag-over refinement replaces the card's fill rather than
@@ -7109,6 +7117,10 @@ impl Waku {
                         this.dismiss_autocomplete(&surface, cx);
                     }))
             })
+            .when(
+                draft_ready && (draft_count > 0 || self.draft_picker.is_some()),
+                |card| self.with_draft_picker(card, surface, window, cx),
+            )
             .children(autocomplete)
             .when(interactive, |card| {
                 // Big Picture's "replying to" chip; absent everywhere else.
@@ -7225,7 +7237,7 @@ impl Waku {
                     .children(self.render_agent_preset_control(&controls, cx))
                     .children(self.render_access_control(&controls, cx))
                     .children(self.render_composer_incognito_chip(&controls, cx))
-                    .children(self.render_drafts_count_button(&controls, has_draft, cx))
+                    .children(self.render_drafts_count_button(&controls, surface, draft_count, cx))
                     .children(self.render_goal_control(&controls, cx))
                     .when(
                         interactive

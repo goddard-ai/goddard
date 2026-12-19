@@ -2060,7 +2060,6 @@ keybind.reason.text_entry: 核心文本输入 — 此版本不可重映射
 keybind.reason.modal_nav: 内置列表导航 — 此版本不可重映射
 keybind.reason.hand_rolled: 由终端直接处理 — 不可重映射
 shortcuts.projects_page: 项目
-a11y.draft_edit: 草稿文本
 a11y.sync_branch: 同步分支
 automations.advanced: 高级
 automations.cancel: 取消
@@ -2200,6 +2199,7 @@ command_palette.resume_not_installed_hint: 在这台机器上安装 %{provider} 
 command_palette.resume_unsupported: 此服务商无法列出会话
 command_palette.resume_unsupported_hint: "%{provider} 未开放其终端会话以供恢复。"
 command_palette.sync_branch: 同步分支…
+command_palette.hidden_drafts: 查看隐藏草稿
 command_palette.view_drafts: 查看草稿
 common.save: 保存
 composer.pasted_block: 粘贴的文本
@@ -2241,33 +2241,12 @@ daemon.remote_unreachable: 该主机未连接
 daemon.ssh_password_label: 密码或密钥口令
 daemon.ssh_password_submit: 连接
 daemon.ssh_password_title: SSH 认证
-drafts.attachments: "%{count} 个附件"
-drafts.edit_cancel: 取消
-drafts.edit_placeholder: 编辑草稿
-drafts.edit_save: 保存
-drafts.empty_hidden: 没有隐藏的草稿
-drafts.empty_hidden_hint: 隐藏的草稿会保留在这里，直到你取消隐藏或删除它们
-drafts.empty_hint: 使用“创建草稿”把输入框的内容暂存在这里
-drafts.empty_title: 没有草稿
-drafts.menu.delete: 删除
-drafts.menu.edit: 编辑
-drafts.menu.hide: 隐藏
-drafts.menu.unhide: 取消隐藏
 drafts.menu.use: 使用
-drafts.missing_project: 已删除的项目
-drafts.missing_target: 撰写此草稿时所在的任务已不存在
-drafts.missing_task: 已删除的任务
-drafts.new_task_in: 在 %{project} 中新建任务
 drafts.no_composer: 没有可从中保存草稿的输入框
-drafts.no_match: 没有匹配的草稿
-drafts.no_match_hint: 试试其他搜索
 drafts.nothing_to_save: 输入框为空 — 没有可保存的内容
 drafts.save_action: 保存草稿
 drafts.saved_toast: 已保存到草稿
-drafts.search: 搜索草稿
 drafts.title: 草稿
-drafts.view_drafts: 草稿
-drafts.view_hidden: 已隐藏
 drafts.view_tooltip: 查看草稿
 errors.provider_terminal_sessions_local_only: "%{provider} 会话需要本地守护进程 — 此工作区位于远程主机"
 errors.remote_connect: "无法连接到 %{name}：%{error}"

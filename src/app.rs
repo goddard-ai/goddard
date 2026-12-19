@@ -88,7 +88,7 @@ use crate::{
     AddToChat, ArchiveSession, CancelProjectSwitch, CancelTaskSwitch, CancelTurn, CheckForUpdates,
     CloseDockedTerminal, CloseFind, CloseWindow, ConfirmProjectSwitch, ConfirmTaskSwitch,
     CopySelection, CopyWorkingDirectory, CycleFavoriteModel, CycleReasoningEffort,
-    DismissDockedTerminal, DismissDraftsLayer, DismissInbox, DismissProjectsLayer,
+    DismissDockedTerminal, DismissInbox, DismissProjectsLayer,
     EffortCycleDirection, ExitPanelFullscreen, FindNext, FindPrevious, FocusComposer,
     FocusProjectsFilter, FocusTerminal, GoToNextTurn, GoToNextUnreadCompletion, GoToPreviousTurn,
     MarkSessionUnread, MarkUnreadAndGoToNextIdle, Minimize, NavigateBack, NavigateForward,
@@ -1562,7 +1562,6 @@ enum RightPanelOwner {
     /// The notification inbox — a page in the same "claims the main area"
     /// sense; it admits issue/PR details only.
     Inbox,
-    Drafts,
     Automations,
     Boss(waku_client::DaemonKey),
     /// Nothing selected and no page open — the strip that was live keeps a
@@ -1877,7 +1876,7 @@ struct ComputerUsePreview {
 }
 
 /// One spot back/forward history can point at. A task transcript, a
-/// full-width terminal, and the pages (Projects, Drafts, Automations,
+/// full-width terminal, and the pages (Projects, Automations,
 /// Inbox) share the main column, so they share the one history; the
 /// Projects entry remembers which project it was scoped to.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1885,7 +1884,6 @@ enum NavigationLocation {
     Task(Uuid),
     Terminal(Uuid),
     ProjectsPage(Uuid),
-    DraftsPage,
     AutomationsPage,
     BossPage(waku_client::DaemonKey, boss::BossTab),
     /// A deliverable's preview page mounted over its boss chat. History
@@ -2116,7 +2114,6 @@ fn persisted_location(location: NavigationLocation) -> Option<PersistedNavigatio
     match location {
         NavigationLocation::Task(id) => Some(PersistedNavigationLocation::Task(id)),
         NavigationLocation::ProjectsPage(id) => Some(PersistedNavigationLocation::ProjectsPage(id)),
-        NavigationLocation::DraftsPage => Some(PersistedNavigationLocation::DraftsPage),
         NavigationLocation::AutomationsPage => Some(PersistedNavigationLocation::AutomationsPage),
         NavigationLocation::Inbox => Some(PersistedNavigationLocation::Inbox),
         NavigationLocation::Terminal(_)
@@ -4289,27 +4286,10 @@ pub struct Waku {
     last_projects_page_project: Option<Uuid>,
     /// Per-project page state kept across page toggles.
     projects_page_states: HashMap<Uuid, projects::ProjectsPageState>,
-    /// The Drafts page claiming the main column, like `projects_page`.
-    drafts_page: bool,
+    draft_picker: Option<saved_drafts::DraftPicker>,
     /// Drafts whose "Use" is still undoable: each was consumed from the
-    /// list, and ⌘Z puts it back and returns to the page.
+    /// list, and ⌘Z puts it back.
     draft_use_undos: Vec<saved_drafts::DraftUseUndo>,
-    /// Filter query over the Drafts page's cards.
-    drafts_search: Entity<TextInput>,
-    /// The page's shown/hidden switch — hidden drafts only appear under
-    /// the Hidden view.
-    drafts_show_hidden: bool,
-    /// Virtualized list over the filtered draft cards.
-    drafts_list_state: ListState,
-    drafts_scrollbar: Rc<ScrollbarState>,
-    /// The draft ids the current filter leaves visible, newest first —
-    /// refreshed once per frame so card builders read only this.
-    drafts_rows: RefCell<Vec<Uuid>>,
-    /// The card in inline-edit mode; its field lives in
-    /// `drafts_edit_input`.
-    drafts_editing: Option<Uuid>,
-    drafts_edit_input: Entity<TextInput>,
-    /// The Automations page claiming the main column, like `drafts_page`.
     boss_ui: boss::BossUi,
     boss_tx: Sender<(waku_client::DaemonKey, waku_client::boss::BossState)>,
     boss_events: Receiver<(waku_client::DaemonKey, waku_client::boss::BossState)>,
@@ -6214,20 +6194,6 @@ impl Waku {
                 .accessibility_label(tr!("boss.memory_search"))
                 .placeholder(tr!("boss.memory_search_placeholder"))
         });
-        let drafts_search = cx.new(|cx| {
-            TextInput::new(window, cx)
-                .clear_on_escape()
-                .accessibility_label(tr!("drafts.search"))
-                .placeholder(tr!("drafts.search"))
-        });
-        let drafts_edit_input = cx.new(|cx| {
-            TextInput::new(window, cx)
-                .multi_line()
-                .auto_height()
-                .max_lines(12)
-                .accessibility_label(tr!("a11y.draft_edit"))
-                .placeholder(tr!("drafts.edit_placeholder"))
-        });
         let automations_search = cx.new(|cx| {
             TextInput::new(window, cx)
                 .clear_on_escape()
@@ -6891,6 +6857,7 @@ impl Waku {
                         }
                     }
                     ComposerEvent::Edited => {
+                        this.draft_picker = None;
                         this.schedule_composer_draft_save(cx);
                         cx.notify();
                     }
@@ -7393,12 +7360,6 @@ impl Waku {
                     }
                 },
             )
-            .detach();
-            cx.subscribe(&drafts_search, |_: &mut Self, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Edited) {
-                    cx.notify();
-                }
-            })
             .detach();
             cx.subscribe(
                 &session_rename_input,
@@ -8385,15 +8346,8 @@ impl Waku {
                 projects_page: None,
                 last_projects_page_project: None,
                 projects_page_states: HashMap::new(),
-                drafts_page: false,
+                draft_picker: None,
                 draft_use_undos: Vec::new(),
-                drafts_search,
-                drafts_show_hidden: false,
-                drafts_list_state: ListState::new(0, ListAlignment::Top, px(640.0)),
-                drafts_scrollbar: ScrollbarState::new(),
-                drafts_rows: RefCell::new(Vec::new()),
-                drafts_editing: None,
-                drafts_edit_input,
                 boss_ui: boss::BossUi::default(),
                 boss_tx,
                 boss_events,

@@ -1869,10 +1869,9 @@ impl Waku {
         let attention = self.record_selected_session_attention(session_changed);
         self.task_switcher.record_access(session_id);
         // Picking a task hands the main area back to the transcript; the
-        // Projects, Drafts, Automations, and Inbox pages keep their state
+        // Projects, Automations, and Inbox pages keep their state
         // for the next visit.
         self.projects_page = None;
-        self.drafts_page = false;
         self.automations_page = false;
         self.boss_ui.page = None;
         self.automations_detail = None;
@@ -2013,7 +2012,7 @@ impl Waku {
         self.state.sidebar_collapsed_groups = collapsed_groups;
         self.state.projects_page = self.projects_page;
         self.state.settings_page = self.settings_page.map(persisted_settings_page);
-        self.state.drafts_page = self.drafts_page;
+        self.state.drafts_page = false; // Clear the legacy page flag on the next checkpoint.
         self.state.automations_page = self.automations_page;
         self.state.inbox_open = self.notifications.open;
         let mut panels: HashMap<Uuid, PersistedRightPanelState> = self
@@ -2181,7 +2180,7 @@ impl Waku {
             PersistedNavigationLocation::ProjectsPage(id) => {
                 project_exists(&id).then_some(NavigationLocation::ProjectsPage(id))
             }
-            PersistedNavigationLocation::DraftsPage => Some(NavigationLocation::DraftsPage),
+            PersistedNavigationLocation::DraftsPage => None,
             PersistedNavigationLocation::AutomationsPage => self
                 .state
                 .automations_enabled
@@ -2410,9 +2409,6 @@ impl Waku {
         // Terminals fold, the strip owner swap, search focus — land the same
         // as a click. Settings stays last: it overlays whichever page sits
         // underneath.
-        if self.state.drafts_page {
-            self.show_drafts_page(window, cx);
-        }
         if self.state.automations_page && self.state.automations_enabled {
             self.show_automations_page(window, cx);
         }
@@ -4799,12 +4795,11 @@ impl Waku {
 
     pub(super) fn persist_panel_layout(&mut self) {
         self.state.sidebar_visible = self.sidebar_visible;
-        // A page that mounts no strip (Drafts, Automations, Inbox) leaves
+        // A page that mounts no strip (Automations, Inbox) leaves
         // the panel hidden; its value must not overwrite the user's real one.
         if !matches!(
             self.right_panel_live_owner,
             RightPanelOwner::Boss(_)
-                | RightPanelOwner::Drafts
                 | RightPanelOwner::Automations
                 | RightPanelOwner::Inbox
                 | RightPanelOwner::ProjectFiles(_)
@@ -5012,7 +5007,7 @@ impl Waku {
     }
 
     /// Where the main column's back/forward history currently sits — the
-    /// Projects, Drafts, Automations, and Inbox pages while one claims the
+    /// Projects, Automations, and Inbox pages while one claims the
     /// column, then the selected task's transcript, then the full-width
     /// terminal that parked it.
     pub(super) fn navigation_location(&self) -> Option<NavigationLocation> {
@@ -5020,8 +5015,6 @@ impl Waku {
             Some(NavigationLocation::BossPage(key, tab))
         } else if self.automations_page {
             Some(NavigationLocation::AutomationsPage)
-        } else if self.drafts_page {
-            Some(NavigationLocation::DraftsPage)
         } else if let Some(project_id) = self.projects_page {
             Some(NavigationLocation::ProjectsPage(project_id))
         } else if self.notifications.open {
@@ -5039,7 +5032,7 @@ impl Waku {
     }
 
     /// Whether the session surface — a task transcript or the New Task
-    /// composer — owns the main column. The pages (Projects, Drafts,
+    /// composer — owns the main column. The pages (Projects,
     /// Automations, Inbox), a full-width terminal, and the Settings
     /// window each claim it instead; a page joining the family sets its
     /// flag here and clears the rest in its `show_*`, the contract they
@@ -5047,7 +5040,6 @@ impl Waku {
     pub(super) fn session_surface_active(&self) -> bool {
         self.settings_page.is_none()
             && self.selected_terminal.is_none()
-            && !self.drafts_page
             && !self.automations_page
             && self.boss_ui.page.is_none()
             && self.projects_page.is_none()
@@ -5192,10 +5184,6 @@ impl Waku {
                 let _ = self.session_navigation.go_back(current);
                 self.show_projects_page(project_id, window, cx);
             }
-            Some(NavigationLocation::DraftsPage) => {
-                let _ = self.session_navigation.go_back(current);
-                self.show_drafts_page(window, cx);
-            }
             Some(NavigationLocation::AutomationsPage) => {
                 let _ = self.session_navigation.go_back(current);
                 self.show_automations_page(window, cx);
@@ -5258,10 +5246,6 @@ impl Waku {
             Some(NavigationLocation::ProjectsPage(project_id)) => {
                 let _ = self.session_navigation.go_forward(current);
                 self.show_projects_page(project_id, window, cx);
-            }
-            Some(NavigationLocation::DraftsPage) => {
-                let _ = self.session_navigation.go_forward(current);
-                self.show_drafts_page(window, cx);
             }
             Some(NavigationLocation::AutomationsPage) => {
                 let _ = self.session_navigation.go_forward(current);
@@ -5878,7 +5862,6 @@ impl Waku {
             || self.big_picture.is_open()
             || self.message_edit.is_some()
             || self.notifications.open
-            || self.drafts_page
             || self.automations_page
             || self.boss_ui.page.is_some()
             || self.selected_friend_watch().is_some()

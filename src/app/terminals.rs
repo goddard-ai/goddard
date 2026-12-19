@@ -3026,7 +3026,6 @@ impl Waku {
         // A terminal claims the main area too: open pages fold, keeping
         // their state for the next visit.
         self.projects_page = None;
-        self.drafts_page = false;
         self.automations_page = false;
         self.boss_ui.page = None;
         self.automations_detail = None;
@@ -3673,7 +3672,6 @@ impl Waku {
                         NavigationLocation::ProjectsPage(project_id) => {
                             this.show_projects_page(project_id, window, cx);
                         }
-                        NavigationLocation::DraftsPage => this.show_drafts_page(window, cx),
                         NavigationLocation::AutomationsPage => {
                             this.show_automations_page(window, cx);
                         }

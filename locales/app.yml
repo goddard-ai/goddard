@@ -316,6 +316,8 @@ command_palette.no_branches_hint:
   en: Create another branch first
 command_palette.create_draft:
   en: Create draft
+command_palette.hidden_drafts:
+  en: View hidden drafts
 command_palette.view_drafts:
   en: View drafts
 command_palette.sync_branch:
@@ -480,22 +482,8 @@ command_palette.no_results:
   en: No matching tasks or commands
 drafts.title:
   en: Drafts
-drafts.search:
-  en: Search drafts
-drafts.view_drafts:
-  en: Drafts
-drafts.view_hidden:
-  en: Hidden
 drafts.view_tooltip:
   en: View drafts
-drafts.new_task_in:
-  en: New task in %{project}
-drafts.missing_task:
-  en: Deleted task
-drafts.missing_project:
-  en: Deleted project
-drafts.missing_target:
-  en: The task this draft was written in no longer exists
 drafts.no_composer:
   en: No composer to save a draft from
 drafts.nothing_to_save:
@@ -504,36 +492,8 @@ drafts.save_action:
   en: Save draft
 drafts.saved_toast:
   en: Saved to drafts
-drafts.attachments:
-  en: "%{count} attachments"
-drafts.edit_placeholder:
-  en: Edit draft
-drafts.edit_cancel:
-  en: Cancel
-drafts.edit_save:
-  en: Save
-drafts.menu.edit:
-  en: Edit
-drafts.menu.hide:
-  en: Hide
-drafts.menu.unhide:
-  en: Unhide
 drafts.menu.use:
   en: Use
-drafts.menu.delete:
-  en: Delete
-drafts.empty_title:
-  en: No drafts
-drafts.empty_hint:
-  en: Use “Create draft” to park the composer’s contents here
-drafts.empty_hidden:
-  en: No hidden drafts
-drafts.empty_hidden_hint:
-  en: Hidden drafts stay parked here until you unhide or delete them
-drafts.no_match:
-  en: No matching drafts
-drafts.no_match_hint:
-  en: Try a different search
 recent_prompts.action:
   en: Restore recent prompt…
 recent_prompts.menu_header:
@@ -2164,8 +2124,6 @@ a11y.pasted_text:
   en: Pasted text
 a11y.latest_voicepad_recording:
   en: Latest VoicePad recording
-a11y.draft_edit:
-  en: Draft text
 
 common.checking:
   en: Checking…

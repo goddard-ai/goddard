@@ -41,7 +41,6 @@ pub(super) enum MainScreen {
     Brain,
     VoiceScratchpad,
     Deliverable,
-    Drafts,
     Automations,
     Projects,
     Inbox,
@@ -62,8 +61,6 @@ impl Waku {
             MainScreen::VoiceScratchpad
         } else if deliverable_available {
             MainScreen::Deliverable
-        } else if self.drafts_page {
-            MainScreen::Drafts
         } else if self.automations_page {
             MainScreen::Automations
         } else if self.projects_page.is_some() {
@@ -82,7 +79,6 @@ impl MainScreen {
             Self::Session | Self::Terminal(_) | Self::VoiceScratchpad | Self::Deliverable => true,
             Self::GitCommitOverview
             | Self::Brain
-            | Self::Drafts
             | Self::Automations
             | Self::Projects
             | Self::Inbox => false,
@@ -1201,7 +1197,6 @@ impl Render for Waku {
                         MainScreen::Deliverable => {
                             deliverable_page.unwrap_or_else(|| div().into_any_element())
                         }
-                        MainScreen::Drafts => self.render_drafts_page(window, cx),
                         MainScreen::Automations => self.render_automations_page(window, cx),
                         MainScreen::Projects => self.render_projects_page(window, cx),
                         MainScreen::Inbox => self.render_inbox_page(window, cx),
@@ -1553,7 +1548,6 @@ mod tests {
         for screen in [
             MainScreen::GitCommitOverview,
             MainScreen::Brain,
-            MainScreen::Drafts,
             MainScreen::Automations,
             MainScreen::Projects,
             MainScreen::Inbox,

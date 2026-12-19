@@ -2485,7 +2485,6 @@ impl Waku {
         }
         self.settings_page = None;
         self.projects_page = None;
-        self.drafts_page = false;
         self.automations_page = false;
         self.notifications.open = false;
         self.selected_terminal = None;

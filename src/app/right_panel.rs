@@ -5912,8 +5912,6 @@ impl Waku {
             RightPanelOwner::Inbox
         } else if self.automations_page {
             RightPanelOwner::Automations
-        } else if self.drafts_page {
-            RightPanelOwner::Drafts
         } else if let Some(project_id) = self.projects_page {
             RightPanelOwner::Projects(project_id)
         } else if let Some(session_id) = self.state.selected_session {
@@ -6116,7 +6114,7 @@ impl Waku {
                             | RightPanelSurface::BossCommits
                     )
             }
-            RightPanelOwner::Drafts | RightPanelOwner::Automations => false,
+            RightPanelOwner::Automations => false,
         }
     }
 
@@ -6258,7 +6256,6 @@ impl Waku {
         if !matches!(
             self.right_panel_live_owner,
             RightPanelOwner::Boss(_)
-                | RightPanelOwner::Drafts
                 | RightPanelOwner::Automations
                 | RightPanelOwner::Inbox
                 | RightPanelOwner::ProjectFiles(_)
@@ -7611,7 +7608,10 @@ impl Waku {
                         this.send_side_chat_prompt(session_id, prompt.clone(), true, cx);
                     }
                 }
-                ComposerEvent::Edited => cx.notify(),
+                ComposerEvent::Edited => {
+                    this.draft_picker = None;
+                    cx.notify();
+                }
                 ComposerEvent::Focus => {
                     this.last_focused_side_chat_composer = Some(session_id);
                 }
@@ -14931,10 +14931,7 @@ impl Waku {
                 let project = self.boss_ui.projects.get(&state.identity.id)?;
                 project.path.parent().map(|boss| boss.join("files"))
             }
-            RightPanelOwner::Inbox
-            | RightPanelOwner::Drafts
-            | RightPanelOwner::Automations
-            | RightPanelOwner::Bare => None,
+            RightPanelOwner::Inbox | RightPanelOwner::Automations | RightPanelOwner::Bare => None,
         }
     }
 

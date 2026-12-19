@@ -107,7 +107,6 @@ actions!(
         DismissProjectsLayer,
         ToggleInboxPage,
         DismissInbox,
-        DismissDraftsLayer,
         ToggleAutomationsPage,
         ToggleEmployeeAttention,
         ToggleBigPicture,

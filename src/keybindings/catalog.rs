@@ -1877,15 +1877,6 @@ pub static COMMANDS: &[CommandDescriptor] = &[
         builtin_label: None,
     },
     CommandDescriptor {
-        id: "drafts.dismiss_layer",
-        action: || Box::new(crate::DismissDraftsLayer),
-        title_key: "shortcuts.dismiss",
-        title_index: None,
-        category: C::Projects,
-        editability: EDITABLE,
-        builtin_label: None,
-    },
-    CommandDescriptor {
         id: "projects.tab.1",
         action: || Box::new(crate::SelectProjectsTab { index: 0 }),
         title_key: "keybind.command.projects_tab",
@@ -2892,7 +2883,11 @@ pub static ENTRIES: &[CatalogEntry] = &[
     e("menu.select_previous", All, "up", SkillsSearch),
     // === app::init_drafts_keys ================================================================
     e("text.undo", All, "secondary-z", Workspace),
-    e("drafts.dismiss_layer", All, "escape", DraftsPage),
+    e("menu.select_previous", All, "up", DraftReady),
+    e("menu.select_previous", All, "up", DraftPicker),
+    e("menu.select_next", All, "down", DraftPicker),
+    e("menu.confirm", All, "enter", DraftPicker),
+    e("menu.dismiss", All, "escape", DraftPicker),
     // === app::init_shortcuts_dialog_keys ======================================================
     e("dialog.shortcuts.dismiss", All, "escape", ShortcutsDialog),
     // === terminal::init_command_bar_keys ======================================================
@@ -3228,7 +3223,8 @@ use PlatformSet::*;
 #[allow(non_upper_case_globals)]
 mod ctx {
     pub const TextInput: &str = "TextInput";
-    pub const ComposerInput: &str = "(Composer > TextInput) && !ComposerAutocomplete";
+    pub const ComposerInput: &str =
+        "(Composer > TextInput) && !ComposerAutocomplete && !DraftPicker";
     pub const Menu: &str = "Menu";
     pub const MenuPanelField: &str = "Menu > TextInput";
     pub const KeyboardOptionsSearch: &str = "KeyboardOptions > TextInput";
@@ -3284,7 +3280,8 @@ mod ctx {
     pub const AutomationsPage: &str = "AutomationsPage";
     pub const GitSettingsPage: &str = "GitSettingsPage";
     pub const InboxPage: &str = "InboxPage";
-    pub const DraftsPage: &str = "DraftsPage";
+    pub const DraftReady: &str = "DraftReady > TextInput";
+    pub const DraftPicker: &str = "DraftPicker > TextInput";
     pub const WorkspaceNotTerminal: &str = "Workspace && !Terminal";
     pub const WorkspaceNotTerminalMaximize: &str =
         "Workspace && !StandaloneTerminal && !(RightPanel > Terminal)";

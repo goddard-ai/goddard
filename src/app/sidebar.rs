@@ -9003,7 +9003,6 @@ impl Waku {
             // These screens supply their own header content through render_header_frame.
             MainScreen::GitCommitOverview
             | MainScreen::Brain
-            | MainScreen::Drafts
             | MainScreen::Automations
             | MainScreen::Projects
             | MainScreen::Inbox

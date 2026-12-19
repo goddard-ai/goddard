@@ -10410,6 +10410,71 @@ mod live_employee_approvals {
         });
     }
 
+    #[gpui::test]
+    fn composer_draft_picker_moves_only_the_chosen_draft(cx: &mut gpui::TestAppContext) {
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.join("project"));
+        let mut session = AgentSession::new(project.id, ProviderKind::Codex);
+        session.begin_turn("Initial prompt");
+        session.finish_active_turn(TurnStatus::Completed);
+        session.detail_loaded = true;
+        let daemon = FakeDaemon::start(
+            dir,
+            project.clone(),
+            vec![session.clone()],
+            boss_state(None, Vec::new()),
+        );
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        update_app(vcx, &view, |waku, window, cx| {
+            crate::input::init(cx);
+            crate::app::init_drafts_keys(cx);
+            crate::input::install_composer_enter_swap(true, cx);
+            waku.state.projects = vec![project];
+            let id = session.id;
+            waku.state.sessions = vec![session];
+            waku.request_session_activation(
+                id,
+                super::super::SessionActivationTransition::Visit,
+                cx,
+            );
+            waku.refocus_composer(window, cx);
+        });
+        vcx.simulate_keystrokes("up");
+        assert!(read_app(vcx, &view, |w| w.draft_picker.is_none()));
+        update_app(vcx, &view, |w, window, cx| {
+            for text in [
+                "oldest", "older", "third", "fourth", "fifth", "sixth", "newest",
+            ] {
+                w.composer
+                    .update(cx, |input, cx| input.set_content(text, cx));
+                w.create_saved_draft(window, cx);
+            }
+            assert_eq!(w.state.saved_drafts.len(), 7);
+        });
+        vcx.simulate_keystrokes("up");
+        assert!(read_app(vcx, &view, |w| w.draft_picker.is_some()));
+        vcx.simulate_keystrokes("down");
+        assert!(read_app(vcx, &view, |w| w.draft_picker.is_none()));
+        vcx.simulate_keystrokes("up escape");
+        assert!(read_app(vcx, &view, |w| w.draft_picker.is_none()));
+        vcx.simulate_keystrokes("up x");
+        update_app(vcx, &view, |w, _, cx| {
+            assert!(w.draft_picker.is_none());
+            assert_eq!(w.composer.read(cx).content(cx), "x");
+            assert_eq!(w.state.saved_drafts.len(), 7);
+        });
+        vcx.simulate_keystrokes("backspace up up up up up up up down enter");
+        update_app(vcx, &view, |w, _, cx| {
+            assert!(w.draft_picker.is_none());
+            assert_eq!(w.composer.read(cx).content(cx), "older");
+            assert_eq!(w.state.saved_drafts.len(), 6);
+            assert_eq!(w.state.saved_drafts[0].draft.text, "newest");
+        });
+        vcx.simulate_keystrokes("up");
+        assert!(read_app(vcx, &view, |w| w.draft_picker.is_none()));
+    }
+
     // Exercises actual clipboard/key dispatch and task draft switching, without screenshots.
     #[gpui::test]
     fn composer_chips_copy_between_tasks_and_survive_undo(cx: &mut gpui::TestAppContext) {

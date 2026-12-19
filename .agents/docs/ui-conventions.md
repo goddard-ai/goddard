@@ -40,7 +40,7 @@
   Use that same owner for body and header rendering. Add new screens to the
   enum and its exhaustive matches; never infer a page's identity from the
   remembered selected task.
-- Every screen owns its title, badges, and actions. Inbox, Drafts, Automations,
+- Every screen owns its title, badges, and actions. Inbox, Automations,
   Projects, and Brain pass their header content to `render_header_frame` inside
   the page's keyboard/action context. Do not stack a task header above them.
 - `render_header_frame` owns window controls, drag clearance, and the shared
