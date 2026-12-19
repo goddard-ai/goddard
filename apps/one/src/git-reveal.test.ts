@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { WakuClient } from '@waku/client'
-import { gitRevealPath } from './git-reveal'
+import { gitRevealPath, reviewMenuEntry, gitCheckoutRoot } from './git-reveal'
 
 test('resolves a status path at the checkout root for nested workspaces', async () => {
   const requests: unknown[] = []
@@ -36,4 +36,26 @@ test('does not resolve paths outside the checkout or invalid daemon replies', as
   await expect(gitRevealPath(client, '/repo', 'src/file')).rejects.toThrow(
     'Could not find the Git checkout.',
   )
+})
+
+test('review menu uses the checkout root, retaining the relative read path and file name', async () => {
+  const client = {
+    request: async () => ({
+      type: 'workspace',
+      result: { type: 'branchMetadata', snapshot: { repository: '/repo/' } },
+    }),
+  } as unknown as WakuClient
+  const root = await gitCheckoutRoot(client, '/repo/nested')
+  expect(reviewMenuEntry(root, 'src/a b.ts')).toEqual({
+    absolutePath: '/repo/src/a b.ts',
+    relativePath: 'src/a b.ts',
+    name: 'a b.ts',
+    isDir: false,
+  })
+  expect(reviewMenuEntry('/', 'app.ts')?.absolutePath).toBe('/app.ts')
+})
+test('remote, unresolved and unsafe paths do not produce local menu targets', () => {
+  expect(reviewMenuEntry(null, 'a')).toBeNull()
+  for (const path of [null, '', '/absolute', 'a//b', 'a/../b', './a', 'a\0b'])
+    expect(reviewMenuEntry('/checkout', path)).toBeNull()
 })

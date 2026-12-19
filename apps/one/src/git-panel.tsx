@@ -658,6 +658,7 @@ function ReadyGitPanel({
     return (
       <aside aria-label="Git" className={styles.reviewPanel}>
         <WorkspaceReview
+          local={daemon === 'local'}
           client={client}
           cwd={cwd}
           taskId={task.id}

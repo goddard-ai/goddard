@@ -1,7 +1,7 @@
 import { css } from '../styled-system/css/index.mjs'
 
 export default {
-  sticky: css({ position: 'absolute', left: 0, right: 0, pointerEvents: 'none' }),
+  sticky: css({ position: 'absolute', left: 0, right: 0 }),
   header: css({
     display: 'flex',
     alignItems: 'center',

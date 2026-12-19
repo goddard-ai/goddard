@@ -1,3 +1,4 @@
+import { ReviewFileLink } from './git-review-links'
 import { createButton } from 'onyxia/pandacss'
 import { VirtualList } from 'one/ui'
 import { useEffect, useState, useRef, useMemo } from 'react'
@@ -16,12 +17,12 @@ import styles from './git-file-diff.style'
 const GapButton = createButton(() => styles.gapButton)
 const GapLabel = createButton(() => styles.gapLabel)
 
-function FileHeader({ file }: { file: ReviewFile }) {
+function FileHeader({ file }: { file: DiffFile }) {
   const { label: path, change } = file
   return (
     <div className={styles.header}>
       <FileTypeIcon name={path.split('/').at(-1) ?? path} />
-      <span className={styles.path}>{path}</span>
+      <ReviewFileLink file={file} />
       {change?.additions != null && (
         <span className={styles.additions} aria-label={`${change.additions} additions`}>
           +{change.additions}
@@ -134,7 +135,7 @@ function WorkspaceRows({
         }}
       />
       {sticky && (
-        <div className={styles.sticky} style={{ top: sticky.offset }} aria-hidden="true">
+        <div className={styles.sticky} style={{ top: sticky.offset }}>
           <FileHeader file={files[sticky.index]!} />
         </div>
       )}

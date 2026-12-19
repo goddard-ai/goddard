@@ -1,3 +1,4 @@
+import { ReviewLinks } from './git-review-links'
 import type { ReviewedPatch } from './git-reviewed-patch'
 import type { WakuClient } from '@waku/client'
 import { useEffect, useState } from 'react'
@@ -16,6 +17,7 @@ import {
 import styles from './workspace-review.style'
 
 export function WorkspaceReview({
+  local,
   client,
   cwd,
   taskId,
@@ -24,6 +26,7 @@ export function WorkspaceReview({
   onReviewed,
   onClose,
 }: {
+  local: boolean
   client: WakuClient
   cwd: string
   taskId: string
@@ -174,12 +177,13 @@ export function WorkspaceReview({
       )}
       {current?.notice && <p role="status">{current.notice}</p>}
       {current && (
-        <ReviewFiles
-          key={JSON.stringify(source)}
-          files={current.files}
-          completeContext={current.completeContext}
-          initialPath={source === routeTarget?.source ? routeTarget.path : null}
-        />
+        <ReviewLinks key={JSON.stringify(source)} client={client} cwd={cwd} local={local}>
+          <ReviewFiles
+            files={current.files}
+            completeContext={current.completeContext}
+            initialPath={source === routeTarget?.source ? routeTarget.path : null}
+          />
+        </ReviewLinks>
       )}
     </section>
   )

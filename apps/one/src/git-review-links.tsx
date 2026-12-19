@@ -1,0 +1,92 @@
+import type { WakuClient } from '@waku/client'
+import { FileManager } from 'one/macos/Foundation'
+import { createButton } from 'onyxia/pandacss'
+import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
+import { useWorkspaceMenu } from './workspace-menu'
+import { openEditorFile } from './workspace-open-in.macos'
+import { gitCheckoutRoot, reviewMenuEntry } from './git-reveal'
+import type { DiffFile } from './git-diff-stack'
+import styles from './git-review-links.style'
+
+const Link = createButton(() => styles.link)
+const Context = createContext<{
+  local: boolean
+  root: string | null
+  actions: ReturnType<typeof useWorkspaceMenu>
+} | null>(null)
+
+export function ReviewLinks({
+  client,
+  cwd,
+  local,
+  children,
+}: {
+  client: WakuClient
+  cwd: string
+  local: boolean
+  children: ReactNode
+}) {
+  const [checkout, setCheckout] = useState<{
+    client: WakuClient
+    cwd: string
+    root: string
+  } | null>(null)
+  const root = local && checkout?.client === client && checkout.cwd === cwd ? checkout.root : null
+  const actions = useWorkspaceMenu(client, root ?? '', local)
+  useEffect(() => {
+    if (!local) return
+    let active = true
+    void gitCheckoutRoot(client, cwd).then(
+      (root) => {
+        if (active) setCheckout({ client, cwd, root })
+      },
+      () => {
+        if (active) setCheckout(null)
+      },
+    )
+    return () => {
+      active = false
+    }
+  }, [client, cwd, local])
+  return (
+    <Context.Provider value={{ local, root, actions }}>
+      {actions.actionMessage && <p role="status">{actions.actionMessage}</p>}
+      {children}
+    </Context.Provider>
+  )
+}
+
+export function ReviewFileLink({ file }: { file: DiffFile }) {
+  const context = useContext(Context)
+  const entry = reviewMenuEntry(context?.root ?? null, file.path)
+  const path = entry?.absolutePath
+  const [existing, setExisting] = useState<string | null>(null)
+  useEffect(() => {
+    if (!path) return
+    setExisting(FileManager.default.fileExistsAtPath(path) ? path : null)
+  }, [path, file])
+  if (!context || !file.path) return <span className={styles.path}>{file.label}</span>
+  const { actions, local } = context
+  const link = (
+    <Link
+      type="button"
+      onClick={() => {
+        if (!local)
+          return actions.setActionMessage(
+            'This path belongs to the daemon host and cannot be opened by the desktop',
+          )
+        if (!path) return actions.setActionMessage('The file path is unavailable.')
+        void openEditorFile(path, undefined).catch(() =>
+          actions.setActionMessage('Could not open the file.'),
+        )
+      }}
+    >
+      {file.label}
+    </Link>
+  )
+  return (
+    <div className={styles.path}>
+      {entry && existing === path ? actions.menu(entry, link) : link}
+    </div>
+  )
+}
