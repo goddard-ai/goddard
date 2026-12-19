@@ -1,3 +1,4 @@
+import type { ReviewedPatch } from './git-reviewed-patch'
 import type { WakuClient } from '@waku/client'
 import { useEffect, useState } from 'react'
 import { ReviewFiles } from './review-files'
@@ -20,12 +21,14 @@ export function WorkspaceReview({
   taskId,
   target,
   revision,
+  onReviewed,
   onClose,
 }: {
   client: WakuClient
   cwd: string
   taskId: string
   target?: ReviewTarget | null
+  onReviewed: (patch: ReviewedPatch) => void
   revision: number
   onClose: () => void
 }) {
@@ -35,6 +38,7 @@ export function WorkspaceReview({
     client: WakuClient
     cwd: string
     source: WorkspaceReviewSource
+    reviewed: ReviewedPatch
     files: ReviewFile[]
     completeContext: boolean
     notice?: string
@@ -70,7 +74,14 @@ export function WorkspaceReview({
         const response = await readWorkspaceReview(client, cwd, source)
         const files = await splitReviewPatch(response.patch, () => active)
         if (active && files) {
-          setData({ client, cwd, source, files, completeContext: response.completeContext })
+          setData({
+            client,
+            cwd,
+            source,
+            files,
+            reviewed: { data: response },
+            completeContext: response.completeContext,
+          })
         }
       } catch (cause) {
         if (!active) return
@@ -85,6 +96,7 @@ export function WorkspaceReview({
                 client,
                 cwd,
                 source,
+                reviewed: { data, file: routeTarget },
                 files:
                   sections.length === 1 ? [{ ...sections[0]!, label: routeTarget.path }] : sections,
                 completeContext: data.completeContext,
@@ -109,6 +121,9 @@ export function WorkspaceReview({
     data && data.client === client && data.cwd === cwd && sameReviewSource(data.source, source)
       ? data
       : null
+  useEffect(() => {
+    if (current) onReviewed(current.reviewed)
+  }, [current, onReviewed])
   const pinned = typeof source !== 'string' && (!lastTurn || !sameReviewSource(source, lastTurn))
   const sourceValue = typeof source === 'string' ? source : pinned ? 'pinnedTurn' : 'lastTurn'
   return (

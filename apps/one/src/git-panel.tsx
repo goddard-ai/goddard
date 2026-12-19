@@ -1,3 +1,4 @@
+import { verifyReviewedPatch, type ReviewedPatch } from './git-reviewed-patch'
 import type { AgentSession, WakuClient } from '@waku/client'
 import { AlertDialog, ContextMenu, TextArea } from 'one/ui'
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -186,6 +187,12 @@ function ReadyGitPanel({
     }
   }
   const [fileTarget, setFileTarget] = useState<GitFileTarget | null>(null)
+  const lastReview = useRef<ReviewedPatch | null>(null)
+  const rememberReview = useCallback((reviewed: ReviewedPatch) => {
+    const { source } = reviewed.data
+    if (source === 'uncommitted' || source === 'staged' || source === 'unstaged')
+      lastReview.current = reviewed
+  }, [])
   const [reviewOpen, setReviewOpen] = useState<{ target: ReviewTarget | null } | null>(null)
   useEffect(() => {
     if (!openFile) return
@@ -414,8 +421,14 @@ function ReadyGitPanel({
     setPending(true)
     setActionError(null)
     let attempted = false
+    const patch = lastReview.current
     try {
       const headBefore = await readCommitHead(client, cwd)
+      if (!activeCheckout()) return
+      if (patch) {
+        await verifyReviewedPatch(client, cwd, patch, includeUnstaged, reviewed.unstaged.length > 0)
+        if (!activeCheckout()) return
+      }
       const status = await client.request({
         type: 'workspace',
         operation: { type: 'inspectGitPanel', cwd, base },
@@ -430,6 +443,8 @@ function ReadyGitPanel({
           'Could not confirm the same branch and changes. Review them before committing.',
         )
       }
+      if (lastReview.current !== patch)
+        throw new Error('The review changed. Check the changes before committing.')
       if (!activeCheckout())
         throw new Error('The selected checkout changed. Review the changes before committing.')
       if (
@@ -473,6 +488,7 @@ function ReadyGitPanel({
       })
       if (response.type !== 'workspace' || response.result.type !== 'ack')
         throw new Error('The daemon did not confirm the commit.')
+      if (lastReview.current === patch) lastReview.current = null
       localStorage.removeItem(commitKey)
       setCommitIntent(null)
       setMessage('')
@@ -654,6 +670,7 @@ function ReadyGitPanel({
           cwd={cwd}
           taskId={task.id}
           target={reviewOpen.target}
+          onReviewed={rememberReview}
           revision={revision}
           onClose={() => setReviewOpen(null)}
         />
