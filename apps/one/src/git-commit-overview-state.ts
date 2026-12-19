@@ -1,6 +1,6 @@
 import type { CommitEntry, WakuClient } from '@waku/client'
-import type { DiffFile } from './git-diff-stack'
-import { expandReviewGap, type ExpansionDirection } from './git-review-context'
+import { expandDiffFile, type DiffFile } from './git-diff-stack'
+import type { ExpansionDirection } from './git-review-context'
 
 export type CommitRequest = {
   client: WakuClient
@@ -70,11 +70,7 @@ export function commitView(state: CommitView | null, action: Action): CommitView
     case 'expand': {
       const file = state.files?.[action.index]
       if (!file || !state.files) return state
-      const files = state.files.slice()
-      files[action.index] = {
-        ...file,
-        rows: expandReviewGap(file.rows, file.lines, action.key, action.direction),
-      }
+      const files = expandDiffFile(state.files, action.index, action.key, action.direction)
       return { ...state, files }
     }
     case 'select':

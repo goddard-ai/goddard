@@ -45,6 +45,7 @@ export function WorkspaceReview({
     reviewed: ReviewedPatch
     files: ReviewFile[]
     completeContext: boolean
+    truncated?: boolean
     notice?: string
   } | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -143,6 +144,7 @@ export function WorkspaceReview({
         source={source}
         latest={lastTurn}
         numstat={current?.reviewed.data.numstat ?? ''}
+        truncated={!!current?.truncated}
         loading={loading}
         close={onClose}
         refresh={() => setRefresh((value) => value + 1)}
@@ -181,6 +183,14 @@ export function WorkspaceReview({
         <ReviewLinks key={JSON.stringify(source)} client={client} cwd={cwd} local={local}>
           <ReviewFiles
             files={current.files}
+            onTruncated={
+              current.truncated
+                ? undefined
+                : () =>
+                    setData((previous) =>
+                      previous === current ? { ...current, truncated: true } : previous,
+                    )
+            }
             completeContext={current.completeContext}
             initialPath={source === routeTarget?.source ? routeTarget.path : null}
           />

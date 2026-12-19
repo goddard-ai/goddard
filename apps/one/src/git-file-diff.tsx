@@ -3,13 +3,14 @@ import { createButton } from 'onyxia/pandacss'
 import { VirtualList } from 'one/ui'
 import { useEffect, useState, useRef, useMemo } from 'react'
 import type { VirtualListHandle } from 'one'
+import { type ExpansionDirection, type ReviewGap, type ReviewRow } from './git-review-context'
 import {
-  expandReviewGap,
-  type ExpansionDirection,
-  type ReviewGap,
-  type ReviewRow,
-} from './git-review-context'
-import { diffStack, prepareDiffFiles, stickyFile, type DiffFile } from './git-diff-stack'
+  expandDiffFile,
+  diffStack,
+  prepareDiffFiles,
+  stickyFile,
+  type DiffFile,
+} from './git-diff-stack'
 import type { ReviewFile } from './workspace-review-data'
 import { FileTypeIcon } from './file-type-icon-view'
 import styles from './git-file-diff.style'
@@ -42,11 +43,13 @@ export function WorkspaceDiff({
   completeContext,
   selected,
   jump,
+  onTruncated,
 }: {
   files: readonly ReviewFile[]
   completeContext: boolean
   selected: number
   jump: number
+  onTruncated?: () => void
 }) {
   const [result, setResult] = useState<{
     source: readonly ReviewFile[]
@@ -64,20 +67,32 @@ export function WorkspaceDiff({
   }, [files, completeContext])
   if (!result || result.source !== files || result.completeContext !== completeContext)
     return <p role="status">Loading diff…</p>
-  return <WorkspaceRows initial={result.files} selected={selected} jump={jump} />
+  return (
+    <WorkspaceRows
+      onTruncated={onTruncated}
+      initial={result.files}
+      selected={selected}
+      jump={jump}
+    />
+  )
 }
 
 function WorkspaceRows({
   initial,
   selected,
   jump,
+  onTruncated,
 }: {
   initial: DiffFile[]
   selected: number
   jump: number
+  onTruncated?: () => void
 }) {
   const [files, setFiles] = useState(initial)
   const stack = useMemo(() => diffStack(files), [files])
+  useEffect(() => {
+    if (files.some((file) => file.truncated)) onTruncated?.()
+  }, [files, onTruncated])
   const frames = useMemo(() => new Map<number, number>(), [stack])
   const list = useRef<VirtualListHandle>(null)
   const position = useRef({ first: 0, y: 0 })
@@ -98,12 +113,7 @@ function WorkspaceRows({
     )
   }
   function expand(index: number, gap: ReviewGap, direction: ExpansionDirection) {
-    setFiles((current) => {
-      const file = current[index]!
-      const next = current.slice()
-      next[index] = { ...file, rows: expandReviewGap(file.rows, file.lines, gap.key, direction) }
-      return next
-    })
+    setFiles((current) => expandDiffFile(current, index, gap.key, direction))
   }
   return (
     <div className={styles.list} aria-label="Workspace changes">
@@ -126,11 +136,10 @@ function WorkspaceRows({
           position.current.y = event.offset.y
           updateSticky()
         }}
-        renderItem={({ index, row }) => {
+        renderItem={({ index, row, raw }) => {
           const file = files[index]!
           if (row === 'header') return <FileHeader file={file} />
-          if (row === 'raw')
-            return <pre className={styles.raw}>{file.patch || 'No text diff available.'}</pre>
+          if (row === 'raw') return <pre className={styles.raw}>{raw}</pre>
           return <DiffRow row={row} expand={(gap, direction) => expand(index, gap, direction)} />
         }}
       />

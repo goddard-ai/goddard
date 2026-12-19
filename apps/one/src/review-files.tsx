@@ -25,10 +25,12 @@ export function ReviewFiles({
   initialPath,
   completeContext,
   onSelectFile,
+  onTruncated,
 }: {
   files: readonly ReviewFile[]
   initialPath?: string | null
   completeContext: boolean
+  onTruncated?: () => void
   onSelectFile?: (index: number) => void
 }) {
   const directories = useMemo(() => reviewDirectories(files), [files])
@@ -108,6 +110,7 @@ export function ReviewFiles({
       {!onSelectFile && (
         <div className={styles.diff}>
           <WorkspaceDiff
+            onTruncated={onTruncated}
             files={files}
             selected={Math.max(0, selectedIndex)}
             jump={jump}

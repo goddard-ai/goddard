@@ -1,5 +1,11 @@
 import { expect, test } from 'bun:test'
-import { diffStack, prepareDiffFiles, stickyFile } from './git-diff-stack'
+import {
+  expandDiffFile,
+  REVIEW_LINE_LIMIT,
+  diffStack,
+  prepareDiffFiles,
+  stickyFile,
+} from './git-diff-stack'
 
 test('workspace headers pin after scrolling and slide away as the next file arrives', async () => {
   const files = await prepareDiffFiles(
@@ -37,4 +43,36 @@ test('workspace review keeps the complete ordered patch and cancels stale prepar
   const pending = prepareDiffFiles(files, true, () => active)
   active = false
   expect(await pending).toBeNull()
+})
+
+test('exact limit includes the file header, and excess files remain available for verification', async () => {
+  const patch = '@@ -0,0 +1,49999 @@\n' + '+line\n'.repeat(REVIEW_LINE_LIMIT - 1)
+  const file = { label: 'big', patch }
+  const exact = (await prepareDiffFiles([file], true, () => true))!
+  expect(diffStack(exact).items).toHaveLength(REVIEW_LINE_LIMIT)
+  expect(exact[0]!.truncated).toBeFalse()
+  const longer = { label: 'big', patch: patch + '+last\n' }
+  const next = { label: 'later', patch: 'still present' }
+  const over = (await prepareDiffFiles([longer, next], true, () => true))!
+  expect(over[0]!.truncated).toBeTrue()
+  expect(over[1]!.omitted).toBeTrue()
+  expect(over.map((file) => file.patch)).toEqual([longer.patch, next.patch])
+  expect(diffStack(over).items).toHaveLength(REVIEW_LINE_LIMIT)
+  expect(diffStack(over, new Set([0])).items).toHaveLength(1)
+})
+
+test('expanding a leading gap keeps the closest context, the residual gap and later headers', async () => {
+  const patch = '@@ -1,21 +1,21 @@\n' + ' same\n'.repeat(20) + '-old\n+new\n'
+  const first = (await prepareDiffFiles([{ label: 'a', patch }], true, () => true))![0]!
+  const gap = first.rows[0]!
+  if (gap.kind !== 'gap') throw new Error('Expected leading gap')
+  const rawCount = REVIEW_LINE_LIMIT - first.rows.length - 4
+  const second = { ...first, label: 'b', rows: [], rawLines: Array<string>(rawCount).fill('row') }
+  const expanded = expandDiffFile([first, second], 0, gap.key, 'all')
+  expect(expanded[0]!.rows[0]).toMatchObject({ kind: 'gap', end: gap.end - 2 })
+  expect(expanded[0]!.rows[1]).toMatchObject({ kind: 'line', line: first.lines[gap.end - 2] })
+  expect(expanded[0]!.truncated).toBeTrue()
+  expect(diffStack(expanded).headers[1]).toBe(first.rows.length + 3)
+  expect(diffStack(expanded).items).toHaveLength(REVIEW_LINE_LIMIT)
+  expect(expandDiffFile(expanded, 0, gap.key, 'all')[0]!.rows).toEqual(expanded[0]!.rows)
 })

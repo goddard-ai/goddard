@@ -105,20 +105,24 @@ export function expandReviewGap(
   lines: readonly DiffLine[],
   key: string,
   direction: ExpansionDirection,
+  capacity = Infinity,
 ): ReviewRow[] {
   const index = rows.findIndex((row) => row.key === key)
   const gap = rows[index]
   if (!gap || gap.kind !== 'gap' || gap.missing || gap.end <= gap.start) return [...rows]
   const count = gap.end - gap.start
-  const amount = direction === 'all' ? count : Math.min(count, direction === 'both' ? 200 : 100)
-  const fromStart =
-    direction === 'start'
-      ? amount
-      : direction === 'both'
-        ? Math.ceil(amount / 2)
-        : direction === 'all'
-          ? amount
-          : 0
+  const requested = direction === 'all' ? count : Math.min(count, direction === 'both' ? 200 : 100)
+  // A partial expansion still needs one row for the remaining gap.
+  const amount = Math.min(requested, capacity >= count ? count : Math.max(0, capacity - 1))
+  const side =
+    direction === 'all'
+      ? gap.position === 'leading'
+        ? 'end'
+        : gap.position === 'trailing'
+          ? 'start'
+          : 'both'
+      : direction
+  const fromStart = side === 'start' ? amount : side === 'both' ? Math.ceil(amount / 2) : 0
   const fromEnd = amount - fromStart
   const replacement: ReviewRow[] = []
   for (let at = gap.start; at < gap.start + fromStart; at++) replacement.push(lineRow(lines, at))

@@ -13,6 +13,7 @@ export function ReviewToolbar({
   latest,
   numstat,
   loading,
+  truncated,
   choose,
   refresh,
   close,
@@ -20,6 +21,7 @@ export function ReviewToolbar({
   source: WorkspaceReviewSource
   latest: LastTurnReviewSource | null
   numstat: string
+  truncated: boolean
   loading: boolean
   choose: (source: WorkspaceReviewSource) => void
   refresh: () => void
@@ -96,6 +98,11 @@ export function ReviewToolbar({
       <span className={styles.removed} aria-label={deletions + ' deletions'}>
         -{deletions}
       </span>
+      {truncated && (
+        <span role="status" className={styles.warning}>
+          Large diff · showing first 50,000 lines
+        </span>
+      )}
       <div className={styles.spacer} />
       <Tooltip.Root>
         <Tooltip.Trigger className={styles.action} aria-label="Refresh changes" onClick={refresh}>

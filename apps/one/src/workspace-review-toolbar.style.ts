@@ -1,5 +1,6 @@
 import { css } from '../styled-system/css/index.mjs'
 export default {
+  warning: css({ color: 'var(--warning)' }),
   toolbar: css({
     display: 'flex',
     alignItems: 'center',

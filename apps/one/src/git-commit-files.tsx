@@ -65,13 +65,12 @@ export function CommitFiles({
         items={items}
         itemKey={(item) => item.key}
         estimatedRowHeight={18}
-        renderItem={({ row, index }) => {
+        renderItem={({ row, index, raw }) => {
           const file = files[index]!
           const path = request.local ? file.path : null
           const line =
             row !== 'header' && row !== 'raw' && row.kind === 'line' ? editorLine(row.line) : null
-          if (row === 'raw')
-            return <pre className={diff.raw}>{file.patch || 'No text diff available.'}</pre>
+          if (row === 'raw') return <pre className={diff.raw}>{raw}</pre>
           if (row !== 'header')
             return (
               <DiffRow

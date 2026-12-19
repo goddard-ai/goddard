@@ -187,6 +187,11 @@ export function TaskOrCommit({ children }: { children: ReactNode }) {
             <p className={styles.status}>No changes.</p>
           ) : (
             <>
+              {view.files.some((file) => file.truncated) && (
+                <p role="status" className={styles.status}>
+                  Large diff · showing first 50,000 lines
+                </p>
+              )}
               {!view.completeContext && (
                 <p className={styles.status}>Some unchanged context is unavailable.</p>
               )}
