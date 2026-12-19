@@ -1,5 +1,6 @@
 import type { WakuClient } from '@waku/client'
 import type { FilePosition } from './file-position'
+import { maxEditableFileUnits } from './file-size-limit'
 
 export type GitFileTarget = {
   path: string
@@ -66,7 +67,7 @@ export async function openGitFile(
   if (response.type !== 'workspace' || response.result.type !== 'textFile')
     throw new Error('Could not load the file.')
   // Keep a large response from blocking the native view's renderer.
-  if (response.result.content.length > 1_000_000)
+  if (response.result.content.length > maxEditableFileUnits)
     throw new Error('This file is too large to preview here.')
   if (linked && (!(await untracked()) || (await gitRoot(client, cwd)) !== root))
     throw new Error('The linked project file changed. Open it again.')
@@ -91,6 +92,8 @@ export async function writeGitFile(
   onDispatch: () => void,
 ): Promise<void> {
   if (target.source !== 'worktree') throw new Error('A committed file is read-only.')
+  if (content.length > maxEditableFileUnits)
+    throw new Error('This file is too large to save in the preview. Your edits have been kept.')
   const current = await openGitFile(client, cwd, target)
   if (current.root !== root) throw new Error('The checkout changed. Reopen the file before saving.')
   if (current.content !== expected)

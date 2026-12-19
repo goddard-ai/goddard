@@ -258,3 +258,31 @@ test('a connection change during save preflight prevents the old client write', 
   expect(editor.getSnapshot()).toMatchObject({ text: 'my edit', uncertain: false })
   expect(editor.getSnapshot().error).toContain('connection changed')
 })
+
+test('large edits remain in the buffer when they exceed the reopenable limit', async () => {
+  const { maxEditableFileUnits } = await import('./file-size-limit')
+  const f = fixture()
+  const editor = createGitFileEditor(f.client, '/repo', { path: 'large.txt', source: 'worktree' })
+  await loaded(editor)
+  const text = 'x'.repeat(maxEditableFileUnits + 1)
+  editor.edit(text)
+  await editor.save()
+  expect(f.written).toBe(0)
+  expect(editor.getSnapshot().text).toBe(text)
+  expect(editor.getSnapshot().error).toContain('too large')
+  expect(editor.getSnapshot().uncertain).toBe(false)
+})
+
+test('a larger supported edit can be saved and reopened', async () => {
+  const f = fixture()
+  const target = { path: 'large.txt', source: 'worktree' } as const
+  const editor = createGitFileEditor(f.client, '/repo', target)
+  await loaded(editor)
+  const text = 'large text '.repeat(100_000)
+  editor.edit(text)
+  await editor.save()
+  expect(f.written).toBe(1)
+  const reopened = createGitFileEditor(f.client, '/repo', target)
+  await loaded(reopened)
+  expect(reopened.getSnapshot().text).toBe(text)
+})

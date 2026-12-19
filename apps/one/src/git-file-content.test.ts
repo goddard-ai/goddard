@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import type { WakuClient } from '@waku/client'
 import { openGitFile, readGitFile } from './git-file-content'
+import { maxEditableFileUnits } from './file-size-limit'
 
 test('reads worktree and HEAD content from the selected daemon workspace', async () => {
   const requests: unknown[] = []
@@ -58,7 +59,7 @@ test('rejects invalid replies and files too large for the preview', async () => 
   )
   await expect(
     readGitFile(
-      client({ type: 'workspace', result: { type: 'textFile', content: 'x'.repeat(1_000_001) } }),
+      client({ type: 'workspace', result: { type: 'textFile', content: 'x'.repeat(maxEditableFileUnits + 1) } }),
       '/repo',
       target,
     ),
@@ -171,4 +172,18 @@ test('linked untracked files are read-only project previews and rechecked after 
     origin: 'base',
     content: 'base text',
   })
+})
+
+test('reads a file larger than the former one-million-character preview cap', async () => {
+  const content = 'x'.repeat(1_000_001)
+  const client = {
+    request: async () => ({ type: 'workspace', result: { type: 'textFile', content } }),
+  } as unknown as WakuClient
+  expect(
+    await readGitFile(client, '/project', {
+      path: 'large.txt',
+      source: 'worktree',
+      root: '/project',
+    }),
+  ).toBe(content)
 })

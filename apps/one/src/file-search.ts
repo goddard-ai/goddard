@@ -1,3 +1,5 @@
+import { maxEditableFileUnits } from './file-size-limit'
+
 export type FileMatch = { start: number; end: number }
 const word = /[\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\u200c\u200d]/u
 
@@ -109,7 +111,7 @@ export async function replaceAllFileMatches(
   options: Options,
   replacement: string,
   current: () => boolean,
-  maxLength = 16 * 1024 * 1024,
+  maxLength = maxEditableFileUnits,
 ) {
   let offset = 0
   let length = 0

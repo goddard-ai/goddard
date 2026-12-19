@@ -1,0 +1,1 @@
+- In the One desktop preview, larger text files can be reopened after editing, and edits beyond the supported size stay in the buffer.
