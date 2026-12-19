@@ -1,0 +1,131 @@
+import { expect, test } from 'bun:test'
+import type { AgentSession, PullRequestSummary, WakuClient } from '@waku/client'
+import { readSidebarPullRequest, sidebarPullRequestBadge } from './sidebar-pull-request'
+
+const entry = (
+  number: number,
+  state: PullRequestSummary['state'],
+  isDraft = false,
+  createdAt: number | null = 150,
+): PullRequestSummary => ({
+  number,
+  state,
+  isDraft,
+  createdAt,
+  title: `PR ${number}`,
+  url: `https://example.com/${number}`,
+  baseBranch: 'main',
+})
+const task = {
+  id: 'task',
+  project_id: 'p',
+  created_at: 50,
+  status: 'idle',
+  detail_loaded: true,
+  turns: [{ started_at: 100, completed_at: 200 }],
+} as AgentSession
+
+test('badge attributes only requests created during task turns and aggregates state', () => {
+  expect(
+    sidebarPullRequestBadge([entry(1, 'open', false, 99), entry(2, 'open', false, 201)], task),
+  ).toBeNull()
+  expect(
+    sidebarPullRequestBadge([entry(8, 'merged'), entry(9, 'open'), entry(5, 'open', true)], task),
+  ).toMatchObject({ state: 'open', number: 5, others: 2 })
+  expect(
+    sidebarPullRequestBadge([entry(2, 'open', true), entry(1, 'open', true)], task),
+  ).toMatchObject({ state: 'draft', number: 1 })
+  expect(sidebarPullRequestBadge([entry(8, 'merged'), entry(2, 'closed')], task)).toMatchObject({
+    state: 'closed',
+    number: 2,
+  })
+  expect(sidebarPullRequestBadge([entry(3, 'merged', false, null)], task)).toMatchObject({
+    state: 'merged',
+    number: 3,
+  })
+})
+
+test('shared checkout reads are host-scoped and compact rows hydrate only when a request exists', async () => {
+  const calls: string[] = []
+  const client = {
+    connected: true,
+    request: async (command: any) => {
+      const kind = command.operation?.type ?? command.type
+      calls.push(kind)
+      if (kind === 'inspectBranchMetadata')
+        return {
+          type: 'workspace',
+          result: { type: 'branchMetadata', snapshot: { current: 'feature' } },
+        }
+      if (kind === 'listPullRequests')
+        return { type: 'workspace', result: { type: 'pullRequests', entries: [entry(4, 'open')] } }
+      if (kind === 'hydrateSession')
+        return { type: 'session', session: { ...task, id: command.sessionId, detail_loaded: true } }
+      throw new Error(kind)
+    },
+  } as unknown as WakuClient
+  const compact = { ...task, detail_loaded: false, turns: [] }
+  const [a, b] = await Promise.all([
+    readSidebarPullRequest(client, compact, '/repo', () => true),
+    readSidebarPullRequest(client, { ...compact, id: 'other' }, '/repo', () => true),
+  ])
+  expect(a?.number).toBe(4)
+  expect(b?.number).toBe(4)
+  expect(calls.filter((kind) => kind === 'inspectBranchMetadata')).toHaveLength(1)
+  expect(calls.filter((kind) => kind === 'listPullRequests')).toHaveLength(1)
+  expect(calls.filter((kind) => kind === 'hydrateSession')).toHaveLength(2)
+})
+
+test('empty or unavailable remote results do not hydrate task history or cross hosts', async () => {
+  const calls: string[] = []
+  const makeClient = (name: string, entries: PullRequestSummary[] | null) =>
+    ({
+      connected: true,
+      request: async (command: any) => {
+        const kind = command.operation?.type ?? command.type
+        calls.push(name + ':' + kind)
+        if (kind === 'listPullRequests')
+          return { type: 'workspace', result: { type: 'pullRequests', entries } }
+        throw new Error(kind)
+      },
+    }) as unknown as WakuClient
+  const row = {
+    ...task,
+    detail_loaded: false,
+    turns: [],
+    workspace: { kind: 'worktree', path: '/work', name: 'w', branch: 'feature' },
+  } as AgentSession
+  expect(await readSidebarPullRequest(makeClient('empty', []), row, '/work', () => true)).toBeNull()
+  await expect(
+    readSidebarPullRequest(makeClient('offline', null), row, '/work', () => true),
+  ).rejects.toThrow('pull requests')
+  expect(calls).toEqual(['empty:listPullRequests', 'offline:listPullRequests'])
+})
+
+test('cancelled queued rows never start another host query', async () => {
+  const gate = Promise.withResolvers<void>()
+  const started = Promise.withResolvers<void>()
+  const calls: string[] = []
+  const client = {
+    connected: true,
+    request: async (command: any) => {
+      calls.push(command.operation.cwd)
+      started.resolve()
+      await gate.promise
+      return { type: 'workspace', result: { type: 'pullRequests', entries: [] } }
+    },
+  } as unknown as WakuClient
+  const row = {
+    ...task,
+    workspace: { kind: 'worktree', path: '/first', name: 'first', branch: 'feature' },
+  } as AgentSession
+  const first = readSidebarPullRequest(client, row, '/first', () => true)
+  await started.promise
+  let active = true
+  const next = readSidebarPullRequest(client, row, '/second', () => active)
+  active = false
+  gate.resolve()
+  await first
+  await expect(next).rejects.toThrow('cancelled')
+  expect(calls).toEqual(['/first'])
+})

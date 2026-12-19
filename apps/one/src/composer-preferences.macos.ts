@@ -27,6 +27,7 @@ export function readMacDesktopPreferences(): {
   sidebarGroupRelatedTasks: boolean
   sidebarComposerDrafts: boolean
   sidebarDraftPreviewColor: 'subtle' | 'accent' | 'loud'
+  sidebarPullRequests: boolean
   dormantAfterDays: number | null
 } {
   const defaults = {
@@ -54,6 +55,7 @@ export function readMacDesktopPreferences(): {
     sidebarGroupRelatedTasks: false,
     sidebarComposerDrafts: false,
     sidebarDraftPreviewColor: 'subtle' as const,
+    sidebarPullRequests: false,
     dormantAfterDays: 7 as number | null,
   }
   const home = NSURL.initString(FileManager.default.homeDirectoryForCurrentUser)?.path
@@ -93,6 +95,8 @@ export function readMacDesktopPreferences(): {
       sidebar_group_related_tasks?: unknown
       sidebar_composer_drafts?: unknown
       sidebar_draft_preview_color?: unknown
+      github_task_pull_requests_enabled?: unknown
+      github_enabled?: unknown
       dormant_after_days?: unknown
       sidebar_day_start_hour?: unknown
     }
@@ -137,6 +141,10 @@ export function readMacDesktopPreferences(): {
       preferStarredWhenNothingUnread: value.prefer_starred_when_nothing_unread !== false,
       sidebarGroupRelatedTasks: value.sidebar_group_related_tasks === true,
       sidebarComposerDrafts: value.sidebar_composer_drafts === true,
+      sidebarPullRequests:
+        typeof value.github_task_pull_requests_enabled === 'boolean'
+          ? value.github_task_pull_requests_enabled
+          : value.github_enabled === true,
       sidebarDraftPreviewColor:
         value.sidebar_draft_preview_color === 'accent' ||
         value.sidebar_draft_preview_color === 'loud'

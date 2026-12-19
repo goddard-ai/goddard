@@ -19,6 +19,7 @@
   --warning: #a66b20;
   --diff-add: #2f8f52;
   --diff-remove: #c64a42;
+  --done: #8959a8;
   --diff-add-bg: rgba(47, 143, 82, 0.1);
   --diff-remove-bg: rgba(198, 74, 66, 0.1);
 }
@@ -42,6 +43,7 @@
     --warning: #e0b36a;
     --diff-add: #62c987;
     --diff-remove: #e2726a;
+    --done: #b294bb;
     --diff-add-bg: rgba(98, 201, 135, 0.1);
     --diff-remove-bg: rgba(226, 114, 106, 0.1);
   }
@@ -66,6 +68,7 @@
   --warning: #e0b36a;
   --diff-add: #62c987;
   --diff-remove: #e2726a;
+  --done: #b294bb;
   --diff-add-bg: rgba(98, 201, 135, 0.1);
   --diff-remove-bg: rgba(226, 114, 106, 0.1);
 }

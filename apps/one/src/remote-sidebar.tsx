@@ -29,6 +29,7 @@ export function RemoteProjectSidebar({
   onSweep,
   showDraft,
   draftColor,
+  showPullRequests,
 }: {
   catalogs: WorkspaceCatalogs
   now: number
@@ -42,6 +43,7 @@ export function RemoteProjectSidebar({
   onSweep?: (task: AgentSession, target: Row['target']) => void
   showDraft: boolean
   draftColor: 'subtle' | 'accent' | 'loud'
+  showPullRequests: boolean
   onSelect: (target: Parameters<WorkspaceCatalogs['selection']['select']>[0]) => void
 }) {
   const selected = useSnapshot(catalogs.selection.state)
@@ -111,6 +113,7 @@ export function RemoteProjectSidebar({
                           onSweep,
                           showDraft,
                           draftColor,
+                          showPullRequests,
                         }}
                       />
                     )
@@ -151,6 +154,7 @@ export function RemoteDateRow({
   onSweep,
   showDraft,
   draftColor,
+  showPullRequests,
 }: {
   catalogs: WorkspaceCatalogs
   now: number
@@ -160,6 +164,7 @@ export function RemoteDateRow({
   onSweep?: (task: AgentSession, target: Row['target']) => void
   showDraft: boolean
   draftColor: 'subtle' | 'accent' | 'loud'
+  showPullRequests: boolean
   onSelect: (target: Row['target']) => void
 }) {
   const selected = useSnapshot(catalogs.selection.state)
@@ -176,6 +181,7 @@ export function RemoteDateRow({
       onSweep={onSweep}
       showDraft={showDraft}
       draftColor={draftColor}
+      showPullRequests={showPullRequests}
       onSelect={onSelect}
       showHost
     />
@@ -196,6 +202,7 @@ function RemoteTaskRow({
   onSweep,
   showDraft,
   draftColor,
+  showPullRequests,
   showHost,
   branch,
 }: Pick<Row, 'task' | 'target' | 'status'> & {
@@ -208,6 +215,7 @@ function RemoteTaskRow({
   onSweep?: (task: AgentSession, target: Row['target']) => void
   showDraft: boolean
   draftColor: 'subtle' | 'accent' | 'loud'
+  showPullRequests: boolean
   onSelect: (target: Row['target']) => void
   showHost?: boolean
   branch?: string | null
@@ -266,10 +274,26 @@ function RemoteTaskRow({
       <TaskRow
         task={task as AgentSession}
         detail={detail}
-        modelClient={catalogs.clientFor(target.hostId)}
+        modelClient={
+          catalogs.identityFor(target.hostId) === target.identity
+            ? catalogs.clientFor(target.hostId)
+            : null
+        }
         draftStore={showDraft ? remoteDraftStore(target.identity) : null}
         showDraft={showDraft}
         draftColor={draftColor}
+        pullRequestScope={target.identity}
+        pullRequestPath={
+          project &&
+          project.kind !== 'friends' &&
+          !isProjectlessPath(
+            project.path,
+            catalog && 'type' in catalog ? catalog.projectlessRoot : null,
+          )
+            ? project.path
+            : null
+        }
+        showPullRequests={showPullRequests}
         remote={{ name, status, showHost }}
         selected={selected.hostId === target.hostId && selected.sessionId === task.id}
         unread={unread}

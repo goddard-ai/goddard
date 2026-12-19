@@ -248,6 +248,7 @@ function DesktopWorkspace() {
     sidebarGroupRelatedTasks: false,
     sidebarComposerDrafts: false,
     sidebarDraftPreviewColor: 'subtle' as 'subtle' | 'accent' | 'loud',
+    sidebarPullRequests: false,
     dormantAfterDays: 7 as number | null,
   })
   const imageViewerOpen = useImageViewerOpen()
@@ -1215,6 +1216,7 @@ function DesktopWorkspace() {
         onSweep={archive.working ? undefined : sweepRemoteTask}
         showDraft={desktopPreferences.sidebarComposerDrafts}
         draftColor={desktopPreferences.sidebarDraftPreviewColor}
+        showPullRequests={desktopPreferences.sidebarPullRequests}
         onSelect={selectRemoteTask}
       />
     ) : renderSidebarTask(task, index, tasks, false)
@@ -2484,6 +2486,8 @@ function DesktopWorkspace() {
         draftStore={drafts$}
         showDraft={desktopPreferences.sidebarComposerDrafts}
         draftColor={desktopPreferences.sidebarDraftPreviewColor}
+        pullRequestPath={project && !isProjectlessPath(project.path, taskState?.projectlessRoot) ? project.path : null}
+        showPullRequests={desktopPreferences.sidebarPullRequests}
         selected={!selectedTerminalId && selectedTaskId === task.id}
         batchSelected={batchSelected}
         targetCount={targets.length}
@@ -3561,6 +3565,7 @@ function DesktopWorkspace() {
               onSweep={archive.working ? undefined : sweepRemoteTask}
               showDraft={desktopPreferences.sidebarComposerDrafts}
               draftColor={desktopPreferences.sidebarDraftPreviewColor}
+              showPullRequests={desktopPreferences.sidebarPullRequests}
               onSelect={selectRemoteTask}
             />
           )}
