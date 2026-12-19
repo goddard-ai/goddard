@@ -1,15 +1,18 @@
 package storage
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
-	_ "github.com/mattn/go-sqlite3"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	_ "github.com/mattn/go-sqlite3"
 )
 
 func TestAssetSweepPreservesReferencesAndGracePeriod(t *testing.T) {
@@ -111,5 +114,85 @@ func TestAssetSweepPreservesReferencesAndGracePeriod(t *testing.T) {
 	}
 	if _, err = as.Read(attachments[0].Reference, attachments[0].Path); err != nil {
 		t.Fatalf("legacy reference did not protect snapshot: %v", err)
+	}
+}
+
+func sweepPastGrace(t *testing.T, db *sql.DB, root string) {
+	t.Helper()
+	_, orphan, err := NewBlobStore(root).Store("application/octet-stream", []byte("orphan"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SweepAssets(t.Context(), db, root, time.Now().Add(2*assetSweepGrace)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(orphan); !os.IsNotExist(err) {
+		t.Fatalf("sweep did not remove control blob: %v", err)
+	}
+}
+
+func TestAssetSweepKeepsUnloadedTranscriptBlob(t *testing.T) {
+	ctx := t.Context()
+	f := newSavedTranscript(t, 1)
+	db := f.writer.db
+	blobs := NewBlobStore(f.root)
+	payload := bytes.Repeat([]byte{4}, 32*1024)
+	f.activities[0]["image_urls"] = []string{pngDataURL(payload)}
+	row := f.session(t)
+	input := &SessionSaveInput{
+		Projects: []Project{{ID: metadataString(row, "project_id"), Name: "project", Path: "/p", CreatedAt: 1}},
+		Sessions: []map[string]json.RawMessage{row},
+	}
+	plan, err := f.writer.PrepareFixtureTaskStateSave(ctx, input, false, nil, NewProjectlessStore(filepath.Join(f.root, "projects")), blobs, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.writer.CommitFixtureTaskStateSave(ctx, plan); err != nil {
+		t.Fatal(err)
+	}
+
+	cold := persistedCatalog(t, db)
+	list, err := cold.Get(transcriptTask)
+	if err != nil || list == nil || sessionDetailLoaded(list) {
+		t.Fatalf("expected unloaded transcript: %v", err)
+	}
+	sweepPastGrace(t, db, f.root)
+	restored, err := persistedCatalog(t, db).Hydrate(ctx, transcriptTask)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var blocks []struct {
+		Content struct {
+			Data []struct {
+				URLs []string `json:"image_urls"`
+			}
+		}
+	}
+	if err := json.Unmarshal(restored["transcript_blocks"], &blocks); err != nil || len(blocks) != 1 || len(blocks[0].Content.Data) != 1 || len(blocks[0].Content.Data[0].URLs) != 1 {
+		t.Fatalf("missing activity blob: %v", err)
+	}
+	ref := blocks[0].Content.Data[0].URLs[0]
+	if got, err := blobs.Read(ref); err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("stored activity bytes %d: %v", len(got), err)
+	}
+}
+
+func TestAssetSweepKeepsDraftOnlyClipboardBlob(t *testing.T) {
+	root := t.TempDir()
+	db, conn := sqliteConn(t, filepath.Join(root, "app.db"))
+	migrations := repositoryMigrations(t)
+	requireMigrationCount(t, conn, migrations, len(migrations))
+	payload := bytes.Repeat([]byte{9}, 1024)
+	ref, path, err := NewBlobStore(root).Store("image/png", payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft := json.RawMessage(fmt.Sprintf(`{"new_sessions":{"00000000-0000-4000-8000-000000000001":{"attachments":[{"path":%q,"mention":%q,"name":"image.png","is_dir":false,"is_image":true,"blob_reference":%q}]}}}`, path, path, ref))
+	if err := NewComposerDraftStore(root).Save(draft, 1); err != nil {
+		t.Fatal(err)
+	}
+	sweepPastGrace(t, db, root)
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("clipboard bytes %d: %v", len(got), err)
 	}
 }

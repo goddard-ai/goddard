@@ -47,7 +47,7 @@ func newSavedTranscript(t *testing.T, turns int) *savedTranscript {
 	return f
 }
 
-func (f *savedTranscript) save(t *testing.T) {
+func (f *savedTranscript) session(t *testing.T) sessionFields {
 	t.Helper()
 	session := sessionSaveFields(`{"id":"` + transcriptTask + `","project_id":"00000000-0000-4000-8000-000000000002","title":"task","provider":"codex","runtime_mode":"fullAccess","model":"saved-model","status":"idle","created_at":1,"updated_at":8}`)
 	for key, value := range map[string]any{"messages": f.messages, "turns": f.turns, "transcript_blocks": f.blocks} {
@@ -57,7 +57,12 @@ func (f *savedTranscript) save(t *testing.T) {
 		}
 		session[key] = raw
 	}
-	saveMessageSession(t, f.root, f.writer, session)
+	return session
+}
+
+func (f *savedTranscript) save(t *testing.T) {
+	t.Helper()
+	saveMessageSession(t, f.root, f.writer, f.session(t))
 }
 
 func (f *savedTranscript) output(t *testing.T, offset, limit uint64) *TranscriptPayload {
