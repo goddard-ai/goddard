@@ -17,11 +17,19 @@ func codexSearchActivity(raw json.RawMessage, complete bool, state *StableProjec
 	if decoder.Decode(&item) != nil || item == nil {
 		return nil, errors.New("invalid Codex search activity")
 	}
-	if item["tool"] != nil || item["server"] != nil {
-		return nil, errors.New("Codex search tool metadata is not yet supported")
-	}
 	title, translation := codexSearchTitle(item)
 	activity := map[string]any{"source_id": nil, "kind": "search", "title": title, "detail": nil, "failed": false, "complete": complete}
+	if tool, ok := item["tool"].(string); ok {
+		trimmed := strings.TrimSpace(tool)
+		if server, leaf, ok := strings.Cut(strings.TrimPrefix(trimmed, "mcp__"), "__"); strings.HasPrefix(trimmed, "mcp__") && ok && server != "" && leaf != "" {
+			activity["mcp_server"], activity["tool_name"] = server, leaf
+		} else if trimmed != "" {
+			activity["tool_name"] = trimmed
+		}
+	}
+	if server, ok := item["server"].(string); ok && strings.TrimSpace(server) != "" {
+		activity["mcp_server"] = strings.TrimSpace(server)
+	}
 	if translation != nil {
 		activity["title_i18n"] = translation
 	}
