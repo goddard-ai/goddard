@@ -13,7 +13,7 @@ export function readMacLegacyScrollback(id: string) {
   return bytes ? scrollbackOutput(new Uint8Array(bytes)) : ''
 }
 
-export function readMacLegacyTerminals(catalog: Extract<ResponsePayload, { type: 'taskState' }>) {
+export function readMacDesktopState(): unknown {
   const directory = desktopDirectory()
   if (!directory) return
   const path = `${directory}/state.json`
@@ -21,9 +21,13 @@ export function readMacLegacyTerminals(catalog: Extract<ResponsePayload, { type:
   if (!files.fileExistsAtPath(path)) return
   const bytes = files.contents(path)
   if (!bytes) throw new Error('Could not read desktop state.')
-  return importLegacyTerminals(
-    JSON.parse(new TextDecoder().decode(bytes)),
-    catalog,
-    readMacRemoteHostSettings().length > 0,
-  )
+  return JSON.parse(new TextDecoder().decode(bytes))
+}
+
+export function readMacLegacyTerminals(
+  catalog: Extract<ResponsePayload, { type: 'taskState' }>,
+  state: unknown,
+) {
+  if (state === undefined) return
+  return importLegacyTerminals(state, catalog, readMacRemoteHostSettings().length > 0)
 }

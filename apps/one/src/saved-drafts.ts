@@ -3,7 +3,13 @@ import type { createComposerDraftStore } from './composer-draft-store'
 
 type Store = ReturnType<typeof createComposerDraftStore>
 type Target = Parameters<Store['edit']>[0]
-export type SavedDraft = { id: string; created_at: number; hidden?: boolean; draft: ComposerDraft }
+export type SavedDraft = {
+  legacy?: boolean
+  id: string
+  created_at: number
+  hidden?: boolean
+  draft: ComposerDraft
+}
 const prefix = 'goddard.savedDrafts.v1.'
 export type DraftDirectory = {
   name: string
@@ -127,12 +133,33 @@ function write(
   storage: Storage,
   key: string,
   rows: (Omit<SavedDraft, 'draft'> & { draft: Store['drafts'][string]['draft'] })[],
+  notify = true,
 ) {
   const raw = JSON.stringify(rows)
   storage.setItem(key, raw)
   if (storage.getItem(key) !== raw) throw new Error('Could not verify saved drafts.')
+  if (notify) notifyDraftsChanged()
+}
+export function notifyDraftsChanged() {
   for (const reload of listeners) reload()
 }
+const consumedKey = (id: string) => 'goddard.consumedLegacyDraft.v1.' + id
+export function mergeLegacyDrafts(storage: Storage, key: string, candidates: SavedDraft[]) {
+  const existing = readSaved(storage, key)
+  const known = new Set(existing.map((row) => row.id))
+  const incoming = candidates.filter(
+    (row) => !known.has(row.id) && storage.getItem(consumedKey(row.id)) === null,
+  )
+  if (incoming.length)
+    write(
+      storage,
+      key,
+      [...existing, ...incoming].sort((a, b) => b.created_at - a.created_at),
+      false,
+    )
+  return incoming.length
+}
+
 function replace(store: Store, target: Target, draft: ComposerDraft) {
   store.edit(target, draft.text ?? '')
   store.setAttachments(target, draft.attachments ?? [])
@@ -293,8 +320,15 @@ export function changeSaved(
   const row = rows[index]
   if (!row || JSON.stringify(row) !== JSON.stringify(expected))
     throw new Error('Draft changed. Reopen drafts to refresh.')
-  if (action.type === 'delete') rows.splice(index, 1)
-  else if (action.type === 'visibility') row.hidden = action.hidden
+  if (action.type === 'delete') {
+    // Mark before removing. A failed slot write leaves the existing row authoritative.
+    if (row.legacy) {
+      const marker = consumedKey(row.id)
+      storage.setItem(marker, '1')
+      if (storage.getItem(marker) !== '1') throw new Error('Could not record draft removal.')
+    }
+    rows.splice(index, 1)
+  } else if (action.type === 'visibility') row.hidden = action.hidden
   else {
     row.draft.text = action.text
     if (!populated(row.draft)) throw new Error('Use Delete to remove this draft.')

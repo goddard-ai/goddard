@@ -6,7 +6,8 @@ import { composerGoal } from './goal-command'
 import { saveModelSettings } from './model-settings'
 import { renameDraft } from './rename-submission'
 import { terminalHistory } from './terminal-history.macos'
-import { readMacLegacyTerminals } from './legacy-terminal-state.macos'
+import { importLegacySavedDrafts } from './legacy-saved-drafts'
+import { readMacDesktopState, readMacLegacyTerminals } from './legacy-terminal-state.macos'
 import { relaunchTerminal, replacePaneId } from './terminal-relaunch'
 import { readTerminalLayout, writeTerminalLayout, type DesktopTerminal } from './terminal-layout'
 import { TerminalPaneMenu } from './terminal-pane-menu'
@@ -756,6 +757,20 @@ function DesktopWorkspace() {
 
   useEffect(() => {
     if (terminalStorage !== undefined || !taskState || !connectedClient) return
+    let legacy: unknown
+    let legacyReadFailed = false
+    if (daemonConfig.kind === 'unconfigured') {
+      try {
+        legacy = readMacDesktopState()
+        if (legacy !== undefined) {
+          const result = importLegacySavedDrafts(globalThis.localStorage, legacy, taskState)
+          if (result.failed) setWorkspaceError('Some saved drafts could not be imported.')
+        }
+      } catch {
+        legacyReadFailed = legacy === undefined
+        setWorkspaceError('Could not read saved drafts from desktop state.')
+      }
+    }
     try {
       const storage = globalThis.localStorage
       const saved = readTerminalLayout(
@@ -763,7 +778,10 @@ function DesktopWorkspace() {
         terminalCloseScope,
         taskState.sessions,
         terminalCloseQueue.isPending,
-        daemonConfig.kind === 'external' ? undefined : () => readMacLegacyTerminals(taskState),
+        () => {
+          if (legacyReadFailed) throw new Error('Could not read desktop state.')
+          return readMacLegacyTerminals(taskState, legacy)
+        },
       )
       if (saved.terminals.length) {
         retainedTerminals.current = new Set(saved.terminals.map((item) => item.id))
