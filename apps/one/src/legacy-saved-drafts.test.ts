@@ -1,7 +1,7 @@
 import type { WakuClient } from '@waku/client'
 import { createComposerDraftStore } from './composer-draft-store'
 import { expect, test } from 'bun:test'
-import { importLegacySavedDrafts } from './legacy-saved-drafts'
+import { importLegacySavedDrafts, originalDraftHosts } from './legacy-saved-drafts'
 import {
   observeDrafts,
   useDraft,
@@ -145,4 +145,107 @@ test('confirmed use stays consumed across imports and undo restores exactly one 
   await undoSavedDraft(storage, key, store, target, true)?.done
   expect(importLegacySavedDrafts(storage, state, catalog).imported).toBe(0)
   expect(readSaved(storage, key)).toHaveLength(1)
+})
+
+const empty = { projects: [], sessions: [] }
+test('remote parked messages and interrupted sends become host-scoped drafts, never replayed', () => {
+  const { storage, catalog, row, fresh, key } = fixture()
+  const host = crypto.randomUUID()
+  const remote = { trusted: new Set([host]), catalogs: { [host]: catalog } }
+  const interrupted = { ...row, id: crypto.randomUUID(), hidden: false, created_at: 456 }
+  const state = {
+    app_state_version: 1,
+    saved_drafts: [row, fresh],
+    remote_submission_drafts: [interrupted, { ...row, hidden: false }],
+  }
+  const before = JSON.stringify(state)
+  const owner = JSON.stringify(['remote', host])
+  const remoteKey = savedDraftKey(owner, row.project_id, row.target.sessionId)
+  expect(importLegacySavedDrafts(storage, state, empty, remote)).toEqual({
+    imported: 3,
+    skipped: 1,
+    failed: 0,
+  })
+  expect(readSaved(storage, key)).toEqual([])
+  expect(readSaved(storage, remoteKey).map((r) => [r.id, r.hidden])).toEqual([
+    [interrupted.id, false],
+    [row.id, true],
+  ])
+  expect(
+    readSaved(storage, savedDraftKey(owner, row.project_id, 'new:' + row.project_id))[0]?.id,
+  ).toBe(fresh.id)
+  changeSaved(storage, remoteKey, readSaved(storage, remoteKey)[0]!, { type: 'delete' })
+  expect(importLegacySavedDrafts(storage, state, empty, remote).imported).toBe(0)
+  expect(readSaved(storage, remoteKey)).toHaveLength(1)
+  expect(JSON.stringify(state)).toBe(before)
+})
+test('ambiguous project or session ownership cannot expose a draft to another daemon', () => {
+  const { storage, records, catalog, state } = fixture()
+  const host = crypto.randomUUID(),
+    other = crypto.randomUUID()
+  const trusted = new Set([host, other])
+  expect(
+    importLegacySavedDrafts(storage, state, catalog, { trusted, catalogs: { [host]: catalog } })
+      .imported,
+  ).toBe(0)
+  expect(
+    importLegacySavedDrafts(storage, state, empty, {
+      trusted,
+      catalogs: { [host]: catalog, [other]: catalog },
+    }).imported,
+  ).toBe(0)
+  expect(
+    importLegacySavedDrafts(storage, state, empty, {
+      trusted: new Set(),
+      catalogs: { [host]: catalog },
+    }).imported,
+  ).toBe(0)
+  expect(records.size).toBe(0)
+})
+test('recovery requires an eligible remote session with both IDs in the same trusted catalog', () => {
+  const { storage, records, catalog, row, fresh } = fixture()
+  const host = crypto.randomUUID(),
+    other = crypto.randomUUID()
+  const trusted = new Set([host, other])
+  const state = { app_state_version: 1, remote_submission_drafts: [row, fresh] }
+  for (const [local, catalogs] of [
+    [catalog, {}],
+    [empty, { [host]: { projects: catalog.projects }, [other]: { sessions: catalog.sessions } }],
+    [empty, { [host]: { ...catalog, sessions: [{ ...catalog.sessions[0], incognito: true }] } }],
+  ] as const) {
+    expect(importLegacySavedDrafts(storage, state, local, { trusted, catalogs }).imported).toBe(0)
+  }
+  expect(records.size).toBe(0)
+})
+
+test('renaming a host retains its draft ownership but changing the endpoint does not', () => {
+  const host = {
+    id: crypto.randomUUID(),
+    name: 'first',
+    transport: { kind: 'ssh' as const, destination: 'dev' },
+  }
+  const changed = { ...host, transport: { ...host.transport, destination: 'other' } }
+  const renamed = { ...host, name: 'last' }
+  expect([...originalDraftHosts([host], [renamed])]).toEqual([host.id])
+  expect(originalDraftHosts([host], [changed]).size).toBe(0)
+  expect(originalDraftHosts([host], []).size).toBe(0)
+  expect(originalDraftHosts([], [host]).size).toBe(0)
+  const direct = {
+    ...host,
+    transport: { kind: 'direct' as const, address: 'localhost', token: 'test' },
+  }
+  expect(
+    originalDraftHosts(
+      [direct],
+      [{ ...direct, transport: { ...direct.transport, token: 'other' } }],
+    ).size,
+  ).toBe(0)
+})
+test('startup with no parked or interrupted drafts skips host settings and catalog reads', () => {
+  const { storage, catalog } = fixture()
+  expect(
+    importLegacySavedDrafts(storage, { app_state_version: 1 }, catalog, () => {
+      throw new Error('unexpected read')
+    }),
+  ).toEqual({ imported: 0, failed: 0, skipped: 0 })
 })

@@ -1,3 +1,4 @@
+import type { RemoteHost } from './remote-hosts'
 import type { AgentSession, ComposerDraft, Project } from '@waku/client'
 import {
   notifyDraftsChanged,
@@ -88,26 +89,107 @@ function payload(value: unknown): value is ComposerDraft {
   )
 }
 
+export function originalDraftHosts(base: readonly RemoteHost[], current: readonly RemoteHost[]) {
+  const original = new Map(base.map((host) => [host.id, host.transport]))
+  const trusted = new Set<string>()
+  for (const { id, transport } of current) {
+    const previous = original.get(id)
+    if (
+      previous?.kind === 'ssh' &&
+      transport.kind === 'ssh' &&
+      previous.destination === transport.destination
+    )
+      trusted.add(id)
+    if (
+      previous?.kind === 'direct' &&
+      transport.kind === 'direct' &&
+      previous.address === transport.address &&
+      previous.token === transport.token
+    )
+      trusted.add(id)
+  }
+  return trusted
+}
+
+type RemoteDraftHosts = { trusted: ReadonlySet<string>; catalogs: unknown }
+
+// A saved draft carries UUIDs but no host. Include removed and repointed hosts
+// in collision detection without granting them a destination.
+function owners(local: Catalog, remote?: RemoteDraftHosts) {
+  const projects = new Map<string, string | null>()
+  const sessions = new Map<string, { owner: string; project: string } | null>()
+  function add(
+    owner: string | null,
+    projectRows: readonly unknown[],
+    taskRows: readonly unknown[],
+  ) {
+    for (const p of projectRows) {
+      if (!object(p) || !uuid(p.id)) continue
+      projects.set(p.id, projects.has(p.id) || p.kind === 'friends' ? null : owner)
+    }
+    for (const task of taskRows) {
+      if (!object(task) || !uuid(task.id)) continue
+      sessions.set(
+        task.id,
+        owner &&
+          !sessions.has(task.id) &&
+          uuid(task.project_id) &&
+          !task.incognito &&
+          !task.friend_peer_id
+          ? { owner, project: task.project_id }
+          : null,
+      )
+    }
+  }
+  add('local', local.projects, local.sessions)
+  if (remote && object(remote.catalogs)) {
+    for (const [host, catalog] of Object.entries(remote.catalogs)) {
+      if (!object(catalog)) continue
+      const owner = uuid(host) && remote.trusted.has(host) ? JSON.stringify(['remote', host]) : null
+      add(
+        owner,
+        Array.isArray(catalog.projects) ? catalog.projects : [],
+        Array.isArray(catalog.sessions) ? catalog.sessions : [],
+      )
+    }
+  }
+  return { projects, sessions }
+}
+
 // AppState mixes hosts. Never infer a local task from a path, title or missing session.
-export function importLegacySavedDrafts(storage: Storage, state: unknown, catalog: Catalog) {
+export function importLegacySavedDrafts(
+  storage: Storage,
+  state: unknown,
+  catalog: Catalog,
+  source?: RemoteDraftHosts | (() => RemoteDraftHosts),
+) {
   if (
     !object(state) ||
     state.app_state_version !== 1 ||
     (state.saved_drafts !== undefined && !Array.isArray(state.saved_drafts))
   )
     throw new Error('Unsupported saved draft state.')
-  const projects = new Set(catalog.projects.filter((p) => p.kind !== 'friends').map((p) => p.id))
-  const sessions = new Map(catalog.sessions.map((s) => [s.id, s]))
+  if (
+    !state.saved_drafts?.length &&
+    !(Array.isArray(state.remote_submission_drafts) && state.remote_submission_drafts.length)
+  )
+    return { imported: 0, failed: 0, skipped: 0 }
+  const remote = typeof source === 'function' ? source() : source
+  const { projects, sessions } = owners(catalog, remote)
   const groups = new Map<string, SavedDraft[]>()
   const seen = new Set<string>()
   let skipped = 0
-  for (const row of state.saved_drafts ?? []) {
+  const saved = state.saved_drafts ?? []
+  const interrupted =
+    remote && Array.isArray(state.remote_submission_drafts) ? state.remote_submission_drafts : []
+  // GPUI keeps an existing saved copy when a checkpoint has the same ID.
+  for (const [index, row] of [...saved, ...interrupted].entries()) {
+    const recovery = index >= saved.length
     if (
       !object(row) ||
       !uuid(row.id) ||
       seen.has(row.id) ||
       !uuid(row.project_id) ||
-      !projects.has(row.project_id) ||
       !object(row.target) ||
       !number(row.created_at) ||
       (row.hidden !== undefined && typeof row.hidden !== 'boolean') ||
@@ -117,23 +199,28 @@ export function importLegacySavedDrafts(storage: Storage, state: unknown, catalo
       skipped++
       continue
     }
+    const owner = projects.get(row.project_id)
+    if (!owner || (recovery && (owner === 'local' || row.target.type !== 'session'))) {
+      skipped++
+      continue
+    }
     const target = row.target
     let slot: string
     if (target.type === 'newSession' && target.projectId === row.project_id)
       slot = 'new:' + row.project_id
     else if (target.type === 'session' && uuid(target.sessionId)) {
       const task = sessions.get(target.sessionId)
-      if (!task || task.project_id !== row.project_id || task.incognito || task.friend_peer_id) {
+      if (!task || task.project !== row.project_id || task.owner !== owner) {
         skipped++
         continue
       }
-      slot = task.id
+      slot = target.sessionId
     } else {
       skipped++
       continue
     }
     seen.add(row.id)
-    const key = savedDraftKey('local', row.project_id, slot)
+    const key = savedDraftKey(owner, row.project_id, slot)
     const rows = groups.get(key) ?? []
     const { text, attachments, annotations } = row.draft
     rows.push({

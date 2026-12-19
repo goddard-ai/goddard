@@ -6,6 +6,7 @@ import { composerGoal } from './goal-command'
 import { saveModelSettings } from './model-settings'
 import { renameDraft } from './rename-submission'
 import { terminalHistory } from './terminal-history.macos'
+import { readMacDraftHosts } from './remote-hosts.macos'
 import { importLegacySavedDrafts } from './legacy-saved-drafts'
 import { readMacDesktopState, readMacLegacyTerminals } from './legacy-terminal-state.macos'
 import { relaunchTerminal, replacePaneId } from './terminal-relaunch'
@@ -763,7 +764,12 @@ function DesktopWorkspace() {
       try {
         legacy = readMacDesktopState()
         if (legacy !== undefined) {
-          const result = importLegacySavedDrafts(globalThis.localStorage, legacy, taskState)
+          const result = importLegacySavedDrafts(
+            globalThis.localStorage,
+            legacy,
+            taskState,
+            readMacDraftHosts,
+          )
           if (result.failed) setWorkspaceError('Some saved drafts could not be imported.')
         }
       } catch {

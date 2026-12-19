@@ -1,3 +1,4 @@
+import { originalDraftHosts } from './legacy-saved-drafts'
 import { writePrivateFile } from './private-file.macos'
 import {
   changeHost,
@@ -83,6 +84,24 @@ export function readMacRemoteHosts() {
   const { base, changes } = settings()
   return withCaches(mergeHosts(base, changes), new Set(changes.saved.map((item) => item.id)))
 }
+function readLegacyCatalogs(root: string): unknown {
+  const path = root + '/remote-catalogs.json'
+  if (!FileManager.default.fileExistsAtPath(path)) return null
+  const data = FileManager.default.contents(path)
+  if (!data) throw new Error('Could not read desktop remote catalogs.')
+  const parsed: unknown = JSON.parse(new TextDecoder().decode(data))
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+    throw new Error('Invalid desktop remote catalogs.')
+  return parsed
+}
+
+// Only original GPUI endpoints can inherit a cached host's saved payloads.
+export function readMacDraftHosts() {
+  const { base, changes, root } = settings()
+  const trusted = originalDraftHosts(base, mergeHosts(base, changes))
+  return { trusted, catalogs: readLegacyCatalogs(root) }
+}
+
 function withCaches(hosts: RemoteHost[], overridden: Set<string>, seed = true) {
   if (!hosts.length) return []
   const root = desktopDirectory()
@@ -91,8 +110,7 @@ function withCaches(hosts: RemoteHost[], overridden: Set<string>, seed = true) {
   const readLegacy = () => {
     if (legacy === undefined) {
       legacy = null
-      const data = FileManager.default.contents(`${root}/remote-catalogs.json`)
-      if (data) legacy = JSON.parse(new TextDecoder().decode(data))
+      legacy = readLegacyCatalogs(root)
     }
     return legacy
   }
