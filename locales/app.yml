@@ -179,7 +179,7 @@ terminal.no_idle_terminals:
 terminal.close_idle_confirm:
   en: Close %{count} idle terminal(s)?
 terminal.close_idle_detail:
-  en: Terminal contents will be lost, and any background jobs may be stopped. A terminal stays open if any of its panes reports a running command.
+  en: Terminal contents will be lost, and any background jobs may be stopped. Pinned terminals and terminals with a running command in any pane stay open.
 terminal.close_idle_action:
   en: Close terminals
 terminal.closed_idle_count:

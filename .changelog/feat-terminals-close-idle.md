@@ -1,1 +1,1 @@
-- Close idle terminals across projects from the command palette, including restored terminals. Split terminals stay open if any pane reports a running command.
+- Close idle terminals across projects from the command palette, including restored terminals. Pinned terminals stay open, as do split terminals with a running command in any pane.

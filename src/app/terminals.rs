@@ -3474,11 +3474,12 @@ impl Waku {
         Some(pinned)
     }
 
-    fn terminal_row_is_idle(&self, terminal_id: Uuid, cx: &App) -> bool {
+    fn can_close_idle_terminal(&self, terminal_id: Uuid, cx: &App) -> bool {
         let Some(record) = self.terminal_records.get(&terminal_id) else {
             return false;
         };
-        record.pane_of.is_none()
+        !record.pinned
+            && record.pane_of.is_none()
             && std::iter::once(terminal_id)
                 .chain(record.panes.iter().copied())
                 .all(|id| {
@@ -3495,7 +3496,7 @@ impl Waku {
     ) {
         let mut ids: Vec<_> = self
             .sidebar_terminal_ids()
-            .filter(|&id| self.terminal_row_is_idle(id, cx))
+            .filter(|&id| self.can_close_idle_terminal(id, cx))
             .collect();
         if ids.is_empty() {
             self.show_toast(tr!("terminal.no_idle_terminals"));
@@ -3523,7 +3524,7 @@ impl Waku {
                 let total = ids.len();
                 let mut closed = 0;
                 for id in ids {
-                    if waku.terminal_row_is_idle(id, cx) {
+                    if waku.can_close_idle_terminal(id, cx) {
                         waku.close_terminal(id, cx);
                         closed += 1;
                     }

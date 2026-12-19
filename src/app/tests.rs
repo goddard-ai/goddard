@@ -10211,13 +10211,14 @@ mod live_employee_approvals {
         );
         let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
         let (view, vcx) = test_app(cx, supervisor);
-        let [restored, idle, idle_pane, busy, busy_pane] = std::array::from_fn(|_| Uuid::new_v4());
+        let ids = std::array::from_fn(|_| Uuid::new_v4());
+        let [restored, pinned, newly_pinned, idle, idle_pane, busy, busy_pane] = ids;
 
         update_app(vcx, &view, |waku, window, cx| {
-            for id in [restored, idle, idle_pane, busy, busy_pane] {
+            for id in ids {
                 waku.register_terminal(id, None, Some(dir.clone()));
             }
-            waku.terminal_records.get_mut(&restored).unwrap().pinned = true;
+            waku.terminal_records.get_mut(&pinned).unwrap().pinned = true;
             for (anchor, pane) in [(idle, idle_pane), (busy, busy_pane)] {
                 waku.terminal_records.get_mut(&anchor).unwrap().panes = vec![pane];
                 waku.terminal_records.get_mut(&pane).unwrap().pane_of = Some(anchor);
@@ -10226,10 +10227,11 @@ mod live_employee_approvals {
         });
         assert_eq!(
             cx.pending_prompt().unwrap().0,
-            tr!("terminal.close_idle_confirm", count = 3)
+            tr!("terminal.close_idle_confirm", count = 4)
         );
 
         update_app(vcx, &view, |waku, _, cx| {
+            waku.toggle_terminal_pin(newly_pinned, cx);
             waku.right_panel_terminal_commands.insert(
                 busy_pane,
                 crate::persistence::CustomCommand::new("sleep 60".into()),
@@ -10245,7 +10247,11 @@ mod live_employee_approvals {
         vcx.run_until_parked();
 
         update_app(vcx, &view, |waku, window, cx| {
-            assert_eq!(waku.sidebar_terminal_ids().collect::<Vec<_>>(), vec![busy]);
+            let remaining = waku
+                .sidebar_terminal_ids()
+                .collect::<std::collections::HashSet<_>>();
+            assert_eq!(remaining, [pinned, newly_pinned, busy].into());
+            assert!(!waku.terminal_records.contains_key(&restored));
             assert!(!waku.terminal_records.contains_key(&idle_pane));
             assert_eq!(waku.terminal_group_panes(busy), vec![busy, busy_pane]);
             waku.request_close_idle_terminals(window, cx);
