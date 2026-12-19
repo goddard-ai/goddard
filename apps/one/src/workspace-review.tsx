@@ -159,6 +159,7 @@ export function WorkspaceReview({
         <ReviewFiles
           key={JSON.stringify(source)}
           files={current.files}
+          completeContext={current.completeContext}
           initialPath={source === routeTarget?.source ? routeTarget.path : null}
         />
       )}

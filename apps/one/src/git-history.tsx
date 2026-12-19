@@ -145,7 +145,13 @@ export function GitHistory({
           {currentReview && !currentReview.completeContext && (
             <p>Some unchanged context is unavailable.</p>
           )}
-          {currentReview && <ReviewFiles key={selectedCommit.sha} files={currentReview.files} />}
+          {currentReview && (
+            <ReviewFiles
+              key={selectedCommit.sha}
+              files={currentReview.files}
+              completeContext={currentReview.completeContext}
+            />
+          )}
         </section>
       )}
     </section>

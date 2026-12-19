@@ -19,9 +19,11 @@ const ReviewTreeButton = createButton(() => styles.row)
 export function ReviewFiles({
   files,
   initialPath,
+  completeContext,
 }: {
   files: readonly ReviewFile[]
   initialPath?: string | null
+  completeContext: boolean
 }) {
   const directories = useMemo(() => reviewDirectories(files), [files])
   const previousDirectories = useRef(directories)
@@ -93,7 +95,14 @@ export function ReviewFiles({
   return (
     <div className={styles.content}>
       <div className={styles.diff}>
-        {file && <GitFileDiff key={file.label} path={file.label} patch={file.patch} />}
+        {file && (
+          <GitFileDiff
+            key={file.label}
+            path={file.label}
+            patch={file.patch}
+            completeContext={completeContext}
+          />
+        )}
       </div>
       <div className={styles.tree}>
         {initialPath && !files.some((item) => item.label === initialPath) && (
