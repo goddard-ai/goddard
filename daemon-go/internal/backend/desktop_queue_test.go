@@ -195,3 +195,91 @@ func TestDesktopQueueWaitsForRuntimeEvent(t *testing.T) {
 		t.Fatalf("missing committed queue: %s %v", snapshot["queued_messages"], err)
 	}
 }
+
+func TestDesktopQueueSurvivesStaleTaskStateSaves(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	db := seedHydrationDB(t, root, true, false, false, false)
+	defer db.Close()
+	live, err := storage.LoadLiveSessions(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale, _, err := live.BeginSessionUpdate(ctx, fixtureID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projects, _ := live.CatalogSnapshot()
+	hub, err := transport.NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtimeBackend := &StableRuntimeBackend{Hub: hub}
+	b := &FixtureMetadataBackend{Sessions: live, Hub: hub, SaveGate: runtimeBackend.WithTaskStateSave, Projectless: storage.NewProjectlessStore(filepath.Join(root, "projects")), Blobs: storage.NewBlobStore(root), Now: func() uint64 { return 100 }}
+	save := func(session map[string]json.RawMessage) {
+		t.Helper()
+		command, err := json.Marshal(map[string]any{"type": "saveTaskState", "projects": projects, "liveSessionIds": []string{}, "sessions": []any{session}, "sessionTails": []any{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = b.Handle(ctx, transport.Request{Command: command}, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id := "00000000-0000-4000-8000-000000000022"
+	command := func(message any) transport.Request {
+		raw, err := json.Marshal(map[string]any{"type": "setDesktopQueuedPrompt", "queuedMessageId": id, "message": message})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return transport.Request{SessionID: fixtureID, Command: raw}
+	}
+	if _, err = b.Handle(ctx, command(map[string]any{"id": id, "content": "durable follow-up", "created_at": 6}), ""); err != nil {
+		t.Fatal(err)
+	}
+	withQueue, _, err := live.BeginSessionUpdate(ctx, fixtureID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	save(stale)
+	current, _, err := live.BeginSessionUpdate(ctx, fixtureID)
+	if err != nil || !strings.Contains(string(current["queued_messages"]), id) {
+		t.Fatalf("stale save lost durable follow-up: %s %v", current["queued_messages"], err)
+	}
+	// A stale desktop preview can optimistically add a turn for the queued
+	// prompt before the provider has accepted it.
+	preview := make(map[string]json.RawMessage, len(stale))
+	for key, value := range stale {
+		preview[key] = append(json.RawMessage(nil), value...)
+	}
+	var turns, messages []map[string]any
+	if json.Unmarshal(preview["turns"], &turns) != nil || json.Unmarshal(preview["messages"], &messages) != nil {
+		t.Fatal("invalid fixture transcript")
+	}
+	turnID := "00000000-0000-4000-8000-000000000023"
+	turns = append(turns, map[string]any{"id": turnID, "turn_count": len(turns) + 1, "status": "running", "started_at": 7, "provider_turn_started": false})
+	messages = append(messages, map[string]any{"id": id, "turn_id": turnID, "role": "user", "content": "durable follow-up", "created_at": 7, "streaming": false})
+	preview["turns"], _ = json.Marshal(turns)
+	preview["messages"], _ = json.Marshal(messages)
+	save(preview)
+	current, _, err = live.BeginSessionUpdate(ctx, fixtureID)
+	if err != nil || !strings.Contains(string(current["queued_messages"]), id) || strings.Contains(string(current["messages"]), id) || strings.Contains(string(current["turns"]), turnID) {
+		t.Fatalf("preview changed durable submission: queue=%s messages=%s turns=%s err=%v", current["queued_messages"], current["messages"], current["turns"], err)
+	}
+	if _, err = b.Handle(ctx, command(nil), ""); err != nil {
+		t.Fatal(err)
+	}
+	save(withQueue)
+	current, _, err = live.BeginSessionUpdate(ctx, fixtureID)
+	if err != nil || strings.Contains(string(current["queued_messages"]), id) {
+		t.Fatalf("stale save restored deleted follow-up: %s %v", current["queued_messages"], err)
+	}
+	restarted, err := storage.LoadLiveSessions(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded, _, err := restarted.BeginSessionUpdate(ctx, fixtureID)
+	if err != nil || strings.Contains(string(reloaded["queued_messages"]), id) {
+		t.Fatalf("restart restored deleted follow-up: %s %v", reloaded["queued_messages"], err)
+	}
+}
