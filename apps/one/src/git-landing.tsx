@@ -1,3 +1,4 @@
+import { landingReceipts } from './landing-receipt'
 import {
   checkLandingQueue,
   legacyConflict,
@@ -11,6 +12,7 @@ type Props = {
   client: WakuClient
   taskId: string
   historyGeneration: number
+  incognito: boolean
   cwd: string
   daemon: string
   base: string | null
@@ -52,6 +54,7 @@ function QueuedLanding({
   client,
   taskId,
   historyGeneration,
+  incognito,
   cwd,
   daemon,
   base,
@@ -104,40 +107,67 @@ function QueuedLanding({
     view.job?.state === 'queued' ||
     view.job?.state === 'running'
   const outcome = view.job?.result?.type === 'land' ? view.job.result.outcome : null
-  async function saveReceipt(
-    id: string,
-    landed: Extract<NonNullable<typeof outcome>, { landed: unknown }>['landed'],
-  ) {
-    if (!client.landingReceiptsAvailable) return
-    const receipt = {
-      id,
-      turn_id: null,
-      role: 'system' as const,
-      content: `Landed on ${landed.base}`,
-      notice: {
-        type: 'landed' as const,
-        base: landed.base,
-        commits: landed.commits,
-        ahead: landed.ahead,
-      },
-      created_at: Math.floor(Date.now() / 1000),
-      streaming: false,
-    }
-    const response = await client.request(
-      { type: 'saveLandingReceipt', historyGeneration, receipt, settled: false },
-      taskId,
-    )
-    if (response.type !== 'ack')
-      throw new Error('The daemon did not acknowledge the landing notice.')
+  function receipts() {
+    let storage: Storage | null = null
+    try {
+      storage = localStorage
+    } catch {}
+    return landingReceipts({ daemon, taskId, cwd, historyGeneration, incognito }, storage)
   }
+  useEffect(() => {
+    if (incognito || view.phase !== 'known' || !client.landingReceiptsAvailable) return
+    let active = true
+    void receipts()
+      .recover(client, () => active && current())
+      .then((changed) => {
+        if (active && changed) onChanged()
+      })
+      .catch(() => {
+        if (active)
+          setActionError('Could not recover the landing notice. Reopen Git to check again.')
+      })
+    return () => {
+      active = false
+    }
+  }, [
+    client,
+    daemon,
+    taskId,
+    cwd,
+    historyGeneration,
+    incognito,
+    view.phase,
+    jobId,
+    view.job?.state,
+  ])
   function submitLanding(resolved: string | null, strategy: 'rebase' | 'merge') {
-    return store.land(taskId, cwd, resolved, strategy, (id, landed) => {
-      void saveReceipt(id, landed)
-        .then(onChanged)
-        .catch((cause) =>
-          setActionError(cause instanceof Error ? cause.message : 'Could not save landing notice.'),
-        )
-    })
+    if (!client.landingReceiptsAvailable) return store.land(taskId, cwd, resolved, strategy)
+    const journal = receipts()
+    return store.land(
+      taskId,
+      cwd,
+      resolved,
+      strategy,
+      (id, landed) => {
+        void journal
+          .save(client, id, landed)
+          .then(onChanged)
+          .catch((cause) =>
+            setActionError(
+              cause instanceof Error ? cause.message : 'Could not save landing notice.',
+            ),
+          )
+      },
+      (id) => {
+        try {
+          journal.remember(id)
+        } catch {
+          setActionError(
+            'Could not save landing recovery state. Keep the app open until landing finishes.',
+          )
+        }
+      },
+    )
   }
   const conflict = !!outcome && 'conflict' in outcome && acknowledged !== view.job?.id
   useEffect(() => {

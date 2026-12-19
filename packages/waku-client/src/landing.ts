@@ -177,7 +177,7 @@ export class LandingStore {
       if (context.id === id) this.unavailable(context, asError(cause));
     }
   }
-  land(task: string, cwd: string, base: string | null, strategy: LandingJob['strategy'] = 'rebase', onLanded?: OnLanded): Promise<LandOutcome> {
+  land(task: string, cwd: string, base: string | null, strategy: LandingJob['strategy'] = 'rebase', onLanded?: OnLanded, beforeStart?: (id: string) => void): Promise<LandOutcome> {
     const context = this.context(task, cwd);
     if (context.pending) return context.pending;
     const existing = context.view.job;
@@ -186,6 +186,10 @@ export class LandingStore {
     const pending = context.pending;
     if (attach) { void this.discover(context); return pending; }
     const id = this.client.createOperationId();
+    try { beforeStart?.(id); } catch (cause) {
+      this.settle(context, asError(cause));
+      return pending;
+    }
     context.id = id;
     context.receipt = onLanded ? { id, notify: onLanded } : undefined;
     this.publish(context, { job: null, phase: 'submitting', error: null });

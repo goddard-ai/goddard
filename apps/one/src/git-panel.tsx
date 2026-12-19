@@ -819,6 +819,7 @@ function ReadyGitPanel({
           client={client}
           taskId={task.id}
           historyGeneration={task.history_generation ?? 0}
+          incognito={!!task.incognito}
           cwd={cwd}
           daemon={daemon}
           base={base}

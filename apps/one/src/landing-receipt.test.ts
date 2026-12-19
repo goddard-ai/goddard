@@ -1,0 +1,139 @@
+import { expect, test } from 'bun:test'
+import type { WakuClient } from '@waku/client'
+import { landingReceipts } from './landing-receipt'
+
+const id = '00000000-1111-2222-3333-444444444444'
+const owner = {
+  daemon: 'east',
+  taskId: 'task',
+  cwd: '/branch',
+  historyGeneration: 4,
+  incognito: false,
+}
+const landed = { base: 'dev', commits: [], ahead: 1 }
+function fixture() {
+  const data = new Map<string, string>()
+  const storage = {
+    get length() {
+      return data.size
+    },
+    key: (i: number) => [...data.keys()][i] ?? null,
+    getItem: (key: string) => data.get(key) ?? null,
+    setItem: (key: string, value: string) => data.set(key, value),
+    removeItem: (key: string) => data.delete(key),
+  } as Storage
+  const state = {
+    active: true,
+    ack: true,
+    job: {
+      id,
+      kind: 'land',
+      taskId: 'task',
+      cwd: '/branch',
+      state: 'finished',
+      result: { type: 'land', outcome: { landed } },
+    } as any,
+  }
+  const calls: string[] = []
+  const client = {
+    connected: true,
+    landingReceiptsAvailable: true,
+    async request(command: any, task?: string) {
+      calls.push(command.operation?.type ?? command.type)
+      if (command.type === 'workspace') {
+        expect(command.operation).toEqual({ type: 'landingJob', id })
+        return { type: 'workspace', result: { type: 'landingJob', job: state.job } }
+      }
+      expect(task).toBe('task')
+      expect(command).toMatchObject({
+        type: 'saveLandingReceipt',
+        historyGeneration: 4,
+        settled: false,
+        receipt: { id, role: 'system', notice: { type: 'landed', base: 'dev' } },
+      })
+      return { type: state.ack ? 'ack' : 'error' }
+    },
+  } as unknown as WakuClient
+  const recover = (options = owner) =>
+    landingReceipts(options, storage).recover(client, () => state.active)
+  return { data, storage, state, calls, client, recover }
+}
+test('a fresh panel recovers only its own completed landing without starting a new job', async () => {
+  const f = fixture()
+  landingReceipts(owner, f.storage).remember(id)
+  expect([...f.data.values()]).toEqual([JSON.stringify({ [id]: 4 })])
+  for (const other of [
+    { daemon: 'west' },
+    { cwd: '/other' },
+    { taskId: 'other' },
+    { incognito: true },
+  ])
+    expect(await f.recover({ ...owner, ...other })).toBe(false)
+  expect(f.calls).toEqual([])
+  expect(await f.recover()).toBe(true)
+  expect(await f.recover()).toBe(false)
+  expect(f.calls).toEqual(['landingJob', 'saveLandingReceipt'])
+  expect(f.data.size).toBe(0)
+})
+test('incognito and rewritten task histories cannot replay a landing receipt', async () => {
+  const f = fixture()
+  landingReceipts({ ...owner, incognito: true }, f.storage).remember(id)
+  expect(f.data.size).toBe(0)
+  landingReceipts(owner, f.storage).remember(id)
+  await f.recover({ ...owner, historyGeneration: 5 })
+  expect(f.data.size).toBe(0)
+  expect(f.calls).toEqual([])
+})
+test('pending and unacknowledged receipts remain recoverable and concurrent reads share one write', async () => {
+  const f = fixture()
+  landingReceipts(owner, f.storage).remember(id)
+  f.state.job.state = 'running'
+  await f.recover()
+  expect(f.data.size).toBe(1)
+  f.state.job.state = 'finished'
+  f.state.ack = false
+  await expect(f.recover()).rejects.toThrow('acknowledge')
+  expect(f.data.size).toBe(1)
+  f.state.ack = true
+  await Promise.all([f.recover(), f.recover()])
+  expect(f.calls.filter((c) => c === 'saveLandingReceipt')).toHaveLength(2)
+  expect(f.data.size).toBe(0)
+})
+test('expired, canceled, mismatched and conflicted jobs never write a landed notice', async () => {
+  for (const change of [
+    null,
+    { state: 'canceled' },
+    { id: 'other' },
+    { taskId: 'other' },
+    { kind: 'submit' },
+    { cwd: '/other' },
+    { result: { type: 'land', outcome: { conflict: {} } } },
+  ]) {
+    const f = fixture()
+    landingReceipts(owner, f.storage).remember(id)
+    f.state.job = change ? { ...f.state.job, ...change } : null
+    expect(await f.recover()).toBe(false)
+    expect(f.calls).toEqual(['landingJob'])
+  }
+})
+
+test('a late receipt acknowledgement preserves newer jobs in the same checkout', async () => {
+  const f = fixture()
+  const journal = landingReceipts(owner, f.storage)
+  journal.remember(id)
+  const writing = journal.save(f.client, id, landed)
+  const next = '00000000-1111-2222-3333-555555555555'
+  landingReceipts(owner, f.storage).remember(next)
+  await writing
+  expect([...f.data.values()]).toEqual([JSON.stringify({ [next]: 4 })])
+})
+
+test('leaving a checkout during recovery keeps the result pending', async () => {
+  const f = fixture()
+  landingReceipts(owner, f.storage).remember(id)
+  const checking = f.recover()
+  f.state.active = false
+  expect(await checking).toBe(false)
+  expect(f.calls).toEqual(['landingJob'])
+  expect(f.data.size).toBe(1)
+})

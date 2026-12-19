@@ -54,6 +54,21 @@ async function flush() { for (let i = 0; i < 12; i++) await Promise.resolve(); }
 function setup() { const daemon = new Daemon(); const store = new LandingStore(daemon as unknown as WakuClient); return { daemon, store }; }
 
 describe('landing projection', () => {
+  test('records the origin ID before dispatch, never on attachment', async () => {
+    const { daemon, store } = setup();
+    const started: string[] = [];
+    const record = (id: string) => {
+      expect(daemon.starts).toBe(0);
+      started.push(id);
+    };
+    const pending = store.land('task', '/repo', 'main', 'rebase', undefined, record);
+    await flush();
+    expect(store.land('task', '/repo', 'main', 'rebase', undefined, record)).toBe(pending);
+    expect(started).toEqual(['job-1']);
+    daemon.update('finished', { type: 'land', outcome: { alreadyLanded: { base: 'main' } } });
+    await pending;
+  });
+
   test('only the admitted caller records a landed notice, once, even across duplicate observations', async () => {
     const { daemon, store } = setup();
     daemon.reuseFirst = true;
