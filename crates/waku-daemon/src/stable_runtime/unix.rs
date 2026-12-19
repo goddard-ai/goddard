@@ -515,11 +515,19 @@ pub(crate) fn start_link(
         }),
         _lifetime: Arc::new(LinkLifetime(shared.stop.clone())),
     };
-    controller
+    // A retained driver handle can outlive its route. Retire that pump
+    // explicitly so two long polls for the same session cannot compete
+    // indefinitely for the namespace's replay connection.
+    if let Some(previous) = controller
         .routes
         .lock()
         .unwrap()
-        .insert(sref.session_id, Arc::downgrade(&shared));
+        .insert(sref.session_id, Arc::downgrade(&shared))
+        .and_then(|previous| previous.upgrade())
+    {
+        previous.stop.store(true, Ordering::Release);
+        previous.configuration_changed.notify_all();
+    }
     spawn_pump(&shared, requests);
     // A prior owner may have left a delivery held behind an already
     // settled cancellation — the fenced release completes that recorded
@@ -1633,6 +1641,9 @@ fn pump_loop(shared: Arc<LinkShared>, mut requests: ReconciledRequests) {
         };
         let page = {
             let mut replay = controller.replay.lock().unwrap();
+            if shared.stop.load(Ordering::Acquire) {
+                return;
+            }
             if replay.is_none() {
                 *replay = RuntimeClient::controller(
                     &controller.root,
@@ -1654,6 +1665,9 @@ fn pump_loop(shared: Arc<LinkShared>, mut requests: ReconciledRequests) {
             }
             page
         };
+        if shared.stop.load(Ordering::Acquire) {
+            return;
+        }
         match page {
             Ok(page) => {
                 let mut last = None;
@@ -2838,7 +2852,7 @@ mod tests {
     #[test]
     fn stable_link_replays_only_unapplied_events() {
         let rig = rig(&["codex"]);
-        let (_h1, link1, rx1) = link(&rig, Uuid::new_v4(), None);
+        let (old_handle, link1, rx1) = link(&rig, Uuid::new_v4(), None);
         let sref = link1.sref();
         let driver = rig.factory.for_session(sref.session_id).unwrap();
         driver.emit(ProviderEvent::SessionLive);
@@ -2852,9 +2866,12 @@ mod tests {
             }
         };
         link1.note_applied(&marker);
+        // Leave the old driver alive across the route handoff. Its worker
+        // must stop even though dropping the link alone cannot stop it.
+        let old_stop = link1.shared.stop.clone();
         drop(link1);
 
-        // Two more events land while no daemon watches.
+        // Two more events land without another checkpoint.
         let turn = Uuid::new_v4();
         driver.emit(ProviderEvent::TurnStarted {
             turn_id: turn,
@@ -2867,6 +2884,15 @@ mod tests {
         drop(driver);
 
         let (_h2, _link2, rx2) = link(&rig, Uuid::new_v4(), None);
+        assert!(old_stop.load(Ordering::Acquire));
+        old_handle.prompt("obsolete".into());
+        assert!(
+            rig.factory
+                .for_session(sref.session_id)
+                .unwrap()
+                .dispatched()
+                .is_empty()
+        );
         // The replay page contains only the unapplied tail.
         let mut translated = Vec::new();
         let deadline = Instant::now() + Duration::from_secs(10);
