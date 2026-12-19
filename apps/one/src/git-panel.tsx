@@ -11,6 +11,7 @@ import { discardGitFile, gitDiscardTarget, type GitDiscardTarget } from './git-d
 import { GitFilePreview } from './git-file-preview'
 import type { GitFileTarget } from './git-file-content'
 import { subscribeWorkspaceInvalidation } from './workspace-invalidation'
+import { WorkspaceReview } from './workspace-review'
 
 type Snapshot = Extract<Awaited<ReturnType<WakuClient['request']>>, { type: 'workspace' }>['result']
 type GitSnapshot = Extract<Snapshot, { type: 'gitPanel' }>['snapshot']
@@ -86,8 +87,10 @@ export function GitPanel({
   const [confirmAll, setConfirmAll] = useState(false)
   const [discardTarget, setDiscardTarget] = useState<GitDiscardTarget | null>(null)
   const [fileTarget, setFileTarget] = useState<GitFileTarget | null>(null)
+  const [reviewOpen, setReviewOpen] = useState(false)
   useEffect(() => {
     if (!openFile) return
+    setReviewOpen(false)
     setFileTarget(openFile.target)
     onFileOpenConsumed?.()
   }, [openFile?.id])
@@ -517,6 +520,18 @@ export function GitPanel({
     }
   }, [client, cwd, selection, revision])
 
+  if (reviewOpen)
+    return (
+      <aside aria-label="Git" className={styles.panel}>
+        <WorkspaceReview
+          client={client}
+          cwd={cwd}
+          revision={revision}
+          onClose={() => setReviewOpen(false)}
+        />
+      </aside>
+    )
+
   if (fileTarget)
     return (
       <aside aria-label="Git" className={styles.panel}>
@@ -540,6 +555,9 @@ export function GitPanel({
     <aside aria-label="Git" className={styles.panel}>
       <div className={styles.header}>
         <strong>{snapshot?.branch ?? 'Git'}</strong>
+        <button type="button" onClick={() => setReviewOpen(true)}>
+          Review
+        </button>
         <button
           type="button"
           disabled={loading || pending}
