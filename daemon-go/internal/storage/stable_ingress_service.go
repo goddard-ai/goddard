@@ -26,6 +26,17 @@ type StableIngressRoute func(context.Context, runtimeipc.ForwardedRequest, bool)
 type stableIngressWorker struct {
 	cancel  context.CancelFunc
 	session runtimeipc.SessionRef
+	execute func(context.Context, string, string, runtimeipc.ForwardedRequest) json.RawMessage
+}
+
+// One host drain routes all of that controller's attached sessions. Each
+// attachment retains its own lifetime and executor; the service ends only
+// after the last attachment leaves or the service itself fails.
+type sharedIngressService struct {
+	cancel  context.CancelFunc
+	done    chan struct{}
+	err     error // written once before done closes
+	members int   // protected by the manager lock
 }
 
 var errIngressResourceDeferred = errors.New("resource ingress is temporarily unavailable")
@@ -94,24 +105,84 @@ func (a *ManagedStableAttachment) StartIngressService(ctx context.Context, runti
 	}
 	life, cancel := context.WithCancel(ctx)
 	worker := &stableIngressWorker{cancel: cancel, session: runtimeipc.SessionRef{SessionID: row.RuntimeSessionID, Generation: row.Generation}}
+	worker.execute = func(ctx context.Context, task, runtime string, request runtimeipc.ForwardedRequest) json.RawMessage {
+		workCtx, stop := context.WithCancel(ctx)
+		defer stop()
+		unregister := context.AfterFunc(life, stop)
+		defer unregister()
+		if life.Err() != nil {
+			stop()
+		}
+		return execute(workCtx, task, runtime, request)
+	}
+	m := a.manager
+	m.mu.Lock()
+	if m.attachments[a.taskID] != a {
+		m.mu.Unlock()
+		cancel()
+		return nil, errors.New("stable runtime attachment was replaced")
+	}
+	if m.ingressServices == nil {
+		m.ingressServices = make(map[*runtimeipc.SharedController]*sharedIngressService)
+	}
+	service := m.ingressServices[controller]
+	start := false
+	var serviceCtx context.Context
+	if service != nil {
+		select {
+		case <-service.done:
+			m.mu.Unlock()
+			cancel()
+			return nil, errors.New("runtime ingress service requires reconciliation")
+		default:
+		}
+	} else {
+		var stop context.CancelFunc
+		serviceCtx, stop = context.WithCancel(context.Background())
+		service = &sharedIngressService{cancel: stop, done: make(chan struct{})}
+		m.ingressServices[controller] = service
+		start = true
+	}
+	service.members++
 	a.ingress = worker
 	a.ingressRuntime = runtimeID
-	a.manager.mu.Lock()
-	a.manager.indexIngressLocked(a)
-	a.manager.mu.Unlock()
+	m.indexIngressLocked(a)
+	m.mu.Unlock()
 	a.freshAdmission = false
+	if start {
+		go func() {
+			service.err = RunStableIngressService(serviceCtx, controller, m.live.db, m.IngressRoute(controller, execute))
+			close(service.done)
+		}()
+	}
 	result := make(chan error, 1)
 	go func() {
-		err := RunStableIngressService(life, controller, a.manager.live.db, a.manager.IngressRoute(controller, execute))
+		var err error
+		select {
+		case <-life.Done():
+			err = life.Err()
+		case <-service.done:
+			err = service.err
+		}
+		if life.Err() != nil {
+			err = life.Err()
+		}
 		cancel()
 		a.mu.Lock()
+		m.mu.Lock()
 		if a.ingress == worker {
-			a.manager.mu.Lock()
-			a.manager.unindexIngressLocked(a)
-			a.manager.mu.Unlock()
+			m.unindexIngressLocked(a)
 			a.ingress = nil
 			a.ingressRuntime = ""
 		}
+		service.members--
+		if service.members == 0 {
+			if m.ingressServices[controller] == service {
+				delete(m.ingressServices, controller)
+			}
+			service.cancel()
+		}
+		m.mu.Unlock()
 		a.mu.Unlock()
 		result <- err
 		close(result)
@@ -139,6 +210,7 @@ func (m *StableRuntimeManager) IngressRoute(controller *runtimeipc.SharedControl
 		var selected *ManagedStableAttachment
 		var selectedRef runtimeipc.SessionRef
 		var selectedRuntime string
+		var selectedExecute func(context.Context, string, string, runtimeipc.ForwardedRequest) json.RawMessage
 		var resourceAcquire bool
 		var subject struct {
 			Type      string `json:"type"`
@@ -171,6 +243,10 @@ func (m *StableRuntimeManager) IngressRoute(controller *runtimeipc.SharedControl
 				return "", runtimeipc.SessionRef{}, nil, nil
 			}
 			runtime := candidate.ingressRuntime
+			selectedCallback := execute
+			if candidate.ingress != nil && candidate.ingress.execute != nil {
+				selectedCallback = candidate.ingress.execute
+			}
 			managedResource := candidate.resourceOwner != nil
 			candidate.mu.Unlock()
 			ref := runtimeipc.SessionRef{SessionID: row.RuntimeSessionID, Generation: row.Generation}
@@ -179,6 +255,7 @@ func (m *StableRuntimeManager) IngressRoute(controller *runtimeipc.SharedControl
 					return "", runtimeipc.SessionRef{}, nil, nil
 				}
 				selected, selectedRef, selectedRuntime = candidate, ref, runtime
+				selectedExecute = selectedCallback
 				resourceAcquire = managedResource && subjectErr == nil && subject.Type == "agentResources" && subject.Operation.Action == "acquire"
 			}
 		}
@@ -187,7 +264,7 @@ func (m *StableRuntimeManager) IngressRoute(controller *runtimeipc.SharedControl
 		}
 		task := selected.taskID
 		run := func(ctx context.Context, forwarded runtimeipc.ForwardedRequest) json.RawMessage {
-			return execute(ctx, task, selectedRuntime, forwarded)
+			return selectedExecute(ctx, task, selectedRuntime, forwarded)
 		}
 		if resourceAcquire && !replay {
 			wrapped, release, err := m.holdIngressResource(ctx, controller, task, selectedRuntime, request.RequestID, selectedRef, run)

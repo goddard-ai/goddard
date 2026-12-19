@@ -20,6 +20,7 @@ type StableRuntimeManager struct {
 	controllers          *runtimeipc.ControllerRegistry
 	attachments          map[string]*ManagedStableAttachment
 	ingressRoutes        map[runtimeipc.SessionRef]map[*ManagedStableAttachment]struct{}
+	ingressServices      map[*runtimeipc.SharedController]*sharedIngressService
 	resourceBroker       any
 	removalCleanup       func(string, string) error
 	removalCleanupReport func(error)
