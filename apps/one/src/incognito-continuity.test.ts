@@ -1,125 +1,270 @@
-import { expect, test } from "bun:test";
-import type { AgentSession, ResponsePayload, WakuClient } from "@waku/client";
-import { createIncognitoContinuity } from "./incognito-continuity";
-import { newTask } from "./new-task";
+import { expect, test } from 'bun:test'
+import type { AgentSession, ResponsePayload, WakuClient } from '@waku/client'
+import {
+  createIncognitoContinuity,
+  noteIncognitoActivity,
+} from './incognito-continuity'
+import { newTask } from './new-task'
 
-type Catalog = Extract<ResponsePayload, { type: "taskState" }>;
+type Catalog = Extract<ResponsePayload, { type: 'taskState' }>
 const task = (id: string) =>
   ({
-    ...newTask("project"),
+    ...newTask('project'),
     id,
     incognito: true,
     detail_loaded: undefined,
-    messages: [{ id: "message", content: "private" }],
-  }) as unknown as AgentSession;
+    messages: [{ id: 'message', content: 'private' }],
+  }) as unknown as AgentSession
 const catalog = (sessions: AgentSession[], project = true) =>
   ({
-    type: "taskState",
+    type: 'taskState',
     sessions,
-    projects: project ? [{ id: "project", path: "/work" }] : [],
-    defaultCwd: "",
+    projects: project ? [{ id: 'project', path: '/work' }] : [],
+    defaultCwd: '',
     projectlessRoot: null,
-  }) as unknown as Catalog;
-const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+  }) as unknown as Catalog
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
 
-test("restores a fully hydrated temporary task and its project on a fresh connection", async () => {
-  const privateTask = task("private");
-  const continuity = createIncognitoContinuity();
-  const calls: any[] = [];
+test('restores a fully hydrated temporary task and its project on a fresh connection', async () => {
+  const privateTask = task('private')
+  const continuity = createIncognitoContinuity()
+  const calls: any[] = []
   const client = {
     request: async (request: any) => {
-      calls.push(request);
-      if (request.type === "hydrateSession")
-        return { type: "session", session: privateTask };
-      if (request.type === "saveTaskState")
-        return { type: "taskStateSaved", sessions: [privateTask] };
-      if (request.type === "loadTaskState") return catalog([privateTask]);
-      throw new Error(request.type);
+      calls.push(request)
+      if (request.type === 'hydrateSession')
+        return { type: 'session', session: privateTask }
+      if (request.type === 'saveTaskState')
+        return { type: 'taskStateSaved', sessions: [privateTask] }
+      if (request.type === 'loadTaskState') return catalog([privateTask])
+      throw new Error(request.type)
     },
-  } as unknown as WakuClient;
-  await continuity.reconcile(client, catalog([privateTask]), false, () => true);
-  await tick();
+  } as unknown as WakuClient
+  await continuity.reconcile(client, catalog([privateTask]), false, () => true)
+  await tick()
   const result = await continuity.reconcile(
     client,
     catalog([], false),
     true,
     () => true,
-  );
-  expect(result.sessions[0]?.id).toBe("private");
-  const save = calls.find((call) => call.type === "saveTaskState");
-  expect(save.sessions).toEqual([privateTask]);
-  expect(save.projects).toEqual([{ id: "project", path: "/work" }]);
-  expect(save.sessionTails).toEqual([]);
-});
+  )
+  expect(result.sessions[0]?.id).toBe('private')
+  const save = calls.find((call) => call.type === 'saveTaskState')
+  expect(save.sessions).toEqual([privateTask])
+  expect(save.projects).toEqual([{ id: 'project', path: '/work' }])
+  expect(save.sessionTails).toEqual([])
+})
 
-test("ordinary catalog deletion and late hydration cannot resurrect a task", async () => {
-  const privateTask = task("private");
-  let resolve!: (reply: unknown) => void;
-  const calls: string[] = [];
+test('ordinary catalog deletion and late hydration cannot resurrect a task', async () => {
+  const privateTask = task('private')
+  let resolve!: (reply: unknown) => void
+  const calls: string[] = []
   const client = {
     request: (request: any) => {
-      calls.push(request.type);
-      if (request.type === "hydrateSession")
+      calls.push(request.type)
+      if (request.type === 'hydrateSession')
         return new Promise((done) => {
-          resolve = done;
-        });
-      throw new Error("unexpected save");
+          resolve = done
+        })
+      throw new Error('unexpected save')
     },
-  } as unknown as WakuClient;
-  const continuity = createIncognitoContinuity();
-  await continuity.reconcile(client, catalog([privateTask]), false, () => true);
-  await continuity.reconcile(client, catalog([]), false, () => true);
-  resolve({ type: "session", session: privateTask });
-  await tick();
-  await continuity.reconcile(client, catalog([]), true, () => true);
-  expect(calls).toEqual(["hydrateSession"]);
-});
+  } as unknown as WakuClient
+  const continuity = createIncognitoContinuity()
+  await continuity.reconcile(client, catalog([privateTask]), false, () => true)
+  await continuity.reconcile(client, catalog([]), false, () => true)
+  resolve({ type: 'session', session: privateTask })
+  await tick()
+  await continuity.reconcile(client, catalog([]), true, () => true)
+  expect(calls).toEqual(['hydrateSession'])
+})
 
-test("never recovers a list projection or a session belonging to another owner", async () => {
-  const continuity = createIncognitoContinuity();
-  const skeleton = { ...task("one"), detail_loaded: false };
-  const calls: string[] = [];
+test('never recovers a list projection or a session belonging to another owner', async () => {
+  const continuity = createIncognitoContinuity()
+  const skeleton = { ...task('one'), detail_loaded: false }
+  const calls: string[] = []
   const client = {
     request: async (request: any) => {
-      calls.push(request.type);
-      return { type: "session", session: skeleton };
+      calls.push(request.type)
+      return { type: 'session', session: skeleton }
     },
-  } as unknown as WakuClient;
-  await continuity.reconcile(client, catalog([skeleton]), false, () => true);
-  await tick();
-  await continuity.reconcile(client, catalog([]), true, () => true);
-  const otherOwner = createIncognitoContinuity();
-  await otherOwner.reconcile(client, catalog([]), true, () => true);
-  expect(calls).toEqual(["hydrateSession"]);
-});
+  } as unknown as WakuClient
+  await continuity.reconcile(client, catalog([skeleton]), false, () => true)
+  await tick()
+  await continuity.reconcile(client, catalog([]), true, () => true)
+  const otherOwner = createIncognitoContinuity()
+  await otherOwner.reconcile(client, catalog([]), true, () => true)
+  expect(calls).toEqual(['hydrateSession'])
+})
 
-test("a lost restore acknowledgement retains the memory snapshot for the next connection", async () => {
-  const privateTask = task("private");
-  const continuity = createIncognitoContinuity();
-  let saving = 0;
+test('a lost restore acknowledgement retains the memory snapshot for the next connection', async () => {
+  const privateTask = task('private')
+  const continuity = createIncognitoContinuity()
+  let saving = 0
   const client = {
     request: async (request: any) => {
-      if (request.type === "hydrateSession")
-        return { type: "session", session: privateTask };
-      if (request.type === "saveTaskState") {
-        if (++saving === 1) throw new Error("connection lost");
-        return { type: "taskStateSaved", sessions: [privateTask] };
+      if (request.type === 'hydrateSession')
+        return { type: 'session', session: privateTask }
+      if (request.type === 'saveTaskState') {
+        if (++saving === 1) throw new Error('connection lost')
+        return { type: 'taskStateSaved', sessions: [privateTask] }
       }
-      if (request.type === "loadTaskState") return catalog([privateTask]);
-      throw new Error(request.type);
+      if (request.type === 'loadTaskState') return catalog([privateTask])
+      throw new Error(request.type)
     },
-  } as unknown as WakuClient;
-  await continuity.reconcile(client, catalog([privateTask]), false, () => true);
-  await tick();
+  } as unknown as WakuClient
+  await continuity.reconcile(client, catalog([privateTask]), false, () => true)
+  await tick()
   await expect(
     continuity.reconcile(client, catalog([]), true, () => true),
-  ).rejects.toThrow();
+  ).rejects.toThrow()
   const recovered = await continuity.reconcile(
     client,
     catalog([]),
     true,
     () => true,
-  );
-  expect(recovered.sessions[0]?.id).toBe("private");
-  expect(saving).toBe(2);
-});
+  )
+  expect(recovered.sessions[0]?.id).toBe('private')
+  expect(saving).toBe(2)
+})
+
+test('live activity refreshes the full private snapshot once per burst and stops at disconnect', async () => {
+  const initial = task('private')
+  const updated = { ...initial, title: 'updated after streaming' }
+  const scheduled: Array<{ fire: () => void; canceled: boolean }> = []
+  const clock = {
+    schedule(fire: () => void, delay: number) {
+      expect(delay).toBe(2000)
+      const item = { fire, canceled: false }
+      scheduled.push(item)
+      return () => {
+        item.canceled = true
+      }
+    },
+  }
+  const continuity = createIncognitoContinuity(clock)
+  let source = initial
+  let hydrations = 0
+  let saved: AgentSession[] = []
+  const client = {
+    request: async (request: any) => {
+      if (request.type === 'hydrateSession') {
+        hydrations++
+        return { type: 'session', session: source }
+      }
+      if (request.type === 'saveTaskState') {
+        saved = request.sessions
+        return { type: 'taskStateSaved', sessions: saved }
+      }
+      if (request.type === 'loadTaskState') return catalog(saved)
+      throw new Error(request.type)
+    },
+  } as unknown as WakuClient
+  await continuity.reconcile(client, catalog([initial]), false, () => true)
+  await tick()
+  source = updated
+  noteIncognitoActivity(client, initial.id)
+  noteIncognitoActivity(client, initial.id)
+  noteIncognitoActivity(client, 'another-task')
+  expect(scheduled).toHaveLength(1)
+  scheduled[0]!.fire()
+  await tick()
+  expect(hydrations).toBe(2)
+  noteIncognitoActivity(client, initial.id)
+  expect(scheduled).toHaveLength(2)
+  continuity.invalidate()
+  expect(scheduled[1]!.canceled).toBe(true)
+  noteIncognitoActivity(client, initial.id)
+  expect(scheduled).toHaveLength(2)
+  await continuity.reconcile(client, catalog([]), true, () => true)
+  expect(saved[0]?.title).toBe('updated after streaming')
+  continuity.invalidate()
+})
+
+test('activity during hydration causes one later refresh and a deleted task cannot return', async () => {
+  const privateTask = task('private')
+  let resolve!: (value: unknown) => void
+  let hydrations = 0
+  const scheduled: Array<{ fire: () => void; canceled: boolean }> = []
+  const continuity = createIncognitoContinuity({
+    schedule(fire) {
+      const item = { fire, canceled: false }
+      scheduled.push(item)
+      return () => {
+        item.canceled = true
+      }
+    },
+  })
+  const client = {
+    request(request: any) {
+      if (request.type !== 'hydrateSession') throw new Error('unexpected save')
+      hydrations++
+      return new Promise((done) => {
+        resolve = done
+      })
+    },
+  } as unknown as WakuClient
+  await continuity.reconcile(client, catalog([privateTask]), false, () => true)
+  noteIncognitoActivity(client, privateTask.id)
+  scheduled[0]!.fire()
+  expect(hydrations).toBe(1)
+  resolve({ type: 'session', session: privateTask })
+  await tick()
+  expect(scheduled).toHaveLength(2)
+  scheduled[1]!.fire()
+  expect(hydrations).toBe(2)
+  await continuity.reconcile(client, catalog([]), false, () => true)
+  resolve({ type: 'session', session: privateTask })
+  await tick()
+  await continuity.reconcile(client, catalog([]), true, () => true)
+  expect(hydrations).toBe(2)
+  continuity.invalidate()
+})
+
+test('selected temporary runtime events request a fresh recovery snapshot', async () => {
+  const { createLiveRuntimeStore } = await import('./live-runtime-store')
+  const privateTask = task('private')
+  let listener!: (event: any) => void
+  let hydrations = 0
+  const callbacks: Array<() => void> = []
+  const continuity = createIncognitoContinuity({
+    schedule(callback) {
+      callbacks.push(callback)
+      return () => {}
+    },
+  })
+  const client = {
+    connected: true,
+    taskViewsAvailable: true,
+    transcriptWindowsAvailable: true,
+    runtimeEventsEnabled: true,
+    subscribe(_id: string, _runtime: string, callback: (event: any) => void) {
+      listener = callback
+      return () => {}
+    },
+    async request(command: any) {
+      if (command.type === 'hydrateSession') {
+        hydrations++
+        return { type: 'session', session: privateTask }
+      }
+      if (command.type === 'attachSession')
+        return { type: 'sessionRuntime', runtimeId: 'runtime' }
+      return { type: 'ack' }
+    },
+  } as unknown as WakuClient
+  await continuity.reconcile(client, catalog([privateTask]), false, () => true)
+  const live = createLiveRuntimeStore(() => {})
+  await live.open(client, privateTask)
+  listener({
+    sessionId: privateTask.id,
+    runtimeId: 'runtime',
+    epoch: 'epoch',
+    sequence: 1,
+    event: { kind: 'textDelta', payload: 'more' },
+  })
+  expect(callbacks).toHaveLength(1)
+  callbacks[0]!()
+  await tick()
+  expect(hydrations).toBe(2)
+  live.clear()
+  continuity.invalidate()
+})

@@ -19,6 +19,7 @@ import { createTaskObserver } from './task-observer'
 import { utf8Length } from './utf8'
 import { readActivityPatch } from './reasoning-payload'
 import { invalidateTaskWorkspace } from './workspace-invalidation'
+import { noteIncognitoActivity } from './incognito-continuity'
 
 type LiveState = {
   taskId: string | null
@@ -418,6 +419,7 @@ export function createLiveRuntimeStore(onSettled: () => void) {
 
     function handleEvent(event: SequencedEvent) {
       if (visit !== currentVisit || event.sessionId !== task.id) return
+      if (task.incognito) noteIncognitoActivity(client, task.id)
       if (event.event.kind === 'taskViewSnapshot') {
         handoff?.stop()
         state$.loadingEarlier = false
