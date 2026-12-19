@@ -1,0 +1,168 @@
+import { paneLimit, type PaneTree } from './terminal-panes'
+import type { DetachedTerminalReason } from './terminal-ownership'
+import type { TerminalShellState } from './terminal-shell-state'
+
+export type DesktopTerminal = {
+  id: string
+  cwd: string
+  title: string
+  error: string | null
+  exited: boolean
+  shell: TerminalShellState
+  owner?: string
+  pinned?: boolean
+  customTitle?: string
+  launchDirectory?: string
+  detached?: DetachedTerminalReason
+  resume?: boolean
+}
+type Layout = {
+  terminals: DesktopTerminal[]
+  groups: PaneTree[]
+  selected: string | null
+  expanded: boolean
+}
+type Owner = { id: string; incognito?: boolean | null }
+const validId = (id: unknown): id is string =>
+  typeof id === 'string' &&
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)
+const directory = (path: unknown): path is string =>
+  typeof path === 'string' && path.startsWith('/') && !path.includes('\0')
+const key = (scope: string) => 'goddard.one.terminal-layout.v1:' + encodeURIComponent(scope)
+
+function repair(groups: unknown, items: DesktopTerminal[]) {
+  const records = new Map(items.map((item) => [item.id, item]))
+  const used = new Set<string>()
+  const result: PaneTree[] = []
+  if (!Array.isArray(groups)) return result
+  for (const group of groups) {
+    const members = new Set<string>()
+    let invalid = false
+    let anchor: DesktopTerminal | undefined
+    function read(node: unknown, depth: number): PaneTree | null {
+      if (depth >= paneLimit) {
+        invalid = true
+        return null
+      }
+      if (typeof node === 'string') {
+        const item = records.get(node)
+        if (!item) return null
+        anchor ??= item
+        if (
+          used.has(node) ||
+          members.has(node) ||
+          members.size >= paneLimit ||
+          anchor.owner !== item.owner ||
+          anchor.cwd !== item.cwd
+        ) {
+          invalid = true
+          return null
+        }
+        members.add(node)
+        return node
+      }
+      if (
+        !node ||
+        typeof node !== 'object' ||
+        !('first' in node) ||
+        !('second' in node) ||
+        !('down' in node) ||
+        typeof node.down !== 'boolean'
+      ) {
+        invalid = true
+        return null
+      }
+      const first = read(node.first, depth + 1)
+      const second = read(node.second, depth + 1)
+      return first && second ? { first, second, down: node.down } : (first ?? second)
+    }
+    const tree = read(group, 0)
+    if (invalid || !tree || typeof tree === 'string') continue
+    for (const id of members) used.add(id)
+    result.push(tree)
+  }
+  return result
+}
+
+export function encodeTerminalLayout(layout: Layout, sessions: readonly Owner[]) {
+  const owners = new Set(sessions.filter((item) => !item.incognito).map((item) => item.id))
+  const live = layout.terminals.filter(
+    (item) => !item.exited && (!item.owner || owners.has(item.owner)),
+  )
+  const terminals = live.map(({ id, cwd, owner, pinned, customTitle, shell, detached }) => ({
+    id,
+    cwd,
+    owner,
+    pinned,
+    customTitle,
+    directory: shell.workingDirectory,
+    detached,
+  }))
+  const selected = live.some((item) => item.id === layout.selected) ? layout.selected : null
+  return {
+    ids: new Set(live.map((item) => item.id)),
+    value: JSON.stringify({
+      terminals,
+      groups: repair(layout.groups, live),
+      selected,
+      expanded: layout.expanded,
+    }),
+  }
+}
+
+export function readTerminalLayout(
+  storage: Storage,
+  scope: string,
+  sessions: readonly Owner[],
+  closing: (id: string) => boolean,
+): Layout {
+  const raw = storage.getItem(key(scope))
+  const data = raw === null ? { terminals: [] } : JSON.parse(raw)
+  if (!Array.isArray(data?.terminals)) throw new Error('Invalid terminal layout')
+  const owners = new Set(sessions.filter((item) => !item.incognito).map((item) => item.id))
+  const terminals: DesktopTerminal[] = []
+  const seen = new Set<string>()
+  for (const item of data.terminals) {
+    if (!validId(item?.id) || !directory(item.cwd) || seen.has(item.id) || closing(item.id))
+      continue
+    if (item.owner !== undefined && (!item.owner || !owners.has(item.owner))) continue
+    seen.add(item.id)
+    terminals.push({
+      id: item.id,
+      cwd: item.cwd,
+      owner: item.owner,
+      pinned: item.pinned === true,
+      customTitle: typeof item.customTitle === 'string' ? item.customTitle : undefined,
+      detached:
+        item.detached === 'workspace-changed' || item.detached === 'task-removed'
+          ? item.detached
+          : undefined,
+      title: 'Terminal',
+      error: null,
+      exited: false,
+      resume: true,
+      shell: {
+        workingDirectory: directory(item.directory) ? item.directory : item.cwd,
+        running: false,
+        lastExit: null,
+      },
+    })
+  }
+  return {
+    terminals,
+    groups: repair(data.groups, terminals),
+    selected: seen.has(data.selected) ? data.selected : null,
+    expanded: data.expanded === true,
+  }
+}
+
+export function writeTerminalLayout(
+  storage: Storage,
+  scope: string,
+  layout: Layout,
+  sessions: readonly Owner[],
+) {
+  const { ids, value } = encodeTerminalLayout(layout, sessions)
+  if (storage.getItem(key(scope)) !== value) storage.setItem(key(scope), value)
+  return ids
+}

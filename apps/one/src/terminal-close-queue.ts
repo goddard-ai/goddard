@@ -3,6 +3,7 @@ import type { WakuClient } from '@waku/client'
 /** Retries explicit terminal closes after a connection returns. */
 export function createTerminalCloseQueue() {
   const pending = new Set<string>()
+  const restoredCloses = new Set<string>()
   const held = new Set<string>()
   const inFlight = new Set<string>()
   let client: WakuClient | null = null
@@ -46,6 +47,7 @@ export function createTerminalCloseQueue() {
   }
 
   return {
+    isPending: (id: string) => pending.has(id) || restoredCloses.has(id),
     restore(source: Storage | null, scope: string) {
       if (disposed || restored) return
       restored = true
@@ -66,6 +68,8 @@ export function createTerminalCloseQueue() {
       } catch {
         storage = null
       }
+      // Acknowledgements may arrive before the task catalog and layout.
+      for (const id of pending) restoredCloses.add(id)
       flush()
     },
     stage(id: string): boolean {

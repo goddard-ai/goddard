@@ -1,3 +1,4 @@
+import { readTerminalLayout, writeTerminalLayout, type DesktopTerminal } from './terminal-layout'
 import { TerminalPaneMenu } from './terminal-pane-menu'
 import { paneFrames, paneGroup, paneIds, paneLimit, removePane, splitPane, type PaneTree } from './terminal-panes'
 import { TerminalCardHeader } from './terminal-card-header'
@@ -24,7 +25,7 @@ import { AlertDialog, ContextMenu, Input } from 'one/ui'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSnapshot } from 'onyxia/valtio'
 import { createTranscriptStore } from './transcript-store'
-import { applyTerminalShellEvent, type TerminalShellState } from './terminal-shell-state'
+import { applyTerminalShellEvent } from './terminal-shell-state'
 import { TerminalSidebarRow } from './terminal-sidebar-row'
 import { confirmedTerminalRow, terminalRows, withoutTerminal } from './terminal-sidebar'
 import { createDaemonConnection } from './daemon-connection'
@@ -90,7 +91,7 @@ import { ModelOptions } from './model-options'
 import { TranscriptView } from './transcript-view'
 import type { TerminalActions } from './terminal-checkout'
 import { TerminalView } from './terminal-view.macos'
-import { reconcileTerminalOwnership, type DetachedTerminalReason } from './terminal-ownership'
+import { reconcileTerminalOwnership } from './terminal-ownership'
 import { createTerminalCloseQueue } from './terminal-close-queue'
 import { terminalHome } from './terminal-home'
 import { forkResponse } from './response-fork'
@@ -499,21 +500,9 @@ export default function Home() {
   const forkingTasks = useRef(new Set<string>())
   const [forkingTaskIds, setForkingTaskIds] = useState<Set<string>>(() => new Set())
   const [forkNotices, setForkNotices] = useState<Record<string, string>>({})
-  const [terminals, setTerminals] = useState<
-    Array<{
-      id: string
-      cwd: string
-      title: string
-      error: string | null
-      exited: boolean
-      shell: TerminalShellState
-      owner?: string
-      pinned?: boolean
-      customTitle?: string
-      launchDirectory?: string
-      detached?: DetachedTerminalReason
-    }>
-  >([])
+  const [terminals, setTerminals] = useState<DesktopTerminal[]>([])
+  const retainedTerminals = useRef(new Set<string>())
+  const [terminalStorage, setTerminalStorage] = useState<Storage | null | undefined>(undefined)
   const [terminalsExpanded, setTerminalsExpanded] = useState(false)
   const [terminalToClose, setTerminalToClose] = useState<string[] | null>(null)
   const [cardHeight, setCardHeight] = useState(() =>
@@ -990,6 +979,38 @@ export default function Home() {
     void transcript$.open(connectedClient, selectedTaskId, activeLanding?.messageId)
     return () => transcript$.clear()
   }, [connectedClient, selectedTaskId, phase, transcript$, draftTask?.id, activeLanding?.key])
+
+  useEffect(() => {
+    if (terminalStorage !== undefined || !taskState || !connectedClient) return
+    try {
+      const storage = globalThis.localStorage
+      const saved = readTerminalLayout(storage, terminalCloseScope, taskState.sessions, terminalCloseQueue.isPending)
+      if (saved.terminals.length) {
+        retainedTerminals.current = new Set(saved.terminals.map((item) => item.id))
+        setTerminals((current) => [...saved.terminals, ...current])
+        setPaneGroups((current) => [...saved.groups, ...current])
+        if (!terminals.length) {
+          setSelectedTerminalId(saved.selected)
+          setTerminalsExpanded(saved.expanded)
+        }
+      }
+      setTerminalStorage(storage)
+    } catch {
+      setTerminalStorage(null)
+      setWorkspaceError('Could not restore the saved terminal layout.')
+    }
+  }, [terminalStorage, taskState, connectedClient, terminalCloseQueue, terminals.length])
+
+  useEffect(() => {
+    if (!terminalStorage || !taskState || !connectedClient) return
+    try {
+      retainedTerminals.current = writeTerminalLayout(terminalStorage, terminalCloseScope, {
+        terminals, groups: paneGroups, selected: selectedTerminalId, expanded: terminalsExpanded,
+      }, taskState.sessions)
+    } catch {
+      setWorkspaceError('Could not save the terminal layout.')
+    }
+  }, [terminalStorage, taskState, connectedClient, terminals, paneGroups, selectedTerminalId, terminalsExpanded])
 
   const projects = taskState?.projects ?? []
   useEffect(() => {
@@ -3164,6 +3185,9 @@ export default function Home() {
                   id={terminal.id}
                   owner={terminal.owner}
                   cwd={terminal.launchDirectory ?? terminal.cwd}
+                  resume={!!terminal.resume}
+                  retain={() => retainedTerminals.current.has(terminal.id) &&
+                    !terminalCloseIntents.current.has(terminal.id)}
                   focusPane={terminal.id === (zoomed ?? (paneFocus && frames.has(paneFocus) ? paneFocus : surfaceId))}
                   active={terminalIsVisible(terminal)}
                   docked={!selectedTerminalId && terminalIsVisible(terminal)}

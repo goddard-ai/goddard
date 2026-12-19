@@ -178,6 +178,9 @@ export class TerminalSession {
       } finally {
         await this.closeRemote()
       }
+    } else if (this.resume) {
+      // A restored PTY already exists before its web view reports ready.
+      await this.closeRemote()
     }
   }
 

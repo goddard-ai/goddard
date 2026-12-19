@@ -20,6 +20,8 @@ export function TerminalView({
   cwd,
   active,
   focusPane,
+  resume,
+  retain,
   docked,
   running,
   escapeDeadline,
@@ -40,6 +42,8 @@ export function TerminalView({
   cwd: string
   active: boolean
   focusPane: boolean
+  resume: boolean
+  retain: () => boolean
   docked: boolean
   running: boolean
   escapeDeadline: number
@@ -68,7 +72,7 @@ export function TerminalView({
       .catch(() => callbacks.current.onError('Could not search the terminal.'))
   }
   const currentBridge = useRef<TerminalBridge | null>(null)
-  const started = useRef(false)
+  const started = useRef(resume)
   const latestClient = useRef(client)
   latestClient.current = client
   const callbacks = useRef({
@@ -273,7 +277,7 @@ export function TerminalView({
       currentBridge.current = null
       disposed = true
       if (controller) void controller.removeScriptMessageHandlerForName('terminal').catch(() => {})
-      if (bridge && latestClient.current !== client) {
+      if (bridge && (latestClient.current !== client || retain())) {
         bridge.detach()
         return
       }
@@ -282,7 +286,7 @@ export function TerminalView({
           () => callbacks.current.onDisposed(true),
           () => callbacks.current.onDisposed(false),
         )
-      else callbacks.current.onDisposed(true)
+      else callbacks.current.onDisposed(!started.current)
     }
   }, [client, id, owner, cwd])
 
