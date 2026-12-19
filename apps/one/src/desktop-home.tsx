@@ -41,7 +41,9 @@ import { applyTerminalShellEvent, successfulTerminalCompletion } from './termina
 import { TerminalSidebarRow } from './terminal-sidebar-row'
 import { confirmedTerminalRow, terminalRows, withoutTerminal } from './terminal-sidebar'
 import { createDaemonConnection } from './daemon-connection'
-import { createIncognitoContinuity, stopIncognitoRecovery } from './incognito-continuity'
+import { createIncognitoContinuity } from './incognito-continuity'
+import { stopTaskRecovery } from './recovery-stop'
+import { createLostRuntimeRecovery } from './lost-runtime-recovery'
 import { daemonTreeScope, externalDaemonConfig } from './daemon-config'
 import { useRemoteTreeScope } from './workspace-tree-persistence'
 import { useForkRecovery } from './use-fork-recovery'
@@ -601,6 +603,7 @@ function DesktopWorkspace() {
   const positions = useRef(new Map<string, TranscriptPosition>())
   const refreshWorkspace = useRef<(() => void) | null>(null)
   const continuity = useRef(createIncognitoContinuity()).current
+  const lostRuntimeRecovery = useRef(createLostRuntimeRecovery()).current
   const selectedTaskRef = useRef<AgentSession | undefined>(undefined)
   const connectedClientRef = useRef<WakuClient | null>(null)
   connectedClientRef.current = connectedClient
@@ -814,6 +817,7 @@ function DesktopWorkspace() {
       stabilityTimer = undefined
       connectionGeneration++
       continuity.disconnect()
+      lostRuntimeRecovery.disconnect()
       latestRefresh++
       unsubscribeTaskState?.()
       unsubscribeTaskState = undefined
@@ -880,9 +884,19 @@ function DesktopWorkspace() {
                   () => current() && client.connected,
                 )
                 if (current() && requestNumber === latestRefresh) {
+                  const firstCatalog = fresh
                   fresh = false
                   setTaskState(next)
                   setWorkspaceError(null)
+                  lostRuntimeRecovery.observe(
+                    client,
+                    next,
+                    firstCatalog,
+                    () => current() && client.connected,
+                    () => {
+                      if (current() && client.connected) void refresh()
+                    },
+                  )
                 }
               } catch (cause) {
                 if (current() && requestNumber === latestRefresh)
@@ -935,6 +949,7 @@ function DesktopWorkspace() {
               stabilityTimer = undefined
               latestRefresh++
               continuity.disconnect()
+              lostRuntimeRecovery.disconnect()
               setConnectedClient(null)
             }
           },
@@ -953,6 +968,7 @@ function DesktopWorkspace() {
     return () => {
       active = false
       continuity.disconnect()
+      lostRuntimeRecovery.disconnect()
       if (recoveryTimer !== undefined) clearTimeout(recoveryTimer)
       if (stabilityTimer !== undefined) clearTimeout(stabilityTimer)
       refreshWorkspace.current = null
@@ -4523,7 +4539,7 @@ function DesktopWorkspace() {
             }}
             stop={async (task) => {
               if (!connectedClient) throw new Error('The daemon is disconnected.')
-              const stoppingRecovery = task.incognito && stopIncognitoRecovery(connectedClient, task.id)
+              const stoppingRecovery = stopTaskRecovery(connectedClient, task.id)
               const attached = await connectedClient.request({ type: 'attachSession' }, task.id)
               if (attached.type === 'sessionRuntime' && !attached.runtimeId && stoppingRecovery) {
                 refreshWorkspace.current?.()

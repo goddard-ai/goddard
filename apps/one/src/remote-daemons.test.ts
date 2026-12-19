@@ -464,3 +464,24 @@ test('reconnect restores private tasks only to the same remote host identity', a
   expect(saves).toEqual(['original'])
   await store.stop()
 })
+
+test('a fresh remote catalog checks a busy ordinary task on its owning connection', async () => {
+  const { newTask } = await import('./new-task')
+  const running = { ...newTask('project'), id: 'task', status: 'working' as const }
+  const calls: string[] = []
+  const client = { request: async (command: any, sessionId?: string) => {
+    calls.push(`${command.type}:${sessionId}`)
+    if (command.type === 'attachSession') return { type: 'sessionRuntime', runtimeId: 'live' }
+    throw new Error(command.type)
+  } } as unknown as WakuClient
+  const store = createRemoteDaemons(async () => ({
+    client, close: () => {},
+    load: async () => ({ ...catalog('project'), sessions: [running] }),
+    subscribe: () => () => {},
+  }))
+  store.setHosts([host('original')])
+  await store.connect(id)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(calls).toEqual(['attachSession:task'])
+  await store.stop()
+})

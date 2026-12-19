@@ -7,7 +7,7 @@ import type { AnnotationSubmission } from './annotation-submission'
 import { commandPresentation, resolveAnnotatedCommand } from './command-submission'
 import { sendRemotePrompt } from './send-prompt'
 import { remoteQueueJournal } from './remote-queue-journal'
-import { stopIncognitoRecovery } from './incognito-continuity'
+import { stopTaskRecovery } from './recovery-stop'
 
 const stores = new WeakMap<object, ReturnType<typeof createComposerDraftStore>>()
 
@@ -41,7 +41,7 @@ export function remoteComposerActions(
       return files
     },
     async stop(task: AgentSession) {
-      const stoppingRecovery = task.incognito && stopIncognitoRecovery(active(), task.id)
+      const stoppingRecovery = stopTaskRecovery(active(), task.id)
       const attached = await active().request({ type: 'attachSession' }, task.id)
       if (attached.type === 'sessionRuntime' && !attached.runtimeId && stoppingRecovery) {
         if (current()) refresh()

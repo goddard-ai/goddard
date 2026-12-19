@@ -1,0 +1,1 @@
+- In the One desktop preview, saved tasks can resume after their daemon restarts while the app stays open.

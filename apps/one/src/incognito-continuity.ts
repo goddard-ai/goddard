@@ -5,6 +5,7 @@ import type {
   WakuClient,
 } from '@waku/client'
 import { resumeLostTask } from './resume-lost-task'
+import { registerRecoveryStop } from './recovery-stop'
 
 type Catalog = Extract<ResponsePayload, { type: 'taskState' }>
 type Clock = { schedule(callback: () => void, delay: number): () => void }
@@ -21,23 +22,9 @@ const activityListeners = new WeakMap<
   WakuClient,
   Set<(taskId: string) => void>
 >()
-const stopListeners = new WeakMap<
-  WakuClient,
-  Set<(taskId: string) => boolean>
->()
 export function noteIncognitoActivity(client: WakuClient, taskId: string) {
   for (const listener of activityListeners.get(client) ?? []) listener(taskId)
 }
-export function stopIncognitoRecovery(
-  client: WakuClient,
-  taskId: string,
-): boolean {
-  let stopped = false
-  for (const listener of stopListeners.get(client) ?? [])
-    stopped = listener(taskId) || stopped
-  return stopped
-}
-
 /** Memory-only recovery for private tasks belonging to one daemon identity. */
 export function createIncognitoContinuity(clock: Clock = defaultClock) {
   const snapshots = new Map<string, AgentSession>()
@@ -74,18 +61,9 @@ export function createIncognitoContinuity(clock: Clock = defaultClock) {
       stoppedTurns.set(id, recovery.turnId)
       return true
     }
-    let listeners = stopListeners.get(client)
-    if (!listeners) {
-      listeners = new Set()
-      stopListeners.set(client, listeners)
-    }
-    listeners.add(listener)
     stopBinding = {
       client,
-      unbind: () => {
-        listeners.delete(listener)
-        if (!listeners.size) stopListeners.delete(client)
-      },
+      unbind: registerRecoveryStop(client, listener),
     }
   }
 

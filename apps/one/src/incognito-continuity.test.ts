@@ -3,8 +3,8 @@ import type { AgentSession, ResponsePayload, WakuClient } from '@waku/client'
 import {
   createIncognitoContinuity,
   noteIncognitoActivity,
-  stopIncognitoRecovery,
 } from './incognito-continuity'
+import { stopTaskRecovery } from './recovery-stop'
 import { newTask } from './new-task'
 
 type Catalog = Extract<ResponsePayload, { type: 'taskState' }>
@@ -849,7 +849,7 @@ test('Stop during capability negotiation suppresses automatic continuation', asy
   await continuity.reconcile(client, catalog([running]), false, () => true)
   await tick()
   await continuity.reconcile(client, catalog([]), true, () => true)
-  expect(stopIncognitoRecovery(client, 'private')).toBe(true)
+  expect(stopTaskRecovery(client, 'private')).toBe(true)
   finish({ type: 'ack' })
   await tick()
   expect(
@@ -924,7 +924,7 @@ test('Stop while provider startup is pending prevents the continuation prompt', 
   await continuity.reconcile(client, catalog([]), true, () => true)
   await tick()
   expect(calls).toContain('startIfAbsent')
-  expect(stopIncognitoRecovery(client, 'private')).toBe(true)
+  expect(stopTaskRecovery(client, 'private')).toBe(true)
   finishStart({ type: 'started' })
   await tick()
   expect(calls).not.toContain('resumeLostTurnPrompt')

@@ -3,6 +3,7 @@ import { WakuClient, type ResponsePayload } from '@waku/client'
 import { proxy, readonly } from 'onyxia/valtio'
 import type { RemoteHost } from './remote-hosts'
 import { createIncognitoContinuity } from './incognito-continuity'
+import { createLostRuntimeRecovery } from './lost-runtime-recovery'
 
 type Catalog = Extract<ResponsePayload, { type: 'taskState' }>
 type Link = {
@@ -29,6 +30,7 @@ type Entry = {
   host: RemoteHost
   identity: object
   continuity: ReturnType<typeof createIncognitoContinuity>
+  lostRuntimeRecovery: ReturnType<typeof createLostRuntimeRecovery>
   fresh: boolean
   generation: number
   link?: Link
@@ -141,6 +143,7 @@ export function createRemoteDaemons(
 
   function retire(entry: Entry): Promise<void> {
     entry.continuity.disconnect()
+    entry.lostRuntimeRecovery.disconnect()
     const pending = entry.connecting
     const link = entry.link
     entry.generation++
@@ -191,6 +194,7 @@ export function createRemoteDaemons(
           saveCatalog: cache?.save,
           identity: {},
           continuity: createIncognitoContinuity(),
+          lostRuntimeRecovery: createLostRuntimeRecovery(),
           fresh: true,
           generation: (existing?.generation ?? 0) + 1,
           pending: false,
@@ -232,13 +236,17 @@ export function createRemoteDaemons(
         let catalog = await link.load()
         if (stopped || entries.get(id) !== entry || entry.generation !== generation || !entry.link)
           return
+        const firstCatalog = entry.fresh
         catalog = await entry.continuity.reconcile(
           link.client,
           catalog,
           entry.fresh,
-          () => !stopped && entries.get(id) === entry && entry.generation === generation && entry.link === link,
+          () =>
+            !stopped && entries.get(id) === entry && entry.generation === generation && entry.link === link,
           () => {
-            if (!stopped && entries.get(id) === entry && entry.generation === generation && entry.link === link)
+            if (
+              !stopped && entries.get(id) === entry && entry.generation === generation && entry.link === link
+            )
               void refresh(id, entry, generation)
           },
           () => !stopped && entries.get(id) === entry && entry.generation === generation && entry.link === link,
@@ -250,6 +258,16 @@ export function createRemoteDaemons(
         entry.fresh = false
         entry.verified = true
         state$.hosts[id]!.catalog = catalog
+        entry.lostRuntimeRecovery.observe(
+          link.client,
+          catalog,
+          firstCatalog,
+          () => !stopped && entries.get(id) === entry && entry.generation === generation && entry.link === link,
+          () => {
+            if (!stopped && entries.get(id) === entry && entry.generation === generation && entry.link === link)
+              void refresh(id, entry, generation)
+          },
+        )
         // Cache failures must never take a live workspace offline.
         try {
           entry.saveCatalog?.(catalog)

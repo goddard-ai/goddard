@@ -1,0 +1,320 @@
+import { expect, test } from 'bun:test'
+import type { AgentSession, ResponsePayload, WakuClient } from '@waku/client'
+import { createLostRuntimeRecovery } from './lost-runtime-recovery'
+import { stopTaskRecovery } from './recovery-stop'
+import { newTask } from './new-task'
+
+type Catalog = Extract<ResponsePayload, { type: 'taskState' }>
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
+function setup() {
+  const running = {
+    ...newTask('project'),
+    id: 'task',
+    status: 'working' as const,
+    provider_cursor: { provider: 'codex', threadId: 'thread' },
+    turns: [{ id: 'turn', status: 'running', provider_turn_started: true }],
+  } as unknown as AgentSession
+  const settled = {
+    ...running,
+    status: 'idle' as const,
+    turns: [
+      {
+        ...running.turns[0]!,
+        status: 'interrupted' as const,
+        interruption: 'daemon' as const,
+      },
+    ],
+  }
+  const catalog = (session = running) =>
+    ({
+      type: 'taskState',
+      projects: [{ id: 'project', path: '/repo' }],
+      sessions: [session],
+      defaultCwd: '',
+      projectlessRoot: null,
+    }) as unknown as Catalog
+  const state = {
+    session: running,
+    current: true,
+    runtimeAt: 0,
+    attachCount: 0,
+    failSettle: false,
+    losePrompt: false,
+    deferredAttach: false,
+    supportsRecovery: true,
+  }
+  const calls: any[] = []
+  let finishAttach!: (response: unknown) => void
+  const client = {
+    connected: true,
+    async request(command: any, sessionId?: string, runtimeId?: string) {
+      calls.push({ command, sessionId, runtimeId })
+      switch (command.type) {
+        case 'attachSession':
+          state.attachCount++
+          if (state.deferredAttach)
+            return await new Promise((resolve) => {
+              finishAttach = resolve
+            })
+          return {
+            type: 'sessionRuntime',
+            runtimeId:
+              state.runtimeAt && state.attachCount >= state.runtimeAt
+                ? 'existing'
+                : null,
+          }
+        case 'hydrateSession':
+          return { type: 'session', session: state.session }
+        case 'checkLostTurnRecovery':
+          if (!state.supportsRecovery) throw new Error('unsupported')
+          return { type: 'ack' }
+        case 'settleLostTurn':
+          if (state.failSettle) throw new Error('changed')
+          state.session = settled
+          return { type: 'session', session: settled }
+        case 'loadTaskState':
+          return catalog(state.session)
+        case 'getSettings':
+          return {
+            type: 'settings',
+            settings: { provider_binary_overrides: {} },
+          }
+        case 'probeProvider':
+          return {
+            type: 'providerProbe',
+            probe: { installed: true, path: '/provider' },
+          }
+        case 'startIfAbsent':
+          return { type: 'started' }
+        case 'resumeLostTurnPrompt':
+          if (state.losePrompt) throw new Error('lost acknowledgement')
+          return { type: 'ack' }
+        default:
+          throw new Error(command.type)
+      }
+    },
+  } as unknown as WakuClient
+  const recovery = createLostRuntimeRecovery(async () => {})
+  let changes = 0
+  const observe = (fresh = true) =>
+    recovery.observe(
+      client,
+      catalog(),
+      fresh,
+      () => state.current,
+      () => {
+        changes++
+      },
+    )
+  return {
+    running,
+    settled,
+    catalog,
+    state,
+    calls,
+    client,
+    recovery,
+    observe,
+    changes: () => changes,
+    finish: (response: unknown) => finishAttach(response),
+  }
+}
+
+test('a confirmed ordinary task resumes only after four missing runtime observations', async () => {
+  const f = setup()
+  f.observe()
+  await tick()
+  expect(f.state.attachCount).toBe(4)
+  const settle = f.calls.find((call) => call.command.type === 'settleLostTurn')!
+  expect(settle.command).toMatchObject({ turnId: 'turn', resumePlanned: true })
+  expect(
+    f.calls.filter((call) => call.command.type === 'startIfAbsent'),
+  ).toHaveLength(1)
+  expect(
+    f.calls.filter((call) => call.command.type === 'resumeLostTurnPrompt'),
+  ).toHaveLength(1)
+  expect(f.changes()).toBe(1)
+  f.recovery.disconnect()
+})
+
+test('an existing or newly appearing runtime is never settled', async () => {
+  for (const runtimeAt of [1, 2, 4]) {
+    const f = setup()
+    f.state.runtimeAt = runtimeAt
+    f.observe()
+    await tick()
+    expect(f.state.attachCount).toBe(runtimeAt)
+    expect(f.calls.some((call) => call.command.type === 'settleLostTurn')).toBe(
+      false,
+    )
+    f.recovery.disconnect()
+  }
+})
+
+test('nonfresh updates and stale or unconfirmed tasks do not trigger continuation', async () => {
+  const ordinary = setup()
+  ordinary.observe(false)
+  await tick()
+  expect(ordinary.calls).toHaveLength(0)
+  ordinary.recovery.disconnect()
+  const changed = setup()
+  changed.state.failSettle = true
+  changed.observe()
+  await tick()
+  expect(
+    changed.calls.some((call) => call.command.type === 'startIfAbsent'),
+  ).toBe(false)
+  changed.recovery.disconnect()
+  const unconfirmed = setup()
+  unconfirmed.state.session = {
+    ...unconfirmed.running,
+    turns: [{ ...unconfirmed.running.turns[0]!, provider_turn_started: false }],
+  }
+  unconfirmed.observe()
+  await tick()
+  expect(
+    unconfirmed.calls.find((call) => call.command.type === 'settleLostTurn')
+      .command.resumePlanned,
+  ).toBeUndefined()
+  expect(
+    unconfirmed.calls.some((call) => call.command.type === 'startIfAbsent'),
+  ).toBe(false)
+  unconfirmed.recovery.disconnect()
+})
+
+test('Stop before attachment settles the turn without automatically continuing it', async () => {
+  const f = setup()
+  f.state.deferredAttach = true
+  f.observe()
+  expect(stopTaskRecovery(f.client, 'task')).toBe(true)
+  f.state.deferredAttach = false
+  f.finish({ type: 'sessionRuntime', runtimeId: null })
+  await tick()
+  expect(
+    f.calls.find((call) => call.command.type === 'settleLostTurn').command
+      .resumePlanned,
+  ).toBeUndefined()
+  expect(f.calls.some((call) => call.command.type === 'startIfAbsent')).toBe(
+    false,
+  )
+  f.recovery.disconnect()
+})
+
+test('a retired connection cannot settle a late attachment or replay an uncertain prompt', async () => {
+  const stale = setup()
+  stale.state.deferredAttach = true
+  stale.observe()
+  stale.recovery.disconnect()
+  stale.finish({ type: 'sessionRuntime', runtimeId: null })
+  await tick()
+  expect(
+    stale.calls.some((call) => call.command.type === 'settleLostTurn'),
+  ).toBe(false)
+  const uncertain = setup()
+  uncertain.state.losePrompt = true
+  uncertain.observe()
+  await tick()
+  expect(
+    uncertain.calls.filter(
+      (call) => call.command.type === 'resumeLostTurnPrompt',
+    ),
+  ).toHaveLength(1)
+  expect(uncertain.changes()).toBe(1)
+  uncertain.recovery.disconnect()
+})
+
+test('remote composer Stop fences ordinary recovery before a runtime attaches', async () => {
+  const { remoteComposerActions } = await import('./remote-composer')
+  const f = setup()
+  f.state.deferredAttach = true
+  f.observe()
+  f.state.deferredAttach = false
+  let refreshes = 0
+  const actions = remoteComposerActions(
+    f.client,
+    () => true,
+    async () => {},
+    () => {
+      refreshes++
+    },
+    async () => [],
+  )
+  await actions.stop(f.running)
+  f.finish({ type: 'sessionRuntime', runtimeId: null })
+  await tick()
+  expect(refreshes).toBe(1)
+  expect(
+    f.calls.find((call) => call.command.type === 'settleLostTurn').command
+      .resumePlanned,
+  ).toBeUndefined()
+  expect(
+    f.calls.some((call) => call.command.type === 'resumeLostTurnPrompt'),
+  ).toBe(false)
+  f.recovery.disconnect()
+})
+
+test('older daemons settle without attempting an unsupported continuation', async () => {
+  const f = setup()
+  f.state.supportsRecovery = false
+  f.observe()
+  await tick()
+  expect(
+    f.calls.find((call) => call.command.type === 'settleLostTurn').command
+      .resumePlanned,
+  ).toBeUndefined()
+  expect(f.calls.some((call) => call.command.type === 'startIfAbsent')).toBe(
+    false,
+  )
+  f.recovery.disconnect()
+})
+
+test('repeated daemon loss stops automatic continuation after three attempts', async () => {
+  const f = setup()
+  for (let attempt = 0; attempt < 4; attempt++) {
+    f.state.session = f.running
+    f.state.attachCount = 0
+    f.observe()
+    await tick()
+    f.recovery.disconnect()
+  }
+  expect(
+    f.calls.filter((call) => call.command.type === 'startIfAbsent'),
+  ).toHaveLength(3)
+  expect(
+    f.calls
+      .filter((call) => call.command.type === 'settleLostTurn')
+      .map((call) => Boolean(call.command.resumePlanned)),
+  ).toEqual([true, true, true, false])
+})
+
+test('a completed turn resets the consecutive recovery budget', async () => {
+  const f = setup()
+  for (let attempt = 0; attempt < 3; attempt++) {
+    f.state.session = f.running
+    f.state.attachCount = 0
+    f.observe()
+    await tick()
+    f.recovery.disconnect()
+  }
+  const completed = {
+    ...f.settled,
+    turns: [{ ...f.settled.turns[0]!, status: 'completed' as const }],
+  }
+  f.state.session = completed
+  f.recovery.observe(
+    f.client,
+    f.catalog(completed),
+    false,
+    () => true,
+    () => {},
+  )
+  await tick()
+  f.state.session = f.running
+  f.state.attachCount = 0
+  f.observe()
+  await tick()
+  expect(
+    f.calls.filter((call) => call.command.type === 'startIfAbsent'),
+  ).toHaveLength(4)
+  f.recovery.disconnect()
+})

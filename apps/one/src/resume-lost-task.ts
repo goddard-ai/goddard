@@ -21,7 +21,7 @@ export function resumeLostTask(
       const expectedTurn = settled.turns.at(-1)
       const turn = task.turns.at(-1)
       if (
-        !task.incognito ||
+        Boolean(task.incognito) !== Boolean(settled.incognito) ||
         task.id !== settled.id ||
         task.status !== 'idle' ||
         task.archived_at != null ||
