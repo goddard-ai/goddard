@@ -1,4 +1,5 @@
 import { Bundle, FileHandle, FileManager, Pipe, Process, ProcessInfo } from 'one/macos/Foundation'
+import { managedDaemonEnvironment } from './managed-daemon-environment'
 import { ManagedDaemonHostError, type ManagedDaemonHost } from './managed-daemon'
 
 type Settings = Awaited<ReturnType<ManagedDaemonHost['loadSettings']>>
@@ -52,11 +53,11 @@ export function createMacDaemonHost(loadSettings: () => Promise<Settings>): Mana
         String(ProcessInfo.processInfo.processIdentifier),
         ...allowedOrigins.flatMap((origin) => ['--allow-origin', origin]),
       ]
-      process.environment = {
-        ...ProcessInfo.processInfo.environment,
-        GODDARD_DAEMON_TOKEN: token,
-        GODDARD_APP_EXECUTABLE: app,
-      }
+      process.environment = managedDaemonEnvironment(
+        ProcessInfo.processInfo.environment,
+        token,
+        app,
+      )
       process.standardInput = FileHandle.nullDevice
       process.standardOutput = pipe
       process.standardError = FileHandle.nullDevice
