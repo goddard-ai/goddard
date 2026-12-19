@@ -15,6 +15,7 @@ import { renameDraft } from './rename-submission'
 import { newTask } from './new-task'
 import { startRemoteTask } from './remote-new-task'
 import { remoteComposerActions, remoteDraftStore } from './remote-composer'
+import { composerDraftTarget } from './composer-drafts'
 import { captureRemoteDraftFinder, type RemoteDraftFinder } from './remote-file-finder'
 import type { RemoteWorkspace } from './remote-workspace'
 import type { DraftDirectory } from './saved-drafts'
@@ -163,8 +164,12 @@ export function RemoteDraftComposer({
           )}
           send={async (task, text, attachments, _steer, annotations) => {
             if (!client || !current()) throw new Error('The remote connection changed.')
+            if (task.incognito)
+              throw new Error(
+                'Private remote task submission is not available yet. Your draft remains in memory.',
+              )
             const recovery = journal()
-            const version = store.drafts['new:' + projectId]?.version
+            const version = store.drafts[composerDraftTarget(task, projectId).id]?.version
             if (version === undefined || pending !== null)
               throw new Error('Check the remote draft before sending.')
             let record: PendingSubmission | undefined

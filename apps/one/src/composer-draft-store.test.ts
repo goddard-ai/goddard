@@ -2,6 +2,35 @@ import { expect, test } from 'bun:test'
 import type { WakuClient } from '@waku/client'
 import { snapshot } from 'onyxia/valtio'
 import { createComposerDraftStore } from './composer-draft-store'
+import { composerDraftTarget } from './composer-drafts'
+
+test('private new-task drafts stay separate from saved project drafts and never write to the daemon', async () => {
+  const writes: unknown[] = []
+  const client = {
+    request: async (command: { type: string }) => {
+      if (command.type === 'getSettings')
+        return { type: 'settings', settings: { composer_drafts_experiment_enabled: true } }
+      if (command.type === 'loadComposerDrafts')
+        return { type: 'composerDrafts', drafts: { new_sessions: { project: { text: 'public' } } } }
+      writes.push(command)
+      return { type: 'ack' }
+    },
+  } as unknown as WakuClient
+  const store = createComposerDraftStore(client)
+  await store.load()
+  const task = { id: 'draft-id', incognito: true }
+  const target = composerDraftTarget(task, 'project')
+  expect(store.drafts[target.id]).toBeUndefined()
+  store.edit(target, 'private text')
+  await store.save(target)
+  expect(writes).toEqual([])
+  expect(store.drafts[target.id]?.draft.text).toBe('private text')
+  expect(store.drafts['new:project']?.draft.text).toBe('public')
+  expect(composerDraftTarget({ id: 'other', incognito: true }, 'project').id).not.toBe(target.id)
+  expect(composerDraftTarget({ id: 'draft-id', incognito: false }, 'project').id).toBe(
+    'new:project',
+  )
+})
 
 test('a draft save acknowledgment does not prevent clearing an unchanged sent draft', async () => {
   let release!: () => void

@@ -6,6 +6,19 @@ import {
   type WakuClient,
 } from '@waku/client'
 
+/** Keep a private new task separate from the project's persisted new-task draft. */
+export function composerDraftTarget(
+  task: Pick<AgentSession, 'id' | 'incognito'>,
+  draftProjectId?: string,
+) {
+  if (!draftProjectId) return task
+  return {
+    id: task.incognito ? `new-private:${draftProjectId}:${task.id}` : `new:${draftProjectId}`,
+    draftProjectId,
+    incognito: task.incognito,
+  }
+}
+
 /** A connection-scoped draft snapshot. Callers must serialize edits for a target. */
 export async function loadTaskDrafts(
   client: WakuClient,

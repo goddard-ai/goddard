@@ -4,6 +4,7 @@ import type {
   ComposerDraftFileAnnotation,
 } from '@waku/client'
 import type { createComposerDraftStore } from './composer-draft-store'
+import { composerDraftTarget } from './composer-drafts'
 
 type Endpoint = Element & { parentElement: Element | null }
 export type AnnotationPassage = {
@@ -153,7 +154,7 @@ export function appendPassageToDraft(
   passage: AnnotationPassage,
   comment: string,
 ) {
-  const target = task.draftProjectId ? { ...task, id: `new:${task.draftProjectId}` } : task
+  const target = composerDraftTarget(task, task.draftProjectId)
   const existing = (store.drafts[target.id]?.draft.annotations ?? []).map((item) => ({
     ...item,
     spans: [...item.spans],

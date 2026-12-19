@@ -141,6 +141,8 @@ test('file annotations for a new task save under the project draft target', asyn
     selectedFilePassage('private.ts', 'secret', 0, 6)!,
     '',
   )
-  expect(store.drafts['new:private-project']?.draft.annotations).toHaveLength(1)
+  expect(
+    store.drafts['new-private:private-project:other-temporary-id']?.draft.annotations,
+  ).toHaveLength(1)
   expect(writes).toHaveLength(beforePrivate)
 })

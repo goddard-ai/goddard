@@ -20,6 +20,7 @@ import { PromptDeliveryUncertainError } from './send-prompt'
 import { importPastedFiles } from './attachments'
 import { clipboardFilePaths, importClipboardFiles } from './clipboard.macos'
 import { prepareAnnotationSubmission, type AnnotationSubmission } from './annotation-submission'
+import { composerDraftTarget } from './composer-drafts'
 import { QueuedPromptSaveUncertainError } from './follow-up-store'
 
 type Store = ReturnType<typeof createComposerDraftStore>
@@ -97,7 +98,7 @@ export function Composer({
       onFocusHandled?.(focusRequest)
     }
   }, [focusRequest])
-  const draftTarget = draftProjectId ? { id: `new:${draftProjectId}`, draftProjectId } : task
+  const draftTarget = composerDraftTarget(task, draftProjectId)
   const slot = state.drafts[draftTarget.id]
   const uncertain = state.uncertain[task.id]
   useEffect(() => setRecoveryNotFound(false), [task.id, uncertain?.messageId])
@@ -237,7 +238,7 @@ export function Composer({
       if (timer.current !== undefined) clearTimeout(timer.current)
       void store.save(draftTarget).catch(() => {})
     },
-    [store, task.id],
+    [store, task.id, draftTarget.id, !!task.incognito],
   )
   const message = state.queueRecoveryError ?? (state.status === 'offline'
     ? 'Offline. Draft changes are kept in this window until reconnecting.'

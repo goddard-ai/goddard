@@ -4654,7 +4654,7 @@ function DesktopWorkspace() {
             onAnnotate={remoteFileRequest.draftProjectId ? (passage, comment) => {
               if (!remoteFileRequest.current()) throw new Error('The draft changed. Select the passage again.')
               void appendPassageToDraft(remoteDraftStore(remoteFileRequest.identity), {
-                id: 'new:' + remoteFileRequest.draftProjectId,
+                id: remoteFileRequest.sessionId,
                 draftProjectId: remoteFileRequest.draftProjectId,
                 incognito: remoteFileRequest.privateTask,
               }, passage, comment).catch(() => {})
