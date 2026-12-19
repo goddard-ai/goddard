@@ -4,6 +4,7 @@ import { proxy, readonly } from 'onyxia/valtio'
 import type { RemoteHost } from './remote-hosts'
 import { createIncognitoContinuity } from './incognito-continuity'
 import { createLostRuntimeRecovery } from './lost-runtime-recovery'
+import { createRecoveryDispatchJournal } from './recovery-dispatch-journal'
 
 type Catalog = Extract<ResponsePayload, { type: 'taskState' }>
 type Link = {
@@ -132,7 +133,8 @@ export function remoteRetryDelay(failures: number, random: number): number {
 export function createRemoteDaemons(
   open: RemoteLinkFactory = openDirectRemote,
   clock: RetryClock = defaultClock,
-  unconfirmed: (host: RemoteHost, task: AgentSession) => void = () => {},
+  unconfirmed: (host: RemoteHost, task: AgentSession, dismiss?: () => void) => void = () => {},
+  recoveryStorage: () => Storage = () => localStorage,
 ) {
   const state$ = proxy<{ hosts: Record<string, View> }>({ hosts: {} })
   const entries = new Map<string, Entry>()
@@ -220,6 +222,22 @@ export function createRemoteDaemons(
     if (!stopped && entries.has(id)) await connect(id, true)
   }
 
+  async function transportScope(id: string, entry: Entry) {
+    if (entries.get(id) !== entry || stopped) return null
+    const transport = entry.host.transport
+    const fields =
+      transport.kind === 'direct'
+        ? [transport.kind, transport.address, transport.token]
+        : [transport.kind, transport.destination]
+    const bytes = new TextEncoder().encode(JSON.stringify(['remote-terminal-v1', id, ...fields]))
+    const digest = await crypto.subtle.digest('SHA-256', bytes)
+    if (stopped || entries.get(id) !== entry) return null
+    return (
+      'remote-terminal-v1:' +
+      Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
+    )
+  }
+
   async function refresh(id: string, entry: Entry, generation: number) {
     if (entry.refreshing) {
       entry.pending = true
@@ -262,6 +280,16 @@ export function createRemoteDaemons(
         entry.fresh = false
         entry.verified = true
         state$.hosts[id]!.catalog = catalog
+        let recoveryJournal = null
+        if (firstCatalog) {
+          try {
+            const scope = await transportScope(id, entry)
+            if (scope) recoveryJournal = createRecoveryDispatchJournal(scope, recoveryStorage())
+          } catch {}
+        }
+        if (
+          stopped || entries.get(id) !== entry || entry.generation !== generation || entry.link !== link
+        ) return
         entry.lostRuntimeRecovery.observe(
           link.client,
           catalog,
@@ -271,9 +299,10 @@ export function createRemoteDaemons(
             if (!stopped && entries.get(id) === entry && entry.generation === generation && entry.link === link)
               void refresh(id, entry, generation)
           },
-          (task) => {
-            if (!stopped && entries.get(id) === entry) unconfirmed(entry.host, task)
+          (task, dismiss) => {
+            if (!stopped && entries.get(id) === entry) unconfirmed(entry.host, task, dismiss)
           },
+          recoveryJournal,
         )
         // Cache failures must never take a live workspace offline.
         try {
@@ -452,19 +481,8 @@ export function createRemoteDaemons(
     identityFor: (id: string) => entries.get(id)?.identity ?? null,
     async terminalScopeFor(id: string, identity: object) {
       const entry = entries.get(id)
-      if (!entry || entry.identity !== identity || stopped) return null
-      const transport = entry.host.transport
-      const fields =
-        transport.kind === 'direct'
-          ? [transport.kind, transport.address, transport.token]
-          : [transport.kind, transport.destination]
-      const bytes = new TextEncoder().encode(JSON.stringify(['remote-terminal-v1', id, ...fields]))
-      const digest = await crypto.subtle.digest('SHA-256', bytes)
-      if (stopped || entries.get(id) !== entry || entry.identity !== identity) return null
-      return (
-        'remote-terminal-v1:' +
-        Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
-      )
+      if (!entry || entry.identity !== identity) return null
+      return transportScope(id, entry)
     },
     stop,
   }

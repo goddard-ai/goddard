@@ -44,6 +44,7 @@ import { createDaemonConnection } from './daemon-connection'
 import { createIncognitoContinuity } from './incognito-continuity'
 import { stopTaskRecovery } from './recovery-stop'
 import { createLostRuntimeRecovery } from './lost-runtime-recovery'
+import { createRecoveryDispatchJournal } from './recovery-dispatch-journal'
 import { stopRecoveringTask } from './stop-recovering-task'
 import { daemonTreeScope, externalDaemonConfig } from './daemon-config'
 import { useRemoteTreeScope } from './workspace-tree-persistence'
@@ -288,13 +289,18 @@ function DesktopWorkspace() {
   const [sidebarNow, setSidebarNow] = useState(() => Date.now())
   const attentionNavigation = useMemo(createAttentionNavigation, [])
   const [taskToast, setTaskToast] = useState({ message: '', version: 0, archive: false })
-  const [recoveryWarnings, setRecoveryWarnings] = useState<string[]>([])
-  function reportUnconfirmedRecovery(task: AgentSession, host?: string) {
+  const [recoveryWarnings, setRecoveryWarnings] = useState<
+    Array<{ message: string; dismiss?: () => void }>
+  >([])
+  function reportUnconfirmedRecovery(task: AgentSession, host?: string, dismiss?: () => void) {
     const name = task.title.trim() || 'Untitled task'
     const location = host ? ` on ${host}` : ''
     setRecoveryWarnings((warnings) => [
       ...warnings,
-      `Recovery for “${name}”${location} could not be confirmed. Check the task before sending again.`,
+      {
+        message: `Recovery for “${name}”${location} could not be confirmed. Check the task before sending again.`,
+        dismiss,
+      },
     ])
   }
   const [batch, setBatch] = useState(emptySelection)
@@ -536,7 +542,7 @@ function DesktopWorkspace() {
           setRemoteWorkspace(workspace)
         },
         () => setWorkspaceError('Could not start the remote host connections.'),
-        (host, task) => reportUnconfirmedRecovery(task, host.name),
+        (host, task, dismiss) => reportUnconfirmedRecovery(task, host.name, dismiss),
       ),
     [],
   )
@@ -869,6 +875,13 @@ function DesktopWorkspace() {
           token: endpoint.token,
           bufferUnsubscribedRuntimeEvents: false,
         })
+        const recoveryJournal = daemonTreeScope(daemonConfig)
+          .then((scope) =>
+            scope
+              ? createRecoveryDispatchJournal(JSON.stringify([terminalCloseScope, scope]), localStorage)
+              : null,
+          )
+          .catch(() => null)
         let refreshing = false
         let refreshPending = false
         let fresh = true
@@ -897,6 +910,7 @@ function DesktopWorkspace() {
                     if (active) reportUnconfirmedRecovery(task)
                   },
                 )
+                const journal = fresh ? await recoveryJournal : null
                 if (current() && requestNumber === latestRefresh) {
                   const firstCatalog = fresh
                   fresh = false
@@ -910,9 +924,10 @@ function DesktopWorkspace() {
                     () => {
                       if (current() && client.connected) void refresh()
                     },
-                    (task) => {
-                      if (active) reportUnconfirmedRecovery(task)
+                    (task, dismiss) => {
+                      if (active) reportUnconfirmedRecovery(task, undefined, dismiss)
                     },
+                    journal,
                   )
                 }
               } catch (cause) {
@@ -5027,10 +5042,17 @@ function DesktopWorkspace() {
       )}
       {!archive.failure && !archive.working && recoveryWarnings.length > 0 && (
         <TaskToast
-          message={recoveryWarnings[0]!}
+          message={recoveryWarnings[0]!.message}
           error
           persistent
-          onDismiss={() => setRecoveryWarnings((warnings) => warnings.slice(1))}
+          onDismiss={() => {
+            try {
+              recoveryWarnings[0]?.dismiss?.()
+              setRecoveryWarnings((warnings) => warnings.slice(1))
+            } catch {
+              /* Keep the warning if its recovery record could not be cleared. */
+            }
+          }}
         />
       )}
       {!archive.failure && !archive.working && !recoveryWarnings.length && taskToast.message && (

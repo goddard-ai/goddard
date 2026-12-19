@@ -611,6 +611,12 @@ test('a replaced remote does not receive an old recovery warning', async () => {
       }
     },
   } as unknown as WakuClient
+  const values = new Map<string, string>()
+  const storage = {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => { values.set(key, value) },
+    removeItem: (key: string) => { values.delete(key) },
+  } as Storage
   const store = createRemoteDaemons(
     async () => ({
       client,
@@ -620,6 +626,7 @@ test('a replaced remote does not receive an old recovery warning', async () => {
     }),
     undefined,
     (owner, task) => warnings.push(`${owner.id}:${task.id}`),
+    () => storage,
   )
   store.setHosts([host('original')])
   await store.connect(id)
@@ -628,5 +635,45 @@ test('a replaced remote does not receive an old recovery warning', async () => {
   rejectPrompt(new Error('disconnected'))
   await new Promise((resolve) => setTimeout(resolve, 0))
   expect(warnings).toEqual([])
+  await store.stop()
+})
+
+test('a remote dispatch record is restored only for its original transport', async () => {
+  const { newTask } = await import('./new-task')
+  const { createRecoveryDispatchJournal } =
+    await import('./recovery-dispatch-journal')
+  const task = { ...newTask('project'), id: 'task', status: 'idle' as const }
+  const entries = new Map<string, string>()
+  const storage = {
+    getItem: (key: string) => entries.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      entries.set(key, value)
+    },
+    removeItem: (key: string) => {
+      entries.delete(key)
+    },
+  } as Storage
+  const warnings: string[] = []
+  const client = {} as WakuClient
+  const store = createRemoteDaemons(
+    async () => ({
+      client,
+      close: () => {},
+      load: async () => ({ ...catalog('project'), sessions: [task] }),
+      subscribe: () => () => {},
+    }),
+    undefined,
+    (owner, session) => warnings.push(`${owner.transport.kind}:${session.id}`),
+    () => storage,
+  )
+  store.setHosts([host('original')])
+  const identity = store.identityFor(id)!
+  const scope = await store.terminalScopeFor(id, identity)
+  createRecoveryDispatchJournal(scope!, storage).begin('task')
+  await store.connect(id)
+  expect(warnings).toEqual(['direct:task'])
+  store.setHosts([host('replacement')])
+  await store.connect(id)
+  expect(warnings).toEqual(['direct:task'])
   await store.stop()
 })

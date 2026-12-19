@@ -1,6 +1,7 @@
 import type { AgentSession, ResponsePayload, WakuClient } from '@waku/client'
 import { registerRecoveryStop } from './recovery-stop'
 import { resumeLostTask } from './resume-lost-task'
+import type { RecoveryDispatchJournal } from './recovery-dispatch-journal'
 
 type Catalog = Extract<ResponsePayload, { type: 'taskState' }>
 type Wait = (ms: number) => Promise<void>
@@ -15,6 +16,7 @@ export function createLostRuntimeRecovery(delay: Wait = wait) {
   const attempts = new Map<string, number>()
   const stoppedTurns = new Map<string, string>()
   const running = new Map<string, Recovery>()
+  const reported = new Set<string>()
   let connection = 0
   let observation = 0
   let binding: { client: WakuClient; unbind: () => void } | undefined
@@ -60,7 +62,8 @@ export function createLostRuntimeRecovery(delay: Wait = wait) {
     fresh: boolean,
     current: () => boolean,
     changed: () => void,
-    unconfirmed: (task: AgentSession) => void = () => {},
+    unconfirmed: (task: AgentSession, dismiss?: () => void) => void = () => {},
+    journal?: RecoveryDispatchJournal | null,
   ) {
     bind(client)
     const observed = ++observation
@@ -89,7 +92,31 @@ export function createLostRuntimeRecovery(delay: Wait = wait) {
         .catch(() => {})
     }
     if (!fresh) return
+    function report(task: AgentSession, id: string) {
+      const key = JSON.stringify([task.id, id])
+      if (reported.has(key)) return
+      reported.add(key)
+      unconfirmed(task, () => {
+        journal!.clear(task.id, id)
+        reported.delete(key)
+      })
+    }
+    let storageFailed = false
     for (const task of catalog.sessions) {
+      if (!task.incognito && journal) {
+        try {
+          const pending = journal.read(task.id)
+          if (pending) {
+            report(task, pending)
+            continue
+          }
+        } catch {
+          if (!storageFailed) unconfirmed(task)
+          storageFailed = true
+          continue
+        }
+      }
+
       if (
         task.incognito ||
         task.boss_managed ||
@@ -142,6 +169,10 @@ export function createLostRuntimeRecovery(delay: Wait = wait) {
         turn.status !== 'running'
       )
         return
+      if (journal === null) {
+        unconfirmed(task)
+        return
+      }
       work.turnId = turn.id
       if (work.stopped || stoppedTurns.get(id) === '*')
         stoppedTurns.set(id, turn.id)
@@ -178,6 +209,7 @@ export function createLostRuntimeRecovery(delay: Wait = wait) {
         ) {
           attempts.set(id, (attempts.get(id) ?? 0) + 1)
           let dispatched = false
+          let record: string | undefined
           try {
             await resumeLostTask(
               client,
@@ -185,12 +217,17 @@ export function createLostRuntimeRecovery(delay: Wait = wait) {
               () =>
                 connected() && !work.stopped && stoppedTurns.get(id) !== turn.id,
               () => {
+                if (journal === null) throw new Error('Task recovery storage is unavailable.')
+                record = journal?.begin(id)
                 dispatched = true
               },
             )
+            if (record) journal!.clear(id, record)
           } catch {
-            if ((connected() || dispatched) && !work.stopped && stoppedTurns.get(id) !== turn.id)
-              unconfirmed(result.session)
+            if ((connected() || dispatched) && !work.stopped && stoppedTurns.get(id) !== turn.id) {
+              if (record) report(result.session, record)
+              else unconfirmed(result.session)
+            }
           }
         }
       } finally {

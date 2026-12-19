@@ -10,7 +10,7 @@ export function mountMacRemoteWorkspace(
   local: () => WakuClient | null,
   publish: (workspace: RemoteWorkspace | null) => void,
   failed: () => void,
-  unconfirmed: (host: RemoteHost, task: AgentSession) => void,
+  unconfirmed: (host: RemoteHost, task: AgentSession, dismiss?: () => void) => void,
 ) {
   return mount(readMacRemoteHosts, createMacRemoteFactory(), local, publish, failed, unconfirmed)
 }

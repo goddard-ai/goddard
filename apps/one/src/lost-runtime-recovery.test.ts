@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import type { AgentSession, ResponsePayload, WakuClient } from '@waku/client'
 import { createLostRuntimeRecovery } from './lost-runtime-recovery'
+import { createRecoveryDispatchJournal, type RecoveryDispatchJournal } from './recovery-dispatch-journal'
 import { stopTaskRecovery } from './recovery-stop'
 import { newTask } from './new-task'
 
@@ -107,6 +108,7 @@ function setup() {
   } as unknown as WakuClient
   const recovery = createLostRuntimeRecovery(async () => {})
   let changes = 0
+  let journal: RecoveryDispatchJournal | null | undefined
   const warnings: string[] = []
   const observe = (fresh = true) =>
     recovery.observe(
@@ -118,6 +120,7 @@ function setup() {
         changes++
       },
       (task) => warnings.push(task.id),
+      journal,
     )
   return {
     running,
@@ -130,6 +133,7 @@ function setup() {
     observe,
     changes: () => changes,
     warnings,
+    setJournal: (value: RecoveryDispatchJournal | null) => { journal = value },
     finish: (response: unknown) => finishAttach(response),
     rejectPrompt: () => rejectPrompt(new Error('disconnected')),
   }
@@ -361,5 +365,130 @@ test('a user Stop suppresses the warning for an in-flight continuation', async (
   f.rejectPrompt()
   await tick()
   expect(f.warnings).toEqual([])
+  f.recovery.disconnect()
+})
+
+test('a pending dispatch survives restart and is shown before any automatic retry', async () => {
+  const entries = new Map<string, string>()
+  const storage = {
+    getItem: (key: string) => entries.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      entries.set(key, value)
+    },
+    removeItem: (key: string) => {
+      entries.delete(key)
+    },
+  } as Storage
+  const journal = createRecoveryDispatchJournal('daemon', storage)
+  const f = setup()
+  f.setJournal(journal)
+  f.state.deferredPrompt = true
+  f.observe()
+  await tick()
+  expect(journal.read('task')).not.toBeNull()
+  f.recovery.disconnect()
+  const next = createLostRuntimeRecovery(async () => {})
+  const warnings: Array<() => void> = []
+  next.observe(
+    f.client,
+    f.catalog(f.settled),
+    true,
+    () => true,
+    () => {},
+    (_task, dismiss) => {
+      if (dismiss) warnings.push(dismiss)
+    },
+    journal,
+  )
+  await tick()
+  expect(warnings).toHaveLength(1)
+  expect(
+    f.calls.filter((call) => call.command.type === 'resumeLostTurnPrompt'),
+  ).toHaveLength(1)
+  warnings[0]!()
+  expect(journal.read('task')).toBeNull()
+  f.rejectPrompt()
+  await tick()
+  next.disconnect()
+})
+
+test('a successful continuation clears its dispatch record', async () => {
+  const entries = new Map<string, string>()
+  const storage = {
+    getItem: (key: string) => entries.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      entries.set(key, value)
+    },
+    removeItem: (key: string) => {
+      entries.delete(key)
+    },
+  } as Storage
+  const journal = createRecoveryDispatchJournal('daemon', storage)
+  const f = setup()
+  f.setJournal(journal)
+  f.observe()
+  await tick()
+  expect(journal.read('task')).toBeNull()
+  expect(f.warnings).toEqual([])
+  f.recovery.disconnect()
+})
+
+test('unavailable recovery storage prevents sending a continuation', async () => {
+  const storage = {
+    getItem: () => null,
+    setItem: () => {
+      throw new Error('storage unavailable')
+    },
+    removeItem: () => {},
+  } as unknown as Storage
+  const f = setup()
+  f.setJournal(createRecoveryDispatchJournal('daemon', storage))
+  f.observe()
+  await tick()
+  expect(
+    f.calls.some((call) => call.command.type === 'resumeLostTurnPrompt'),
+  ).toBe(false)
+  expect(f.warnings).toEqual(['task'])
+  f.recovery.disconnect()
+})
+
+test('private tasks do not read or write ordinary recovery records', async () => {
+  const f = setup()
+  const journal = {
+    read: () => {
+      throw new Error('private task touched disk')
+    },
+    begin: () => {
+      throw new Error('private task touched disk')
+    },
+    clear: () => {
+      throw new Error('private task touched disk')
+    },
+  }
+  f.recovery.observe(
+    f.client,
+    f.catalog({ ...f.running, incognito: true }),
+    true,
+    () => true,
+    () => {},
+    () => {
+      throw new Error('unexpected warning')
+    },
+    journal,
+  )
+  await tick()
+  expect(f.calls).toEqual([])
+  f.recovery.disconnect()
+})
+
+test('an unavailable recovery scope leaves the lost turn untouched', async () => {
+  const f = setup()
+  f.setJournal(null)
+  f.observe()
+  await tick()
+  expect(f.calls.some((call) => call.command.type === 'settleLostTurn')).toBe(
+    false,
+  )
+  expect(f.warnings).toEqual(['task'])
   f.recovery.disconnect()
 })

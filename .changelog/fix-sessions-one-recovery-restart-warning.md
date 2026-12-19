@@ -1,0 +1,1 @@
+- In the One desktop preview, an unconfirmed automatic continuation for a saved task can be checked after reopening the app.
