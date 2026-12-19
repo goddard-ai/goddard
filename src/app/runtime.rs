@@ -99,7 +99,7 @@ fn refreshing_a_task_keeps_the_current_follow_up_order() {
 }
 
 fn check_submission_runtime(
-    daemon: waku_client::DaemonSupervisor,
+    client: &waku_client::DaemonClient,
     store: &StateStore,
     session_id: Uuid,
     expected: Option<Uuid>,
@@ -107,7 +107,6 @@ fn check_submission_runtime(
     windowed: bool,
     paged: Option<PagedSubmissionBaseline>,
 ) -> anyhow::Result<SubmissionRuntime> {
-    let client = daemon.client();
     let response = client.request(session_id, Uuid::nil(), waku_client::Command::AttachSession)?;
     let waku_client::ResponsePayload::SessionRuntime { runtime_id, .. } = response else {
         anyhow::bail!("Goddard daemon returned an invalid runtime attachment response");
@@ -8956,6 +8955,7 @@ impl Waku {
                     last_turn: (turn.id, turn.turn_count),
                 })
             });
+        let driver = runtime.map(|runtime| runtime.driver.clone());
         let mut check = RuntimeSubmissionCheck {
             token,
             runtime_id: remote_runtime,
@@ -8991,19 +8991,43 @@ impl Waku {
         }
         let daemon = daemon.expect("eligible submission has a connected daemon");
         let store = self.store.clone();
+        let executor = cx.background_executor().clone();
         cx.spawn(async move |waku, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    check_submission_runtime(
-                        daemon,
-                        &store,
-                        session_id,
-                        remote_runtime,
-                        incognito,
-                        windowed,
-                        paged,
-                    )
+                    // The supervisor publishes a new socket before the runtime
+                    // finishes reattaching. Wait for both before dispatch. Only
+                    // repeat the read-only check, never an admitted prompt.
+                    let deadline = Instant::now() + Duration::from_secs(20);
+                    let mut requested_retry = false;
+                    loop {
+                        let client = daemon.client();
+                        if !client.is_disconnected()
+                            && !driver.as_ref().is_some_and(DriverHandle::daemon_disconnected)
+                        {
+                            let result = check_submission_runtime(
+                                &client,
+                                &store,
+                                session_id,
+                                remote_runtime,
+                                incognito,
+                                windowed,
+                                paged,
+                            );
+                            if !client.is_disconnected() {
+                                break result;
+                            }
+                        }
+                        if Instant::now() >= deadline {
+                            break Err(anyhow::anyhow!("Goddard daemon is disconnected"));
+                        }
+                        if !requested_retry {
+                            daemon.retry_connection();
+                            requested_retry = true;
+                        }
+                        executor.timer(Duration::from_millis(100)).await;
+                    }
                 })
                 .await;
             let _ = waku.update(cx, |waku, cx| {

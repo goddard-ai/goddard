@@ -76,6 +76,11 @@ impl DriverHandle {
         self.inner.daemon_runtime_id()
     }
 
+    /// The driver may still be reattaching after the supervisor has recovered.
+    pub fn daemon_disconnected(&self) -> bool {
+        self.inner.daemon_disconnected()
+    }
+
     pub fn same_control(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.inner, &other.inner)
     }
@@ -226,6 +231,10 @@ impl DriverHandle {
 }
 
 pub trait DriverControl: Send + Sync {
+    fn daemon_disconnected(&self) -> bool {
+        false
+    }
+
     fn daemon_runtime_id(&self) -> Option<Uuid> {
         None
     }

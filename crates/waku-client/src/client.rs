@@ -483,21 +483,7 @@ impl DaemonClient {
                 )
             })
             .collect();
-        let url = daemon_url(address)?;
-        let config = WebSocketConfig::default()
-            .max_message_size(Some(MAX_WIRE_MESSAGE_BYTES))
-            .max_frame_size(Some(MAX_WIRE_MESSAGE_BYTES));
-        let mut socket = connect_socket(&url, config, deadline)?;
-        write_json(
-            &mut socket,
-            &ClientMessage::Hello {
-                protocol_version: PROTOCOL_VERSION,
-                token,
-                client_id: Uuid::new_v4(),
-                resume_from,
-            },
-        )?;
-        let hello = read_server_message(&mut socket)?;
+        let (mut socket, hello) = open_connection(address, token, resume_from, deadline)?;
         let (
             daemon_version,
             daemon_commit,
@@ -676,7 +662,8 @@ impl DaemonClient {
             return false;
         }
         match response_rx.recv_timeout(timeout) {
-            Ok(_) => true,
+            // fail_connection also wakes this channel with a synthetic error.
+            Ok(_) => !self.is_disconnected(),
             Err(_) => {
                 self.inner.pending.lock().remove(&request_id);
                 false
@@ -1030,6 +1017,78 @@ pub fn pair(address: &str, device_name: &str, timeout: Duration) -> anyhow::Resu
     }
 }
 
+fn open_connection(
+    address: &str,
+    token: String,
+    resume_from: Vec<ReplayCursor>,
+    deadline: Instant,
+) -> anyhow::Result<(DaemonSocket, ServerMessage)> {
+    let url = daemon_url(address)?;
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(MAX_WIRE_MESSAGE_BYTES))
+        .max_frame_size(Some(MAX_WIRE_MESSAGE_BYTES));
+    let mut socket = connect_socket(&url, config, deadline)?;
+    write_json(
+        &mut socket,
+        &ClientMessage::Hello {
+            protocol_version: PROTOCOL_VERSION,
+            token,
+            client_id: Uuid::new_v4(),
+            resume_from,
+        },
+    )?;
+    let hello = read_server_message(&mut socket)?;
+    Ok((socket, hello))
+}
+
+/// Both phases must use the same owner socket. Dropping it releases an
+/// uncommitted fence, including on timeout or an unexpected response.
+pub(crate) fn request_idle_shutdown(
+    address: &str,
+    token: String,
+    deadline: Instant,
+) -> anyhow::Result<bool> {
+    let (mut socket, hello) = open_connection(address, token, Vec::new(), deadline)?;
+    anyhow::ensure!(
+        matches!(
+            hello,
+            ServerMessage::Hello {
+                protocol_version: PROTOCOL_VERSION,
+                ..
+            }
+        ),
+        "invalid idle shutdown handshake"
+    );
+    let prepare = Uuid::new_v4();
+    write_json(
+        &mut socket,
+        &ClientMessage::PrepareIdleShutdown {
+            request_id: prepare,
+        },
+    )?;
+    let ServerMessage::IdleShutdown {
+        request_id,
+        fence,
+        committed: false,
+    } = read_server_message(&mut socket)?
+    else {
+        bail!("unexpected idle shutdown response");
+    };
+    anyhow::ensure!(request_id == prepare, "mismatched idle shutdown response");
+    let Some(fence) = fence else { return Ok(false) };
+    let commit = Uuid::new_v4();
+    write_json(
+        &mut socket,
+        &ClientMessage::CommitIdleShutdown {
+            request_id: commit,
+            fence,
+        },
+    )?;
+    Ok(matches!(read_server_message(&mut socket)?,
+        ServerMessage::IdleShutdown { request_id, fence: Some(confirmed), committed: true }
+        if request_id == commit && confirmed == fence))
+}
+
 fn daemon_url(address: &str) -> anyhow::Result<url::Url> {
     let normalized = if address.starts_with("ws://") || address.starts_with("wss://") {
         address.to_owned()
@@ -1071,6 +1130,7 @@ fn run_client(
             match message {
                 Outgoing::Message(message) => {
                     if write_json(&mut socket, &message).is_err() {
+                        crate::process::log_transport_failure("socket write failed");
                         break 'connection;
                     }
                 }
@@ -1246,18 +1306,25 @@ fn run_client(
                     | ServerMessage::PairDeclined { .. } => {}
                 }
             }
-            Ok(Message::Close(_)) => break,
+            Ok(Message::Close(_)) => {
+                crate::process::log_transport_failure("peer closed socket");
+                break;
+            }
             Ok(Message::Ping(_)) => {
                 let _ = socket.flush();
             }
             Ok(_) => {}
             Err(tungstenite::Error::Io(error)) if retryable_io(&error) => {}
-            Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => break,
-            Err(tungstenite::Error::Capacity(error)) => {
-                eprintln!("daemon WebSocket capacity exceeded: {error}");
+            Err(error) => {
+                // Never persist frame data, URLs or credentials.
+                crate::process::log_transport_failure(match error {
+                    tungstenite::Error::Capacity(_) => "socket capacity exceeded",
+                    tungstenite::Error::Io(_) => "socket read failed",
+                    tungstenite::Error::Protocol(_) => "socket protocol error",
+                    _ => "socket closed or unreadable",
+                });
                 break;
             }
-            Err(_) => break,
         }
     }
 
@@ -1550,6 +1617,50 @@ mod tests {
     /// `Hello` handshake, and reports every later message the client sent
     /// once the socket closes.
     fn fake_daemon() -> (String, Receiver<Vec<ClientMessage>>) {
+        fake_daemon_with(Reply::Silent)
+    }
+
+    #[test]
+    fn a_disconnect_during_a_probe_is_not_a_reply() {
+        let (address, frames) = fake_daemon_with(Reply::Drop);
+        let client = DaemonClient::connect(&address, "token".into()).unwrap();
+        assert!(!client.probe(Duration::from_secs(3)));
+        assert!(matches!(
+            frames.recv().unwrap().as_slice(),
+            [ClientMessage::Request(_)]
+        ));
+    }
+
+    enum Reply {
+        Silent,
+        Drop,
+        Idle(Option<Uuid>),
+    }
+
+    #[test]
+    fn automatic_restart_requires_the_daemons_connection_bound_fence() {
+        for fence in [None, Some(Uuid::new_v4())] {
+            let (address, frames) = fake_daemon_with(Reply::Idle(fence));
+            let accepted = request_idle_shutdown(
+                &address,
+                "token".into(),
+                Instant::now() + Duration::from_secs(3),
+            )
+            .unwrap();
+            assert_eq!(accepted, fence.is_some());
+            let frames = frames.recv_timeout(Duration::from_secs(3)).unwrap();
+            match frames.as_slice() {
+                [ClientMessage::PrepareIdleShutdown { .. }] => assert!(fence.is_none()),
+                [
+                    ClientMessage::PrepareIdleShutdown { .. },
+                    ClientMessage::CommitIdleShutdown { fence: used, .. },
+                ] => assert_eq!(Some(*used), fence),
+                _ => panic!("unexpected shutdown sequence"),
+            }
+        }
+    }
+
+    fn fake_daemon_with(reply: Reply) -> (String, Receiver<Vec<ClientMessage>>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap().to_string();
         let (frames, frames_rx) = unbounded();
@@ -1580,7 +1691,30 @@ mod tests {
                             )
                             .unwrap();
                         } else {
+                            if let Reply::Idle(fence) = reply {
+                                let (request_id, committed) = match &message {
+                                    ClientMessage::PrepareIdleShutdown { request_id } => {
+                                        (*request_id, false)
+                                    }
+                                    ClientMessage::CommitIdleShutdown { request_id, .. } => {
+                                        (*request_id, true)
+                                    }
+                                    _ => panic!("unexpected shutdown request"),
+                                };
+                                write_json(
+                                    &mut socket,
+                                    &ServerMessage::IdleShutdown {
+                                        request_id,
+                                        fence,
+                                        committed,
+                                    },
+                                )
+                                .unwrap();
+                            }
                             seen.push(message);
+                            if matches!(reply, Reply::Drop) {
+                                break;
+                            }
                         }
                     }
                     Ok(Message::Close(_)) | Err(_) => break,

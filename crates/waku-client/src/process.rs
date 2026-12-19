@@ -605,6 +605,14 @@ fn redact_url_userinfo(input: &str) -> String {
     output
 }
 
+pub(crate) fn log_transport_failure(reason: &'static str) {
+    if !cfg!(test)
+        && let Some(home) = dirs::home_dir()
+    {
+        let _ = append_capped_daemon_stderr(&home.join(".goddard/daemon-stderr.jsonl"), reason);
+    }
+}
+
 fn append_capped_daemon_stderr(path: &Path, line: &str) -> std::io::Result<()> {
     let _guard = DAEMON_STDERR_LOG_LOCK.get_or_init(|| Mutex::new(())).lock();
     if let Some(parent) = path.parent() {
@@ -794,6 +802,7 @@ struct SupervisorInner {
     remote: bool,
     target: Mutex<DaemonTarget>,
     exposure: Mutex<Option<DaemonExposureSettings>>,
+    retry_now: AtomicBool,
     restart: Mutex<()>,
     settings: Mutex<DaemonSettings>,
     persisted_settings: Mutex<Option<DaemonSettings>>,
@@ -933,6 +942,7 @@ impl DaemonSupervisor {
             remote,
             target: Mutex::new(target),
             exposure: Mutex::new(exposure),
+            retry_now: AtomicBool::new(false),
             restart: Mutex::new(()),
             settings: Mutex::new(settings),
             // The desktop sends one normalized snapshot after it has migrated
@@ -1034,6 +1044,11 @@ impl DaemonSupervisor {
         Ok(())
     }
 
+    /// Skip the current backoff without racing an in-flight reconnect.
+    pub fn retry_connection(&self) {
+        self.inner.retry_now.store(true, Ordering::Release);
+    }
+
     /// The user asked for the local daemon to be replaced — the only path
     /// besides a confirmed process exit that kills a live daemon. Runs the
     /// whole swap on the caller's thread (the monitor serializes through
@@ -1046,8 +1061,11 @@ impl DaemonSupervisor {
             bail!("the desktop does not manage this daemon's settings");
         };
         let _restart = self.inner.restart.lock();
-        // `Restarting` can't be observed here — holding the restart lock
-        // means no swap is in flight; whatever the target is gets replaced.
+        // A reconnect or an idle restart may have won while the
+        // confirmation was open. Never stop a newly healthy daemon.
+        if !self.client().is_disconnected() {
+            return Ok(());
+        }
         replace_local_daemon(&self.inner, &executable, &exposure)
     }
 
@@ -1146,6 +1164,10 @@ fn monitor_daemon(
         };
         if !inner.running.load(Ordering::Acquire) {
             return;
+        }
+        let retry_now = inner.retry_now.swap(false, Ordering::AcqRel);
+        if retry_now {
+            next_retry = Instant::now();
         }
         let remote_reconnect = {
             let target = inner.target.lock();
@@ -1298,27 +1320,20 @@ fn monitor_daemon(
                     if healthy_since.elapsed() < STABLE_UPTIME {
                         consecutive_failures += 1;
                     }
-                    if consecutive_failures > 0 {
+                    if consecutive_failures > 0 && !retry_now {
                         next_retry = Instant::now() + retry_delay(consecutive_failures);
                         note_recovery_failure(
                             &inner,
                             episode.as_mut().expect("an episode opened above"),
                             consecutive_failures,
-                            false,
+                            matches!(still_down, Some(LocalDown::Disconnected)),
                         );
                         continue;
                     }
                 }
-                // A daemon whose process is still alive only lost its
-                // connection — reconnect in place; killing it would take
-                // every provider runtime down for nothing. Connection
-                // health alone never earns a replacement no matter how long
-                // the outage runs: only a confirmed process exit (above)
-                // or an explicit restart reaches `replace_local_daemon`.
-                // The failure count survives a successful reconnect — it
-                // clears only after a stable stretch — so a daemon that
-                // flaps still degrades the status and the report, it just
-                // is never killed for it.
+                // Try the existing process first. Only the daemon can
+                // establish that shutdown is safe. Even after it agrees,
+                // wait for an observed exit before spawning a replacement.
                 if matches!(still_down, Some(LocalDown::Disconnected)) {
                     match reconnect_local_daemon(&inner) {
                         Ok(()) => {
@@ -1329,6 +1344,28 @@ fn monitor_daemon(
                             consecutive_failures += 1;
                             next_retry = Instant::now() + retry_delay(consecutive_failures);
                             eprintln!("could not reconnect to the Goddard daemon: {error:#}");
+                            if consecutive_failures >= UNREACHABLE_AFTER_FAILURES
+                                && let Some((address, token)) = endpoint.as_ref()
+                            {
+                                match crate::client::request_idle_shutdown(
+                                    address,
+                                    token.clone(),
+                                    Instant::now() + PROBE_TIMEOUT,
+                                ) {
+                                    Ok(true) => {
+                                        log_transport_failure(
+                                            "idle daemon accepted shutdown for recovery",
+                                        );
+                                        next_retry = Instant::now();
+                                    }
+                                    Ok(false) => {
+                                        log_transport_failure("daemon declined idle shutdown")
+                                    }
+                                    Err(_) => log_transport_failure(
+                                        "idle shutdown could not be confirmed",
+                                    ),
+                                }
+                            }
                             note_recovery_failure(
                                 &inner,
                                 episode.as_mut().expect("an episode opened above"),
@@ -1371,32 +1408,36 @@ fn monitor_daemon(
                 }
                 continue;
             }
-            episode = None;
+            // A user-confirmed restart may have completed between polls.
+            if let Some(mut open) = episode.take() {
+                open.replaced = true;
+                healthy_since = Instant::now();
+                next_retry = healthy_since;
+                mark_connected(&inner, Some(open));
+            }
             if consecutive_failures > 0 && healthy_since.elapsed() > STABLE_UPTIME {
                 consecutive_failures = 0;
                 set_status(&inner, DaemonStatus::Connected);
             }
         }
-        // The socket being open only proves the socket is open. Probe the
-        // request pipeline so a wedged daemon is declared dead and replaced
-        // instead of hanging every request for the full request timeout. An
-        // armed round re-probes on the next poll instead of the interval,
-        // so escalation adds about one poll cycle to a genuine outage.
+        // An answering listener does not repair a wedged application socket.
+        // After two missed requests rotate only the connection. The local
+        // process and its provider runtimes survive either probe outcome.
         if (pending_dead.is_some() || last_probe.elapsed() >= PROBE_INTERVAL)
             && !client.is_disconnected()
         {
             last_probe = Instant::now();
             if !client.probe(PROBE_TIMEOUT) {
-                // A stalled pipeline on the app's busy socket says nothing
-                // about the daemon — confirm on a fresh connection before
-                // declaring it dead.
-                let daemon_dead = endpoint.as_ref().is_none_or(|(address, token)| {
-                    !probe_daemon_endpoint(address, token, PROBE_TIMEOUT)
-                });
-                if daemon_dead && dead_probe_escalates(&mut pending_dead, &client) {
+                if !client.is_disconnected() && dead_probe_escalates(&mut pending_dead, &client) {
+                    let answered = endpoint.as_ref().is_some_and(|(address, token)| {
+                        probe_daemon_endpoint(address, token, PROBE_TIMEOUT)
+                    });
+                    log_transport_failure(if answered {
+                        "application socket stalled, fresh endpoint answered"
+                    } else {
+                        "application socket and fresh endpoint both stalled"
+                    });
                     client.force_disconnect();
-                } else if !daemon_dead {
-                    pending_dead = None;
                 }
             } else {
                 pending_dead = None;
@@ -1566,12 +1607,14 @@ fn reconnect_local_daemon(inner: &SupervisorInner) -> anyhow::Result<()> {
             _ => bail!("the daemon no longer needs reconnecting"),
         }
     };
-    let client = DaemonClient::connect_before(
-        &address,
-        token,
-        resume_from,
-        Instant::now() + CONNECT_ATTEMPT_TIMEOUT,
-    )?;
+    let deadline = Instant::now() + CONNECT_ATTEMPT_TIMEOUT;
+    let client = DaemonClient::connect_before(&address, token, resume_from, deadline)
+        .inspect_err(|_| log_transport_failure("local reconnect handshake failed"))?;
+    if !client.probe(remaining_budget(deadline).min(PROBE_TIMEOUT)) {
+        client.force_disconnect();
+        log_transport_failure("local reconnect health check failed");
+        bail!("reconnected daemon did not answer a request");
+    }
     let mut target = inner.target.lock();
     let DaemonTarget::Local(process) = &mut *target else {
         bail!("the daemon changed while reconnecting");

@@ -82,11 +82,12 @@ impl Waku {
         cx.notify();
     }
 
-    /// The banner mounts while the local daemon is alive but unreachable —
-    /// the supervisor keeps reconnecting, and the action is the only way a
-    /// live daemon still gets replaced.
+    /// Offer an immediate retry throughout recovery. Only a live daemon
+    /// that repeatedly failed to reconnect needs a forced restart option.
     pub(super) fn daemon_degraded_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.local_daemon_status != waku_client::DaemonStatus::Degraded {
+        use waku_client::DaemonStatus;
+        let degraded = self.local_daemon_status == DaemonStatus::Degraded;
+        if self.local_daemon_status == DaemonStatus::Connected {
             return None;
         }
         let theme = Theme::current(cx);
@@ -113,39 +114,70 @@ impl Waku {
                         .min_w_0()
                         .text_size(sp(11.5))
                         .text_color(theme.text_secondary)
-                        .child(tr!("daemon.degraded_banner")),
+                        .child(if degraded {
+                            tr!("daemon.degraded_banner")
+                        } else {
+                            tr!("daemon.recovering_banner")
+                        }),
                 )
                 .child(
                     div()
-                        .id("daemon-restart")
+                        .id("daemon-reconnect")
                         .tab_index(0)
                         .px(px(8.0))
-                        .h(px(20.0))
                         .rounded(px(6.0))
-                        .flex()
-                        .items_center()
-                        .cursor_default()
                         .text_size(sp(11.5))
-                        .text_color(if pending {
-                            theme.text_tertiary
-                        } else {
-                            theme.danger
-                        })
+                        .text_color(theme.text)
                         .focus_visible(|style| style.bg(theme.focus_highlight()))
-                        .hover(|element| element.bg(theme.overlay).text_color(theme.text))
-                        .child(label)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_daemon_restart_dialog(window, cx);
+                        .hover(|style| style.bg(theme.overlay))
+                        .child(tr!("daemon.reconnect"))
+                        .on_click(cx.listener(|this, _, _, _| {
+                            this.daemons.local().retry_connection();
                         }))
-                        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                        .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                             if !event.keystroke.modifiers.modified()
                                 && matches!(event.keystroke.key.as_str(), "enter" | "space")
                             {
-                                this.open_daemon_restart_dialog(window, cx);
+                                this.daemons.local().retry_connection();
                                 cx.stop_propagation();
                             }
                         })),
                 )
+                .when(degraded, |row| {
+                    row.child(
+                        div()
+                            .id("daemon-restart")
+                            .tab_index(0)
+                            .px(px(8.0))
+                            .h(px(20.0))
+                            .rounded(px(6.0))
+                            .flex()
+                            .items_center()
+                            .cursor_default()
+                            .text_size(sp(11.5))
+                            .text_color(if pending {
+                                theme.text_tertiary
+                            } else {
+                                theme.danger
+                            })
+                            .focus_visible(|style| style.bg(theme.focus_highlight()))
+                            .hover(|element| element.bg(theme.overlay).text_color(theme.text))
+                            .child(label)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_daemon_restart_dialog(window, cx);
+                            }))
+                            .on_key_down(cx.listener(
+                                move |this, event: &KeyDownEvent, window, cx| {
+                                    if !event.keystroke.modifiers.modified()
+                                        && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                                    {
+                                        this.open_daemon_restart_dialog(window, cx);
+                                        cx.stop_propagation();
+                                    }
+                                },
+                            )),
+                    )
+                })
                 .into_any_element(),
         )
     }

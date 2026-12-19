@@ -3151,6 +3151,7 @@ experiments.wireframes_title: ワイヤーフレーム
 experiments.wireframes_description: タスクのエージェントや計画セッションが作成した低忠実度の画面ワイヤーフレームを、右パネルでテーマ付き UI としてプレビューします。オフにするとプレビューは非表示になりますが、ファイルは削除されません。
 daemon.restart: デーモンを再起動
 daemon.restart_pending: 再起動中…
+daemon.recovering_banner: デーモンに再接続しています…
 daemon.degraded_banner: デーモンは稼働していますが応答していません——Goddard は接続を試行し続けるため、実行中のタスクはそのまま保持されます。
 daemon.restart_confirm_title: デーモンを再起動しますか？
 daemon.restart_confirm_body: 再起動すると、このマシンで実行中のすべてのタスクとターミナルが停止します。再開可能なターンはデーモンの復帰後に続行されます。

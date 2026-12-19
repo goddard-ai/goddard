@@ -1642,6 +1642,8 @@ daemon.restart:
   en: Restart daemon
 daemon.restart_pending:
   en: Restarting…
+daemon.recovering_banner:
+  en: Reconnecting to the daemon…
 daemon.degraded_banner:
   en: The daemon is alive but not answering — Goddard keeps trying to reach it, so running tasks are left alone.
 daemon.restart_confirm_title:
