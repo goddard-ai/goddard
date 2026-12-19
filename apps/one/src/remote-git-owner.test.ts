@@ -1,6 +1,10 @@
 import { expect, test } from 'bun:test'
 import { beginGitOperation } from './git-operation'
-import { claimRemoteGitOwner, remoteGitOwnerMatches } from './remote-git-owner'
+import {
+  claimRemoteGitOwner,
+  remoteGitOwnerMatches,
+  remoteGitPushAllowed,
+} from './remote-git-owner'
 
 function fixture() {
   const values = new Map<string, string>()
@@ -120,4 +124,18 @@ test('a clean older binding upgrades without a prompt, but a different receipt o
   expect(claimRemoteGitOwner(storage, checkout, 'first', true)).toBe('other')
   values.delete(owner)
   expect(claimRemoteGitOwner(storage, checkout, 'first', true)).toBe('other')
+})
+
+test('remote landed pushes require the bound owner and no unresolved checkout operation', () => {
+  const { storage, values, checkout } = fixture()
+  expect(remoteGitPushAllowed(storage, checkout, 'first')).toBeFalse()
+  expect(claimRemoteGitOwner(storage, checkout, 'first')).toBe('ready')
+  expect(remoteGitPushAllowed(storage, checkout, 'first')).toBeTrue()
+  expect(remoteGitPushAllowed(storage, checkout, 'second')).toBeFalse()
+  for (const name of ['pending-commit', 'pending-sync', 'legacy-landing']) {
+    const key = `goddard.one.${name}:${checkout}`
+    values.set(key, 'pending')
+    expect(remoteGitPushAllowed(storage, checkout, 'first')).toBeFalse()
+    values.delete(key)
+  }
 })

@@ -7,6 +7,7 @@ export function LandedNotice({
   client,
   cwd,
   current,
+  checkout,
   expanded,
   showAll,
   onExpandedChange,
@@ -16,6 +17,7 @@ export function LandedNotice({
   client: WakuClient | null
   cwd: string | null
   current?: () => boolean
+  checkout?: string
   expanded: boolean
   showAll: boolean
   onExpandedChange: (value: boolean) => void
@@ -51,7 +53,13 @@ export function LandedNotice({
       {expanded && (
         <div className={styles.body}>
           {client && cwd && (
-            <LandedPush client={client} cwd={cwd} base={notice.base} current={current} />
+            <LandedPush
+              client={client}
+              cwd={cwd}
+              base={notice.base}
+              current={current}
+              checkout={checkout}
+            />
           )}
           {commits.map((commit) => (
             <div className={styles.commit} key={commit.sha}>

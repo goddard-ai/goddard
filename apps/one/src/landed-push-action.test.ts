@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import type { WakuClient } from '@waku/client'
 import { pushLandedBase } from './landed-push-action'
+import { beginGitOperation, pendingGitOperation } from './git-operation'
 
 test('landed push rechecks the upstream and never retries an uncertain push', async () => {
   const calls: string[] = []
@@ -54,4 +55,26 @@ test('navigation during the upstream read stops the original push', async () => 
   finish()
   await expect(pending).rejects.toThrow('checkout changed')
   expect(calls).toEqual(['basePushState'])
+})
+
+test('landed push serializes with checkout Git operations and releases on failure', async () => {
+  const checkout = 'remote-checkout'
+  const finish = beginGitOperation(checkout)!
+  let requests = 0
+  const client = {
+    connected: true,
+    async request() {
+      requests++
+      throw new Error('offline')
+    },
+  } as unknown as WakuClient
+  await expect(
+    pushLandedBase(client, '/repo', 'main', 'origin/main', () => true, checkout),
+  ).rejects.toThrow('Another Git operation')
+  expect(requests).toBe(0)
+  finish()
+  await expect(
+    pushLandedBase(client, '/repo', 'main', 'origin/main', () => true, checkout),
+  ).rejects.toThrow('offline')
+  expect(pendingGitOperation(checkout)).toBeUndefined()
 })

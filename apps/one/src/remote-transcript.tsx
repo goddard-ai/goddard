@@ -42,6 +42,7 @@ import { transcriptLanding } from './transcript-landing'
 import { createTranscriptStore } from './transcript-store'
 import { TranscriptView } from './transcript-view'
 import { useRemoteTreeScope } from './workspace-tree-persistence'
+import { remoteGitPushAllowed, useRemoteGitOwner } from './remote-git-owner'
 import { useForkRecovery } from './use-fork-recovery'
 import styles from './desktop-home.style'
 
@@ -193,6 +194,8 @@ export function RemoteTranscript({
   const task =
     catalog && 'type' in catalog ? catalog.sessions.find((item) => item.id === sessionId) : null
   const forkScope = useRemoteTreeScope(workspace.remotes, hostId, identity || null)
+  const landingCheckout = git ? JSON.stringify([git.target.daemon, git.target.cwd]) : null
+  const gitOwner = useRemoteGitOwner(landingCheckout, forkScope)
   const forkRecovery = useForkRecovery(forkScope, task?.id ?? null, !!task?.incognito)
   useEffect(() => setForkRecoveryMessage(null), [identity, sessionId])
   const replies = identity ? workspace.catalogs.repliesFor(identity) : undefined
@@ -389,7 +392,13 @@ export function RemoteTranscript({
             revealActivityRow={landingActivityId ? landingRowKey : undefined}
             {...rewindDisabled}
             landingPath={git?.target.cwd ?? null}
-            landingCurrent={git?.current}
+            landingCheckout={landingCheckout ?? undefined}
+            landingCurrent={() => {
+              try {
+                return !!git && !!landingCheckout && !!forkScope && git.current() &&
+                  gitOwner.current() && remoteGitPushAllowed(localStorage, landingCheckout, forkScope)
+              } catch { return false }
+            }}
             client={client}
             task={task as AgentSession}
             data={data}

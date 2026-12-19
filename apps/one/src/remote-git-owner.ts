@@ -93,6 +93,19 @@ export function remoteGitOwnerMatches(storage: StorageAccess, checkout: string, 
   }
 }
 
+export function remoteGitPushAllowed(storage: StorageAccess, checkout: string, scope: string) {
+  try {
+    return (
+      remoteGitOwnerMatches(storage, checkout, scope) &&
+      ['pending-commit', 'pending-sync', 'legacy-landing'].every(
+        (name) => storage.getItem(`goddard.one.${name}:${checkout}`) === null,
+      )
+    )
+  } catch {
+    return false
+  }
+}
+
 /** Resolve outside render; keep old callbacks fenced if ownership changes. */
 export function useRemoteGitOwner(checkout: string | null, scope: string | null) {
   const [value, setValue] = useState<{

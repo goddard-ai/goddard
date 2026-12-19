@@ -7,11 +7,13 @@ export function LandedPush({
   cwd,
   base,
   current,
+  checkout,
 }: {
   client: WakuClient
   cwd: string
   base: string
   current?: () => boolean
+  checkout?: string
 }) {
   const [upstream, setUpstream] = useState<{ name: string; ahead: number | null } | null>(null)
   const [pushing, setPushing] = useState(false)
@@ -64,6 +66,7 @@ export function LandedPush({
           scope.current.cwd === cwd &&
           scope.current.base === base &&
           (current?.() ?? true),
+        checkout,
       )
     } catch (cause) {
       setError(

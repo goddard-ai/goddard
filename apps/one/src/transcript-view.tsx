@@ -109,6 +109,7 @@ export function TranscriptView({
   workspacePath,
   landingPath,
   landingCurrent,
+  landingCheckout,
   task,
   forking,
   forkNotice,
@@ -154,6 +155,7 @@ export function TranscriptView({
   workspacePath?: string | null
   landingPath?: string | null
   landingCurrent?: () => boolean
+  landingCheckout?: string
   task: AgentSession
   forking: boolean
   forkNotice?: string
@@ -517,6 +519,7 @@ export function TranscriptView({
             client={client}
             cwd={landingPath ?? workspacePath ?? null}
             current={landingCurrent}
+            checkout={landingCheckout}
             expanded={expanded.has(`landed-${row.message.id}`)}
             showAll={expanded.has(`landed-all-${row.message.id}`)}
             onExpandedChange={(value) =>
@@ -701,6 +704,7 @@ export function TranscriptView({
       workspacePath,
       landingPath,
       landingCurrent,
+      landingCheckout,
       onMoreMessage,
       onMoreActivity,
       loadingPayload,
