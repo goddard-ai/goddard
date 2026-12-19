@@ -21,7 +21,7 @@ func (s *LiveSessions) RecordUserStop(ctx context.Context, taskID string, now ui
 	return s.recordUserStop(ctx, taskID, now, labels, newID, nil)
 }
 
-func (s *LiveSessions) recordUserStop(ctx context.Context, taskID string, now uint64, labels StopLabels, newID func() (string, error), resourceStop func(context.Context, *sql.Conn) error) error {
+func (s *LiveSessions) recordUserStop(ctx context.Context, taskID string, now uint64, labels StopLabels, newID func() (string, error), resourceStop func(context.Context, *sql.Conn, map[string]json.RawMessage) error) error {
 	var err error
 	taskID, err = wireuuid.Normalize(taskID)
 	if err != nil {
@@ -37,7 +37,7 @@ func (s *LiveSessions) recordUserStop(ctx context.Context, taskID string, now ui
 	}
 	return s.applySessionChanges(ctx, []LiveSessionChange{{Expected: snapshot, Candidate: candidate, Columns: updated}}, nil, func(ctx context.Context, conn *sql.Conn) error {
 		if resourceStop != nil {
-			if err := resourceStop(ctx, conn); err != nil {
+			if err := resourceStop(ctx, conn, snapshot); err != nil {
 				return err
 			}
 		}
@@ -238,14 +238,24 @@ func (a *ManagedStableAttachment) stopLocked(ctx context.Context, runtimeTurnID,
 			return receipt, errors.New("stable runtime attachment owner changed")
 		}
 	}
-	stopErr := a.attachment.live.recordUserStop(context.WithoutCancel(ctx), a.taskID, now, labels, newID, func(ctx context.Context, conn *sql.Conn) error {
-		return recordStableResourceStop(ctx, conn, a.attachment.row, runtimeTurnID)
+	var stoppedHostHold bool
+	stopErr := a.attachment.live.recordUserStop(context.WithoutCancel(ctx), a.taskID, now, labels, newID, func(ctx context.Context, conn *sql.Conn, snapshot map[string]json.RawMessage) error {
+		if err := recordStableResourceStop(ctx, conn, a.attachment.row, runtimeTurnID); err != nil {
+			return err
+		}
+		var err error
+		stoppedHostHold, err = fenceStoppedHostHolds(ctx, conn, a.attachment.row, runtimeTurnID, snapshot)
+		return err
 	})
 	if stopErr == nil {
+		a.localHold = false
 		stopErr = a.drainResourceLifecycleLocked(context.WithoutCancel(ctx))
 	}
 	if notify != nil {
 		notify(stopErr)
+	}
+	if stopErr == nil && stoppedHostHold {
+		return receipt, errors.Join(cancelErr, errors.New("stopped host-held submission requires reconciliation"))
 	}
 	return receipt, errors.Join(cancelErr, stopErr)
 }

@@ -24,6 +24,7 @@ type promptFixture struct {
 	prompt           storage.SubmittedPrompt
 	delivery         storage.StableSubmission
 	configuration    json.RawMessage
+	disposition      string
 }
 
 func (f *promptFixture) ConfirmStableOptions(context.Context, context.Context, storage.StableSessionOptions, func() (string, error), func()) (bool, error) {
@@ -50,10 +51,20 @@ func (f *promptFixture) SubmitPromptAndEnqueue(_ context.Context, prompt storage
 	} else {
 		enqueue()
 	}
-	return runtimeipc.CommandReceipt{Disposition: json.RawMessage(`{"state":"providerAccepted"}`)}, nil
+	disposition := f.disposition
+	if disposition == "" {
+		disposition = `{"state":"providerAccepted"}`
+	}
+	return runtimeipc.CommandReceipt{Disposition: json.RawMessage(disposition)}, nil
 }
 
 func TestStablePromptWebSocketPublishesOriginalIdentity(t *testing.T) {
+	for _, state := range []string{"providerAccepted", "locallyHeld"} {
+		t.Run(state, func(t *testing.T) { testStablePromptWebSocketPublishesOriginalIdentity(t, state) })
+	}
+}
+
+func testStablePromptWebSocketPublishesOriginalIdentity(t *testing.T, state string) {
 	const task = "00000000-0000-4000-8000-000000000001"
 	const runtime = "00000000-0000-4000-8000-000000000002"
 	const clientID = "00000000-0000-4000-8000-000000000003"
@@ -64,7 +75,7 @@ func TestStablePromptWebSocketPublishesOriginalIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fixture := &promptFixture{stopFixture: stopFixture{task: task}}
+	fixture := &promptFixture{stopFixture: stopFixture{task: task}, disposition: fmt.Sprintf(`{"state":%q}`, state)}
 	backend := &StableStopBackend{Hub: hub}
 	if err = backend.Bind(task, runtime, fixture); err != nil {
 		t.Fatal(err)
@@ -105,6 +116,10 @@ func TestStablePromptWebSocketPublishesOriginalIdentity(t *testing.T) {
 			}
 			eventSeen = true
 		case "response":
+			outcome, ok := item["outcome"].(map[string]any)
+			if !ok || outcome["status"] != "ok" {
+				t.Fatalf("prompt response: %+v", item)
+			}
 			responseSeen = true
 		default:
 			t.Fatalf("unexpected: %+v", item)

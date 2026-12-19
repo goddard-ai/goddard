@@ -27,6 +27,7 @@ func ProjectStableTextPage(columns SessionColumns, session map[string]json.RawMe
 // StableProjectionState belongs to one live attachment. Publish the returned
 // state only with the committed session; discard it on a failed checkpoint.
 type StableProjectionState struct {
+	IgnoredRuntimeTurns      map[string]bool // transient, supplied by the owner for a locally held successor
 	PendingReasoningNewlines uint64
 	RequestThrough           uint64
 	UnansweredRequests       map[string]bool
@@ -143,9 +144,15 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 		if err != nil {
 			return columns, nil, err
 		}
-		body, err := strictFields(fields["event"], "kind", "delta", "result", "detail", "reason", "bytes", "requestId", "revision", "boundary", "effective")
+		body, err := strictFields(fields["event"], "kind", "turnId", "delta", "result", "detail", "reason", "bytes", "requestId", "revision", "boundary", "effective")
 		if err != nil {
 			return columns, nil, err
+		}
+		if projection != nil && projection.IgnoredRuntimeTurns[jsonString(body["turnId"])] {
+			switch jsonString(body["kind"]) {
+			case "turnStarted", "turnDelta", "turnCompleted", "turnCancelled":
+				continue
+			}
 		}
 		var codex codexDelta
 		if jsonString(body["kind"]) == "turnDelta" && columns.Provider == "codex" && bytes.HasPrefix(bytes.TrimSpace(body["delta"]), []byte("{")) {

@@ -25,13 +25,14 @@ type StableSubmission struct {
 // intent store is experimental and Rust does not reconcile its pending rows.
 // A cancellation in progress holds dispatch until its terminal event; an
 // unconfirmed command stops this attachment for explicit reconciliation.
+// The locallyHeld disposition is local queue status, not a host receipt.
 func (a *ManagedStableAttachment) SubmitSavedPrompt(ctx context.Context, submission StableSubmission) (runtimeipc.CommandReceipt, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.submitSavedPromptLocked(ctx, submission, false)
+	return a.submitSavedPromptLocked(ctx, submission, false, false)
 }
 
-func (a *ManagedStableAttachment) submitSavedPromptLocked(ctx context.Context, submission StableSubmission, precommitted bool) (runtimeipc.CommandReceipt, error) {
+func (a *ManagedStableAttachment) submitSavedPromptLocked(ctx context.Context, submission StableSubmission, precommitted, requireActive bool) (runtimeipc.CommandReceipt, error) {
 	var empty runtimeipc.CommandReceipt
 	ids := []*string{&submission.MessageID, &submission.ProductTurnID, &submission.DeliveryID, &submission.RuntimeTurnID, &submission.PermitCommandID, &submission.SubmitCommandID}
 	for _, value := range ids {
@@ -84,10 +85,16 @@ func (a *ManagedStableAttachment) submitSavedPromptLocked(ctx context.Context, s
 	}
 	if precommitted {
 		snapshot := live.sessions[a.taskID]
-		var turns []map[string]json.RawMessage
-		if track.columns.ArchivedAt != nil || metadataBool(snapshot, "boss_managed") || submission.RuntimeMode == "" || jsonString(snapshot["runtime_mode"]) != submission.RuntimeMode || json.Unmarshal(snapshot["turns"], &turns) != nil || len(turns) == 0 || jsonString(turns[len(turns)-1]["id"]) != submission.ProductTurnID || jsonString(turns[len(turns)-1]["status"]) != "running" {
+		if track.columns.ArchivedAt != nil || metadataBool(snapshot, "boss_managed") {
 			live.mu.Unlock()
 			return empty, errors.New("prepared prompt is no longer eligible for dispatch")
+		}
+		if requireActive {
+			var turns []map[string]json.RawMessage
+			if submission.RuntimeMode == "" || jsonString(snapshot["runtime_mode"]) != submission.RuntimeMode || json.Unmarshal(snapshot["turns"], &turns) != nil || len(turns) == 0 || jsonString(turns[len(turns)-1]["id"]) != submission.ProductTurnID || jsonString(turns[len(turns)-1]["status"]) != "running" {
+				live.mu.Unlock()
+				return empty, errors.New("prepared prompt is no longer eligible for dispatch")
+			}
 		}
 	}
 	var messages []map[string]json.RawMessage
@@ -139,6 +146,14 @@ func (a *ManagedStableAttachment) submitSavedPromptLocked(ctx context.Context, s
 		attachment.stopped = true
 		return empty, ErrSessionWriteConflict
 	}
+	closed := len(attachment.gate.inherited) > 0 || len(attachment.gate.cancelling) > 0
+	oldTurns := make(map[string]bool, len(attachment.gate.inherited)+len(attachment.gate.cancelling))
+	for id := range attachment.gate.inherited {
+		oldTurns[id] = true
+	}
+	for id := range attachment.gate.cancelling {
+		oldTurns[id] = true
+	}
 	if precommitted {
 		intent, err := LoadStableSubmissionIntent(ctx, conn, a.taskID, submission.SubmitCommandID)
 		if err != nil {
@@ -150,28 +165,56 @@ func (a *ManagedStableAttachment) submitSavedPromptLocked(ctx context.Context, s
 		if err = ensureNoAmbiguousStableIntentsExcept(ctx, conn, a.taskID, &attachment.row, submission.SubmitCommandID); err != nil {
 			return empty, err
 		}
-		result, err := conn.ExecContext(ctx, `UPDATE go_stable_submission_intents SET phase='attempting' WHERE task_id=? AND submit_command_id=? AND phase='prepared' AND state='attempting' AND receipt_json IS NULL`, a.taskID, submission.SubmitCommandID)
-		if err != nil {
-			return empty, err
-		}
-		count, err := result.RowsAffected()
-		if err != nil {
-			return empty, err
-		}
-		if count != 1 {
-			return empty, errors.New("prepared runtime submission changed")
+		if closed {
+			if err = markStableLocalHold(ctx, conn, attachment.row, submission.SubmitCommandID, requireActive, oldTurns); err != nil {
+				return empty, err
+			}
+		} else {
+			result, err := conn.ExecContext(ctx, `UPDATE go_stable_submission_intents SET phase='attempting' WHERE task_id=? AND submit_command_id=? AND phase='prepared' AND state='attempting' AND receipt_json IS NULL`, a.taskID, submission.SubmitCommandID)
+			if err != nil {
+				return empty, err
+			}
+			count, err := result.RowsAffected()
+			if err != nil {
+				return empty, err
+			}
+			if count != 1 {
+				return empty, errors.New("prepared runtime submission changed")
+			}
 		}
 	} else {
 		if err = ensureNoAmbiguousStableIntents(ctx, conn, a.taskID, &attachment.row); err != nil {
 			return empty, err
 		}
-		if err = insertStableSubmissionIntent(ctx, conn, attachment.row, submission); err != nil {
+		phase := "attempting"
+		if closed {
+			phase = "prepared"
+		}
+		if err = insertStableSubmissionIntentPhase(ctx, conn, attachment.row, submission, phase); err != nil {
 			return empty, err
+		}
+		if closed {
+			if err = markStableLocalHold(ctx, conn, attachment.row, submission.SubmitCommandID, false, oldTurns); err != nil {
+				return empty, err
+			}
 		}
 	}
 	if _, err = conn.ExecContext(ctx, "COMMIT"); err != nil {
 		attachment.stopped = true
 		return empty, err
+	}
+	if closed {
+		// This is local queue status, not a host receipt: the exact intent
+		// remains prepared and can be atomically canceled by Stop.
+		attachment.gate.releasePending = true
+		a.localHold = true
+		if a.localHoldTurns == nil {
+			a.localHoldTurns = make(map[string]bool)
+		}
+		for id := range oldTurns {
+			a.localHoldTurns[id] = true
+		}
+		return runtimeipc.CommandReceipt{CommandID: submission.SubmitCommandID, Disposition: json.RawMessage(`{"state":"locallyHeld"}`)}, nil
 	}
 	if a.submissions == nil {
 		a.submissions = make(map[string]struct{})
@@ -179,23 +222,18 @@ func (a *ManagedStableAttachment) submitSavedPromptLocked(ctx context.Context, s
 	a.submissions[submission.SubmitCommandID] = struct{}{}
 	a.submissions[submission.PermitCommandID] = struct{}{}
 	ref := &runtimeipc.SessionRef{SessionID: attachment.row.RuntimeSessionID, Generation: attachment.row.Generation}
-	closed := len(attachment.gate.inherited) > 0 || len(attachment.gate.cancelling) > 0
-	if closed {
-		attachment.gate.releasePending = true
-	} else {
-		permit, err := a.owner.Execute(ctx, submission.PermitCommandID, ref, json.RawMessage(`{"op":"permitDispatch"}`))
-		if err != nil {
-			attachment.stopped = true
-			return empty, err
-		}
-		fields, parseErr := strictFields(permit.Disposition, "state", "outcome")
-		outcome, outcomeErr := strictFields(fields["outcome"], "kind")
-		if parseErr != nil || outcomeErr != nil || jsonString(fields["state"]) != "terminal" || jsonString(outcome["kind"]) != "completed" {
-			attachment.stopped = true
-			return empty, errors.New("runtime dispatch permission requires reconciliation")
-		}
-		attachment.gate.releasePending = false
+	permit, err := a.owner.Execute(ctx, submission.PermitCommandID, ref, json.RawMessage(`{"op":"permitDispatch"}`))
+	if err != nil {
+		attachment.stopped = true
+		return empty, err
 	}
+	permitFields, parseErr := strictFields(permit.Disposition, "state", "outcome")
+	outcome, outcomeErr := strictFields(permitFields["outcome"], "kind")
+	if parseErr != nil || outcomeErr != nil || jsonString(permitFields["state"]) != "terminal" || jsonString(outcome["kind"]) != "completed" {
+		attachment.stopped = true
+		return empty, errors.New("runtime dispatch permission requires reconciliation")
+	}
+	attachment.gate.releasePending = false
 	action, err := json.Marshal(map[string]any{"op": "submit", "deliveryId": submission.DeliveryID, "turnId": submission.RuntimeTurnID, "input": submission.Input})
 	if err != nil {
 		attachment.stopped = true
@@ -214,7 +252,7 @@ func (a *ManagedStableAttachment) submitSavedPromptLocked(ctx context.Context, s
 	}
 	fields, err := strictFields(receipt.Disposition, "state")
 	state := jsonString(fields["state"])
-	if err != nil || !oneOf(state, "recorded", "dispatchPending", "dispatchAttempted", "providerAccepted", "rejected", "terminal", "uncertain") || (!closed && state == "dispatchPending") {
+	if err != nil || !oneOf(state, "recorded", "dispatchPending", "dispatchAttempted", "providerAccepted", "rejected", "terminal", "uncertain") || state == "dispatchPending" {
 		attachment.stopped = true
 		return empty, errors.New("runtime submission outcome requires reconciliation")
 	}

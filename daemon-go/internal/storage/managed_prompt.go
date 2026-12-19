@@ -16,6 +16,7 @@ import (
 // lifecycle gate is held, and then sends the provider delivery. The callback
 // is the daemon's ordered promptSubmitted event publication boundary. The
 // prompt and its delivery intent commit in the same SQLite transaction.
+// A locallyHeld disposition reports a durable local queue, not a host receipt.
 func (a *ManagedStableAttachment) SubmitPromptAndNotify(ctx context.Context, prompt SubmittedPrompt, delivery StableSubmission, runtimeMode string, nowSeconds, nowMillis uint64, notify func()) (runtimeipc.CommandReceipt, error) {
 	return a.SubmitPromptAndEnqueue(ctx, prompt, delivery, runtimeMode, nil, nowSeconds, nowMillis, notify, nil)
 }
@@ -154,7 +155,7 @@ func (a *ManagedStableAttachment) submitPromptAndEnqueue(ctx context.Context, pr
 		return empty, nil
 	}
 	if gate == nil {
-		return a.submitSavedPromptLocked(ctx, delivery, true)
+		return a.submitSavedPromptLocked(ctx, delivery, true, true)
 	}
 	type result struct {
 		receipt runtimeipc.CommandReceipt
@@ -170,7 +171,10 @@ func (a *ManagedStableAttachment) submitPromptAndEnqueue(ctx context.Context, pr
 			return
 		}
 		started = true
-		go func() { receipt, err := a.submitSavedPromptLocked(ctx, delivery, true); done <- result{receipt, err} }()
+		go func() {
+			receipt, err := a.submitSavedPromptLocked(ctx, delivery, true, true)
+			done <- result{receipt, err}
+		}()
 	})
 	enqueueMu.Lock()
 	accepting, didStart := false, started
@@ -242,6 +246,9 @@ func (a *ManagedStableAttachment) ResumePreparedPrompt(ctx context.Context, comm
 	a.manager.mu.Unlock()
 	if !current {
 		return empty, errors.New("stable runtime attachment was replaced")
+	}
+	if a.localHold {
+		return empty, errors.New("locally held prompt awaits runtime settlement")
 	}
 	attachment := a.attachment
 	attachment.mu.Lock()
@@ -324,5 +331,5 @@ func (a *ManagedStableAttachment) ResumePreparedPrompt(ctx context.Context, comm
 		return empty, errors.New("prepared prompt transcript is unavailable")
 	}
 	notify(*submitted)
-	return a.submitSavedPromptLocked(ctx, intent.Submission, true)
+	return a.submitSavedPromptLocked(ctx, intent.Submission, true, true)
 }

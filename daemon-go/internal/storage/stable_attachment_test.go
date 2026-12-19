@@ -253,6 +253,12 @@ func TestStoppedRecoveryRequiresTerminatedInventory(t *testing.T) {
 }
 
 func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
+	for _, mode := range []string{"saved", "product", "stop_after_restart", "stop_write_failure", "receipt_write_failure", "settled_before_restart", "legacy_stopped", "stale_epoch", "provider_terminated"} {
+		t.Run(mode, func(t *testing.T) { testStableAttachmentInventoryAgainstRustFixture(t, mode) })
+	}
+}
+
+func testStableAttachmentInventoryAgainstRustFixture(t *testing.T, mode string) {
 	binary := os.Getenv("GODDARD_RUNTIME_FIXTURE_BINARY")
 	if binary == "" {
 		t.Skip("set GODDARD_RUNTIME_FIXTURE_BINARY to the Rust runtime fixture")
@@ -833,9 +839,393 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 	if err != nil || !strings.Contains(string(stoppedTask["turns"]), `"interruption":"you"`) {
 		t.Fatalf("user stop was not persisted: %s %v", stoppedTask["turns"], err)
 	}
-	held, err := second.SubmitSavedPrompt(ctx, StableSubmission{MessageID: "10000000-0000-4000-8000-000000000034", ProductTurnID: "10000000-0000-4000-8000-000000000015", DeliveryID: "10000000-0000-4000-8000-000000000029", RuntimeTurnID: "10000000-0000-4000-8000-000000000030", PermitCommandID: "10000000-0000-4000-8000-000000000036", SubmitCommandID: heldCommand, Input: "held"})
-	if err != nil || !strings.Contains(string(held.Disposition), `"state":"dispatchPending"`) {
+	heldSubmission := StableSubmission{MessageID: "10000000-0000-4000-8000-000000000034", ProductTurnID: "10000000-0000-4000-8000-000000000015", DeliveryID: "10000000-0000-4000-8000-000000000029", RuntimeTurnID: "10000000-0000-4000-8000-000000000030", PermitCommandID: "10000000-0000-4000-8000-000000000036", SubmitCommandID: heldCommand, Input: "held"}
+	var held runtimeipc.CommandReceipt
+	if mode == "legacy_stopped" {
+		heldSubmission.MessageID = "20000000-0000-4000-8000-000000000051"
+		heldSubmission.ProductTurnID = "20000000-0000-4000-8000-000000000052"
+		if err := live.RecordPromptSubmitted(ctx, columns.ID, SubmittedPrompt{Message: "held", MessageID: heldSubmission.MessageID, TurnID: heldSubmission.ProductTurnID}, 2, 2000); err != nil {
+			t.Fatal(err)
+		}
+		if err = insertStableSubmissionIntent(ctx, conn, *link, heldSubmission); err != nil {
+			t.Fatal(err)
+		}
+		ref := &runtimeipc.SessionRef{SessionID: runtimeSession, Generation: 1}
+		held, err = owner.Execute(ctx, heldCommand, ref, json.RawMessage(`{"op":"submit","deliveryId":"`+heldSubmission.DeliveryID+`","turnId":"`+heldSubmission.RuntimeTurnID+`","input":"held"}`))
+		if err == nil {
+			err = recordStableSubmissionReceipt(ctx, conn, columns.ID, heldCommand, held)
+		}
+		second.attachment.mu.Lock()
+		second.attachment.gate.active = heldSubmission.RuntimeTurnID
+		second.attachment.mu.Unlock()
+	} else if mode == "saved" {
+		held, err = second.SubmitSavedPrompt(ctx, heldSubmission)
+	} else {
+		heldSubmission.MessageID = "20000000-0000-4000-8000-000000000051"
+		heldSubmission.ProductTurnID = "20000000-0000-4000-8000-000000000052"
+		prompt := SubmittedPrompt{Message: "held", MessageID: heldSubmission.MessageID, TurnID: heldSubmission.ProductTurnID}
+		held, err = second.SubmitPromptAndNotify(ctx, prompt, heldSubmission, "ask", 2, 2000, func() {})
+	}
+	wantHold := `"state":"locallyHeld"`
+	if mode == "legacy_stopped" {
+		wantHold = `"state":"dispatchPending"`
+	}
+	if err != nil || !strings.Contains(string(held.Disposition), wantHold) {
 		t.Fatalf("held submit: %s %v", held.Disposition, err)
+	}
+	if mode == "stale_epoch" {
+		replacement := &runtimeipc.ControllerRegistry{}
+		newOwner, err := replacement.Get(ctx, root, identity.Controller, runtimeipc.CurrentHello())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := second.Poll(ctx, 0, 2, 2000, func() (string, error) { return "10000000-0000-4000-8000-000000000031", nil }); err == nil {
+			t.Fatal("stale controller kept polling")
+		}
+		check, err := newOwner.OpenStream(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		receipt, err := check.Command(ctx, heldCommand)
+		_ = check.Close()
+		if err != nil || receipt != nil {
+			t.Fatalf("stale controller dispatched held intent: %+v %v", receipt, err)
+		}
+		intent, err := LoadStableSubmissionIntent(ctx, conn, columns.ID, heldCommand)
+		if err != nil || intent == nil || intent.Phase != "prepared" || intent.Receipt != nil {
+			t.Fatalf("stale owner lost held intent: %+v %v", intent, err)
+		}
+		return
+	}
+	if mode == "provider_terminated" {
+		inject(`{"sessionId":"` + runtimeSession + `","event":{"kind":"terminated","reason":{"kind":"requested"}}}`)
+		for {
+			page, err := second.Poll(ctx, 100, 2, 2000, func() (string, error) { return "10000000-0000-4000-8000-000000000031", nil })
+			if err != nil || page.AckErr != nil {
+				t.Fatalf("provider termination: %+v %v", page, err)
+			}
+			if page.Terminated {
+				break
+			}
+			if ctx.Err() != nil {
+				t.Fatal("provider termination not observed")
+			}
+		}
+		check, err := owner.OpenStream(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		receipt, err := check.Command(ctx, heldCommand)
+		_ = check.Close()
+		if err != nil || receipt != nil {
+			t.Fatalf("terminated provider received held intent: %+v %v", receipt, err)
+		}
+		intent, err := LoadStableSubmissionIntent(ctx, conn, columns.ID, heldCommand)
+		if err != nil || intent == nil || intent.Phase != "prepared" || intent.Receipt != nil {
+			t.Fatalf("termination lost held intent: %+v %v", intent, err)
+		}
+		return
+	}
+	if mode == "receipt_write_failure" {
+		if _, err := conn.ExecContext(ctx, `CREATE TRIGGER fail_held_receipt BEFORE UPDATE ON go_stable_submission_intents WHEN NEW.state='recorded' BEGIN SELECT RAISE(ABORT,'injected receipt failure'); END`); err != nil {
+			t.Fatal(err)
+		}
+		inject(`{"sessionId":"` + runtimeSession + `","event":{"kind":"turnCancelled","turnId":"` + hostTurn + `"}}`)
+		for {
+			_, err := second.Poll(ctx, 100, 2, 2000, func() (string, error) { return "10000000-0000-4000-8000-000000000031", nil })
+			if err != nil {
+				if !strings.Contains(err.Error(), "injected receipt failure") {
+					t.Fatal(err)
+				}
+				break
+			}
+			if ctx.Err() != nil {
+				t.Fatal("held receipt failure did not occur")
+			}
+		}
+		intent, err := LoadStableSubmissionIntent(ctx, conn, columns.ID, heldCommand)
+		if err != nil || intent == nil || intent.Phase != "attempting" || intent.Receipt != nil {
+			t.Fatalf("lost held receipt: %+v %v", intent, err)
+		}
+		probe, err := owner.OpenStream(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		receipt, err := probe.Command(ctx, heldCommand)
+		_ = probe.Close()
+		if err != nil || receipt == nil || !strings.Contains(string(receipt.Disposition), `"state":"providerAccepted"`) {
+			t.Fatalf("host did not retain original receipt: %+v %v", receipt, err)
+		}
+		if _, err := conn.ExecContext(ctx, `DROP TRIGGER fail_held_receipt`); err != nil {
+			t.Fatal(err)
+		}
+		if err := second.Close(); err != nil {
+			t.Fatal(err)
+		}
+		second, err = manager.Reattach(ctx, columns.ID, root, identity.Controller, runtimeipc.CurrentHello())
+		if err != nil {
+			t.Fatalf("reattach after lost held receipt: %v", err)
+		}
+		intent, err = LoadStableSubmissionIntent(ctx, conn, columns.ID, heldCommand)
+		if err != nil || intent == nil || intent.Receipt == nil || intent.Receipt.CommandID != heldCommand || !strings.Contains(string(intent.Receipt.Disposition), `"state":"providerAccepted"`) {
+			t.Fatalf("original held receipt not recovered: %+v %v", intent, err)
+		}
+		return
+	}
+	if mode == "legacy_stopped" {
+		if err := second.Close(); err != nil {
+			t.Fatal(err)
+		}
+		second, err = manager.Reattach(ctx, columns.ID, root, identity.Controller, runtimeipc.CurrentHello())
+		if err != nil {
+			t.Fatalf("reattach legacy pending delivery: %v", err)
+		}
+		_, err = second.StopCurrent(ctx, "20000000-0000-4000-8000-000000000028", 2, StopLabels{Stopped: "Stopped", BeforeStart: "Stopped before start"}, func() (string, error) { return "20000000-0000-4000-8000-000000000050", nil })
+		if err == nil || !strings.Contains(err.Error(), "host-held submission requires reconciliation") {
+			t.Fatalf("legacy Stop did not report reconciliation: %v", err)
+		}
+		_, err = second.StopCurrent(ctx, "20000000-0000-4000-8000-000000000029", 2, StopLabels{Stopped: "Stopped", BeforeStart: "Stopped before start"}, func() (string, error) { return "20000000-0000-4000-8000-000000000051", nil })
+		if err == nil || !strings.Contains(err.Error(), "host-held submission requires reconciliation") {
+			t.Fatalf("repeated legacy Stop concealed reconciliation: %v", err)
+		}
+		if err := second.Close(); err != nil {
+			t.Fatal(err)
+		}
+		second, err = manager.Reattach(ctx, columns.ID, root, identity.Controller, runtimeipc.CurrentHello())
+		if err != nil {
+			t.Fatalf("reattach legacy host hold: %v", err)
+		}
+		inject(`{"sessionId":"` + runtimeSession + `","event":{"kind":"turnCancelled","turnId":"` + hostTurn + `"}}`)
+		for {
+			_, err := second.Poll(ctx, 100, 2, 2000, func() (string, error) { return "10000000-0000-4000-8000-000000000031", nil })
+			if err != nil {
+				if !strings.Contains(err.Error(), "stopped host-held submission requires reconciliation") {
+					t.Fatal(err)
+				}
+				break
+			}
+			if ctx.Err() != nil {
+				t.Fatal("legacy hold was not fenced")
+			}
+		}
+		check, err := owner.OpenStream(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		receipt, err := check.Command(ctx, heldCommand)
+		_ = check.Close()
+		if err != nil || receipt == nil || !strings.Contains(string(receipt.Disposition), `"state":"dispatchPending"`) {
+			t.Fatalf("legacy stopped delivery was released: %+v %v", receipt, err)
+		}
+		return
+	}
+	if mode == "settled_before_restart" {
+		inject(`{"sessionId":"` + runtimeSession + `","event":{"kind":"turnDelta","turnId":"` + hostTurn + `","delta":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"old before reconnect"}}}}`)
+		inject(`{"sessionId":"` + runtimeSession + `","event":{"kind":"turnCancelled","turnId":"` + hostTurn + `"}}`)
+		for {
+			probe, err := owner.OpenStream(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			inventory, err := probe.Reconcile(ctx, owner.Grant().Epoch)
+			_ = probe.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var data struct {
+				Sessions []struct {
+					Session   runtimeipc.SessionRef `json:"session"`
+					OpenTurns []string              `json:"openTurns"`
+				} `json:"sessions"`
+			}
+			if err := json.Unmarshal(inventory, &data); err != nil {
+				t.Fatal(err)
+			}
+			settled := false
+			for _, entry := range data.Sessions {
+				if entry.Session.SessionID == runtimeSession {
+					settled = true
+					for _, turn := range entry.OpenTurns {
+						if turn == hostTurn {
+							settled = false
+						}
+					}
+				}
+			}
+			if settled {
+				break
+			}
+			if ctx.Err() != nil {
+				t.Fatal("host did not settle prior turn")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if err := second.Close(); err != nil {
+			t.Fatal(err)
+		}
+		second, err = manager.Reattach(ctx, columns.ID, root, identity.Controller, runtimeipc.CurrentHello())
+		if err != nil {
+			t.Fatalf("reattach after settlement: %v", err)
+		}
+		for {
+			page, err := second.Poll(ctx, 0, 2, 2000, func() (string, error) { return "10000000-0000-4000-8000-000000000031", nil })
+			if err != nil || page.AckErr != nil {
+				t.Fatalf("replay after settlement: %+v %v", page, err)
+			}
+			probe, err := owner.OpenStream(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			receipt, err := probe.Command(ctx, heldCommand)
+			_ = probe.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if receipt != nil && strings.Contains(string(receipt.Disposition), `"state":"providerAccepted"`) {
+				break
+			}
+			if ctx.Err() != nil {
+				t.Fatal("locally held prompt did not dispatch")
+			}
+		}
+		inject(`{"sessionId":"` + runtimeSession + `","event":{"kind":"turnStarted","turnId":"` + heldSubmission.RuntimeTurnID + `","deliveryId":"` + heldSubmission.DeliveryID + `"}}`)
+		for {
+			page, err := second.Poll(ctx, 100, 2, 2000, func() (string, error) { return "10000000-0000-4000-8000-000000000031", nil })
+			if err != nil || page.AckErr != nil {
+				t.Fatalf("successor start: %+v %v", page, err)
+			}
+			second.attachment.mu.Lock()
+			started := second.attachment.gate.active == heldSubmission.RuntimeTurnID
+			second.attachment.mu.Unlock()
+			if started && page.Committed {
+				break
+			}
+			if ctx.Err() != nil {
+				t.Fatal("successor did not start")
+			}
+		}
+		if err := second.Close(); err != nil {
+			t.Fatal(err)
+		}
+		second, err = manager.Reattach(ctx, columns.ID, root, identity.Controller, runtimeipc.CurrentHello())
+		if err != nil {
+			t.Fatalf("reattach dispatched successor: %v", err)
+		}
+		second.attachment.mu.Lock()
+		beforeLate := second.attachment.row.AppliedSeq
+		second.attachment.mu.Unlock()
+		inject(`{"sessionId":"` + runtimeSession + `","event":{"kind":"turnStarted","turnId":"` + hostTurn + `","deliveryId":"10000000-0000-4000-8000-000000000027"}}`)
+		inject(`{"sessionId":"` + runtimeSession + `","event":{"kind":"turnDelta","turnId":"` + hostTurn + `","delta":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"old after reconnect"}}}}`)
+		for {
+			page, err := second.Poll(ctx, 100, 2, 2000, func() (string, error) { return "10000000-0000-4000-8000-000000000031", nil })
+			if err != nil || page.AckErr != nil {
+				t.Fatalf("late old output: %+v %v", page, err)
+			}
+			second.attachment.mu.Lock()
+			applied := second.attachment.row.AppliedSeq
+			second.attachment.mu.Unlock()
+			if applied >= beforeLate+2 {
+				break
+			}
+			if ctx.Err() != nil {
+				t.Fatal("late old event did not arrive")
+			}
+		}
+		snapshot, err := live.Get(columns.ID)
+		second.attachment.mu.Lock()
+		activeRuntime := second.attachment.gate.active
+		second.attachment.mu.Unlock()
+		var turns []map[string]json.RawMessage
+		if err != nil || activeRuntime != heldSubmission.RuntimeTurnID || json.Unmarshal(snapshot["turns"], &turns) != nil || len(turns) == 0 || jsonString(turns[len(turns)-1]["id"]) != heldSubmission.ProductTurnID || jsonString(turns[len(turns)-1]["status"]) != "running" || strings.Contains(string(snapshot["messages"]), "old before reconnect") || strings.Contains(string(snapshot["messages"]), "old after reconnect") {
+			t.Fatalf("old runtime events affected successor: turns=%s messages=%s err=%v", snapshot["turns"], snapshot["messages"], err)
+		}
+		if err := second.Close(); err != nil {
+			t.Fatal(err)
+		}
+		second, err = manager.Reattach(ctx, columns.ID, root, identity.Controller, runtimeipc.CurrentHello())
+		if err != nil {
+			t.Fatalf("reattach after late old start: %v", err)
+		}
+		second.attachment.mu.Lock()
+		activeRuntime = second.attachment.gate.active
+		second.attachment.mu.Unlock()
+		if activeRuntime != heldSubmission.RuntimeTurnID {
+			t.Fatalf("reattach selected old runtime turn %q", activeRuntime)
+		}
+		return
+	}
+	if mode == "stop_after_restart" || mode == "stop_write_failure" {
+		if err := second.Close(); err != nil {
+			t.Fatal(err)
+		}
+		second, err = manager.Reattach(ctx, columns.ID, root, identity.Controller, runtimeipc.CurrentHello())
+		if err != nil {
+			t.Fatalf("reattach local hold: %v", err)
+		}
+		if _, err := second.ResumePreparedPrompt(ctx, heldCommand, func(SubmittedPrompt) { t.Fatal("held prompt was republished") }); err == nil || !strings.Contains(err.Error(), "awaits runtime settlement") {
+			t.Fatalf("manual resume of local hold: %v", err)
+		}
+		if mode == "stop_write_failure" {
+			if _, err := conn.ExecContext(ctx, `CREATE TRIGGER fail_local_hold_stop BEFORE UPDATE ON go_stable_submission_intents WHEN NEW.phase='cancelled' BEGIN SELECT RAISE(ABORT,'injected'); END`); err != nil {
+				t.Fatal(err)
+			}
+			_, err = second.StopCurrent(ctx, "20000000-0000-4000-8000-000000000027", 2, StopLabels{Stopped: "Stopped", BeforeStart: "Stopped before start"}, func() (string, error) { return "20000000-0000-4000-8000-000000000049", nil })
+			if err == nil {
+				t.Fatal("Stop succeeded despite failed held-intent cancellation")
+			}
+			intent, err := LoadStableSubmissionIntent(ctx, conn, columns.ID, heldCommand)
+			if err != nil || intent == nil || intent.Phase != "prepared" || intent.Receipt != nil {
+				t.Fatalf("failed Stop lost held intent: %+v %v", intent, err)
+			}
+			if _, err := conn.ExecContext(ctx, `DROP TRIGGER fail_local_hold_stop`); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_, err = second.StopCurrent(ctx, "20000000-0000-4000-8000-000000000028", 2, StopLabels{Stopped: "Stopped", BeforeStart: "Stopped before start"}, func() (string, error) { return "20000000-0000-4000-8000-000000000050", nil })
+		if err != nil {
+			t.Fatalf("stop local hold: %v", err)
+		}
+		intent, err := LoadStableSubmissionIntent(ctx, conn, columns.ID, heldCommand)
+		if err != nil || intent == nil || intent.Phase != "cancelled" || intent.Receipt != nil {
+			t.Fatalf("stopped local intent: %+v %v", intent, err)
+		}
+		_, err = second.StopCurrent(ctx, "20000000-0000-4000-8000-000000000029", 2, StopLabels{Stopped: "Stopped", BeforeStart: "Stopped before start"}, func() (string, error) { return "20000000-0000-4000-8000-000000000051", nil })
+		if err != nil {
+			t.Fatalf("repeated Stop: %v", err)
+		}
+		if err := second.Close(); err != nil {
+			t.Fatal(err)
+		}
+		second, err = manager.Reattach(ctx, columns.ID, root, identity.Controller, runtimeipc.CurrentHello())
+		if err != nil {
+			t.Fatalf("reattach stopped hold: %v", err)
+		}
+		inject(`{"sessionId":"` + runtimeSession + `","event":{"kind":"turnCancelled","turnId":"` + hostTurn + `"}}`)
+		for {
+			page, err := second.Poll(ctx, 100, 2, 2000, func() (string, error) { return "10000000-0000-4000-8000-000000000031", nil })
+			if err != nil || page.AckErr != nil {
+				t.Fatalf("stopped hold replay: %+v %v", page, err)
+			}
+			second.attachment.mu.Lock()
+			settled := len(second.attachment.gate.inherited) == 0 && len(second.attachment.gate.cancelling) == 0
+			second.attachment.mu.Unlock()
+			if settled {
+				break
+			}
+			if ctx.Err() != nil {
+				t.Fatal("cancelled turn did not settle")
+			}
+		}
+		check, err := owner.OpenStream(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		receipt, err := check.Command(ctx, heldCommand)
+		_ = check.Close()
+		if err != nil || receipt != nil {
+			t.Fatalf("stopped local hold reached host: %+v %v", receipt, err)
+		}
+		return
 	}
 	unconfirmed := StableSubmission{MessageID: "10000000-0000-4000-8000-000000000040", ProductTurnID: "10000000-0000-4000-8000-000000000015", DeliveryID: "10000000-0000-4000-8000-000000000044", RuntimeTurnID: "10000000-0000-4000-8000-000000000045", PermitCommandID: "10000000-0000-4000-8000-000000000046", SubmitCommandID: "10000000-0000-4000-8000-000000000047", Input: "unconfirmed"}
 	if err = insertStableSubmissionIntent(ctx, conn, *link, unconfirmed); err != nil {
@@ -871,6 +1261,11 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 	if _, err = second.SubmitSavedPrompt(ctx, blockedLater); err == nil || !strings.Contains(err.Error(), "requires reconciliation") {
 		t.Fatalf("reattach lost unresolved fence: %v", err)
 	}
+	// This artificial intent was inserted directly above and never sent to the
+	// host. Remove the test injection before exercising the earlier local hold.
+	if _, err = conn.ExecContext(ctx, `DELETE FROM go_stable_submission_intents WHERE submit_command_id=?`, unconfirmed.SubmitCommandID); err != nil {
+		t.Fatal(err)
+	}
 	before, err := second.Poll(ctx, 0, 2, 2000, func() (string, error) { return "10000000-0000-4000-8000-000000000031", nil })
 	if err != nil || before.AckErr != nil {
 		t.Fatalf("pre-settlement replay: %+v %v", before, err)
@@ -881,8 +1276,11 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 	}
 	pending, err := checkStream.Command(ctx, heldCommand)
 	_ = checkStream.Close()
-	if err != nil || pending == nil || !strings.Contains(string(pending.Disposition), `"state":"dispatchPending"`) {
-		t.Fatalf("held command dispatched before settlement: %+v %v", pending, err)
+	if err != nil || pending != nil {
+		t.Fatalf("locally held command reached host before settlement: %+v %v", pending, err)
+	}
+	if mode == "product" {
+		inject(`{"sessionId":"` + runtimeSession + `","event":{"kind":"turnDelta","turnId":"` + hostTurn + `","delta":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"old turn output"}}}}`)
 	}
 	inject(`{"sessionId":"` + runtimeSession + `","event":{"kind":"turnCancelled","turnId":"` + hostTurn + `"}}`)
 	for {
@@ -909,6 +1307,14 @@ func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
 	updatedIntent, err := second.ReconcileSubmission(ctx, heldCommand)
 	if err != nil || updatedIntent == nil || updatedIntent.Receipt == nil || !strings.Contains(string(updatedIntent.Receipt.Disposition), `"state":"providerAccepted"`) {
 		t.Fatalf("held intent receipt: %+v %v", updatedIntent, err)
+	}
+	if mode == "product" {
+		snapshot, err := live.Get(columns.ID)
+		var turns []map[string]json.RawMessage
+		turnErr := json.Unmarshal(snapshot["turns"], &turns)
+		if err != nil || turnErr != nil || len(turns) == 0 || jsonString(turns[len(turns)-1]["id"]) != heldSubmission.ProductTurnID || jsonString(turns[len(turns)-1]["status"]) != "running" || strings.Contains(string(snapshot["messages"]), "old turn output") {
+			t.Fatalf("old turn affected held successor: turns=%s messages=%s err=%v", snapshot["turns"], snapshot["messages"], err)
+		}
 	}
 	// Preserve the exit check for a newly active product turn.
 	if err = live.RecordPromptSubmitted(ctx, columns.ID, SubmittedPrompt{Message: "held", TurnID: "10000000-0000-4000-8000-000000000032", MessageID: "10000000-0000-4000-8000-000000000033"}, 2, 2000); err != nil {

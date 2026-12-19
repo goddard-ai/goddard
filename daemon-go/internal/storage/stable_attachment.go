@@ -170,7 +170,7 @@ func (a *StableAttachment) Poll(ctx context.Context, waitMS, nowSeconds, nowMill
 	return a.poll(ctx, waitMS, nowSeconds, nowMillis, newID, nil, nil, nil)
 }
 
-func (a *StableAttachment) poll(ctx context.Context, waitMS, nowSeconds, nowMillis uint64, newID func() (string, error), notify func([]StableDriverEvent), wantsSnapshot func() bool, prepare func(context.Context, []json.RawMessage) (map[string]bool, error)) (StablePageResult, error) {
+func (a *StableAttachment) poll(ctx context.Context, waitMS, nowSeconds, nowMillis uint64, newID func() (string, error), notify func([]StableDriverEvent), wantsSnapshot func() bool, prepare func(context.Context, []json.RawMessage) (map[string]bool, error), ignored ...map[string]bool) (StablePageResult, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.stopped {
@@ -189,16 +189,20 @@ func (a *StableAttachment) poll(ctx context.Context, waitMS, nowSeconds, nowMill
 		a.stopped = true
 		return StablePageResult{}, err
 	}
-	nextGate, err := a.gate.afterPage(page.Events)
+	nextGate, err := a.gate.afterPage(page.Events, ignored...)
 	if err != nil {
 		a.stopped = true
 		return StablePageResult{}, err
 	}
-	if _, err = validateStablePage(a.row, page); err != nil {
+	last, err := validateStablePage(a.row, page)
+	if err != nil {
 		a.stopped = true
 		return StablePageResult{}, err
 	}
 	stateBefore := a.state
+	if len(ignored) > 0 {
+		stateBefore.IgnoredRuntimeTurns = ignored[0]
+	}
 	if prepare != nil {
 		stateBefore.AutoResolvedRequests, err = prepare(ctx, page.Events)
 		if err != nil {
@@ -211,9 +215,11 @@ func (a *StableAttachment) poll(ctx context.Context, waitMS, nowSeconds, nowMill
 		a.stopped = true
 		return result, err
 	}
+	result.caughtUp = last == page.HighWater
 	if result.Committed {
 		a.row.AppliedSeq = result.Sequence
 		state.AutoResolvedRequests = nil
+		state.IgnoredRuntimeTurns = nil
 		a.state = state
 		a.gate = nextGate
 		for _, raw := range page.Events {

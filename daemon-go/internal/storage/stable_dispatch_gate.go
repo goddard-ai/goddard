@@ -17,7 +17,7 @@ type stableDispatchGate struct {
 	terminated     bool
 }
 
-func (g stableDispatchGate) afterPage(events []json.RawMessage) (stableDispatchGate, error) {
+func (g stableDispatchGate) afterPage(events []json.RawMessage, ignored ...map[string]bool) (stableDispatchGate, error) {
 	next := stableDispatchGate{inherited: make(map[string]struct{}, len(g.inherited)), cancelling: make(map[string]struct{}, len(g.cancelling)), active: g.active, releasePending: g.releasePending, terminated: g.terminated}
 	for id := range g.inherited {
 		next.inherited[id] = struct{}{}
@@ -40,7 +40,9 @@ func (g stableDispatchGate) afterPage(events []json.RawMessage) (stableDispatchG
 			if err != nil {
 				return g, errors.New("invalid runtime started turn identity")
 			}
-			next.active = id
+			if len(ignored) == 0 || !ignored[0][id] {
+				next.active = id
+			}
 		case "turnCompleted", "turnCancelled":
 			id, err := wireuuid.Normalize(jsonString(event["turnId"]))
 			if err != nil {

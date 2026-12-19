@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
@@ -91,7 +92,7 @@ func TestDispatchHoldRejectsMalformedSettlement(t *testing.T) {
 }
 
 func TestManagedReplayReleasesHeldCommandOnlyAfterCheckpoint(t *testing.T) {
-	for _, mode := range []string{"committed", "ack failed", "switch catchup"} {
+	for _, mode := range []string{"committed", "ack failed", "switch catchup", "untracked host hold"} {
 		t.Run(mode, func(t *testing.T) {
 			failAck := mode == "ack failed"
 			ctx := context.Background()
@@ -157,6 +158,11 @@ func TestManagedReplayReleasesHeldCommandOnlyAfterCheckpoint(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if mode != "untracked host hold" {
+				// Model a local hold: the controller still owes a permit, but
+				// the host itself has no unknown delivery in its queue.
+				host.inventory = json.RawMessage(strings.Replace(string(inventory), `"heldCommands":1`, `"heldCommands":0`, 1))
+			}
 			manager := NewStableRuntimeManager(live, nil)
 			managed := &ManagedStableAttachment{manager: manager, taskID: row.SessionID, attachment: attachment, owner: commander}
 			manager.attachments[row.SessionID] = managed
@@ -166,6 +172,12 @@ func TestManagedReplayReleasesHeldCommandOnlyAfterCheckpoint(t *testing.T) {
 				result, err = managed.PollBeforeProviderSwitch(ctx, 2, 2000, newID)
 			} else {
 				result, err = managed.Poll(ctx, 0, 2, 2000, newID)
+			}
+			if mode == "untracked host hold" {
+				if err == nil || !strings.Contains(err.Error(), "untracked host-held submission") || !result.Committed || commander.calls != 0 {
+					t.Fatalf("untracked hold released: %+v %v calls %d", result, err, commander.calls)
+				}
+				return
 			}
 			if err != nil || !result.Committed {
 				t.Fatalf("poll: %+v %v", result, err)
@@ -195,5 +207,25 @@ func TestRuntimeActiveTurnTracksCommittedEvents(t *testing.T) {
 	}
 	if _, err = gate.afterPage([]json.RawMessage{json.RawMessage(`{"event":{"kind":"turnStarted"}}`)}); err == nil {
 		t.Fatal("accepted started event without identity")
+	}
+}
+
+func TestRuntimeHeldInventoryRequiresCurrentOwner(t *testing.T) {
+	row := StableLink{RuntimeInstance: "00000000-0000-4000-8000-000000000006", RuntimeSessionID: "00000000-0000-4000-8000-000000000005", Generation: 1}
+	valid := `{"runtimeInstance":"00000000-0000-4000-8000-000000000006","epoch":1,"sessions":[{"session":{"sessionId":"00000000-0000-4000-8000-000000000005","generation":1},"status":{"state":"live"},"heldCommands":2}]}`
+	count, err := runtimeHeldCount(json.RawMessage(valid), 1, row)
+	if err != nil || count != 2 {
+		t.Fatalf("valid inventory: %d %v", count, err)
+	}
+	for _, raw := range []string{
+		strings.Replace(valid, `"epoch":1`, `"epoch":2`, 1),
+		strings.Replace(valid, `"generation":1`, `"generation":2`, 1),
+		strings.Replace(valid, `"heldCommands":2`, `"heldCommands":null`, 1),
+		strings.Replace(valid, `"state":"live"`, `"state":"terminated"`, 1),
+		strings.Replace(valid, `"heldCommands":2`, `"heldCommands":0,"heldCommands":0`, 1),
+	} {
+		if _, err := runtimeHeldCount(json.RawMessage(raw), 1, row); err == nil {
+			t.Fatalf("accepted unsafe inventory %s", raw)
+		}
 	}
 }

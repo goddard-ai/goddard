@@ -60,6 +60,8 @@ type ManagedStableAttachment struct {
 	resourceAnchor           uint32
 	resourceRetired          bool
 	freshAdmission           bool
+	localHold                bool // guarded by the managed task gate
+	localHoldTurns           map[string]bool
 }
 
 // RuntimeManager returns the immutable manager that owns this attachment.
@@ -248,10 +250,36 @@ func (m *StableRuntimeManager) reattachLocked(ctx context.Context, id, root, cre
 		_ = stream.Close()
 		return nil, err
 	}
+	conn, err = m.live.db.Conn(ctx)
+	if err != nil {
+		_ = stream.Close()
+		return nil, err
+	}
+	held, _, _, err := localHeldSubmission(ctx, conn, *row)
+	var heldTurns map[string]bool
+	if err == nil {
+		heldTurns, err = loadSuppressedHoldTurns(ctx, conn, *row)
+	}
+	_ = conn.Close()
+	if err != nil {
+		_ = stream.Close()
+		return nil, err
+	}
+	attachment.mu.Lock()
+	if heldTurns[attachment.gate.active] {
+		attachment.gate.active = ""
+		for turn := range attachment.gate.inherited {
+			if !heldTurns[turn] {
+				attachment.gate.active = turn
+				break
+			}
+		}
+	}
+	attachment.mu.Unlock()
 	_ = stream.Close()
 	stream = owner.TaskStream()
 	attachment.host = stream
-	handle := &ManagedStableAttachment{manager: m, taskID: id, stream: stream, attachment: attachment, owner: owner}
+	handle := &ManagedStableAttachment{manager: m, taskID: id, stream: stream, attachment: attachment, owner: owner, localHold: held != nil, localHoldTurns: heldTurns}
 	if stopCompleted {
 		attachment.stopped = true
 		handle.switchStopConfirmed = true
@@ -320,7 +348,7 @@ func (a *ManagedStableAttachment) PollBeforeProviderSwitch(ctx context.Context, 
 	if err := a.drainResourceLifecycleLocked(ctx); err != nil {
 		return StablePageResult{}, err
 	}
-	result, err := a.attachment.poll(ctx, 0, nowSeconds, nowMillis, newID, nil, nil, nil)
+	result, err := a.attachment.poll(ctx, 0, nowSeconds, nowMillis, newID, nil, nil, nil, a.localHoldOldTurns())
 	if result.Committed {
 		err = errors.Join(err, a.drainResourceLifecycleLocked(ctx))
 	}
@@ -349,20 +377,25 @@ func (a *ManagedStableAttachment) PollAndNotify(ctx context.Context, waitMS, now
 	if err := a.drainResourceLifecycleLocked(ctx); err != nil {
 		return StablePageResult{}, err
 	}
-	if err := a.releaseHeld(ctx, newID); err != nil {
-		return StablePageResult{}, err
+	if a.localHold {
+		waitMS = 0
 	}
 	result, err := a.attachment.poll(ctx, waitMS, nowSeconds, nowMillis, newID, notify, wantsSnapshot, func(ctx context.Context, openings []json.RawMessage) (map[string]bool, error) {
 		return a.resolveReadonlyApprovals(ctx, openings, newID)
-	})
+	}, a.localHoldOldTurns())
 	if result.Committed {
 		err = errors.Join(err, a.drainResourceLifecycleLocked(ctx))
 	}
 	if err != nil || result.AckErr != nil {
 		return result, err
 	}
-	if err = a.releaseHeld(ctx, newID); err != nil {
-		return result, err
+	if result.caughtUp {
+		if err = a.releaseHeld(ctx, newID); err != nil {
+			return result, err
+		}
+		if err = a.resumeLocalHold(ctx); err != nil {
+			return result, err
+		}
 	}
 	if result.Committed {
 		for _, event := range result.Events {
@@ -534,6 +567,14 @@ func (a *ManagedStableAttachment) releaseHeld(ctx context.Context, newID func() 
 		return err
 	}
 	stored, err := LoadStableLink(ctx, conn, attachment.row.SessionID)
+	var stoppedHostHold bool
+	if err == nil {
+		stoppedHostHold, err = hasStoppedHostHolds(ctx, conn, attachment.row.SessionID)
+	}
+	var legacyHostHold bool
+	if err == nil {
+		legacyHostHold, err = hasLegacyHostPending(ctx, conn, attachment.row)
+	}
 	_ = conn.Close()
 	if err != nil {
 		attachment.stopped = true
@@ -542,6 +583,30 @@ func (a *ManagedStableAttachment) releaseHeld(ctx context.Context, newID func() 
 	if stored == nil || *stored != attachment.row {
 		attachment.stopped = true
 		return errors.New("stable runtime attachment owner changed")
+	}
+	if stoppedHostHold {
+		attachment.stopped = true
+		return errors.New("stopped host-held submission requires reconciliation")
+	}
+	if legacyHostHold {
+		attachment.stopped = true
+		return errors.New("legacy host-held submission requires reconciliation")
+	}
+	if attachment.host != nil {
+		inventory, err := attachment.host.Reconcile(ctx, attachment.epoch)
+		if err != nil {
+			attachment.stopped = true
+			return err
+		}
+		count, err := runtimeHeldCount(inventory, attachment.epoch, attachment.row)
+		if err != nil {
+			attachment.stopped = true
+			return err
+		}
+		if count != 0 {
+			attachment.stopped = true
+			return errors.New("untracked host-held submission requires reconciliation")
+		}
 	}
 	session := &runtimeipc.SessionRef{SessionID: attachment.row.RuntimeSessionID, Generation: attachment.row.Generation}
 	receipt, err := a.owner.Execute(ctx, id, session, json.RawMessage(`{"op":"permitDispatch"}`))

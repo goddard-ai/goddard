@@ -31,6 +31,7 @@ type StablePageResult struct {
 	Sequence   uint64
 	AckErr     error
 	Events     []StableDriverEvent
+	caughtUp   bool
 }
 
 // ApplyStablePage connects a validated replay page to the checkpoint and host

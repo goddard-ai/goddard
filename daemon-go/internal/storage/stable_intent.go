@@ -328,6 +328,13 @@ func ensureNoAmbiguousStableIntents(ctx context.Context, conn *sql.Conn, taskID 
 }
 
 func ensureNoAmbiguousStableIntentsExcept(ctx context.Context, conn *sql.Conn, taskID string, current *StableLink, except string) error {
+	stopped, err := hasStoppedHostHolds(ctx, conn, taskID)
+	if err != nil {
+		return err
+	}
+	if stopped {
+		return errors.New("stopped host-held submission requires reconciliation")
+	}
 	if err := ensureNoPendingSwitchStop(ctx, conn, taskID); err != nil {
 		return err
 	}
