@@ -18,6 +18,9 @@ type State = {
 export function createGitFileEditor(client: WakuClient, cwd: string, target: GitFileTarget) {
   let currentClient = client
   let loadGeneration = 0
+  let connectionGeneration = 0
+  let unsubscribeConnection: (() => void) | undefined
+  let watching = false
   let state: State = {
     root: null,
     origin: null,
@@ -34,6 +37,14 @@ export function createGitFileEditor(client: WakuClient, cwd: string, target: Git
   function update(patch: Partial<State>) {
     state = { ...state, ...patch }
     for (const listener of listeners) listener()
+  }
+  function watchConnection() {
+    if (typeof currentClient.subscribeConnectionState !== 'function') return
+    unsubscribeConnection = currentClient.subscribeConnectionState((status) => {
+      if (status === 'connected') return
+      connectionGeneration++
+      if (state.observed !== null) update({ observed: null })
+    })
   }
   async function load() {
     const generation = ++loadGeneration
@@ -66,10 +77,24 @@ export function createGitFileEditor(client: WakuClient, cwd: string, target: Git
     },
     setClient(next: WakuClient) {
       if (currentClient === next) return
+      unsubscribeConnection?.()
+      unsubscribeConnection = undefined
       currentClient = next
+      connectionGeneration++
+      if (state.observed !== null) update({ observed: null })
+      if (watching) watchConnection()
       if (state.base === null) void load()
     },
+    dispose() {
+      unsubscribeConnection?.()
+      unsubscribeConnection = undefined
+      watching = false
+    },
     start() {
+      if (!watching) {
+        watching = true
+        watchConnection()
+      }
       if (loadGeneration === 0) void load()
     },
     retryLoad() {
@@ -84,14 +109,17 @@ export function createGitFileEditor(client: WakuClient, cwd: string, target: Git
       const { base, root, text } = state
       if (text === base) return
       const origin = currentClient
+      const connection = connectionGeneration
       let dispatched = false
       update({ saving: true, error: null })
       try {
         await writeGitFile(origin, cwd, target, root, base, text, () => {
-          if (currentClient !== origin) throw new Error('The daemon connection changed.')
+          if (currentClient !== origin || connectionGeneration !== connection)
+            throw new Error('The daemon connection changed.')
           dispatched = true
         })
-        if (currentClient !== origin) throw new Error('The daemon connection changed.')
+        if (currentClient !== origin || connectionGeneration !== connection)
+          throw new Error('The daemon connection changed.')
         update({ base: text, saving: false, submitted: null, observed: null })
       } catch (cause) {
         update({
@@ -107,10 +135,12 @@ export function createGitFileEditor(client: WakuClient, cwd: string, target: Git
       if (!state.uncertain || state.saving || !state.root || state.submitted === null) return
       const { root, base, submitted } = state
       const origin = currentClient
+      const connection = connectionGeneration
       update({ saving: true, error: null })
       try {
         const current = await openGitFile(origin, cwd, target)
-        if (currentClient !== origin) throw new Error('The daemon connection changed.')
+        if (currentClient !== origin || connectionGeneration !== connection)
+          throw new Error('The daemon connection changed.')
         if (current.root !== root)
           throw new Error('The checkout changed. Your edits have been kept.')
         if (current.content !== submitted && current.content !== base)

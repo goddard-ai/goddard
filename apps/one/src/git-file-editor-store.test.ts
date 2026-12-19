@@ -9,11 +9,19 @@ function fixture() {
   let written = 0
   let release: (() => void) | undefined
   let delayed = false
+  let connection: ((state: 'connected' | 'disconnected') => void) | undefined
   let began: (() => void) | undefined
   const started = new Promise<void>((resolve) => {
     began = resolve
   })
   const client = {
+    subscribeConnectionState(listener: typeof connection) {
+      connection = listener
+      listener?.('connected')
+      return () => {
+        connection = undefined
+      }
+    },
     request: async ({ operation }: { operation: { type: string; content?: string } }) => {
       if (operation.type === 'inspectBranchMetadata')
         return {
@@ -60,6 +68,9 @@ function fixture() {
     release() {
       release?.()
     },
+    disconnect() {
+      connection?.('disconnected')
+    },
   }
 }
 
@@ -90,6 +101,42 @@ test('saving preserves edits made while the daemon is writing', async () => {
   expect(f.disk).toBe('first edit')
   expect(editor.getSnapshot().base).toBe('first edit')
   expect(editor.getSnapshot().text).toBe('later edit')
+})
+
+test('a reconnect invalidates an observed uncertain save until it is checked again', async () => {
+  const f = fixture()
+  const editor = createGitFileEditor(f.client, '/repo', { path: 'a.txt', source: 'worktree' })
+  await loaded(editor)
+  editor.edit('my edit')
+  f.failWrite = true
+  await editor.save()
+  await editor.reconcile()
+  expect(editor.getSnapshot().observed).toBe('my edit')
+  f.disconnect()
+  expect(editor.getSnapshot().observed).toBeNull()
+  editor.acknowledge()
+  expect(editor.getSnapshot().uncertain).toBeTrue()
+  await editor.reconcile()
+  editor.acknowledge()
+  expect(editor.getSnapshot().uncertain).toBeFalse()
+  editor.dispose()
+})
+
+test('a client replaced and restored during a save still leaves the outcome uncertain', async () => {
+  const first = fixture()
+  const second = fixture()
+  const editor = createGitFileEditor(first.client, '/repo', { path: 'a.txt', source: 'worktree' })
+  await loaded(editor)
+  editor.edit('my edit')
+  first.delayWrite()
+  const saving = editor.save()
+  await first.started
+  editor.setClient(second.client)
+  editor.setClient(first.client)
+  first.release()
+  await saving
+  expect(editor.getSnapshot()).toMatchObject({ uncertain: true, submitted: 'my edit' })
+  editor.dispose()
 })
 
 test('an uncertain save is checked before retry and retains later edits', async () => {

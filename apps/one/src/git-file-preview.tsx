@@ -66,8 +66,10 @@ export function GitFilePreview({
             !value.saving &&
             !value.uncertain &&
             (value.base === null || value.text === value.base)
-          )
+          ) {
+            old.dispose()
             editors.delete(oldKey)
+          }
           if (editors.size < 32) break
         }
       }
@@ -124,8 +126,10 @@ export function GitFilePreview({
           !value.uncertain &&
           (value.base === null || value.text === value.base) &&
           editors.get(key) === editor
-        )
+        ) {
+          editor.dispose()
           editors.delete(key)
+        }
       })
     }
   }, [client, editor, key])
