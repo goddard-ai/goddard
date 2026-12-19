@@ -15,13 +15,20 @@ type State = {
 export function createUnseenReplies() {
   let address = ''
   let firstContact = true
-  let all: Record<string, Record<string, number>> = {}
-  try {
-    const parsed = JSON.parse(globalThis.localStorage?.getItem(key) ?? '{}')
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) all = parsed
-  } catch {
-    /* Disposable local preferences may be malformed. */
+  function readAll(
+    fallback: Record<string, Record<string, number>> = {},
+  ): Record<string, Record<string, number>> {
+    try {
+      const raw = globalThis.localStorage?.getItem(key)
+      if (raw == null) return fallback
+      const parsed = JSON.parse(raw)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed
+    } catch {
+      /* Disposable local preferences may be malformed. */
+    }
+    return fallback
   }
+  let all = readAll()
   const state$ = proxy<State>({
     watermarks: {},
     manualVersions: {},
@@ -32,7 +39,10 @@ export function createUnseenReplies() {
   })
   function persist() {
     try {
-      globalThis.localStorage?.setItem(key, JSON.stringify(all))
+      const latest = readAll(all)
+      latest[address] = { ...state$.watermarks }
+      globalThis.localStorage?.setItem(key, JSON.stringify(latest))
+      all = latest
     } catch {
       /* Keep the in-memory state. */
     }
@@ -40,6 +50,7 @@ export function createUnseenReplies() {
   function setDaemon(next: string) {
     if (address === next) return
     address = next
+    all = readAll(all)
     state$.manualVersions = {}
     firstContact = !Object.prototype.hasOwnProperty.call(all, next)
     const stored = all[next]
