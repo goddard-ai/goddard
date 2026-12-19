@@ -172,3 +172,83 @@ func TestAgentCommandAllowlist(t *testing.T) {
 		}
 	}
 }
+
+func TestTaskStateMutationNotifiesOtherClientsOnce(t *testing.T) {
+	hub, err := NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, err := hub.Subscribe(Admission{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hub.Unsubscribe(source)
+	observer, err := hub.Subscribe(Admission{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hub.Unsubscribe(observer)
+	feed, err := hub.Subscribe(Admission{}, "session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hub.Unsubscribe(feed)
+	backend := &testBackend{}
+	d := Dispatcher{Hub: hub, Cache: &ResponseCache{}, Backend: backend}
+	req := Request{RequestID: "request-1", SessionID: "session", RuntimeID: "runtime", Command: json.RawMessage(`{"type":"setDesktopQueuedPrompt"}`)}
+	ctx := withSubscription(context.Background(), source)
+	if result, err := d.Dispatch(ctx, req, Admission{Primary: true}); err != nil || !result.Executed {
+		t.Fatalf("dispatch %+v %v", result, err)
+	}
+	select {
+	case got := <-observer.Messages:
+		raw, err := json.Marshal(got)
+		if err != nil || string(raw) != `{"type":"taskStateChanged","revision":1}` {
+			t.Fatalf("notification %s %v", raw, err)
+		}
+	default:
+		t.Fatal("other client missed mutation")
+	}
+	select {
+	case got := <-source.Messages:
+		t.Fatalf("source notified: %+v", got)
+	default:
+	}
+	select {
+	case got := <-feed.Messages:
+		t.Fatalf("filtered feed notified: %+v", got)
+	default:
+	}
+	if result, err := d.Dispatch(ctx, req, Admission{Primary: true}); err != nil || result.Executed {
+		t.Fatalf("cached retry %+v %v", result, err)
+	}
+	select {
+	case got := <-observer.Messages:
+		t.Fatalf("retry broadcast %+v", got)
+	default:
+	}
+	backend.fail = true
+	req.RequestID = "request-2"
+	if result, err := d.Dispatch(ctx, req, Admission{Primary: true}); err != nil || !strings.Contains(string(result.Outcome), `"status":"error"`) {
+		t.Fatalf("failed mutation %+v %v", result, err)
+	}
+	select {
+	case got := <-observer.Messages:
+		t.Fatalf("failed mutation broadcast %+v", got)
+	default:
+	}
+	backend.fail = false
+	req.RequestID = "request-3"
+	req.Command = json.RawMessage(`{"type":"cancelQueuedPrompt"}`)
+	if _, err = d.Dispatch(ctx, req, Admission{Primary: true}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-observer.Messages:
+		if got.Type != "taskStateChanged" || got.Revision != 2 {
+			t.Fatalf("revision %+v", got)
+		}
+	default:
+		t.Fatal("second mutation missed")
+	}
+}

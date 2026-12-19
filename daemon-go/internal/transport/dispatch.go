@@ -45,6 +45,27 @@ func isAgentCommand(kind string) bool {
 
 // Dispatch checks the agent scope before consulting the shared response cache.
 // Only completed results are cached; concurrent duplicates can both execute.
+// taskCatalogChanged mirrors the Rust server's changed-command list. Load,
+// save and project removal need separate catalog reconciliation.
+func taskCatalogChanged(kind string, command map[string]json.RawMessage) bool {
+	switch kind {
+	case "applySidebarIntent", "updateTaskMetadata", "switchSessionProvider", "removeSession", "forkSessionFromResponse", "rewindSessionToMessage", "agentCreateSession", "agentPrompt", "agentRenameSelf", "agentProposeArchive", "cancelQueuedPrompt", "setDesktopQueuedPrompt", "setFriendNickname":
+		return true
+	case "boss":
+		var operation struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(command["operation"], &operation) != nil {
+			return false
+		}
+		switch operation.Type {
+		case "open", "counsel", "clear", "automation", "summon", "createPlan", "finalizePlan", "control", "reportBlocker", "eval", "rename":
+			return true
+		}
+	}
+	return false
+}
+
 func (d *Dispatcher) Dispatch(ctx context.Context, request Request, admission Admission) (DispatchResult, error) {
 	if d.Hub == nil || d.Cache == nil || d.Backend == nil {
 		return DispatchResult{}, errors.New("dispatcher is not initialized")
@@ -103,6 +124,9 @@ func (d *Dispatcher) Dispatch(ctx context.Context, request Request, admission Ad
 		}
 	}
 	if envelope.Status == "ok" {
+		if taskCatalogChanged(kind, command) {
+			d.Hub.BroadcastTaskStateChanged(SubscriptionFromContext(ctx))
+		}
 		switch kind {
 		case "respond", "respondUserInput", "clarifyUserInput", "cancelUserInput":
 			if id, err := stringField(command, "requestId"); err == nil {

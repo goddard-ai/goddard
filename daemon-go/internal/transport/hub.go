@@ -33,6 +33,7 @@ type HubMessage struct {
 	SequencedEvent
 	Revoked  bool
 	Settings json.RawMessage
+	Revision uint64
 }
 
 func (m HubMessage) MarshalJSON() ([]byte, error) {
@@ -42,6 +43,11 @@ func (m HubMessage) MarshalJSON() ([]byte, error) {
 			Type string `json:"type"`
 			SequencedEvent
 		}{m.Type, m.SequencedEvent})
+	case "taskStateChanged":
+		return json.Marshal(struct {
+			Type     string `json:"type"`
+			Revision uint64 `json:"revision"`
+		}{m.Type, m.Revision})
 	case "settingsChanged":
 		return json.Marshal(struct {
 			Type     string          `json:"type"`
@@ -80,17 +86,18 @@ type hubSubscriber struct {
 // Hub owns replay journals and bounded live-event subscriptions.
 // Localized output errors remain unimplemented.
 type Hub struct {
-	mu             sync.Mutex
-	epoch          string
-	nextID         uint64
-	active         map[string]string
-	sequences      map[eventKey]uint64
-	journals       map[eventKey]*replayJournal
-	subscribers    map[uint64]*hubSubscriber
-	terminalOwners map[string]uint64
-	attention      map[string]*taskAttention
-	taskOutput     map[string]*taskOutput
-	external       map[string]bool
+	mu                sync.Mutex
+	epoch             string
+	nextID            uint64
+	taskStateRevision uint64
+	active            map[string]string
+	sequences         map[eventKey]uint64
+	journals          map[eventKey]*replayJournal
+	subscribers       map[uint64]*hubSubscriber
+	terminalOwners    map[string]uint64
+	attention         map[string]*taskAttention
+	taskOutput        map[string]*taskOutput
+	external          map[string]bool
 }
 
 func NewHub() (*Hub, error) {
@@ -117,6 +124,27 @@ func (h *Hub) BeginRuntime(session, runtime string) {
 	h.active[session] = runtime
 	delete(h.external, session)
 	h.clearSession(session)
+}
+
+// BroadcastTaskStateChanged advances the process-local catalog revision and
+// notifies normal subscribers other than the originating connection.
+func (h *Hub) BroadcastTaskStateChanged(source *Subscription) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.taskStateRevision < math.MaxUint64 {
+		h.taskStateRevision++
+	}
+	for id, sub := range h.subscribers {
+		if sub.filter != "" || (source != nil && source.owner == h && source.id == id) {
+			continue
+		}
+		select {
+		case sub.messages <- HubMessage{Type: "taskStateChanged", Revision: h.taskStateRevision}:
+		default:
+			h.removeSubscriber(id)
+			close(sub.kicked)
+		}
+	}
 }
 
 // BroadcastSettingsChanged sends a validated settings snapshot to all normal

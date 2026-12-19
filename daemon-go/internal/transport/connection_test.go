@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -499,5 +500,59 @@ func TestExperimentalConnectionAgentIsolation(t *testing.T) {
 	}
 	if backend.calls.Load() != 0 {
 		t.Fatal("disallowed request reached backend")
+	}
+}
+
+func TestTaskStateChangesReachOtherWebSocketClients(t *testing.T) {
+	hub, err := NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dispatcher := &Dispatcher{Hub: hub, Cache: &ResponseCache{}, Backend: &testBackend{}}
+	connection := &ExperimentalConnection{Dispatcher: dispatcher, Runtime: NewRuntimeQueues(dispatcher)}
+	server := httptest.NewServer(&Server{ProtocolVersion: 21, PrimaryToken: "secret", Pair: func(context.Context, string) PairDecision { return PairDecision{} }, Handle: connection.Handle})
+	defer server.Close()
+	connect := func(id string) *websocket.Conn {
+		t.Helper()
+		conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/v1", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		if err = conn.WriteJSON(map[string]any{"type": "hello", "protocolVersion": 21, "token": "secret", "clientId": id}); err != nil {
+			t.Fatal(err)
+		}
+		var hello map[string]any
+		if err = conn.ReadJSON(&hello); err != nil || hello["type"] != "hello" {
+			t.Fatalf("hello: %v %v", hello, err)
+		}
+		return conn
+	}
+	source := connect("00000000-0000-4000-8000-000000000001")
+	defer source.Close()
+	observer := connect("00000000-0000-4000-8000-000000000002")
+	defer observer.Close()
+	// A request/response on each socket confirms its subscription is installed.
+	for i, conn := range []*websocket.Conn{source, observer} {
+		id := fmt.Sprintf("00000000-0000-4000-8000-%012d", 10+i)
+		if err = conn.WriteJSON(map[string]any{"type": "request", "requestId": id, "sessionId": id, "runtimeId": id, "command": map[string]any{"type": "getSettings"}}); err != nil {
+			t.Fatal(err)
+		}
+		var response map[string]any
+		if err = conn.ReadJSON(&response); err != nil || response["type"] != "response" {
+			t.Fatalf("barrier: %v %v", response, err)
+		}
+	}
+	id := "00000000-0000-4000-8000-000000000020"
+	if err = source.WriteJSON(map[string]any{"type": "request", "requestId": id, "sessionId": id, "runtimeId": id, "command": map[string]any{"type": "setDesktopQueuedPrompt"}}); err != nil {
+		t.Fatal(err)
+	}
+	var notification map[string]any
+	if err = observer.ReadJSON(&notification); err != nil || notification["type"] != "taskStateChanged" || notification["revision"] != float64(1) {
+		t.Fatalf("other client: %v %v", notification, err)
+	}
+	var response map[string]any
+	if err = source.ReadJSON(&response); err != nil || response["type"] != "response" || response["requestId"] != id {
+		t.Fatalf("source: %v %v", response, err)
 	}
 }
