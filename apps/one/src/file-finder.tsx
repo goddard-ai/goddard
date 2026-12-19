@@ -2,6 +2,7 @@ import type { FileEntry, WakuClient } from '@waku/client'
 import { Input } from 'one/ui'
 import { useEffect, useRef, useState } from 'react'
 import { fileFinderTarget, rankFileFinderResults } from './file-finder-search'
+import { readFileFinderWorkspace } from './file-finder-data'
 import { splitFilePosition } from './file-position'
 import type { GitFileTarget } from './git-file-content'
 import styles from './file-finder.style'
@@ -10,6 +11,7 @@ import { FileTypeIcon } from './file-type-icon-view'
 export function FileFinder({
   client,
   root,
+  baseRef,
   previousFocus,
   canRestoreFocus,
   onClose,
@@ -17,6 +19,8 @@ export function FileFinder({
 }: {
   client: WakuClient
   root: string
+  /** Undefined means a checkout; null means the default base of a planned worktree. */
+  baseRef?: string | null
   previousFocus: HTMLElement | null
   canRestoreFocus: () => boolean
   onClose: () => void
@@ -44,33 +48,11 @@ export function FileFinder({
     setLoading(true)
     setEntries([])
     setError(null)
-    void (async () => {
-      const identity = await client.request({
-        type: 'workspace',
-        operation: { type: 'inspectBranchMetadata', cwd: root, identity_only: true },
-      })
-      if (!active) return null
-      if (identity.type !== 'workspace' || identity.result.type !== 'branchMetadata')
-        throw new Error('Could not find the workspace.')
-      const repository = identity.result.snapshot?.repository ?? null
-      const response = await client.request({
-        type: 'workspace',
-        operation: {
-          type: 'listProjectFiles',
-          root,
-          cap: 50_000,
-          listing: { kind: 'workingTree' },
-        },
-      })
-      return { response, repository }
-    })()
+    void readFileFinderWorkspace(client, root, baseRef, () => active)
       .then((result) => {
         if (!active || !result) return
-        const { response, repository } = result
-        if (response.type !== 'workspace' || response.result.type !== 'projectFiles')
-          throw new Error('Could not list project files.')
-        setRepository(repository)
-        setEntries(response.result.entries)
+        setRepository(result.repository)
+        setEntries(result.entries)
       })
       .catch((cause) => {
         if (active)
@@ -82,7 +64,7 @@ export function FileFinder({
     return () => {
       active = false
     }
-  }, [client, root])
+  }, [client, root, baseRef])
   useEffect(() => {
     let active = true
     setRanking(true)

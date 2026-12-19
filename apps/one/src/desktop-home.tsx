@@ -55,6 +55,8 @@ import { CommandPalette } from './command-palette'
 import { FileFinder } from './file-finder'
 import { TranscriptFind } from './transcript-find'
 import { GitPanel } from './git-panel'
+import { GitFilePreview } from './git-file-preview'
+import gitPanelStyles from './git-panel.style'
 import type { GitFileTarget } from './git-file-content'
 import { WorktreeBasePicker } from './worktree-base-picker'
 import { addProject } from './projects'
@@ -365,6 +367,7 @@ export default function Home() {
     cwd: string
     daemon: string
     target: GitFileTarget
+    plannedBase?: string | null
   } | null>(null)
   const [desktopPreferences, setDesktopPreferences] = useState({
     enterSteers: false,
@@ -1267,12 +1270,25 @@ export default function Home() {
       : selectedTask?.workspace?.kind === 'newWorktree'
         ? null
         : (projects.find((project) => project.id === selectedTask?.project_id)?.path ?? null)
-  const gitCwdRef = useRef(gitCwd)
-  gitCwdRef.current = gitCwd
+  const finderBase =
+    selectedTask?.workspace?.kind === 'newWorktree'
+      ? (selectedTask.workspace.baseBranch ?? null)
+      : undefined
+  const finderCwd =
+    gitCwd ??
+    (finderBase !== undefined
+      ? (projects.find((project) => project.id === selectedTask?.project_id)?.path ?? null)
+      : null)
+  const finderScope = JSON.stringify([
+    finderCwd,
+    finderBase === undefined ? ['working'] : ['base', finderBase],
+  ])
+  const finderScopeRef = useRef(finderScope)
+  finderScopeRef.current = finderScope
   useEffect(() => {
-    if (fileFinderOpen && (!selectedTask || !gitCwd || !connectedClient || phase !== 'connected'))
+    if (fileFinderOpen && (!selectedTask || !finderCwd || !connectedClient || phase !== 'connected'))
       setFileFinderOpen(false)
-  }, [fileFinderOpen, selectedTask, gitCwd, connectedClient, phase])
+  }, [fileFinderOpen, selectedTask, finderCwd, connectedClient, phase])
   const gitBase =
     selectedTask?.workspace?.kind === 'worktree'
       ? (selectedTask.workspace.baseBranch ?? null)
@@ -1847,7 +1863,7 @@ export default function Home() {
         event.isComposing ||
         event.key.toLowerCase() !== 'p' ||
         !selectedTask ||
-        !gitCwd ||
+        !finderCwd ||
         !connectedClient ||
         phase !== 'connected' ||
         projectPickerOpen ||
@@ -1872,7 +1888,7 @@ export default function Home() {
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [
     selectedTask,
-    gitCwd,
+    finderCwd,
     connectedClient,
     phase,
     projectPickerOpen,
@@ -3487,6 +3503,7 @@ export default function Home() {
           daemon={daemonIdentity}
           task={selectedTask}
           openFile={
+            fileToOpen?.plannedBase === undefined &&
             fileToOpen?.taskId === selectedTask.id &&
             fileToOpen.cwd === gitCwd &&
             fileToOpen.daemon === daemonIdentity
@@ -3515,31 +3532,66 @@ export default function Home() {
           onClose={() => setGitPanelOpen(false)}
         />
       )}
-      {fileFinderOpen && selectedTask && gitCwd && connectedClient && phase === 'connected' && (
+      {!selectedTerminalId &&
+        gitPanelOpen &&
+        finderBase !== undefined &&
+        finderCwd &&
+        connectedClient &&
+        selectedTask &&
+        fileToOpen &&
+        fileToOpen.taskId === selectedTask.id &&
+        fileToOpen.cwd === finderCwd &&
+        fileToOpen.daemon === daemonIdentity &&
+        fileToOpen.plannedBase === finderBase && (
+          <aside aria-label="Git" className={gitPanelStyles.panel}>
+            <GitFilePreview
+              client={connectedClient}
+              cwd={finderCwd}
+              daemon={daemonIdentity}
+              taskId={selectedTask.id}
+              workspaceRevision={0}
+              target={fileToOpen.target}
+              onOpen={(target) =>
+                setFileToOpen((current) =>
+                  current?.id === fileToOpen.id
+                    ? { ...current, id: crypto.randomUUID(), target }
+                    : current,
+                )
+              }
+              onClose={() => {
+                setFileToOpen(null)
+                setGitPanelOpen(false)
+              }}
+            />
+          </aside>
+        )}
+      {fileFinderOpen && selectedTask && finderCwd && connectedClient && phase === 'connected' && (
         <FileFinder
-          key={JSON.stringify([daemonIdentity, selectedTask.id, gitCwd])}
+          key={JSON.stringify([daemonIdentity, selectedTask.id, finderScope])}
           client={connectedClient}
-          root={gitCwd}
+          root={finderCwd}
+          baseRef={finderBase}
           previousFocus={fileFinderPreviousFocus.current}
           canRestoreFocus={() =>
             selectedTaskRef.current?.id === selectedTask.id &&
             connectedClientRef.current === connectedClient &&
-            gitCwdRef.current === gitCwd
+            finderScopeRef.current === finderScope
           }
           onClose={() => setFileFinderOpen(false)}
           onSelect={(target) => {
             if (
               selectedTaskRef.current?.id !== selectedTask.id ||
               connectedClientRef.current !== connectedClient ||
-              gitCwdRef.current !== gitCwd
+              finderScopeRef.current !== finderScope
             )
               return
             setFileToOpen({
               id: crypto.randomUUID(),
               taskId: selectedTask.id,
-              cwd: gitCwd,
+              cwd: finderCwd,
               daemon: daemonIdentity,
               target,
+              plannedBase: finderBase,
             })
             setSelectedTerminalId(null)
             setGitPanelOpen(true)
