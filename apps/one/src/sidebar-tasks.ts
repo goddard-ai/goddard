@@ -40,8 +40,16 @@ export function sidebarDateGroup(session: AgentSession, now: Date, dayStartHour:
   return date.getFullYear() === now.getFullYear() ? 4 : 5
 }
 
-/** Match the desktop's ordinary task visibility for locally known sessions. */
-export function sidebarTaskVisible(session: AgentSession): boolean {
+/** Visibility also applies to readonly compact sessions from remote catalogs. */
+export function sidebarTaskVisible(session: {
+  detail_loaded?: boolean
+  turns: readonly unknown[]
+  messages: readonly unknown[]
+  provider_cursor?: unknown
+  archived_at?: number | null
+  side_chat_of?: string | null
+  planning?: { finalizedAt?: number | null } | null
+}): boolean {
   const started =
     session.detail_loaded === false ||
     session.turns.length > 0 ||

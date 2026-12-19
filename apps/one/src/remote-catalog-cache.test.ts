@@ -79,6 +79,7 @@ test('cached projects are discoverable but cannot route while a replacement cata
   const catalogs = createDesktopWorkspaceCatalogs(remotes, () => null)
   remotes.setHosts([{ ...host, cache }])
   expect(catalogs.hosts[host.id]?.catalog?.projects[0]?.name).toBe('Project')
+  expect(catalogs.remoteSidebarTasks()).toEqual([])
   const background = remotes.connect(host.id)
   await loading
   const opening = catalogs.connectRemoteProject(host.id, project.id, project.path)

@@ -115,3 +115,56 @@ test('selecting an offline SSH project requests interactive authentication', asy
   catalogs.dispose()
   await remotes.stop()
 })
+
+test('remote sidebar keeps disconnected tasks and revalidates their owner and visibility on use', async () => {
+  let disconnect = () => {}
+  let archived = false
+  const modes: boolean[] = []
+  const client = {} as WakuClient
+  const remotes = createRemoteDaemons(async (_, interactive) => {
+    modes.push(interactive)
+    const task = { id: 'same', project_id: 'project', detail_loaded: false }
+    return {
+      client,
+      close() {},
+      subscribe: (_, closed) => {
+        disconnect = closed
+        return () => {}
+      },
+      load: async () =>
+        ({
+          type: 'taskState',
+          projects: [{ id: 'project' }, { id: 'friends', kind: 'friends' }],
+          sessions: [
+            { ...task, archived_at: archived ? 1 : null },
+            { ...task, id: 'chat', project_id: 'friends' },
+            { ...task, id: 'side', side_chat_of: 'same' },
+          ],
+        }) as unknown as Extract<ResponsePayload, { type: 'taskState' }>,
+    }
+  })
+  const catalogs = createDesktopWorkspaceCatalogs(remotes, () => null)
+  const host = (destination: string): RemoteHost => ({
+    id: 'host',
+    name: 'Remote',
+    transport: { kind: 'ssh', destination },
+  })
+  remotes.setHosts([host('first')])
+  await remotes.connect('host')
+  const rows = catalogs.remoteSidebarTasks()
+  expect(rows.map((row) => row.task.id)).toEqual(['same'])
+  const target = rows[0]!.target
+  disconnect()
+  expect(catalogs.remoteSidebarTasks()[0]?.status).toBe('Offline')
+  expect((await catalogs.connectRemoteTask(target)).client).toBe(client)
+  expect(modes).toEqual([false, true])
+  disconnect()
+  archived = true
+  await expect(catalogs.connectRemoteTask(target)).rejects.toThrow('remote task')
+  expect(catalogs.remoteSidebarTasks()).toEqual([])
+  remotes.setHosts([host('second')])
+  await expect(catalogs.connectRemoteTask(target)).rejects.toThrow('host has changed')
+  expect(modes).toEqual([false, true, true])
+  catalogs.dispose()
+  await remotes.stop()
+})
