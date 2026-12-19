@@ -1,0 +1,113 @@
+import { expect, test } from 'bun:test'
+import type { AgentSession, WakuClient } from '@waku/client'
+import { createCheckpointCoordinator } from './checkpoint-coordinator'
+
+const linked = { kind: 'worktree', path: '/linked' }
+const task = {
+  id: 'task',
+  project_id: 'project',
+  status: 'idle',
+  history_generation: 3,
+  turns: [{ id: 'turn', turn_count: 2, status: 'completed' }],
+  workspace: linked,
+}
+
+function setup(hydrated: object, listed: object) {
+  const captures: unknown[] = []
+  const coordinator = createCheckpointCoordinator(() => {})
+  coordinator.setClient({
+    async request(command: { type: string; operation?: unknown }) {
+      if (command.type === 'hydrateSession') return { type: 'session', session: hydrated }
+      if (command.type === 'loadTaskState')
+        return {
+          type: 'taskState',
+          projects: [{ id: 'project', path: '/primary' }],
+          sessions: [listed],
+        }
+      captures.push(command.operation)
+      return { type: 'workspace', result: { type: 'checkpoint' } }
+    },
+  } as unknown as WakuClient)
+  coordinator.observe([{ ...task, status: 'working' } as unknown as AgentSession])
+  coordinator.observe([task as unknown as AgentSession])
+  return { captures, settled: coordinator.ensure(task.id) }
+}
+
+test('turn completion and queued dispatch share a single checkpoint in the owned checkout', async () => {
+  for (const [workspace, cwd] of [
+    [linked, '/linked'],
+    [undefined, '/primary'],
+  ] as const) {
+    const session = { ...task, workspace }
+    const { captures, settled } = setup(session, session)
+    await settled
+    expect(captures).toEqual([
+      {
+        type: 'captureTurn',
+        cwd,
+        session_id: 'task',
+        turn_count: 2,
+        untouched: false,
+        identity: { turn_id: 'turn', history_generation: 3 },
+      },
+    ])
+  }
+})
+
+test('checkpoint capture rejects pending, transferred or stale task state before any workspace operation', async () => {
+  for (const change of [
+    { workspace: { kind: 'newWorktree' } },
+    { workspace: { ...linked, adoptedBy: 'next' } },
+    { workspace: { ...linked, path: '/other' } },
+    { workspace: undefined },
+    { archived_at: 12 },
+    { history_generation: 4 },
+    { status: 'working' },
+    { id: 'another' },
+  ]) {
+    for (const [loaded, listed] of [
+      [task, { ...task, ...change }],
+      [{ ...task, ...change }, task],
+    ] as const) {
+      const { captures, settled } = setup(loaded, listed)
+      await expect(settled).rejects.toThrow()
+      expect(captures).toEqual([])
+    }
+  }
+})
+
+test('a second completed turn does not inherit an older pending checkpoint', async () => {
+  const errors: string[] = []
+  const coordinator = createCheckpointCoordinator((message) => errors.push(message))
+  const pending: Array<(response: unknown) => void> = []
+  const captured: string[] = []
+  coordinator.setClient({
+    async request(command: { type: string; operation: { identity: { turn_id: string } } }) {
+      if (command.type === 'hydrateSession') return new Promise((resolve) => pending.push(resolve))
+      if (command.type === 'loadTaskState')
+        return {
+          type: 'taskState',
+          projects: [{ id: 'project', path: '/primary' }],
+          sessions: [task],
+        }
+      captured.push(command.operation.identity.turn_id)
+      return { type: 'workspace', result: { type: 'checkpoint' } }
+    },
+  } as unknown as WakuClient)
+  function finish() {
+    coordinator.observe([{ ...task, status: 'working' } as unknown as AgentSession])
+    coordinator.observe([task as unknown as AgentSession])
+    return coordinator.ensure(task.id)
+  }
+  const first = finish()
+  const second = finish()
+  pending[0]!({ type: 'session', session: task })
+  await expect(first).rejects.toThrow()
+  pending[1]!({
+    type: 'session',
+    session: { ...task, turns: [{ id: 'next', turn_count: 3, status: 'completed' }] },
+  })
+  await second
+  expect(captured).toEqual(['next'])
+  expect(errors).toEqual([])
+})

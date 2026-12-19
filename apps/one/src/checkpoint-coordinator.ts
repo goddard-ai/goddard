@@ -25,15 +25,17 @@ export function createCheckpointCoordinator(onError: (message: string) => void) 
       if (
         busy &&
         (!previous || !['connecting', 'working', 'waiting', 'background'].includes(previous))
-      )
+      ) {
+        pending.delete(task.id)
         observed.set(task.id, ++observation)
+      }
       statuses.set(task.id, task.status)
       if (!busy && observed.has(task.id) && previous !== task.status) {
-        void ensure(task.id).catch((cause) =>
-          onError(
-            cause instanceof Error ? cause.message : 'Could not capture the turn checkpoint.',
-          ),
-        )
+        const turn = observed.get(task.id)
+        void ensure(task.id).catch((cause) => {
+          if (observed.get(task.id) !== turn) return
+          onError(cause instanceof Error ? cause.message : 'Could not capture the turn checkpoint.')
+        })
       }
     }
   }
@@ -49,7 +51,7 @@ export function createCheckpointCoordinator(onError: (message: string) => void) 
     const operation = (async () => {
       const response = await current.request({ type: 'hydrateSession', sessionId: taskId })
       if (generation !== request) throw new Error('The daemon connection changed.')
-      if (response.type !== 'session' || !response.session)
+      if (response.type !== 'session' || response.session?.id !== taskId)
         throw new Error('Could not load the settled task.')
       const task = response.session
       if (['connecting', 'working', 'waiting', 'background'].includes(task.status))
@@ -62,7 +64,29 @@ export function createCheckpointCoordinator(onError: (message: string) => void) 
         if (catalog.type !== 'taskState') throw new Error('Could not load the task project.')
         const project = catalog.projects.find((item) => item.id === task.project_id)
         if (!project) throw new Error('Could not find the task project for its checkpoint.')
-        const cwd = task.workspace?.kind === 'worktree' ? task.workspace.path : project.path
+        // The task can transfer its checkout while hydration is in flight.
+        const listed = catalog.sessions.find((item) => item.id === taskId)
+        const workspace = task.workspace
+        const cwd = workspace?.kind === 'worktree' ? workspace.path : project.path
+        if (
+          !listed ||
+          !cwd ||
+          task.archived_at != null ||
+          listed.archived_at != null ||
+          listed.project_id !== task.project_id ||
+          listed.status !== task.status ||
+          (listed.history_generation ?? 0) !== (task.history_generation ?? 0) ||
+          observed.get(taskId) !== observedTurn ||
+          workspace?.kind === 'newWorktree' ||
+          listed.workspace?.kind === 'newWorktree' ||
+          (workspace?.kind === 'worktree'
+            ? workspace.adoptedBy ||
+              listed.workspace?.kind !== 'worktree' ||
+              listed.workspace.adoptedBy ||
+              listed.workspace.path !== cwd
+            : listed.workspace?.kind === 'worktree')
+        )
+          throw new Error('The task or workspace changed before the checkpoint could be captured.')
         const untouched =
           turn.status === 'interrupted' &&
           !task.transcript_blocks.some(
@@ -90,7 +114,8 @@ export function createCheckpointCoordinator(onError: (message: string) => void) 
         if (captured.type !== 'workspace' || captured.result.type !== 'checkpoint')
           throw new Error('The daemon did not return the turn checkpoint.')
       }
-      if (generation === request && observed.get(taskId) === observedTurn) observed.delete(taskId)
+      if (observed.get(taskId) !== observedTurn) throw new Error('The task started another turn.')
+      observed.delete(taskId)
     })()
     pending.set(taskId, operation)
     void operation
