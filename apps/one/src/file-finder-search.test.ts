@@ -16,6 +16,9 @@ test('keeps project scope while mapping paths to the Git editor', () => {
     root: '/project',
   })
   expect(fileFinderTarget('/repo-other', '/repo', 'a.ts').root).toBe('/repo-other')
+  expect(fileFinderTarget('/repo\\sibling', '/repo', 'a.ts').root).toBe('/repo\\sibling')
+  expect(fileFinderTarget('/repo/dir\\suffix', '/repo', 'a.ts').path).toBe('dir\\suffix/a.ts')
+  expect(fileFinderTarget('/repo/dir\\', '/repo', 'a.ts').path).toBe('dir\\/a.ts')
 })
 
 test('finds files by fuzzy path while excluding directories', async () => {

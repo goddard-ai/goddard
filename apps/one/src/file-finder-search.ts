@@ -2,20 +2,32 @@ import type { FileEntry } from '@waku/client'
 import { fuzzyScore } from '@waku/client/fuzzy-search'
 import type { GitFileTarget } from './git-file-content'
 
+export function isWindowsWorkspacePath(path: string): boolean {
+  return /^[a-z]:[\\/]/i.test(path) || path.startsWith('\\\\')
+}
+
 /** Keep the finder inside the selected workspace while sharing Git editor drafts. */
 export function fileFinderTarget(
   cwd: string,
   repository: string | null,
   path: string,
 ): GitFileTarget {
-  const workspace = cwd.replace(/[\\/]+$/, '') || '/'
-  const repo = repository?.replace(/[\\/]+$/, '') || (repository ? '/' : null)
+  const windowsPath = isWindowsWorkspacePath(cwd)
+  const trailing = windowsPath ? /[\\/]+$/ : /\/+$/
+  const workspace = cwd.replace(trailing, '') || '/'
+  const repo = repository?.replace(trailing, '') || (repository ? '/' : null)
   if (repo === workspace) return { path, source: 'worktree' }
   if (repo === '/' && workspace.startsWith('/'))
     return { path: `${workspace.slice(1)}/${path}`, source: 'worktree' }
-  if (repo && (workspace.startsWith(`${repo}/`) || workspace.startsWith(`${repo}\\`))) {
-    const prefix = workspace.slice(repo.length + 1).replace(/\\/g, '/')
-    return { path: `${prefix}/${path}`, source: 'worktree' }
+  if (
+    repo &&
+    (workspace.startsWith(`${repo}/`) || (windowsPath && workspace.startsWith(`${repo}\\`)))
+  ) {
+    const prefix = workspace.slice(repo.length + 1)
+    return {
+      path: `${windowsPath ? prefix.replace(/\\/g, '/') : prefix}/${path}`,
+      source: 'worktree',
+    }
   }
   return { path, source: 'worktree', root: cwd }
 }

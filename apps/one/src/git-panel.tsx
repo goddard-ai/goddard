@@ -520,6 +520,7 @@ export function GitPanel({
           cwd={cwd}
           daemon={daemon}
           target={fileTarget}
+          onOpen={setFileTarget}
           onClose={() => {
             setFileTarget(null)
             setRevision((value) => value + 1)

@@ -1,9 +1,10 @@
 import type { WakuClient } from '@waku/client'
 import { TextArea } from 'one/ui'
-import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createGitFileEditor } from './git-file-editor-store'
 import type { GitFileTarget } from './git-file-content'
 import { filePositionOffset } from './file-position'
+import { WorkspaceTree } from './workspace-tree'
 import styles from './git-file-preview.style'
 
 const editors = new Map<string, ReturnType<typeof createGitFileEditor>>()
@@ -13,12 +14,14 @@ export function GitFilePreview({
   cwd,
   daemon,
   target,
+  onOpen,
   onClose,
 }: {
   client: WakuClient
   cwd: string
   daemon: string
   target: GitFileTarget
+  onOpen: (target: GitFileTarget) => void
   onClose: () => void
 }) {
   const key = JSON.stringify([daemon, cwd, target.path, target.source, target.root ?? null])
@@ -44,6 +47,12 @@ export function GitFilePreview({
     return existing
   }, [key])
   const state = useSyncExternalStore(editor.subscribe, editor.getSnapshot, editor.getSnapshot)
+  const [treeOpen, setTreeOpen] = useState(false)
+  const scope = JSON.stringify([daemon, cwd])
+  const lastRepository = useRef<{ scope: string; root: string | null }>({ scope, root: null })
+  if (lastRepository.current.scope !== scope) lastRepository.current = { scope, root: null }
+  if (target.root) lastRepository.current.root = null
+  else if (state.root) lastRepository.current.root = state.root
   const input = useRef<HTMLTextAreaElement | null>(null)
   const appliedPosition = useRef<string | null>(null)
   useEffect(() => {
@@ -76,75 +85,111 @@ export function GitFilePreview({
   const dirty = state.base !== null && state.text !== state.base
   return (
     <section className={styles.panel} aria-label="File preview">
-      <header className={styles.header}>
-        <strong className={styles.title}>
-          {target.path}
-          {target.source === 'head' ? ' (HEAD)' : ''}
-        </strong>
-        {target.source === 'worktree' && dirty && <span>Unsaved</span>}
-        <button type="button" onClick={onClose}>
-          Close
-        </button>
-      </header>
-      {target.source === 'head' && <span>Read-only</span>}
-      {state.error && <p role="alert">{state.error}</p>}
-      {state.uncertain && (
-        <div role="alert">
-          The save outcome is unknown. Check the file before saving again.{' '}
-          <button type="button" disabled={state.saving} onClick={() => void editor.reconcile()}>
-            Check file
-          </button>
-          {state.observed !== null && (
-            <p>
-              {state.observed === state.submitted
-                ? 'The file currently matches the submitted text.'
-                : 'The file currently matches its previous contents.'}{' '}
-              <button type="button" disabled={state.saving} onClick={editor.acknowledge}>
-                I checked the file
+      <div className={styles.body}>
+        <div className={styles.editor}>
+          <header className={styles.header}>
+            <strong className={styles.title}>
+              {target.path}
+              {target.source === 'head' ? ' (HEAD)' : ''}
+            </strong>
+            {target.source === 'worktree' && dirty && <span>Unsaved</span>}
+            <button
+              type="button"
+              className={styles.treeToggle}
+              aria-label={treeOpen ? 'Hide file tree' : 'Show file tree'}
+              aria-pressed={treeOpen}
+              onClick={() => setTreeOpen(!treeOpen)}
+            >
+              <svg
+                width="12"
+                height="12"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <rect width="18" height="18" x="3" y="3" rx="3" />
+                <path d="M15 3v18" />
+              </svg>
+            </button>
+            <button type="button" onClick={onClose}>
+              Close
+            </button>
+          </header>
+          {target.source === 'head' && <span>Read-only</span>}
+          {state.error && <p role="alert">{state.error}</p>}
+          {state.uncertain && (
+            <div role="alert">
+              The save outcome is unknown. Check the file before saving again.{' '}
+              <button type="button" disabled={state.saving} onClick={() => void editor.reconcile()}>
+                Check file
               </button>
-            </p>
+              {state.observed !== null && (
+                <p>
+                  {state.observed === state.submitted
+                    ? 'The file currently matches the submitted text.'
+                    : 'The file currently matches its previous contents.'}{' '}
+                  <button type="button" disabled={state.saving} onClick={editor.acknowledge}>
+                    I checked the file
+                  </button>
+                </p>
+              )}
+            </div>
+          )}
+          {state.loading ? (
+            <p role="status">Loading file…</p>
+          ) : state.base === null ? (
+            <button type="button" onClick={() => editor.retryLoad()}>
+              Retry
+            </button>
+          ) : target.source === 'head' ? (
+            <pre className={styles.content}>{state.text}</pre>
+          ) : (
+            <>
+              <TextArea
+                ref={input}
+                autoFocus
+                aria-label={`Edit ${target.path}`}
+                className={styles.input}
+                value={state.text}
+                onValueChange={editor.edit}
+                onKeyDown={(event) => {
+                  if (
+                    event.key.toLowerCase() === 's' &&
+                    event.metaKey &&
+                    !event.altKey &&
+                    !event.ctrlKey
+                  ) {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    void editor.save()
+                  }
+                }}
+              />
+              <button
+                type="button"
+                disabled={!dirty || state.saving || state.uncertain}
+                onClick={() => void editor.save()}
+              >
+                {state.saving ? 'Saving…' : 'Save'}
+              </button>
+            </>
           )}
         </div>
-      )}
-      {state.loading ? (
-        <p role="status">Loading file…</p>
-      ) : state.base === null ? (
-        <button type="button" onClick={() => editor.retryLoad()}>
-          Retry
-        </button>
-      ) : target.source === 'head' ? (
-        <pre className={styles.content}>{state.text}</pre>
-      ) : (
-        <>
-          <TextArea
-            ref={input}
-            autoFocus
-            aria-label={`Edit ${target.path}`}
-            className={styles.input}
-            value={state.text}
-            onValueChange={editor.edit}
-            onKeyDown={(event) => {
-              if (
-                event.key.toLowerCase() === 's' &&
-                event.metaKey &&
-                !event.altKey &&
-                !event.ctrlKey
-              ) {
-                event.preventDefault()
-                event.stopPropagation()
-                void editor.save()
-              }
-            }}
+        {treeOpen && (
+          <WorkspaceTree
+            key={JSON.stringify([daemon, cwd])}
+            client={client}
+            root={cwd}
+            repository={target.root ? null : (state.root ?? lastRepository.current.root)}
+            target={target}
+            onOpen={onOpen}
           />
-          <button
-            type="button"
-            disabled={!dirty || state.saving || state.uncertain}
-            onClick={() => void editor.save()}
-          >
-            {state.saving ? 'Saving…' : 'Save'}
-          </button>
-        </>
-      )}
+        )}
+      </div>
     </section>
   )
 }

@@ -2,6 +2,15 @@ import { css } from '../styled-system/css/index.mjs'
 
 export default {
   panel: css({ display: 'flex', flexDirection: 'column', minWidth: 0, height: '100%', gap: '8px' }),
+  body: css({ display: 'flex', flex: 1, minWidth: 0, minHeight: 0 }),
+  editor: css({
+    display: 'flex',
+    flexDirection: 'column',
+    flex: 1,
+    minWidth: 0,
+    minHeight: 0,
+    gap: '8px',
+  }),
   header: css({
     display: 'flex',
     alignItems: 'center',
@@ -9,6 +18,20 @@ export default {
     gap: '8px',
   }),
   title: css({ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }),
+  treeToggle: css({
+    width: '26px',
+    height: '26px',
+    flexShrink: 0,
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    border: '0',
+    borderRadius: '9px',
+    background: 'transparent',
+    color: 'var(--text-secondary)',
+    _hover: { background: 'var(--selected)' },
+    _focusVisible: { outline: '2px solid var(--accent)' },
+  }),
   content: css({
     flex: 1,
     overflow: 'auto',
