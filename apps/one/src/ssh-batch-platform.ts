@@ -1,0 +1,150 @@
+import type { SshMaster, SshPlatform } from './ssh-transport'
+import { RemoteTransportCleanupError } from './remote-daemons'
+
+type Input = { text: string } | { file: string }
+export type SshSystem = {
+  createControlDirectory(): Promise<string>
+  removeControlDirectory(path: string): Promise<void>
+  controlExists(path: string): boolean
+  allocatePort(signal: AbortSignal): Promise<number>
+  daemonPath(): string
+  run(
+    executable: string,
+    args: string[],
+    input: Input | null,
+    signal: AbortSignal,
+  ): Promise<{ status: number; stdout: string }>
+}
+
+function platform(value: string): string | null {
+  const [os, machine] = value.trim().split(/\s+/)
+  const arch =
+    machine === 'arm64' || machine === 'aarch64'
+      ? 'arm64'
+      : machine === 'x86_64' || machine === 'amd64'
+        ? 'x86_64'
+        : null
+  return (os === 'Darwin' || os === 'Linux') && arch ? `${os}/${arch}` : null
+}
+
+/** Own one batch-mode OpenSSH control master and all forwards created on it. */
+export function createBatchSshPlatform(system: SshSystem): SshPlatform {
+  return {
+    async start(destination, interactive, signal): Promise<SshMaster> {
+      if (interactive) throw new Error('Interactive SSH authentication is not available yet.')
+      if (
+        !destination ||
+        destination.startsWith('-') ||
+        /\s|[\u0000-\u001f\u007f]/u.test(destination)
+      )
+        throw new Error('The SSH destination is invalid.')
+      const directory = await system.createControlDirectory()
+      const control = `${directory}/control`
+      const options = [
+        '-o',
+        `ControlPath=${control}`,
+        '-o',
+        'ControlPersist=600',
+        '-o',
+        'ConnectTimeout=15',
+        '-o',
+        'ServerAliveInterval=15',
+        '-o',
+        'ServerAliveCountMax=3',
+        '-o',
+        'BatchMode=yes',
+      ]
+      const run = (args: string[], input: Input | null, abort: AbortSignal) =>
+        system.run('/usr/bin/ssh', [...options, ...args], input, abort)
+      const cleanupSignal = () => new AbortController().signal
+      let closing: Promise<void> | undefined
+      function close() {
+        return (closing ??= (async () => {
+          let failed = false
+          if (system.controlExists(control)) {
+            try {
+              if ((await run(['-O', 'exit', destination], null, cleanupSignal())).status !== 0)
+                failed = true
+            } catch {
+              failed = true
+            }
+          }
+          if (!failed && system.controlExists(control)) failed = true
+          if (!failed) {
+            try {
+              await system.removeControlDirectory(directory)
+            } catch {
+              failed = true
+            }
+          }
+          if (failed) throw new Error('Could not close the SSH control connection.')
+        })())
+      }
+      try {
+        if (signal.aborted) throw new Error('Connection cancelled.')
+        const started = await run(['-o', 'ControlMaster=yes', '-Nf', destination], null, signal)
+        if (started.status !== 0 || signal.aborted) throw new Error('SSH connection failed.')
+        return {
+          run: (script, abort) => run([destination, 'sh -s'], { text: script }, abort),
+          async uploadDaemon(version, abort) {
+            if (!/^[0-9A-Za-z.+-]+$/.test(version)) throw new Error('Invalid daemon version.')
+            const local = await system.run('/usr/bin/uname', ['-sm'], null, abort)
+            if (abort.aborted) throw new Error('SSH upload was cancelled.')
+            const remote = await run([destination, 'uname -sm'], null, abort)
+            if (abort.aborted) throw new Error('SSH upload was cancelled.')
+            if (
+              local.status !== 0 ||
+              remote.status !== 0 ||
+              !platform(local.stdout) ||
+              platform(local.stdout) !== platform(remote.stdout)
+            )
+              throw new Error('The remote platform does not match this app.')
+            const command = `mkdir -p "$HOME/.goddard/bin" && cat >"$HOME/.goddard/bin/goddard-daemon.new" && chmod 755 "$HOME/.goddard/bin/goddard-daemon.new" && mv "$HOME/.goddard/bin/goddard-daemon.new" "$HOME/.goddard/bin/goddard-daemon" && printf '%s' '${version}' >"$HOME/.goddard/bin/.version"`
+            const uploaded = await run([destination, command], { file: system.daemonPath() }, abort)
+            if (uploaded.status !== 0) throw new Error('Could not upload the daemon.')
+          },
+          async forward(remotePort, abort) {
+            if (!Number.isInteger(remotePort) || remotePort < 1 || remotePort > 65535)
+              throw new Error('Invalid remote port.')
+            for (let attempt = 0; attempt < 3; attempt++) {
+              const localPort = await system.allocatePort(abort)
+              if (
+                abort.aborted ||
+                !Number.isInteger(localPort) ||
+                localPort < 1 ||
+                localPort > 65535
+              )
+                throw new Error('Invalid local SSH port.')
+              const spec = `127.0.0.1:${localPort}:127.0.0.1:${remotePort}`
+              const result = await run(['-O', 'forward', '-L', spec, destination], null, abort)
+              if (result.status !== 0) continue
+              let cancelling: Promise<void> | undefined
+              return {
+                port: localPort,
+                close: () =>
+                  (cancelling ??= (async () => {
+                    const removed = await run(
+                      ['-O', 'cancel', '-L', spec, destination],
+                      null,
+                      cleanupSignal(),
+                    )
+                    if (removed.status !== 0) throw new Error('Could not remove the SSH forward.')
+                  })()),
+              }
+            }
+            throw new Error('Could not establish the SSH forward.')
+          },
+          close,
+        }
+      } catch (cause) {
+        if (cause instanceof RemoteTransportCleanupError) throw cause
+        try {
+          await close()
+        } catch {
+          throw new Error('Could not close the SSH control connection.')
+        }
+        throw new Error('Could not establish the SSH connection.')
+      }
+    },
+  }
+}

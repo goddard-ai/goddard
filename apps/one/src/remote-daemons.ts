@@ -30,7 +30,9 @@ type Entry = {
   refreshing: boolean
   pending: boolean
 }
-class RetiredLinkCleanupError extends Error {}
+/** A transport may still own resources; do not start a replacement on its identity. */
+export class RemoteTransportCleanupError extends Error {}
+class RetiredLinkCleanupError extends RemoteTransportCleanupError {}
 
 /** Open a direct daemon without owning or stopping its process. SSH is supplied by the platform adapter. */
 export const openDirectRemote: RemoteLinkFactory = async (host, _interactive, signal) => {
@@ -209,11 +211,16 @@ export function createRemoteDaemons(open: RemoteLinkFactory = openDirectRemote) 
         await refresh(id, entry, generation)
       } catch (cause) {
         if (
-          cause instanceof RetiredLinkCleanupError &&
+          cause instanceof RemoteTransportCleanupError &&
           (stopped || entries.get(id) !== entry || entry.generation !== generation)
         )
           throw cause
         if (!stopped && entries.get(id) === entry && entry.generation === generation) {
+          if (cause instanceof RemoteTransportCleanupError) {
+            const failed = Promise.reject(cause)
+            void failed.catch(() => {})
+            barriers.set(id, failed)
+          }
           fence(id, entry)
           state$.hosts[id]!.phase = 'error'
           state$.hosts[id]!.error = 'Could not connect to the remote host.'

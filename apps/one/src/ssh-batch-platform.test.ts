@@ -1,0 +1,118 @@
+import { expect, test } from 'bun:test'
+import { createBatchSshPlatform, type SshSystem } from './ssh-batch-platform'
+import { RemoteTransportCleanupError } from './remote-daemons'
+
+function fixture() {
+  const calls: Array<{ executable: string; args: string[]; input: unknown }> = []
+  let control = false
+  let port = 4000
+  let forwards = 0
+  const system: SshSystem = {
+    createControlDirectory: async () => '/tmp/gd-one-ssh-test',
+    removeControlDirectory: async () => {
+      calls.push({ executable: 'remove', args: [], input: null })
+    },
+    controlExists: () => control,
+    allocatePort: async () => ++port,
+    daemonPath: () => '/app/goddard-daemon',
+    run: async (executable, args, input) => {
+      calls.push({ executable, args, input })
+      if (args.includes('ControlMaster=yes')) control = true
+      if (args.includes('exit')) control = false
+      if (args.includes('forward') && ++forwards === 1) return { status: 1, stdout: '' }
+      if (executable === '/usr/bin/uname' || args.includes('uname -sm'))
+        return { status: 0, stdout: 'Darwin arm64\n' }
+      return { status: 0, stdout: 'ok' }
+    },
+  }
+  return { system, calls }
+}
+
+test('batch SSH owns its master, retries port collisions and closes the forward before the master', async () => {
+  const { system, calls } = fixture()
+  const master = await createBatchSshPlatform(system).start(
+    'user@host',
+    false,
+    new AbortController().signal,
+  )
+  await master.run('bootstrap', new AbortController().signal)
+  const forward = await master.forward(6000, new AbortController().signal)
+  expect(forward.port).toBe(4002)
+  await forward.close()
+  await master.close()
+  expect(calls[0]!.args).toContain('BatchMode=yes')
+  expect(calls[0]!.args).toContain('ControlMaster=yes')
+  expect(calls.find((call) => call.args.includes('sh -s'))?.input).toEqual({ text: 'bootstrap' })
+  expect(calls.filter((call) => call.args.includes('forward'))).toHaveLength(2)
+  expect(calls.findIndex((call) => call.args.includes('cancel'))).toBeLessThan(
+    calls.findIndex((call) => call.args.includes('exit')),
+  )
+  expect(calls.at(-1)?.executable).toBe('remove')
+})
+
+test('fallback uploads the bundled daemon only to a matching platform', async () => {
+  const { system, calls } = fixture()
+  const master = await createBatchSshPlatform(system).start(
+    'host',
+    false,
+    new AbortController().signal,
+  )
+  await master.uploadDaemon('0.18.0', new AbortController().signal)
+  expect(calls.find((call) => (call.input as { file?: string } | null)?.file)?.input).toEqual({
+    file: '/app/goddard-daemon',
+  })
+  await master.close()
+  const other = fixture()
+  const run = other.system.run
+  other.system.run = async (executable, args, input, signal) =>
+    args.includes('uname -sm')
+      ? { status: 0, stdout: 'Linux x86_64\n' }
+      : run(executable, args, input, signal)
+  const wrong = await createBatchSshPlatform(other.system).start(
+    'host',
+    false,
+    new AbortController().signal,
+  )
+  await expect(wrong.uploadDaemon('0.18.0', new AbortController().signal)).rejects.toThrow(
+    'platform does not match',
+  )
+  expect(other.calls.some((call) => (call.input as { file?: string } | null)?.file)).toBe(false)
+  await wrong.close()
+})
+
+test('interactive and option-like destinations never start a batch master', async () => {
+  const { system, calls } = fixture()
+  const adapter = createBatchSshPlatform(system)
+  await expect(adapter.start('host', true, new AbortController().signal)).rejects.toThrow(
+    'Interactive SSH',
+  )
+  await expect(adapter.start('-host', false, new AbortController().signal)).rejects.toThrow(
+    'invalid',
+  )
+  expect(calls).toHaveLength(0)
+})
+
+test('a failed master shutdown retains its control directory', async () => {
+  const { system, calls } = fixture()
+  const run = system.run
+  system.run = async (executable, args, input, signal) =>
+    args.includes('exit') ? { status: 1, stdout: '' } : run(executable, args, input, signal)
+  const master = await createBatchSshPlatform(system).start(
+    'host',
+    false,
+    new AbortController().signal,
+  )
+  await expect(master.close()).rejects.toThrow('Could not close the SSH control connection.')
+  expect(calls.some((call) => call.executable === 'remove')).toBe(false)
+})
+
+test('an SSH process that did not stop retains its control directory', async () => {
+  const { system, calls } = fixture()
+  system.run = async () => {
+    throw new RemoteTransportCleanupError('SSH process did not stop.')
+  }
+  await expect(
+    createBatchSshPlatform(system).start('host', false, new AbortController().signal),
+  ).rejects.toBeInstanceOf(RemoteTransportCleanupError)
+  expect(calls.some((call) => call.executable === 'remove')).toBe(false)
+})

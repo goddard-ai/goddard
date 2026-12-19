@@ -1,5 +1,9 @@
 import { PROTOCOL_VERSION } from '@waku/client'
-import { openDirectRemote, type RemoteLinkFactory } from './remote-daemons'
+import {
+  openDirectRemote,
+  RemoteTransportCleanupError,
+  type RemoteLinkFactory,
+} from './remote-daemons'
 
 type BootstrapResource = { version: string; script: string }
 type Forward = { port: number; close(): void | Promise<void> }
@@ -118,12 +122,13 @@ export function createSshRemoteFactory(
         subscribe: (change, disconnected) => link!.subscribe(change, disconnected),
         close,
       }
-    } catch {
+    } catch (cause) {
       try {
         await close()
       } catch {
-        throw new Error('Could not close the SSH connection.')
+        throw new RemoteTransportCleanupError('Could not close the SSH connection.')
       }
+      if (cause instanceof RemoteTransportCleanupError) throw cause
       throw new Error('Could not connect to the remote host over SSH.')
     }
   }

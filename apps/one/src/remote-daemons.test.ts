@@ -1,6 +1,10 @@
 import { expect, test } from 'bun:test'
 import type { ResponsePayload, WakuClient } from '@waku/client'
-import { createRemoteDaemons, type RemoteLinkFactory } from './remote-daemons'
+import {
+  createRemoteDaemons,
+  RemoteTransportCleanupError,
+  type RemoteLinkFactory,
+} from './remote-daemons'
 import { readRemoteHosts, type RemoteHost } from './remote-hosts'
 
 const id = '00000000-0000-0000-0000-000000000001'
@@ -167,6 +171,21 @@ test('connection errors do not expose credentials and automatic attempts stay no
   expect(store.state.hosts[id]?.error).toBe('Could not connect to the remote host.')
   expect(JSON.stringify(store.state)).not.toContain('secret')
   store.stop()
+})
+
+test('an unconfirmed transport cleanup blocks a new connection on the same host', async () => {
+  let attempts = 0
+  const store = createRemoteDaemons(async () => {
+    attempts++
+    throw new RemoteTransportCleanupError('private')
+  })
+  store.setHosts([host('remote')])
+  await store.connect(id)
+  await store.connect(id)
+  expect(attempts).toBe(1)
+  expect(store.state.hosts[id]?.phase).toBe('error')
+  expect(JSON.stringify(store.state)).not.toContain('private')
+  await expect(store.stop()).rejects.toThrow('Could not close a remote connection.')
 })
 
 test('stopping while a connection is pending closes the late link', async () => {
