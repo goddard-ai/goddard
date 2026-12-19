@@ -13,7 +13,6 @@ import { TerminalPaneMenu } from './terminal-pane-menu'
 import { activateRemoteCloseRecovery, finishRemoteTerminalClose } from './remote-terminal-close'
 import { createTerminalCloseQueue } from './terminal-close-queue'
 import { terminalHistory } from './terminal-history.macos'
-import { terminalCardLocation } from './terminal-card'
 import { paneFrames, paneGroup, paneIds, paneLimit, removePane } from './terminal-panes'
 import { applyTerminalShellEvent } from './terminal-shell-state'
 import styles from './desktop-home.style'
@@ -266,7 +265,9 @@ export function RemoteTerminalDock({
                 {active && (
                   <TerminalCardHeader
                     title={item.title}
-                    location={terminalCardLocation(item.shell.workingDirectory, git.projects)}
+                    client={git.client}
+                    cwd={item.shell.workingDirectory}
+                    projects={git.projects}
                     armed={armed.id === id}
                     expand={expand}
                     dismiss={hide}

@@ -1,21 +1,42 @@
 import { createButton } from 'onyxia/pandacss'
+import type { WakuClient } from '@waku/client'
+import { useEffect, useState } from 'react'
+import { terminalCardLocation, watchTerminalRepository } from './terminal-card'
 import styles from './terminal-card-header.style'
 const Button = createButton(styles.button)
 export function TerminalCardHeader({
   title,
   actions,
-  location,
+  client,
+  cwd,
+  projects,
   armed,
   expand,
   dismiss,
 }: {
   title: string
   actions: React.ReactNode
-  location: string
+  client: WakuClient
+  cwd: string
+  projects: readonly { path: string; name: string }[]
   armed: boolean
   expand: () => void
   dismiss: () => void
 }) {
+  const [repository, setRepository] = useState<{
+    client: WakuClient
+    cwd: string
+    root: string | null
+  } | null>(null)
+  useEffect(
+    () => watchTerminalRepository(client, cwd, (root) => setRepository({ client, cwd, root })),
+    [client, cwd],
+  )
+  const location = terminalCardLocation(
+    cwd,
+    projects,
+    repository?.client === client && repository.cwd === cwd ? repository.root : null,
+  )
   return (
     <>
       <svg

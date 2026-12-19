@@ -15,7 +15,7 @@ import { TerminalPaneMenu } from './terminal-pane-menu'
 import { paneFrames, paneGroup, paneIds, paneLimit, removePane, splitPane, type PaneTree } from './terminal-panes'
 import { TerminalCardHeader } from './terminal-card-header'
 import { terminalHistoryAllowed } from './terminal-history'
-import { terminalCardHeight, terminalCardLocation } from './terminal-card'
+import { terminalCardHeight } from './terminal-card'
 import {
   WakuClient,
   sameSessionRuntimeOptions,
@@ -3324,7 +3324,9 @@ function DesktopWorkspace() {
                   <TerminalCardHeader
                     actions={paneMenu(terminal)}
                     title={terminal.customTitle ?? terminal.title}
-                    location={terminalCardLocation(terminal.shell.workingDirectory, projects)}
+                    client={terminalClient.current!}
+                    cwd={terminal.shell.workingDirectory}
+                    projects={projects}
                     armed={terminalEscapeArm?.id === terminal.id}
                     expand={() => toggleTerminalMaximize(terminal)}
                     dismiss={() => selectedTerminalId ? requestCloseTerminal(terminal.id) : hideDockedTerminal(terminal)}
