@@ -24,3 +24,13 @@ export function applyTerminalShellEvent(
       return { ...state, running: false, lastExit: event.code }
   }
 }
+
+/** Prompt initialization is not a command completion. */
+export function successfulTerminalCompletion(
+  state: TerminalShellState,
+  event: Exclude<TerminalTitleEvent, { type: 'title' }>,
+): boolean {
+  return (
+    (event.type === 'command-exit' || (event.type === 'end' && state.running)) && event.code === 0
+  )
+}

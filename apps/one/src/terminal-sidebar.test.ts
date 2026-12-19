@@ -41,3 +41,14 @@ test('group confirmation cannot remove a replacement shell or a regrouped siblin
   expect(confirmedTerminalRow(rows, ['b'])).toBe(rows[0])
   expect(confirmedTerminalRow(rows, ['gone'])).toBeUndefined()
 })
+
+test('a successful pane can supply the unread status for its group', () => {
+  const rows = terminalRows(
+    [{ ...item('a'), unreadCompletion: true }, item('b', false, false, 0)],
+    groups,
+  )
+  expect(rows[0].unread).toBe(true)
+  expect(
+    terminalRows([{ ...item('a'), unreadCompletion: true }, item('b')], groups)[0].unread,
+  ).toBe(false)
+})

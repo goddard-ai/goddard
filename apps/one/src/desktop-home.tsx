@@ -37,7 +37,7 @@ import { One } from 'one'
 import { AlertDialog, ContextMenu } from 'one/ui'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { subscribe, useSnapshot } from 'onyxia/valtio'
-import { applyTerminalShellEvent } from './terminal-shell-state'
+import { applyTerminalShellEvent, successfulTerminalCompletion } from './terminal-shell-state'
 import { TerminalSidebarRow } from './terminal-sidebar-row'
 import { confirmedTerminalRow, terminalRows, withoutTerminal } from './terminal-sidebar'
 import { createDaemonConnection } from './daemon-connection'
@@ -3074,6 +3074,17 @@ function DesktopWorkspace() {
   const visibleIds = visibleGroup ? paneIds(visibleGroup) : []
   const zoomed = selectedTerminalId && paneZoom && visibleIds.includes(paneZoom) ? paneZoom : null
   const frames = visibleGroup ? paneFrames(zoomed ?? visibleGroup) : new Map<string, never>()
+  useEffect(() => {
+    if (!visibleIds.length) return
+    setTerminals((items) => {
+      if (!items.some((item) => visibleIds.includes(item.id) && item.unreadCompletion)) return items
+      return items.map((item) =>
+        visibleIds.includes(item.id) && item.unreadCompletion
+          ? { ...item, unreadCompletion: false }
+          : item,
+      )
+    })
+  }, [visibleIds.join(',')])
   const ambientGit = ambientGitCheckout(
     selectedTerminalId ?? standaloneDock,
     zoomed ?? (paletteTerminalId && frames.has(paletteTerminalId) ? paletteTerminalId :
@@ -3318,6 +3329,13 @@ function DesktopWorkspace() {
                     <path d={terminalsExpanded ? 'm6 9 6 6 6-6' : 'm9 6 6 6-6 6'} />
                   </svg>
                   Terminals
+                  {!terminalsExpanded && sidebarTerminals.some(({ anchor, members }) =>
+                    !anchor.pinned && !!anchor.unreadCompletion &&
+                    !members.some((item) => visibleIds.includes(item.id)) &&
+                    !anchor.shell.running && anchor.shell.lastExit === 0,
+                  ) && (
+                    <span className={styles.terminalUnread} role="status" aria-label="Unread command completion" />
+                  )}
                 </button>
                 <button
                   type="button"
@@ -3343,9 +3361,9 @@ function DesktopWorkspace() {
                   </svg>
                 </button>
               </div>
-              {terminalsExpanded && (
+              {(terminalsExpanded || sidebarTerminals.some(({ anchor }) => anchor.pinned)) && (
                 <div className="task-list">
-                  {sidebarTerminals.map(({ anchor, members, running, lastExit }) => (
+                  {sidebarTerminals.filter(({ anchor }) => terminalsExpanded || anchor.pinned).map(({ anchor, members, running, lastExit, unread }) => (
                     <TerminalSidebarRow
                       key={anchor.id}
                       title={anchor.customTitle ?? anchor.title}
@@ -3353,6 +3371,7 @@ function DesktopWorkspace() {
                       pinned={!!anchor.pinned}
                       running={running}
                       lastExit={lastExit}
+                      unread={unread && !members.some((item) => visibleIds.includes(item.id))}
                       grouped={members.length > 1}
                       select={() => {
                         navigationVersion.current++
@@ -3929,15 +3948,24 @@ function DesktopWorkspace() {
                       ),
                     )
                   }
-                  onShellEvent={(event) =>
-                    setTerminals((current) =>
-                      current.map((item) =>
-                        item.id === terminal.id
-                          ? { ...item, shell: applyTerminalShellEvent(item.shell, event) }
-                          : item,
-                      ),
-                    )
-                  }
+                  onShellEvent={(event) => setTerminals((current) => {
+                    const source = current.find((item) => item.id === terminal.id)
+                    if (!source) return current
+                    const row = successfulTerminalCompletion(source.shell, event)
+                      ? terminalRows(current, paneGroups).find(({ members }) =>
+                          members.some((item) => item.id === terminal.id),
+                        )
+                      : undefined
+                    const markUnread = row && !row.members.some((item) => visibleIds.includes(item.id))
+                    return current.map((item) => {
+                      const shell = item.id === terminal.id
+                        ? applyTerminalShellEvent(item.shell, event) : item.shell
+                      const unreadCompletion = markUnread && item.id === row.anchor.id
+                        ? true : item.unreadCompletion
+                      return shell !== item.shell || unreadCompletion !== item.unreadCompletion
+                        ? { ...item, shell, unreadCompletion } : item
+                    })
+                  })}
                   onExit={() =>
                     setTerminals((current) =>
                       current.map((item) =>

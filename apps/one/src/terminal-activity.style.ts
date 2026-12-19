@@ -7,4 +7,5 @@ export default {
     '@media (prefers-reduced-motion: reduce)': { animation: 'none' },
   }),
   failed: css({ color: 'var(--diff-remove)' }),
+  unread: css({ width: '7px', height: '7px', borderRadius: '50%', background: 'var(--info)' }),
 }

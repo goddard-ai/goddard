@@ -9,6 +9,7 @@ export function TerminalSidebarRow({
   pinned,
   running,
   lastExit,
+  unread,
   select,
   rename,
   pin,
@@ -20,6 +21,7 @@ export function TerminalSidebarRow({
   pinned: boolean
   running: boolean
   lastExit: number | null
+  unread: boolean
   select: () => void
   rename: (title: string) => void
   pin: () => void
@@ -78,7 +80,7 @@ export function TerminalSidebarRow({
             </svg>
           )}
           <span className={styles.terminalRowTitle}>{title}</span>
-          <TerminalActivity running={running} lastExit={lastExit} />
+          <TerminalActivity running={running} lastExit={lastExit} unread={unread} />
         </button>
       </ContextMenu.Trigger>
       <ContextMenu.Popup className={styles.taskMenu}>

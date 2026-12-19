@@ -1,6 +1,11 @@
 import { paneIds, type PaneTree } from './terminal-panes'
 
-type Member = { id: string; pinned?: boolean; shell: { running: boolean; lastExit: number | null } }
+type Member = {
+  id: string
+  pinned?: boolean
+  unreadCompletion?: boolean
+  shell: { running: boolean; lastExit: number | null }
+}
 
 // Creation order determines the anchor even if a newer pane splits the
 // leftmost cell, placing it before an older sibling in the layout tree.
@@ -28,6 +33,9 @@ export function terminalRows<T extends Member>(items: T[], groups: PaneTree[]) {
         members,
         running: members.some((item) => item.shell.running),
         lastExit: failed?.shell.lastExit ?? anchor.shell.lastExit,
+        unread:
+          members.some((item) => item.unreadCompletion) &&
+          members.some((item) => item.shell.lastExit === 0),
       }
     })
     .sort((a, b) => Number(!!b.anchor.pinned) - Number(!!a.anchor.pinned))

@@ -70,6 +70,14 @@ export default {
     fontWeight: '600',
   }),
   terminalGroupHeader: css({ display: 'flex', alignItems: 'center' }),
+  terminalUnread: css({
+    width: '7px',
+    height: '7px',
+    borderRadius: '50%',
+    background: 'var(--info)',
+    flex: 'none',
+    marginLeft: 'auto',
+  }),
   terminalRow: css({ display: 'flex', alignItems: 'center', gap: '6px' }),
   terminalRowTitle: css({ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }),
   terminalCompose: css({

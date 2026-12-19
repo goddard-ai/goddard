@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { applyTerminalShellEvent } from './terminal-shell-state'
+import { applyTerminalShellEvent, successfulTerminalCompletion } from './terminal-shell-state'
 
 test('tracks shell cwd and command results without treating the initial prompt as a completed command', () => {
   const initial = { workingDirectory: '/repo', running: false, lastExit: null }
@@ -13,4 +13,14 @@ test('tracks shell cwd and command results without treating the initial prompt a
     lastExit: 7,
   })
   expect(applyTerminalShellEvent(initial, { type: 'command-exit', code: 0 }).lastExit).toBe(0)
+})
+
+test('only real successful command endings create completion signals', () => {
+  const idle = { workingDirectory: '/repo', running: false, lastExit: null }
+  const running = { ...idle, running: true }
+  expect(successfulTerminalCompletion(idle, { type: 'end', code: 0 })).toBe(false)
+  expect(successfulTerminalCompletion(running, { type: 'end', code: 0 })).toBe(true)
+  expect(successfulTerminalCompletion(running, { type: 'end', code: 1 })).toBe(false)
+  expect(successfulTerminalCompletion(idle, { type: 'command-exit', code: 0 })).toBe(true)
+  expect(successfulTerminalCompletion(running, { type: 'begin' })).toBe(false)
 })

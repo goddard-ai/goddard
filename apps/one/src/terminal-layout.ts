@@ -10,6 +10,7 @@ export type DesktopTerminal = {
   error: string | null
   exited: boolean
   shell: TerminalShellState
+  unreadCompletion?: boolean
   owner?: string
   pinned?: boolean
   customTitle?: string
