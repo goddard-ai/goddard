@@ -56,9 +56,17 @@ export function useRemoteSubmission({
     setChecking(true)
     try {
       const recovery = journal()
-      if (!park && !(await recovery.started(pending, client, current))) {
-        setNotice('Provider start is unconfirmed. Check the task before sending again.')
-        return
+      if (!park) {
+        const result = await recovery.checkDelivery(pending, client, current)
+        if (result !== 'confirmed') {
+          const location = {
+            linked: 'The task uses this worktree.',
+            unlinked: 'The task does not currently use this worktree.',
+            unknown: 'Check the task before sending again.',
+          }
+          setNotice('Provider start is unconfirmed. ' + location[result])
+          return
+        }
       }
       if (!current()) return
       await recovery.finish(pending, park ? 'park' : 'confirmed')

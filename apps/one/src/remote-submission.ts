@@ -118,23 +118,35 @@ export function remoteSubmission(
     pending.worktreePath = worktreePath
     notify()
   }
-  async function started(pending: PendingSubmission, client: WakuClient, current: () => boolean) {
+  async function checkDelivery(
+    pending: PendingSubmission,
+    client: WakuClient,
+    current: () => boolean,
+  ) {
     verify(pending)
     if (!current() || !client.connected) throw new Error('The remote connection changed.')
     const reply = await client.request({ type: 'hydrateSession', sessionId: pending.taskId })
     verify(pending)
     if (!current() || !client.connected) throw new Error('The remote connection changed.')
     const task = reply.type === 'session' ? reply.session : null
-    return (
-      !!task &&
-      task.id === pending.taskId &&
-      task.project_id === project &&
-      !task.incognito &&
-      task.messages.some(
+    if (
+      !task ||
+      task.id !== pending.taskId ||
+      task.project_id !== project ||
+      task.incognito ||
+      !task.messages.some(
         (m) => m.id === pending.messageId && m.turn_id === pending.turnId && m.role === 'user',
-      ) &&
-      task.turns.some((t) => t.id === pending.turnId && t.provider_turn_started === true)
+      )
     )
+      return 'unknown'
+    const turn = task.turns.find((t) => t.id === pending.turnId)
+    if (!turn) return 'unknown'
+    // A task can move after delivery. Its current checkout cannot disprove a provider start.
+    if (turn.provider_turn_started === true) return 'confirmed'
+    if (!pending.worktreePath) return 'unknown'
+    return task.workspace?.kind === 'worktree' && task.workspace.path === pending.worktreePath
+      ? 'linked'
+      : 'unlinked'
   }
   async function finish(pending: PendingSubmission, mode: 'confirmed' | 'park', version?: number) {
     verify(pending)
@@ -171,7 +183,7 @@ export function remoteSubmission(
     read,
     begin,
     recordWorktree,
-    started,
+    checkDelivery,
     finish,
     release,
     observe,

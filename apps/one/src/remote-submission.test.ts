@@ -71,12 +71,12 @@ test('reopening requires a matching provider-started turn, not just a persisted 
   const record = f.begin()
   const after = f.journal()
   expect(after.read()).toEqual(record)
-  expect(await after.started(record, f.client, () => true)).toBe(false)
+  expect(await after.checkDelivery(record, f.client, () => true)).toBe('unknown')
   const turn = f.prepared.task.turns[0]!
   turn.provider_turn_started = true
-  expect(await after.started(record, f.client, () => true)).toBe(true)
+  expect(await after.checkDelivery(record, f.client, () => true)).toBe('confirmed')
   turn.id = crypto.randomUUID()
-  expect(await after.started(record, f.client, () => true)).toBe(false)
+  expect(await after.checkDelivery(record, f.client, () => true)).toBe('unknown')
   expect(f.calls).not.toContain('promptWithConfiguration')
 })
 test('offline review restores the checkpoint with rich content when no synced slot survived restart', async () => {
@@ -137,7 +137,7 @@ test('failed checkpoint blocks activation, corrupt records block overwrite and h
   f.storage.setItem = write
   const record = f.begin()
   let current = true
-  const checking = f.journal().started(record, f.client, () => current)
+  const checking = f.journal().checkDelivery(record, f.client, () => current)
   current = false
   await expect(checking).rejects.toThrow()
   expect(remoteSubmission(f.storage, 'other', 'p', '/repo', f.store).read()).toBeNull()
@@ -303,4 +303,34 @@ test('remote checkout survives a lost task update and only the active owner can 
   expect(reopened.read()?.worktreePath).toBe('/linked')
   await reopened.finish(reopened.read()!, 'park')
   expect(reopened.read()).toBeNull()
+})
+
+test('checking a lost checkout save distinguishes linkage from delivery without replay', async () => {
+  const f = await fixture()
+  const journal = f.journal()
+  const pending = journal.begin(f.ids, f.version)
+  journal.recordWorktree(pending, '/linked')
+  journal.release(pending)
+  const task = f.prepared.task
+  const check = () => f.journal().checkDelivery(pending, f.client, () => true)
+  task.workspace = { kind: 'newWorktree', baseBranch: null }
+  expect(await check()).toBe('unlinked')
+  task.workspace = {
+    kind: 'worktree',
+    path: '/linked',
+    name: 'linked',
+    branch: null,
+    baseBranch: null,
+  }
+  expect(await check()).toBe('linked')
+  task.workspace.path = '/other'
+  expect(await check()).toBe('unlinked')
+  task.turns[0]!.provider_turn_started = true
+  expect(await check()).toBe('confirmed')
+  task.project_id = 'other'
+  expect(await check()).toBe('unknown')
+  expect(journal.read()).toEqual(pending)
+  expect(f.calls).not.toContain('workspace')
+  expect(f.calls).not.toContain('saveTaskState')
+  expect(f.calls).not.toContain('promptWithConfiguration')
 })
