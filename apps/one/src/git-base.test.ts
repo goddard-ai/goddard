@@ -1,0 +1,134 @@
+import { test, expect } from 'bun:test'
+import type { WakuClient } from '@waku/client'
+import { baseChoices } from './git-base'
+import { runGitSync, syncDetails } from './git-sync'
+
+function fixture() {
+  const target = { taskId: 'a', branch: 'topic', original: 'main', destination: 'dev' }
+  const task = {
+    id: 'a',
+    status: 'idle',
+    metadata_revision: 7,
+    workspace: { kind: 'worktree', path: '/wt', branch: 'topic', baseBranch: 'main' },
+  }
+  const sessions = [
+    task,
+    { ...task, id: 'b' },
+    { ...task, id: 'c', workspace: { ...task.workspace, path: '/other' } },
+  ]
+  let raw: string | null = null
+  const storage = {
+    getItem: () => raw,
+    setItem: (_: string, value: string) => {
+      raw = value
+    },
+    removeItem: () => {
+      raw = null
+    },
+  } as Storage
+  const operations: any[] = []
+  const edits: any[] = []
+  const state = { conflict: false, blocked: false }
+  const client = {
+    connected: true,
+    async request({ type, intent, operation }: any) {
+      if (type === 'loadTaskState') return { type: 'taskState', sessions }
+      if (type === 'applySidebarIntent') {
+        edits.push(intent)
+        if (state.blocked) return { type: 'sidebarIntent', result: { type: 'blocked' } }
+        return {
+          type: 'sidebarIntent',
+          result: {
+            type: 'task',
+            session: { id: intent.edit.id, workspace: intent.edit.edit.workspace },
+          },
+        }
+      }
+      const reply = (result: unknown) => ({ type: 'workspace', result })
+      switch (operation.type) {
+        case 'inspectBranchMetadata':
+          return reply({
+            type: 'branchMetadata',
+            snapshot: operation.identity_only
+              ? { current: null, detached_head: 'abc' }
+              : {
+                  current: 'topic',
+                  branches: ['main', 'topic', 'old', 'dev'].map((name, last_commit_at) => ({
+                    name,
+                    last_commit_at,
+                  })),
+                },
+          })
+        case 'inspectGitPanel':
+          return reply({ type: 'gitPanel', snapshot: { branch: 'topic', upstream: null } })
+        case 'abortSync':
+          operations.push(operation)
+          return reply({ type: 'ack' })
+        case 'rebaseOnto':
+          operations.push(operation)
+          return reply({
+            type: 'rebase',
+            outcome: state.conflict
+              ? { conflict: { base: 'dev', files: ['a'], in_progress: 'rebase' } }
+              : { rebased: { base: 'dev' } },
+          })
+        default:
+          throw new Error(operation.type)
+      }
+    },
+  } as unknown as WakuClient
+  const run = (retry = false) =>
+    runGitSync(
+      client,
+      '/wt',
+      'main',
+      retry ? { kind: 'merge', record: raw! } : { kind: 'base', target },
+      storage,
+      'key',
+      () => true,
+    )
+  return { run, client, operations, edits, state, task, record: () => raw }
+}
+
+test('picker pins the recorded base, excludes checkout and ranks by commit time', async () => {
+  expect(await baseChoices(fixture().client, '/wt', 'main')).toEqual({
+    branch: 'topic',
+    names: ['main', 'dev', 'old'],
+  })
+})
+test('base change without upstream survives conflict and retries the selected local branch', async () => {
+  const f = fixture()
+  f.state.conflict = true
+  expect(await f.run()).toBeNull()
+  expect(f.edits).toHaveLength(0)
+  expect(syncDetails(f.record())).toMatchObject({ canMerge: true, destination: 'dev' })
+  f.state.conflict = false
+  expect(await f.run(true)).toBe('Rebased onto dev')
+  expect(f.operations).toEqual([
+    { type: 'rebaseOnto', cwd: '/wt', base: 'dev', onto: 'main', strategy: 'rebase' },
+    { type: 'abortSync', cwd: '/wt' },
+    { type: 'rebaseOnto', cwd: '/wt', base: 'dev', onto: null, strategy: 'merge' },
+  ])
+  expect(f.edits.map((intent) => intent.edit.id)).toEqual(['a', 'b'])
+  expect(f.edits[0]).toMatchObject({
+    expected_revision: 7,
+    expected: { edit: { workspace: { baseBranch: 'main' } } },
+    edit: { edit: { workspace: { baseBranch: 'dev', branch: 'topic' } } },
+  })
+  expect(f.record()).toBeNull()
+})
+test('task becoming busy before selection prevents Git writes', async () => {
+  const f = fixture()
+  f.task.status = 'working'
+  await expect(f.run()).rejects.toThrow('worktree task changed')
+  expect(f.operations).toHaveLength(0)
+  expect(f.record()).toBeNull()
+})
+test('metadata rejection after Git succeeds keeps a warning without offering another merge', async () => {
+  const f = fixture()
+  f.state.blocked = true
+  await expect(f.run()).rejects.toThrow('Git completed')
+  expect(syncDetails(f.record())?.canMerge).toBe(false)
+  await expect(f.run(true)).rejects.toThrow('stopped rebase')
+  expect(f.operations).toHaveLength(1)
+})

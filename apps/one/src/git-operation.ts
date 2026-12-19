@@ -18,3 +18,15 @@ export function beginGitOperation(checkout: string) {
     finish()
   }
 }
+
+type Panel = { available: () => boolean; changing: (pending: boolean) => void }
+const panels = new Map<string, Panel>()
+export function registerGitPanel(checkout: string, panel: Panel) {
+  panels.set(checkout, panel)
+  return () => {
+    if (panels.get(checkout) === panel) panels.delete(checkout)
+  }
+}
+export function gitPanelFor(checkout: string) {
+  return panels.get(checkout)
+}

@@ -1,6 +1,7 @@
+import { checkBaseOwner, saveBase, type BaseTarget } from './git-base'
 import type { GitPanelSnapshot, WakuClient } from '@waku/client'
 
-type Target = { branch: string; upstream: string }
+type Target = BaseTarget | { branch: string; upstream: string }
 type SyncRecord = {
   attempt: string
   stoppedHead?: string
@@ -15,7 +16,11 @@ function decode(raw: string): SyncRecord | null {
       !row.attempt ||
       typeof row.attempt !== 'string' ||
       typeof row.target?.branch !== 'string' ||
-      typeof row.target.upstream !== 'string'
+      ('destination' in row.target
+        ? typeof row.target.destination !== 'string' ||
+          typeof row.target.taskId !== 'string' ||
+          (row.target.original !== null && typeof row.target.original !== 'string')
+        : typeof row.target.upstream !== 'string')
     )
       return null
     const conflict = row.conflict
@@ -39,6 +44,7 @@ export function syncDetails(raw: string | null) {
   // Older records only have display text. Never infer a retry destination from it.
   const legacy = raw.startsWith('Conflict during ') ? raw : null
   return {
+    ...(record && 'destination' in record.target ? { destination: record.target.destination } : {}),
     canMerge: conflict?.in_progress === 'rebase' && !!record?.stoppedHead,
     detail: conflict
       ? 'Conflict during ' +
@@ -61,7 +67,9 @@ export function replaceSyncRecord(
 }
 
 type Action =
-  { kind: 'sync'; reviewed: GitPanelSnapshot } | { kind: 'abort' | 'merge'; record: string }
+  | { kind: 'base'; target: BaseTarget }
+  | { kind: 'sync'; reviewed: GitPanelSnapshot }
+  | { kind: 'abort' | 'merge'; record: string }
 
 export async function runGitSync(
   client: WakuClient,
@@ -72,7 +80,7 @@ export async function runGitSync(
   key: string,
   current: () => boolean,
 ) {
-  let raw = action.kind === 'sync' ? null : action.record
+  let raw = 'record' in action ? action.record : null
   function requireCurrent() {
     if (!current() || !client.connected || storage.getItem(key) !== raw)
       throw new Error('The selected checkout or pending sync changed.')
@@ -97,7 +105,18 @@ export async function runGitSync(
     (!previous?.stoppedHead || previous.conflict?.in_progress !== 'rebase')
   )
     throw new Error('Only a stopped rebase can be retried as a merge.')
-  if (action.kind !== 'sync') {
+  const change =
+    action.kind === 'base'
+      ? action.target
+      : action.kind === 'merge' && previous && 'destination' in previous.target
+        ? previous.target
+        : null
+  if (change) {
+    if (change.original !== base) throw new Error('The base changed.')
+    await checkBaseOwner(client, cwd, change)
+    requireCurrent()
+  }
+  if ('record' in action) {
     if (previous?.conflict) {
       // A stopped pull --rebase detaches HEAD. A merge conflict stays on its branch.
       const branch = await branchIdentity()
@@ -130,7 +149,7 @@ export async function runGitSync(
   const target =
     action.kind === 'sync'
       ? { branch: action.reviewed.branch, upstream: action.reviewed.upstream?.name }
-      : previous && previous.target
+      : (change ?? previous?.target)
   const check = await client.request({
     type: 'workspace',
     operation: { type: 'inspectGitPanel', cwd, base },
@@ -140,10 +159,10 @@ export async function runGitSync(
     check.type === 'workspace' && check.result.type === 'gitPanel' ? check.result.snapshot : null
   if (
     !target ||
-    !target.upstream ||
     !snapshot ||
     snapshot.branch !== target.branch ||
-    snapshot.upstream?.name !== target.upstream ||
+    (!('destination' in target) &&
+      (!target.upstream || snapshot.upstream?.name !== target.upstream)) ||
     (action.kind === 'sync' && snapshot.origin_url !== action.reviewed.origin_url)
   ) {
     if (action.kind === 'merge') update(null)
@@ -152,15 +171,24 @@ export async function runGitSync(
   const attempt = crypto.randomUUID()
   update(JSON.stringify({ attempt, target }))
   requireCurrent()
+  const strategy = action.kind === 'merge' ? 'merge' : 'rebase'
   const reply = await client.request({
     type: 'workspace',
-    operation: {
-      type: 'pullUpstream',
-      cwd,
-      strategy: action.kind === 'merge' ? 'merge' : 'rebase',
-    },
+    operation: change
+      ? {
+          type: 'rebaseOnto',
+          cwd,
+          base: change.destination,
+          onto: strategy === 'merge' ? null : change.original,
+          strategy,
+        }
+      : { type: 'pullUpstream', cwd, strategy },
   })
-  if (reply.type !== 'workspace' || reply.result.type !== 'pull')
+  if (
+    reply.type !== 'workspace' ||
+    (reply.result.type !== 'pull' && reply.result.type !== 'rebase') ||
+    reply.result.type !== (change ? 'rebase' : 'pull')
+  )
     throw new Error('The daemon did not confirm the sync.')
   const outcome = reply.result.outcome
   if (typeof outcome === 'object' && 'conflict' in outcome) {
@@ -172,6 +200,24 @@ export async function runGitSync(
         update(JSON.stringify({ ...record, stoppedHead: branch.detached_head }))
     }
     return null
+  }
+  if (change) {
+    if (
+      typeof outcome !== 'object' ||
+      !('rebased' in outcome) ||
+      outcome.rebased.base !== change.destination
+    )
+      throw new Error('Unexpected rebase result.')
+    try {
+      await saveBase(client, cwd, change)
+    } catch (error) {
+      throw new Error(
+        'Git completed but task metadata may be stale. ' +
+          (error instanceof Error ? error.message : ''),
+      )
+    }
+    update(null)
+    return 'Rebased onto ' + change.destination
   }
   update(null)
   return 'Sync completed.'

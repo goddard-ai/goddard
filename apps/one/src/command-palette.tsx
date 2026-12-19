@@ -1,3 +1,4 @@
+import type { BaseCommand } from './palette-base'
 import { unarchiveResults } from './palette-unarchive'
 import { paletteSearchJobs, searchPaletteMessages } from './palette-message-search'
 import type { RemotePaletteTask } from './remote-palette'
@@ -23,6 +24,7 @@ type Entry = {
 
 /** The task and project commands of the desktop command palette. */
 export function CommandPalette({
+  changeBase,
   tasks,
   remoteTasks,
   onSelectRemote,
@@ -45,6 +47,7 @@ export function CommandPalette({
   tasks: readonly AgentSession[]
   remoteTasks: ReadonlyMap<string, RemotePaletteTask>
   onSelectRemote: (target: RemotePaletteTask['target'], messageId?: string) => void
+  changeBase?: BaseCommand | null
   projects: readonly Project[]
   allProjects: readonly Project[]
   sidebarTaskIds: ReadonlySet<string>
@@ -64,7 +67,37 @@ export function CommandPalette({
   const input = useRef<HTMLInputElement>(null)
   const rows = useRef<Array<HTMLButtonElement | null>>([])
   const [query, setQuery] = useState('')
-  const [mode, setMode] = useState<'main' | 'focus' | 'unarchive'>('main')
+  const [mode, setMode] = useState<'main' | 'focus' | 'unarchive' | 'base'>('main')
+  const [picker, setPicker] = useState<{
+    command: BaseCommand
+    choices?: Awaited<ReturnType<BaseCommand['load']>>
+    error?: string
+  } | null>(null)
+  useEffect(() => {
+    if (mode !== 'base' || !picker) return
+    const command = picker.command
+    if (command.id !== changeBase?.id || command.client !== changeBase.client) {
+      setMode('main')
+      setQuery('')
+      return
+    }
+    let active = true
+    void command.load().then(
+      (choices) => {
+        if (active) setPicker({ command, choices })
+      },
+      (error) => {
+        if (active)
+          setPicker({
+            command,
+            error: error instanceof Error ? error.message : 'Could not load branches.',
+          })
+      },
+    )
+    return () => {
+      active = false
+    }
+  }, [mode, picker?.command, changeBase?.id, changeBase?.client])
   const [selected, setSelected] = useState(0)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [matches, setMatches] = useState<SessionMessageMatch[]>([])
@@ -169,13 +202,47 @@ export function CommandPalette({
         },
       }))
     }
-    if (mode === 'focus') {
+    if (mode === 'base') {
+      const choices = picker?.choices
+      if (
+        choices &&
+        picker.command.id === changeBase?.id &&
+        picker.command.client === changeBase.client
+      )
+        choices.names.forEach((name, index) =>
+          add(
+            'base:' + name,
+            name,
+            name === changeBase.base ? 'current base' : undefined,
+            -index,
+            () => {
+              onClose()
+              void picker.command.choose(choices.branch, name)
+            },
+          ),
+        )
+    } else if (mode === 'focus') {
       for (const project of projects)
         add(project.id, project.name, project.path, 0, () => {
           onFocusProject(project.id)
           onClose()
         })
     } else {
+      if (changeBase)
+        add(
+          'change-base',
+          'Change base branch…',
+          changeBase.base ? 'Based on ' + changeBase.base : undefined,
+          0,
+          () => {
+            setMode('base')
+            setPicker({ command: changeBase })
+            setQuery('')
+            setSelected(0)
+            setSelectedId(null)
+          },
+          'change base branch rebase onto worktree git history',
+        )
       add('new-task', 'New task', undefined, 0, () => {
         onClose()
         onNewTask()
@@ -364,6 +431,8 @@ export function CommandPalette({
       .slice(0, 60)
   }, [
     query,
+    changeBase,
+    picker,
     mode,
     matches,
     matchesQuery,
@@ -390,11 +459,15 @@ export function CommandPalette({
     onDaemonSettings,
   ])
   const prompt =
-    mode === 'unarchive'
-      ? 'Search archived chats to restore'
-      : mode === 'focus'
-        ? 'Select a project to focus'
-        : 'Search tasks or run a command'
+    mode === 'base'
+      ? changeBase?.base
+        ? 'Rebase off ' + changeBase.base + ' onto'
+        : 'Rebase onto'
+      : mode === 'unarchive'
+        ? 'Search archived chats to restore'
+        : mode === 'focus'
+          ? 'Select a project to focus'
+          : 'Search tasks or run a command'
   const matchedIndex =
     selectedId == null ? -1 : results.findIndex((entry) => entry.id === selectedId)
   const index =
@@ -487,7 +560,12 @@ export function CommandPalette({
             </div>
           )}
           {!results.length && !searching && !searchError && (
-            <div className={styles.empty}>No matching tasks or commands</div>
+            <div className={styles.empty}>
+              {mode === 'base'
+                ? (picker?.error ??
+                  (picker?.choices ? 'No matching branches' : 'Loading branches…'))
+                : 'No matching tasks or commands'}
+            </div>
           )}
         </div>
       </section>

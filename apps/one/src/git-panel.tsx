@@ -4,7 +4,7 @@ import type { AgentSession, WakuClient } from '@waku/client'
 import { AlertDialog, ContextMenu, TextArea } from 'one/ui'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import styles from './git-panel.style'
-import { beginGitOperation, pendingGitOperation } from './git-operation'
+import { registerGitPanel, beginGitOperation, pendingGitOperation } from './git-operation'
 import { pushReviewedBranch, samePushTarget } from './git-push'
 import { matchesCommitScope } from './git-commit-scope'
 import { GitHistory } from './git-history'
@@ -162,6 +162,22 @@ function ReadyGitPanel({
   }
   const [pendingCommit, setPendingCommit] = useState(readPendingCommit)
   const uncertain = pendingCommit !== null
+  useEffect(
+    () =>
+      registerGitPanel(checkout, {
+        available: () => !busy.current && !landingBusy && !pending && !uncertain && !syncState,
+        changing(value) {
+          if (!mounted.current) return
+          busy.current = value
+          setPending(value)
+          if (!value) {
+            setSyncState(readSyncState())
+            setRevision((n) => n + 1)
+          }
+        },
+      }),
+    [checkout, landingBusy, pending, uncertain, syncState],
+  )
   const commitIntent = useMemo(
     () => (task.incognito ? null : parseCommitIntent(pendingCommit)),
     [task.incognito, pendingCommit],
@@ -285,7 +301,17 @@ function ReadyGitPanel({
     setActionError(null)
     setNotice(null)
     try {
-      setNotice(await runGitSync(client, cwd, base, action, localStorage, syncKey, activeCheckout))
+      const result = await runGitSync(
+        client,
+        cwd,
+        base,
+        action,
+        localStorage,
+        syncKey,
+        activeCheckout,
+      )
+      setNotice(result)
+      if (result && kind === 'merge' && conflict?.destination) onWorkspaceChanged()
     } catch (cause) {
       setActionError(
         `${cause instanceof Error ? cause.message : 'Could not confirm sync.'} Check the checkout before continuing.`,
@@ -743,9 +769,17 @@ function ReadyGitPanel({
                 if (busy.current) return
                 busy.current = true
                 setPending(true)
-                const prompt = conflict.detail?.startsWith('Conflict during merge')
-                  ? 'The `git pull` merge in this repository stopped on conflicts. Resolve the conflicts in the working tree and complete the merge.'
-                  : 'The `git pull --rebase` in this repository stopped on conflicts. Resolve the conflicts in the working tree and continue the rebase.'
+                const prompt = conflict.destination
+                  ? 'Resolve the conflicts in the working tree and ' +
+                    (conflict.detail?.startsWith('Conflict during merge')
+                      ? 'complete the merge'
+                      : 'continue the rebase') +
+                    ' onto ' +
+                    conflict.destination +
+                    '.'
+                  : conflict.detail?.startsWith('Conflict during merge')
+                    ? 'The `git pull` merge in this repository stopped on conflicts. Resolve the conflicts in the working tree and complete the merge.'
+                    : 'The `git pull --rebase` in this repository stopped on conflicts. Resolve the conflicts in the working tree and continue the rebase.'
                 void onResolveConflict(prompt)
                   .catch((cause) =>
                     setActionError(

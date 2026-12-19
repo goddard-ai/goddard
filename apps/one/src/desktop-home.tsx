@@ -104,6 +104,7 @@ import { remotePaletteTasks } from './remote-palette'
 import { remoteAttention } from './remote-attention'
 import { remoteDateGroups } from './remote-date-groups'
 import { RemoteDateRow, RemoteProjectSidebar, useRemoteRows } from './remote-sidebar'
+import { baseCommand } from './palette-base'
 import { RemoteGitPanel } from './remote-git-panel'
 import { GitPanelToggle } from './git-panel-toggle'
 import { RemoteTranscript, useRemoteSelection } from './remote-transcript'
@@ -1224,6 +1225,31 @@ export default function Home() {
       ? selectedTask
       : null
   const remoteRow = remoteSelected && !selectedTerminalId ? remoteDates.targets.get(remoteSelected) : undefined
+  function paletteBaseCommand() {
+    const notify = (message: string) =>
+      setTaskToast(({ version }) => ({ message, version: version + 1, archive: false }))
+    const navigation = navigationVersion.current
+    if (!remoteSelected)
+      return baseCommand(viewedTask, connectedClient, daemonIdentity,
+        () => navigation === navigationVersion.current && connectedClientRef.current === connectedClient &&
+          selectedTaskRef.current?.id === viewedTask?.id,
+        notify, (conflict) => {
+          refreshWorkspace.current?.()
+          if (conflict) setGitPanelOpen(true)
+        })
+    if (!remoteWorkspace || !remoteRow || remoteRow.status) return null
+    const { hostId, projectId, sessionId, identity } = remoteRow.target
+    const { catalogs, remotes } = remoteWorkspace
+    const client = catalogs.clientFor(hostId)
+    if (!client || catalogs.identityFor(hostId) !== identity) return null
+    const visiting = catalogs.selection.captureVisit(hostId, sessionId, client)
+    return baseCommand(remoteRow.task as AgentSession, client, JSON.stringify(['remote', hostId, projectId]),
+      () => visiting() && catalogs.identityFor(hostId) === identity,
+      notify, (conflict) => {
+        if (conflict) setGitPanelOpen(true)
+        void remotes.connect(hostId).catch(() => {})
+      })
+  }
   const remoteReplies = remoteRow && remoteWorkspace?.catalogs.repliesFor(remoteRow.target.identity)
   useEffect(() => {
     if (remoteSelected && remoteRow && remoteReplies) {
@@ -3740,6 +3766,7 @@ export default function Home() {
       )}
       {commandPaletteOpen && (
         <CommandPalette
+          changeBase={paletteBaseCommand()}
           onAddRemoteHost={remoteWorkspace ? () => setDaemonSettings('add') : undefined}
           onDaemonSettings={remoteWorkspace ? () => setDaemonSettings('hosts') : undefined}
           onUndoArchive={archive.undo}
