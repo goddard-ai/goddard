@@ -437,6 +437,52 @@ func (a *ManagedStableAttachment) PollAndNotify(ctx context.Context, waitMS, now
 	return result, nil
 }
 
+// CatchUpInitial publishes and acknowledges the journal observed at attachment
+// before the backend exposes this runtime to new task commands. Later events
+// remain the responsibility of the ordinary supervised pump.
+func (a *ManagedStableAttachment) CatchUpInitial(ctx context.Context, nowSeconds, nowMillis uint64, newID func() (string, error), notify func([]StableDriverEvent), wantsSnapshot func() bool) error {
+	if notify == nil {
+		return errors.New("runtime replay notification is unavailable")
+	}
+	for {
+		a.mu.Lock()
+		if a.closed || a.attachment == nil {
+			a.mu.Unlock()
+			return errors.New("stable runtime attachment is closed")
+		}
+		a.attachment.mu.Lock()
+		pending := a.attachment.needsAck || a.attachment.row.AppliedSeq < a.attachment.initialReplayThrough
+		before := a.attachment.row.AppliedSeq
+		a.attachment.mu.Unlock()
+		a.mu.Unlock()
+		if !pending {
+			return nil
+		}
+		result, err := a.PollAndNotify(ctx, 0, nowSeconds, nowMillis, newID, notify, wantsSnapshot)
+		if err != nil {
+			return err
+		}
+		if result.AckErr != nil {
+			return result.AckErr
+		}
+		if result.Terminated {
+			return errors.New("runtime terminated during initial replay")
+		}
+		if !result.Committed {
+			a.mu.Lock()
+			a.attachment.mu.Lock()
+			stillBehind := a.attachment.row.AppliedSeq < a.attachment.initialReplayThrough
+			a.attachment.mu.Unlock()
+			a.mu.Unlock()
+			if stillBehind {
+				return errors.New("runtime initial replay did not reach its saved high-water mark")
+			}
+		} else if result.Sequence <= before {
+			return errors.New("runtime initial replay did not advance")
+		}
+	}
+}
+
 // The managed gate is held by the caller. Reconciliation uses a separate
 // stream and never holds that gate while contacting the host, so Stop is not
 // delayed. A failed attempt leaves the durable intent fenced for reattachment.

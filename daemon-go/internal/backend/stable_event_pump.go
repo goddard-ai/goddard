@@ -13,6 +13,9 @@ import (
 type stableEventWaiterOwner interface {
 	OpenEventWaiter(context.Context) (*storage.StableEventWaiter, error)
 }
+type stableInitialReplayer interface {
+	CatchUpInitial(context.Context, uint64, uint64, func() (string, error), func([]storage.StableDriverEvent), func() bool) error
+}
 type runtimeEventPump struct{ cancel context.CancelFunc }
 
 // RuntimePumpExit distinguishes a committed provider exit from cancellation.
@@ -41,6 +44,12 @@ func (b *StableRuntimeBackend) StartRuntimeEvents(ctx context.Context, taskID, r
 	}
 	route.mu.Lock()
 	defer route.mu.Unlock()
+	return b.startRuntimeEventsLocked(ctx, ctx, task, runtime, route)
+}
+
+// The route is locked from before it becomes visible until initial replay is
+// published and acknowledged. This also prevents an early Stop or prompt.
+func (b *StableRuntimeBackend) startRuntimeEventsLocked(ctx, lifetime context.Context, task, runtime string, route *stableStopRoute) (<-chan RuntimePumpExit, error) {
 	b.mu.Lock()
 	current := b.routes[task] == route && route.runtime == runtime
 	b.mu.Unlock()
@@ -80,7 +89,27 @@ func (b *StableRuntimeBackend) StartRuntimeEvents(ctx context.Context, taskID, r
 			b.Hub.Emit(task, runtime, transport.DriverEvent{Kind: event.Kind, Payload: event.Payload}, true)
 		}
 	}
-	pumpCtx, cancel := context.WithCancel(ctx)
+	if replayer, ok := route.owner.(stableInitialReplayer); ok {
+		newID := b.NewID
+		if newID == nil {
+			newID = runtimeUUID
+		}
+		now := time.Now()
+		seconds, millis := uint64(now.Unix()), uint64(now.UnixMilli())
+		if b.Now != nil {
+			seconds = b.Now()
+			millis = seconds * 1000
+		}
+		if err := replayer.CatchUpInitial(ctx, seconds, millis, newID, func(events []storage.StableDriverEvent) {
+			for _, event := range events {
+				b.Hub.Emit(task, runtime, transport.DriverEvent{Kind: event.Kind, Payload: event.Payload}, event.Replayable)
+			}
+		}, func() bool { return b.Hub.NeedsSettlementSnapshot(task) }); err != nil {
+			_ = waiter.Close()
+			return nil, err
+		}
+	}
+	pumpCtx, cancel := context.WithCancel(lifetime)
 	pump := &runtimeEventPump{cancel: cancel}
 	route.pump = pump
 	result := make(chan RuntimePumpExit, 1)

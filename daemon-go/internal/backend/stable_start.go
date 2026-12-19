@@ -78,21 +78,24 @@ func parseStableStart(raw json.RawMessage) (storage.StableAdmissionOptions, erro
 
 // Fresh binding refuses to replace an unrelated owner that appeared while the
 // host was admitting the provider. The durable link remains for reconciliation.
-func (b *StableRuntimeBackend) bindFresh(task, runtime string, owner stableStopper) error {
+func (b *StableRuntimeBackend) bindFresh(task, runtime string, owner stableStopper) (*stableStopRoute, error) {
 	if err := b.ensureSessionNotRemoved(task); err != nil {
-		return err
+		return nil, err
 	}
+	route := &stableStopRoute{runtime: runtime, owner: owner, settingsGate: make(chan struct{}, 1), retired: make(chan struct{})}
+	route.mu.Lock()
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.routes[task] != nil {
-		return errors.New("daemon session already has a runtime")
+		route.mu.Unlock()
+		return nil, errors.New("daemon session already has a runtime")
 	}
 	if b.routes == nil {
 		b.routes = make(map[string]*stableStopRoute)
 	}
-	b.routes[task] = &stableStopRoute{runtime: runtime, owner: owner, settingsGate: make(chan struct{}, 1), retired: make(chan struct{})}
+	b.routes[task] = route
 	b.Hub.BeginRuntime(task, runtime)
-	return nil
+	return route, nil
 }
 
 func (b *StableRuntimeBackend) handleStart(ctx context.Context, request transport.Request, agent string) (json.RawMessage, error) {
@@ -156,17 +159,36 @@ func (b *StableRuntimeBackend) handleStart(ctx context.Context, request transpor
 	if owner.SwitchRecoveryPending() {
 		return nil, b.recoverStoppedStart(ctx, task, runtime, owner)
 	}
-	if err = b.bindFresh(task, runtime, owner); err != nil {
+	route, err := b.bindFresh(task, runtime, owner)
+	if err != nil {
 		_ = owner.Close()
 		return nil, errors.New("runtime is live but ownership requires reconciliation: " + err.Error())
+	}
+	retireStartup := func() {
+		b.mu.Lock()
+		if b.routes[task] == route {
+			delete(b.routes, task)
+			close(route.retired)
+			if route.pump != nil {
+				route.pump.cancel()
+			}
+			b.Hub.EndRuntime(task, &runtime)
+		}
+		b.mu.Unlock()
+		route.mu.Unlock()
+		_ = owner.Close()
+	}
+	pump, err := b.startRuntimeEventsLocked(ctx, cfg.Context, task, runtime, route)
+	if err != nil {
+		retireStartup()
+		return nil, errors.New("runtime is live but event supervision requires reconciliation: " + err.Error())
 	}
 	if cfg.IngressBackend != nil {
 		ingress, err := owner.StartIngressService(cfg.Context, runtime, func(ctx context.Context, task, runtime string, forwarded runtimeipc.ForwardedRequest) json.RawMessage {
 			return transport.ExecuteAgentIngress(ctx, cfg.IngressBackend, task, runtime, forwarded.RequestID, forwarded.Subject)
 		})
 		if err != nil {
-			b.Unbind(task, runtime)
-			_ = owner.Close()
+			retireStartup()
 			return nil, errors.New("runtime is live but ingress supervision requires reconciliation: " + err.Error())
 		}
 		go func() {
@@ -176,12 +198,7 @@ func (b *StableRuntimeBackend) handleStart(ctx context.Context, request transpor
 			}
 		}()
 	}
-	pump, err := b.StartRuntimeEvents(cfg.Context, task, runtime)
-	if err != nil {
-		b.Unbind(task, runtime)
-		_ = owner.Close()
-		return nil, errors.New("runtime is live but event supervision requires reconciliation: " + err.Error())
-	}
+	route.mu.Unlock()
 	go func() { exit := <-pump; cfg.OnExit(task, runtime, exit) }()
 	return json.RawMessage(`{"status":"ok","payload":{"type":"started","supportsSteer":false,"supportsUserInputActions":false}}`), nil
 }

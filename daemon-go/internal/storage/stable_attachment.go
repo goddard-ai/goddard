@@ -31,6 +31,7 @@ type StableAttachment struct {
 	state                         StableProjectionState
 	stopped                       bool
 	needsAck                      bool
+	initialReplayThrough          uint64
 	gate                          stableDispatchGate
 	restored                      []StableRequestEvent
 	restoredOpenings              []json.RawMessage
@@ -161,7 +162,7 @@ func (s *LiveSessions) reattachStableRuntimeForRecovery(ctx context.Context, hos
 		copied := *evidence[0]
 		agent = &copied
 	}
-	return &StableAttachment{live: s, host: host, epoch: epoch, row: row, needsAck: acknowledged < row.AppliedSeq, gate: gate, state: state, restored: restored, restoredOpenings: pending.Restore, initialConfigurationConfirmed: initialConfirmed, agentEvidence: agent}, nil
+	return &StableAttachment{live: s, host: host, epoch: epoch, row: row, needsAck: acknowledged < row.AppliedSeq, initialReplayThrough: details.HighWater, gate: gate, state: state, restored: restored, restoredOpenings: pending.Restore, initialConfigurationConfirmed: initialConfirmed, agentEvidence: agent}, nil
 }
 
 // Poll reads one host page and commits it. Any failure permanently stops this

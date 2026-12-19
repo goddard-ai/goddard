@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
@@ -28,6 +29,54 @@ func TestStableStartRejectsUnsupportedOrMalformedWireOptions(t *testing.T) {
 		if (err == nil) != tc.valid {
 			t.Fatalf("%s: %v", tc.raw, err)
 		}
+	}
+}
+
+func TestFreshRouteBlocksCommandsUntilStartupFinishes(t *testing.T) {
+	const task = "00000000-0000-4000-8000-000000000001"
+	const runtime = "00000000-0000-4000-8000-000000000002"
+	hub, err := transport.NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := &stopFixture{task: task}
+	backend := &StableRuntimeBackend{Hub: hub, NewID: func() (string, error) { return "00000000-0000-4000-8000-000000000003", nil }}
+	route, err := backend.bindFresh(task, runtime, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	locked := true
+	defer func() {
+		if locked {
+			route.mu.Unlock()
+		}
+		backend.Unbind(task, runtime)
+	}()
+	entered := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		close(entered)
+		_, err := backend.Handle(context.Background(), transport.Request{SessionID: task, RuntimeID: runtime, Command: json.RawMessage(`{"type":"cancel"}`)}, "")
+		done <- err
+	}()
+	<-entered
+	select {
+	case err := <-done:
+		t.Fatalf("command passed the startup gate: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	if owner.calls.Load() != 0 {
+		t.Fatal("Stop reached the owner before startup completed")
+	}
+	route.mu.Unlock()
+	locked = false
+	select {
+	case err := <-done:
+		if err != nil || owner.calls.Load() != 1 {
+			t.Fatalf("Stop after startup: calls=%d err=%v", owner.calls.Load(), err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Stop did not resume after startup")
 	}
 }
 
