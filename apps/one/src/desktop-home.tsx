@@ -75,6 +75,9 @@ import {
   selectSidebarRow,
   selectedSidebarTasks,
 } from './sidebar-selection'
+import { ArchiveDialog } from './archive-dialog'
+import { archivableTask } from './task-archive'
+import { useTaskArchive } from './use-task-archive'
 import { TaskToast } from './task-toast'
 import { createAttentionNavigation } from './attention-navigation'
 import { ModelOptions } from './model-options'
@@ -131,6 +134,7 @@ function TaskRow({
   onSelect,
   onRename,
   onCopyDirectory,
+  onArchive,
   onMarkUnread,
   onTogglePin,
   pinPending,
@@ -150,6 +154,7 @@ function TaskRow({
   onSelect: () => void
   onRename: (title: string) => Promise<void>
   onCopyDirectory: () => void
+  onArchive?: () => void
   onMarkUnread: () => void
   onTogglePin: () => void
   pinPending: boolean
@@ -377,6 +382,25 @@ function TaskRow({
           </svg>
           Copy working directory
         </ContextMenu.Item>
+        {onArchive && (
+          <ContextMenu.Item className={styles.taskMenuItem} onClick={onArchive}>
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <rect x="3" y="3" width="18" height="5" rx="1" />
+              <path d="M5 8v11a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8M10 12h4" />
+            </svg>
+            {targetCount > 1 ? `Archive ${targetCount} tasks` : 'Archive'}
+          </ContextMenu.Item>
+        )}
       </ContextMenu.Popup>
     </ContextMenu.Root>
   )
@@ -430,7 +454,7 @@ export default function Home() {
   >({})
   const [sidebarNow, setSidebarNow] = useState(() => Date.now())
   const attentionNavigation = useMemo(createAttentionNavigation, [])
-  const [taskToast, setTaskToast] = useState({ message: '', version: 0 })
+  const [taskToast, setTaskToast] = useState({ message: '', version: 0, archive: false })
   const [batch, setBatch] = useState(emptySelection)
   const notificationPreferences = useRef(desktopPreferences)
   notificationPreferences.current = desktopPreferences
@@ -2017,9 +2041,37 @@ export default function Home() {
     if (notify) showTaskToast(tasks.length, 'marked as unread')
   }
 
+  const archive = useTaskArchive(
+    connectedClient,
+    sidebarClientId.current,
+    () => ++sidebarGeneration.current,
+    (saved, undo) => {
+      refreshWorkspace.current?.()
+      if (!saved.length) return
+      const changed = new Map(saved.map((task) => [task.id, task]))
+      setTaskState((state) =>
+        state
+          ? { ...state, sessions: state.sessions.map((task) => changed.get(task.id) ?? task) }
+          : state,
+      )
+      const selected = selectedTaskRef.current
+      if (!undo && selected && changed.has(selected.id) && !selectedTerminalRef.current) {
+        const rows = visibleSidebarIds()
+        const index = rows.indexOf(selected.id)
+        const next = [...rows.slice(index + 1), ...rows.slice(0, Math.max(index, 0)).reverse()]
+          .find((id) => !changed.has(id))
+        navigationVersion.current++
+        if (next) setSelectedTaskId(next)
+        else newTaskFromSelection()
+      }
+      setBatch(emptySelection)
+      showTaskToast(saved.length, undo ? 'unarchived' : 'archived')
+    },
+  )
+
   function showTaskToast(count: number, action: string) {
     const message = count === 1 ? `Task ${action}.` : `${count} tasks ${action}.`
-    setTaskToast(({ version }) => ({ message, version: version + 1 }))
+    setTaskToast(({ version }) => ({ message, version: version + 1, archive: action === 'archived' }))
   }
 
   async function toggleBatchPins(tasks: readonly AgentSession[], notify = false) {
@@ -2071,6 +2123,14 @@ export default function Home() {
         } else if ((key === 'p' || event.code === 'KeyP') && !focusedTerminalId) {
           event.preventDefault()
           void toggleBatchPins(targets, true)
+        }
+        return
+      }
+      if (event.shiftKey && key === 'a') {
+        const targets = batchTasks.length ? batchTasks : viewedTask ? [viewedTask] : []
+        if (targets.length && targets.every(archivableTask)) {
+          event.preventDefault()
+          if (!event.repeat) archive.archive(targets)
         }
         return
       }
@@ -2176,6 +2236,9 @@ export default function Home() {
         relatedBelow={connected(tasks[index + 1])}
         onRename={(title) => renameTask(task, title)}
         onCopyDirectory={() => copyTaskDirectory(task)}
+        onArchive={
+          !archive.working && targets.every(archivableTask) ? () => archive.archive(targets) : undefined
+        }
         onMarkUnread={() => markUnread(targets, false)}
         onTogglePin={() => void toggleBatchPins(targets)}
         pinPending={batchSelected ? batchPending : pendingPins.has(task.id)}
@@ -3745,15 +3808,30 @@ export default function Home() {
           }}
         />
       )}
-      {taskToast.message && (
+      {archive.warning && (
+        <ArchiveDialog
+          key={archive.warning.task.id}
+          warning={archive.warning}
+          respond={archive.respond}
+        />
+      )}
+      {archive.failure && (
+        <TaskToast message={archive.failure} error onDismiss={archive.dismissFailure} />
+      )}
+      {!archive.failure && archive.working && !archive.warning && (
+        <TaskToast message="Preparing archive…" pending />
+      )}
+      {!archive.failure && !archive.working && taskToast.message && (
         <TaskToast
           key={taskToast.version}
           message={taskToast.message}
-          onDismiss={() => setTaskToast({ message: '', version: taskToast.version })}
+          onUndo={taskToast.archive ? archive.undo : undefined}
+          onDismiss={() => setTaskToast({ message: '', version: taskToast.version, archive: false })}
         />
       )}
       {commandPaletteOpen && (
         <CommandPalette
+          onUndoArchive={archive.undo}
           terminalActions={
             paletteTerminalId ? terminalActions.current.get(paletteTerminalId) : undefined
           }

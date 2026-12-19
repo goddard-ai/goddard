@@ -30,6 +30,7 @@ export function CommandPalette({
   onClose,
   onSelectTask,
   onFocusProject,
+  onUndoArchive,
   onNextUnread,
   onMarkAllRead,
   onNewTask,
@@ -44,6 +45,7 @@ export function CommandPalette({
   onClose: () => void
   onSelectTask: (id: string, messageId?: string) => void
   onFocusProject: (id: string | null) => void
+  onUndoArchive?: () => void
   onNextUnread?: () => void
   onMarkAllRead?: () => void
   onNewTask: () => void
@@ -173,6 +175,18 @@ export function CommandPalette({
         onClose()
         onNewTask()
       })
+      if (onUndoArchive)
+        add(
+          'undo-archive',
+          'Undo last archive',
+          undefined,
+          0,
+          () => {
+            onClose()
+            onUndoArchive()
+          },
+          'undo last archive restore unarchive task session bring back',
+        )
       if (onNextUnread)
         add(
           'next-unread',
@@ -319,6 +333,7 @@ export function CommandPalette({
     onClose,
     onSelectTask,
     onFocusProject,
+    onUndoArchive,
     onNextUnread,
     onMarkAllRead,
     onNewTask,

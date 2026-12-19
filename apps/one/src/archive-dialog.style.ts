@@ -1,0 +1,40 @@
+import { css } from '../styled-system/css/index.mjs'
+export default {
+  dialog: css({
+    width: '460px',
+    maxWidth: '90%',
+    overflow: 'hidden',
+    borderRadius: '21px',
+    background: 'var(--composer)',
+    color: 'var(--text)',
+    display: 'flex',
+    flexDirection: 'column',
+  }),
+  header: css({ padding: '14px 16px 10px', display: 'flex', flexDirection: 'column', gap: '4px' }),
+  title: css({ fontSize: '14px' }),
+  description: css({ fontSize: '12.5px', lineHeight: '17px', color: 'var(--text-secondary)' }),
+  summary: css({
+    padding: '0 16px 8px',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '10px',
+    maxHeight: '220px',
+    overflowY: 'auto',
+    fontSize: '12px',
+  }),
+  buttons: css({
+    borderTop: '1px solid var(--hairline)',
+    marginInline: '8px',
+    paddingBlock: '8px',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '2px',
+  }),
+  row: css({
+    padding: '8px',
+    textAlign: 'left',
+    borderRadius: '8px',
+    _hover: { background: 'var(--selected)' },
+    _focusVisible: { outline: '2px solid var(--accent)' },
+  }),
+}

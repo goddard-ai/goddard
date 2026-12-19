@@ -27,6 +27,15 @@ export default {
     lineHeight: '16px',
     color: 'var(--text)',
   }),
+  error: css({ color: 'var(--error, #d34d4d)' }),
+  undo: css({
+    height: '22px',
+    paddingInline: '8px',
+    borderRadius: '8px',
+    color: 'var(--accent)',
+    _hover: { background: 'var(--selected)' },
+    _focusVisible: { outline: '2px solid var(--accent)' },
+  }),
   check: css({ color: 'var(--diff-add)' }),
   dismiss: css({
     display: 'flex',

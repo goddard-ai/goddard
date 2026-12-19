@@ -1,0 +1,168 @@
+import { expect, test } from 'bun:test'
+import type { AgentSession, WakuClient, ArchivePreview } from '@waku/client'
+import {
+  archiveTask,
+  undoTaskArchive,
+  type ArchiveContext,
+  type ArchiveWarning,
+} from './task-archive'
+
+function fixture(worktree = false) {
+  const task = {
+    id: 'a',
+    project_id: 'p',
+    metadata_revision: 4,
+    status: 'idle',
+    detail_loaded: false,
+    workspace: worktree
+      ? { kind: 'worktree', path: '/checkout', baseBranch: 'main' }
+      : { kind: 'local' },
+  } as AgentSession
+  const state = {
+    task,
+    preview: { files: [], unpushed_commits: [] } as ArchivePreview | null,
+    runtime: 'first',
+    turnId: 'turn',
+    blocked: false,
+    children: [] as AgentSession[],
+  }
+  const calls: string[] = []
+  const warnings: ArchiveWarning[] = []
+  let generation = 0
+  const client = {
+    connected: true,
+    request: async (command: any, id?: string, runtime?: string) => {
+      calls.push(command.type)
+      switch (command.type) {
+        case 'loadTaskState':
+          return { type: 'taskState', sessions: [state.task, ...state.children] }
+        case 'workspace':
+          expect(command.operation).toEqual({
+            type: 'inspectArchivePreview',
+            cwd: '/checkout',
+            base: 'main',
+            eligibility_only: false,
+          })
+          return { type: 'workspace', result: { type: 'archivePreview', preview: state.preview } }
+        case 'hydrateSession':
+          return { type: 'session', session: { ...state.task, turns: [{ id: state.turnId }] } }
+        case 'attachSession':
+          expect(id).toBe(task.id)
+          return { type: 'sessionRuntime', runtimeId: state.runtime }
+        case 'cancel':
+          expect([id, runtime]).toEqual(['a', 'first'])
+          return { type: 'ack' }
+        case 'applySidebarIntent': {
+          const intent = command.intent
+          expect(intent.expected_revision).toBe(state.task.metadata_revision)
+          expect(intent.expected).toEqual({
+            type: 'task',
+            id: 'a',
+            edit: { type: 'archive', archived_at: state.task.archived_at ?? null },
+          })
+          expect(intent.generation).toBe(generation)
+          if (state.blocked)
+            return {
+              type: 'sidebarIntent',
+              result: { type: 'blocked', reason: 'revision conflict' },
+            }
+          state.task = {
+            ...state.task,
+            metadata_revision: generation + 4,
+            archived_at: intent.edit.edit.archived_at,
+          }
+          return { type: 'sidebarIntent', result: { type: 'task', session: state.task } }
+        }
+        default:
+          throw new Error(command.type)
+      }
+    },
+  } as unknown as WakuClient
+  const context: ArchiveContext = {
+    client,
+    clientId: 'client',
+    generation: () => ++generation,
+    current: () => true,
+    confirm: async (warning) => {
+      warnings.push(warning)
+      return true
+    },
+  }
+  return { context, state, calls, warnings }
+}
+
+test('local archive and undo only update metadata using successive receipts', async () => {
+  const { state, calls, context, warnings } = fixture()
+  const saved = await archiveTask(context, state.task)
+  expect(saved?.archived_at).toBeGreaterThan(0)
+  expect(warnings).toEqual([])
+  expect((await undoTaskArchive(context, saved!)).archived_at).toBeNull()
+  expect(calls).toEqual([
+    'loadTaskState',
+    'applySidebarIntent',
+    'loadTaskState',
+    'applySidebarIntent',
+  ])
+  await expect(undoTaskArchive(context, saved!)).rejects.toThrow('changed elsewhere')
+})
+test('worktree inspection failure and cancelled warnings never write', async () => {
+  const { state, calls, context } = fixture(true)
+  state.preview = null
+  await expect(archiveTask(context, state.task)).rejects.toThrow('safety check')
+  state.preview = { files: [{ path: 'a', status: 'M' }], unpushed_commits: ['local'] }
+  context.confirm = async (warning) => {
+    expect(warning.preview).toEqual(state.preview!)
+    return false
+  }
+  expect(await archiveTask(context, state.task)).toBeNull()
+  expect(calls).not.toContain('applySidebarIntent')
+})
+test('confirmed running turn is stopped before saving, a settled turn is left alone', async () => {
+  for (const settled of [false, true]) {
+    const { state, calls, context } = fixture()
+    state.task = { ...state.task, status: 'working' }
+    context.confirm = async (warning) => {
+      expect(warning.busy).toBe(true)
+      if (settled) state.task = { ...state.task, status: 'idle' }
+      return true
+    }
+    await archiveTask(context, state.task)
+    expect(calls.includes('cancel')).toBe(!settled)
+    expect(calls.at(-1)).toBe('applySidebarIntent')
+  }
+})
+test('a replacement runtime or a stale selection cannot be stopped or archived', async () => {
+  const { state, calls, context } = fixture()
+  state.task = { ...state.task, status: 'waiting' }
+  context.confirm = async () => {
+    state.runtime = 'replacement'
+    return true
+  }
+  await expect(archiveTask(context, state.task)).rejects.toThrow('turn changed')
+  await expect(archiveTask(context, { ...state.task, metadata_revision: 1 })).rejects.toThrow(
+    'changed elsewhere',
+  )
+  expect(calls).not.toContain('cancel')
+  expect(calls).not.toContain('applySidebarIntent')
+})
+test('failed or blocked intents cannot produce successful archive receipts', async () => {
+  const { state, context } = fixture()
+  state.blocked = true
+  await expect(archiveTask(context, state.task)).rejects.toThrow('revision conflict')
+  state.children = [{ side_chat_of: 'a' } as AgentSession]
+  await expect(archiveTask(context, state.task)).rejects.toThrow('side chats')
+  context.current = () => false
+  await expect(archiveTask(context, state.task)).rejects.toThrow('connection changed')
+})
+
+test('a fresh turn on the same runtime invalidates confirmation even at the same timestamp', async () => {
+  const { state, context, calls } = fixture()
+  state.task = { ...state.task, status: 'working' }
+  context.confirm = async () => {
+    state.turnId = 'other'
+    return true
+  }
+  await expect(archiveTask(context, state.task)).rejects.toThrow('turn changed')
+  expect(calls).not.toContain('cancel')
+  expect(calls).not.toContain('applySidebarIntent')
+})

@@ -1,21 +1,33 @@
 import { useEffect, useRef, useState } from 'react'
 import styles from './task-toast.style'
 
-export function TaskToast({ message, onDismiss }: { message: string; onDismiss: () => void }) {
+export function TaskToast({
+  message,
+  onDismiss,
+  onUndo,
+  error,
+  pending,
+}: {
+  message: string
+  onDismiss?: () => void
+  onUndo?: () => void
+  error?: boolean
+  pending?: boolean
+}) {
   const remaining = useRef(5000)
   const dismiss = useRef(onDismiss)
   dismiss.current = onDismiss
   const [hovered, setHovered] = useState(false)
   const [focused, setFocused] = useState(false)
   useEffect(() => {
-    if (hovered || focused) return
+    if (hovered || focused || pending) return
     const start = Date.now()
-    const timer = setTimeout(() => dismiss.current(), remaining.current)
+    const timer = setTimeout(() => dismiss.current?.(), remaining.current)
     return () => {
       clearTimeout(timer)
       remaining.current -= Date.now() - start
     }
-  }, [hovered, focused])
+  }, [hovered, focused, pending])
   return (
     <div className={styles.layer}>
       <div
@@ -23,42 +35,57 @@ export function TaskToast({ message, onDismiss }: { message: string; onDismiss: 
         onPointerEnter={() => setHovered(true)}
         onPointerLeave={() => setHovered(false)}
       >
-        <svg
-          width="14"
-          height="14"
-          viewBox="0 0 24 24"
-          className={styles.check}
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <path d="M20 6 9 17l-5-5" />
-        </svg>
-        <span role="status">{message}</span>
-        <button
-          type="button"
-          aria-label="Dismiss notification"
-          className={styles.dismiss}
-          onClick={onDismiss}
-          onFocus={() => setFocused(true)}
-          onBlur={() => setFocused(false)}
-        >
+        {!pending && (
           <svg
-            width="12"
-            height="12"
+            width="14"
+            height="14"
             viewBox="0 0 24 24"
+            className={error ? styles.error : styles.check}
             fill="none"
             stroke="currentColor"
             strokeWidth="2"
             strokeLinecap="round"
+            strokeLinejoin="round"
             aria-hidden="true"
           >
-            <path d="M18 6 6 18M6 6l12 12" />
+            <path d={error ? 'M18 6 6 18M6 6l12 12' : 'M20 6 9 17l-5-5'} />
           </svg>
-        </button>
+        )}
+        <span role="status">{message}</span>
+        {onUndo && (
+          <button
+            type="button"
+            className={styles.undo}
+            onFocus={() => setFocused(true)}
+            onBlur={() => setFocused(false)}
+            onClick={onUndo}
+          >
+            Undo
+          </button>
+        )}
+        {onDismiss && (
+          <button
+            type="button"
+            aria-label="Dismiss notification"
+            className={styles.dismiss}
+            onClick={onDismiss}
+            onFocus={() => setFocused(true)}
+            onBlur={() => setFocused(false)}
+          >
+            <svg
+              width="12"
+              height="12"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              aria-hidden="true"
+            >
+              <path d="M18 6 6 18M6 6l12 12" />
+            </svg>
+          </button>
+        )}
       </div>
     </div>
   )
