@@ -161,8 +161,12 @@ pub(crate) struct ControllerLease {
     /// leases anchor to so daemon replacement cannot silently release them.
     host_pid: u32,
     routes: Mutex<HashMap<Uuid, Weak<LinkShared>>>,
-    /// All service connections share dispatch serialization.
-    service_gate: Mutex<()>,
+    // Three connections per namespace, regardless of task count. Keep
+    // command traffic independent of replay and the ingress long poll.
+    client: Mutex<RuntimeClient>,
+    replay: Mutex<Option<RuntimeClient>>,
+    root: PathBuf,
+    credential: String,
 }
 
 struct LinkShared {
@@ -185,12 +189,6 @@ struct LinkShared {
     /// Correlates this link's in-band applied markers: another attempt's
     /// `RuntimeEventCursorAdvanced` cannot move this link's cursor.
     marker_epoch: Uuid,
-    /// The controller credential — pump and service reconnect as needed.
-    credential: String,
-    /// The namespace root — needed to reconnect.
-    root: PathBuf,
-    /// Command-path connection. `Mutex` — `RuntimeClient` is `&mut`-driven.
-    client: Mutex<RuntimeClient>,
     store: Arc<StateStore>,
     /// Provider events flow into the daemon's ordinary forwarder channel.
     sender: DriverEventSender,
@@ -219,7 +217,7 @@ struct LinkShared {
     /// The provisioned ingress descriptor — removed when the session is
     /// confirmed stopped so a stale CLI cannot linger on a dead grant.
     agent_descriptor: Option<PathBuf>,
-    /// Set on drop — pump and service threads retire between polls.
+    /// Set on drop so the task replay pump retires between polls.
     stop: Arc<AtomicBool>,
     threads: Mutex<Vec<JoinHandle<()>>>,
 }
@@ -250,15 +248,9 @@ pub(crate) fn start_link(
         .context("could not resolve the runtime namespace")?;
     let root = verified_root.as_path();
     ensure_host(root)?;
-    let creds = load_credentials(root).context("the runtime host's identity is unreadable")?;
-    let (mut client, hello) =
-        RuntimeClient::controller(root, &creds.controller, &ClientHello::current())
-            .map_err(link_error)
-            .context("could not attach to the runtime host")?;
-    let instance = hello.runtime_instance;
-    let host_pid = waku_runtime::ipc::Endpoint::load(root)
-        .map(|endpoint| endpoint.pid)
+    let endpoint = waku_runtime::ipc::Endpoint::load(root)
         .context("the runtime host's endpoint is unreadable")?;
+    let instance = endpoint.instance;
     let controller = {
         let mut leases = backend.stable_controllers.lock().unwrap();
         if let Some(lease) = leases.get(root) {
@@ -268,17 +260,42 @@ pub(crate) fn start_link(
             );
             lease.clone()
         } else {
+            let creds =
+                load_credentials(root).context("the runtime host's identity is unreadable")?;
+            let hello = ClientHello::current();
+            let (mut client, host) = RuntimeClient::controller(root, &creds.controller, &hello)
+                .context("could not attach to the runtime host")?;
+            let (replay, replay_host) = RuntimeClient::controller(root, &creds.controller, &hello)
+                .context("could not connect runtime event replay")?;
+            anyhow::ensure!(
+                host.runtime_instance == instance && replay_host.runtime_instance == instance,
+                "the runtime instance changed during attachment"
+            );
             let grant = client
-                .acquire_control(&ClientHello::current())
-                .map_err(link_error)
+                .acquire_control(&hello)
                 .context("the runtime host refused control")?;
+            let (service, service_host) =
+                RuntimeClient::service(root, &creds.controller, grant.epoch, &hello)
+                    .context("could not connect runtime agent ingress")?;
+            anyhow::ensure!(
+                service_host.runtime_instance == instance,
+                "the runtime instance changed during attachment"
+            );
             let lease = Arc::new(ControllerLease {
                 instance,
                 grant,
-                host_pid,
+                host_pid: endpoint.pid,
                 routes: Mutex::new(HashMap::new()),
-                service_gate: Mutex::new(()),
+                client: Mutex::new(client),
+                replay: Mutex::new(Some(replay)),
+                root: root.to_path_buf(),
+                credential: creds.controller,
             });
+            let owner = Arc::downgrade(&lease);
+            std::thread::Builder::new()
+                .name("goddard-stable-service".into())
+                .spawn(move || service_loop(owner, service))
+                .context("could not start runtime agent ingress")?;
             leases.insert(root.to_path_buf(), lease.clone());
             lease
         }
@@ -288,7 +305,10 @@ pub(crate) fn start_link(
     // Reconciliation precedes admission: the inventory names live sessions,
     // open commands, pending requests, surviving claims — a replacement
     // daemon acts on recorded truth, never on what it hoped was running.
-    let inventory = client
+    let inventory = controller
+        .client
+        .lock()
+        .unwrap()
         .reconcile(grant.epoch)
         .map_err(link_error)
         .context("the runtime host refused reconciliation")?;
@@ -357,7 +377,7 @@ pub(crate) fn start_link(
         // Even if a daemon died before receiving the admission reply, the
         // original identity is the only one the host may see for this task.
         let receipt = execute_safe(
-            &mut client,
+            &mut controller.client.lock().unwrap(),
             &ActionEnvelope {
                 namespace: STABLE_NAMESPACE.into(),
                 runtime_instance: instance,
@@ -394,7 +414,13 @@ pub(crate) fn start_link(
             other => bail!("runtime admission could not be confirmed: {other:?}"),
         }
     }
-    let requests = reconcile_requests(&mut client, grant.epoch, &inventory, sref, row.applied_seq)?;
+    let requests = reconcile_requests(
+        &mut controller.client.lock().unwrap(),
+        grant.epoch,
+        &inventory,
+        sref,
+        row.applied_seq,
+    )?;
 
     // Every task-owned broker lease anchors on the live host so daemon
     // detachment cannot silently release provider-held work — this covers
@@ -403,7 +429,7 @@ pub(crate) fn start_link(
     #[cfg(unix)]
     if let (Some(env), Some(prepared)) = (&options.agent, &prepared) {
         provision_agent(
-            &mut client,
+            &mut controller.client.lock().unwrap(),
             grant.epoch,
             root,
             sref,
@@ -440,9 +466,6 @@ pub(crate) fn start_link(
         epoch: grant.epoch,
         retry_window_id: grant.retry_window_id,
         marker_epoch: Uuid::new_v4(),
-        credential: creds.controller.clone(),
-        root: root.to_path_buf(),
-        client: Mutex::new(client),
         store: task_store.clone(),
         sender,
         service,
@@ -477,7 +500,7 @@ pub(crate) fn start_link(
     // past a lost ack replays them; replayed events arrive under the same
     // sequence and dedup at the forwarder.
     {
-        let mut client = shared.client.lock().unwrap();
+        let mut client = shared.controller.client.lock().unwrap();
         let _ = client.acknowledge(shared.epoch, shared.cursor());
     }
     let link = StableLink {
@@ -498,7 +521,6 @@ pub(crate) fn start_link(
         .unwrap()
         .insert(sref.session_id, Arc::downgrade(&shared));
     spawn_pump(&shared, requests);
-    spawn_service(&shared);
     // A prior owner may have left a delivery held behind an already
     // settled cancellation — the fenced release completes that recorded
     // intent; nothing is replayed or admitted anew.
@@ -1351,7 +1373,7 @@ impl LinkShared {
         if self.stop.load(Ordering::Acquire) {
             return None;
         }
-        let mut client = self.client.lock().unwrap();
+        let mut client = self.controller.client.lock().unwrap();
         match execute_safe(&mut client, &self.envelope(command_id, action)) {
             Ok(receipt) => {
                 match &receipt.disposition {
@@ -1384,7 +1406,7 @@ impl LinkShared {
             return false;
         }
         let permission = {
-            let mut client = self.client.lock().unwrap();
+            let mut client = self.controller.client.lock().unwrap();
             execute_safe(
                 &mut client,
                 &self.envelope(Uuid::new_v4(), CanonicalAction::PermitDispatch),
@@ -1478,7 +1500,7 @@ impl LinkShared {
                 return;
             }
         }
-        let mut client = self.client.lock().unwrap();
+        let mut client = self.controller.client.lock().unwrap();
         let _ = client.acknowledge(
             self.epoch,
             EventCursor {
@@ -1570,7 +1592,13 @@ fn spawn_pump(shared: &Arc<LinkShared>, requests: ReconciledRequests) {
 fn pump_loop(shared: Arc<LinkShared>, mut requests: ReconciledRequests) {
     let mut cursor = shared.cursor();
     let mut native = crate::driver::NativeEventProjection::default();
-    if let Ok(inventory) = shared.client.lock().unwrap().reconcile(shared.epoch) {
+    if let Ok(inventory) = shared
+        .controller
+        .client
+        .lock()
+        .unwrap()
+        .reconcile(shared.epoch)
+    {
         if let Some(config) = inventory
             .sessions
             .iter()
@@ -1594,23 +1622,39 @@ fn pump_loop(shared: Arc<LinkShared>, mut requests: ReconciledRequests) {
             return;
         }
     }
-    let mut conn: Option<RuntimeClient> = None;
     while !shared.stop.load(Ordering::Acquire) {
-        if conn.is_none() {
-            conn = RuntimeClient::controller(
-                &shared.root,
-                &shared.credential,
-                &ClientHello::current(),
-            )
-            .ok()
-            .map(|(client, _)| client);
-            if conn.is_none() {
+        let controller = &shared.controller;
+        // A lone task can long-poll. When sharing the socket, fetch one
+        // page without waiting so an idle task never stalls its neighbors.
+        let wait_ms = if controller.routes.lock().unwrap().len() <= 1 {
+            POLL_WAIT_MS
+        } else {
+            0
+        };
+        let page = {
+            let mut replay = controller.replay.lock().unwrap();
+            if replay.is_none() {
+                *replay = RuntimeClient::controller(
+                    &controller.root,
+                    &controller.credential,
+                    &ClientHello::current(),
+                )
+                .ok()
+                .filter(|(_, hello)| hello.runtime_instance == controller.instance)
+                .map(|(client, _)| client);
+            }
+            let Some(client) = replay.as_mut() else {
+                drop(replay);
                 std::thread::sleep(Duration::from_millis(100));
                 continue;
+            };
+            let page = client.events(shared.epoch, cursor, wait_ms);
+            if matches!(page, Err(ClientError::Io(_))) {
+                *replay = None;
             }
-        }
-        let client = conn.as_mut().unwrap();
-        match client.events(shared.epoch, cursor, POLL_WAIT_MS) {
+            page
+        };
+        match page {
             Ok(page) => {
                 let mut last = None;
                 let mut projected = Vec::new();
@@ -1723,11 +1767,14 @@ fn pump_loop(shared: Arc<LinkShared>, mut requests: ReconciledRequests) {
                     {
                         return;
                     }
-                    // Bound transcript checkpoints to the streaming cadence.
+                }
+                // Bound both shared polling and transcript checkpoints to
+                // the streaming cadence, outside the replay lock.
+                if last.is_some() || wait_ms == 0 {
                     std::thread::sleep(Duration::from_millis(120));
                 }
             }
-            Err(ClientError::Io(_)) => conn = None,
+            Err(ClientError::Io(_)) => continue,
             Err(ClientError::Host(waku_runtime::contract::HostError::StaleEpoch { .. })) => {
                 // A newer controller owns this host — the stale link is
                 // replaced, not erroring the session.
@@ -1842,53 +1889,51 @@ fn shared_cursor_applied(shared: &Arc<LinkShared>) -> u64 {
         .unwrap_or(0)
 }
 
-/// The service pump: drains forwarded agent requests under this epoch and
-/// reports each outcome once — deduped by receipt so re-drained requests
-/// never re-execute.
-fn spawn_service(shared: &Arc<LinkShared>) {
-    let worker = shared.clone();
-    let thread = std::thread::Builder::new()
-        .name("goddard-stable-service".into())
-        .spawn(move || service_loop(worker))
-        .expect("stable runtime service spawns");
-    shared.threads.lock().unwrap().push(thread);
-}
-
-fn service_loop(shared: Arc<LinkShared>) {
-    let mut conn: Option<RuntimeClient> = None;
-    while !shared.stop.load(Ordering::Acquire) {
+/// One worker drains all requests for the epoch. It never owns a task,
+/// and it releases the lease between polls so backend teardown can end it.
+fn service_loop(owner: Weak<ControllerLease>, initial: RuntimeClient) {
+    let mut conn = Some(initial);
+    while let Some(controller) = owner.upgrade() {
+        // Draining marks requests forwarded. Leave them pending while
+        // this daemon has no attached task that could execute them.
+        let idle = {
+            let mut routes = controller.routes.lock().unwrap();
+            routes.retain(|_, link| {
+                link.upgrade()
+                    .is_some_and(|link| !link.stop.load(Ordering::Acquire))
+            });
+            routes.is_empty()
+        };
+        if idle {
+            std::thread::sleep(Duration::from_millis(POLL_WAIT_MS));
+            continue;
+        }
+        let epoch = controller.grant.epoch;
         if conn.is_none() {
             conn = RuntimeClient::service(
-                &shared.root,
-                &shared.credential,
-                shared.epoch,
+                &controller.root,
+                &controller.credential,
+                epoch,
                 &ClientHello::current(),
             )
             .ok()
+            .filter(|(_, hello)| hello.runtime_instance == controller.instance)
             .map(|(client, _)| client);
-            if conn.is_none() {
-                std::thread::sleep(Duration::from_millis(100));
-                continue;
-            }
         }
-        let client = conn.as_mut().unwrap();
-        match client.service_drain(shared.epoch, POLL_WAIT_MS) {
+        let Some(client) = conn.as_mut() else {
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
+        };
+        match client.service_drain(epoch, POLL_WAIT_MS) {
             Ok(requests) => {
+                let mut unrouted = false;
                 for request in requests {
-                    let _service_guard = shared.controller.service_gate.lock().unwrap();
-                    // A second connection can already have drained this request.
-                    // Verify current control before starting any new execution.
-                    if shared
-                        .client
-                        .lock()
-                        .unwrap()
-                        .reconcile(shared.epoch)
-                        .is_err()
-                    {
+                    // An earlier request may have taken long enough for a
+                    // successor to take control. Check before each effect.
+                    if controller.client.lock().unwrap().reconcile(epoch).is_err() {
                         return;
                     }
-                    let target = shared
-                        .controller
+                    let target = controller
                         .routes
                         .lock()
                         .unwrap()
@@ -1897,24 +1942,20 @@ fn service_loop(shared: Arc<LinkShared>) {
                     let Some(target) = target.filter(|target| {
                         target.sref == request.session && !target.stop.load(Ordering::Acquire)
                     }) else {
-                        // A survivor not yet attached must wait, not execute as
-                        // an unrelated task or be marked failed.
+                        // Leave this survivor's request pending until it attaches.
+                        unrouted = true;
                         continue;
                     };
                     let outcome = target.serve_request(&request);
-                    if let Err(error) =
-                        client.service_result(shared.epoch, request.request_id, outcome)
-                    {
-                        // The receipt is durable — the next drain answers
-                        // from it rather than re-executing.
+                    if let Err(error) = client.service_result(epoch, request.request_id, outcome) {
                         eprintln!("goddard-daemon: could not report an ingress outcome: {error}");
                     }
                 }
+                if unrouted {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
             }
             Err(ClientError::Io(_)) => conn = None,
-            Err(ClientError::Host(waku_runtime::contract::HostError::StaleEpoch { .. })) => {
-                return;
-            }
             Err(_) => return,
         }
     }
@@ -1974,7 +2015,7 @@ impl StableLink {
             .store
             .save_stable_checkpoint(state, applying, cursor.sequence)?;
         // A lost ACK is safe: reattachment repeats it from the durable cursor.
-        let _ = self.shared.client.lock().unwrap().acknowledge(
+        let _ = self.shared.controller.client.lock().unwrap().acknowledge(
             self.shared.epoch,
             EventCursor {
                 session_id: self.shared.sref.session_id,
@@ -2017,11 +2058,11 @@ impl StableLink {
         &self,
         ttl_ms: u64,
     ) -> Result<waku_runtime::contract::SessionGrant, ClientError> {
-        self.shared
-            .client
-            .lock()
-            .unwrap()
-            .issue_grant(self.shared.epoch, self.shared.sref, ttl_ms)
+        self.shared.controller.client.lock().unwrap().issue_grant(
+            self.shared.epoch,
+            self.shared.sref,
+            ttl_ms,
+        )
     }
 
     #[cfg(test)]
@@ -2214,7 +2255,7 @@ impl DriverControl for StableLink {
             effort: options.reasoning_effort,
             options: Value::Null,
         };
-        let mut client = self.shared.client.lock().unwrap();
+        let mut client = self.shared.controller.client.lock().unwrap();
         let Ok(inventory) = client.reconcile(self.shared.epoch) else {
             return false;
         };
@@ -2284,7 +2325,7 @@ impl DriverControl for StableLink {
     /// Fence the host generation and forget only its confirmed stopped
     /// attachment. Resource claims require separate workload reconciliation.
     fn delete_provider_session(&self) {
-        let mut client = self.shared.client.lock().unwrap();
+        let mut client = self.shared.controller.client.lock().unwrap();
         let receipt = execute_safe(
             &mut client,
             &self
@@ -3445,45 +3486,44 @@ mod tests {
             }
         }
         let rig = rig(&["codex"]);
-        let first_id = Uuid::new_v4();
-        let second_id = Uuid::new_v4();
-        let first_service = Arc::new(OwnerService(first_id, AtomicUsize::new(0)));
-        let second_service = Arc::new(OwnerService(second_id, AtomicUsize::new(0)));
-        let (first_handle, first, first_rx) = link(&rig, first_id, Some(first_service.clone()));
-        let second_task = Uuid::new_v4();
-        let (sender, second_rx) = link_test_event_channel();
-        let (second_handle, second) = start_link(
-            &rig.backend,
-            rig.backend.task_store(),
-            second_task,
-            second_id,
-            ProviderKind::Codex,
-            &options(),
-            sender,
-            &rig.runtime_root,
-            Some(second_service.clone()),
-        )
-        .unwrap();
-        assert_eq!(first.shared.epoch, second.shared.epoch);
-        first_handle.prompt("one".into());
-        second_handle.prompt("two".into());
-        assert_eq!(
-            rig.factory
-                .for_session(first_id)
-                .unwrap()
-                .dispatched()
-                .len(),
-            1
-        );
-        assert_eq!(
-            rig.factory
-                .for_session(second_id)
-                .unwrap()
-                .dispatched()
-                .len(),
-            1
-        );
-        for (link, expected) in [(&first, first_id), (&second, second_id)] {
+        // Keep more tasks attached than the host has normal socket slots.
+        // Commands, replay and CLI ingress must all still make progress.
+        let mut links = Vec::new();
+        for _ in 0..9 {
+            let id = Uuid::new_v4();
+            let service = Arc::new(OwnerService(id, AtomicUsize::new(0)));
+            let (sender, rx) = link_test_event_channel();
+            let (handle, link) = start_link(
+                &rig.backend,
+                rig.backend.task_store(),
+                Uuid::new_v4(),
+                id,
+                ProviderKind::Codex,
+                &options(),
+                sender,
+                &rig.runtime_root,
+                Some(service.clone()),
+            )
+            .unwrap();
+            links.push((handle, link, rx, service));
+        }
+        for (handle, link, _, service) in &links {
+            assert_eq!(link.shared.epoch, links[0].1.shared.epoch);
+            handle.prompt("one".into());
+            let adapter = rig.factory.for_session(service.0).unwrap();
+            assert_eq!(adapter.dispatched().len(), 1);
+            adapter.emit_live();
+        }
+        // Retiring the first task cannot strand the namespace service.
+        drop(links.remove(0));
+        for (_, link, rx, service) in &links {
+            let expected = service.0;
+            let events = apply_through(link, rx, 1);
+            assert!(
+                !events
+                    .iter()
+                    .any(|event| matches!(event, DriverEvent::Error(_)))
+            );
             let grant = link.issue_agent_grant(120_000).unwrap();
             let mut agent = RuntimeClient::agent(&rig.runtime_root, &grant).unwrap();
             let id = Uuid::new_v4();
@@ -3499,19 +3539,8 @@ mod tests {
             assert!(
                 matches!(record.disposition, IngressDisposition::Completed { result } if result == json!(expected))
             );
+            assert_eq!(service.1.load(AtomicOrdering::SeqCst), 1);
         }
-        assert_eq!(first_service.1.load(AtomicOrdering::SeqCst), 1);
-        assert_eq!(second_service.1.load(AtomicOrdering::SeqCst), 1);
-        assert!(
-            !first_rx
-                .try_iter()
-                .any(|event| matches!(event, DriverEvent::Error(_)))
-        );
-        assert!(
-            !second_rx
-                .try_iter()
-                .any(|event| matches!(event, DriverEvent::Error(_)))
-        );
     }
 
     #[test]
@@ -3644,6 +3673,7 @@ mod tests {
         assert!(adapter.dispatched().is_empty());
         let inventory = link
             .shared
+            .controller
             .client
             .lock()
             .unwrap()
@@ -3706,6 +3736,7 @@ mod tests {
         // Reconcile drains the deterministic emitted event before replacement.
         original
             .shared
+            .controller
             .client
             .lock()
             .unwrap()
@@ -3743,6 +3774,7 @@ mod tests {
         });
         link1
             .shared
+            .controller
             .client
             .lock()
             .unwrap()
@@ -3789,6 +3821,7 @@ mod tests {
         });
         link1
             .shared
+            .controller
             .client
             .lock()
             .unwrap()
@@ -3828,6 +3861,7 @@ mod tests {
         });
         link1
             .shared
+            .controller
             .client
             .lock()
             .unwrap()
@@ -3995,6 +4029,7 @@ for line in sys.stdin:
         let original_epoch = link.shared.epoch;
         let owner_pid = link
             .shared
+            .controller
             .client
             .lock()
             .unwrap()
@@ -4038,6 +4073,7 @@ for line in sys.stdin:
         assert!(link.shared.epoch > original_epoch);
         let inventory = link
             .shared
+            .controller
             .client
             .lock()
             .unwrap()
@@ -4123,6 +4159,7 @@ for line in sys.stdin:
         );
         let inventory = original
             .shared
+            .controller
             .client
             .lock()
             .unwrap()

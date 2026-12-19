@@ -80,7 +80,10 @@ impl ConfirmationFixture {
             grant,
             host_pid: std::process::id(),
             routes: Mutex::new(HashMap::new()),
-            service_gate: Mutex::new(()),
+            client: Mutex::new(client),
+            replay: Mutex::new(None),
+            credential,
+            root,
         });
         let (sender, received) = crate::driver::test_event_channel();
         let shared = Arc::new(LinkShared {
@@ -98,9 +101,6 @@ impl ConfirmationFixture {
             epoch,
             retry_window_id,
             marker_epoch: Uuid::new_v4(),
-            credential,
-            root,
-            client: Mutex::new(client),
             store: backend.task_store().clone(),
             sender,
             service: Arc::new(BackendIngress {

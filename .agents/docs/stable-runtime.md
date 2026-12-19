@@ -286,6 +286,11 @@ This consumes the landed `RuntimeClient`/`RuntimeServer` and ingress vocabulary.
 Discovery is atomically published, private and verified against the live hello;
 both ends verify the OS user. Framing is bounded at 8 MiB, with eight normal
 connections and two reserved emergency connections on a separate private socket.
+Each daemon uses three persistent normal connections per host namespace for
+commands, replay and agent ingress. All three connect before admission.
+Each task owns its replay cursor. A single task can long-poll, while multiple
+tasks take turns reading without waiting and poll at the streaming cadence.
+One worker routes agent requests by session and generation across all tasks.
 Read/write waits and long-polls are bounded. `HostError` uses adjacent `error` and
 `detail` fields: the previous internally tagged encoding could not serialize
 scalar errors such as `Incompatible`, silently closing the handshake instead.
