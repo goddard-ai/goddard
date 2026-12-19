@@ -393,3 +393,24 @@ test('interactive SSH attempts are serialized across hosts', async () => {
   expect(opened).toEqual([id, secondId])
   await store.stop()
 })
+
+test('durable terminal scope follows the transport without exposing its credentials', async () => {
+  const store = createRemoteDaemons()
+  store.setHosts([host('remote')])
+  const identity = store.identityFor(id)!
+  const first = await store.terminalScopeFor(id, identity)
+  expect(first).toMatch(/^remote-terminal-v1:[0-9a-f]{64}$/)
+  expect(first).not.toContain('secret')
+  store.setHosts([{ ...host('remote'), name: 'Renamed' }])
+  expect(await store.terminalScopeFor(id, identity)).toBe(first)
+  const nextStore = createRemoteDaemons()
+  nextStore.setHosts([host('remote')])
+  expect(await nextStore.terminalScopeFor(id, nextStore.identityFor(id)!)).toBe(first)
+  store.setHosts([
+    { ...host('remote'), transport: { kind: 'direct', address: 'remote', token: 'other' } },
+  ])
+  expect(await store.terminalScopeFor(id, identity)).toBeNull()
+  expect(await store.terminalScopeFor(id, store.identityFor(id)!)).not.toBe(first)
+  store.setHosts([])
+  expect(await store.terminalScopeFor(id, identity)).toBeNull()
+})

@@ -401,6 +401,22 @@ export function createRemoteDaemons(
       return entry?.verified ? (entry.link?.client ?? null) : null
     },
     identityFor: (id: string) => entries.get(id)?.identity ?? null,
+    async terminalScopeFor(id: string, identity: object) {
+      const entry = entries.get(id)
+      if (!entry || entry.identity !== identity || stopped) return null
+      const transport = entry.host.transport
+      const fields =
+        transport.kind === 'direct'
+          ? [transport.kind, transport.address, transport.token]
+          : [transport.kind, transport.destination]
+      const bytes = new TextEncoder().encode(JSON.stringify(['remote-terminal-v1', id, ...fields]))
+      const digest = await crypto.subtle.digest('SHA-256', bytes)
+      if (stopped || entries.get(id) !== entry || entry.identity !== identity) return null
+      return (
+        'remote-terminal-v1:' +
+        Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
+      )
+    },
     stop,
   }
 }
