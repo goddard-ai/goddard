@@ -215,16 +215,22 @@ backing scale; do not resize the image or add the window's screen origin.
 
 ```js
 // button is the intended element from state.structuredContent.elements.
-var result = await cua.click({
+var result = await cua.run_steps({
   pid: appInfo.pid,
   window_id: windowInfo.window_id,
-  element_token: button.element_token,
+  steps: [{ tool: "click", args: { element_token: button.element_token } }],
+  observe: {},
   delivery_mode: "background",
 });
 jsRepl.write(result);
-var after = await cua.get_window_state(captureArgs);
-jsRepl.write(after.structuredContent);
 ```
+
+Use `run_steps` with `observe` to get the updated window in the same call.
+Batch only actions already justified by the current state. Stop before a
+decision, confirmation, or change of target. On partial failure, check which
+steps ran and refresh the state before continuing. Never replay the whole batch.
+For asynchronous changes, use `verify_state` with a bounded deadline when a
+structured predicate can confirm the effect. Treat unknown as unverified.
 
 Typing and key presses use the same observed window:
 

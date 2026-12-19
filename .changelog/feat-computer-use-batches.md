@@ -1,0 +1,1 @@
+- Computer Use can now perform a sequence of desktop actions and check the resulting window in one call.
