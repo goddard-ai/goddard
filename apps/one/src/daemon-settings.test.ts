@@ -1,0 +1,42 @@
+import { expect, test } from 'bun:test'
+import type { WakuClient } from '@waku/client'
+import { daemonSections, keepAwake } from './daemon-settings'
+
+test('daemon search filters the available cards and respects external ownership', () => {
+  expect(daemonSections('daemon', true)).toEqual({ hosts: true, external: true, awake: true })
+  expect(daemonSections('browser origins', false).external).toBe(false)
+  expect(daemonSections('SSH', true)).toEqual({ hosts: true, external: false, awake: false })
+  expect(daemonSections('keep awake', false).awake).toBe(true)
+})
+
+test('Keep awake reads the latest document before changing just that field', async () => {
+  const calls: unknown[] = []
+  const client = {
+    request: async (command: { type: string }) => {
+      calls.push(command)
+      return command.type === 'getSettings'
+        ? { type: 'settings', settings: { keep_awake: false, qa_branch: 'custom', future: true } }
+        : { type: 'ack' }
+    },
+  } as unknown as WakuClient
+  expect(await keepAwake(client, false)).toBe(false)
+  expect(await keepAwake(client, true)).toBe(true)
+  expect(calls).toEqual([
+    { type: 'getSettings' },
+    { type: 'getSettings' },
+    { type: 'updateSettings', settings: { keep_awake: true, qa_branch: 'custom', future: true } },
+  ])
+})
+
+test('a retired settings page never writes and a missing acknowledgement is not success', async () => {
+  const writes: string[] = []
+  const client = {
+    request: async ({ type }: { type: string }) => {
+      writes.push(type)
+      return { type: 'settings', settings: { keep_awake: false } }
+    },
+  } as unknown as WakuClient
+  await expect(keepAwake(client, true, () => false)).rejects.toThrow()
+  expect(writes).toEqual(['getSettings'])
+  await expect(keepAwake(client, true)).rejects.toThrow('Could not update')
+})

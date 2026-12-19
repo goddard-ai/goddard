@@ -86,7 +86,8 @@ import {
 } from './sidebar-selection'
 import type { RemoteWorkspace } from './remote-workspace'
 import { mountMacRemoteWorkspace } from './remote-workspace.macos'
-import { RemoteHostSettings, type WorkspaceCatalogs } from './remote-host-settings'
+import { DaemonSettingsPage } from './daemon-settings-page'
+import type { WorkspaceCatalogs } from './remote-host-settings'
 import { SshPrompt } from './ssh-prompt'
 import { ArchiveDialog } from './archive-dialog'
 import { archivableTask, undoTaskArchive } from './task-archive'
@@ -603,7 +604,7 @@ export default function Home() {
       ),
     [],
   )
-  const [remoteSettingsOpen, setRemoteSettingsOpen] = useState(false)
+  const [daemonSettings, setDaemonSettings] = useState<'hosts' | 'add' | null>(null)
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false)
   const [transcriptFindOpen, setTranscriptFindOpen] = useState(false)
   const [composerFocus, setComposerFocus] = useState<{ taskId: string; sequence: number } | null>(
@@ -3969,10 +3970,13 @@ export default function Home() {
           }}
         />
       )}
-      {remoteSettingsOpen && workspaceCatalogs.current && (
-        <RemoteHostSettings
+      {daemonSettings && workspaceCatalogs.current && (
+        <DaemonSettingsPage
+          client={connectedClient}
+          external={daemonConfig.kind === 'external'}
+          add={daemonSettings === 'add'}
           catalogs={workspaceCatalogs.current}
-          close={() => setRemoteSettingsOpen(false)}
+          close={() => setDaemonSettings(null)}
         />
       )}
       <SshPrompt />
@@ -3999,7 +4003,8 @@ export default function Home() {
       )}
       {commandPaletteOpen && (
         <CommandPalette
-          onAddRemoteHost={remoteWorkspace ? () => setRemoteSettingsOpen(true) : undefined}
+          onAddRemoteHost={remoteWorkspace ? () => setDaemonSettings('add') : undefined}
+          onDaemonSettings={remoteWorkspace ? () => setDaemonSettings('hosts') : undefined}
           onUndoArchive={archive.undo}
           terminalActions={
             paletteTerminalId ? terminalActions.current.get(paletteTerminalId) : undefined

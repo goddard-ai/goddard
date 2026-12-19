@@ -1,4 +1,4 @@
-import { AlertDialog, Input } from 'one/ui'
+import { Input } from 'one/ui'
 import { useSnapshot } from 'onyxia/valtio'
 import { useEffect, useRef, useState } from 'react'
 import type { createDesktopWorkspaceCatalogs } from './desktop-workspace-catalogs'
@@ -55,10 +55,10 @@ function Icon({ name }: { name: 'server' | 'edit' | 'remove' | 'retry' | 'eye' |
 
 export function RemoteHostSettings({
   catalogs,
-  close,
+  add,
 }: {
   catalogs: WorkspaceCatalogs
-  close(): void
+  add: boolean
 }) {
   const hosts = useSnapshot(catalogs.state).hosts
   const token = useRef('')
@@ -73,9 +73,13 @@ export function RemoteHostSettings({
     )
   }
   const [aliases, setAliases] = useState<string[]>([])
-  const [editor, setEditor] = useState<{ id?: string; fields: HostFields } | null>({
-    fields: hostFields(),
-  })
+  const [editor, setEditor] = useState<{ id?: string; fields: HostFields } | null>(
+    add
+      ? {
+          fields: hostFields(),
+        }
+      : null,
+  )
   const [error, setError] = useState('')
   const [reveal, setReveal] = useState(false)
   useEffect(() => {
@@ -178,163 +182,150 @@ export function RemoteHostSettings({
     )
   }
   return (
-    <AlertDialog.Root
-      open
-      onOpenChange={(open) => {
-        if (!open) close()
-      }}
-    >
-      <AlertDialog.Viewport>
-        <AlertDialog.Backdrop />
-        <AlertDialog.Popup className={styles.card}>
-          <div className={styles.row}>
-            <Icon name="server" />
-            <div className={styles.info}>
-              <AlertDialog.Title className={styles.title}>Remote hosts</AlertDialog.Title>
-              <AlertDialog.Description className={styles.description}>
-                Connect to daemons running on other machines. Their projects and tasks appear
-                alongside local ones, and work on them routes to the daemon that owns it.
-              </AlertDialog.Description>
-            </div>
+    <section aria-label="Remote hosts" className={styles.card}>
+      <div className={styles.header}>
+        <Icon name="server" />
+        <div className={styles.info}>
+          <h2 className={styles.title}>Remote hosts</h2>
+          <div className={styles.description}>
+            Connect to daemons running on other machines. Their projects and tasks appear alongside
+            local ones, and work on them routes to the daemon that owns it.
           </div>
-          {editor ? (
-            <div className={styles.editor}>
-              <div className={styles.label}>
-                {editor.id ? 'Edit remote host' : 'New remote host'}
+        </div>
+      </div>
+      {editor ? (
+        <div className={styles.editor}>
+          <div className={styles.label}>{editor.id ? 'Edit remote host' : 'New remote host'}</div>
+          <div className={styles.label}>Connect via</div>
+          <div className={styles.switcher}>
+            {(['ssh', 'direct'] as const).map((kind) => (
+              <button
+                type="button"
+                key={kind}
+                className={styles.transport}
+                aria-pressed={kind === editor.fields.kind}
+                onClick={() => {
+                  setError('')
+                  setReveal(false)
+                  setEditor({ ...editor, fields: { ...editor.fields, kind } })
+                }}
+              >
+                {kind === 'ssh' ? 'SSH' : 'WebSocket'}
+              </button>
+            ))}
+          </div>
+          {field('name', 'Name', 'build-server')}
+          {editor.fields.kind === 'ssh' ? (
+            <>
+              {field('destination', 'SSH destination', 'user@host or an ssh config alias')}
+              <div className={styles.hint}>
+                A user@host destination or a Host alias from ~/.ssh/config. Goddard provisions and
+                forwards the daemon itself.
               </div>
-              <div className={styles.label}>Connect via</div>
-              <div className={styles.switcher}>
-                {(['ssh', 'direct'] as const).map((kind) => (
-                  <button
-                    type="button"
-                    key={kind}
-                    className={styles.transport}
-                    aria-pressed={kind === editor.fields.kind}
-                    onClick={() => {
-                      setError('')
-                      setReveal(false)
-                      setEditor({ ...editor, fields: { ...editor.fields, kind } })
-                    }}
-                  >
-                    {kind === 'ssh' ? 'SSH' : 'WebSocket'}
-                  </button>
-                ))}
-              </div>
-              {field('name', 'Name', 'build-server')}
-              {editor.fields.kind === 'ssh' ? (
-                <>
-                  {field('destination', 'SSH destination', 'user@host or an ssh config alias')}
-                  <div className={styles.hint}>
-                    A user@host destination or a Host alias from ~/.ssh/config. Goddard provisions
-                    and forwards the daemon itself.
-                  </div>
-                  {!!aliases.length && (
-                    <div className={styles.aliases}>
-                      {aliases.map((destination, index) => (
-                        <button
-                          type="button"
-                          className={styles.alias}
-                          key={index}
-                          onClick={() =>
-                            setEditor({ ...editor, fields: { ...editor.fields, destination } })
-                          }
-                        >
-                          {destination}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </>
-              ) : (
-                <>
-                  {field('address', 'Address', 'ws://host.example.com:34123')}
-                  {field('token', 'Token', 'Paste the daemon token')}
-                </>
-              )}
-              {error && (
-                <div role="alert" className={styles.error}>
-                  {error}
+              {!!aliases.length && (
+                <div className={styles.aliases}>
+                  {aliases.map((destination, index) => (
+                    <button
+                      type="button"
+                      className={styles.alias}
+                      key={index}
+                      onClick={() =>
+                        setEditor({ ...editor, fields: { ...editor.fields, destination } })
+                      }
+                    >
+                      {destination}
+                    </button>
+                  ))}
                 </div>
               )}
-              <div className={styles.actions}>
-                <button
-                  type="button"
-                  className={styles.button}
-                  onClick={() => {
-                    token.current = ''
-                    setEditor(null)
-                    setError('')
-                  }}
-                >
-                  Cancel
-                </button>
-                <button type="button" className={styles.button} onClick={save}>
-                  Save host
-                </button>
-              </div>
-            </div>
+            </>
           ) : (
             <>
-              <div className={styles.actions}>
-                <AlertDialog.Close className={styles.button}>Close</AlertDialog.Close>
-                <button type="button" className={styles.button} onClick={() => edit()}>
-                  Add host
-                </button>
-              </div>
-              {error && (
-                <div role="alert" className={styles.error}>
-                  {error}
-                </div>
-              )}
-              {records.map((host) => {
-                const state = hosts[host.id]
-                return (
-                  <div key={host.id} className={styles.row}>
-                    <Icon name="server" />
-                    <div className={styles.info}>
-                      <div className={styles.name}>
-                        {host.name}{' '}
-                        <span className={styles.status}>{status[state?.phase ?? 'offline']}</span>
-                      </div>
-                      <div className={styles.address}>{host.endpoint}</div>
-                    </div>
-                    {state?.phase !== 'connected' && (
-                      <button
-                        type="button"
-                        className={styles.icon}
-                        aria-label={'Reconnect ' + host.name}
-                        onClick={() =>
-                          void catalogs
-                            .reconnectHost(host.id)
-                            .catch(() => setError('Could not connect to the remote host.'))
-                        }
-                      >
-                        <Icon name="retry" />
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className={styles.icon}
-                      aria-label={'Edit remote host ' + host.name}
-                      onClick={() => edit(host.id)}
-                    >
-                      <Icon name="edit" />
-                    </button>
-                    <button
-                      type="button"
-                      className={styles.icon}
-                      aria-label={'Remove host ' + host.name}
-                      onClick={() => apply(host.id, null)}
-                    >
-                      <Icon name="remove" />
-                    </button>
-                  </div>
-                )
-              })}
+              {field('address', 'Address', 'ws://host.example.com:34123')}
+              {field('token', 'Token', 'Paste the daemon token')}
             </>
           )}
-        </AlertDialog.Popup>
-      </AlertDialog.Viewport>
-    </AlertDialog.Root>
+          {error && (
+            <div role="alert" className={styles.error}>
+              {error}
+            </div>
+          )}
+          <div className={styles.actions}>
+            <button
+              type="button"
+              className={styles.button}
+              onClick={() => {
+                token.current = ''
+                setEditor(null)
+                setError('')
+              }}
+            >
+              Cancel
+            </button>
+            <button type="button" className={styles.button} onClick={save}>
+              Save host
+            </button>
+          </div>
+        </div>
+      ) : (
+        <>
+          <div className={styles.actions}>
+            <button type="button" className={styles.button} onClick={() => edit()}>
+              Add host
+            </button>
+          </div>
+          {error && (
+            <div role="alert" className={styles.error}>
+              {error}
+            </div>
+          )}
+          {records.map((host) => {
+            const state = hosts[host.id]
+            return (
+              <div key={host.id} className={styles.row}>
+                <Icon name="server" />
+                <div className={styles.info}>
+                  <div className={styles.name}>
+                    {host.name}{' '}
+                    <span className={styles.status}>{status[state?.phase ?? 'offline']}</span>
+                  </div>
+                  <div className={styles.address}>{host.endpoint}</div>
+                </div>
+                {state?.phase !== 'connected' && (
+                  <button
+                    type="button"
+                    className={styles.icon}
+                    aria-label={'Reconnect ' + host.name}
+                    onClick={() =>
+                      void catalogs
+                        .reconnectHost(host.id)
+                        .catch(() => setError('Could not connect to the remote host.'))
+                    }
+                  >
+                    <Icon name="retry" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={styles.icon}
+                  aria-label={'Edit remote host ' + host.name}
+                  onClick={() => edit(host.id)}
+                >
+                  <Icon name="edit" />
+                </button>
+                <button
+                  type="button"
+                  className={styles.icon}
+                  aria-label={'Remove host ' + host.name}
+                  onClick={() => apply(host.id, null)}
+                >
+                  <Icon name="remove" />
+                </button>
+              </div>
+            )
+          })}
+        </>
+      )}
+    </section>
   )
 }

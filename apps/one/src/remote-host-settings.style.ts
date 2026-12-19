@@ -14,14 +14,16 @@ const button = {
 } as const
 export default {
   card: css({
-    width: '560px',
-    maxWidth: '90%',
-    maxHeight: '90%',
-    overflowY: 'auto',
     padding: '15px 20px',
     borderRadius: '16px',
     background: 'var(--raised)',
     color: 'var(--text)',
+  }),
+  header: css({
+    display: 'flex',
+    alignItems: 'center',
+    gap: '12px',
+    '& svg': { width: '20px', height: '16px', color: 'var(--text-tertiary)' },
   }),
   row: css({ display: 'flex', alignItems: 'center', gap: '10px', paddingBlock: '9px' }),
   info: css({ minWidth: 0, flex: 1 }),

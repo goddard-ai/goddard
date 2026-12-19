@@ -35,6 +35,7 @@ export function CommandPalette({
   onMarkAllRead,
   onNewTask,
   onAddRemoteHost,
+  onDaemonSettings,
 }: {
   tasks: readonly AgentSession[]
   projects: readonly Project[]
@@ -51,6 +52,7 @@ export function CommandPalette({
   onMarkAllRead?: () => void
   onNewTask: () => void
   onAddRemoteHost?: () => void
+  onDaemonSettings?: () => void
 }) {
   const [query, setQuery] = useState('')
   const [mode, setMode] = useState<'main' | 'focus'>('main')
@@ -177,6 +179,18 @@ export function CommandPalette({
         onClose()
         onNewTask()
       })
+      if (onDaemonSettings)
+        add(
+          'daemon-settings',
+          'Daemon',
+          'Settings',
+          0,
+          () => {
+            onClose()
+            onDaemonSettings()
+          },
+          'settings preferences daemon server remote web network origin token port',
+        )
       if (onAddRemoteHost)
         add(
           'add-remote-host',
@@ -352,6 +366,7 @@ export function CommandPalette({
     onMarkAllRead,
     onNewTask,
     onAddRemoteHost,
+    onDaemonSettings,
   ])
   const matchedIndex =
     selectedId == null ? -1 : results.findIndex((entry) => entry.id === selectedId)
