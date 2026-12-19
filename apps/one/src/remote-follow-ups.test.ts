@@ -79,3 +79,83 @@ test('remote follow-ups drain on their original host after leaving the task', as
   catalogs.dispose()
   await remotes.stop()
 })
+
+test('startup discovers unopened durable queues one window at a time and ignores retired hosts', async () => {
+  const reads: string[] = []
+  const hydrated: string[] = []
+  let release!: () => void
+  const blocked = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const sessions = ['empty', 'other', 'queued', 'late', 'skipped'].map((id) => ({
+    id,
+    status: 'working',
+    updated_at: 1,
+    detail_loaded: false,
+  }))
+  const remotes = createRemoteDaemons(async () => ({
+    client: {
+      connected: true,
+      transcriptWindowsAvailable: true,
+      async request(command: {
+        type: string
+        request: { sessionId: string; maxEntries: number; deferNavigation: boolean }
+        sessionId: string
+      }) {
+        if (command.type === 'hydrateSession') {
+          hydrated.push(command.sessionId)
+          return {
+            type: 'session',
+            session: {
+              id: command.sessionId,
+              status: 'working',
+              messages: [],
+              turns: [],
+              queued_messages: [],
+            },
+          }
+        }
+        const { sessionId, maxEntries, deferNavigation } = command.request
+        reads.push(sessionId + ':' + maxEntries + ':' + deferNavigation)
+        if (sessionId === 'late') await blocked
+        return {
+          type: 'transcriptWindow',
+          window: {
+            sessionId,
+            queuedMessages:
+              sessionId === 'empty'
+                ? []
+                : [
+                    {
+                      durable: true,
+                      source: sessionId === 'other' ? 'agent' : 'user',
+                    },
+                  ],
+          },
+        }
+      },
+    } as unknown as WakuClient,
+    load: async () =>
+      ({ type: 'taskState', sessions, projects: [] }) as unknown as Extract<
+        ResponsePayload,
+        { type: 'taskState' }
+      >,
+    close() {},
+    subscribe: () => () => {},
+  }))
+  const catalogs = createDesktopWorkspaceCatalogs(remotes, () => null)
+  remotes.setHosts([
+    { id: 'host', name: 'Remote', transport: { kind: 'ssh', destination: 'host' } },
+  ])
+  await remotes.connect('host')
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(reads).toEqual(['empty:1:true', 'other:1:true', 'queued:1:true', 'late:1:true'])
+  expect(hydrated).toEqual(['queued'])
+  remotes.setHosts([])
+  release()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(hydrated).toEqual(['queued'])
+  expect(reads).toHaveLength(4)
+  catalogs.dispose()
+  await remotes.stop()
+})

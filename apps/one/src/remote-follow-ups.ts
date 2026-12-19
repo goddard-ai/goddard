@@ -1,4 +1,4 @@
-import type { AgentSession } from '@waku/client'
+import type { AgentSession, WakuClient } from '@waku/client'
 import { subscribe } from 'onyxia/valtio'
 import { createCheckpointCoordinator } from './checkpoint-coordinator'
 import { createFollowUpStore } from './follow-up-store'
@@ -31,12 +31,67 @@ export function createRemoteFollowUps(
       checkpoints.ensure,
       JSON.stringify(['remote', hostId]),
     )
+    let probing: WakuClient | null = null
+    let stopped = false
+    async function recover(client: WakuClient, tasks: readonly AgentSession[]) {
+      const active = () => !stopped && current() === client && probing === client
+      for (const task of tasks) {
+        if (!active()) return
+        if (
+          tracked.has(task.id) ||
+          task.archived_at != null ||
+          task.incognito ||
+          task.boss_managed ||
+          task.side_chat_of ||
+          task.planning?.finalizedAt != null
+        )
+          continue
+        // List projections omit queue contents. The latest indexed window
+        // includes pending messages even when navigation and history are deferred.
+        try {
+          const result = await client.request({
+            type: 'readTranscriptWindow',
+            request: {
+              sessionId: task.id,
+              target: { kind: 'latest' },
+              maxEntries: 1,
+              maxBytes: 4096,
+              deferNavigation: true,
+            },
+          })
+          if (!active()) return
+          if (
+            result.type !== 'transcriptWindow' ||
+            result.window.sessionId !== task.id ||
+            !result.window.queuedMessages.some(
+              (item) =>
+                item.durable &&
+                !item.hidden &&
+                (item.source === undefined || item.source === 'user'),
+            )
+          )
+            continue
+          tracked.add(task.id)
+          sync()
+        } catch {
+          // A removed or unreadable task must not block recovery of later tasks.
+          // Explicit selection still uses the normal hydration path.
+        }
+      }
+    }
     function sync() {
       const client = current()
       queue.setClient(client)
       checkpoints.setClient(client)
       const catalog = remotes.state.hosts[hostId]?.catalog
-      if (!client || !catalog || !('type' in catalog)) return
+      if (!client || !catalog || !('type' in catalog)) {
+        probing = null
+        return
+      }
+      if (client.transcriptWindowsAvailable && probing !== client) {
+        probing = client
+        void recover(client, catalog.sessions as readonly AgentSession[])
+      }
       const tasks = catalog.sessions.filter((task) => tracked.has(task.id)) as AgentSession[]
       checkpoints.observe(tasks)
       queue.scan(tasks)
@@ -50,25 +105,29 @@ export function createRemoteFollowUps(
         sync()
       },
       stop() {
+        stopped = true
         queue.setClient(null)
         checkpoints.setClient(null)
       },
     }
   }
   const bindings = new Map<string, ReturnType<typeof bind>>()
-  const unsubscribe = subscribe(
-    remotes.state,
-    () => {
-      for (const [id, binding] of bindings) {
-        if (remotes.identityFor(id) === binding.identity) binding.sync()
-        else {
-          binding.stop()
-          bindings.delete(id)
-        }
+  function syncHosts() {
+    for (const [id, binding] of bindings) {
+      if (remotes.identityFor(id) !== binding.identity) {
+        binding.stop()
+        bindings.delete(id)
       }
-    },
-    true,
-  )
+    }
+    for (const id of Object.keys(remotes.state.hosts)) {
+      const identity = remotes.identityFor(id)
+      if (identity && !bindings.has(id) && remotes.clientFor(id)?.transcriptWindowsAvailable)
+        bindings.set(id, bind(id, identity))
+      bindings.get(id)?.sync()
+    }
+  }
+  const unsubscribe = subscribe(remotes.state, syncHosts, true)
+  syncHosts()
   return {
     watch(hostId: string, identity: object, taskId: string) {
       if (remotes.identityFor(hostId) !== identity) return null
