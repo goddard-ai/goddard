@@ -4908,14 +4908,10 @@ impl Waku {
                 self.right_panel_file_tree_width = width;
                 width
             }
-            PanelResizeTarget::GitPanelTop => {
-                let height = fitted_git_panel_top_height(
-                    f32::from(window.viewport_size().height),
-                    self.git_panel_top_height,
-                );
-                self.git_panel_top_height = height;
-                height
-            }
+            PanelResizeTarget::GitPanelTop => fitted_git_panel_top_height(
+                f32::from(window.viewport_size().height),
+                self.git_panel_top_height,
+            ),
         };
         self.panel_resize_drag = Some(PanelResizeDrag {
             target,
@@ -4983,6 +4979,12 @@ impl Waku {
                     f32::from(window.viewport_size().height),
                     drag.start_size + delta,
                 );
+                if delta.abs() >= 1.0
+                    && let Some(panel) = self.git_panel.as_mut()
+                {
+                    panel.history_maximized = false;
+                    panel.expand_clean = true;
+                }
                 if (self.git_panel_top_height - height).abs() < 0.5 {
                     return;
                 }

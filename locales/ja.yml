@@ -2038,6 +2038,9 @@ git_panel.staged: ステージ済み
 git_panel.stage: ステージ
 git_panel.unstage: ステージ解除
 git_panel.commits: コミット
+git_panel.clean: "作業ツリーに変更はありません"
+git_panel.resize_history: "ダブルクリックまたは Enter で履歴を最大化・復元"
+git_panel.file_history: "ファイルの履歴を表示"
 git_panel.search_commits: コミットを検索
 git_panel.clear_search: コミット検索をクリア
 git_panel.search_default_base: デフォルトのベース
@@ -3840,6 +3843,10 @@ archive.clean_warning: "ワークツリーをクリーンアップしてアー�
 background.exited_processes: "終了したプロセス"
 boss.message_current_employee: "現在の従業員にメッセージを送信"
 command_palette.archived_task: "アーカイブ済み"
+command_palette.search_commits: "Git：コミットを検索…"
+command_palette.copy_branch_name: "Git：ブランチ名をコピー"
+command_palette.copy_commit_link: "Git：コミットのリンクをコピー"
+command_palette.file_history: "Git：ファイルの履歴を表示"
 command_palette.git_commit: "Git：コミット…"
 command_palette.git_pull: "Git：プル"
 command_palette.git_pull_rebase: "Git：リベースしてプル"

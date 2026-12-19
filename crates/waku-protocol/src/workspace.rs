@@ -20,6 +20,7 @@ pub enum CommitSearchScope {
     Head,
     Base { branch: Option<String> },
     AllRefs,
+    File { path: String },
 }
 
 /// Confirmed commands for a project's local QA sessions.

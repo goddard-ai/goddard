@@ -10840,6 +10840,15 @@ mod live_employee_approvals {
                 },
                 WorkspaceOperation::SearchCommits {
                     query,
+                    scope: CommitSearchScope::File { path },
+                    offset: 0,
+                    ..
+                } if path == "src/main.rs" && query.is_empty() => WorkspaceResult::CommitSearch {
+                    entries: Vec::new(),
+                    next_offset: None,
+                },
+                WorkspaceOperation::SearchCommits {
+                    query,
                     scope: CommitSearchScope::Head,
                     offset: 0,
                     ..
@@ -10933,6 +10942,21 @@ mod live_employee_approvals {
                 .as_ref()
                 .is_some_and(|panel| !panel.commits.is_empty())
         });
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.simulate_next_frame(cx));
+        assert!(vcx.debug_bounds("git-clean-panel").is_some());
+        update_app(vcx, &view, |waku, window, cx| {
+            window.focus(
+                &waku.transcript_control_focus("git-panel-top-resize-handle", cx),
+                cx,
+            );
+        });
+        vcx.simulate_keystrokes("enter");
+        vcx.run_until_parked();
+        assert!(vcx.debug_bounds("git-clean-panel").is_none());
+        vcx.simulate_keystrokes("enter");
+        vcx.run_until_parked();
+        assert!(vcx.debug_bounds("git-clean-panel").is_some());
         click(vcx, "git-panel-commit-0");
         let overview = vcx.debug_bounds("git-panel-commit-view").unwrap();
         let panel = vcx.debug_bounds("git-panel").unwrap();
@@ -11008,6 +11032,16 @@ mod live_employee_approvals {
                 "2".repeat(40)
             );
         });
+        for (key, sha) in [("up", "1"), ("down", "2")] {
+            vcx.simulate_keystrokes(key);
+            vcx.run_until_parked();
+            read_app(vcx, &view, |waku| {
+                assert_eq!(
+                    waku.git_panel_commit_diff.as_ref().unwrap().sha,
+                    sha.repeat(40)
+                );
+            });
+        }
         vcx.simulate_keystrokes("escape");
         vcx.update(|window, cx| window.simulate_next_frame(cx));
         assert!(vcx.debug_bounds("git-search-result-1").is_some());
@@ -11030,6 +11064,16 @@ mod live_employee_approvals {
         vcx.simulate_keystrokes("secondary-w");
         vcx.run_until_parked();
         read_app(vcx, &view, |waku| assert!(!waku.right_panel_visible));
+
+        update_app(vcx, &view, |waku, window, cx| {
+            waku.show_git_history(Some("src/main.rs".into()), window, cx);
+        });
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.simulate_next_frame(cx));
+        assert!(vcx.debug_bounds("git-history-path").is_some());
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        assert!(vcx.debug_bounds("git-panel-commit-0").is_some());
     }
 
     // Deliver late snapshots explicitly so the ordering is deterministic.

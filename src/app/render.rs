@@ -158,6 +158,20 @@ impl Waku {
                     .w(px(2.0))
                     .h_full())),
             PanelResizeTarget::GitPanelTop => strip
+                .debug_selector(|| "git-panel-top-resize-handle".into())
+                .track_focus(&self.transcript_control_focus("git-panel-top-resize-handle", cx))
+                .tab_index(0)
+                .aria_label(tr!("git_panel.resize_history"))
+                .tooltip(Tooltip::text(tr!("git_panel.resize_history")))
+                .focus_visible(|style| style.bg(theme.focus_highlight()))
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                    if !event.keystroke.modifiers.modified()
+                        && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                    {
+                        this.toggle_git_history_size(cx);
+                        cx.stop_propagation();
+                    }
+                }))
                 .left_0()
                 .right_0()
                 .bottom_0()
@@ -172,7 +186,12 @@ impl Waku {
         };
         strip.on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |this, event, window, cx| {
+            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                if target == PanelResizeTarget::GitPanelTop && event.click_count == 2 {
+                    this.toggle_git_history_size(cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 this.begin_panel_resize(target, event, window, cx);
             }),
         )

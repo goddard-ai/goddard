@@ -4927,6 +4927,12 @@ git_panel.unstage:
   en: Unstage
 git_panel.commits:
   en: Commits
+git_panel.clean:
+  en: "Working tree clean"
+git_panel.resize_history:
+  en: "Double-click or press Enter to maximize or restore history"
+git_panel.file_history:
+  en: "Show File History"
 git_panel.search_commits:
   en: Search commits
 git_panel.clear_search:
@@ -7857,6 +7863,14 @@ session.workspace_recovered:
 session.workspace_recovery_failed:
   en: "Workspace recovery failed: %{error}"
 
+command_palette.search_commits:
+  en: "Git: Search Commits…"
+command_palette.copy_branch_name:
+  en: "Git: Copy Branch Name"
+command_palette.copy_commit_link:
+  en: "Git: Copy Commit Link"
+command_palette.file_history:
+  en: "Git: Show File History"
 command_palette.git_commit:
   en: "Git: Commit…"
 command_palette.git_push:

@@ -1087,12 +1087,24 @@ pub fn search_commits(
     const PAGE_SIZE: usize = 50;
     const SCAN_SIZE: usize = 512;
     let query = query.trim().to_lowercase();
-    if query.is_empty() {
+    if query.is_empty() && !matches!(scope, CommitSearchScope::File { .. }) {
         return Ok((Vec::new(), None));
     }
     ensure_repository(cwd)?;
     let head = git_optional_stdout(cwd, &["rev-parse", "--verify", "--quiet", "HEAD"])?;
     let revs = match scope {
+        CommitSearchScope::File { path } => {
+            let Some(head) = head else {
+                return Ok((Vec::new(), None));
+            };
+            anyhow::ensure!(!path.is_empty(), "Missing history path");
+            vec![
+                "--follow".into(),
+                head,
+                "--".into(),
+                format!(":(literal){path}"),
+            ]
+        }
         CommitSearchScope::Head => {
             let Some(head) = head else {
                 return Ok((Vec::new(), None));
@@ -1377,6 +1389,34 @@ mod host_tests {
         assert!(snapshot.staged.is_empty());
         assert_eq!(snapshot.unstaged.len(), 1);
         assert!(!snapshot.unstaged[0].untracked);
+    }
+
+    #[test]
+    fn file_history_follows_renames_and_treats_paths_literally() {
+        let cwd = repository();
+        std::fs::write(cwd.join("old"), "original").unwrap();
+        run_git(&cwd, &["add", "old"]);
+        run_git(&cwd, &["commit", "-qm", "original"]);
+        run_git(&cwd, &["mv", "old", "a[1]"]);
+        run_git(&cwd, &["commit", "-qm", "rename"]);
+        std::fs::write(cwd.join("a1"), "unrelated").unwrap();
+        run_git(&cwd, &["add", "a1"]);
+        run_git(&cwd, &["commit", "-qm", "unrelated"]);
+        let scope = CommitSearchScope::File {
+            path: "a[1]".into(),
+        };
+        let (entries, _) = search_commits(&cwd, &scope, "", 0).unwrap();
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| entry.subject.as_str())
+                .collect::<Vec<_>>(),
+            ["rename", "original"]
+        );
+        assert_eq!(
+            search_commits(&cwd, &scope, "original", 0).unwrap().0.len(),
+            1
+        );
     }
 
     #[test]

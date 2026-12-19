@@ -1,0 +1,1 @@
+- Copy the current branch name from the command palette.

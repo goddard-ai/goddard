@@ -7337,7 +7337,10 @@ impl Waku {
         {
             let focus = if self.active_right_panel_surface() == Some(&RightPanelSurface::Git) {
                 if !self.git_commit_overview_visible()
+                    && !self.compact_git_panel(cx)
                     && let Some(panel) = &self.git_panel
+                    && !panel.history_maximized
+                    && panel.snapshot.is_some()
                 {
                     panel.message.read(cx).focus()
                 } else {

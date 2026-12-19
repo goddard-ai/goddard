@@ -3,4 +3,4 @@
 /**
  * The refs whose reachable commits are included in a search.
  */
-export type CommitSearchScope = { "type": "head" } | { "type": "base", branch: string | null, } | { "type": "allRefs" };
+export type CommitSearchScope = { "type": "head" } | { "type": "base", branch: string | null, } | { "type": "allRefs" } | { "type": "file", path: string, };

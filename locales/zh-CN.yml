@@ -1991,6 +1991,9 @@ git_panel.staged: 已暂存
 git_panel.stage: 暂存
 git_panel.unstage: 取消暂存
 git_panel.commits: 提交记录
+git_panel.clean: "工作区干净"
+git_panel.resize_history: "双击或按 Enter 键最大化或恢复历史记录"
+git_panel.file_history: "显示文件历史记录"
 git_panel.search_commits: 搜索提交
 git_panel.clear_search: 清除提交搜索
 git_panel.search_default_base: 默认基准分支
@@ -3791,6 +3794,10 @@ archive.clean_warning: "清理工作树并归档会丢弃未提交的更改。�
 background.exited_processes: "已退出的进程"
 boss.message_current_employee: "给当前员工发消息"
 command_palette.archived_task: "已归档"
+command_palette.search_commits: "Git：搜索提交…"
+command_palette.copy_branch_name: "Git：复制分支名称"
+command_palette.copy_commit_link: "Git：复制提交链接"
+command_palette.file_history: "Git：显示文件历史记录"
 command_palette.git_commit: "Git：提交…"
 command_palette.git_pull: "Git：拉取"
 command_palette.git_pull_rebase: "Git：拉取并变基"

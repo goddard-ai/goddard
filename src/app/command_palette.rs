@@ -277,6 +277,9 @@ enum PaletteAction {
         branch: String,
         onto: Option<String>,
     },
+    GitHistory(Option<String>),
+    CopyBranchName(PathBuf),
+    CopyCommitLink(String),
     GitCommit(PathBuf),
     GitPush(PathBuf),
     GitPull(PathBuf),
@@ -2770,6 +2773,42 @@ impl Waku {
         .detach();
     }
 
+    fn copy_workspace_branch_name(&mut self, workspace: PathBuf, cx: &mut Context<Self>) {
+        let Some(client) = self.workspace_client_for_path(&workspace) else {
+            self.show_toast(tr!("errors.daemon_disconnected"));
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    client.request(waku_client::WorkspaceOperation::InspectBranchMetadata {
+                        cwd: workspace,
+                        identity_only: true,
+                    })
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(waku_client::WorkspaceResult::BranchMetadata {
+                        snapshot: Some(snapshot),
+                    }) => {
+                        if let Some(name) = snapshot.current {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(name));
+                            this.show_toast(tr!("common.copied"));
+                        } else {
+                            this.show_toast(tr!("branches.detached_head"));
+                        }
+                    }
+                    Ok(_) => this.show_toast(tr!("git_panel.not_a_repository")),
+                    Err(error) => this.show_toast(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Resolve only the visible surface's context; a terminal must never
     /// fall back to a remembered task when its cwd is unavailable.
     fn command_palette_git_workspace(&self, cx: &App) -> Option<PathBuf> {
@@ -3197,6 +3236,76 @@ impl Waku {
             );
             incognito_item.detail = Some(format!("#{worktree_name}"));
             commands.push(incognito_item);
+        }
+
+        if let Some(workspace) = self.command_palette_git_workspace(cx)
+            && !self.workspace_path_confirmed_non_git(&workspace)
+        {
+            let mut item = CommandPaletteItem::command(
+                PaletteSection::Commands,
+                tr!("command_palette.copy_branch_name"),
+                "icons/copy.svg",
+                None,
+                PaletteAction::CopyBranchName(workspace.clone()),
+                "git branch name clipboard",
+                next(),
+            );
+            item.detail = Some(workspace.display().to_string());
+            commands.push(item);
+        }
+        if self.state.git_panel_enabled
+            && self.git_panel_owner_allowed()
+            && !self.big_picture.is_open()
+            && self.resolve_git_panel_workspace(cx).is_some()
+        {
+            commands.push(CommandPaletteItem::command(
+                PaletteSection::Commands,
+                tr!("command_palette.search_commits"),
+                "icons/search.svg",
+                None,
+                PaletteAction::GitHistory(None),
+                "git log history author hash sha",
+                next(),
+            ));
+            if self.right_panel_content_visible()
+                && let Some(path) = self.visible_right_panel_file_path()
+            {
+                let mut item = CommandPaletteItem::command(
+                    PaletteSection::Commands,
+                    tr!("command_palette.file_history"),
+                    "icons/git-branch.svg",
+                    None,
+                    PaletteAction::GitHistory(Some(path.clone())),
+                    "git log file history changes",
+                    next(),
+                );
+                item.detail = Some(path);
+                commands.push(item);
+            }
+        }
+        if self.git_commit_overview_visible()
+            && let Some(diff) = self.git_panel_commit_diff.as_ref()
+            && let Some(panel) = self
+                .git_panel
+                .as_ref()
+                .filter(|panel| panel.workspace == diff.workspace)
+            && let Some(base) = panel
+                .snapshot
+                .as_ref()
+                .and_then(|snapshot| snapshot.origin_url.as_deref())
+                .and_then(branches::github_remote_base)
+        {
+            let mut item = CommandPaletteItem::command(
+                PaletteSection::Commands,
+                tr!("command_palette.copy_commit_link"),
+                "icons/copy.svg",
+                None,
+                PaletteAction::CopyCommitLink(format!("{base}/commit/{}", diff.sha)),
+                "git github url clipboard",
+                next(),
+            );
+            item.detail = Some(diff.subject.clone());
+            commands.push(item);
         }
 
         if self.git_panel_operation.is_none() && self.commit_operation.is_none() {
@@ -6919,6 +7028,14 @@ impl Waku {
                         cx,
                     );
                 }
+            }
+            PaletteAction::GitHistory(file) => self.show_git_history(file, window, cx),
+            PaletteAction::CopyCommitLink(url) => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(url));
+                self.show_toast(tr!("common.copied"));
+            }
+            PaletteAction::CopyBranchName(workspace) => {
+                self.copy_workspace_branch_name(workspace, cx);
             }
             PaletteAction::GitCommit(workspace) => {
                 self.open_commit_dialog_in(workspace, window, cx);
