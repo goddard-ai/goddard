@@ -165,35 +165,29 @@ func TestFixtureTaskStateSaveOverWebSocket(t *testing.T) {
 			if err := db.QueryRow(`SELECT count(*) FROM transcript_payloads WHERE session_id=? AND field IN ('detail','output')`, fixtureSession).Scan(&payloadCount); err != nil {
 				t.Fatal(err)
 			}
-			rawSession, err := json.Marshal(largeSaved[0])
+			// Rebuild the catalog from disk without using the daemon's save reply.
+			reopened, err := storage.LoadLiveSessions(context.Background(), db)
 			if err != nil {
 				t.Fatal(err)
 			}
-			var cold map[string]json.RawMessage
-			if err := json.Unmarshal(rawSession, &cold); err != nil {
-				t.Fatal(err)
-			}
-			cold["detail_loaded"] = json.RawMessage(`false`)
-			cold["messages"] = json.RawMessage(`[]`)
-			cold["transcript_blocks"] = json.RawMessage(`[]`)
-			conn, err := db.Conn(context.Background())
-			if err != nil {
-				t.Fatal(err)
-			}
-			restored, err := storage.HydrateStoredSession(context.Background(), conn, cold)
-			_ = conn.Close()
+			restored, err := reopened.Hydrate(context.Background(), fixtureSession)
 			if err != nil {
 				t.Fatal(err)
 			}
 			var restoredBlocks []struct {
 				Content struct {
 					Data []struct {
-						Output string `json:"output"`
+						Output    string   `json:"output"`
+						ImageURLs []string `json:"image_urls"`
 					} `json:"data"`
 				} `json:"content"`
 			}
 			if err := json.Unmarshal(restored["transcript_blocks"], &restoredBlocks); err != nil || len(restoredBlocks) != 1 || len(restoredBlocks[0].Content.Data) != 1 || restoredBlocks[0].Content.Data[0].Output != largeOutput {
 				t.Fatalf("stored tool text was not restored: %v", err)
+			}
+			urls := restoredBlocks[0].Content.Data[0].ImageURLs
+			if len(urls) != 1 || urls[0] != ref {
+				t.Fatal("reopened transcript lost the saved blob reference")
 			}
 			_ = db.Close()
 			if split != 2 || payloadCount != 2 || strings.Contains(detail, largeOutput) {
@@ -240,7 +234,10 @@ func TestFixtureTaskStateSaveOverWebSocket(t *testing.T) {
 			}
 			private["id"] = "00000000-0000-4000-8000-000000000019"
 			private["incognito"] = true
-			private["messages"] = []any{map[string]any{"id": "00000000-0000-4000-8000-000000000020", "role": "user", "content": "private", "created_at": 1, "streaming": false}}
+			private["messages"] = []any{
+				map[string]any{"id": "00000000-0000-4000-8000-000000000020", "role": "user", "content": "private", "created_at": 1, "streaming": false},
+				map[string]any{"id": "00000000-0000-4000-8000-000000000022", "role": "assistant", "content": "private fixture reply", "created_at": 2, "streaming": false},
+			}
 			private["transcript_blocks"] = []any{map[string]any{"after_message": 1, "content": map[string]any{"kind": "activities", "data": []any{map[string]any{"id": "00000000-0000-4000-8000-000000000021", "kind": "tool", "title": "private", "image_urls": []any{privateURL}, "complete": true}}}}}
 			privateSaved := payload(send(18, map[string]any{"type": "saveTaskState", "projects": []any{}, "liveSessionIds": []any{}, "sessions": []any{private}}))["sessions"].([]any)
 			if len(privateSaved) != 1 {
@@ -262,6 +259,32 @@ func TestFixtureTaskStateSaveOverWebSocket(t *testing.T) {
 			if _, err := os.Stat(privatePath); !os.IsNotExist(err) {
 				t.Fatalf("private payload touched blob store: %v", err)
 			}
+			checkPrivateSessionAbsent(t, root, private["id"].(string))
 		})
+	}
+}
+
+func checkPrivateSessionAbsent(t *testing.T, root, id string) {
+	t.Helper()
+	db, err := sql.Open("sqlite3", filepath.Join(root, "app.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var sessions, messages int
+	if err := db.QueryRow(`SELECT
+		(SELECT count(*) FROM sessions WHERE id = ?),
+		(SELECT count(*) FROM messages WHERE session_id = ? OR content = 'private fixture reply')`, id, id).Scan(&sessions, &messages); err != nil {
+		t.Fatal(err)
+	}
+	if sessions != 0 || messages != 0 {
+		t.Fatalf("private save persisted %d sessions and %d messages", sessions, messages)
+	}
+	reopened, err := storage.LoadLiveSessions(context.Background(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if session, err := reopened.Get(id); err != nil || session != nil {
+		t.Fatalf("private session appeared after reopening: %v", err)
 	}
 }
