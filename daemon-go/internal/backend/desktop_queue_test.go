@@ -25,7 +25,9 @@ func TestDesktopQueuedPromptCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := &FixtureMetadataBackend{Sessions: live}
+	b := &FixtureMetadataBackend{Sessions: live, SaveGate: func(run func(map[string]string, func([]string, func() error) error) error) error {
+		return run(nil, func(_ []string, commit func() error) error { return commit() })
+	}}
 	id := "00000000-0000-4000-8000-000000000022"
 	req := transport.Request{SessionID: fixtureID, Command: json.RawMessage(`{"type":"setDesktopQueuedPrompt","queuedMessageId":"` + id + `","message":{"id":"` + id + `","content":"user follow-up","created_at":6}}`)}
 	if _, err = b.Handle(ctx, req, fixtureID); err == nil {
@@ -146,5 +148,50 @@ func TestDesktopQueueCrossDaemonRestart(t *testing.T) {
 	snapshot, _, err := restarted.BeginSessionUpdate(ctx, fixtureID)
 	if err != nil || strings.Contains(string(snapshot["queued_messages"]), id) {
 		t.Fatalf("Go reload after Rust delete: %s %v", snapshot["queued_messages"], err)
+	}
+}
+
+func TestDesktopQueueWaitsForRuntimeEvent(t *testing.T) {
+	ctx := context.Background()
+	db := seedHydrationDB(t, t.TempDir(), true, false, false, false)
+	defer db.Close()
+	live, err := storage.LoadLiveSessions(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub, err := transport.NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := "00000000-0000-4000-8000-000000000042"
+	runtimeBackend := &StableRuntimeBackend{Hub: hub}
+	owner := &blockingRetirementOwner{stopFixture: stopFixture{task: fixtureID}, entered: make(chan struct{}), proceed: make(chan struct{})}
+	if err = runtimeBackend.Bind(fixtureID, runtime, owner); err != nil {
+		t.Fatal(err)
+	}
+	poll := make(chan error, 1)
+	go func() { _, err := runtimeBackend.PollRuntime(ctx, fixtureID, runtime); poll <- err }()
+	<-owner.entered
+	b := &FixtureMetadataBackend{Sessions: live, SaveGate: runtimeBackend.WithTaskStateSave}
+	id := "00000000-0000-4000-8000-000000000022"
+	req := transport.Request{SessionID: fixtureID, Command: json.RawMessage(`{"type":"setDesktopQueuedPrompt","queuedMessageId":"` + id + `","message":{"id":"` + id + `","content":"follow up","created_at":6}}`)}
+	done := make(chan error, 1)
+	go func() { _, err := b.Handle(ctx, req, ""); done <- err }()
+	select {
+	case err := <-done:
+		close(owner.proceed)
+		t.Fatalf("queue edit passed in-flight event: %v", err)
+	case <-time.After(25 * time.Millisecond):
+	}
+	close(owner.proceed)
+	if err = <-poll; err != nil {
+		t.Fatal(err)
+	}
+	if err = <-done; err != nil {
+		t.Fatal(err)
+	}
+	snapshot, _, err := live.BeginSessionUpdate(ctx, fixtureID)
+	if err != nil || !strings.Contains(string(snapshot["queued_messages"]), id) {
+		t.Fatalf("missing committed queue: %s %v", snapshot["queued_messages"], err)
 	}
 }

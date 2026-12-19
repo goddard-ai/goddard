@@ -20,10 +20,16 @@ func (b *FixtureMetadataBackend) setDesktopQueuedPrompt(ctx context.Context, req
 	if json.Unmarshal(fields["queuedMessageId"], &id) != nil {
 		return nil, errors.New("invalid queued prompt identity")
 	}
-	if b.Sessions == nil {
-		return nil, errors.New("task state unavailable")
+	if b.Sessions == nil || b.SaveGate == nil {
+		return nil, errors.New("task state coordination unavailable")
 	}
-	if err := b.Sessions.SetDesktopQueuedPrompt(ctx, request.SessionID, id, fields["message"]); err != nil {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := b.SaveGate(func(_ map[string]string, commit func([]string, func() error) error) error {
+		return commit(nil, func() error {
+			return b.Sessions.SetDesktopQueuedPrompt(ctx, request.SessionID, id, fields["message"])
+		})
+	}); err != nil {
 		return nil, err
 	}
 	return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil
