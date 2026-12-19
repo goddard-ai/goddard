@@ -54,6 +54,58 @@ async function flush() { for (let i = 0; i < 12; i++) await Promise.resolve(); }
 function setup() { const daemon = new Daemon(); const store = new LandingStore(daemon as unknown as WakuClient); return { daemon, store }; }
 
 describe('landing projection', () => {
+  test('only the admitted caller records a landed notice, once, even across duplicate observations', async () => {
+    const { daemon, store } = setup();
+    daemon.reuseFirst = true;
+    const receipts: string[] = [];
+    const first = store.land('task', '/repo', 'main', 'rebase', (id, landed) => receipts.push(id + ':' + landed.base));
+    const attached = store.land('other-task', '/repo', 'main', 'rebase', () => receipts.push('duplicate'));
+    await flush();
+    daemon.update('finished', { type: 'land', outcome: { landed: { base: 'main', commits: [], ahead: 1 } } });
+    await Promise.all([first, attached]);
+    store.retryStatus('task', '/repo');
+    await flush();
+    expect(receipts).toEqual(['job-1:main']);
+  });
+
+  test('reconnect recovers the original receipt even when a newer landing is visible', async () => {
+    const { daemon, store } = setup();
+    const receipts: string[] = [];
+    const started = store.land('task', '/repo', 'dev', 'merge', (id, landed) => receipts.push(id + ':' + landed.base)).catch(error => error);
+    await flush();
+    daemon.connected = false;
+    daemon.connection?.('disconnected');
+    expect(await started).toBeInstanceOf(Error);
+    const original = daemon.snapshot.jobs[0]!;
+    daemon.snapshot = { ...daemon.snapshot, revision: 2, jobs: [
+      { ...original, state: 'finished', result: { type: 'land', outcome: { landed: { base: 'dev', commits: [], ahead: 2 } } } },
+      { ...original, id: 'newer', sequence: 2, state: 'running' },
+    ] };
+    daemon.connected = true;
+    daemon.connection?.('connected');
+    await flush();
+    expect(receipts).toEqual(['job-1:dev']);
+    expect(store.get('task', '/repo').job?.id).toBe('newer');
+    expect(daemon.starts).toBe(1);
+  });
+
+  test('an expired job cannot transfer its receipt to another operation', async () => {
+    const { daemon, store } = setup();
+    const receipts: string[] = [];
+    const started = store.land('task', '/repo', 'main', 'rebase', id => receipts.push(id)).catch(error => error);
+    await flush();
+    daemon.connected = false;
+    daemon.connection?.('disconnected');
+    await started;
+    daemon.snapshot = { ...daemon.snapshot, epoch: 'restarted', jobs: [] };
+    daemon.connected = true;
+    daemon.connection?.('connected');
+    await flush();
+    expect(store.get('task', '/repo').phase).toBe('unavailable');
+    expect(receipts).toEqual([]);
+    expect(daemon.starts).toBe(1);
+  });
+
   test('a merge retry gets a new job and retains the resolved conflict base', async () => {
     const { daemon, store } = setup();
     const initial = store.land('task', '/repo', null);

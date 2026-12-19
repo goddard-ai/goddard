@@ -105,11 +105,10 @@ function QueuedLanding({
     view.job?.state === 'running'
   const outcome = view.job?.result?.type === 'land' ? view.job.result.outcome : null
   async function saveReceipt(
+    id: string,
     landed: Extract<NonNullable<typeof outcome>, { landed: unknown }>['landed'],
   ) {
     if (!client.landingReceiptsAvailable) return
-    const id = store.get(taskId, cwd).job?.id
-    if (!id) throw new Error('The landing completed, but its receipt identity is unavailable.')
     const receipt = {
       id,
       turn_id: null,
@@ -130,6 +129,15 @@ function QueuedLanding({
     )
     if (response.type !== 'ack')
       throw new Error('The daemon did not acknowledge the landing notice.')
+  }
+  function submitLanding(resolved: string | null, strategy: 'rebase' | 'merge') {
+    return store.land(taskId, cwd, resolved, strategy, (id, landed) => {
+      void saveReceipt(id, landed)
+        .then(onChanged)
+        .catch((cause) =>
+          setActionError(cause instanceof Error ? cause.message : 'Could not save landing notice.'),
+        )
+    })
   }
   const conflict = !!outcome && 'conflict' in outcome && acknowledged !== view.job?.id
   useEffect(() => {
@@ -165,16 +173,15 @@ function QueuedLanding({
       await checkLandingQueue(client, view.job)
       if (!stillCurrent()) return
       if (merge) {
-        const result = await mergeLandingInstead(
+        await mergeLandingInstead(
           client,
           taskId,
           cwd,
           outcome.conflict,
           stillCurrent,
           acknowledgeConflict,
-          (resolved) => store.land(taskId, cwd, resolved, 'merge'),
+          (resolved) => submitLanding(resolved, 'merge'),
         )
-        if ('landed' in result) await saveReceipt(result.landed)
         return
       }
       const response = await client.request(
@@ -227,11 +234,7 @@ function QueuedLanding({
             onClick={() => {
               setConfirming(false)
               if (!current()) return
-              void store
-                .land(taskId, cwd, base)
-                .then(async (result) => {
-                  if ('landed' in result) await saveReceipt(result.landed)
-                })
+              void submitLanding(base, 'rebase')
                 .catch((cause) =>
                   setActionError(
                     cause instanceof Error ? cause.message : 'Could not save landing notice.',

@@ -10,7 +10,9 @@ export type LandingView = {
   error: string | null;
 };
 const EMPTY: LandingView = { job: null, phase: 'known', error: null };
+type OnLanded = (id: string, landed: Extract<LandOutcome, { landed: unknown }>['landed']) => void;
 type Context = {
+  receipt?: { id: string; notify: OnLanded };
   task: string;
   cwd: string;
   view: LandingView;
@@ -78,6 +80,16 @@ export class LandingStore {
   }
   private accept(context: Context, job: LandingJob) {
     if (!job.result && context.view.job?.id === job.id && context.view.job.result) job = { ...job, result: context.view.job.result };
+    // An admission may attach to another caller's job. Only the caller whose
+    // operation ID was admitted owns the transcript notice.
+    const receipt = context.receipt;
+    if (receipt && this.client.connected && (job.id !== receipt.id || job.state === 'canceled' || (job.state === 'finished' && job.result))) {
+      context.receipt = undefined;
+      if (job.id === receipt.id && job.taskId === context.task && job.state === 'finished' &&
+          job.result?.type === 'land' && 'landed' in job.result.outcome) {
+        receipt.notify(job.id, job.result.outcome.landed);
+      }
+    }
     context.id = job.id;
     this.publish(context, { job, phase: 'known', error: null });
     if (job.state === 'canceled') this.settle(context, new LandingCanceledError());
@@ -118,11 +130,12 @@ export class LandingStore {
     this.snapshots.set(snapshot.queueId, snapshot);
     for (const context of this.contexts.values()) {
       const own = context.id ? snapshot.jobs.find(job => job.id === context.id) : undefined;
-      if (context.pending && context.id && !own) continue;
+      const awaiting = context.pending || context.receipt;
+      if (awaiting && context.id && !own) continue;
       const latest = snapshot.jobs
         .filter(job => job.taskId === context.task || job.cwd === context.cwd)
         .sort((a, b) => b.sequence - a.sequence)[0];
-      const job = context.pending || own?.state === 'queued' || own?.state === 'running' ? own : latest ?? own;
+      const job = awaiting || own?.state === 'queued' || own?.state === 'running' ? own : latest ?? own;
       if (job) this.accept(context, job);
     }
   }
@@ -144,21 +157,27 @@ export class LandingStore {
   }
   private async discover(context: Context) {
     if (!this.client.landingQueueAvailable || !this.client.connected) return;
+    const id = context.id;
     try {
-      if (context.id) {
-        const result = await this.request({ type: 'landingJob', id: context.id });
+      if (id) {
+        const result = await this.request({ type: 'landingJob', id });
+        if (context.id !== id) return;
         if (result.type !== 'landingJob' || !result.job) {
+          context.receipt = undefined;
           this.unavailable(context, new Error('Landing result expired or daemon restarted; inspect the worktree before retrying'));
           return;
         }
+        if (context.receipt && result.job.id === id && result.job.result) this.accept(context, result.job);
         await this.refresh(result.job.queueId);
       } else {
         const result = await this.request({ type: 'landingQueue', cwd: context.cwd });
         if (result.type === 'landingQueue') this.apply(result.snapshot);
       }
-    } catch (cause) { this.unavailable(context, asError(cause)); }
+    } catch (cause) {
+      if (context.id === id) this.unavailable(context, asError(cause));
+    }
   }
-  land(task: string, cwd: string, base: string | null, strategy: LandingJob['strategy'] = 'rebase'): Promise<LandOutcome> {
+  land(task: string, cwd: string, base: string | null, strategy: LandingJob['strategy'] = 'rebase', onLanded?: OnLanded): Promise<LandOutcome> {
     const context = this.context(task, cwd);
     if (context.pending) return context.pending;
     const existing = context.view.job;
@@ -168,12 +187,16 @@ export class LandingStore {
     if (attach) { void this.discover(context); return pending; }
     const id = this.client.createOperationId();
     context.id = id;
+    context.receipt = onLanded ? { id, notify: onLanded } : undefined;
     this.publish(context, { job: null, phase: 'submitting', error: null });
     void this.request({ type: 'startLanding', id, cwd, base, strategy }, task).then(async result => {
+      if (context.id !== id) return;
       if (result.type !== 'landingJob' || !result.job) throw new Error('The daemon did not admit the landing');
       if (!context.view.job) this.accept(context, result.job);
       await this.refresh(result.job.queueId);
-    }).catch((cause: unknown) => this.unavailable(context, asError(cause)));
+    }).catch((cause: unknown) => {
+      if (context.id === id && context.pending === pending) this.unavailable(context, asError(cause));
+    });
     return pending;
   }
   async cancel(task: string, cwd: string): Promise<void> {
