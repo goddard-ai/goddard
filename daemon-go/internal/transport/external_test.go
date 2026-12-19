@@ -73,6 +73,34 @@ func TestExternalReplayClassification(t *testing.T) {
 	}
 }
 
+func TestExternalTextAcrossRevocation(t *testing.T) {
+	hub, err := NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub, err := hub.Subscribe(Admission{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hub.Unsubscribe(sub)
+	emit := func(sequence uint64, payload string) {
+		hub.EmitExternal(SequencedEvent{SessionID: "friend", RuntimeID: "run", Epoch: "peer", Sequence: sequence,
+			Event: DriverEvent{Kind: "textDelta", Payload: json.RawMessage(payload)}})
+	}
+	emit(7, `"hi"`)
+	hub.FriendSessionClosed("friend", true)
+	emit(8, `"late"`)
+	if len(sub.Messages) != 3 {
+		t.Fatalf("expected two deltas and one close, got %d messages", len(sub.Messages))
+	}
+	first, closed, last := <-sub.Messages, <-sub.Messages, <-sub.Messages
+	if first.SessionID != "friend" || first.Sequence != 7 || string(first.Event.Payload) != `"hi"` ||
+		closed.Type != "friendSessionClosed" || closed.SessionID != "friend" || !closed.Revoked ||
+		last.SessionID != "friend" || last.Sequence != 8 || string(last.Event.Payload) != `"late"` {
+		t.Fatalf("unexpected friend stream: %+v %+v %+v", first, closed, last)
+	}
+}
+
 func TestExternalCloseSharesOrderedQueue(t *testing.T) {
 	hub, err := NewHub()
 	if err != nil {

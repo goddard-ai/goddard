@@ -61,7 +61,11 @@ func TestResponseCacheEviction(t *testing.T) {
 	if _, ok := cache.Lookup("1"); !ok {
 		t.Fatal("next entry evicted")
 	}
-	huge := json.RawMessage(`{"status":"ok","payload":{"type":"cursor","cursor":"` + strings.Repeat("x", maxCachedResponseBytes) + `"}}`)
+	const rustByteBudget = 24 * 1024 * 1024
+	if maxCachedResponseBytes != rustByteBudget {
+		t.Fatalf("response cache budget %d, want %d", maxCachedResponseBytes, rustByteBudget)
+	}
+	huge := json.RawMessage(`{"status":"ok","payload":{"type":"cursor","cursor":"` + strings.Repeat("x", rustByteBudget+1) + `"}}`)
 	if err := cache.Store("huge", huge); err != nil {
 		t.Fatal(err)
 	}
@@ -70,6 +74,15 @@ func TestResponseCacheEviction(t *testing.T) {
 	}
 	if _, ok := cache.Lookup("1"); ok {
 		t.Fatal("older entry survived oversized insert")
+	}
+	if err := cache.Store("ack", outcome); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cache.Lookup("ack"); !ok {
+		t.Fatal("ack not retained after oversized response")
+	}
+	if _, ok := cache.Lookup("huge"); ok {
+		t.Fatal("oversized entry returned after storing ack")
 	}
 	large := json.RawMessage(`{"status":"error","error":{"message":"` + strings.Repeat("y", maxCachedResponseBytes/2) + `"}}`)
 	if err := cache.Store("large1", large); err != nil {

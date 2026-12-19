@@ -62,11 +62,28 @@ func TestDispatcherScopeAndRetries(t *testing.T) {
 	if err != nil || !result.Executed || backend.agent != "agent" {
 		t.Fatalf("agent allowed %+v %v", result, err)
 	}
-	request.RequestID = nilRequestID
-	request.Command = json.RawMessage(`{"type":"getSettings"}`)
-	result, err = d.Dispatch(context.Background(), request, Admission{Primary: true})
-	if err != nil || result.Respond || !result.Executed {
-		t.Fatalf("notification %+v %v", result, err)
+}
+
+func TestDispatcherNotificationExecutesWithoutReplyOrCache(t *testing.T) {
+	hub, err := NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := &testBackend{}
+	d := Dispatcher{Hub: hub, Cache: &ResponseCache{}, Backend: backend}
+	request := Request{RequestID: nilRequestID, SessionID: nilRequestID, RuntimeID: nilRequestID, Command: json.RawMessage(`{"type":"getSettings"}`)}
+	for attempt := 1; attempt <= 2; attempt++ {
+		result, err := d.Dispatch(context.Background(), request, Admission{Primary: true})
+		if err != nil || result.Respond || !result.Executed || backend.calls != attempt {
+			t.Fatalf("notification %d: %+v %v, calls %d", attempt, result, err, backend.calls)
+		}
+		var outcome struct{ Status string }
+		if json.Unmarshal(result.Outcome, &outcome) != nil || outcome.Status != "ok" {
+			t.Fatalf("unexpected outcome %s", result.Outcome)
+		}
+		if _, ok := d.Cache.Lookup(nilRequestID); ok || d.Cache.count != 0 {
+			t.Fatal("notification cached")
+		}
 	}
 }
 

@@ -94,26 +94,35 @@ func TestHubReplayAndRuntimeReplacement(t *testing.T) {
 	if event := <-sub.Messages; event.Sequence != 3 || event.Event.Kind != "three" {
 		t.Fatalf("replay %+v", event)
 	}
-	stale, err := hub.Subscribe(Admission{ResumeFrom: []ReplayCursor{{SessionID: "s", RuntimeID: "r1", Epoch: "old", Sequence: 99}}}, "")
-	if err != nil {
-		t.Fatal(err)
+	for _, epoch := range []string{"old", "00000000-0000-0000-0000-000000000000"} {
+		cursor := ReplayCursor{SessionID: "s", RuntimeID: "r1", Epoch: epoch, Sequence: ^uint64(0)}
+		stale, err := hub.Subscribe(Admission{ResumeFrom: []ReplayCursor{cursor}}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(stale.Messages) != 2 {
+			t.Fatalf("stale epoch %q replayed %d events", epoch, len(stale.Messages))
+		}
+		first := <-stale.Messages
+		if first.Epoch != hub.epoch || first.Sequence != 1 || string(first.Event.Payload) != `{"value":2}` {
+			t.Fatalf("old epoch or snapshot: %+v", first)
+		}
+		hub.Unsubscribe(stale)
 	}
-	first := <-stale.Messages
-	if first.Sequence != 1 || string(first.Event.Payload) != `{"value":2}` {
-		t.Fatalf("old epoch or snapshot: %+v", first)
-	}
-	<-stale.Messages
 	hub.BeginRuntime("s", "r2")
 	exited := <-sub.Messages
-	if exited.Sequence != 4 || exited.Event.Kind != "processExited" {
+	if exited.RuntimeID != "r1" || exited.Sequence != 4 || exited.Event.Kind != "processExited" {
 		t.Fatalf("retirement %+v", exited)
 	}
 	hub.Emit("s", "r1", DriverEvent{Kind: "late"}, true)
 	hub.EndRuntime("s", ptr("r1"))
 	hub.Emit("s", "r2", DriverEvent{Kind: "new", Payload: json.RawMessage(`null`)}, true)
 	fresh := <-sub.Messages
-	if fresh.Sequence != 1 || fresh.RuntimeID != "r2" {
+	if fresh.Sequence != 1 || fresh.RuntimeID != "r2" || fresh.Event.Kind != "new" {
 		t.Fatalf("new runtime %+v", fresh)
+	}
+	if len(sub.Messages) != 0 {
+		t.Fatal("unexpected event after runtime replacement")
 	}
 	replay, err := hub.Subscribe(Admission{}, "")
 	if err != nil {
@@ -127,6 +136,41 @@ func TestHubReplayAndRuntimeReplacement(t *testing.T) {
 	}
 }
 func ptr(value string) *string { return &value }
+
+func TestHubRuntimeExitBeforeRetirement(t *testing.T) {
+	hub, err := NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub, err := hub.Subscribe(Admission{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hub.Unsubscribe(sub)
+	hub.BeginRuntime("s", "r")
+	hub.Emit("s", "r", DriverEvent{Kind: "connected", Payload: json.RawMessage("null")}, true)
+	hub.Emit("s", "r", DriverEvent{Kind: "processExited", Payload: json.RawMessage("null")}, false)
+	hub.EndRuntime("s", ptr("r"))
+	hub.Emit("s", "r", DriverEvent{Kind: "late"}, true)
+	for _, kind := range []string{"connected", "processExited"} {
+		select {
+		case event := <-sub.Messages:
+			if event.SessionID != "s" || event.RuntimeID != "r" || event.Event.Kind != kind {
+				t.Fatalf("expected %s, got %+v", kind, event)
+			}
+		default:
+			t.Fatalf("missing %s", kind)
+		}
+	}
+	replay, err := hub.Subscribe(Admission{}, "s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hub.Unsubscribe(replay)
+	if len(sub.Messages) != 0 || len(replay.Messages) != 0 {
+		t.Fatal("retired runtime delivered a late event or retained its journal")
+	}
+}
 
 func TestHubBoundsAndSlowSubscriber(t *testing.T) {
 	hub, err := NewHub()
@@ -160,6 +204,15 @@ func TestHubBoundsAndSlowSubscriber(t *testing.T) {
 	}
 	if len(slow.Messages) != maxSubscriberMessages {
 		t.Fatalf("queue length %d", len(slow.Messages))
+	}
+	for i := 0; i < maxSubscriberMessages; i++ {
+		if got := <-slow.Messages; got.Sequence != uint64(i+1) {
+			t.Fatalf("unexpected queued sequence %d at index %d", got.Sequence, i)
+		}
+	}
+	hub.Emit("other", "runtime", DriverEvent{Kind: "afterOverflow"}, false)
+	if len(slow.Messages) != 0 {
+		t.Fatal("removed subscriber resumed delivery after draining")
 	}
 }
 
