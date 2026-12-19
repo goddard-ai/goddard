@@ -176,6 +176,11 @@ pub struct DriverHandle {
 }
 
 impl DriverHandle {
+    /// Whether two handles address the same provider control.
+    pub fn same_control(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
     pub fn from_control(control: Arc<dyn DriverControl>) -> Self {
         Self {
             inner: control,

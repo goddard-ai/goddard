@@ -52,9 +52,9 @@ fn request_timeout(command: &Command) -> Duration {
             | WorkspaceOperation::RestoreProjectlessWorkspace { .. } => WORKTREE_REQUEST_TIMEOUT,
             _ => REQUEST_TIMEOUT,
         },
-        Command::RewindSessionToMessage { .. } | Command::RetryMergeSubmitBackup { .. } => {
-            WORKTREE_REQUEST_TIMEOUT
-        }
+        Command::RewindSessionToMessage { .. }
+        | Command::RewindSessionToMessageChecked { .. }
+        | Command::RetryMergeSubmitBackup { .. } => WORKTREE_REQUEST_TIMEOUT,
         _ => REQUEST_TIMEOUT,
     }
 }
@@ -515,6 +515,7 @@ impl DaemonClient {
                 transcript_windows_available,
                 landing_queue_available,
                 landing_receipts_available,
+                ..
             } if protocol_version == PROTOCOL_VERSION => (
                 daemon_version,
                 daemon_commit,
@@ -1555,6 +1556,7 @@ mod tests {
                                     transcript_windows_available: false,
                                     landing_queue_available: false,
                                     landing_receipts_available: false,
+                                    checked_rewind_available: false,
                                 },
                             )
                             .unwrap();
@@ -1664,6 +1666,7 @@ mod tests {
                         transcript_windows_available: false,
                         landing_queue_available: false,
                         landing_receipts_available: false,
+                        checked_rewind_available: false,
                     })
                     .unwrap()
                     .into(),

@@ -133,6 +133,7 @@ pub(super) fn handle_driver_command(
             return Ok(ResponsePayload::Cursor { cursor });
         }
         Command::PromptWithConfiguration { .. }
+        | Command::RewindReplacementPrompt { .. }
         | Command::SetTaskView { .. }
         | Command::AttachSession
         | Command::ClaimManagedGoalTurn { .. }
@@ -185,6 +186,7 @@ pub(super) fn handle_driver_command(
         | Command::SweepBlobs
         | Command::ForkSessionFromResponse { .. }
         | Command::RewindSessionToMessage { .. }
+        | Command::RewindSessionToMessageChecked { .. }
         | Command::ForkProviderSession { .. }
         | Command::Workspace { .. }
         | Command::OpenTerminal { .. }

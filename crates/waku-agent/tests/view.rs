@@ -79,6 +79,7 @@ fn boss_view_defaults_to_a_digest_and_serves_named_slices() {
                         transcript_windows_available: false,
                         landing_queue_available: false,
                         landing_receipts_available: false,
+                        checked_rewind_available: false,
                         })
                         .unwrap()
                         .into(),

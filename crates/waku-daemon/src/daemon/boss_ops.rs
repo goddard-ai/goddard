@@ -1111,7 +1111,7 @@ impl WakuBackend {
                             match delivery.unwrap_or_default() {
                                 AgentPromptDelivery::Interrupt => match driver {
                                     Some(driver) => {
-                                        self.send_agent_steer(&driver, session_id, prompt, caller)
+                                        self.send_agent_steer(&driver, session_id, prompt, caller)?
                                     }
                                     None => {
                                         self.queue_agent_prompt(session_id, prompt, caller, events)?
@@ -1124,7 +1124,7 @@ impl WakuBackend {
                                     let Some(driver) = driver else {
                                         bail!("employee has no steerable running turn");
                                     };
-                                    self.send_agent_steer(&driver, session_id, prompt, caller);
+                                    self.send_agent_steer(&driver, session_id, prompt, caller)?;
                                 }
                             }
                         }
@@ -1135,6 +1135,7 @@ impl WakuBackend {
                             let Some(driver) = self.steerable_driver(session_id) else {
                                 bail!("employee has no steerable running turn");
                             };
+                            let handoff = self.reserve_driver_handoff(session_id, &driver)?;
                             // A redirecting steer may retitle the job —
                             // bookkeeping on the roster record, applied only
                             // once the steer is deliverable; it is neither a
@@ -1142,7 +1143,9 @@ impl WakuBackend {
                             if let Some(job_title) = &job_title {
                                 self.boss.set_employee_job_title(session_id, job_title)?;
                             }
-                            self.send_agent_steer(&driver, session_id, prompt, caller);
+                            self.send_agent_steer_reserved(
+                                &driver, session_id, prompt, caller, None, &handoff,
+                            )?;
                         }
                         EmployeeControl::Stop => {
                             // Same ordering as the dispatching cancel:

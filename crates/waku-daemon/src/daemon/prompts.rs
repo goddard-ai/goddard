@@ -1,6 +1,61 @@
 use super::*;
 
+#[derive(Debug)]
+struct PromptHandoffUnavailable(&'static str);
+
+impl std::fmt::Display for PromptHandoffUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for PromptHandoffUnavailable {}
+
+#[derive(Debug)]
+struct QueuedPromptLaunchError(String);
+
+impl std::fmt::Display for QueuedPromptLaunchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for QueuedPromptLaunchError {}
+
 impl WakuBackend {
+    /// Fence rewind while handing a prompt to the current driver.
+    pub(super) fn reserve_driver_handoff(
+        &self,
+        session_id: Uuid,
+        driver: &DriverHandle,
+    ) -> anyhow::Result<PromptDrainReservation<'_>> {
+        let lifecycle = self.runtime_lifecycles.session(session_id);
+        // Callers can hold the Boss operation lock; never wait for another
+        // lifecycle owner that might itself need that lock.
+        let owner = lifecycle.try_lock().ok_or(PromptHandoffUnavailable(
+            "task runtime is busy; retry prompt delivery",
+        ))?;
+        if !self
+            .sessions
+            .lock()
+            .get(&session_id)
+            .is_some_and(|entry| entry.driver.same_control(driver))
+        {
+            return Err(PromptHandoffUnavailable(
+                "prompt delivery belongs to a stopped or replaced runtime",
+            )
+            .into());
+        }
+        let reservation = {
+            let _state = self.task_state.lock();
+            self.runtime_lifecycles
+                .reserve_prompt_drain(session_id)
+                .map_err(|_| PromptHandoffUnavailable("task is busy; retry prompt delivery"))?
+        };
+        drop(owner);
+        Ok(reservation)
+    }
+
     /// The session's driver when it can take a steer into an open turn —
     /// interrupt delivery and the strict steer op share this gate.
     pub(super) fn steerable_driver(&self, session_id: Uuid) -> Option<DriverHandle> {
@@ -20,8 +75,8 @@ impl WakuBackend {
         session_id: Uuid,
         prompt: String,
         sender: Option<Uuid>,
-    ) {
-        self.send_agent_steer_with_id(driver, session_id, prompt, sender, None);
+    ) -> anyhow::Result<()> {
+        self.send_agent_steer_with_id(driver, session_id, prompt, sender, None)
     }
 
     pub(super) fn send_agent_steer_with_id(
@@ -31,7 +86,36 @@ impl WakuBackend {
         prompt: String,
         sender: Option<Uuid>,
         submission_id: Option<Uuid>,
-    ) {
+    ) -> anyhow::Result<()> {
+        let handoff = self.reserve_driver_handoff(session_id, driver)?;
+        self.send_agent_steer_reserved(
+            driver,
+            session_id,
+            prompt,
+            sender,
+            submission_id,
+            &handoff,
+        )
+    }
+
+    /// Continue a handoff already reserved by a caller performing related state changes.
+    pub(super) fn send_agent_steer_reserved(
+        &self,
+        driver: &DriverHandle,
+        session_id: Uuid,
+        prompt: String,
+        sender: Option<Uuid>,
+        submission_id: Option<Uuid>,
+        handoff: &PromptDrainReservation<'_>,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            handoff.session_id == session_id,
+            "prompt handoff belongs to another task"
+        );
+        anyhow::ensure!(
+            self.agent.has_open_turn(session_id),
+            "task has no running turn to steer"
+        );
         let transport = agent_prompt_envelope(&self.task_state, session_id, sender, &prompt);
         self.agent.record_pending_steer(
             session_id,
@@ -54,6 +138,7 @@ impl WakuBackend {
         if let Err(error) = self.boss.clear_employee_blocker(session_id) {
             eprintln!("could not clear a Boss employee's blocker: {error:#}");
         }
+        Ok(())
     }
 
     /// Boss corrections own immediate delivery; scheduler admission is handled
@@ -78,7 +163,7 @@ impl WakuBackend {
         }
         self.agent.clear_user_stop(target);
         if let Some(driver) = self.steerable_driver(target) {
-            self.send_agent_steer(&driver, target, prompt, sender);
+            self.send_agent_steer(&driver, target, prompt, sender)?;
             return Ok(());
         }
         let fallback = self
@@ -267,7 +352,7 @@ impl WakuBackend {
         match delivery {
             AgentPromptDelivery::Interrupt => {
                 match self.steerable_driver(target) {
-                    Some(driver) => self.send_agent_steer(&driver, target, prompt, sender),
+                    Some(driver) => self.send_agent_steer(&driver, target, prompt, sender)?,
                     None => self.queue_agent_prompt(target, prompt, sender, &events)?,
                 }
                 Ok(ResponsePayload::Ack)
@@ -285,7 +370,7 @@ impl WakuBackend {
                 if !driver.supports_steer() {
                     bail!("the task's provider does not support steering");
                 }
-                self.send_agent_steer(&driver, target, prompt, sender);
+                self.send_agent_steer(&driver, target, prompt, sender)?;
                 Ok(ResponsePayload::Ack)
             }
             AgentPromptDelivery::Queue => {
@@ -336,7 +421,13 @@ impl WakuBackend {
         message.id = queued_id.unwrap_or_else(Uuid::new_v4);
         message.hidden = hidden;
         message.report_trigger = report_trigger;
-        self.queue_agent_message(target, message, events)
+        match self.queue_agent_message(target, message, events) {
+            Err(error) if error.is::<QueuedPromptLaunchError>() => {
+                eprintln!("queued agent prompt is waiting for runtime startup: {error:#}");
+                Ok(())
+            }
+            result => result,
+        }
     }
 
     /// Queue a durable daemon message, including any delivery-time references.
@@ -414,15 +505,30 @@ impl WakuBackend {
             return Ok(());
         }
         if plan_finalized {
-            let (runtime_id, driver) = self.ensure_agent_runtime(target, events)?;
+            let (runtime_id, driver) =
+                self.ensure_queued_agent_runtime(target, events, &message, managed)?;
+            let _handoff = match self.reserve_driver_handoff(target, &driver) {
+                Ok(handoff) => handoff,
+                Err(error) if error.is::<PromptHandoffUnavailable>() => {
+                    return self.defer_accepted_agent_message(
+                        target,
+                        &events.for_session(target, runtime_id),
+                        &message,
+                        managed,
+                    );
+                }
+                Err(error) => return Err(error),
+            };
             if self.agent.has_open_turn(target) && !driver.supports_steer() {
                 self.agent.expect_daemon_interrupt(target);
                 driver.cancel();
             }
-            return self.drain_agent_queue(
+            return self.drain_accepted_agent_message(
                 target,
                 &driver,
                 &events.for_session(target, runtime_id),
+                &message,
+                managed,
             );
         }
         if boss_notification_waiting(target, &self.agent, &self.boss, &self.task_state)
@@ -462,9 +568,74 @@ impl WakuBackend {
             self.wake_summon_queue();
             return Ok(());
         }
-        let (runtime_id, driver) = self.ensure_agent_runtime(target, events)?;
+        let (runtime_id, driver) =
+            self.ensure_queued_agent_runtime(target, events, &message, managed)?;
         let sink = events.for_session(target, runtime_id);
-        self.drain_agent_queue(target, &driver, &sink)
+        self.drain_accepted_agent_message(target, &driver, &sink, &message, managed)
+    }
+
+    fn ensure_queued_agent_runtime(
+        &self,
+        target: Uuid,
+        events: &EventSink,
+        message: &crate::model::QueuedMessage,
+        managed: bool,
+    ) -> anyhow::Result<(Uuid, DriverHandle)> {
+        match self.ensure_agent_runtime(target, events) {
+            Ok(runtime) => Ok(runtime),
+            Err(error) => {
+                // Managed tasks were mirrored before launch; ordinary tasks
+                // need the same recovery if their launch fails.
+                if !managed {
+                    mirror_agent_queued_message(
+                        &self.task_state,
+                        &self.task_store,
+                        target,
+                        message.clone(),
+                    )?;
+                }
+                self.wake_summon_queue();
+                Err(QueuedPromptLaunchError(format!("{error:#}")).into())
+            }
+        }
+    }
+
+    /// A failed admission has not consumed the prompt. Keep its durable
+    /// identity and let the scheduler retry rather than invite a duplicate.
+    fn drain_accepted_agent_message(
+        &self,
+        target: Uuid,
+        driver: &DriverHandle,
+        sink: &EventSink,
+        message: &crate::model::QueuedMessage,
+        managed: bool,
+    ) -> anyhow::Result<()> {
+        match self.drain_agent_queue(target, driver, sink) {
+            Err(error) if error.is::<PromptHandoffUnavailable>() => {
+                self.defer_accepted_agent_message(target, sink, message, managed)
+            }
+            result => result,
+        }
+    }
+
+    fn defer_accepted_agent_message(
+        &self,
+        target: Uuid,
+        sink: &EventSink,
+        message: &crate::model::QueuedMessage,
+        managed: bool,
+    ) -> anyhow::Result<()> {
+        if !managed {
+            mirror_agent_queued_message(
+                &self.task_state,
+                &self.task_store,
+                target,
+                message.clone(),
+            )?;
+        }
+        send_agent_queue_changed(&self.task_state, sink, target);
+        self.wake_summon_queue();
+        Ok(())
     }
 
     pub(crate) fn auto_prompt_settings(&self) -> crate::DaemonSettings {
@@ -518,6 +689,7 @@ impl WakuBackend {
         driver: &DriverHandle,
         sink: &EventSink,
     ) -> anyhow::Result<()> {
+        let _reservation = self.reserve_driver_handoff(session_id, driver)?;
         rehydrate_agent_queue(&self.agent, &self.task_state, &self.task_store, session_id);
         // An incident-fenced Boss chat holds its queue: popping and
         // "delivering" into a fence-denied provider boundary would record

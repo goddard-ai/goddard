@@ -2,6 +2,17 @@ use anyhow::ensure;
 
 use super::*;
 
+#[derive(Clone)]
+pub(super) struct RewindExpectation {
+    pub turn_id: Uuid,
+    pub tip_turn_id: Uuid,
+    pub history_generation: u64,
+    pub metadata_revision: u64,
+    pub provider: ProviderKind,
+    pub cwd: PathBuf,
+    pub message: crate::model::Message,
+}
+
 impl WakuBackend {
     pub(super) fn switch_session_provider(
         &self,
@@ -252,13 +263,16 @@ impl WakuBackend {
         &self,
         session_id: Uuid,
         turn_count: usize,
+        expected: Option<RewindExpectation>,
         runtime_id: Uuid,
         cancellation: &crate::server::RuntimeCancellation,
     ) -> anyhow::Result<(AgentSession, Option<String>)> {
         let lifecycle = self.runtime_lifecycles.session(session_id);
         let _owner = lifecycle.lock();
-        let (source, cwd) = {
+        let (source, cwd, _reservation) = {
             let mut state = self.task_state.lock();
+            self.runtime_lifecycles
+                .ensure_task_not_removing(&state, session_id)?;
             let source_index = state
                 .sessions
                 .iter()
@@ -274,9 +288,46 @@ impl WakuBackend {
                 .find(|project| project.id == source.project_id)
                 .ok_or_else(|| anyhow!("the task project is unavailable"))?;
             let cwd = source.workspace.path().unwrap_or(&project.path).to_owned();
-            (source, cwd)
+            let reservation = self.runtime_lifecycles.reserve_rewind(session_id)?;
+            (source, cwd, reservation)
         };
         validate_message_rewind(&source, turn_count)?;
+        if let Some(expected) = expected {
+            let message = source
+                .messages
+                .iter()
+                .find(|message| message.id == expected.message.id);
+            let message_matches = message.map(serde_json::to_value).transpose()?
+                == Some(serde_json::to_value(&expected.message)?);
+            ensure!(
+                source.history_generation == expected.history_generation
+                    && source.metadata_revision == expected.metadata_revision
+                    && source.provider == expected.provider
+                    && source.archived_at.is_none()
+                    && cwd == expected.cwd
+                    && !matches!(
+                        source.workspace,
+                        SessionWorkspace::NewWorktree { .. }
+                            | SessionWorkspace::Worktree {
+                                adopted_by: Some(_),
+                                ..
+                            }
+                    )
+                    && source
+                        .turns
+                        .iter()
+                        .any(|turn| turn.turn_count == turn_count && turn.id == expected.turn_id)
+                    && source
+                        .turns
+                        .last()
+                        .is_some_and(|turn| turn.id == expected.tip_turn_id)
+                    && expected.message.turn_id == Some(expected.turn_id)
+                    && expected.message.role == crate::model::MessageRole::User
+                    && !expected.message.hidden
+                    && message_matches,
+                "the task history or workspace changed; refresh before rewinding"
+            );
+        }
         let next_history_generation = source
             .history_generation
             .checked_add(1)
@@ -452,6 +503,56 @@ impl WakuBackend {
             .iter_mut()
             .find(|session| session.id == session_id)
             .ok_or_else(|| anyhow!("the task was removed while it was being rewound"))?;
+        self.task_store.hydrate(existing)?;
+        // Independent daemon writers can record landing activity, queue a
+        // follow-up, or settle a turnless receipt while Git is restoring.
+        // Keep their current state instead of replacing it with our snapshot.
+        rewound
+            .queued_messages
+            .clone_from(&existing.queued_messages);
+        rewound.work_activity = rewound.work_activity.max(existing.work_activity);
+        rewound.landed_at = existing.landed_at.or(rewound.landed_at);
+        let current_turnless: HashMap<_, _> = existing
+            .messages
+            .iter()
+            .filter(|message| message.turn_id.is_none())
+            .map(|message| (message.id, message))
+            .collect();
+        let original_turnless: HashSet<_> = source
+            .messages
+            .iter()
+            .filter(|message| message.turn_id.is_none())
+            .map(|message| message.id)
+            .collect();
+        let mut removed_before = Vec::with_capacity(rewound.messages.len() + 1);
+        removed_before.push(0usize);
+        for message in &rewound.messages {
+            let removed = original_turnless.contains(&message.id)
+                && !current_turnless.contains_key(&message.id);
+            removed_before.push(removed_before.last().copied().unwrap_or(0) + usize::from(removed));
+        }
+        rewound.messages.retain(|message| {
+            !original_turnless.contains(&message.id) || current_turnless.contains_key(&message.id)
+        });
+        for block in &mut rewound.transcript_blocks {
+            let index = block.after_message.min(removed_before.len() - 1);
+            block.after_message = index.saturating_sub(removed_before[index]);
+        }
+        let mut present: HashSet<_> = rewound.messages.iter().map(|message| message.id).collect();
+        for message in &mut rewound.messages {
+            if let Some(current) = current_turnless.get(&message.id) {
+                *message = (*current).clone();
+            }
+        }
+        for message in existing
+            .messages
+            .iter()
+            .filter(|message| message.turn_id.is_none())
+        {
+            if present.insert(message.id) {
+                rewound.messages.push(message.clone());
+            }
+        }
         *existing = rewound.clone();
         state.mark_session_dirty(session_id);
         self.task_store

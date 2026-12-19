@@ -3,9 +3,9 @@ mod codex_history;
 
 mod cancellation;
 #[cfg(unix)]
-mod rewind_safety;
-#[cfg(unix)]
 mod rewind_persistence;
+#[cfg(unix)]
+mod rewind_safety;
 
 use super::*;
 use crate::model::{ActivityItem, MessageRole, TranscriptBlock};
@@ -4208,6 +4208,22 @@ fn runtime_generation_idle_teardown_preserves_replacement() {
         .sessions
         .insert(session_id, root.clone());
     let events = EventSink::detached().begin_session_runtime(session_id, old_id);
+    let driver = DriverHandle::from_control(old_driver.clone());
+    let handoff = backend.reserve_driver_handoff(session_id, &driver).unwrap();
+    assert!(backend.take_idle_runtime(session_id, old_id).is_none());
+    assert!(
+        reap_idle_runtimes(
+            &backend.sessions,
+            &backend.task_state,
+            &backend.settings,
+            &backend.agent,
+            &backend.runtime_lifecycles,
+            &backend.repo_maps,
+            true,
+        )
+        .is_empty()
+    );
+    drop(handoff);
     let mut removed = reap_idle_runtimes(
         &backend.sessions,
         &backend.task_state,
@@ -4358,6 +4374,105 @@ fn runtime_generation_exit_cleanup_holds_ownership_until_effects_finish() {
         forward.join().unwrap();
         std::fs::remove_dir_all(root).ok();
     }
+}
+
+#[test]
+fn runtime_exit_settles_a_turn_recorded_during_prompt_handoff() {
+    let root = std::env::temp_dir().join(format!("runtime-exit-handoff-{}", Uuid::new_v4()));
+    let (backend, session_id) = surface_test_backend(&root);
+    let backend = Arc::new(backend);
+    let runtime_id = Uuid::new_v4();
+    let capture = Arc::new(CaptureDriver::default());
+    backend.sessions.lock().insert(
+        session_id,
+        runtime_generation_entry(runtime_id, capture.clone(), &root),
+    );
+    let driver = DriverHandle::from_control(capture);
+    let handoff = backend.reserve_driver_handoff(session_id, &driver).unwrap();
+    let (received, receipt) = crossbeam_channel::bounded(1);
+    let (applied, application) = crossbeam_channel::bounded(1);
+    *backend.runtime_lifecycles.event_received.lock() = Some(Arc::new(move |_, _| {
+        received.send(()).unwrap();
+    }));
+    *backend.runtime_lifecycles.event_applying.lock() = Some(Arc::new(move |_, _| {
+        applied.send(()).unwrap();
+    }));
+    let (sender, receiver) = driver::test_event_channel();
+    sender.send(DriverEvent::ProcessExited).unwrap();
+    drop(sender);
+    let exiting = {
+        let backend = backend.clone();
+        let driver = driver.clone();
+        std::thread::spawn(move || {
+            runtime_generation_forward(
+                &backend,
+                session_id,
+                runtime_id,
+                receiver,
+                EventSink::detached().begin_session_runtime(session_id, runtime_id),
+                driver,
+            );
+        })
+    };
+    receipt
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    let applied_early = application
+        .recv_timeout(std::time::Duration::from_millis(100))
+        .is_ok();
+    let lifecycle = backend.runtime_lifecycles.session(session_id);
+    let lifecycle_available = lifecycle
+        .try_lock_for(std::time::Duration::from_secs(2))
+        .is_some();
+    let turn_id = Uuid::new_v4();
+    let message_id = Uuid::new_v4();
+    persist_agent_prompt(
+        &backend.task_state,
+        &backend.task_store,
+        session_id,
+        "queued instruction",
+        turn_id,
+        message_id,
+        None,
+        None,
+        false,
+        None,
+        None,
+        false,
+        false,
+        &[],
+    )
+    .unwrap();
+    drop(handoff);
+    exiting.join().unwrap();
+    assert!(!applied_early, "exit settled before the handoff finished");
+    assert!(
+        lifecycle_available,
+        "exit held the runtime lock while waiting"
+    );
+    let mut state = backend.task_state.lock();
+    let session = state
+        .sessions
+        .iter_mut()
+        .find(|s| s.id == session_id)
+        .unwrap();
+    backend.task_store.hydrate(session).unwrap();
+    assert!(
+        session
+            .messages
+            .iter()
+            .any(|message| message.id == message_id)
+    );
+    assert!(
+        session
+            .turns
+            .iter()
+            .any(|turn| turn.id == turn_id && turn.status != TurnStatus::Running)
+    );
+    assert!(session.active_turn_id().is_none());
+    drop(state);
+    assert!(!backend.sessions.lock().contains_key(&session_id));
+    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
@@ -5226,6 +5341,51 @@ fn closing_a_session_begins_driver_shutdown_while_a_handle_is_held() {
         "teardown signaled before the forwarder's clone dropped"
     );
     drop(forwarder_clone);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn closing_a_session_during_prompt_handoff_preserves_the_runtime() {
+    let root = std::env::temp_dir().join(format!("waku-close-handoff-{}", Uuid::new_v4()));
+    let (backend, session_id) = surface_test_backend(&root);
+    let runtime_id = Uuid::new_v4();
+    let capture = Arc::new(CaptureDriver::default());
+    backend.sessions.lock().insert(
+        session_id,
+        runtime_generation_entry(runtime_id, capture.clone(), &root),
+    );
+    let driver = DriverHandle::from_control(capture.clone());
+    let close = |id| {
+        backend.handle(
+            Request {
+                request_id: Uuid::new_v4(),
+                session_id,
+                runtime_id: id,
+                command: Command::CloseSession,
+            },
+            EventSink::detached(),
+            None,
+        )
+    };
+
+    let handoff = backend.reserve_driver_handoff(session_id, &driver).unwrap();
+    assert!(close(runtime_id).is_err());
+    // A late close from an obsolete runtime remains a harmless no-op.
+    assert!(close(Uuid::new_v4()).is_ok());
+    assert_eq!(backend.sessions.lock()[&session_id].runtime_id, runtime_id);
+    assert_eq!(*capture.shutdowns.lock(), 0);
+    drop(handoff);
+
+    let start = Backend::reserve_runtime_start(&backend, session_id).unwrap();
+    assert!(close(runtime_id).is_err());
+    drop(start);
+    close(runtime_id).unwrap();
+    assert!(!backend.sessions.lock().contains_key(&session_id));
+    assert_eq!(*capture.shutdowns.lock(), 1);
+    let initial_start = Backend::reserve_runtime_start(&backend, session_id).unwrap();
+    assert!(close(Uuid::new_v4()).is_err());
+    drop(initial_start);
+    assert!(close(Uuid::new_v4()).is_ok());
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -6430,6 +6590,302 @@ fn employee_finish_fixture(
         parent_capture,
         child_capture,
     )
+}
+
+#[test]
+fn queued_prompt_handoff_rejects_rewind_and_retired_drivers() {
+    let root = std::env::temp_dir().join(format!("queue-rewind-{}", Uuid::new_v4()));
+    let (backend, session_id, _, capture, _) = employee_finish_fixture(&root);
+    let driver = DriverHandle::from_control(capture.clone());
+    backend.agent.enqueue(
+        session_id,
+        crate::agent::AgentPrompt {
+            prompt: "queued instruction".into(),
+            transport: None,
+            sender: None,
+            queued_id: None,
+            submission_id: None,
+            context: None,
+            hidden: false,
+            report_trigger: None,
+        },
+    );
+
+    let rewind = {
+        let _state = backend.task_state.lock();
+        backend
+            .runtime_lifecycles
+            .reserve_rewind(session_id)
+            .unwrap()
+    };
+    assert!(
+        backend
+            .drain_agent_queue(session_id, &driver, &EventSink::detached())
+            .is_err()
+    );
+    assert!(backend.agent.has_queued(session_id));
+    drop(rewind);
+
+    let drain = {
+        let _state = backend.task_state.lock();
+        backend
+            .runtime_lifecycles
+            .reserve_prompt_drain(session_id)
+            .unwrap()
+    };
+    {
+        let _state = backend.task_state.lock();
+        assert!(
+            backend
+                .runtime_lifecycles
+                .reserve_rewind(session_id)
+                .is_err()
+        );
+    }
+    assert!(Backend::reserve_runtime_start(&backend, session_id).is_err());
+    drop(drain);
+    let start = Backend::reserve_runtime_start(&backend, session_id).unwrap();
+    assert!(backend.drain_agent_queue(session_id, &driver, &EventSink::detached()).is_err());
+    {
+        let _state = backend.task_state.lock();
+        assert!(backend.runtime_lifecycles.reserve_rewind(session_id).is_err());
+    }
+    drop(start);
+
+    let replacement = Arc::new(CaptureDriver::default());
+    backend.sessions.lock().get_mut(&session_id).unwrap().driver =
+        DriverHandle::from_control(replacement.clone());
+    assert!(
+        backend
+            .drain_agent_queue(session_id, &driver, &EventSink::detached())
+            .is_err()
+    );
+    assert!(backend.agent.has_queued(session_id));
+    assert!(capture.prompts.lock().is_empty());
+    backend
+        .drain_agent_queue(
+            session_id,
+            &DriverHandle::from_control(replacement.clone()),
+            &EventSink::detached(),
+        )
+        .unwrap();
+    assert_eq!(replacement.prompts.lock().len(), 1);
+    assert!(!backend.agent.has_queued(session_id));
+    backend
+        .agent
+        .note_driver_event(session_id, &DriverEvent::TurnStarted);
+    let replacement_driver = DriverHandle::from_control(replacement.clone());
+    let rewind = {
+        let _state = backend.task_state.lock();
+        backend
+            .runtime_lifecycles
+            .reserve_rewind(session_id)
+            .unwrap()
+    };
+    assert!(
+        backend
+            .send_agent_steer(
+                &replacement_driver,
+                session_id,
+                "during rewind".into(),
+                None
+            )
+            .is_err()
+    );
+    assert!(replacement.steers.lock().is_empty());
+    drop(rewind);
+    assert!(
+        backend
+            .send_agent_steer(&driver, session_id, "stale runtime".into(), None)
+            .is_err()
+    );
+    backend
+        .send_agent_steer(
+            &replacement_driver,
+            session_id,
+            "current runtime".into(),
+            None,
+        )
+        .unwrap();
+    assert_eq!(replacement.steers.lock().as_slice(), &["current runtime"]);
+    let handoff = backend
+        .reserve_driver_handoff(session_id, &replacement_driver)
+        .unwrap();
+    let lifecycle = backend.runtime_lifecycles.session(session_id);
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            let _owner = lifecycle.lock();
+            locked_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+        });
+        locked_rx.recv().unwrap();
+        let result = backend.send_agent_steer_reserved(
+            &replacement_driver,
+            session_id,
+            "reserved redirect".into(),
+            None,
+            None,
+            &handoff,
+        );
+        release_tx.send(()).unwrap();
+        result.unwrap();
+    });
+    assert_eq!(
+        replacement.steers.lock().last().unwrap(),
+        "reserved redirect"
+    );
+    drop(handoff);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn refused_prompt_handoff_keeps_one_durable_queue_entry() {
+    let root = std::env::temp_dir().join(format!("queue-handoff-retry-{}", Uuid::new_v4()));
+    let (backend, session_id) = surface_test_backend(&root);
+    let capture = Arc::new(CaptureDriver::default());
+    backend.sessions.lock().insert(
+        session_id,
+        runtime_generation_entry(Uuid::new_v4(), capture.clone(), &root),
+    );
+    let driver = DriverHandle::from_control(capture.clone());
+    let message = crate::model::QueuedMessage::agent("retry safely", None);
+    let rewind = {
+        let _state = backend.task_state.lock();
+        backend
+            .runtime_lifecycles
+            .reserve_rewind(session_id)
+            .unwrap()
+    };
+    backend
+        .queue_agent_message(session_id, message.clone(), &EventSink::detached())
+        .unwrap();
+    assert!(capture.prompts.lock().is_empty());
+    {
+        let mut state = backend.task_state.lock();
+        let session = state
+            .sessions
+            .iter_mut()
+            .find(|task| task.id == session_id)
+            .unwrap();
+        backend.task_store.hydrate(session).unwrap();
+        assert_eq!(
+            session
+                .queued_messages
+                .iter()
+                .filter(|entry| entry.id == message.id)
+                .count(),
+            1
+        );
+    }
+    drop(rewind);
+    backend.agent.clear_session(session_id);
+    *backend.task_state.lock() = backend.task_store.load().unwrap();
+    backend
+        .drain_agent_queue(session_id, &driver, &EventSink::detached())
+        .unwrap();
+    assert_eq!(capture.prompts.lock().len(), 1);
+    backend
+        .drain_agent_queue(session_id, &driver, &EventSink::detached())
+        .unwrap();
+    assert_eq!(capture.prompts.lock().len(), 1);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn failed_agent_runtime_start_keeps_ordinary_task_prompt_after_reload() {
+    let root = std::env::temp_dir().join(format!("agent-launch-queue-{}", Uuid::new_v4()));
+    let (mut backend, session_id) = surface_test_backend(&root);
+    backend.set_daemon_address("http://127.0.0.1:1".into());
+    backend.runtime_test_cli = Some("/usr/bin/true".into());
+    let mut settings = backend.settings.get();
+    settings
+        .provider_binary_overrides
+        .insert(ProviderKind::Codex, stub_binary(&root, "codex-stub"));
+    backend.settings.replace(settings).unwrap();
+    backend.runtime_test_start = Some(Arc::new(|_, _, _| {
+        Err(anyhow::anyhow!("provider launch down"))
+    }));
+    let message = crate::model::QueuedMessage::agent("keep this prompt", None);
+    let error = backend
+        .queue_agent_message(session_id, message.clone(), &EventSink::detached())
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("provider launch down"));
+    let restored = backend
+        .task_store
+        .load_session_detail(session_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        restored
+            .queued_messages
+            .iter()
+            .filter(|queued| queued.id == message.id)
+            .count(),
+        1
+    );
+    drop(backend);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn queued_agent_prompt_acknowledges_parked_work_when_runtime_start_fails() {
+    for managed in [false, true] {
+        let root = std::env::temp_dir().join(format!("agent-launch-ack-{}", Uuid::new_v4()));
+        let (mut backend, session_id) = surface_test_backend(&root);
+        if managed {
+            backend.boss.set_session_id(session_id).unwrap();
+        }
+        backend.set_daemon_address("http://127.0.0.1:1".into());
+        backend.runtime_test_cli = Some("/usr/bin/true".into());
+        let mut settings = backend.settings.get();
+        settings
+            .provider_binary_overrides
+            .insert(ProviderKind::Codex, stub_binary(&root, "codex-stub"));
+        backend.settings.replace(settings).unwrap();
+        backend.runtime_test_start = Some(Arc::new(|_, _, _| {
+            Err(anyhow::anyhow!("provider launch down"))
+        }));
+        backend
+            .queue_agent_prompt(
+                session_id,
+                "queued once".into(),
+                None,
+                &EventSink::detached(),
+            )
+            .unwrap();
+        let restored = backend
+            .task_store
+            .load_session_detail(session_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            restored
+                .queued_messages
+                .iter()
+                .filter(|message| message.content == "queued once")
+                .count(),
+            1
+        );
+        backend.agent.clear_session(session_id);
+        *backend.task_state.lock() = backend.task_store.load().unwrap();
+        let capture = Arc::new(CaptureDriver::default());
+        backend.sessions.lock().insert(
+            session_id,
+            runtime_generation_entry(Uuid::new_v4(), capture.clone(), &root),
+        );
+        let driver = DriverHandle::from_control(capture.clone());
+        for _ in 0..2 {
+            backend
+                .drain_agent_queue(session_id, &driver, &EventSink::detached())
+                .unwrap();
+        }
+        assert_eq!(capture.prompts.lock().len(), 1);
+        assert!(capture.prompts.lock()[0].contains("queued once"));
+        drop(backend);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }
 
 /// Point the boss pointer at a real but uninvolved session and admit the
@@ -8546,11 +9002,16 @@ fn retained_unstarted_employee_task_stays_in_catalog_after_retirement() {
         panic!("expected catalog");
     };
     assert!(sessions.iter().any(|session| session.id == employee_id));
-    assert!(sessions.iter().all(|session| {
-        session.id == employee_id || session.id == supervisor
-    }));
-    let ResponsePayload::Session { session: Some(session) } =
-        request(Command::HydrateSession { session_id: employee_id })
+    assert!(
+        sessions
+            .iter()
+            .all(|session| { session.id == employee_id || session.id == supervisor })
+    );
+    let ResponsePayload::Session {
+        session: Some(session),
+    } = request(Command::HydrateSession {
+        session_id: employee_id,
+    })
     else {
         panic!("expected retained employee detail");
     };
@@ -10748,6 +11209,58 @@ fn a_removed_queued_employee_stays_expired_after_restart() {
         panic!("expected a summoned result")
     };
     assert_eq!(state, EmployeeLifecycle::Queued);
+    let side_id = {
+        let mut state = backend.task_state.lock();
+        let mut side = AgentSession::new(state.projects[0].id, ProviderKind::Codex);
+        side.side_chat_of = Some(session_id);
+        let id = side.id;
+        state.push_session(side);
+        backend.task_store.save(&mut state).unwrap();
+        id
+    };
+    let rewind = {
+        let _state = backend.task_state.lock();
+        backend.runtime_lifecycles.reserve_rewind(side_id).unwrap()
+    };
+    assert!(
+        backend
+            .remove_session(session_id)
+            .unwrap_err()
+            .to_string()
+            .contains("rewinding")
+    );
+    assert_eq!(
+        backend.boss.employee_lifecycle(session_id),
+        Some(EmployeeLifecycle::Queued)
+    );
+    assert!(
+        backend
+            .task_state
+            .lock()
+            .sessions
+            .iter()
+            .any(|task| task.id == side_id)
+    );
+    drop(rewind);
+
+    let removal = {
+        let state = backend.task_state.lock();
+        backend
+            .runtime_lifecycles
+            .reserve_task_removal(&state, session_id)
+            .unwrap()
+    };
+    let error = backend
+        .rewind_session_to_message(
+            side_id,
+            0,
+            None,
+            Uuid::nil(),
+            &crate::server::RuntimeCancellation::default(),
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("being removed"));
+    drop(removal);
     backend
         .resource_broker()
         .unwrap()
@@ -15390,6 +15903,10 @@ fn outcome_reminder_revalidates_parked_batches_after_restart() {
         *backend.task_state.lock() = backend.task_store.load().unwrap();
         let capture = Arc::new(CaptureDriver::default());
         let driver = DriverHandle::from_control(capture.clone());
+        backend.sessions.lock().insert(
+            boss,
+            runtime_generation_entry(Uuid::new_v4(), capture.clone(), &root),
+        );
         backend
             .drain_agent_queue(boss, &driver, &EventSink::detached())
             .unwrap();
@@ -17089,7 +17606,6 @@ fn merge_submit_honors_per_project_qa_branch_and_backup() {
     drop(backend);
     let _ = std::fs::remove_dir_all(root);
 }
-
 
 /// Scripts chain bound operations in one invocation, and non-boss
 /// sessions are refused. Rhai variables do not survive the call.
@@ -21404,11 +21920,14 @@ fn boss_submission_rejects_legacy_employee_kinds() {
             .unwrap_err();
         assert!(error.to_string().contains("Use boss assist or boss act."));
     }
-    let script = r#"op(#{type:"summon", jobTitle:"Legacy job", prompt:"Do work", project:"/repo"})"#;
+    let script =
+        r#"op(#{type:"summon", jobTitle:"Legacy job", prompt:"Do work", project:"/repo"})"#;
     let error = backend
         .submit_boss_operation(
             Some(boss),
-            BossOperation::Eval { script: script.into() },
+            BossOperation::Eval {
+                script: script.into(),
+            },
             &EventSink::detached(),
         )
         .unwrap_err();

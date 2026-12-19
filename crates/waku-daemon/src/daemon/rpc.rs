@@ -179,6 +179,27 @@ impl WakuBackend {
 }
 
 impl Backend for WakuBackend {
+    fn reserve_runtime_start(&self, session_id: Uuid) -> anyhow::Result<Box<dyn Send>> {
+        let lifecycle = self.runtime_lifecycles.session(session_id);
+        let _owner = lifecycle.lock();
+        let _state = self.task_state.lock();
+        anyhow::ensure!(
+            !self.runtime_lifecycles.prompt_drains.lock().contains_key(&session_id),
+            "a prompt is being delivered; retry starting the task"
+        );
+        anyhow::ensure!(
+            !self.runtime_lifecycles.rewinding.lock().contains(&session_id),
+            "task is rewinding; retry starting the task"
+        );
+        anyhow::ensure!(
+            self.runtime_lifecycles.starting_tasks.lock().insert(session_id),
+            "task runtime is already starting"
+        );
+        Ok(Box::new(RuntimeStartReservation {
+            lifecycles: self.runtime_lifecycles.clone(),
+            session_id,
+        }))
+    }
     fn prepare_checkpoint(
         self: Arc<Self>,
         request: &Request,
@@ -495,29 +516,64 @@ impl Backend for WakuBackend {
             runtime_id,
             command,
         } = request;
-        let (command, prompt_configuration, prompt_presentation) = match command {
-            Command::PromptWithConfiguration {
-                configuration,
-                prompt,
-                turn_id,
-                message_id,
-                hidden,
-                attachments,
-                presentation,
-            } => (
-                Command::Prompt {
-                    runtime_mode: Some(configuration.options.mode),
+        let (command, prompt_configuration, prompt_presentation, rewind_prompt_guard) =
+            match command {
+                Command::PromptWithConfiguration {
+                    configuration,
                     prompt,
                     turn_id,
                     message_id,
                     hidden,
                     attachments,
-                },
-                Some(configuration),
-                if hidden { None } else { presentation },
-            ),
-            command => (command, None, None),
-        };
+                    presentation,
+                } => (
+                    Command::Prompt {
+                        runtime_mode: Some(configuration.options.mode),
+                        prompt,
+                        turn_id,
+                        message_id,
+                        hidden,
+                        attachments,
+                    },
+                    Some(configuration),
+                    if hidden { None } else { presentation },
+                    None,
+                ),
+                Command::RewindReplacementPrompt {
+                    configuration,
+                    prompt,
+                    turn_id,
+                    message_id,
+                    attachments,
+                    presentation,
+                    history_generation,
+                    metadata_revision,
+                    expected_turns,
+                    project_id,
+                    workspace,
+                    cwd,
+                } => (
+                    Command::Prompt {
+                        runtime_mode: Some(configuration.options.mode),
+                        prompt,
+                        turn_id: Some(turn_id),
+                        message_id: Some(message_id),
+                        hidden: false,
+                        attachments,
+                    },
+                    Some(configuration),
+                    presentation,
+                    Some(super::events::RewindPromptGuard {
+                        history_generation,
+                        metadata_revision,
+                        expected_turns,
+                        project_id,
+                        workspace,
+                        cwd,
+                    }),
+                ),
+                command => (command, None, None, None),
+            };
         let request = Request {
             request_id,
             session_id,
@@ -606,6 +662,9 @@ impl Backend for WakuBackend {
         }
         // Fenced chats keep accepting durable input for recovery. Healthy
         // chats use the normal prompt path, including PromptSubmitted and delivery.
+        if rewind_prompt_guard.is_some() && self.boss_incident_fenced(session_id) {
+            bail!("the task is fenced while its history is reconciled");
+        }
         if self.boss.is_boss_principal(session_id)
             && self.boss_incident_fenced(session_id)
             && let Command::Prompt {
@@ -1600,6 +1659,47 @@ impl Backend for WakuBackend {
                 }
                 let mut newly_archived = Vec::new();
                 let mut state = self.task_state.lock();
+                // Registration and this admission check both run under task_state:
+                // a save either completes its in-memory merge first or is refused
+                // before any of its batch can race the rewind's snapshot.
+                {
+                    let rewinding = self.runtime_lifecycles.rewinding.lock();
+                    for id in rewinding.iter() {
+                        let Some(task) = state.sessions.iter().find(|task| task.id == *id) else {
+                            continue;
+                        };
+                        let mut ancestor = Some(task.id);
+                        for _ in 0..=state.sessions.len() {
+                            let Some(current) = ancestor else { break };
+                            anyhow::ensure!(
+                                !sessions.iter().any(|item| item.id == current)
+                                    && !metadata_updates
+                                        .iter()
+                                        .any(|update| update.session_id == current),
+                                "task is rewinding; retry the save when it finishes"
+                            );
+                            let entry = state.sessions.iter().find(|item| item.id == current);
+                            anyhow::ensure!(
+                                current == task.id
+                                    || !entry.is_some_and(|item| item.archived_at.is_some()),
+                                "task is rewinding; retry the save when it finishes"
+                            );
+                            ancestor = entry.and_then(|item| item.side_chat_of);
+                        }
+                        if let Some(project) = state
+                            .projects
+                            .iter()
+                            .find(|project| project.id == task.project_id)
+                        {
+                            anyhow::ensure!(
+                                !projects
+                                    .iter()
+                                    .any(|item| item.id == project.id && item.path != project.path),
+                                "task workspace is rewinding; retry the project save when it finishes"
+                            );
+                        }
+                    }
+                }
                 let stable_sessions = self.task_store.stable_link_session_ids()?;
                 let removed_project_ids = self.removed_project_ids.lock();
                 for mut project in projects {
@@ -2074,6 +2174,10 @@ impl Backend for WakuBackend {
                 let baseline = loop {
                     let generation = {
                         let state = self.task_state.lock();
+                        anyhow::ensure!(
+                            !self.runtime_lifecycles.rewinding.lock().contains(&session_id),
+                            "task is rewinding; retry the history refresh when it finishes"
+                        );
                         let session = state
                             .sessions
                             .iter()
@@ -2086,6 +2190,10 @@ impl Backend for WakuBackend {
                     };
                     let stored = self.task_store.load_session_detail(session_id)?;
                     let mut state = self.task_state.lock();
+                    anyhow::ensure!(
+                        !self.runtime_lifecycles.rewinding.lock().contains(&session_id),
+                        "task is rewinding; retry the history refresh when it finishes"
+                    );
                     let session = state
                         .sessions
                         .iter_mut()
@@ -2124,9 +2232,10 @@ impl Backend for WakuBackend {
                 let (current, batch) = {
                     let mut state = self.task_state.lock();
                     let session = state.sessions.iter_mut().find(|s| s.id == session_id);
-                    let current = session
-                        .as_ref()
-                        .is_some_and(|session| baseline.still_current(session));
+                    let current = !self.runtime_lifecycles.rewinding.lock().contains(&session_id)
+                        && session
+                            .as_ref()
+                            .is_some_and(|session| baseline.still_current(session));
                     // Apply the provider suffix only to the history it was read for.
                     let batch = if current
                         && (windowed || events.task_views_enabled())
@@ -2544,6 +2653,37 @@ impl Backend for WakuBackend {
                 let (session, cleanup_warning) = self.rewind_session_to_message(
                     session_id,
                     turn_count,
+                    None,
+                    runtime_id,
+                    cancellation,
+                )?;
+                Ok(ResponsePayload::SessionRewound {
+                    session,
+                    cleanup_warning,
+                })
+            }
+            Command::RewindSessionToMessageChecked {
+                turn_count,
+                turn_id,
+                tip_turn_id,
+                history_generation,
+                metadata_revision,
+                provider,
+                cwd,
+                message,
+            } => {
+                let (session, cleanup_warning) = self.rewind_session_to_message(
+                    session_id,
+                    turn_count,
+                    Some(super::response_ops::RewindExpectation {
+                        turn_id,
+                        tip_turn_id,
+                        history_generation,
+                        metadata_revision,
+                        provider,
+                        cwd,
+                        message: *message,
+                    }),
                     runtime_id,
                     cancellation,
                 )?;
@@ -2905,6 +3045,33 @@ impl Backend for WakuBackend {
                 let lifecycle = self.runtime_lifecycles.session(session_id);
                 let _owner = lifecycle.lock();
                 let expected = (!runtime_id.is_nil()).then_some(runtime_id);
+                let current = self
+                    .sessions
+                    .lock()
+                    .get(&session_id)
+                    .map(|entry| entry.runtime_id);
+                if current.is_none() || expected.is_none_or(|id| Some(id) == current) {
+                    // A handoff releases the lifecycle gate while it talks to
+                    // the provider. Do not shut that provider down underneath
+                    // it; callers can retry close once delivery has settled.
+                    let _state = self.task_state.lock();
+                    anyhow::ensure!(
+                        !self
+                            .runtime_lifecycles
+                            .prompt_drains
+                            .lock()
+                            .contains_key(&session_id),
+                        "a prompt is being delivered; retry closing the task"
+                    );
+                    anyhow::ensure!(
+                        !self
+                            .runtime_lifecycles
+                            .starting_tasks
+                            .lock()
+                            .contains(&session_id),
+                        "task runtime is starting; retry closing the task"
+                    );
+                }
                 let removed = self.remove_runtime(session_id, expected, false);
                 if let Some(entry) = &removed {
                     let sink = events.for_session(session_id, entry.runtime_id);
@@ -3514,6 +3681,15 @@ impl Backend for WakuBackend {
                         return Ok(ResponsePayload::Ack);
                     }
                 }
+                // Settings confirmation may need the event forwarder. Acquire
+                // ownership only after it completes, then recheck the runtime.
+                let _rewind_prompt_owner = rewind_prompt_guard.as_ref().map(|_| lifecycle.lock());
+                if rewind_prompt_guard.is_some() {
+                    anyhow::ensure!(
+                        self.sessions.lock().get(&session_id).is_some_and(|entry| entry.runtime_id == runtime_id),
+                        "the runtime changed before the replacement could be sent"
+                    );
+                }
                 if let Command::Prompt {
                     prompt,
                     turn_id,
@@ -3570,6 +3746,7 @@ impl Backend for WakuBackend {
                         &submitted,
                         attachments,
                         prompt_presentation.as_ref(),
+                        rewind_prompt_guard.as_ref(),
                     )?;
                     if let DriverEvent::PromptSubmitted {
                         turn_id,

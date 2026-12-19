@@ -153,6 +153,10 @@ fn rewind_to_beginning_keeps_the_task_and_options_after_reload() {
         .provider_binary_overrides
         .insert(ProviderKind::Claude, binary.to_string_lossy().into_owned());
     backend.settings.replace(settings).unwrap();
+    let pending_receipt =
+        crate::model::Message::new(crate::model::MessageRole::System, "landing pending");
+    let removed_message =
+        crate::model::Message::new(crate::model::MessageRole::System, "removed during rewind");
     let (old_projection, old_batch) = {
         let mut state = backend.task_state.lock();
         let source = state
@@ -171,6 +175,15 @@ fn rewind_to_beginning_keeps_the_task_and_options_after_reload() {
         source.model = Some("claude-sonnet-4-6".into());
         source.reasoning_effort = Some("medium".into());
         source.turns[0].provider_turn_started = true;
+        source.messages.push(pending_receipt.clone());
+        source.messages.push(removed_message.clone());
+        source
+            .transcript_blocks
+            .push(crate::model::TranscriptBlock {
+                after_message: source.messages.len(),
+                turn_id: None,
+                activities: Vec::new(),
+            });
         state.mark_session_dirty(session_id);
         backend.task_store.save(&mut state).unwrap();
         let projection = state
@@ -183,14 +196,118 @@ fn rewind_to_beginning_keeps_the_task_and_options_after_reload() {
         let batch = backend.task_store.save_batch(&mut state);
         (projection, batch)
     };
-    let (rewound, _) = backend
-        .rewind_session_to_message(
+    let lane = backend.checkpoint_capture_lane(&repo).unwrap();
+    let hold = lane.preempt();
+    let queued = crate::model::QueuedMessage::new("queued during rewind");
+    let receipt =
+        crate::model::Message::new(crate::model::MessageRole::System, "landing during rewind");
+    let (rewound, _) = std::thread::scope(|scope| {
+        let worker = scope.spawn(|| {
+            backend
+                .rewind_session_to_message(
+                    session_id,
+                    1,
+                    Some(super::super::response_ops::RewindExpectation {
+                        turn_id: old_projection.turns[0].id,
+                        tip_turn_id: old_projection.turns.last().unwrap().id,
+                        history_generation: old_projection.history_generation,
+                        metadata_revision: old_projection.metadata_revision,
+                        provider: old_projection.provider,
+                        cwd: repo.clone(),
+                        message: old_projection
+                            .messages
+                            .iter()
+                            .find(|message| message.role == crate::model::MessageRole::User)
+                            .unwrap()
+                            .clone(),
+                    }),
+                    Uuid::nil(),
+                    &crate::server::RuntimeCancellation::default(),
+                )
+                .unwrap()
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut reserved = false;
+        while std::time::Instant::now() < deadline {
+            if backend
+                .runtime_lifecycles
+                .rewinding
+                .lock()
+                .contains(&session_id)
+            {
+                reserved = true;
+                break;
+            }
+            std::thread::yield_now();
+        }
+        if !reserved {
+            drop(hold);
+            let _ = worker.join();
+            panic!("rewind did not reach the checkpoint lane");
+        }
+        {
+            let mut state = backend.task_state.lock();
+            let task = state
+                .sessions
+                .iter_mut()
+                .find(|task| task.id == session_id)
+                .unwrap();
+            task.queued_messages.push(queued.clone());
+            task.messages
+                .retain(|message| message.id != removed_message.id);
+            task.record_landing();
+            task.landed_at = Some(42);
+        }
+        let saved = backend.save_landing_receipt(
             session_id,
-            1,
-            Uuid::nil(),
-            &crate::server::RuntimeCancellation::default(),
-        )
-        .unwrap();
+            old_projection.history_generation,
+            receipt.clone(),
+            false,
+        );
+        let mut settled = pending_receipt.clone();
+        settled.content = "landed during rewind".into();
+        let settled_result = backend.save_landing_receipt(
+            session_id,
+            old_projection.history_generation,
+            settled,
+            true,
+        );
+        drop(hold);
+        let result = worker.join().unwrap();
+        saved.unwrap();
+        settled_result.unwrap();
+        result
+    });
+    assert!(
+        rewound
+            .queued_messages
+            .iter()
+            .any(|item| item.id == queued.id)
+    );
+    assert!(rewound.messages.iter().any(|item| item.id == receipt.id));
+    assert!(
+        rewound
+            .messages
+            .iter()
+            .any(|item| item.id == pending_receipt.id && item.content == "landed during rewind")
+    );
+    assert!(
+        !rewound
+            .messages
+            .iter()
+            .any(|message| message.id == removed_message.id)
+    );
+    let retained_original_turnless = old_projection
+        .messages
+        .iter()
+        .filter(|message| message.turn_id.is_none() && message.id != removed_message.id)
+        .count();
+    assert_eq!(
+        rewound.transcript_blocks.last().unwrap().after_message,
+        retained_original_turnless
+    );
+    assert!(rewound.last_work_landed());
+    assert_eq!(rewound.landed_at, Some(42));
     assert!(rewound.turns.is_empty() && rewound.provider_cursor.is_none());
     assert!(rewound.provider_session_id.is_none());
     assert_eq!(rewound.history_generation, 1);
@@ -242,6 +359,15 @@ fn rewind_to_beginning_keeps_the_task_and_options_after_reload() {
     assert_eq!(task.model.as_deref(), Some("claude-sonnet-4-6"));
     assert_eq!(task.reasoning_effort.as_deref(), Some("medium"));
     assert!(task.turns.is_empty() && task.provider_cursor.is_none());
+    assert!(task.queued_messages.iter().any(|item| item.id == queued.id));
+    assert!(task.messages.iter().any(|item| item.id == receipt.id));
+    assert!(
+        task.messages
+            .iter()
+            .any(|item| item.id == pending_receipt.id && item.content == "landed during rewind")
+    );
+    assert!(task.last_work_landed());
+    assert_eq!(task.landed_at, Some(42));
     assert!(!task.provider_locked());
     assert!(!task.messages.is_empty());
     assert!(
@@ -294,6 +420,203 @@ fn an_imported_history_generation_must_fit_storage_before_the_task_is_added() {
 }
 
 #[test]
+fn checked_rewind_rejects_stale_history_before_touching_the_worktree() {
+    let root = std::env::temp_dir().join(format!("rewind-stale-{}", Uuid::new_v4()));
+    let (backend, id) = surface_test_backend(&root);
+    let marker = root.join("repo").join("marker.txt");
+    std::fs::write(&marker, "preserve").unwrap();
+    let expected = {
+        let mut state = backend.task_state.lock();
+        let session = &mut state.sessions[0];
+        backend.task_store.hydrate(session).unwrap();
+        super::super::response_ops::RewindExpectation {
+            turn_id: session.turns[0].id,
+            tip_turn_id: session.turns.last().unwrap().id,
+            history_generation: session.history_generation,
+            metadata_revision: session.metadata_revision,
+            provider: session.provider,
+            cwd: root.join("repo"),
+            message: session
+                .messages
+                .iter()
+                .find(|message| message.role == crate::model::MessageRole::User)
+                .unwrap()
+                .clone(),
+        }
+    };
+    let mut cases = Vec::new();
+    let mut stale = expected.clone();
+    stale.turn_id = Uuid::new_v4();
+    cases.push(stale);
+    let mut stale = expected.clone();
+    stale.tip_turn_id = Uuid::new_v4();
+    cases.push(stale);
+    let mut stale = expected.clone();
+    stale.history_generation += 1;
+    cases.push(stale);
+    let mut stale = expected.clone();
+    stale.metadata_revision += 1;
+    cases.push(stale);
+    let mut stale = expected.clone();
+    stale.provider = if expected.provider == ProviderKind::Codex {
+        ProviderKind::Claude
+    } else {
+        ProviderKind::Codex
+    };
+    cases.push(stale);
+    let mut stale = expected.clone();
+    stale.cwd = root.join("other");
+    cases.push(stale);
+    let mut stale = expected.clone();
+    stale.message.content.push_str(" changed");
+    cases.push(stale);
+    for expected in cases {
+        let error = backend
+            .rewind_session_to_message(
+                id,
+                1,
+                Some(expected),
+                Uuid::nil(),
+                &crate::server::RuntimeCancellation::default(),
+            )
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("task history or workspace changed"),
+            "{error:#}"
+        );
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "preserve");
+    }
+    drop(backend);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn rewind_reservation_fences_conflicting_catalog_saves_without_blocking_other_tasks() {
+    use waku_protocol::task_metadata::{TaskMetadataEdit, TaskMetadataUpdate};
+    let root = std::env::temp_dir().join(format!("rewind-save-fence-{}", Uuid::new_v4()));
+    let (backend, id) = surface_test_backend(&root);
+    let (project, task, parent_id, sibling_id, reservation) = {
+        let mut state = backend.task_state.lock();
+        backend.task_store.hydrate(&mut state.sessions[0]).unwrap();
+        let project = state.projects[0].clone();
+        let mut parent = AgentSession::new(project.id, ProviderKind::Codex);
+        parent.begin_turn("parent task");
+        parent.finish_active_turn(crate::model::TurnStatus::Completed);
+        let parent_id = parent.id;
+        state.sessions[0].side_chat_of = Some(parent_id);
+        let task = state.sessions[0].clone();
+        let mut sibling = AgentSession::new(project.id, ProviderKind::Codex);
+        sibling.begin_turn("other task");
+        sibling.finish_active_turn(crate::model::TurnStatus::Completed);
+        let sibling_id = sibling.id;
+        state.sessions.push(parent);
+        state.sessions.push(sibling);
+        state.mark_session_dirty(id);
+        state.mark_session_dirty(parent_id);
+        state.mark_session_dirty(sibling_id);
+        backend.task_store.save(&mut state).unwrap();
+        let reservation = backend.runtime_lifecycles.reserve_rewind(id).unwrap();
+        (project, task, parent_id, sibling_id, reservation)
+    };
+    let request = |command| {
+        backend.handle(
+            Request {
+                request_id: Uuid::new_v4(),
+                session_id: Uuid::nil(),
+                runtime_id: Uuid::nil(),
+                command,
+            },
+            EventSink::detached(),
+            None,
+        )
+    };
+    let rename = |session_id, title: &str| Command::UpdateTaskMetadata {
+        updates: vec![TaskMetadataUpdate {
+            session_id,
+            edit: TaskMetadataEdit::Rename {
+                title: title.into(),
+            },
+        }],
+    };
+    assert!(
+        request(rename(id, "blocked"))
+            .unwrap_err()
+            .to_string()
+            .contains("rewinding")
+    );
+    assert!(request(rename(sibling_id, "allowed")).is_ok());
+    assert!(
+        backend
+            .remove_project(project.id)
+            .unwrap_err()
+            .to_string()
+            .contains("rewinding")
+    );
+    assert!(
+        backend
+            .remove_session(parent_id)
+            .unwrap_err()
+            .to_string()
+            .contains("rewinding")
+    );
+    assert!(!backend.removed_project_ids.lock().contains(&project.id));
+    assert!(!backend.removed_session_ids.lock().contains(&id));
+    let mut moved_project = project.clone();
+    moved_project.path = root.join("elsewhere");
+    assert!(
+        request(Command::SaveTaskState {
+            projects: vec![moved_project],
+            live_session_ids: vec![],
+            sessions: vec![],
+            session_tails: vec![],
+        })
+        .unwrap_err()
+        .to_string()
+        .contains("rewinding")
+    );
+    let mut changed = task.clone();
+    changed.title = "not saved".into();
+    assert!(
+        request(Command::SaveTaskState {
+            projects: vec![],
+            live_session_ids: vec![id],
+            sessions: vec![changed],
+            session_tails: vec![],
+        })
+        .unwrap_err()
+        .to_string()
+        .contains("rewinding")
+    );
+    {
+        let state = backend.task_state.lock();
+        assert_eq!(state.projects[0].path, project.path);
+        assert_eq!(
+            state
+                .sessions
+                .iter()
+                .find(|task| task.id == id)
+                .unwrap()
+                .title,
+            task.title
+        );
+        assert_eq!(
+            state
+                .sessions
+                .iter()
+                .find(|task| task.id == sibling_id)
+                .unwrap()
+                .title,
+            "allowed"
+        );
+    }
+    drop(reservation);
+    assert!(request(rename(id, "after")).is_ok());
+    assert!(backend.remove_session(parent_id).is_ok());
+    drop(backend);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn exhausted_history_generation_fails_before_touching_files_or_a_provider() {
     let root = std::env::temp_dir().join(format!("history-exhausted-{}", Uuid::new_v4()));
     let (backend, id) = surface_test_backend(&root);
@@ -305,6 +628,7 @@ fn exhausted_history_generation_fails_before_touching_files_or_a_provider() {
     let result = backend.rewind_session_to_message(
         id,
         1,
+        None,
         Uuid::nil(),
         &crate::server::RuntimeCancellation::default(),
     );

@@ -43,6 +43,7 @@ impl DaemonFixture {
                         transcript_windows_available: false,
                         landing_queue_available: false,
                         landing_receipts_available: false,
+                        checked_rewind_available: false,
                     },
                     ClientMessage::Request(request) => {
                         let payload = match &request.command {

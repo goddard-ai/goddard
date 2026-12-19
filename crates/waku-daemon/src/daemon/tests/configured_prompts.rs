@@ -248,6 +248,128 @@ fn provider_switch_survives_reload_stale_saves_and_return_to_devin() {
 }
 
 #[test]
+fn rewind_replacement_rechecks_history_after_provider_configuration() {
+    use waku_protocol::task_metadata::{TaskMetadataEdit, TaskMetadataUpdate};
+    let root = std::env::temp_dir().join(format!("rewind-prompt-guard-{}", Uuid::new_v4()));
+    let (mut backend, session_id) = surface_test_backend(&root);
+    {
+        let mut state = backend.task_state.lock();
+        backend.task_store.hydrate(&mut state.sessions[0]).unwrap();
+        state.sessions[0].provider = ProviderKind::Claude;
+    }
+    runtime_generation_configure_launch(&mut backend, &root);
+    let runtime_id = Uuid::new_v4();
+    let (started, entered) = crossbeam_channel::bounded(1);
+    let (release, released) = crossbeam_channel::bounded(1);
+    let capture = Arc::new(ConfiguredDriver {
+        options: Mutex::new(options("initial")),
+        prompts: Mutex::new(Vec::new()),
+        applications: AtomicUsize::new(0),
+        reject_next: AtomicBool::new(false),
+        mutable: true,
+        apply_gate: Mutex::new(Some((started, released))),
+    });
+    let mut entry = runtime_generation_entry(runtime_id, Arc::new(CaptureDriver::default()), &root);
+    entry.provider = ProviderKind::Claude;
+    entry.mode = RuntimeMode::FullAccess;
+    entry.driver =
+        DriverHandle::from_control(capture.clone()).with_initial_options(options("initial"));
+    backend.sessions.lock().insert(session_id, entry);
+    let build = || {
+        let state = backend.task_state.lock();
+        let task = &state.sessions[0];
+        Request {
+            request_id: Uuid::new_v4(),
+            session_id,
+            runtime_id,
+            command: Command::RewindReplacementPrompt {
+                configuration: waku_protocol::PromptConfiguration {
+                    provider: ProviderKind::Claude,
+                    options: options("changed"),
+                },
+                prompt: "replacement".into(),
+                turn_id: Uuid::new_v4(),
+                message_id: Uuid::new_v4(),
+                attachments: Vec::new(),
+                presentation: None,
+                history_generation: task.history_generation,
+                metadata_revision: task.metadata_revision,
+                expected_turns: task.turns.iter().map(|turn| turn.id).collect(),
+                project_id: task.project_id,
+                workspace: task.workspace.clone(),
+                cwd: root.join("repo"),
+            },
+        }
+    };
+    let stale = build();
+    let rejected = std::thread::scope(|scope| {
+        let worker = scope.spawn(|| backend.handle(stale, EventSink::detached(), None));
+        let entered_result = entered.recv_timeout(std::time::Duration::from_secs(10));
+        let edit_result = if entered_result.is_ok() {
+            Some(backend.handle(
+                Request {
+                    request_id: Uuid::new_v4(),
+                    session_id: Uuid::nil(),
+                    runtime_id: Uuid::nil(),
+                    command: Command::UpdateTaskMetadata {
+                        updates: vec![TaskMetadataUpdate {
+                            session_id,
+                            edit: TaskMetadataEdit::Rename {
+                                title: "changed elsewhere".into(),
+                            },
+                        }],
+                    },
+                },
+                EventSink::detached(),
+                None,
+            ))
+        } else {
+            None
+        };
+        let _ = release.send(());
+        let result = worker.join().unwrap();
+        entered_result.unwrap();
+        edit_result.unwrap().unwrap();
+        result
+    });
+    assert!(
+        rejected
+            .unwrap_err()
+            .to_string()
+            .contains("history changed")
+    );
+    assert!(capture.prompts.lock().is_empty());
+    for case in 0..3 {
+        let mut stale = build();
+        let Command::RewindReplacementPrompt {
+            history_generation,
+            expected_turns,
+            cwd,
+            ..
+        } = &mut stale.command
+        else {
+            unreachable!()
+        };
+        match case {
+            0 => *history_generation += 1,
+            1 => expected_turns.push(Uuid::new_v4()),
+            _ => *cwd = root.join("other"),
+        }
+        assert!(backend.handle(stale, EventSink::detached(), None).is_err());
+        assert!(capture.prompts.lock().is_empty());
+    }
+    assert!(matches!(
+        backend
+            .handle(build(), EventSink::detached(), None)
+            .unwrap(),
+        ResponsePayload::Ack
+    ));
+    assert_eq!(capture.prompts.lock().len(), 1);
+    drop(backend);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn configured_prompts_validate_settings_and_reject_partial_updates_before_execution() {
     let root = std::env::temp_dir().join(format!("configured-prompts-{}", Uuid::new_v4()));
     let (mut backend, session_id) = surface_test_backend(&root);

@@ -242,6 +242,25 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         presentation: Option<PromptPresentation>,
     },
+    /// Submit a rewind replacement only against the reviewed task history.
+    /// Older daemons reject this command instead of ignoring its preconditions.
+    RewindReplacementPrompt {
+        configuration: PromptConfiguration,
+        prompt: String,
+        turn_id: Uuid,
+        message_id: Uuid,
+        attachments: Vec<MessageAttachment>,
+        presentation: Option<PromptPresentation>,
+        #[ts(type = "number")]
+        history_generation: u64,
+        #[ts(type = "number")]
+        metadata_revision: u64,
+        expected_turns: Vec<Uuid>,
+        project_id: Uuid,
+        workspace: crate::model::SessionWorkspace,
+        #[ts(type = "string")]
+        cwd: PathBuf,
+    },
     Prompt {
         prompt: String,
         /// Permission mode required by this turn, including hidden Resume
@@ -670,6 +689,21 @@ pub enum Command {
     /// as an ordinary new turn.
     RewindSessionToMessage {
         turn_count: usize,
+    },
+    /// Rewind only if the selected turn and the observed history tip still match.
+    /// A distinct command makes older daemons reject it instead of ignoring guards.
+    RewindSessionToMessageChecked {
+        turn_count: usize,
+        turn_id: Uuid,
+        tip_turn_id: Uuid,
+        #[ts(type = "number")]
+        history_generation: u64,
+        #[ts(type = "number")]
+        metadata_revision: u64,
+        provider: ProviderKind,
+        #[ts(type = "string")]
+        cwd: PathBuf,
+        message: Box<crate::model::Message>,
     },
     ForkProviderSession {
         request: ProviderSessionForkRequest,
@@ -1374,6 +1408,9 @@ pub enum ServerMessage {
         landing_queue_available: bool,
         #[serde(default)]
         landing_receipts_available: bool,
+        /// Supports checked rewind and replacement prompt operations.
+        #[serde(default)]
+        checked_rewind_available: bool,
     },
     Rejected {
         message: String,
@@ -2372,6 +2409,59 @@ mod tests {
         assert_eq!(json["type"], "rewindSessionToMessage");
         assert_eq!(json["turnCount"], 4);
         assert!(PROTOCOL_VERSION >= 20);
+
+        let turn = Uuid::new_v4();
+        let tip = Uuid::new_v4();
+        let checked = serde_json::to_value(Command::RewindSessionToMessageChecked {
+            turn_count: 4,
+            turn_id: turn,
+            tip_turn_id: tip,
+            history_generation: 8,
+            metadata_revision: 9,
+            provider: ProviderKind::Codex,
+            cwd: PathBuf::from("/work"),
+            message: Box::new(crate::model::Message::new(
+                crate::model::MessageRole::User,
+                "hello",
+            )),
+        })
+        .unwrap();
+        assert_eq!(checked["type"], "rewindSessionToMessageChecked");
+        assert_eq!(checked["turnId"], turn.to_string());
+        assert_eq!(checked["tipTurnId"], tip.to_string());
+        assert_eq!(checked["historyGeneration"], 8);
+        serde_json::from_value::<Command>(checked).unwrap();
+
+        let replacement = serde_json::to_value(Command::RewindReplacementPrompt {
+            configuration: PromptConfiguration {
+                provider: ProviderKind::Codex,
+                options: crate::model::SessionOptions {
+                    mode: crate::model::RuntimeMode::FullAccess,
+                    model: None,
+                    reasoning_effort: None,
+                    service_tier: None,
+                    context_window: None,
+                },
+            },
+            prompt: "edited".into(),
+            turn_id: turn,
+            message_id: Uuid::new_v4(),
+            attachments: Vec::new(),
+            presentation: None,
+            history_generation: 9,
+            metadata_revision: 10,
+            expected_turns: vec![tip],
+            project_id: Uuid::new_v4(),
+            workspace: crate::model::SessionWorkspace::Local,
+            cwd: PathBuf::from("/work"),
+        })
+        .unwrap();
+        assert_eq!(replacement["type"], "rewindReplacementPrompt");
+        assert_eq!(replacement["historyGeneration"], 9);
+        assert_eq!(replacement["metadataRevision"], 10);
+        assert_eq!(replacement["expectedTurns"][0], tip.to_string());
+        assert_eq!(replacement["cwd"], "/work");
+        serde_json::from_value::<Command>(replacement).unwrap();
     }
 
     #[test]
@@ -2527,5 +2617,27 @@ mod tests {
             panic!("unexpected command variant");
         };
         assert_eq!(round_trip, request);
+    }
+}
+
+#[cfg(test)]
+mod checked_rewind_compat_tests {
+    use super::ServerMessage;
+
+    #[test]
+    fn older_hello_defaults_checked_rewind_to_unavailable() {
+        let hello: ServerMessage = serde_json::from_value(serde_json::json!({
+            "type": "hello",
+            "protocolVersion": 1,
+            "daemonVersion": "older"
+        }))
+        .unwrap();
+        assert!(matches!(
+            hello,
+            ServerMessage::Hello {
+                checked_rewind_available: false,
+                ..
+            }
+        ));
     }
 }

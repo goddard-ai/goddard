@@ -80,6 +80,7 @@ fn chain_guide_create_and_revise_preserve_selectors_and_actionable_errors() {
                         transcript_windows_available: false,
                         landing_queue_available: false,
                         landing_receipts_available: false,
+                        checked_rewind_available: false,
                     })
                     .unwrap()
                     .into(),

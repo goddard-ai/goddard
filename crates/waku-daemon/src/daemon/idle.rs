@@ -29,6 +29,9 @@ pub(super) fn reap_idle_runtimes(
         .filter_map(|session_id| {
             let lifecycle = lifecycles.session(session_id);
             let owner = lifecycle.lock();
+            if lifecycles.prompt_drains.lock().contains_key(&session_id) {
+                return None;
+            }
             let state = task_state.lock();
             let mut sessions = sessions.lock();
             let entry = sessions.get(&session_id)?;
@@ -61,6 +64,14 @@ impl WakuBackend {
     pub(super) fn take_idle_runtime(&self, session: Uuid, runtime: Uuid) -> Option<DriverHandle> {
         let lifecycle = self.runtime_lifecycles.session(session);
         let owner = lifecycle.lock();
+        if self
+            .runtime_lifecycles
+            .prompt_drains
+            .lock()
+            .contains_key(&session)
+        {
+            return None;
+        }
         let state = self.task_state.lock();
         let mut sessions = self.sessions.lock();
         let entry = sessions.get(&session)?;

@@ -64,7 +64,10 @@ impl WakuBackend {
         self.checkpoint_capture_lane_at(cwd)
     }
 
-    fn checkpoint_capture_lane_at(&self, cwd: PathBuf) -> anyhow::Result<Arc<CheckpointCaptureLane>> {
+    fn checkpoint_capture_lane_at(
+        &self,
+        cwd: PathBuf,
+    ) -> anyhow::Result<Arc<CheckpointCaptureLane>> {
         crate::checkpoint::remaining_capture_time()?;
         let mut lanes = crate::checkpoint::lock_capture_mutex(&self.checkpoint_capture_locks)?;
         Ok(lanes
@@ -212,7 +215,10 @@ impl WakuBackend {
                                     CheckpointKind::Start(history_generation) => {
                                         PreparedCheckpoint::Start(history_generation)
                                     }
-                                    CheckpointKind::End { untouched, identity } => {
+                                    CheckpointKind::End {
+                                        untouched,
+                                        identity,
+                                    } => {
                                         let identity = self.resolve_checkpoint_identity(
                                             session_id, turn_count, identity,
                                         )?;
@@ -972,9 +978,9 @@ impl WakuBackend {
             capture_started.elapsed()
         );
         let persist_started = std::time::Instant::now();
-        let stored_checkpoint = self
-            .task_store
-            .save_turn_checkpoint(session_id, turn_count, &identity, &checkpoint)?;
+        let stored_checkpoint =
+            self.task_store
+                .save_turn_checkpoint(session_id, turn_count, &identity, &checkpoint)?;
         let persisted = stored_checkpoint.is_some();
         let checkpoint = stored_checkpoint.unwrap_or(checkpoint);
         let mut state = crate::checkpoint::lock_capture_mutex(&self.task_state)?;
@@ -1060,6 +1066,11 @@ impl WakuBackend {
     pub(super) fn remove_session(&self, session_id: Uuid) -> anyhow::Result<()> {
         let lifecycle = self.runtime_lifecycles.session(session_id);
         let _owner = lifecycle.lock();
+        let _removal = {
+            let state = self.task_state.lock();
+            self.runtime_lifecycles
+                .reserve_task_removal(&state, session_id)?
+        };
         // A queued shell can be memory-only. Record cancellation before
         // deletion so restart cannot reconstruct work the user removed.
         if self.boss.employee_lifecycle(session_id)
@@ -1085,6 +1096,13 @@ impl WakuBackend {
                         .iter()
                         .filter(|session| session.side_chat_of == Some(parent))
                         .map(|session| session.id),
+                );
+            }
+            {
+                let rewinding = self.runtime_lifecycles.rewinding.lock();
+                anyhow::ensure!(
+                    !removed_ids.iter().any(|id| rewinding.contains(id)),
+                    "a task is rewinding; retry removal when it finishes"
                 );
             }
             {
@@ -1190,6 +1208,13 @@ impl WakuBackend {
                         removed_ids.push(child);
                     }
                 }
+            }
+            {
+                let rewinding = self.runtime_lifecycles.rewinding.lock();
+                anyhow::ensure!(
+                    !removed_ids.iter().any(|id| rewinding.contains(id)),
+                    "a task is rewinding; retry project removal when it finishes"
+                );
             }
             self.removed_project_ids.lock().insert(project_id);
             {

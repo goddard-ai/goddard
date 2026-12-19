@@ -1,6 +1,89 @@
 use super::*;
 
 #[test]
+fn rejected_replacement_keeps_old_runtime_events_over_websocket() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let root = std::env::temp_dir().join(format!("handoff-routing-{}", Uuid::new_v4()));
+    let (backend, session) = surface_test_backend(&root);
+    let backend = Arc::new(backend);
+    let runtime = Uuid::new_v4();
+    let capture = Arc::new(CaptureDriver::default());
+    backend.sessions.lock().insert(
+        session,
+        runtime_generation_entry(runtime, capture.clone(), &root),
+    );
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let server_shutdown = shutdown.clone();
+    let server_backend = backend.clone();
+    let server = std::thread::spawn(move || {
+        crate::serve(
+            listener,
+            "local-fixture".into(),
+            server_backend,
+            server_shutdown,
+            crate::server::ServerOptions::default(),
+        )
+        .unwrap();
+    });
+    let client =
+        waku_client::DaemonClient::connect(&address.to_string(), "local-fixture".into()).unwrap();
+    let source = backend.event_source.lock().clone();
+    let sink = source.begin_session_runtime(session, runtime);
+    let events = client.subscribe(session, runtime);
+    let driver = DriverHandle::from_control(capture.clone());
+    let handoff = backend.reserve_driver_handoff(session, &driver).unwrap();
+    let options = waku_protocol::WireDriverStartOptions {
+        provider: "codex".into(),
+        binary: "unused-controlled-driver".into(),
+        cwd: root.clone(),
+        mode: serde_json::to_value(crate::model::RuntimeMode::default())
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .into(),
+        model: None,
+        reasoning_effort: None,
+        service_tier: None,
+        context_window: None,
+        agent_preset: None,
+        computer_use_enabled: false,
+        read_own_transcript: false,
+        provider_cursor: None,
+    };
+    for next in [runtime, Uuid::new_v4()] {
+        let error = client
+            .request(
+                session,
+                next,
+                Command::Start {
+                    options: options.clone(),
+                },
+            )
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("prompt is being delivered"));
+        assert_eq!(backend.sessions.lock()[&session].runtime_id, runtime);
+        sink.send(waku_protocol::WireDriverEvent::new(
+            "textDelta",
+            "still routed".into(),
+        ))
+        .unwrap();
+        let event = events.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(event.runtime_id, runtime);
+        assert_eq!(event.event.kind, "textDelta");
+    }
+    drop(handoff);
+    client.disconnect(Duration::from_secs(1));
+    shutdown.store(true, Ordering::Release);
+    server.join().unwrap();
+    drop(backend);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn cancelled_prompt_preparation_is_acknowledged_and_stays_user_interrupted() {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;

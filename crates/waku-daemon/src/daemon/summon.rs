@@ -2140,7 +2140,7 @@ impl WakuBackend {
                                 prompt.clone(),
                                 None,
                                 Some(submission_id),
-                            );
+                            )?;
                         }
                         _ => self.queue_agent_prompt_with_id(
                             session_id,
@@ -2943,6 +2943,11 @@ impl WakuBackend {
             && self.agent.has_open_turn(target)
             && driver.supports_steer()
         {
+            let _handoff = self.reserve_driver_handoff(target, &driver)?;
+            anyhow::ensure!(
+                self.agent.has_open_turn(target),
+                "task has no running turn to steer"
+            );
             if let Some(id) = queued_id {
                 mirror_agent_queued_prompt(
                     &self.task_state,

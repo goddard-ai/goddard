@@ -1074,6 +1074,11 @@ impl RuntimeCancellation {
 }
 
 pub trait Backend: Send + Sync + 'static {
+    /// Reserve a task runtime start before its event routing is changed.
+    fn reserve_runtime_start(&self, _session_id: Uuid) -> anyhow::Result<Box<dyn Send>> {
+        Ok(Box::new(()))
+    }
+
     /// Prepare a worktree claim on the checkpoint admission thread before
     /// handing the capture to a worker.
     fn prepare_checkpoint(
@@ -3847,6 +3852,7 @@ fn handle_connection(
             transcript_windows_available: true,
             landing_queue_available: true,
             landing_receipts_available: true,
+            checked_rewind_available: true,
         },
     )?;
     socket.set_config(|config| {
@@ -4315,6 +4321,7 @@ fn command_targets_runtime(command: &Command) -> bool {
         Command::AttachSession
             | Command::Start { .. }
             | Command::PromptWithConfiguration { .. }
+            | Command::RewindReplacementPrompt { .. }
             | Command::Prompt { .. }
             | Command::Steer { .. }
             | Command::Cancel
@@ -4333,6 +4340,7 @@ fn command_targets_runtime(command: &Command) -> bool {
             | Command::ForkSessionFromResponse { .. }
             | Command::SwitchSessionProvider { .. }
             | Command::RewindSessionToMessage { .. }
+            | Command::RewindSessionToMessageChecked { .. }
             | Command::OpenTerminal { .. }
             | Command::OpenCommandTerminal { .. }
             | Command::WriteTerminal { .. }
@@ -4656,6 +4664,7 @@ fn handle_request_inner(
         &request.command,
         Command::Start { .. } | Command::OpenTerminal { .. } | Command::OpenCommandTerminal { .. }
     );
+    let routing_started = std::cell::Cell::new(false);
     let (outcome, executed) = if agent.is_some() && !is_agent_command(&request.command) {
         // A scoped credential is confined to the agent command surface no
         // matter which dispatch path a request arrived on.
@@ -4670,12 +4679,11 @@ fn handle_request_inner(
     } else if !notification && let Some(cached) = hub.cached_response(request_id) {
         (cached, false)
     } else {
-        if starts_runtime {
-            hub.begin_runtime(session_id, runtime_id);
-        }
-        let events = hub
-            .event_sink(session_id, runtime_id)
-            .with_source_subscriber(source_subscriber_id);
+        let reservation = if matches!(&request.command, Command::Start { .. }) {
+            backend.reserve_runtime_start(session_id)
+        } else {
+            Ok(Box::new(()) as Box<dyn Send>)
+        };
         use waku_base::subprocess::{InteractiveOperation, with_interactive_permits};
         let interactive = match &request.command {
             Command::Workspace {
@@ -4686,17 +4694,26 @@ fn handle_request_inner(
             } => Some(InteractiveOperation::PromptStart),
             _ => None,
         };
-        let handle = || match execution {
-            RequestExecution::Checkpoint(capture) => capture(),
-            RequestExecution::Runtime(cancellation) => {
-                backend.handle_with_cancellation(request, events, agent, cancellation)
+        let result = reservation.and_then(|_reservation| {
+            if starts_runtime {
+                hub.begin_runtime(session_id, runtime_id);
+                routing_started.set(true);
             }
-            RequestExecution::Normal => backend.handle(request, events, agent),
-        };
-        let result = match interactive {
-            Some(class) => with_interactive_permits(class, handle),
-            None => handle(),
-        };
+            let events = hub
+                .event_sink(session_id, runtime_id)
+                .with_source_subscriber(source_subscriber_id);
+            let handle = || match execution {
+                RequestExecution::Checkpoint(capture) => capture(),
+                RequestExecution::Runtime(cancellation) => {
+                    backend.handle_with_cancellation(request, events, agent, cancellation)
+                }
+                RequestExecution::Normal => backend.handle(request, events, agent),
+            };
+            match interactive {
+                Some(class) => with_interactive_permits(class, handle),
+                None => handle(),
+            }
+        });
         let outcome = match result {
             Ok(payload) => ResponseOutcome::Ok { payload },
             Err(error) => ResponseOutcome::Error {
@@ -4715,7 +4732,7 @@ fn handle_request_inner(
     {
         attention.resolve(&request_id);
     }
-    if executed && starts_runtime && matches!(&outcome, ResponseOutcome::Error { .. }) {
+    if routing_started.get() && matches!(&outcome, ResponseOutcome::Error { .. }) {
         hub.end_runtime(session_id, Some(runtime_id));
     }
     if executed {
@@ -4773,6 +4790,7 @@ fn command_kind(command: &Command) -> &'static str {
         Command::AttachSession => "attachSession",
         Command::Start { .. } => "start",
         Command::PromptWithConfiguration { .. } => "promptWithConfiguration",
+        Command::RewindReplacementPrompt { .. } => "rewindReplacementPrompt",
         Command::Prompt { .. } => "prompt",
         Command::Steer { .. } => "steer",
         Command::Compact => "compact",
@@ -4851,6 +4869,7 @@ fn command_kind(command: &Command) -> &'static str {
         Command::SweepBlobs => "sweepBlobs",
         Command::ForkSessionFromResponse { .. } => "forkSessionFromResponse",
         Command::RewindSessionToMessage { .. } => "rewindSessionToMessage",
+        Command::RewindSessionToMessageChecked { .. } => "rewindSessionToMessageChecked",
         Command::ForkProviderSession { .. } => "forkProviderSession",
         Command::Workspace { .. } => "workspace",
         Command::OpenTerminal { .. } => "openTerminal",
@@ -5101,6 +5120,7 @@ fn task_catalog_action(command: &Command) -> TaskCatalogAction {
         | Command::RemoveSession
         | Command::ForkSessionFromResponse { .. }
         | Command::RewindSessionToMessage { .. }
+        | Command::RewindSessionToMessageChecked { .. }
         // Agent commands mutate daemon-owned task state directly; attached
         // clients learn about the new task or prompt from the revision bump.
         | Command::AgentCreateSession { .. }
@@ -6888,6 +6908,58 @@ mod tests {
         assert!(token_matches("secret", "secret"));
         assert!(!token_matches("secret", "Secret"));
         assert!(!token_matches("secret", "secret-extra"));
+    }
+
+    #[test]
+    fn rejected_runtime_start_preserves_existing_event_routing() {
+        struct BusyBackend;
+        impl Backend for BusyBackend {
+            fn reserve_runtime_start(&self, _: Uuid) -> anyhow::Result<Box<dyn Send>> {
+                anyhow::bail!("handoff busy")
+            }
+            fn handle(
+                &self,
+                _: Request,
+                _: EventSink,
+                _: Option<Uuid>,
+            ) -> anyhow::Result<ResponsePayload> {
+                panic!("rejected start must not reach the backend")
+            }
+        }
+        for reuse_id in [false, true] {
+            let hub = Arc::new(Hub::default());
+            let session = Uuid::new_v4();
+            let old = Uuid::new_v4();
+            let replacement = if reuse_id { old } else { Uuid::new_v4() };
+            let (outgoing, events) = unbounded();
+            hub.subscribe(&[], Subscriber::new(outgoing.clone()).0);
+            hub.begin_runtime(session, old);
+            let sink = hub.event_sink(session, old);
+            let (replies, _responses) = unbounded();
+            let handled = handle_request_inner(
+                Request {
+                    request_id: Uuid::new_v4(),
+                    session_id: session,
+                    runtime_id: replacement,
+                    command: Command::Start {
+                        options: test_start_options(),
+                    },
+                },
+                RequestReplies::detached(replies),
+                0,
+                None,
+                Arc::new(BusyBackend),
+                hub,
+                RequestExecution::Normal,
+            );
+            assert!(matches!(handled.outcome, ResponseOutcome::Error { .. }));
+            sink.send(WireDriverEvent::new("stillActive", serde_json::Value::Null))
+                .unwrap();
+            assert!(matches!(
+                events.recv_timeout(std::time::Duration::from_secs(1)).unwrap(),
+                ServerMessage::Event(event) if event.runtime_id == old && event.event.kind == "stillActive"
+            ));
+        }
     }
 
     #[test]

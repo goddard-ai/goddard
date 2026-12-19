@@ -164,6 +164,7 @@ export class WakuClient {
   private supportsLandingQueue = false;
   private supportsLandingReceipts = false;
   private supportsTranscriptWindows = false;
+  private supportsCheckedRewind = false;
   private supportsTaskViews = false;
   private landingListeners = new Set<(queueId: string, revision: number) => void>();
   private daemonCommit: string | null = null;
@@ -205,6 +206,7 @@ export class WakuClient {
   get landingReceiptsAvailable(): boolean { return this.supportsLandingReceipts; }
 
   get transcriptWindowsAvailable(): boolean { return this.supportsTranscriptWindows; }
+  get checkedRewindAvailable(): boolean { return this.supportsCheckedRewind; }
 
   get taskViewsAvailable(): boolean { return this.supportsTaskViews; }
 
@@ -248,6 +250,7 @@ export class WakuClient {
 
     this.setConnectionState("connecting");
     this.supportsTranscriptWindows = false;
+    this.supportsCheckedRewind = false;
     this.supportsTaskViews = false;
     const generation = ++this.connectionGeneration;
     let socket: WebSocketLike;
@@ -325,6 +328,7 @@ export class WakuClient {
             this.supportsLandingQueue = message.landingQueueAvailable ?? false;
             this.supportsLandingReceipts = message.landingReceiptsAvailable ?? false;
             this.supportsTranscriptWindows = message.transcriptWindowsAvailable ?? false;
+            this.supportsCheckedRewind = message.checkedRewindAvailable ?? false;
             this.supportsTaskViews = message.taskViewsAvailable ?? false;
             this.daemonCommit = message.daemonCommit;
             handshakeSettled = true;

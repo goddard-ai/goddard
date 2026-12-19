@@ -783,6 +783,11 @@ impl WakuBackend {
         // stop the way a Boss correction does.
         self.agent.clear_user_stop(target);
         if let Some(driver) = self.steerable_driver(target) {
+            let _handoff = self.reserve_driver_handoff(target, &driver)?;
+            anyhow::ensure!(
+                self.agent.has_open_turn(target),
+                "task has no running turn to steer"
+            );
             let transport = agent_prompt_envelope(&self.task_state, target, Some(counsel), &prompt);
             if self.agent.record_pending_steer(
                 target,

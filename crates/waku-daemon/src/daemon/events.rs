@@ -15,7 +15,16 @@ pub(super) fn record_boss_event(
     session_id: Uuid,
     event: &DriverEvent,
 ) -> anyhow::Result<()> {
-    record_event_with_prompt(task_state, task_store, session_id, event, &[], None)
+    record_event_with_prompt(task_state, task_store, session_id, event, &[], None, None)
+}
+
+pub(super) struct RewindPromptGuard {
+    pub history_generation: u64,
+    pub metadata_revision: u64,
+    pub expected_turns: Vec<Uuid>,
+    pub project_id: Uuid,
+    pub workspace: SessionWorkspace,
+    pub cwd: PathBuf,
 }
 
 /// Persist composer presentation with the submission, before publishing it.
@@ -26,9 +35,29 @@ pub(super) fn record_event_with_prompt(
     event: &DriverEvent,
     attachments: &[crate::model::MessageAttachment],
     presentation: Option<&waku_protocol::PromptPresentation>,
+    rewind_guard: Option<&RewindPromptGuard>,
 ) -> anyhow::Result<()> {
     use crate::model::{ActivityItem, MessageRole, ReasoningBlock, TranscriptBlock};
     let mut state = task_state.lock();
+    if let Some(guard) = rewind_guard {
+        let session = state
+            .sessions
+            .iter()
+            .find(|entry| entry.id == session_id)
+            .ok_or_else(|| anyhow!("the task is unavailable"))?;
+        let project = state
+            .projects
+            .iter()
+            .find(|project| project.id == session.project_id)
+            .ok_or_else(|| anyhow!("the task project is unavailable"))?;
+        let cwd = session.workspace.path().unwrap_or(&project.path);
+        anyhow::ensure!(
+            session.project_id == guard.project_id
+                && cwd == guard.cwd
+                && session.workspace == guard.workspace,
+            "the task workspace changed after the rewind"
+        );
+    }
     let Some(session) = state
         .sessions
         .iter_mut()
@@ -37,6 +66,19 @@ pub(super) fn record_event_with_prompt(
         return Ok(());
     };
     task_store.hydrate(session)?;
+    if let Some(guard) = rewind_guard {
+        anyhow::ensure!(
+            session.history_generation == guard.history_generation
+                && session.metadata_revision == guard.metadata_revision
+                && session.active_turn_id().is_none()
+                && session
+                    .turns
+                    .iter()
+                    .map(|turn| turn.id)
+                    .eq(guard.expected_turns.iter().copied()),
+            "the task history changed after the rewind"
+        );
+    }
     let durable_submission = if let DriverEvent::PromptSubmitted { message_id, .. } = event
         && presentation.is_some_and(|presentation| presentation.from_durable_queue)
     {
@@ -798,7 +840,30 @@ pub(super) fn forward_driver_events(
         }
         // Registration and teardown use this same gate. Keep it through every
         // effect below so replacement cannot win a check/effect race.
-        let owner = lifecycle.lock();
+        let mut owner = lifecycle.lock();
+        // A handoff persists its turn before sending to the provider. If the
+        // provider exits in between, settle that turn after the handoff, not
+        // before it exists. Release ownership while waiting: a plan-gated
+        // handoff may itself need this lock, and Stop must remain reachable.
+        let contains_exit = matches!(&event, DriverEvent::ProcessExited)
+            || matches!(&event, DriverEvent::RuntimeEventBatch { events, .. }
+                if events.iter().any(|event| matches!(event, DriverEvent::ProcessExited)));
+        if contains_exit && page_owner.is_none() {
+            loop {
+                let current = sessions
+                    .lock()
+                    .get(&session_id)
+                    .is_some_and(|entry| entry.runtime_id == runtime_id);
+                let mut drains = lifecycles.prompt_drains.lock();
+                if !current || !drains.contains_key(&session_id) {
+                    break;
+                }
+                drop(owner);
+                lifecycles.prompt_drains_changed.wait(&mut drains);
+                drop(drains);
+                owner = lifecycle.lock();
+            }
+        }
         let managed = boss.is_managed(session_id);
         let stale = (checkpoint.is_none()
             && lifecycles
@@ -1631,6 +1696,7 @@ mod attachment_tests {
             session_id,
             &submitted,
             std::slice::from_ref(&attachment),
+            None,
             None,
         )
         .unwrap();

@@ -7,13 +7,17 @@ fn codex_history_refresh_reads_cli_turns_persists_once_and_can_update_a_stale_wi
     let (backend, session_id) = surface_test_backend(&root);
     let native = root.join("codex");
     std::fs::write(&native, r#"#!/usr/bin/env python3
-import json, sys
+import json, sys, time
 from pathlib import Path
 for line in sys.stdin:
     request = json.loads(line)
     if request.get('method') == 'initialize':
         print(json.dumps({'id': request['id'], 'result': {}}), flush=True)
     elif request.get('method') == 'thread/read':
+        if Path(__file__).with_suffix('.hold').exists():
+            Path(__file__).with_suffix('.entered').write_text('ready')
+            while not Path(__file__).with_suffix('.release').exists():
+                time.sleep(0.01)
         assert request['params'] == {'threadId': 'shared-thread', 'includeTurns': True}
         print(json.dumps({'id': request['id'], 'result': {'thread': {'turns': json.loads(Path(__file__).with_suffix('.json').read_text())}}}), flush=True)
 "#).unwrap();
@@ -76,6 +80,55 @@ for line in sys.stdin:
         serde_json::to_vec(&turns).unwrap(),
     )
     .unwrap();
+    // A refresh that started before rewind must not publish a provider suffix
+    // while rewind owns the snapshot, even if the history still looks current.
+    std::fs::write(native.with_extension("hold"), "hold").unwrap();
+    std::thread::scope(|scope| {
+        let worker = scope.spawn(|| refresh(true));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !native.with_extension("entered").exists() && std::time::Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        let entered = native.with_extension("entered").exists();
+        let reservation = {
+            let _state = backend.task_state.lock();
+            backend
+                .runtime_lifecycles
+                .reserve_rewind(session_id)
+                .unwrap()
+        };
+        let refused = backend.handle(
+            Request {
+                request_id: Uuid::new_v4(),
+                session_id,
+                runtime_id: Uuid::nil(),
+                command: Command::RefreshSessionHistory { windowed: false },
+            },
+            EventSink::detached(),
+            None,
+        );
+        std::fs::write(native.with_extension("release"), "release").unwrap();
+        let response = worker.join().unwrap();
+        assert!(entered, "provider did not enter the controlled read");
+        assert!(refused.unwrap_err().to_string().contains("rewinding"));
+        assert!(
+            matches!(response, ResponsePayload::ProviderSessionHistory { history, .. } if history.turns.is_empty())
+        );
+        assert_eq!(
+            backend
+                .task_store
+                .load_session_detail(session_id)
+                .unwrap()
+                .unwrap()
+                .turns
+                .len(),
+            1
+        );
+        drop(reservation);
+    });
+    std::fs::remove_file(native.with_extension("hold")).unwrap();
+    std::fs::remove_file(native.with_extension("release")).unwrap();
+    std::fs::remove_file(native.with_extension("entered")).unwrap();
     for _ in 0..2 {
         let ResponsePayload::ProviderSessionHistory { history, .. } = refresh(false) else {
             panic!("expected refreshed history")

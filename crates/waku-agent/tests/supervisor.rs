@@ -32,6 +32,7 @@ fn steer_supervisor_sends_an_unaddressed_prompt_with_the_employee_credential() {
                     transcript_windows_available: false,
                     landing_queue_available: false,
                     landing_receipts_available: false,
+                    checked_rewind_available: false,
                 })
                 .unwrap()
                 .into(),

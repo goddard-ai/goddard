@@ -494,6 +494,16 @@ struct RuntimeLifecycles {
     stream_checkpoint: Mutex<Option<std::time::Instant>>,
     admission: Arc<crate::server::idle_shutdown::IdleShutdownGate>,
     locks: Mutex<HashMap<Uuid, Arc<ReentrantMutex<std::cell::Cell<Option<Uuid>>>>>>,
+    // Accessed under task_state when registering or checking a rewind. Drop
+    // only removes an entry, after the rewound state has been published.
+    rewinding: Mutex<HashSet<Uuid>>,
+    // Admission is coordinated with rewind under task_state. A drain does
+    // not hold the lifecycle lock while it calls into Boss or a provider.
+    prompt_drains: Mutex<HashMap<Uuid, usize>>,
+    prompt_drains_changed: Condvar,
+    starting_tasks: Mutex<HashSet<Uuid>>,
+    // Roots being removed, including the cancellation before catalog removal.
+    removing_tasks: Mutex<HashSet<Uuid>>,
     shutting_down: std::sync::atomic::AtomicBool,
     #[cfg(test)]
     event_received: Mutex<Option<Arc<dyn Fn(Uuid, Uuid) + Send + Sync>>>,
@@ -505,10 +515,157 @@ struct RuntimeLifecycles {
     rotation_observer: Mutex<Option<RotationObserver>>,
 }
 
+struct RewindReservation<'a> {
+    lifecycles: &'a RuntimeLifecycles,
+    session_id: Uuid,
+}
+
+struct RuntimeStartReservation {
+    lifecycles: Arc<RuntimeLifecycles>,
+    session_id: Uuid,
+}
+
+impl Drop for RuntimeStartReservation {
+    fn drop(&mut self) {
+        self.lifecycles.starting_tasks.lock().remove(&self.session_id);
+    }
+}
+
+struct PromptDrainReservation<'a> {
+    lifecycles: &'a RuntimeLifecycles,
+    session_id: Uuid,
+}
+
+struct TaskRemovalReservation<'a> {
+    lifecycles: &'a RuntimeLifecycles,
+    session_id: Uuid,
+}
+
+impl Drop for TaskRemovalReservation<'_> {
+    fn drop(&mut self) {
+        self.lifecycles
+            .removing_tasks
+            .lock()
+            .remove(&self.session_id);
+    }
+}
+
+impl Drop for PromptDrainReservation<'_> {
+    fn drop(&mut self) {
+        let mut drains = self.lifecycles.prompt_drains.lock();
+        if let Some(count) = drains.get_mut(&self.session_id) {
+            *count -= 1;
+            if *count == 0 {
+                drains.remove(&self.session_id);
+                self.lifecycles.prompt_drains_changed.notify_all();
+            }
+        }
+    }
+}
+
+impl Drop for RewindReservation<'_> {
+    fn drop(&mut self) {
+        self.lifecycles.rewinding.lock().remove(&self.session_id);
+    }
+}
+
 impl RuntimeLifecycles {
+    // Both operations hold task_state while checking the relationship and
+    // registering their reservation, so neither can pass the other's check.
+    fn reserve_task_removal(
+        &self,
+        state: &PersistedState,
+        session_id: Uuid,
+    ) -> anyhow::Result<TaskRemovalReservation<'_>> {
+        let rewinding = self.rewinding.lock();
+        anyhow::ensure!(
+            !rewinding
+                .iter()
+                .any(|id| task_has_ancestor(state, *id, session_id)),
+            "a task is rewinding; retry removal when it finishes"
+        );
+        anyhow::ensure!(
+            self.removing_tasks.lock().insert(session_id),
+            "task is already being removed"
+        );
+        Ok(TaskRemovalReservation {
+            lifecycles: self,
+            session_id,
+        })
+    }
+
+    fn ensure_task_not_removing(
+        &self,
+        state: &PersistedState,
+        session_id: Uuid,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !self
+                .removing_tasks
+                .lock()
+                .iter()
+                .any(|root| task_has_ancestor(state, session_id, *root)),
+            "task or parent is being removed; retry rewind"
+        );
+        Ok(())
+    }
+
+    // The caller holds task_state, making registration atomic with save admission.
+    fn reserve_rewind(&self, session_id: Uuid) -> anyhow::Result<RewindReservation<'_>> {
+        anyhow::ensure!(
+            !self.starting_tasks.lock().contains(&session_id),
+            "task runtime is starting; retry rewind"
+        );
+        anyhow::ensure!(
+            !self.prompt_drains.lock().contains_key(&session_id),
+            "a queued prompt is being delivered; retry rewind"
+        );
+        anyhow::ensure!(
+            self.rewinding.lock().insert(session_id),
+            "task is already rewinding"
+        );
+        Ok(RewindReservation {
+            lifecycles: self,
+            session_id,
+        })
+    }
+
+    // The caller holds task_state, as for reserve_rewind.
+    fn reserve_prompt_drain(&self, session_id: Uuid) -> anyhow::Result<PromptDrainReservation<'_>> {
+        anyhow::ensure!(
+            !self.starting_tasks.lock().contains(&session_id),
+            "task runtime is starting; retry prompt delivery"
+        );
+        anyhow::ensure!(
+            !self.rewinding.lock().contains(&session_id),
+            "task is rewinding; retry queued prompt delivery"
+        );
+        *self.prompt_drains.lock().entry(session_id).or_default() += 1;
+        Ok(PromptDrainReservation {
+            lifecycles: self,
+            session_id,
+        })
+    }
+
     fn session(&self, session_id: Uuid) -> Arc<ReentrantMutex<std::cell::Cell<Option<Uuid>>>> {
         self.locks.lock().entry(session_id).or_default().clone()
     }
+}
+
+fn task_has_ancestor(state: &PersistedState, session_id: Uuid, ancestor: Uuid) -> bool {
+    let mut current = Some(session_id);
+    for _ in 0..=state.sessions.len() {
+        let Some(id) = current else { return false };
+        if id == ancestor {
+            return true;
+        }
+        current = state
+            .sessions
+            .iter()
+            .find(|task| task.id == id)
+            .and_then(|task| task.side_chat_of);
+    }
+    false
 }
 
 pub struct WakuBackend {
@@ -723,8 +880,8 @@ enum ReviewMove {
 
 mod agent_tasks;
 mod boss_ops;
-mod boss_task_handoffs;
 mod boss_rotation;
+mod boss_task_handoffs;
 mod catalog_ops;
 mod chain_exec;
 mod chain_handoff;

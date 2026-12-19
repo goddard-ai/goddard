@@ -55,6 +55,7 @@ fn boss_script_cli_returns_small_acknowledgements_for_multiple_committed_ops() {
                     transcript_windows_available: false,
                     landing_queue_available: false,
                     landing_receipts_available: false,
+                    checked_rewind_available: false,
                 })
                 .unwrap()
                 .into(),
