@@ -93,3 +93,31 @@ test('malformed receipt scopes fence a new ownership claim', () => {
   values.set('goddard.one.landing-receipt.v1:broken', '{}')
   expect(claimRemoteGitOwner(storage, checkout, 'first')).toBe('unavailable')
 })
+
+test('an older owner binding does not silently adopt an existing landing receipt', () => {
+  const { storage, values, checkout } = fixture()
+  const owner = 'goddard.one.remote-git-owner.v1:' + checkout
+  const key = 'goddard.one.landing-receipt.v1:' + JSON.stringify(['remote', 'task', '/repo'])
+  values.set(owner, 'first')
+  values.set(key, '{"job":1}')
+  expect(remoteGitOwnerMatches(storage, checkout, 'first')).toBeFalse()
+  expect(claimRemoteGitOwner(storage, checkout, 'first')).toBe('legacy')
+  expect(claimRemoteGitOwner(storage, checkout, 'second', true)).toBe('other')
+  expect(claimRemoteGitOwner(storage, checkout, 'first', true)).toBe('ready')
+  expect(values.get(key)).toBe('{"job":1}')
+  expect(remoteGitOwnerMatches(storage, checkout, 'first')).toBeTrue()
+})
+
+test('a clean older binding upgrades without a prompt, but a different receipt owner is fenced', () => {
+  const { storage, values, checkout } = fixture()
+  const owner = 'goddard.one.remote-git-owner.v1:' + checkout
+  const receiptOwner = 'goddard.one.remote-git-receipt-owner.v1:' + checkout
+  const key = 'goddard.one.landing-receipt.v1:' + JSON.stringify(['remote', 'task', '/repo'])
+  values.set(owner, 'first')
+  expect(claimRemoteGitOwner(storage, checkout, 'first')).toBe('ready')
+  values.set(receiptOwner, 'second')
+  values.set(key, '{"job":1}')
+  expect(claimRemoteGitOwner(storage, checkout, 'first', true)).toBe('other')
+  values.delete(owner)
+  expect(claimRemoteGitOwner(storage, checkout, 'first', true)).toBe('other')
+})

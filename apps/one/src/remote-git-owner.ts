@@ -9,13 +9,11 @@ function ownerKey(checkout: string) {
   return 'goddard.one.remote-git-owner.v1:' + checkout
 }
 
-function hasPending(storage: StorageAccess, checkout: string) {
-  if (
-    ['pending-commit', 'pending-sync', 'legacy-landing'].some(
-      (name) => storage.getItem(`goddard.one.${name}:${checkout}`) !== null,
-    )
-  )
-    return true
+function receiptOwnerKey(checkout: string) {
+  return 'goddard.one.remote-git-receipt-owner.v1:' + checkout
+}
+
+function hasPendingReceipts(storage: StorageAccess, checkout: string) {
   const pair: unknown = JSON.parse(checkout)
   if (!Array.isArray(pair) || pair.length !== 2 || !pair.every((item) => typeof item === 'string'))
     throw new Error('Invalid remote Git checkout.')
@@ -35,6 +33,14 @@ function hasPending(storage: StorageAccess, checkout: string) {
   return false
 }
 
+function hasPending(storage: StorageAccess, checkout: string) {
+  return (
+    ['pending-commit', 'pending-sync', 'legacy-landing'].some(
+      (name) => storage.getItem(`goddard.one.${name}:${checkout}`) !== null,
+    ) || hasPendingReceipts(storage, checkout)
+  )
+}
+
 /** Keep existing journal keys; bind them before allowing a remote operation. */
 export function claimRemoteGitOwner(
   storage: StorageAccess,
@@ -44,16 +50,33 @@ export function claimRemoteGitOwner(
 ): RemoteGitOwnerState {
   try {
     const key = ownerKey(checkout)
+    const receiptKey = receiptOwnerKey(checkout)
     const previous = storage.getItem(key)
-    if (previous === scope) return 'ready'
+    const receiptOwner = storage.getItem(receiptKey)
+    if (previous === scope) {
+      if (receiptOwner === scope) return 'ready'
+      if (pendingGitOperation(checkout)) return 'busy'
+      if (hasPendingReceipts(storage, checkout)) {
+        if (receiptOwner !== null) return 'other'
+        if (!adoptLegacy) return 'legacy'
+      }
+      storage.setItem(receiptKey, scope)
+      return storage.getItem(receiptKey) === scope && storage.getItem(key) === scope
+        ? 'ready'
+        : 'unavailable'
+    }
     if (pendingGitOperation(checkout)) return 'busy'
     const pending = hasPending(storage, checkout)
     if (pending && previous !== null) return 'other'
+    if (pending && receiptOwner !== null && receiptOwner !== scope) return 'other'
     if (pending && !adoptLegacy) return 'legacy'
     if (previous !== null && !adoptLegacy) return 'switchable'
     storage.setItem(key, scope)
     if (storage.getItem(key) !== scope) return 'unavailable'
-    return 'ready'
+    storage.setItem(receiptKey, scope)
+    return storage.getItem(receiptKey) === scope && storage.getItem(key) === scope
+      ? 'ready'
+      : 'unavailable'
   } catch {
     return 'unavailable'
   }
@@ -61,7 +84,10 @@ export function claimRemoteGitOwner(
 
 export function remoteGitOwnerMatches(storage: StorageAccess, checkout: string, scope: string) {
   try {
-    return storage.getItem(ownerKey(checkout)) === scope
+    return (
+      storage.getItem(ownerKey(checkout)) === scope &&
+      storage.getItem(receiptOwnerKey(checkout)) === scope
+    )
   } catch {
     return false
   }
