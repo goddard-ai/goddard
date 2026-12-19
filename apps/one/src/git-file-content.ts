@@ -3,7 +3,8 @@ import type { FilePosition } from './file-position'
 
 export type GitFileTarget = {
   path: string
-  source: 'worktree' | 'head'
+  source: 'worktree' | 'head' | 'base'
+  ref?: string
   root?: string
   position?: FilePosition
 }
@@ -30,12 +31,19 @@ export async function openGitFile(
 ): Promise<{ root: string; content: string }> {
   if (target.root && (target.source !== 'worktree' || target.root !== cwd))
     throw new Error('The file belongs to a different workspace.')
+  if (target.source === 'base' && (!target.ref || target.ref.startsWith('-')))
+    throw new Error('The planned worktree base is unavailable.')
   const root = target.root ?? (await gitRoot(client, cwd))
   const response = await client.request({
     type: 'workspace',
     operation:
-      target.source === 'head'
-        ? { type: 'readFileAtRef', cwd: root, path: target.path, git_ref: 'HEAD' }
+      target.source !== 'worktree'
+        ? {
+            type: 'readFileAtRef',
+            cwd: root,
+            path: target.path,
+            git_ref: target.source === 'base' ? target.ref! : 'HEAD',
+          }
         : { type: 'readTextFile', root, relative_path: target.path },
   })
   if (response.type !== 'workspace' || response.result.type !== 'textFile')

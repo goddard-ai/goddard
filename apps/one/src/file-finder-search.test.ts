@@ -3,9 +3,29 @@ import type { Project } from '@waku/client'
 import {
   fileFinderMatchRanges,
   fileFinderTarget,
+  fileFinderPreviewTarget,
   rankFileFinderResults,
   rankFinderProjects,
 } from './file-finder-search'
+
+test('planned task selections open their base, never the live checkout', () => {
+  expect(fileFinderPreviewTarget('/repo/sub', '/repo', 'a.ts', 'feature', 'feature')).toEqual({
+    path: 'sub/a.ts',
+    source: 'base',
+    ref: 'feature',
+  })
+  expect(fileFinderPreviewTarget('/repo', '/repo', 'a.ts', null, 'origin/main')).toEqual({
+    path: 'a.ts',
+    source: 'base',
+    ref: 'origin/main',
+  })
+  expect(fileFinderPreviewTarget('/repo', '/repo', 'a.ts', null, undefined)).toBeNull()
+  expect(fileFinderPreviewTarget('/other', '/repo', 'a.ts', 'feature', 'feature')).toBeNull()
+  expect(fileFinderPreviewTarget('/repo', '/repo', 'a.ts', undefined, undefined)).toEqual({
+    path: 'a.ts',
+    source: 'worktree',
+  })
+})
 
 test('keeps project scope while mapping paths to the Git editor', () => {
   expect(fileFinderTarget('/repo/subdir', '/repo', 'src/a.ts')).toEqual({

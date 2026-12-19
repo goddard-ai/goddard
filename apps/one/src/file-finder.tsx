@@ -1,7 +1,11 @@
 import type { AgentSession, FileEntry, WakuClient } from '@waku/client'
 import { Input } from 'one/ui'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { fileFinderMatchRanges, fileFinderTarget, rankFileFinderResults } from './file-finder-search'
+import {
+  fileFinderMatchRanges,
+  fileFinderPreviewTarget,
+  rankFileFinderResults,
+} from './file-finder-search'
 import { readFileFinderWorkspace } from './file-finder-data'
 import { fileFinderSelection } from './file-finder-navigation'
 import { transcriptFinderLinks } from './file-finder-links'
@@ -56,6 +60,7 @@ export function FileFinder({
 }) {
   const [entries, setEntries] = useState<FileEntry[]>([])
   const [repository, setRepository] = useState<string | null>(null)
+  const [plannedRef, setPlannedRef] = useState<string>()
   const [results, setResults] = useState<FileEntry[]>([])
   const [ranked, setRanked] = useState<{ entries: FileEntry[]; query: string } | null>(null)
   const [query, setQuery] = useState('')
@@ -77,6 +82,7 @@ export function FileFinder({
     let active = true
     setLoading(true)
     setEntries([])
+    setPlannedRef(undefined)
     setError(null)
     void (async () => {
       let links: string[] = []
@@ -103,6 +109,7 @@ export function FileFinder({
       .then((result) => {
         if (!active || !result) return
         setRepository(result.repository)
+        setPlannedRef(result.plannedRef)
         setEntries(result.entries)
       })
       .catch((cause) => {
@@ -151,8 +158,12 @@ export function FileFinder({
   function select(position: number) {
     const item = visible[position]
     if (item) {
+      const target = fileFinderPreviewTarget(root, repository, item.path, baseRef, plannedRef)
+      if (!target) {
+        setError('Could not open this file from the planned worktree base.')
+        return
+      }
       restoreFocus.current = false
-      const target = fileFinderTarget(root, repository, item.path)
       if (parsed.line !== undefined)
         target.position = { line: parsed.line, column: parsed.column ?? 1, id: crypto.randomUUID() }
       onSelect(target)

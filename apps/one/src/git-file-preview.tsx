@@ -46,7 +46,14 @@ export function GitFilePreview({
   onClose: () => void
   onAnnotate?: (passage: AnnotationPassage, comment: string) => void
 }) {
-  const key = JSON.stringify([daemon, cwd, target.path, target.source, target.root ?? null])
+  const key = JSON.stringify([
+    daemon,
+    cwd,
+    target.path,
+    target.source,
+    target.root ?? null,
+    target.ref ?? null,
+  ])
   const editor = useMemo(() => {
     let existing = editors.get(key)
     if (!existing) {
@@ -147,36 +154,42 @@ export function GitFilePreview({
           <header className={styles.header}>
             <strong className={styles.title}>
               {target.path}
-              {target.source === 'head' ? ' (HEAD)' : ''}
+              {target.source === 'head'
+                ? ' (HEAD)'
+                : target.source === 'base'
+                  ? ` (${target.ref})`
+                  : ''}
             </strong>
             {target.source === 'worktree' && dirty && <span>Unsaved</span>}
-            <button
-              type="button"
-              className={styles.treeToggle}
-              aria-label={treeOpen ? 'Hide file tree' : 'Show file tree'}
-              aria-pressed={treeOpen}
-              onClick={() => tree.setVisible(!treeOpen)}
-            >
-              <svg
-                width="12"
-                height="12"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
+            {target.source !== 'base' && (
+              <button
+                type="button"
+                className={styles.treeToggle}
+                aria-label={treeOpen ? 'Hide file tree' : 'Show file tree'}
+                aria-pressed={treeOpen}
+                onClick={() => tree.setVisible(!treeOpen)}
               >
-                <rect width="18" height="18" x="3" y="3" rx="3" />
-                <path d="M15 3v18" />
-              </svg>
-            </button>
+                <svg
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <rect width="18" height="18" x="3" y="3" rx="3" />
+                  <path d="M15 3v18" />
+                </svg>
+              </button>
+            )}
             <button type="button" onClick={onClose}>
               Close
             </button>
           </header>
-          {target.source === 'head' && <span>Read-only</span>}
+          {target.source !== 'worktree' && <span>Read-only</span>}
           {state.error && <p role="alert">{state.error}</p>}
           {state.uncertain && (
             <div role="alert">
@@ -248,7 +261,7 @@ export function GitFilePreview({
             <button type="button" onClick={() => editor.retryLoad()}>
               Retry
             </button>
-          ) : target.source === 'head' ? (
+          ) : target.source !== 'worktree' ? (
             <pre className={styles.content}>{state.text}</pre>
           ) : (
             <>
@@ -282,7 +295,7 @@ export function GitFilePreview({
             </>
           )}
         </div>
-        {treeOpen && (
+        {target.source !== 'base' && treeOpen && (
           <WorkspaceTree
             key={JSON.stringify([daemon, cwd])}
             client={client}

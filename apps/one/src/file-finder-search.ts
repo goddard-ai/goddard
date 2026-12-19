@@ -47,6 +47,20 @@ export function fileFinderTarget(
   return { path, source: 'worktree', root: cwd }
 }
 
+/** A planned worktree has no writable checkout yet; open the listed base. */
+export function fileFinderPreviewTarget(
+  cwd: string,
+  repository: string | null,
+  path: string,
+  baseRef: string | null | undefined,
+  plannedRef: string | undefined,
+): GitFileTarget | null {
+  const target = fileFinderTarget(cwd, repository, path)
+  if (baseRef === undefined) return target
+  if (!plannedRef || target.root) return null
+  return { ...target, source: 'base', ref: plannedRef }
+}
+
 /** Return UTF-16 ranges matching the same contiguous-first search used for ranking. */
 export function fileFinderMatchRanges(path: string, query: string): Array<[number, number]> {
   const needle = query.trim().toLocaleLowerCase()

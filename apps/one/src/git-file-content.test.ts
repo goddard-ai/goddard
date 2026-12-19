@@ -86,3 +86,30 @@ test('reads non-Git project files from the explicit workspace root', async () =>
     readGitFile(client, '/project', { path: 'a.txt', source: 'worktree', root: '/other' }),
   ).rejects.toThrow('different workspace')
 })
+
+test('planned worktree files read their selected base and cannot be written', async () => {
+  const requests: any[] = []
+  const client = {
+    request: async (request: any) => {
+      requests.push(request)
+      return request.operation.type === 'inspectBranchMetadata'
+        ? {
+            type: 'workspace',
+            result: { type: 'branchMetadata', snapshot: { repository: '/repo' } },
+          }
+        : { type: 'workspace', result: { type: 'textFile', content: 'base content' } }
+    },
+  } as unknown as WakuClient
+  const target = { path: 'src/a', source: 'base', ref: 'feature' } as const
+  expect(await readGitFile(client, '/repo', target)).toBe('base content')
+  expect(requests[1].operation).toEqual({
+    type: 'readFileAtRef',
+    cwd: '/repo',
+    path: 'src/a',
+    git_ref: 'feature',
+  })
+  const { writeGitFile } = await import('./git-file-content')
+  await expect(
+    writeGitFile(client, '/repo', target, '/repo', 'base content', 'changed', () => {}),
+  ).rejects.toThrow('read-only')
+})

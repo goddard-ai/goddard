@@ -7,14 +7,38 @@ export async function readFileFinderWorkspace(
   baseRef: string | null | undefined,
   active: () => boolean,
   linkedPaths: readonly string[] = [],
-): Promise<{ entries: FileEntry[]; repository: string | null } | null> {
+): Promise<{ entries: FileEntry[]; repository: string | null; plannedRef?: string } | null> {
+  const needsDefault = baseRef !== undefined && !baseRef?.trim()
   const identity = await client.request({
     type: 'workspace',
-    operation: { type: 'inspectBranchMetadata', cwd: root, identity_only: true },
+    operation: { type: 'inspectBranchMetadata', cwd: root, identity_only: !needsDefault },
   })
   if (!active()) return null
   if (identity.type !== 'workspace' || identity.result.type !== 'branchMetadata')
     throw new Error('Could not find the workspace.')
+  const metadata = identity.result.snapshot
+  let plannedRef: string | undefined
+  if (baseRef !== undefined) {
+    if (!metadata?.repository) throw new Error('Could not find the planned worktree base.')
+    if (
+      needsDefault &&
+      (!Array.isArray(metadata.branches) ||
+        !('remote_default' in metadata) ||
+        !('current' in metadata) ||
+        !('detached_head' in metadata))
+    )
+      throw new Error('The daemon cannot resolve the planned worktree base.')
+    const remote = metadata.remote_default
+    plannedRef =
+      baseRef?.trim() ||
+      (remote
+        ? metadata.branches?.some((branch) => branch.name === remote)
+          ? remote
+          : `origin/${remote}`
+        : metadata.current || (metadata.detached_head ? 'HEAD' : undefined))
+    if (!plannedRef || plannedRef.startsWith('-'))
+      throw new Error('Could not find the planned worktree base.')
+  }
   const response = await client.request({
     type: 'workspace',
     operation: {
@@ -25,8 +49,8 @@ export async function readFileFinderWorkspace(
         baseRef === undefined
           ? { kind: 'workingTree' }
           : linkedPaths.length
-            ? { kind: 'baseRefWithUntracked', base_ref: baseRef, paths: [...linkedPaths] }
-            : { kind: 'baseRef', base_ref: baseRef },
+            ? { kind: 'baseRefWithUntracked', base_ref: plannedRef!, paths: [...linkedPaths] }
+            : { kind: 'baseRef', base_ref: plannedRef! },
     },
   })
   if (!active()) return null
@@ -35,5 +59,6 @@ export async function readFileFinderWorkspace(
   return {
     entries: response.result.entries,
     repository: identity.result.snapshot?.repository ?? null,
+    ...(plannedRef ? { plannedRef } : {}),
   }
 }
