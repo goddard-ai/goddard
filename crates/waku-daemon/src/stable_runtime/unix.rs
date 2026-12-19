@@ -323,88 +323,78 @@ pub(crate) fn start_link(
         None
     };
 
-    let prior = task_store
-        .stable_link(session_id)
-        .context("could not read the task's runtime link state")?;
-    let attach = resolve_attachment(prior.as_ref(), &inventory, provider)?;
-    let reattaching = matches!(&attach, Attachment::Reattach { .. });
-    // Validate supported features on both paths. A new controller's options
-    // cannot relabel an immutable policy retained by a surviving owner.
+    // Validate before reserving so unsupported launches leave no owner.
     let launch = launch_payload(provider, options, prepared.as_ref())?;
-    let (sref, mut row) = match attach {
-        Attachment::Reattach { sref, row } => {
-            let admitted = &inventory
-                .sessions
-                .iter()
-                .find(|inv| inv.session == sref)
-                .context("the surviving runtime is missing from reconciliation")?
-                .launch;
-            anyhow::ensure!(
-                !admitted.is_null(),
-                "the surviving host cannot verify its launch permissions; explicit recovery is required"
-            );
-            if provider == ProviderKind::Codex {
-                anyhow::ensure!(
-                    admitted.get("approvalPolicy") == launch.get("approvalPolicy")
-                        && admitted.get("sandbox") == launch.get("sandbox"),
-                    "the surviving provider has different permissions; confirmed stop is required before replacement"
-                );
-            }
-            // The host's session is still live under the same identity —
-            // attach to its existing work; nothing is resumed or replayed
-            // as a new turn.
-            (sref, row)
-        }
-        Attachment::Admit { mut row } => {
-            let adapter = provider.id().to_string();
-            // The runtime session id is the daemon's attempt id and the
-            // admit's command id is the same value: a transport-lost admit
-            // answers from its recorded receipt, never double-spawns.
-            let action = CanonicalAction::AdmitSession {
-                session_id: runtime_id,
-                adapter,
-                launch,
-                requested: requested_config(provider, options),
-            };
-            let receipt = execute_safe(
-                &mut client,
-                &ActionEnvelope {
-                    namespace: STABLE_NAMESPACE.into(),
-                    runtime_instance: instance,
-                    epoch: grant.epoch,
-                    retry_window_id: grant.retry_window_id,
-                    // The attempt id doubles as the command's durable identity.
-                    command_id: runtime_id,
-                    session: None,
-                    action,
-                },
-            )
-            .map_err(|e| anyhow!("runtime admission could not be confirmed: {e}"))?;
-            match &receipt.disposition {
-                waku_runtime::contract::CommandDisposition::Terminal { .. } => {}
-                other => {
-                    bail!("the runtime host refused the session admission: {other:?}")
-                }
-            }
-            row.runtime_session_id = runtime_id;
-            row.generation = 1;
-            row.applied_seq = 0;
-            row.status = "live".into();
-            (
-                SessionRef {
-                    session_id: runtime_id,
-                    generation: 1,
-                },
-                row,
-            )
-        }
+    let row = match task_store
+        .stable_link(session_id)
+        .context("could not read the task's runtime link state")?
+    {
+        Some(row) => row,
+        None => task_store
+            .reserve_stable_link(STABLE_NAMESPACE, session_id, runtime_id, instance)
+            .context("could not reserve the task's runtime link")?,
     };
-    row.session_id = session_id;
+    let survivor = resolve_attachment(&row, &inventory, provider)?;
+    let reattaching = survivor.is_some();
+    let sref = SessionRef {
+        session_id: row.runtime_session_id,
+        generation: row.generation,
+    };
+    if let Some(inv) = survivor {
+        let admitted = &inv.launch;
+        anyhow::ensure!(
+            !admitted.is_null(),
+            "the surviving host cannot verify its launch permissions; explicit recovery is required"
+        );
+        if provider == ProviderKind::Codex {
+            anyhow::ensure!(
+                admitted.get("approvalPolicy") == launch.get("approvalPolicy")
+                    && admitted.get("sandbox") == launch.get("sandbox"),
+                "the surviving provider has different permissions; confirmed stop is required before replacement"
+            );
+        }
+    } else {
+        // Even if a daemon died before receiving the admission reply, the
+        // original identity is the only one the host may see for this task.
+        let receipt = execute_safe(
+            &mut client,
+            &ActionEnvelope {
+                namespace: STABLE_NAMESPACE.into(),
+                runtime_instance: instance,
+                epoch: grant.epoch,
+                retry_window_id: grant.retry_window_id,
+                command_id: sref.session_id,
+                session: None,
+                action: CanonicalAction::AdmitSession {
+                    session_id: sref.session_id,
+                    adapter: provider.id().to_string(),
+                    launch,
+                    requested: requested_config(provider, options),
+                },
+            },
+        )
+        .map_err(|e| anyhow!("runtime admission could not be confirmed: {e}"))?;
+        use waku_runtime::contract::{CommandDisposition, RejectCode, TerminalOutcome};
+        match &receipt.disposition {
+            CommandDisposition::Terminal {
+                outcome: TerminalOutcome::Completed,
+                ..
+            } => {}
+            CommandDisposition::Rejected { code, detail } if *code != RejectCode::Stale => {
+                // A definitive refusal proves no provider started. Expired
+                // evidence and transport errors cannot authorize replacement.
+                task_store.stable_link_clear(
+                    session_id,
+                    instance,
+                    sref.session_id,
+                    sref.generation,
+                )?;
+                bail!("the runtime host refused the session admission: {code:?}: {detail}")
+            }
+            other => bail!("runtime admission could not be confirmed: {other:?}"),
+        }
+    }
     let requests = reconcile_requests(&mut client, grant.epoch, &inventory, sref, row.applied_seq)?;
-    row.updated_at = crate::model::unix_time();
-    task_store
-        .stable_link_save(&row)
-        .context("could not record the runtime link")?;
 
     // Every task-owned broker lease anchors on the live host so daemon
     // detachment cannot silently release provider-held work — this covers
@@ -423,6 +413,12 @@ pub(crate) fn start_link(
             reattaching,
         )
         .context("could not provision the session's agent ingress")?;
+    }
+
+    if row.status == "admitting" {
+        task_store
+            .confirm_stable_link(&row)
+            .context("could not confirm the task's runtime link")?;
     }
 
     let service: Arc<dyn IngressService> = service_override.unwrap_or_else(|| {
@@ -450,35 +446,20 @@ pub(crate) fn start_link(
         store: task_store.clone(),
         sender,
         service,
-        active_turn: Mutex::new(
-            inventory
-                .sessions
-                .iter()
-                .find(|inv| inv.session == sref)
-                .and_then(|inv| inv.open_turns.first().copied()),
-        ),
+        active_turn: Mutex::new(survivor.and_then(|inv| inv.open_turns.first().copied())),
         // An inherited open turn may be a prior owner's settling
         // cancellation — it gates the release until its terminal event
         // arrives. A recorded held delivery is owed that release.
-        gate: Mutex::new({
-            let inv = inventory.sessions.iter().find(|inv| inv.session == sref);
-            DispatchGate {
-                inherited: inv
-                    .map(|inv| inv.open_turns.iter().copied().collect())
-                    .unwrap_or_default(),
-                cancelling: BTreeSet::new(),
-                release_pending: inv
-                    .is_some_and(|inv| inv.status == SessionStatus::Live && inv.held_commands > 0),
-            }
+        gate: Mutex::new(DispatchGate {
+            inherited: survivor
+                .map(|inv| inv.open_turns.iter().copied().collect())
+                .unwrap_or_default(),
+            cancelling: BTreeSet::new(),
+            release_pending: survivor
+                .is_some_and(|inv| inv.status == SessionStatus::Live && inv.held_commands > 0),
         }),
         config_revision: Mutex::new(inventory_config_revision(&inventory, &sref)),
-        applied_configuration: Mutex::new(
-            inventory
-                .sessions
-                .iter()
-                .find(|session| session.session == sref)
-                .and_then(|session| session.effective.clone()),
-        ),
+        applied_configuration: Mutex::new(survivor.and_then(|session| session.effective.clone())),
         configuration_changed: Condvar::new(),
         input_schemas: Mutex::new(HashMap::new()),
         agent_delivery: match (options.agent.is_some(), provider) {
@@ -501,19 +482,14 @@ pub(crate) fn start_link(
     }
     let link = StableLink {
         shared: shared.clone(),
-        initial_configuration_confirmed: !reattaching
-            || inventory
-                .sessions
-                .iter()
-                .find(|inv| inv.session == sref)
-                .is_some_and(|inv| {
-                    let target = requested_config(provider, options);
-                    inv.effective.as_ref().is_some_and(|effective| {
-                        effective.revision >= inv.requested_revision
-                            && !configuration_requires_reset(&inv.requested, &target)
-                            && configuration_matches(&effective.config, &target)
-                    })
-                }),
+        initial_configuration_confirmed: survivor.is_none_or(|inv| {
+            let target = requested_config(provider, options);
+            inv.effective.as_ref().is_some_and(|effective| {
+                effective.revision >= inv.requested_revision
+                    && !configuration_requires_reset(&inv.requested, &target)
+                    && configuration_matches(&effective.config, &target)
+            })
+        }),
         _lifetime: Arc::new(LinkLifetime(shared.stop.clone())),
     };
     controller
@@ -614,60 +590,44 @@ fn unanswered_request<'a>(
     Ok(Some(opened))
 }
 
-/// Whether the task reattaches to a surviving host session or admits a new
-/// one. A recorded row that still names a live host session under the same
-/// instance is an attach. Interrupted/replaced owners require explicit
-/// recovery; only an unbound task can make a fresh admission.
-enum Attachment {
-    Reattach {
-        sref: SessionRef,
-        row: StableLinkRow,
-    },
-    Admit {
-        row: StableLinkRow,
-    },
-}
-
-fn resolve_attachment(
-    prior: Option<&StableLinkRow>,
-    inventory: &Inventory,
+/// Only an unfinished admission absent from the original host can be
+/// submitted under its reserved identity. A missing live owner is a fault.
+fn resolve_attachment<'a>(
+    row: &StableLinkRow,
+    inventory: &'a Inventory,
     provider: ProviderKind,
-) -> anyhow::Result<Attachment> {
-    if let Some(row) = prior {
+) -> anyhow::Result<Option<&'a SessionInventory>> {
+    anyhow::ensure!(
+        row.status != "applying",
+        "stable-runtime event application was interrupted; explicit reconciliation is required"
+    );
+    anyhow::ensure!(
+        row.namespace == STABLE_NAMESPACE
+            && row.runtime_instance == inventory.runtime_instance
+            && matches!(row.status.as_str(), "admitting" | "live"),
+        "the recorded runtime generation is interrupted or unavailable; explicit recovery is required"
+    );
+    let Some(inv) = inventory
+        .sessions
+        .iter()
+        .find(|inv| inv.session.session_id == row.runtime_session_id)
+    else {
         anyhow::ensure!(
-            row.status != "applying",
-            "stable-runtime event application was interrupted; explicit reconciliation is required"
+            row.status == "admitting" && row.generation == 1 && row.applied_seq == 0,
+            "the recorded runtime generation is unavailable; explicit recovery is required"
         );
-        if row.runtime_instance == inventory.runtime_instance
-            && let Some(inv) = inventory
-                .sessions
-                .iter()
-                .find(|inv| inv.session.session_id == row.runtime_session_id)
-            && matches!(inv.status, SessionStatus::Live | SessionStatus::Stopping)
-        {
-            anyhow::ensure!(
-                inv.adapter == provider.id(),
-                "the live runtime belongs to another provider; stop confirmation is required before replacement"
-            );
-            let mut row = row.clone();
-            row.generation = inv.session.generation;
-            return Ok(Attachment::Reattach {
-                sref: inv.session,
-                row,
-            });
-        }
-        bail!(
-            "the recorded runtime generation is interrupted or unavailable; explicit recovery is required"
-        );
-    }
-    Ok(Attachment::Admit {
-        row: StableLinkRow::admit(
-            STABLE_NAMESPACE,
-            Uuid::nil(),
-            Uuid::nil(),
-            inventory.runtime_instance,
-        ),
-    })
+        return Ok(None);
+    };
+    anyhow::ensure!(
+        inv.session.generation == row.generation
+            && matches!(inv.status, SessionStatus::Live | SessionStatus::Stopping),
+        "the recorded runtime generation is interrupted or unavailable; explicit recovery is required"
+    );
+    anyhow::ensure!(
+        inv.adapter == provider.id(),
+        "the live runtime belongs to another provider; stop confirmation is required before replacement"
+    );
+    Ok(Some(inv))
 }
 
 /// Match the strict, independently versioned adapter schemas. Unsupported
@@ -2974,6 +2934,14 @@ mod tests {
             None,
         );
         assert!(result.is_err(), "an unknown adapter must fail admission");
+        assert!(
+            rig.backend
+                .task_store()
+                .stable_link(rig.session_id)
+                .unwrap()
+                .is_none(),
+            "a definitive refusal must release the reservation"
+        );
     }
 
     /// A replaced controller's epoch can no longer command the host — the
@@ -3063,6 +3031,95 @@ mod tests {
         let backend = Arc::new(backend);
         backend.install_weak_self();
         (server, factory, backend, session_id, backend_root)
+    }
+
+    #[test]
+    fn stable_admission_requires_a_durable_reservation_before_spawn() {
+        let (_server, factory, backend, task, _) = daemon_test_rig();
+        let db = rusqlite::Connection::open(backend.task_store().path()).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER fail_reservation BEFORE INSERT ON stable_runtime_links
+             BEGIN SELECT RAISE(ABORT, 'injected reservation failure'); END;",
+        )
+        .unwrap();
+        let events = crate::EventSink::detached();
+        assert!(backend.ensure_agent_runtime(task, &events).is_err());
+        assert!(factory.adapters().is_empty());
+        db.execute_batch("DROP TRIGGER fail_reservation").unwrap();
+        backend.ensure_agent_runtime(task, &events).unwrap();
+        assert_eq!(factory.adapters().len(), 1);
+    }
+
+    #[test]
+    fn stable_admission_survives_lost_confirmation_and_disabled_opt_in() {
+        let (_server, factory, backend, task, root) = daemon_test_rig();
+        let host = backend.stable_test_root.clone();
+        let db = rusqlite::Connection::open(backend.task_store().path()).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER fail_confirmation BEFORE UPDATE ON stable_runtime_links
+             WHEN OLD.status = 'admitting' AND NEW.status = 'live'
+             BEGIN SELECT RAISE(ABORT, 'injected confirmation failure'); END;",
+        )
+        .unwrap();
+        let events = crate::EventSink::detached();
+        assert!(backend.ensure_agent_runtime(task, &events).is_err());
+        let pending = backend.task_store().stable_link(task).unwrap().unwrap();
+        assert_eq!(pending.status, "admitting");
+        assert!(factory.for_session(pending.runtime_session_id).is_some());
+        drop(backend);
+        db.execute_batch("DROP TRIGGER fail_confirmation").unwrap();
+
+        let reopen = |host| {
+            let mut next = WakuBackend::new(
+                crate::DaemonSettingsStore::open(root.join("settings.json")).unwrap(),
+                StateStore::daemon(root.join("app.db")),
+            )
+            .unwrap();
+            next.set_daemon_address("http://127.0.0.1:1".into());
+            next.stable_test_root = host;
+            let next = Arc::new(next);
+            next.install_weak_self();
+            next
+        };
+        let blocked = reopen(None);
+        let error = blocked
+            .ensure_agent_runtime(task, &events)
+            .err()
+            .expect("legacy launch blocked");
+        assert!(
+            error.to_string().contains("belongs to the stable runtime"),
+            "{error:#}"
+        );
+        drop(blocked);
+
+        let next = reopen(host);
+        let (attempt, _) = next.ensure_agent_runtime(task, &events).unwrap();
+        let live = next.task_store().stable_link(task).unwrap().unwrap();
+        assert_ne!(attempt, pending.runtime_session_id);
+        assert_eq!(live.runtime_session_id, pending.runtime_session_id);
+        assert_eq!(live.status, "live");
+        assert_eq!(factory.adapters().len(), 1);
+    }
+
+    #[test]
+    fn stable_admission_reuses_a_reservation_left_before_host_contact() {
+        let rig = rig(&["codex"]);
+        let instance = waku_runtime::ipc::Endpoint::load(&rig.runtime_root)
+            .unwrap()
+            .instance;
+        let reserved = Uuid::new_v4();
+        let store = rig.backend.task_store();
+        store
+            .reserve_stable_link(STABLE_NAMESPACE, rig.session_id, reserved, instance)
+            .unwrap();
+        assert!(
+            store
+                .reserve_stable_link(STABLE_NAMESPACE, rig.session_id, Uuid::new_v4(), instance)
+                .is_err()
+        );
+        let (_, attached, _rx) = link(&rig, Uuid::new_v4(), None);
+        assert_eq!(attached.sref().session_id, reserved);
+        assert_eq!(rig.factory.adapters().len(), 1);
     }
 
     /// The whole Stage-2C chain end to end: a cold `ensure_agent_runtime`

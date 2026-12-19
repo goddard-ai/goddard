@@ -591,6 +591,12 @@ impl WakuBackend {
                 return Ok((handle, Some(stable)));
             }
         }
+        // Opt-in controls new admissions. Losing it on restart cannot
+        // transfer a surviving task to a second, in-process provider.
+        anyhow::ensure!(
+            self.task_store.stable_link(session_id)?.is_none(),
+            "this task belongs to the stable runtime; restore its original runtime settings to reconnect before switching drivers"
+        );
         let handle = if cloud {
             driver::start_cloud(provider, options, sender)?
         } else {

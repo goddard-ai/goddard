@@ -4766,8 +4766,8 @@ pub struct StableLinkRow {
     pub generation: u64,
     /// Last host event sequence durably applied to daemon state.
     pub applied_seq: u64,
-    /// `live` | `interrupted` | `ended`, or `applying` while the daemon is
-    /// applying a replay page. Recovery of `applying` requires reconciliation.
+    /// `admitting` before launch confirmation, `live`, `interrupted`, `ended`, or
+    /// `applying` during replay. Recovery of `applying` requires reconciliation.
     pub status: String,
     pub updated_at: u64,
 }
@@ -4880,6 +4880,48 @@ impl StateStore {
             .transpose()
     }
 
+    /// Claim the task before contacting the host. A concurrent launcher must
+    /// reconcile the winner's identity instead of overwriting it.
+    pub fn reserve_stable_link(
+        &self,
+        namespace: &str,
+        session_id: Uuid,
+        runtime_session_id: Uuid,
+        runtime_instance: Uuid,
+    ) -> io::Result<StableLinkRow> {
+        let mut row =
+            StableLinkRow::admit(namespace, session_id, runtime_session_id, runtime_instance);
+        row.status = "admitting".into();
+        row.updated_at = crate::model::unix_time();
+        self.open()?
+            .execute(
+                "INSERT INTO stable_runtime_links
+                 (session_id, namespace, runtime_session_id, runtime_instance, generation, applied_seq, status, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    row.session_id.to_string(),
+                    row.namespace,
+                    row.runtime_session_id.to_string(),
+                    row.runtime_instance.to_string(),
+                    row.generation as i64,
+                    row.applied_seq as i64,
+                    row.status,
+                    row.updated_at as i64
+                ],
+            )
+            .map_err(to_io_error)?;
+        Ok(row)
+    }
+
+    /// A lost admission reply keeps the reservation until the same owner is
+    /// confirmed by inventory. Never rewind a checkpoint on reattachment.
+    pub fn confirm_stable_link(&self, row: &StableLinkRow) -> io::Result<()> {
+        if row.status != "admitting" {
+            return Err(io::Error::other("stable-runtime admission is not pending"));
+        }
+        update_stable_link(&self.open()?, row, "live", row.applied_seq)
+    }
+
     /// These transcripts belong to the daemon even before reattachment.
     pub fn stable_link_session_ids(&self) -> io::Result<HashSet<Uuid>> {
         self.with_reader(|connection| {
@@ -4914,8 +4956,8 @@ impl StateStore {
         Ok(applying)
     }
 
-    /// Upsert a link row — written when the admission lands and every time
-    /// the durable apply cursor or reported status moves.
+    /// Replace a link snapshot for fixtures. Production admission must use
+    /// `reserve_stable_link` so it cannot overwrite a surviving owner.
     pub fn stable_link_save(&self, row: &StableLinkRow) -> io::Result<()> {
         let connection = self.open()?;
         connection

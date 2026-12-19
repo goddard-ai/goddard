@@ -1,0 +1,1 @@
+- With the stable runtime enabled, restarting the daemon after a failed launch or a settings change no longer starts a second provider for the same task.

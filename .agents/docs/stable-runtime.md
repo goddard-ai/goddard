@@ -46,7 +46,9 @@ daemon/app reconciliation, watcher/updater.
   `stable_runtime_receipts` before executing them. Opt-in is
   `WAKU_STABLE_RUNTIME_ROOT`/`WAKU_STABLE_RUNTIME_PROVIDERS` (and
   `WAKU_RUNTIME_HOST_BIN` to locate the host executable); without them the
-  legacy in-process drivers own providers until stage 4.
+  legacy in-process drivers own new tasks until stage 4. A task with an
+  existing runtime link requires its original host settings to reconnect.
+  Disabling the opt-in blocks a competing legacy launch.
 
 The crate has **no `waku-*` dependencies** by design: nothing in its
 transitive inputs is product, locale, UI, daemon, or CLI code, so ordinary
@@ -221,8 +223,15 @@ checkpoints so an older save cannot overwrite an acknowledged transcript.
 
 | Durable link state | Meaning on attachment |
 | --- | --- |
+| `admitting`, cursor 0 | The task reserved a host session ID before launch. Attach if the original host lists that live owner. If absent, use the reserved ID for both session and admission command so the host can deduplicate the request. |
 | `live`, cursor N | Transcript and cursor N committed together; acknowledge N and replay later events. |
 | `applying`, cursor N | Application of events after N began but was not confirmed complete; block automatic attachment for explicit reconciliation. |
+
+The initial reservation is insert-only. A definitive admission refusal
+releases it. An ambiguous result leaves it in place. Confirmation changes
+only that reservation to `live` after any required agent provisioning.
+A different host instance, missing original grant or conflicting generation
+still blocks attachment.
 
 Before any page effect, the daemon writes the `applying` fence. After processing
 the page it commits the session snapshot and new cursor together and returns the
