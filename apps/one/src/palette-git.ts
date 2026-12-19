@@ -13,6 +13,7 @@ export function paletteGit(
   current: () => boolean,
   notify: (message: string) => void,
   refresh: (conflict: boolean) => void,
+  restoreFocus: () => void,
 ) {
   if (!client?.connected || task?.archived_at != null || task?.workspace?.kind === 'newWorktree')
     return null
@@ -141,7 +142,19 @@ export function paletteGit(
     cwd,
     commit:
       recovery === null
-        ? { client, cwd, task, base, checkout, current, notify, refresh, available, pendingCommit }
+        ? {
+            client,
+            cwd,
+            task,
+            base,
+            checkout,
+            current,
+            notify,
+            refresh,
+            available,
+            pendingCommit,
+            restoreFocus,
+          }
         : null,
     commands: pendingCommit === null ? paletteGitEntries(recovery) : [],
     run: (action: GitAction | RecoveryAction) => execute(action),
@@ -236,9 +249,15 @@ export function ambientGitCheckout(
     const terminal = terminals.find((item) => item.id === (activePane ?? terminalId))
     if (!terminal || terminal.exited) return null
     const cwd = terminal.shell.workingDirectory || terminal.cwd
-    return cwd ? { cwd, scope: JSON.stringify(['terminal', terminal.id, cwd]) } : null
+    return cwd
+      ? { cwd, pane: terminal.id, scope: JSON.stringify(['terminal', terminal.id, cwd]) }
+      : null
   }
   return project?.path
-    ? { cwd: project.path, scope: JSON.stringify(['project', project.id, project.path]) }
+    ? {
+        cwd: project.path,
+        pane: null,
+        scope: JSON.stringify(['project', project.id, project.path]),
+      }
     : null
 }

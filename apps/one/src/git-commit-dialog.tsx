@@ -5,6 +5,7 @@ import { beginGitOperation, gitPanelFor, pendingGitOperation } from './git-opera
 import {
   generationLabel,
   commitAction,
+  commitShortcut,
   loadCommitReview,
   runCommitAction,
   type CommitAction,
@@ -97,8 +98,10 @@ export function GitCommitDialog({
   const enabled = !pending && !receipt
   const changes = enabled && !!counts && (counts.has_staged || (include && counts.has_unstaged))
   function close() {
+    if (!alive.current) return
     alive.current = false
     onClose()
+    if (context.current()) context.restoreFocus()
   }
   async function submit(requested: CommitAction) {
     const action = commitAction(requested, message)
@@ -172,24 +175,13 @@ export function GitCommitDialog({
         <AlertDialog.Popup
           className={styles.card}
           onKeyDown={(event) => {
-            if (event.key === 'Escape') {
-              event.preventDefault()
-              event.stopPropagation()
-              close()
-              return
-            }
-            if (
-              !event.metaKey ||
-              event.altKey ||
-              event.shiftKey ||
-              event.ctrlKey ||
-              event.nativeEvent.isComposing
-            )
-              return
-            if (event.key !== 'Enter' && event.key.toLowerCase() !== 'g') return
+            const shortcut = commitShortcut(event, event.nativeEvent.isComposing)
+            if (!shortcut) return
             event.preventDefault()
             event.stopPropagation()
-            if (!event.repeat) void submit(event.key === 'Enter' ? 'commit' : 'generate')
+            if (event.repeat) return
+            if (shortcut === 'dismiss') close()
+            else void submit(shortcut)
           }}
         >
           <AlertDialog.Title className={styles.header}>

@@ -173,3 +173,14 @@ export function generationLabel(task: Pick<AgentSession, 'provider' | 'model'>) 
         : task.model
   return [names[task.provider], model].filter(Boolean).join(' · ')
 }
+
+export function commitShortcut(
+  event: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey'>,
+  isComposing: boolean,
+) {
+  if (isComposing || event.altKey || event.shiftKey || event.ctrlKey) return null
+  if (!event.metaKey) return event.key === 'Escape' ? 'dismiss' : null
+  if (event.key === 'Enter') return 'commit'
+  if (event.key.toLowerCase() === 'g') return 'generate'
+  return null
+}

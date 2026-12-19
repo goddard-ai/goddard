@@ -1,6 +1,7 @@
 import { test, expect } from 'bun:test'
 import type { AgentSession, GitPanelSnapshot, WakuClient } from '@waku/client'
 import {
+  commitShortcut as resolveShortcut,
   generationLabel,
   loadCommitReview,
   runCommitAction,
@@ -132,4 +133,25 @@ test('generation footer shows pinned provider tiers instead of the selected task
     'Claude Code · Claude Haiku 4.5',
   )
   expect(generationLabel({ provider: 'cursor', model: 'custom' })).toBe('Cursor CLI · custom')
+})
+
+test('commit dialog keeps multiline entry and IME composition separate from action shortcuts', () => {
+  const commitShortcut = (event: typeof enter) => resolveShortcut(event, event.isComposing)
+  const enter = {
+    key: 'Enter',
+    metaKey: false,
+    ctrlKey: false,
+    altKey: false,
+    shiftKey: false,
+    isComposing: false,
+  }
+  expect(commitShortcut(enter)).toBeNull()
+  expect(commitShortcut({ ...enter, key: 'Escape' })).toBe('dismiss')
+  expect(commitShortcut({ ...enter, key: 'Escape', isComposing: true })).toBeNull()
+  const chord = { ...enter, metaKey: true }
+  expect(commitShortcut(chord)).toBe('commit')
+  expect(commitShortcut({ ...chord, key: 'g' })).toBe('generate')
+  for (const modifier of ['shiftKey', 'altKey', 'ctrlKey', 'isComposing']) {
+    expect(commitShortcut({ ...chord, [modifier]: true })).toBeNull()
+  }
 })

@@ -1235,7 +1235,11 @@ export default function Home() {
       return paletteGit(null, connectedClient, daemonIdentity, cwd,
         () => navigation === navigationVersion.current && ambientGitRef.current === scope &&
           connectedClientRef.current === connectedClient,
-        notify, () => refreshWorkspace.current?.())
+        notify, () => refreshWorkspace.current?.(), () => {
+          if (!ambientGit.pane) return
+          setPaneFocus(ambientGit.pane)
+          setTerminalFocusRequest((current) => current + 1)
+        })
     }
     if (selectedTerminalId || standaloneDock) return null
     if (!remoteSelected)
@@ -1246,6 +1250,12 @@ export default function Home() {
         notify, (conflict) => {
           refreshWorkspace.current?.()
           if (conflict) setGitPanelOpen(true)
+        }, () => {
+          if (!viewedTask) return
+          setComposerFocus((current) => ({
+            taskId: viewedTask.id,
+            sequence: (current?.sequence ?? 0) + 1,
+          }))
         })
     if (!remoteWorkspace || !remoteRow || remoteRow.status) return null
     const { hostId, projectId, sessionId, identity } = remoteRow.target
@@ -1259,7 +1269,7 @@ export default function Home() {
       notify, (conflict) => {
         if (conflict) setGitPanelOpen(true)
         void remotes.connect(hostId).catch(() => {})
-      })
+      }, () => remoteFocus.current?.())
   }
   const remoteReplies = remoteRow && remoteWorkspace?.catalogs.repliesFor(remoteRow.target.identity)
   useEffect(() => {

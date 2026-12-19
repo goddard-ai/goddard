@@ -103,6 +103,7 @@ test('standalone Git follows the invoking split pane and invalidates selection o
   const selected = () => ambientGitCheckout('a', 'b', panes, project)
   const scope = selected()?.scope
   expect(selected()?.cwd).toBe('/live/b')
+  expect(selected()?.pane).toBe('b')
   panes[1]!.shell.workingDirectory = '/other'
   expect(selected()?.scope).not.toBe(scope)
   panes[1]!.exited = true
