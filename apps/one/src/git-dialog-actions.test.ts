@@ -1,5 +1,6 @@
 import { test, expect } from 'bun:test'
 import type { AgentSession, GitPanelSnapshot, WakuClient } from '@waku/client'
+import { sameGitTaskPrivacy } from './palette-git'
 import {
   commitShortcut as resolveShortcut,
   generationLabel,
@@ -17,7 +18,13 @@ function fixture() {
     origin_url: 'origin',
     upstream: null,
   } as unknown as GitPanelSnapshot
-  const state = { next: reviewed, active: true, lost: false, afterProbe: () => {} }
+  const state = {
+    next: reviewed,
+    active: true,
+    lost: false,
+    afterProbe: () => {},
+    afterHead: () => {},
+  }
   const calls: any[] = []
   const values = new Map<string, string>()
   const storage = {
@@ -46,6 +53,7 @@ function fixture() {
         case 'generateCommitMessage':
           return reply({ type: 'commitMessage', message: ' generated subject ' })
         case 'listCommits':
+          state.afterHead()
           return reply({ type: 'commits', entries: [{ sha: 'abc' }] })
         case 'push':
           return reply({ type: 'ack' })
@@ -101,6 +109,22 @@ test('a moved HEAD stops a reviewed commit before a request is sent', async () =
   await expect(f.run('commit')).rejects.toThrow('branch, commit, or file list changed')
   expect(f.calls.some((operation) => operation.type === 'commit')).toBe(false)
   expect(f.values.size).toBe(0)
+})
+
+test('a privacy change during preflight stops the commit before writing its message', async () => {
+  const f = fixture()
+  const initial = { id: 'task', incognito: false }
+  let current = { ...initial }
+  f.context.task = { ...f.context.task, ...initial }
+  f.context.current = () => sameGitTaskPrivacy(initial, current)
+  f.state.afterHead = () => {
+    current = { ...current, incognito: true }
+  }
+  await expect(f.run('commit', 'private message')).rejects.toThrow('changed')
+  expect(f.calls.some((operation) => operation.type === 'commit')).toBe(false)
+  expect(f.values.size).toBe(0)
+  expect(sameGitTaskPrivacy(initial, undefined)).toBe(false)
+  expect(sameGitTaskPrivacy(initial, { id: 'other', incognito: false })).toBe(false)
 })
 test('dismissing during provider lookup prevents generation on the old checkout', async () => {
   const f = fixture()

@@ -119,7 +119,7 @@ import { remoteDateGroups } from './remote-date-groups'
 import { RemoteDateRow, RemoteProjectSidebar, useRemoteRows } from './remote-sidebar'
 import type { CompactTarget } from './compact-context'
 import { dispatchComposerLand } from './landing-submission'
-import { ambientGitCheckout, paletteGit } from './palette-git'
+import { ambientGitCheckout, paletteGit, sameGitTaskPrivacy } from './palette-git'
 import { RemoteGitPanel } from './remote-git-panel'
 import { GitPanelToggle } from './git-panel-toggle'
 import { RemoteTranscript, useRemoteSelection } from './remote-transcript'
@@ -1576,11 +1576,12 @@ function DesktopWorkspace() {
         })
     }
     if (selectedTerminalId || (!fromComposer && standaloneDock)) return null
-    if (!remoteSelected)
+    if (!remoteSelected) {
+      const initialTask = viewedTask && { id: viewedTask.id, incognito: Boolean(viewedTask.incognito) }
       return paletteGit(viewedTask, connectedClient, daemonIdentity,
         allOrdinaryProjects.find((project) => project.id === viewedTask?.project_id)?.path ?? null,
         () => navigation === navigationVersion.current && connectedClientRef.current === connectedClient &&
-          selectedTaskRef.current?.id === viewedTask?.id,
+          sameGitTaskPrivacy(initialTask, selectedTaskRef.current),
         notify, (conflict) => {
           refreshWorkspace.current?.()
           if (conflict) setGitPanelOpen(true)
@@ -1591,15 +1592,24 @@ function DesktopWorkspace() {
             sequence: (current?.sequence ?? 0) + 1,
           }))
         })
+    }
     if (!remoteWorkspace || !remoteRow || remoteRow.status) return null
     const { hostId, projectId, sessionId, identity } = remoteRow.target
     const { catalogs, remotes } = remoteWorkspace
     const client = catalogs.clientFor(hostId)
     if (!client || catalogs.identityFor(hostId) !== identity) return null
     const visiting = catalogs.selection.captureVisit(hostId, sessionId, client)
+    const initialTask = { id: sessionId, incognito: Boolean(remoteRow.task.incognito) }
     return paletteGit(remoteRow.task as AgentSession, client, JSON.stringify(['remote', hostId, projectId]),
       catalogs.hosts[hostId]?.catalog?.projects.find((project) => project.id === projectId)?.path ?? null,
-      () => visiting() && catalogs.identityFor(hostId) === identity,
+      () => {
+        const catalog = catalogs.hosts[hostId]?.catalog
+        const task = catalog && 'type' in catalog
+          ? catalog.sessions.find((session) => session.id === sessionId && session.project_id === projectId)
+          : undefined
+        return visiting() && catalogs.identityFor(hostId) === identity &&
+          sameGitTaskPrivacy(initialTask, task)
+      },
       notify, (conflict) => {
         if (conflict) setGitPanelOpen(true)
         void remotes.connect(hostId).catch(() => {})

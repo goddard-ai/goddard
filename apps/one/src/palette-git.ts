@@ -6,6 +6,20 @@ import { beginGitOperation, pendingGitOperation, gitPanelFor } from './git-opera
 import { runGitSync, syncDetails, replaceSyncRecord } from './git-sync'
 
 export type PaletteGit = NonNullable<ReturnType<typeof paletteGit>>
+
+/** A dialog must not persist a commit message under an obsolete privacy state. */
+export function sameGitTaskPrivacy(
+  initial: Pick<AgentSession, 'id' | 'incognito'> | null | undefined,
+  current: Pick<AgentSession, 'id' | 'incognito'> | null | undefined,
+) {
+  return (
+    !!initial &&
+    !!current &&
+    initial.id === current.id &&
+    Boolean(initial.incognito) === Boolean(current.incognito)
+  )
+}
+
 export function paletteGit(
   task: AgentSession | null,
   client: WakuClient | null,
