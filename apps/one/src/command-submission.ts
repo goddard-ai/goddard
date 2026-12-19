@@ -7,7 +7,7 @@ import {
   type SlashCommand,
   type WakuClient,
 } from '@waku/client'
-import type { AnnotationSubmission } from './annotation-submission'
+import { prepareAnnotationSubmission, type AnnotationSubmission } from './annotation-submission'
 
 /** Resolve the same catalog-backed templates and skill references as the desktop composer. */
 export function resolveCommandSubmission(
@@ -45,6 +45,14 @@ export function resolveCommandSubmission(
   return !consumed && args ? `${expanded}\n\n${args}` : expanded
 }
 
+export function commandPresentation(text: string, annotations?: AnnotationSubmission) {
+  if (annotations) return annotations
+  const typed = text.trim()
+  return typed.startsWith('/') || typed.includes('[skill ')
+    ? prepareAnnotationSubmission([], typed)
+    : undefined
+}
+
 /** Discover only when syntax can need resolution; preserve the draft if discovery fails. */
 export async function resolveAnnotatedCommand(
   client: WakuClient,
@@ -59,10 +67,10 @@ export async function resolveAnnotatedCommand(
     .join(' ')
   if (!body.startsWith('/') && !body.includes('[skill ')) return annotations
   const commands = await discoverTaskCommands(client, task, projectRoot)
-  return {
-    ...annotations,
-    providerBody: resolveCommandSubmission(task.provider, body, commands),
-  }
+  const providerBody = resolveCommandSubmission(task.provider, body, commands)
+  if (!providerBody.trim() && !annotations.providerPrefix)
+    throw new Error('The command expanded to an empty message. The draft was kept.')
+  return { ...annotations, providerBody }
 }
 
 export async function discoverTaskCommands(

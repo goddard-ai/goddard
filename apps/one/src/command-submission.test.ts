@@ -1,7 +1,12 @@
 import { expect, test } from 'bun:test'
 import type { AgentSession, SlashCommand, WakuClient } from '@waku/client'
 import { prepareAnnotationSubmission } from './annotation-submission'
-import { resolveAnnotatedCommand, resolveCommandSubmission } from './command-submission'
+import { newTask, prepareNewTask } from './new-task'
+import {
+  commandPresentation,
+  resolveAnnotatedCommand,
+  resolveCommandSubmission,
+} from './command-submission'
 
 const command = (
   name: string,
@@ -96,4 +101,35 @@ test('discovers commands before resolving an annotated prompt and keeps its bubb
       annotation,
     ),
   ).rejects.toThrow('offline')
+})
+
+test('new tasks keep the invocation and store the expanded first turn separately', async () => {
+  expect(commandPresentation('normal /text')).toBeUndefined()
+  expect(commandPresentation('use [skill "deploy" (name: deploy)]')).toBeDefined()
+  const task = newTask('project')
+  const text = '/review changes'
+  const client = {
+    request: async (req: any) =>
+      req.type === 'getSettings'
+        ? { type: 'settings', settings: {} }
+        : {
+            type: 'workspace',
+            result: {
+              type: 'slashCommands',
+              commands: [
+                command('review', 'Project', 'Inspect $1'),
+                command('empty', 'User', '$1'),
+              ],
+            },
+          },
+  } as unknown as WakuClient
+  const resolve = (typed: string) =>
+    resolveAnnotatedCommand(client, task, '/repo', typed, [], commandPresentation(typed)!)
+  const prepared = prepareNewTask(task, text, [], await resolve(text))
+  expect(prepared.task.messages[0]).toMatchObject({
+    content: 'Inspect changes',
+    display_content: text,
+  })
+  expect(prepared.text).toBe(text)
+  await expect(resolve('/empty')).rejects.toThrow('empty message')
 })

@@ -85,7 +85,7 @@ function annotated(text: string) {
   )
 }
 
-test('remote direct and queued annotation delivery preserves separate provider and visible text', async () => {
+test('remote direct and queued command and annotation delivery preserves separate provider and visible text', async () => {
   const annotations = annotated('fix')
   const calls: any[] = []
   let working = false
@@ -93,6 +93,20 @@ test('remote direct and queued annotation delivery preserves separate provider a
     connected: true,
     async request(command: any) {
       calls.push(command)
+      if (command.type === 'getSettings') return { type: 'settings', settings: {} }
+      if (command.operation?.type === 'discoverSlashCommands') {
+        expect(command.operation.project_root).toBe('/remote')
+        return {
+          type: 'workspace',
+          result: {
+            type: 'slashCommands',
+            commands: [
+              { name: 'deploy', scope: 'Skill' },
+              { name: 'review', scope: 'Project', template: 'Inspect $1' },
+            ],
+          },
+        }
+      }
       if (command.type === 'hydrateSession')
         return { type: 'session', session: working ? { ...task, status: 'working' } : task }
       if (command.type === 'loadTaskState')
@@ -127,6 +141,18 @@ test('remote direct and queued annotation delivery preserves separate provider a
   expect(calls.find((c) => c.type === 'setDesktopQueuedPrompt').message).toMatchObject({
     content: prompt,
     display_content: annotations.bubble,
+  })
+  calls.length = 0
+  await actions.send(task, '/deploy now', [], false)
+  expect(calls.find((c) => c.type === 'setDesktopQueuedPrompt').message).toMatchObject({
+    content: '$deploy now',
+    display_content: '/deploy now',
+  })
+  working = false
+  await actions.send(task, '/review changes', [], false)
+  expect(calls.find((c) => c.type === 'promptWithConfiguration')).toMatchObject({
+    prompt: 'Inspect changes',
+    presentation: { displayContent: '/review changes' },
   })
   queue.setClient(null)
 })

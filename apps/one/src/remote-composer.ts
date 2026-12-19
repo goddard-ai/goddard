@@ -3,7 +3,7 @@ import type { AgentSession, MessageAttachment, QueuedMessage, WakuClient } from 
 import { createComposerDraftStore } from './composer-draft-store'
 import type { RemoteQueue } from './remote-follow-ups'
 import type { AnnotationSubmission } from './annotation-submission'
-import { resolveAnnotatedCommand } from './command-submission'
+import { commandPresentation, resolveAnnotatedCommand } from './command-submission'
 import { sendRemotePrompt } from './send-prompt'
 
 const stores = new WeakMap<object, ReturnType<typeof createComposerDraftStore>>()
@@ -66,6 +66,7 @@ export function remoteComposerActions(
         throw new Error('This task cannot be resumed in its current workspace.')
       if (!sameSessionRuntimeOptions(task, response.session))
         throw new Error('Task settings changed. Reload the task before sending.')
+      annotations = commandPresentation(text, annotations)
       if (annotations) {
         const session = response.session
         let root = session.workspace?.kind === 'worktree' ? session.workspace.path : undefined

@@ -5,6 +5,7 @@ import {
   type ProviderKind,
   type WakuClient,
 } from '@waku/client'
+import type { AnnotationSubmission } from './annotation-submission'
 
 export function newTask(projectId: string, provider: ProviderKind = 'codex'): AgentSession {
   const now = Math.floor(Date.now() / 1000)
@@ -41,6 +42,7 @@ export function prepareNewTask(
   draft: AgentSession,
   text: string,
   attachments: MessageAttachment[] = [],
+  annotations?: AnnotationSubmission,
 ) {
   const now = Math.floor(Date.now() / 1000)
   const turnId = crypto.randomUUID()
@@ -55,10 +57,9 @@ export function prepareNewTask(
         id: messageId,
         turn_id: turnId,
         role: 'user',
-        content: [text.trim(), attachments.map(attachmentPromptToken).join(' ')]
-          .filter(Boolean)
-          .join(' '),
-        display_content: attachments.length ? text.trim() : null,
+        content:
+          `${annotations?.providerPrefix ?? ''}${annotations?.providerBody ?? [text.trim(), attachments.map(attachmentPromptToken).join(' ')].filter(Boolean).join(' ')}`.trimEnd(),
+        display_content: annotations?.bubble ?? (attachments.length ? text.trim() : null),
         attachments,
         created_at: now,
         streaming: false,
@@ -77,7 +78,7 @@ export function prepareNewTask(
       },
     ],
   }
-  return { task: prepared, turnId, messageId, text: text.trim(), attachments }
+  return { task: prepared, turnId, messageId, text: text.trim(), attachments, annotations }
 }
 
 export async function activateNewTask(

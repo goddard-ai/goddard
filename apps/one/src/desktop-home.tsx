@@ -58,6 +58,7 @@ import { createFollowUpStore } from './follow-up-store'
 import { CheckpointAlert } from './checkpoint-alert'
 import { FollowUpList } from './follow-up-list'
 import { restoreQueuedFollowUp } from './queued-follow-up-edit'
+import { commandPresentation, resolveAnnotatedCommand } from './command-submission'
 import { activateNewTask, newTask, prepareNewTask } from './new-task'
 import { createProjectlessProject, isProjectlessPath } from './projectless'
 import { ProjectPicker } from './project-picker'
@@ -3579,22 +3580,38 @@ export default function Home() {
               if (response.type !== 'ack') throw new Error('The daemon did not acknowledge stop.')
               refreshWorkspace.current?.()
             }}
-            send={async (task, text, attachments, steer) => {
+            send={async (task, text, attachments, steer, annotations) => {
               if (!connectedClient) throw new Error('The daemon is disconnected.')
+              annotations = commandPresentation(text, annotations)
+              if (annotations) {
+                const project = projects.find((entry) => entry.id === task.project_id)
+                if (!project) throw new Error('The task project is unavailable.')
+                const root =
+                  task.workspace?.kind === 'worktree' ? task.workspace.path : project.path
+                annotations = await resolveAnnotatedCommand(
+                  connectedClient,
+                  task,
+                  root,
+                  text,
+                  attachments,
+                  annotations,
+                )
+              }
               if (draftTask?.id === task.id) {
                 let prepared = preparedDrafts.current.get(task.id)
                 if (
                   prepared &&
                   (prepared.task.id !== task.id ||
                     prepared.text !== text.trim() ||
-                    JSON.stringify(prepared.attachments) !== JSON.stringify(attachments))
+                    JSON.stringify(prepared.attachments) !== JSON.stringify(attachments) ||
+                    JSON.stringify(prepared.annotations) !== JSON.stringify(annotations))
                 )
                   throw new Error(
                     'The task has already been started with another message; open it to continue.',
                   )
                 if (!prepared) {
                   prepared = {
-                    ...prepareNewTask(task, text, attachments),
+                    ...prepareNewTask(task, text, attachments, annotations),
                     saved: false,
                     uncertain: false,
                   }
@@ -3620,6 +3637,7 @@ export default function Home() {
                     undefined,
                     prepared,
                     attachments,
+                    annotations,
                   )
                 } catch (cause) {
                   if (cause instanceof PromptDeliveryUncertainError) {
@@ -3643,8 +3661,9 @@ export default function Home() {
               if (
                 ['connecting', 'working', 'waiting', 'background'].includes(current.session.status)
               ) {
-                if (steer) await followUps$.enqueueSteer(current.session, text, attachments)
-                else await followUps$.enqueue(current.session, text, attachments)
+                if (steer)
+                  await followUps$.enqueueSteer(current.session, text, attachments, annotations)
+                else await followUps$.enqueue(current.session, text, attachments, annotations)
                 return
               }
               await sendPrompt(
@@ -3658,6 +3677,7 @@ export default function Home() {
                 undefined,
                 undefined,
                 attachments,
+                annotations,
               )
               refreshWorkspace.current?.()
               if (selectedTaskRef.current?.id === task.id) void transcript$.retry(connectedClient)
