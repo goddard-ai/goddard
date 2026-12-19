@@ -4,10 +4,12 @@ import { ReviewFiles } from './review-files'
 import {
   readWorkspaceReview,
   readLatestReviewTurn,
+  readSelectedFileReview,
   sameReviewSource,
   splitReviewPatch,
   type LastTurnReviewSource,
   type ReviewFile,
+  type ReviewTarget,
   type WorkspaceReviewSource,
 } from './workspace-review-data'
 import styles from './workspace-review.style'
@@ -16,22 +18,26 @@ export function WorkspaceReview({
   client,
   cwd,
   taskId,
+  target,
   revision,
   onClose,
 }: {
   client: WakuClient
   cwd: string
   taskId: string
+  target?: ReviewTarget | null
   revision: number
   onClose: () => void
 }) {
-  const [source, setSource] = useState<WorkspaceReviewSource>('uncommitted')
+  const [source, setSource] = useState<WorkspaceReviewSource>(() => target?.source ?? 'uncommitted')
+  const [routeTarget, setRouteTarget] = useState(target)
   const [data, setData] = useState<{
     client: WakuClient
     cwd: string
     source: WorkspaceReviewSource
     files: ReviewFile[]
     completeContext: boolean
+    notice?: string
   } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
@@ -67,8 +73,27 @@ export function WorkspaceReview({
           setData({ client, cwd, source, files, completeContext: response.completeContext })
         }
       } catch (cause) {
-        if (active)
-          setError(cause instanceof Error ? cause.message : 'Could not load review changes.')
+        if (!active) return
+        const reason = cause instanceof Error ? cause.message : 'Could not load review changes.'
+        if (routeTarget && source === routeTarget.source) {
+          try {
+            const data = await readSelectedFileReview(client, cwd, routeTarget)
+            if (active)
+              setData({
+                client,
+                cwd,
+                source,
+                files: [{ label: routeTarget.path, patch: data.patch }],
+                completeContext: data.completeContext,
+                notice: `Full review unavailable: ${reason} Showing the selected file only.`,
+              })
+          } catch (fallback) {
+            if (active)
+              setError(
+                `${reason} ${fallback instanceof Error ? fallback.message : 'Could not load the selected file diff.'}`,
+              )
+          }
+        } else setError(reason)
       } finally {
         if (active) setLoading(false)
       }
@@ -76,7 +101,7 @@ export function WorkspaceReview({
     return () => {
       active = false
     }
-  }, [client, cwd, source, revision])
+  }, [client, cwd, source, revision, routeTarget])
   const current =
     data && data.client === client && data.cwd === cwd && sameReviewSource(data.source, source)
       ? data
@@ -93,6 +118,7 @@ export function WorkspaceReview({
             value={sourceValue}
             onChange={(event) => {
               const value = event.target.value
+              if (value !== routeTarget?.source) setRouteTarget(null)
               if (value === 'lastTurn') {
                 if (lastTurn) setSource(lastTurn)
               } else if (value !== 'pinnedTurn') setSource(value as WorkspaceReviewSource)
@@ -128,7 +154,14 @@ export function WorkspaceReview({
       {current && !current.completeContext && (
         <p className={styles.notice}>Some unchanged context is unavailable.</p>
       )}
-      {current && <ReviewFiles key={JSON.stringify(source)} files={current.files} />}
+      {current?.notice && <p role="status">{current.notice}</p>}
+      {current && (
+        <ReviewFiles
+          key={JSON.stringify(source)}
+          files={current.files}
+          initialPath={source === routeTarget?.source ? routeTarget.path : null}
+        />
+      )}
     </section>
   )
 }

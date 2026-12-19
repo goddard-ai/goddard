@@ -3,6 +3,29 @@ import type { AgentSession, ReviewDiffData, ReviewDiffSource, WakuClient } from 
 export type WorkspaceReviewSource = Exclude<ReviewDiffSource, 'commit'>
 export type LastTurnReviewSource = Extract<ReviewDiffSource, { lastTurn: unknown }>
 export type ReviewFile = { label: string; patch: string }
+export type ReviewTarget = { source: 'staged' | 'unstaged'; path: string }
+
+export function reviewTarget(path: string, staged: boolean): ReviewTarget {
+  return { source: staged ? 'staged' : 'unstaged', path }
+}
+
+export async function readSelectedFileReview(
+  client: WakuClient,
+  cwd: string,
+  target: ReviewTarget,
+): Promise<ReviewDiffData> {
+  const response = await client.request({
+    type: 'workspace',
+    operation: { type: 'fileDiff', cwd, path: target.path, staged: target.source === 'staged' },
+  })
+  if (
+    response.type !== 'workspace' ||
+    response.result.type !== 'reviewDiff' ||
+    response.result.data.source !== target.source
+  )
+    throw new Error('Could not load the selected file diff.')
+  return response.result.data
+}
 
 export function latestReviewTurn(task: AgentSession): LastTurnReviewSource | null {
   for (let index = task.turns.length - 1; index >= 0; index--) {

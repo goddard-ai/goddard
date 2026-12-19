@@ -8,6 +8,7 @@ import {
   reconcileReviewDirectories,
   reviewDirectories,
   reviewTreeRows,
+  selectReviewFile,
   type ReviewTreeRow,
 } from './review-tree'
 import type { ReviewFile } from './workspace-review-data'
@@ -15,11 +16,19 @@ import styles from './review-files.style'
 
 const ReviewTreeButton = createButton(() => styles.row)
 
-export function ReviewFiles({ files }: { files: readonly ReviewFile[] }) {
+export function ReviewFiles({
+  files,
+  initialPath,
+}: {
+  files: readonly ReviewFile[]
+  initialPath?: string | null
+}) {
   const directories = useMemo(() => reviewDirectories(files), [files])
   const previousDirectories = useRef(directories)
   const [expanded, setExpanded] = useState(() => new Set(directories))
-  const [selected, setSelected] = useState<string | null>(() => files[0]?.label ?? null)
+  const [selected, setSelected] = useState<string | null>(() =>
+    selectReviewFile(files, initialPath),
+  )
   const [filter, setFilter] = useState('')
   const list = useRef<VirtualListHandle>(null)
   const pendingFocus = useRef<string | null>(null)
@@ -29,9 +38,7 @@ export function ReviewFiles({ files }: { files: readonly ReviewFile[] }) {
     previousDirectories.current = directories
   }, [directories])
   useEffect(() => {
-    setSelected((current) =>
-      files.some((file) => file.label === current) ? current : (files[0]?.label ?? null),
-    )
+    setSelected((current) => selectReviewFile(files, current))
   }, [files])
   const selectedIndex = files.findIndex((file) => file.label === selected)
   const file = files[selectedIndex < 0 ? 0 : selectedIndex]
@@ -89,6 +96,9 @@ export function ReviewFiles({ files }: { files: readonly ReviewFile[] }) {
         {file && <GitFileDiff key={file.label} path={file.label} patch={file.patch} />}
       </div>
       <div className={styles.tree}>
+        {initialPath && !files.some((item) => item.label === initialPath) && (
+          <p role="status">The selected file is no longer in this review.</p>
+        )}
         <Input
           className={styles.filter}
           aria-label="Filter files"

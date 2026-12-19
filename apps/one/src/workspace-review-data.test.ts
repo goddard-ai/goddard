@@ -4,10 +4,45 @@ import {
   latestReviewTurn,
   readLatestReviewTurn,
   readCommitReview,
+  readSelectedFileReview,
+  reviewTarget,
   readWorkspaceReview,
   sameReviewSource,
   splitReviewPatch,
 } from './workspace-review-data'
+
+test('selected file fallback preserves staged or unstaged scope', async () => {
+  const calls: unknown[] = []
+  const client = {
+    request: async (request: any) => {
+      calls.push(request)
+      return {
+        type: 'workspace',
+        result: {
+          type: 'reviewDiff',
+          data: {
+            source: request.operation.staged ? 'staged' : 'unstaged',
+            patch: 'patch',
+            numstat: '',
+            completeContext: true,
+          },
+        },
+      }
+    },
+  } as unknown as WakuClient
+  await readSelectedFileReview(client, '/repo', reviewTarget('src/a.ts', true))
+  await readSelectedFileReview(client, '/repo', reviewTarget('src/a.ts', false))
+  expect(calls).toEqual([
+    {
+      type: 'workspace',
+      operation: { type: 'fileDiff', cwd: '/repo', path: 'src/a.ts', staged: true },
+    },
+    {
+      type: 'workspace',
+      operation: { type: 'fileDiff', cwd: '/repo', path: 'src/a.ts', staged: false },
+    },
+  ])
+})
 
 test('loads a pinned commit diff from its checkout and rejects other review responses', async () => {
   const calls: unknown[] = []

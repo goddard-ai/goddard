@@ -4,6 +4,13 @@ export type ReviewTreeRow =
   | { kind: 'directory'; key: string; path: string; name: string; depth: number; expanded: boolean }
   | { kind: 'file'; key: string; index: number; name: string; depth: number }
 
+export function selectReviewFile(
+  files: readonly ReviewFile[],
+  path: string | null | undefined,
+): string | null {
+  return files.find((file) => file.label === path)?.label ?? files[0]?.label ?? null
+}
+
 export function reviewDirectories(files: readonly ReviewFile[]): Set<string> {
   const result = new Set<string>()
   for (const file of files) {

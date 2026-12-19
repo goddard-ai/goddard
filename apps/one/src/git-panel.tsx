@@ -3,7 +3,6 @@ import { AlertDialog, ContextMenu, TextArea } from 'one/ui'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import styles from './git-panel.style'
 import { GitHistory } from './git-history'
-import { GitFileDiff } from './git-file-diff'
 import { GitBranchPicker } from './git-branch-picker'
 import { GitLanding } from './git-landing'
 import { readCommitHead, readCommitIntent, saveCommitIntent } from './git-commit-journal'
@@ -12,6 +11,7 @@ import { GitFilePreview } from './git-file-preview'
 import type { GitFileTarget } from './git-file-content'
 import { subscribeWorkspaceInvalidation } from './workspace-invalidation'
 import { WorkspaceReview } from './workspace-review'
+import { reviewTarget, type ReviewTarget } from './workspace-review-data'
 
 type Snapshot = Extract<Awaited<ReturnType<WakuClient['request']>>, { type: 'workspace' }>['result']
 type GitSnapshot = Extract<Snapshot, { type: 'gitPanel' }>['snapshot']
@@ -43,11 +43,6 @@ export function GitPanel({
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
-  const [selection, setSelection] = useState<{
-    path: string
-    staged: boolean
-  } | null>(null)
-  const [patch, setPatch] = useState<string | null>(null)
   const [revision, setRevision] = useState(0)
   useEffect(
     () => subscribeWorkspaceInvalidation(client, task.id, () => setRevision((value) => value + 1)),
@@ -87,10 +82,10 @@ export function GitPanel({
   const [confirmAll, setConfirmAll] = useState(false)
   const [discardTarget, setDiscardTarget] = useState<GitDiscardTarget | null>(null)
   const [fileTarget, setFileTarget] = useState<GitFileTarget | null>(null)
-  const [reviewOpen, setReviewOpen] = useState(false)
+  const [reviewOpen, setReviewOpen] = useState<{ target: ReviewTarget | null } | null>(null)
   useEffect(() => {
     if (!openFile) return
-    setReviewOpen(false)
+    setReviewOpen(null)
     setFileTarget(openFile.target)
     onFileOpenConsumed?.()
   }, [openFile?.id])
@@ -349,7 +344,6 @@ export function GitPanel({
       localStorage.removeItem(commitKey)
       setCommitIntent(null)
       setMessage('')
-      setSelection(null)
     } catch (cause) {
       if (attempted) setUncertain(true)
       setActionError(cause instanceof Error ? cause.message : 'Could not confirm the commit.')
@@ -388,17 +382,11 @@ export function GitPanel({
           throw new Error('Could not load Git status.')
         const next = response.result.snapshot
         setSnapshot(next)
-        setSelection((current) => {
-          if (!current || !next) return null
-          const files = current.staged ? next.staged : next.unstaged
-          return files.some((file) => file.path === current.path) ? current : null
-        })
         setLoading(false)
       })
       .catch((cause) => {
         if (active) {
           setSnapshot(null)
-          setSelection(null)
           setError(cause instanceof Error ? cause.message : 'Could not load Git status.')
           setLoading(false)
         }
@@ -440,7 +428,6 @@ export function GitPanel({
       })
       if (response.type !== 'workspace' || response.result.type !== 'ack')
         throw new Error('Could not update staging.')
-      setSelection(null)
     } catch (cause) {
       setActionError(cause instanceof Error ? cause.message : 'Could not update staging.')
     } finally {
@@ -459,7 +446,6 @@ export function GitPanel({
     setDiscardTarget(null)
     try {
       await discardGitFile(client, cwd, base, target, () => mounted.current && client.connected)
-      setSelection(null)
       onWorkspaceChanged()
     } catch (cause) {
       setActionError(cause instanceof Error ? cause.message : 'Could not discard changes.')
@@ -483,7 +469,6 @@ export function GitPanel({
       })
       if (response.type !== 'workspace' || response.result.type !== 'ack')
         throw new Error('The daemon did not confirm the ignore rule.')
-      setSelection(null)
       onWorkspaceChanged()
     } catch (cause) {
       setActionError(
@@ -496,30 +481,6 @@ export function GitPanel({
     }
   }
 
-  useEffect(() => {
-    if (!selection) return
-    let active = true
-    setPatch(null)
-    setError(null)
-    void client
-      .request({
-        type: 'workspace',
-        operation: { type: 'fileDiff', cwd, ...selection },
-      })
-      .then((response) => {
-        if (!active) return
-        if (response.type !== 'workspace' || response.result.type !== 'reviewDiff')
-          throw new Error('Could not load diff.')
-        setPatch(response.result.data.patch)
-      })
-      .catch((cause) => {
-        if (active) setError(cause instanceof Error ? cause.message : 'Could not load diff.')
-      })
-    return () => {
-      active = false
-    }
-  }, [client, cwd, selection, revision])
-
   if (reviewOpen)
     return (
       <aside aria-label="Git" className={styles.reviewPanel}>
@@ -527,8 +488,9 @@ export function GitPanel({
           client={client}
           cwd={cwd}
           taskId={task.id}
+          target={reviewOpen.target}
           revision={revision}
-          onClose={() => setReviewOpen(false)}
+          onClose={() => setReviewOpen(null)}
         />
       </aside>
     )
@@ -556,7 +518,7 @@ export function GitPanel({
     <aside aria-label="Git" className={styles.panel}>
       <div className={styles.header}>
         <strong>{snapshot?.branch ?? 'Git'}</strong>
-        <button type="button" onClick={() => setReviewOpen(true)}>
+        <button type="button" onClick={() => setReviewOpen({ target: null })}>
           Review
         </button>
         <button
@@ -741,7 +703,7 @@ export function GitPanel({
                     <button
                       className={styles.row}
                       type="button"
-                      onClick={() => setSelection({ path: file.path, staged })}
+                      onClick={() => setReviewOpen({ target: reviewTarget(file.path, staged) })}
                     >
                       <span>{file.status}</span>
                       <span>{file.path}</span>
@@ -757,7 +719,7 @@ export function GitPanel({
                   <ContextMenu.Popup className={styles.fileMenu}>
                     <ContextMenu.Item
                       className={styles.fileMenuItem}
-                      onClick={() => setSelection({ path: file.path, staged })}
+                      onClick={() => setReviewOpen({ target: reviewTarget(file.path, staged) })}
                     >
                       Open changes
                     </ContextMenu.Item>
@@ -906,20 +868,6 @@ export function GitPanel({
             </div>
           )}
         </div>
-      )}
-      {selection && (
-        <section>
-          <h3>{selection.path}</h3>
-          {patch === null ? (
-            !error && <p role="status">Loading diff…</p>
-          ) : (
-            <GitFileDiff
-              key={`${selection.path}:${selection.staged}`}
-              path={selection.path}
-              patch={patch}
-            />
-          )}
-        </section>
       )}
       <AlertDialog.Root
         open={discardTarget !== null}
