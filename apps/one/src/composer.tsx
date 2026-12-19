@@ -1,7 +1,8 @@
 import { prepareAnnotationSubmission, type AnnotationSubmission } from './annotation-submission'
 import styles from './composer.style'
 import type { AgentSession, MessageAttachment, WakuClient } from '@waku/client'
-import { consumeCompact, type CompactTarget } from './compact-context'
+import { useCommandPicker } from './composer-command-picker'
+import { compactContext, consumeCompact, hasCompactPath, type CompactTarget } from './compact-context'
 import { consumeLandSubmission } from './landing-submission'
 import { TextArea } from 'one/ui'
 import { useSnapshot } from 'onyxia/valtio'
@@ -83,6 +84,40 @@ export function Composer({
     task.status === 'working' ||
     task.status === 'waiting' ||
     task.status === 'background'
+  const picker = useCommandPicker(
+    editable &&
+      !uncertain &&
+      !sending &&
+      !picking &&
+      client?.connected &&
+      compact?.client === client &&
+      compact.task.id === task.id
+      ? compact
+      : null,
+    input,
+    slot?.draft.text ?? '',
+    (command, replacement) => {
+      if (!slot || store.drafts[draftTarget.id]?.version !== slot.version || !client || !compact)
+        return
+      const land = replacement.text.trim() === '/land'
+      const shrink = replacement.text.trim() === '/compact' && hasCompactPath([command])
+      store.edit(draftTarget, land || shrink ? '' : replacement.text)
+      void store.save(draftTarget).catch(() => {})
+      if (land) onLand(task, client)
+      else if (shrink) {
+        void compactContext(compact).catch((cause) => {
+          if (compact.current())
+            setSendError(cause instanceof Error ? cause.message : 'Could not compact context.')
+        })
+      } else {
+        setTimeout(() => {
+          const field = input.current as HTMLTextAreaElement | null
+          if (field && field.value === replacement.text)
+            field.setSelectionRange(replacement.cursor, replacement.cursor)
+        }, 0)
+      }
+    },
+  )
   async function stopCurrent() {
     if (!client?.connected || stopPending.current) return
     stopPending.current = true
@@ -234,6 +269,7 @@ export function Composer({
   }
   return (
     <div className={styles.root}>
+      {picker.popup}
       <div className={styles.surface}>
         {rich && slot && (
           <div className={styles.annotationChip}>
@@ -318,6 +354,9 @@ export function Composer({
         <TextArea
           ref={input}
           aria-label="Message"
+          onFocus={picker.onFocus}
+          onBlur={picker.onBlur}
+          onSelect={picker.trackCursor}
           value={slot?.draft.text ?? ''}
           readOnly={!editable}
           placeholder="Message…"
@@ -334,6 +373,7 @@ export function Composer({
             attachPasted((current) => importPastedFiles(current, files))
           }}
           onKeyDown={(event) => {
+            if (picker.handleKey(event)) return
             if (
               event.key !== 'Enter' ||
               event.shiftKey ||

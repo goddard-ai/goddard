@@ -1,3 +1,4 @@
+import { mergeCommands } from './composer-commands'
 import {
   attachmentPromptToken,
   type AgentSession,
@@ -82,5 +83,5 @@ export async function discoverTaskCommands(
   })
   if (result.type !== 'workspace' || result.result.type !== 'slashCommands')
     throw new Error('Could not load commands for this task. The draft was kept.')
-  return result.result.commands
+  return mergeCommands(result.result.commands, task.available_commands)
 }

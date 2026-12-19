@@ -64,6 +64,7 @@ export default {
     },
   }),
   root: css({
+    position: 'relative',
     width: '100%',
     maxWidth: '800px',
     marginInline: 'auto',
