@@ -172,3 +172,130 @@ func TestStableCheckpointRollsBackAndFencesReplacement(t *testing.T) {
 		t.Fatalf("failed projection did not retain fence: %+v %v", current, err)
 	}
 }
+
+func TestStableReplacedOwnerCannotCommitOrRestart(t *testing.T) {
+	ctx := context.Background()
+	db, conn, live := persistedTasks(t, persistedTask)
+	skeleton, err := live.Get(persistedTask)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, cols, base, err := loadSessionForUpdate(ctx, conn, skeleton)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := StableLink{SessionID: persistedTask, Namespace: "goddard", RuntimeSessionID: "00000000-0000-4000-8000-000000000004", RuntimeInstance: "00000000-0000-4000-8000-000000000005", Generation: 1, Status: "live", UpdatedAt: 1}
+	if err := SaveStableLink(ctx, conn, old); err != nil {
+		t.Fatal(err)
+	}
+	applying, err := BeginStableCheckpoint(ctx, conn, old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement := old
+	replacement.RuntimeSessionID = "00000000-0000-4000-8000-000000000006"
+	replacement.RuntimeInstance = "00000000-0000-4000-8000-000000000007"
+	if err := SaveStableLink(ctx, conn, replacement); err != nil {
+		t.Fatal(err)
+	}
+	var messages []json.RawMessage
+	if err := json.Unmarshal(session["messages"], &messages); err != nil || len(messages) != 2 {
+		t.Fatalf("original messages: %v", err)
+	}
+	original := string(session["messages"])
+	messages = append(messages, json.RawMessage(`{"id":"00000000-0000-4000-8000-000000000008","role":"assistant","content":"obsolete projection","created_at":5,"streaming":false}`))
+	session["messages"], _ = json.Marshal(messages)
+	stale, err := PrepareExistingSessionWrite(cols, session, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CommitStableCheckpoint(ctx, conn, applying, 3, stale); err == nil || !strings.Contains(err.Error(), "owner or cursor changed") {
+		t.Fatalf("obsolete commit: %v", err)
+	}
+	if _, err := BeginStableCheckpoint(ctx, conn, old); err == nil || !strings.Contains(err.Error(), "owner or cursor changed") {
+		t.Fatalf("obsolete restart: %v", err)
+	}
+	reopened := persistedCatalog(t, db)
+	stored, err := reopened.StableLinkForSession(ctx, persistedTask)
+	if err != nil || stored == nil || *stored != replacement {
+		t.Fatalf("stored owner %+v: %v", stored, err)
+	}
+	restored, err := reopened.Hydrate(ctx, persistedTask)
+	if err != nil || string(restored["messages"]) != original {
+		t.Fatalf("restored messages %s: %v", restored["messages"], err)
+	}
+}
+
+func TestStableRetiredProofBeforeSwitch(t *testing.T) {
+	ctx := context.Background()
+	_, conn, live := persistedTasks(t, persistedTask)
+	before, cols, err := live.BeginSessionUpdate(ctx, persistedTask)
+	if err != nil {
+		t.Fatal(err)
+	}
+	change, err := PrepareProviderSwitch(before, cols, ProviderSwitch{
+		Source: "codex", Messages: 2, Configuration: json.RawMessage(`{"provider":"claude","options":{"mode":"ask","model":"new"}}`),
+		Handoff: "earlier history", NoticeID: "00000000-0000-4000-8000-000000000019", NoticeText: func(from, to string, restarted bool) string { return from + " to " + to }, Now: 10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := StableLink{SessionID: persistedTask, RuntimeSessionID: persistedPeer, RuntimeInstance: "00000000-0000-4000-8000-000000000003", Namespace: "test", Generation: 1, AppliedSeq: 7, Status: "live"}
+	if err := SaveStableLink(ctx, conn, row); err != nil {
+		t.Fatal(err)
+	}
+	submission := StableSubmission{MessageID: "00000000-0000-4000-8000-000000000005", ProductTurnID: "00000000-0000-4000-8000-000000000006", DeliveryID: "00000000-0000-4000-8000-000000000007", RuntimeTurnID: "00000000-0000-4000-8000-000000000008", PermitCommandID: "00000000-0000-4000-8000-000000000009", SubmitCommandID: "00000000-0000-4000-8000-000000000010"}
+	if err := insertStableSubmissionIntent(ctx, conn, row, submission); err != nil {
+		t.Fatal(err)
+	}
+	receipt := runtimeipc.CommandReceipt{CommandID: submission.SubmitCommandID, Disposition: json.RawMessage(`{"state":"terminal","outcome":{"kind":"completed"},"eventSequence":7}`)}
+	if err := recordStableSubmissionReceipt(ctx, conn, row.SessionID, submission.SubmitCommandID, receipt); err != nil {
+		t.Fatal(err)
+	}
+	const stop = "00000000-0000-4000-8000-000000000020"
+	if err := insertSwitchStop(ctx, conn, row, stop); err != nil {
+		t.Fatal(err)
+	}
+	if err := retireStableCheckpoint(ctx, conn, row, stop); err != nil {
+		t.Fatal(err)
+	}
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := conn.ExecContext(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	blocked := func(reason string) {
+		t.Helper()
+		if err := live.CommitProviderSwitch(ctx, change); err == nil || !strings.Contains(err.Error(), reason) {
+			t.Fatalf("want %q, got %v", reason, err)
+		}
+	}
+	const pending = "runtime work requires reconciliation"
+	// Keep the actual retirement record for the positive case. Simulate a
+	// database that predates retirement records before varying its fields.
+	exec("ALTER TABLE go_stable_retired_checkpoints RENAME TO saved_checkpoints")
+	blocked(pending)
+	exec("ALTER TABLE saved_checkpoints RENAME TO go_stable_retired_checkpoints")
+	exec("UPDATE go_stable_retired_checkpoints SET applied_seq=6")
+	blocked(pending)
+	exec("UPDATE go_stable_retired_checkpoints SET applied_seq=7,generation=2")
+	blocked(pending)
+	exec("UPDATE go_stable_retired_checkpoints SET generation=1")
+	if err := ensureSwitchCanRetireIntents(ctx, conn, row.SessionID, nil); err != nil {
+		t.Fatalf("matching generation and sequence should settle the receipt: %v", err)
+	}
+	exec("INSERT INTO go_stable_switch_stops(task_id,command_id,runtime_instance,runtime_session_id,generation) VALUES (?,?,?,?,1)", persistedTask, stop, row.RuntimeInstance, row.RuntimeSessionID)
+	blocked("provider stop requires reconciliation")
+	exec("DELETE FROM go_stable_switch_stops")
+	var terminal string
+	if err := conn.QueryRowContext(ctx, "SELECT receipt_json FROM go_stable_submission_intents").Scan(&terminal); err != nil {
+		t.Fatal(err)
+	}
+	exec(`UPDATE go_stable_submission_intents SET receipt_json=json_set(receipt_json,'$.disposition',json('{"state":"providerAccepted"}'))`)
+	blocked(pending)
+	exec("UPDATE go_stable_submission_intents SET receipt_json=?", terminal)
+	if err := live.CommitProviderSwitch(ctx, change); err != nil {
+		t.Fatalf("matching retired checkpoint: %v", err)
+	}
+}
