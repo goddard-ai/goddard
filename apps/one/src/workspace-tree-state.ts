@@ -1,8 +1,10 @@
-type TreeState = { visible: boolean; expanded: readonly string[] }
+import { fittedTreeWidth, TREE_DEFAULT_WIDTH } from './workspace-tree-width'
+
+type TreeState = { visible: boolean; expanded: readonly string[]; width: number }
 
 /** Keep each task's tree independent while its panel is unmounted. */
 export function createWorkspaceTreeState() {
-  let state: TreeState = { visible: false, expanded: [] }
+  let state: TreeState = { visible: false, expanded: [], width: TREE_DEFAULT_WIDTH }
   let revealed: string | null = null
   const listeners = new Set<() => void>()
   function update(next: TreeState) {
@@ -17,6 +19,10 @@ export function createWorkspaceTreeState() {
     },
     setVisible(visible: boolean) {
       if (visible !== state.visible) update({ ...state, visible })
+    },
+    setWidth(width: number) {
+      const next = fittedTreeWidth(0, width)
+      if (next !== state.width) update({ ...state, width: next })
     },
     toggle(path: string) {
       const expanded = state.expanded.includes(path)

@@ -1,6 +1,6 @@
 import type { WakuClient } from '@waku/client'
 import { TextArea } from 'one/ui'
-import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createGitFileEditor } from './git-file-editor-store'
 import type { GitFileTarget } from './git-file-content'
 import { filePositionOffset } from './file-position'
@@ -73,6 +73,17 @@ export function GitFilePreview({
     )
   }, [tree, cwd, repository, target.path, target.root])
   const input = useRef<HTMLTextAreaElement | null>(null)
+  const body = useRef<HTMLDivElement | null>(null)
+  const [panelWidth, setPanelWidth] = useState(0)
+  useEffect(() => {
+    const element = body.current
+    if (!element) return
+    const measure = () => setPanelWidth(element.getBoundingClientRect().width)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
   const appliedPosition = useRef<string | null>(null)
   useEffect(() => {
     editor.setClient(client)
@@ -104,7 +115,7 @@ export function GitFilePreview({
   const dirty = state.base !== null && state.text !== state.base
   return (
     <section className={styles.panel} aria-label="File preview">
-      <div className={styles.body}>
+      <div ref={body} className={styles.body}>
         <div className={styles.editor}>
           <header className={styles.header}>
             <strong className={styles.title}>
@@ -207,6 +218,7 @@ export function GitFilePreview({
             target={target}
             tree={tree}
             workspaceRevision={workspaceRevision}
+            panelWidth={panelWidth}
             onOpen={onOpen}
           />
         )}

@@ -1,11 +1,12 @@
 import type { WakuClient, WorkingTreeEntry } from '@waku/client'
 import { createButton } from 'onyxia/pandacss'
 import { VirtualList } from 'one/ui'
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { fileFinderTarget, isWindowsWorkspacePath } from './file-finder-search'
 import type { GitFileTarget } from './git-file-content'
 import { readWorkspaceTree } from './workspace-tree-data'
 import type { WorkspaceTreeState } from './workspace-tree-state'
+import { fittedTreeWidth, TREE_MIN_WIDTH, treeWidthLimit } from './workspace-tree-width'
 import styles from './workspace-tree.style'
 
 const TreeRow = createButton(() => styles.row)
@@ -17,6 +18,7 @@ export function WorkspaceTree({
   target,
   tree,
   workspaceRevision,
+  panelWidth,
   onOpen,
 }: {
   client: WakuClient
@@ -25,9 +27,16 @@ export function WorkspaceTree({
   target: GitFileTarget
   tree: WorkspaceTreeState
   workspaceRevision: number
+  panelWidth: number
   onOpen: (target: GitFileTarget) => void
 }) {
-  const { expanded } = useSyncExternalStore(tree.subscribe, tree.getSnapshot, tree.getSnapshot)
+  const { expanded, width } = useSyncExternalStore(
+    tree.subscribe,
+    tree.getSnapshot,
+    tree.getSnapshot,
+  )
+  const displayedWidth = fittedTreeWidth(panelWidth, width)
+  const drag = useRef<{ pointerId: number; x: number; width: number } | null>(null)
   const [entries, setEntries] = useState<WorkingTreeEntry[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -112,7 +121,52 @@ export function WorkspaceTree({
     )
   }
   return (
-    <aside className={styles.panel} aria-label="Project files">
+    <aside
+      className={styles.panel}
+      style={{ width: `${displayedWidth}px` }}
+      aria-label="Project files"
+    >
+      <div
+        className={styles.resize}
+        role="separator"
+        tabIndex={0}
+        aria-label="Resize file tree"
+        aria-orientation="vertical"
+        aria-valuemin={TREE_MIN_WIDTH}
+        aria-valuemax={treeWidthLimit(panelWidth)}
+        aria-valuenow={displayedWidth}
+        onPointerDown={(event) => {
+          if (event.button !== 0) return
+          event.preventDefault()
+          drag.current = { pointerId: event.pointerId, x: event.clientX, width: displayedWidth }
+          event.currentTarget.setPointerCapture(event.pointerId)
+        }}
+        onPointerMove={(event) => {
+          const current = drag.current
+          if (current?.pointerId === event.pointerId)
+            tree.setWidth(fittedTreeWidth(panelWidth, current.width - (event.clientX - current.x)))
+        }}
+        onPointerUp={(event) => {
+          if (drag.current?.pointerId === event.pointerId) drag.current = null
+        }}
+        onPointerCancel={(event) => {
+          if (drag.current?.pointerId === event.pointerId) drag.current = null
+        }}
+        onLostPointerCapture={() => {
+          drag.current = null
+        }}
+        onKeyDown={(event) => {
+          let next: number
+          if (event.key === 'ArrowLeft') next = displayedWidth + 10
+          else if (event.key === 'ArrowRight') next = displayedWidth - 10
+          else if (event.key === 'Home') next = TREE_MIN_WIDTH
+          else if (event.key === 'End') next = treeWidthLimit(panelWidth)
+          else return
+          event.preventDefault()
+          event.stopPropagation()
+          tree.setWidth(fittedTreeWidth(panelWidth, next))
+        }}
+      />
       <div className={styles.header}>
         <svg
           width="13"

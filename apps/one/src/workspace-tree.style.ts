@@ -2,13 +2,24 @@ import { css } from '../styled-system/css/index.mjs'
 
 export default {
   panel: css({
-    width: '184px',
-    minWidth: '120px',
+    position: 'relative',
+    minWidth: '140px',
     height: '100%',
     flexShrink: 0,
     display: 'flex',
     flexDirection: 'column',
     borderLeft: '1px solid var(--hairline)',
+  }),
+  resize: css({
+    position: 'absolute',
+    top: 0,
+    left: '-5px',
+    width: '10px',
+    height: '100%',
+    cursor: 'col-resize',
+    touchAction: 'none',
+    zIndex: 1,
+    _focusVisible: { outline: '2px solid var(--accent)' },
   }),
   header: css({
     height: '42px',

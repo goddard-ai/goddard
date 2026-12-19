@@ -8,13 +8,24 @@ test('tree state survives remounts but stays separate for each task and workspac
   expect(workspaceTreeState('daemon-a', 'task-a', '/project').getSnapshot()).toEqual({
     visible: true,
     expanded: ['/project/src'],
+    width: 184,
   })
   for (const other of [
     workspaceTreeState('daemon-a', 'task-b', '/project'),
     workspaceTreeState('daemon-a', 'task-a', '/other'),
     workspaceTreeState('daemon-b', 'task-a', '/project'),
   ])
-    expect(other.getSnapshot()).toEqual({ visible: false, expanded: [] })
+    expect(other.getSnapshot()).toEqual({ visible: false, expanded: [], width: 184 })
+})
+
+test('tree widths are retained for the task and bounded', () => {
+  const tree = createWorkspaceTreeState()
+  tree.setWidth(245)
+  expect(tree.getSnapshot().width).toBe(245)
+  tree.setWidth(500)
+  expect(tree.getSnapshot().width).toBe(360)
+  tree.setWidth(10)
+  expect(tree.getSnapshot().width).toBe(140)
 })
 
 test('reveal expands a newly selected file without undoing a manual collapse', () => {
