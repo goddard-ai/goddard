@@ -237,6 +237,10 @@ export function createRemoteDaemons(
           catalog,
           entry.fresh,
           () => !stopped && entries.get(id) === entry && entry.generation === generation && entry.link === link,
+          () => {
+            if (!stopped && entries.get(id) === entry && entry.generation === generation && entry.link === link)
+              void refresh(id, entry, generation)
+          },
         )
         if (
           stopped || entries.get(id) !== entry || entry.generation !== generation || entry.link !== link

@@ -25587,3 +25587,72 @@ mod scratch;
 mod configured_prompts;
 
 mod stable_configuration_stop;
+
+#[test]
+fn lost_turn_settlement_checks_runtime_and_task_identity() {
+    let root = std::env::temp_dir().join(format!("waku-lost-turn-{}", Uuid::new_v4()));
+    let (backend, session_id) = surface_test_backend(&root);
+    let (turn_id, history, revision) = {
+        let mut state = backend.task_state.lock();
+        let session = state.session_mut(session_id).unwrap();
+        backend.task_store.hydrate(session).unwrap();
+        session.begin_turn("in progress");
+        session.status = crate::model::SessionStatus::Working;
+        let result = (
+            session.turns.last().unwrap().id,
+            session.history_generation,
+            session.metadata_revision,
+        );
+        state.mark_session_dirty(session_id);
+        backend.task_store.save(&mut state).unwrap();
+        result
+    };
+    let settle = |turn, generation, metadata| {
+        backend.handle(
+            Request {
+                request_id: Uuid::new_v4(),
+                session_id,
+                runtime_id: Uuid::nil(),
+                command: Command::SettleLostTurn {
+                    turn_id: turn,
+                    history_generation: generation,
+                    metadata_revision: metadata,
+                },
+            },
+            EventSink::detached(),
+            None,
+        )
+    };
+    assert!(settle(Uuid::new_v4(), history, revision).is_err());
+    assert!(settle(turn_id, history + 1, revision).is_err());
+    assert!(settle(turn_id, history, revision + 1).is_err());
+    let reservation = Backend::reserve_runtime_start_if_absent(&backend, session_id).unwrap();
+    assert!(settle(turn_id, history, revision).is_err());
+    drop(reservation);
+    let runtime = Uuid::new_v4();
+    let capture = Arc::new(CaptureDriver::default());
+    backend.sessions.lock().insert(
+        session_id,
+        runtime_generation_entry(runtime, capture.clone(), &root),
+    );
+    assert!(settle(turn_id, history, revision).is_err());
+    assert_eq!(backend.sessions.lock()[&session_id].runtime_id, runtime);
+    backend.sessions.lock().remove(&session_id);
+    let ResponsePayload::Session {
+        session: Some(session),
+    } = settle(turn_id, history, revision).unwrap()
+    else {
+        panic!("expected settled task")
+    };
+    assert_eq!(session.status, crate::model::SessionStatus::Idle);
+    assert_eq!(
+        session.turns.last().unwrap().status,
+        crate::model::TurnStatus::Interrupted
+    );
+    assert_eq!(
+        session.turns.last().unwrap().interruption,
+        Some(crate::model::TurnInterruption::Daemon)
+    );
+    assert!(settle(turn_id, history, revision).is_err());
+    let _ = std::fs::remove_dir_all(root);
+}

@@ -4328,6 +4328,7 @@ fn command_targets_runtime(command: &Command) -> bool {
         Command::AttachSession
             | Command::Start { .. }
             | Command::StartIfAbsent { .. }
+            | Command::SettleLostTurn { .. }
             | Command::PromptWithConfiguration { .. }
             | Command::RewindReplacementPrompt { .. }
             | Command::Prompt { .. }
@@ -4806,6 +4807,7 @@ fn command_kind(command: &Command) -> &'static str {
         Command::AttachSession => "attachSession",
         Command::Start { .. } => "start",
         Command::StartIfAbsent { .. } => "startIfAbsent",
+        Command::SettleLostTurn { .. } => "settleLostTurn",
         Command::PromptWithConfiguration { .. } => "promptWithConfiguration",
         Command::RewindReplacementPrompt { .. } => "rewindReplacementPrompt",
         Command::Prompt { .. } => "prompt",
@@ -5135,6 +5137,7 @@ fn task_catalog_action(command: &Command) -> TaskCatalogAction {
             | waku_protocol::boss::BossOperation::Rename { .. } }
         | Command::ApplySidebarIntent { .. }
         | Command::UpdateTaskMetadata { .. }
+        | Command::SettleLostTurn { .. }
         | Command::SwitchSessionProvider { .. }
         | Command::RemoveSession
         | Command::ForkSessionFromResponse { .. }

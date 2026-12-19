@@ -2,6 +2,85 @@ use super::*;
 use waku_base::request_timing::phase;
 
 impl WakuBackend {
+    fn settle_lost_turn(
+        &self,
+        session_id: Uuid,
+        turn_id: Uuid,
+        history_generation: u64,
+        metadata_revision: u64,
+    ) -> anyhow::Result<ResponsePayload> {
+        let lifecycle = self.runtime_lifecycles.session(session_id);
+        let _owner = lifecycle.lock();
+        anyhow::ensure!(
+            !self.sessions.lock().contains_key(&session_id),
+            "the task has a runtime"
+        );
+        anyhow::ensure!(
+            !self
+                .runtime_lifecycles
+                .starting_tasks
+                .lock()
+                .contains(&session_id),
+            "the task runtime is starting"
+        );
+        let mut state = self.task_state.lock();
+        anyhow::ensure!(
+            !self.runtime_lifecycles.rewinding.lock().contains(&session_id)
+                && !self
+                    .runtime_lifecycles
+                    .prompt_drains
+                    .lock()
+                    .contains_key(&session_id),
+            "the task is changing"
+        );
+        let session = state
+            .session_mut(session_id)
+            .ok_or_else(|| anyhow!("task {session_id} is unavailable"))?;
+        self.task_store.hydrate(session)?;
+        anyhow::ensure!(
+            session.archived_at.is_none()
+                && session.history_generation == history_generation
+                && session.metadata_revision == metadata_revision
+                && session.status.is_busy()
+                && session.turns.last().is_some_and(|turn| {
+                    turn.id == turn_id && turn.status == crate::model::TurnStatus::Running
+                }),
+            "the task changed before recovery"
+        );
+        let previous = session.clone();
+        session.interrupt_active_turn(crate::model::TurnInterruption::Daemon);
+        session.status = crate::model::SessionStatus::Idle;
+        for message in &mut session.messages {
+            message.streaming = false;
+        }
+        for block in &mut session.transcript_blocks {
+            block.activities.retain(|activity| {
+                activity
+                    .reasoning
+                    .as_ref()
+                    .is_none_or(|reasoning| !reasoning.content.trim().is_empty())
+            });
+            for activity in &mut block.activities {
+                activity.complete = true;
+            }
+        }
+        session
+            .transcript_blocks
+            .retain(|block| !block.activities.is_empty());
+        session.updated_at = crate::model::unix_time();
+        let settled = session.clone();
+        state.mark_session_dirty(session_id);
+        if let Err(error) = self.task_store.save(&mut state) {
+            if let Some(session) = state.session_mut(session_id) {
+                *session = previous;
+            }
+            return Err(error.into());
+        }
+        Ok(ResponsePayload::Session {
+            session: Some(settled),
+        })
+    }
+
     fn set_desktop_queued_prompt(
         &self,
         session_id: Uuid,
@@ -2316,6 +2395,14 @@ impl Backend for WakuBackend {
                     },
                     resolved_cwd: None,
                 })
+            }
+            Command::SettleLostTurn {
+                turn_id,
+                history_generation,
+                metadata_revision,
+            } => {
+                anyhow::ensure!(agent.is_none(), "task recovery requires user authority");
+                self.settle_lost_turn(session_id, turn_id, history_generation, metadata_revision)
             }
             Command::HydrateSession { session_id } => {
                 // The skeleton leaves the global lock for the SQLite read and

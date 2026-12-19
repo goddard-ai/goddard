@@ -413,3 +413,128 @@ test('a confirmed missing temporary session clears its old recovery snapshot', a
   expect(saves).toBe(0)
   continuity.invalidate()
 })
+
+test('restored busy task settles its exact lost turn and fences an older hydration reply', async () => {
+  const running = {
+    ...task('private'),
+    status: 'working' as const,
+    history_generation: 2,
+    metadata_revision: 3,
+    turns: [{ id: 'turn', status: 'running', provider_turn_started: true }],
+  } as unknown as AgentSession
+  const settled = {
+    ...running,
+    status: 'idle' as const,
+    turns: [
+      {
+        ...running.turns[0]!,
+        status: 'interrupted' as const,
+        interruption: 'daemon' as const,
+      },
+    ],
+  }
+  const continuity = createIncognitoContinuity({ schedule: () => () => {} })
+  let resident = running
+  let holdHydration = false
+  let finishHydration!: (response: unknown) => void
+  let refreshes = 0
+  const commands: any[] = []
+  const client = {
+    request(command: any, target?: string) {
+      commands.push({ ...command, target })
+      if (command.type === 'hydrateSession') {
+        if (holdHydration)
+          return new Promise((resolve) => {
+            finishHydration = resolve
+          })
+        return Promise.resolve({ type: 'session', session: resident })
+      }
+      if (command.type === 'saveTaskState') {
+        resident = command.sessions[0]
+        return Promise.resolve({ type: 'taskStateSaved', sessions: [resident] })
+      }
+      if (command.type === 'loadTaskState')
+        return Promise.resolve(catalog([resident]))
+      if (command.type === 'settleLostTurn') {
+        resident = settled
+        return Promise.resolve({ type: 'session', session: settled })
+      }
+      throw new Error(command.type)
+    },
+  } as unknown as WakuClient
+  await continuity.reconcile(client, catalog([running]), false, () => true)
+  await tick()
+  holdHydration = true
+  await continuity.reconcile(
+    client,
+    catalog([]),
+    true,
+    () => true,
+    () => {
+      refreshes++
+    },
+  )
+  await tick()
+  expect(commands.find((command) => command.type === 'settleLostTurn')).toEqual(
+    {
+      type: 'settleLostTurn',
+      target: 'private',
+      turnId: 'turn',
+      historyGeneration: 2,
+      metadataRevision: 3,
+    },
+  )
+  expect(refreshes).toBe(1)
+  finishHydration({ type: 'session', session: running })
+  await tick()
+  holdHydration = false
+  await continuity.reconcile(client, catalog([]), true, () => true)
+  const saves = commands.filter((command) => command.type === 'saveTaskState')
+  expect(saves.at(-1).sessions[0].status).toBe('idle')
+  expect(
+    commands.filter((command) => command.type === 'settleLostTurn'),
+  ).toHaveLength(1)
+  continuity.invalidate()
+})
+
+test('an older daemon rejecting checked settlement leaves the restored task intact', async () => {
+  const running = {
+    ...task('private'),
+    status: 'working' as const,
+    turns: [{ id: 'turn', status: 'running' }],
+  } as unknown as AgentSession
+  const continuity = createIncognitoContinuity({ schedule: () => () => {} })
+  const calls: string[] = []
+  const client = {
+    async request(command: any) {
+      calls.push(command.type)
+      if (command.type === 'hydrateSession')
+        return { type: 'session', session: running }
+      if (command.type === 'saveTaskState')
+        return { type: 'taskStateSaved', sessions: [running] }
+      if (command.type === 'loadTaskState') return catalog([running])
+      if (command.type === 'settleLostTurn') throw new Error('unknown command')
+      throw new Error(command.type)
+    },
+  } as unknown as WakuClient
+  await continuity.reconcile(client, catalog([running]), false, () => true)
+  await tick()
+  let refreshes = 0
+  const result = await continuity.reconcile(
+    client,
+    catalog([]),
+    true,
+    () => true,
+    () => {
+      refreshes++
+    },
+  )
+  await tick()
+  expect(result.sessions[0]?.status).toBe('working')
+  expect(calls.filter((command) => command === 'settleLostTurn')).toHaveLength(
+    1,
+  )
+  expect(refreshes).toBe(0)
+  expect(calls).not.toContain('start')
+  continuity.invalidate()
+})

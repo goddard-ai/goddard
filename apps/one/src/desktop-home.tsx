@@ -874,6 +874,9 @@ function DesktopWorkspace() {
                   next,
                   fresh,
                   () => current() && client.connected && requestNumber === latestRefresh,
+                  () => {
+                    if (current() && client.connected) void refresh()
+                  },
                 )
                 if (current() && requestNumber === latestRefresh) {
                   fresh = false

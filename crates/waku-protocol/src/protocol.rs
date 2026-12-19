@@ -230,6 +230,13 @@ pub enum Command {
     StartIfAbsent {
         options: WireDriverStartOptions,
     },
+    /// Settle a specific orphaned turn only if its task and absent runtime
+    /// still match the client's recovery observation.
+    SettleLostTurn {
+        turn_id: Uuid,
+        history_generation: u64,
+        metadata_revision: u64,
+    },
     /// A prompt bound to the settings selected when the user submitted it.
     /// Kept separate from legacy Prompt so older daemons reject the request
     /// instead of ignoring settings they cannot enforce.

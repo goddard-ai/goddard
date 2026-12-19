@@ -42,11 +42,13 @@ export function createIncognitoContinuity(clock: Clock = defaultClock) {
     catalog: Catalog,
     fresh: boolean,
     current: () => boolean,
+    onSettled: () => void = () => {},
   ): Promise<Catalog> {
     invalidate()
     const generation = revision
     const valid = () => current() && revision === generation
     const ids = new Set(catalog.sessions.map((session) => session.id))
+    let restored: AgentSession[] = []
     for (const session of catalog.sessions) {
       if (!session.incognito) snapshots.delete(session.id)
       else {
@@ -83,6 +85,14 @@ export function createIncognitoContinuity(clock: Clock = defaultClock) {
         if (loaded.type !== 'taskState')
           throw new Error('Could not reload temporary tasks.')
         catalog = loaded
+        const savedIds = new Set(saved.sessions.map((session) => session.id))
+        restored = missing.filter(
+          (session) =>
+            savedIds.has(session.id) &&
+            catalog.sessions.some(
+              (item) => item.id === session.id && item.incognito,
+            ),
+        )
       }
     }
     if (!valid()) return catalog
@@ -92,6 +102,7 @@ export function createIncognitoContinuity(clock: Clock = defaultClock) {
     )
     const pending = new Set<string>()
     const inFlight = new Set<string>()
+    const captureVersions = new Map<string, number>()
     const busy = new Set(
       catalog.sessions
         .filter((task) => task.incognito && isBusy(task.status))
@@ -132,12 +143,14 @@ export function createIncognitoContinuity(clock: Clock = defaultClock) {
       pollTimers.get(id)?.()
       pollTimers.delete(id)
       inFlight.add(id)
+      const captureVersion = captureVersions.get(id) ?? 0
       try {
         const reply = await client.request({
           type: 'hydrateSession',
           sessionId: id,
         })
-        if (!valid()) return
+        if (!valid() || (captureVersions.get(id) ?? 0) !== captureVersion)
+          return
         if (reply.type !== 'session')
           throw new Error('Invalid temporary task response.')
         const session = reply.session
@@ -200,6 +213,42 @@ export function createIncognitoContinuity(clock: Clock = defaultClock) {
     // A list row and a bounded transcript window are not complete sessions.
     // Hydration runs off the catalog path; late replies cannot revive deletions.
     for (const id of privateIds) void capture(id)
+    // A restarted daemon has no provider runtime. Settle only the exact
+    // restored turn; the daemon checks runtime absence and task revisions
+    // atomically so another client's newly started work is not interrupted.
+    for (const session of restored) {
+      const turn = session.turns.at(-1)
+      if (!isBusy(session.status) || !turn || turn.status !== 'running')
+        continue
+      void client
+        .request(
+          {
+            type: 'settleLostTurn',
+            turnId: turn.id,
+            historyGeneration: session.history_generation ?? 0,
+            metadataRevision: session.metadata_revision ?? 0,
+          },
+          session.id,
+          undefined,
+          { timeoutMs: 5000 },
+        )
+        .then((response) => {
+          if (
+            response.type !== 'session' ||
+            response.session?.id !== session.id
+          )
+            return
+          if (valid()) {
+            captureVersions.set(
+              session.id,
+              (captureVersions.get(session.id) ?? 0) + 1,
+            )
+            snapshots.set(session.id, response.session)
+          }
+          onSettled()
+        })
+        .catch(() => {})
+    }
     return catalog
   }
 
