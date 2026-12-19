@@ -2,12 +2,7 @@ import type { WakuClient } from '@waku/client'
 
 export type GitFileTarget = { path: string; source: 'worktree' | 'head' }
 
-/** Read on the daemon host so the same view works for local and remote workspaces. */
-export async function readGitFile(
-  client: WakuClient,
-  cwd: string,
-  target: GitFileTarget,
-): Promise<string> {
+async function gitRoot(client: WakuClient, cwd: string): Promise<string> {
   const identity = await client.request({
     type: 'workspace',
     operation: { type: 'inspectBranchMetadata', cwd, identity_only: true },
@@ -18,7 +13,16 @@ export async function readGitFile(
     !identity.result.snapshot?.repository
   )
     throw new Error('Could not find the Git checkout.')
-  const root = identity.result.snapshot.repository
+  return identity.result.snapshot.repository
+}
+
+/** Read on the daemon host so the same view works for local and remote workspaces. */
+export async function openGitFile(
+  client: WakuClient,
+  cwd: string,
+  target: GitFileTarget,
+): Promise<{ root: string; content: string }> {
+  const root = await gitRoot(client, cwd)
   const response = await client.request({
     type: 'workspace',
     operation:
@@ -31,5 +35,36 @@ export async function readGitFile(
   // Keep a large response from blocking the native view's renderer.
   if (response.result.content.length > 1_000_000)
     throw new Error('This file is too large to preview here.')
-  return response.result.content
+  return { root, content: response.result.content }
+}
+
+export async function readGitFile(
+  client: WakuClient,
+  cwd: string,
+  target: GitFileTarget,
+): Promise<string> {
+  return (await openGitFile(client, cwd, target)).content
+}
+
+export async function writeGitFile(
+  client: WakuClient,
+  cwd: string,
+  target: GitFileTarget,
+  root: string,
+  expected: string,
+  content: string,
+  onDispatch: () => void,
+): Promise<void> {
+  if (target.source !== 'worktree') throw new Error('A committed file is read-only.')
+  const current = await openGitFile(client, cwd, target)
+  if (current.root !== root) throw new Error('The checkout changed. Reopen the file before saving.')
+  if (current.content !== expected)
+    throw new Error('The file changed on disk. Your edits have been kept.')
+  onDispatch()
+  const result = await client.request({
+    type: 'workspace',
+    operation: { type: 'writeTextFile', root, relative_path: target.path, content },
+  })
+  if (result.type !== 'workspace' || result.result.type !== 'ack')
+    throw new Error('The daemon did not confirm the save.')
 }

@@ -16,4 +16,12 @@ export default {
     fontFamily: 'var(--code-font-family, monospace)',
     fontSize: 'var(--code-font-size, 13px)',
   }),
+  input: css({
+    flex: 1,
+    minHeight: 0,
+    minWidth: 0,
+    fontFamily: 'var(--code-font-family, monospace)',
+    fontSize: 'var(--code-font-size, 13px)',
+    whiteSpace: 'pre',
+  }),
 }

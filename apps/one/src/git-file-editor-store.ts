@@ -1,0 +1,125 @@
+import type { WakuClient } from '@waku/client'
+import { openGitFile, writeGitFile, type GitFileTarget } from './git-file-content'
+
+type State = {
+  root: string | null
+  base: string | null
+  text: string
+  loading: boolean
+  saving: boolean
+  uncertain: boolean
+  submitted: string | null
+  observed: string | null
+  error: string | null
+}
+
+/** Holds unsaved file text across panel and task navigation for this app session. */
+export function createGitFileEditor(client: WakuClient, cwd: string, target: GitFileTarget) {
+  let currentClient = client
+  let loadGeneration = 0
+  let state: State = {
+    root: null,
+    base: null,
+    text: '',
+    loading: true,
+    saving: false,
+    uncertain: false,
+    submitted: null,
+    observed: null,
+    error: null,
+  }
+  const listeners = new Set<() => void>()
+  function update(patch: Partial<State>) {
+    state = { ...state, ...patch }
+    for (const listener of listeners) listener()
+  }
+  async function load() {
+    const generation = ++loadGeneration
+    update({ loading: true, error: null })
+    try {
+      const file = await openGitFile(currentClient, cwd, target)
+      if (generation !== loadGeneration) return
+      update({
+        root: file.root,
+        base: file.content,
+        text: file.content,
+        loading: false,
+        error: null,
+      })
+    } catch (cause) {
+      if (generation !== loadGeneration) return
+      update({
+        loading: false,
+        error: cause instanceof Error ? cause.message : 'Could not load the file.',
+      })
+    }
+  }
+  return {
+    getSnapshot: () => state,
+    hasSubscribers: () => listeners.size > 0,
+    subscribe(listener: () => void) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    setClient(next: WakuClient) {
+      if (currentClient === next) return
+      currentClient = next
+      if (state.base === null) void load()
+    },
+    start() {
+      if (loadGeneration === 0) void load()
+    },
+    retryLoad() {
+      if (state.base === null && !state.loading) void load()
+    },
+    edit(text: string) {
+      if (state.base !== null && target.source === 'worktree') update({ text })
+    },
+    async save() {
+      if (state.loading || state.saving || state.uncertain || state.base === null || !state.root)
+        return
+      const { base, root, text } = state
+      if (text === base) return
+      let dispatched = false
+      update({ saving: true, error: null })
+      try {
+        await writeGitFile(currentClient, cwd, target, root, base, text, () => {
+          dispatched = true
+        })
+        update({ base: text, saving: false, submitted: null, observed: null })
+      } catch (cause) {
+        update({
+          saving: false,
+          uncertain: dispatched,
+          submitted: dispatched ? text : null,
+          observed: null,
+          error: cause instanceof Error ? cause.message : 'Could not save the file.',
+        })
+      }
+    },
+    async reconcile() {
+      if (!state.uncertain || state.saving || !state.root || state.submitted === null) return
+      const { root, base, submitted } = state
+      update({ saving: true, error: null })
+      try {
+        const current = await openGitFile(currentClient, cwd, target)
+        if (current.root !== root)
+          throw new Error('The checkout changed. Your edits have been kept.')
+        if (current.content !== submitted && current.content !== base)
+          throw new Error(
+            'The file changed on disk. Your edits have been kept; inspect the file before continuing.',
+          )
+        update({ observed: current.content, saving: false })
+      } catch (cause) {
+        update({
+          saving: false,
+          error: cause instanceof Error ? cause.message : 'Could not check the file.',
+        })
+      }
+    },
+    acknowledge() {
+      if (!state.uncertain || state.saving || state.observed === null) return
+      update({ base: state.observed, uncertain: false, submitted: null, observed: null })
+    },
+  }
+}

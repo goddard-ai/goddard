@@ -509,8 +509,12 @@ export function GitPanel({
         <GitFilePreview
           client={client}
           cwd={cwd}
+          daemon={daemon}
           target={fileTarget}
-          onClose={() => setFileTarget(null)}
+          onClose={() => {
+            setFileTarget(null)
+            setRevision((value) => value + 1)
+          }}
         />
       </aside>
     )
