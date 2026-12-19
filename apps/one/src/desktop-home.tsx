@@ -1210,6 +1210,7 @@ function DesktopWorkspace() {
         now={sidebarNow}
         days={desktopPreferences.dormantAfterDays}
         onArchive={archive.working ? undefined : archiveRemoteTask}
+        onSweep={archive.working ? undefined : sweepRemoteTask}
         onSelect={selectRemoteTask}
       />
     ) : renderSidebarTask(task, index, tasks, false)
@@ -2213,7 +2214,7 @@ function DesktopWorkspace() {
     queueArchiveCleanup,
     (saved, undo, remote, sweep) => {
       if (remote) {
-        if (saved.length) showTaskToast(saved.length, undo ? 'unarchived' : 'archived')
+        if (saved.length && !sweep) showTaskToast(saved.length, undo ? 'unarchived' : 'archived')
         return
       }
       refreshWorkspace.current?.()
@@ -2240,17 +2241,38 @@ function DesktopWorkspace() {
   )
 
   function archiveRemoteTask(task: AgentSession, target: Parameters<WorkspaceCatalogs['archives']['forTask']>[0]) {
+    retireRemoteTask(task, target, false)
+  }
+
+  function sweepRemoteTask(task: AgentSession, target: Parameters<WorkspaceCatalogs['archives']['forTask']>[0]) {
+    retireRemoteTask(task, target, true)
+  }
+
+  function retireRemoteTask(task: AgentSession, target: Parameters<WorkspaceCatalogs['archives']['forTask']>[0], sweep: boolean) {
     if (!remoteWorkspace) return
     const { catalogs } = remoteWorkspace
     const version = navigationVersion.current
     const id = JSON.stringify([target.hostId, target.sessionId])
     const rows = remoteSelected === id ? visibleSidebarIds(true) : []
     const index = rows.indexOf(id)
-    const next = index < 0 ? rows[0] : rows[index + 1] ?? rows[index - 1]
-    void archive.archiveRemote(task, catalogs.archives.forTask(target)).then((saved) => {
+    const candidates = index < 0 ? rows : [...rows.slice(index + 1), ...rows.slice(0, index).reverse()]
+    const next = candidates.find((candidate) => {
+      if (!sweep) return true
+      const row = remoteDates.targets.get(candidate)?.task ?? taskState?.sessions.find((item) => item.id === candidate)
+      return !row || !sidebarTaskDormant(row as AgentSession, Math.floor(Date.now() / 1000), desktopPreferences.dormantAfterDays)
+    })
+    const operation = sweep
+      ? archive.sweepRemote(task, catalogs.archives.forTask(target, { days: desktopPreferences.dormantAfterDays }), desktopPreferences.dormantAfterDays)
+      : archive.archiveRemote(task, catalogs.archives.forTask(target))
+    void operation.then((saved) => {
       if (!saved || remoteSelected !== id || navigationVersion.current !== version ||
-        selectedTerminalRef.current || catalogs.selection.state.sessionId ||
+        selectedTerminalRef.current ||
         catalogs.identityFor(target.hostId) !== target.identity) return
+      const selected = catalogs.selection.state
+      if (selected.sessionId) {
+        if (!sweep || selected.hostId !== target.hostId || selected.sessionId !== target.sessionId) return
+        catalogs.selection.clear()
+      }
       if (!next) return newTaskFromSelection()
       const remote = remoteDates.targets.get(next)
       if (remote) return selectRemoteTask(remote.target)
@@ -3526,6 +3548,7 @@ function DesktopWorkspace() {
                 void remoteWorkspace.catalogs.reconnectHost(id).catch(() => setWorkspaceError('Could not reconnect.'))
               }}
               onArchive={archive.working ? undefined : archiveRemoteTask}
+              onSweep={archive.working ? undefined : sweepRemoteTask}
               onSelect={selectRemoteTask}
             />
           )}

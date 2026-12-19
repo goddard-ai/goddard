@@ -4,9 +4,9 @@ import type { createRemoteDaemons } from './remote-daemons'
 import type { createRemoteTaskSelection } from './remote-task-selection'
 import type { createRemoteFollowUps } from './remote-follow-ups'
 import { remoteSavedTerminalUses, remoteTerminalUses } from './remote-terminals'
-import { cleanupArchivedWorkspace } from './archive-cleanup'
+import { cleanupArchivedWorkspace, cleanupSweptWorkspace } from './archive-cleanup'
 import { createArchiveCleanupJournal } from './archive-cleanup-journal'
-import { archiveTask, undoTaskArchive, type ArchiveContext } from './task-archive'
+import { archiveTask, sweepTask, undoTaskArchive, type ArchiveContext } from './task-archive'
 
 export type RemoteArchive = (
   task: AgentSession,
@@ -79,6 +79,7 @@ export function createRemoteArchives(
           if (
             !task ||
             task.archived_at !== entry.receipt.archived_at ||
+            (entry.retirement === 'sweep' && task.dormant_at !== entry.receipt.dormant_at) ||
             task.metadata_revision !== entry.receipt.metadata_revision
           ) {
             journal.forget(id)
@@ -93,17 +94,21 @@ export function createRemoteArchives(
             remoteTerminalUses(identity, ids, path) ||
             remoteSavedTerminalUses(localStorage, transport, ids, path)
           try {
-            await cleanupArchivedWorkspace(client, entry.receipt, {
-              projectPath: entry.projectPath,
-              current,
-              held,
-              // A remote task may have completed without ever being selected on this desktop.
-              recovered: () => true,
-              checkpoint: async (taskId) => {
-                await followUps.checkpointsFor(hostId, identity)?.ensure(taskId)
+            await (entry.retirement === 'sweep' ? cleanupSweptWorkspace : cleanupArchivedWorkspace)(
+              client,
+              entry.receipt,
+              {
+                projectPath: entry.projectPath,
+                current,
+                held,
+                // A remote task may have completed without ever being selected on this desktop.
+                recovered: () => true,
+                checkpoint: async (taskId) => {
+                  await followUps.checkpointsFor(hostId, identity)?.ensure(taskId)
+                },
+                beforeRemoval: journal.consume,
               },
-              beforeRemoval: journal.consume,
-            })
+            )
           } catch {
             // Removal consumes the journal before dispatch. If it is still
             // pending, failure happened earlier and a later retry is safe.
@@ -121,7 +126,10 @@ export function createRemoteArchives(
     }
   }
   const reports = new WeakMap<object, (message: string) => void>()
-  function forTask({ hostId, identity, projectId, sessionId }: RemoteTaskTarget): RemoteArchive {
+  function forTask(
+    { hostId, identity, projectId, sessionId }: RemoteTaskTarget,
+    sweep?: { days: number | null },
+  ): RemoteArchive {
     return async (task, undo, confirm, active, report) => {
       const client = remotes.clientFor(hostId)
       const current = () =>
@@ -143,14 +151,25 @@ export function createRemoteArchives(
       )
         throw new Error('The remote task is unavailable.')
       const context = { client, clientId, generation: () => ++generation, current, confirm }
-      const result = undo ? await undoTaskArchive(context, task) : await archiveTask(context, task)
+      const result = undo
+        ? await undoTaskArchive(context, task)
+        : sweep
+          ? await sweepTask(context, task, sweep.days)
+          : await archiveTask(context, task)
       if (!result) return null
       if (!current() || result.project_id !== projectId)
         throw new Error('The remote connection changed.')
       const journal = pending.get(identity) ?? createArchiveCleanupJournal(null, 'remote')
       if (undo) journal.forget(sessionId)
       else {
-        journal.stage({ receipt: result, projectPath: project.path }, catalog.projectlessRoot)
+        journal.stage(
+          {
+            receipt: result,
+            projectPath: project.path,
+            ...(sweep ? { retirement: 'sweep' as const } : {}),
+          },
+          catalog.projectlessRoot,
+        )
         journal.finishBatch()
         if (journal.pending.size) {
           pending.set(identity, journal)

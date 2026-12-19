@@ -110,6 +110,8 @@ export function useTaskArchive(
     failure,
     dismissFailure: () => setFailure(''),
     archiveRemote: (task: AgentSession, remote: RemoteArchive) => run([task], false, remote),
+    sweepRemote: (task: AgentSession, remote: RemoteArchive, days: number | null) =>
+      run([task], false, remote, { days }),
     archive: (tasks: readonly AgentSession[]) => void run(tasks),
     sweep: (task: AgentSession, days: number | null) =>
       void run([task], false, undefined, { days }),

@@ -34,6 +34,7 @@ async function fixture(worktree = true) {
     project_id: 'p',
     metadata_revision: 4,
     status: 'idle',
+    updated_at: 0,
     detail_loaded: false,
     archived_at: null,
     workspace: worktree ? { kind: 'worktree', path: '/branch', name: 'branch' } : { kind: 'local' },
@@ -55,6 +56,15 @@ async function fixture(worktree = true) {
           return load()
         case 'applySidebarIntent':
           expect(command.intent.expected_revision).toBe(task.metadata_revision)
+          if (command.intent.edit.edit.type === 'placement') {
+            task = {
+              ...task,
+              ...command.intent.edit.edit,
+              updated_at: command.intent.edit.edit.dormant_at ?? task.updated_at,
+              metadata_revision: task.metadata_revision! + 1,
+            }
+            return { type: 'sidebarIntent', result: { type: 'task', session: task } }
+          }
           task = {
             ...task,
             archived_at: command.intent.edit.edit.archived_at,
@@ -111,7 +121,12 @@ async function fixture(worktree = true) {
     failures,
     remotes,
     restoreElsewhere() {
-      task = { ...task, metadata_revision: task.metadata_revision! + 1, archived_at: null }
+      task = {
+        ...task,
+        metadata_revision: task.metadata_revision! + 1,
+        archived_at: null,
+        dormant_at: null,
+      }
     },
     calls,
     errors,
@@ -120,6 +135,14 @@ async function fixture(worktree = true) {
     catalogs,
     archive: (confirm = async () => true) =>
       run(
+        task,
+        false,
+        confirm,
+        () => true,
+        (msg) => errors.push(msg),
+      ),
+    sweep: (confirm = async () => true) =>
+      catalogs.archives.forTask(target, { days: null })(
         task,
         false,
         confirm,
@@ -140,6 +163,50 @@ async function fixture(worktree = true) {
     },
   }
 }
+
+test('remote sweep snapshots and removes only its original host worktree', async () => {
+  const f = await fixture()
+  try {
+    const receipt = await f.sweep()
+    expect(receipt?.dormant_at).toBeGreaterThan(0)
+    expect(receipt?.archived_at).toBeNull()
+    const dock = remoteDock(f.target.identity, 'other', '/branch/subdir')
+    dock.open()
+    await f.catalogs.archives.drain()
+    expect(f.calls).not.toContain('removeWorktree')
+    dock.close(dock.state.selected)
+    await f.catalogs.archives.drain()
+    expect(f.calls.filter((op) => op === 'removeWorktree')).toHaveLength(1)
+  } finally {
+    await f.stop()
+  }
+})
+
+test('remote sweep cancellation, host replacement, and restore prevent cleanup', async () => {
+  const f = await fixture()
+  try {
+    expect(await f.sweep(async () => false)).toBeNull()
+    await expect(
+      f.sweep(async () => {
+        f.point('replacement')
+        return true
+      }),
+    ).rejects.toThrow()
+    expect(f.calls).not.toContain('applySidebarIntent')
+  } finally {
+    await f.stop()
+  }
+  const g = await fixture()
+  try {
+    await g.sweep()
+    g.restoreElsewhere()
+    await g.catalogs.reconnectHost('host')
+    await g.catalogs.archives.drain()
+    expect(g.calls).not.toContain('removeWorktree')
+  } finally {
+    await g.stop()
+  }
+})
 
 test('remote archive and undo use the saved revision and refresh the owning sidebar', async () => {
   const f = await fixture(false)

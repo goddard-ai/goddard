@@ -24,6 +24,7 @@ export function RemoteProjectSidebar({
   onNewTask,
   onSelect,
   onArchive,
+  onSweep,
 }: {
   catalogs: WorkspaceCatalogs
   now: number
@@ -34,6 +35,7 @@ export function RemoteProjectSidebar({
   onNewTask: (target: Pick<Row['target'], 'hostId' | 'projectId' | 'identity'>) => void
   onReconnect: (hostId: string) => void
   onArchive?: (task: AgentSession, target: Row['target']) => void
+  onSweep?: (task: AgentSession, target: Row['target']) => void
   onSelect: (target: Parameters<WorkspaceCatalogs['selection']['select']>[0]) => void
 }) {
   const selected = useSnapshot(catalogs.selection.state)
@@ -92,7 +94,7 @@ export function RemoteProjectSidebar({
                         branch={branch}
                         now={now}
                         days={days}
-                        {...{ task, target, status, name, selected, onSelect, onArchive }}
+                        {...{ task, target, status, name, selected, onSelect, onArchive, onSweep }}
                       />
                     )
                   })
@@ -129,12 +131,14 @@ export function RemoteDateRow({
   row,
   onSelect,
   onArchive,
+  onSweep,
 }: {
   catalogs: WorkspaceCatalogs
   now: number
   days: number | null
   row: Row
   onArchive?: (task: AgentSession, target: Row['target']) => void
+  onSweep?: (task: AgentSession, target: Row['target']) => void
   onSelect: (target: Row['target']) => void
 }) {
   const selected = useSnapshot(catalogs.selection.state)
@@ -148,6 +152,7 @@ export function RemoteDateRow({
       name={row.hostName}
       selected={selected}
       onArchive={onArchive}
+      onSweep={onSweep}
       onSelect={onSelect}
       showHost
     />
@@ -165,6 +170,7 @@ function RemoteTaskRow({
   selected,
   onSelect,
   onArchive,
+  onSweep,
   showHost,
   branch,
 }: Pick<Row, 'task' | 'target' | 'status'> & {
@@ -174,6 +180,7 @@ function RemoteTaskRow({
   name: string
   selected: { hostId: string | null; sessionId: string | null }
   onArchive?: (task: AgentSession, target: Row['target']) => void
+  onSweep?: (task: AgentSession, target: Row['target']) => void
   onSelect: (target: Row['target']) => void
   showHost?: boolean
   branch?: string | null
@@ -247,6 +254,11 @@ function RemoteTaskRow({
         onShiftPin={() => void changePlacement('pin')}
         onTogglePin={() => void changePlacement('pin')}
         onRowPin={() => void changePlacement('pin')}
+        onSweep={
+          !status && onSweep && archivableTask(task as AgentSession)
+            ? () => onSweep(task as AgentSession, target)
+            : undefined
+        }
         onRowArchive={
           !status && onArchive && archivableTask(task as AgentSession)
             ? () => onArchive(task as AgentSession, target)
