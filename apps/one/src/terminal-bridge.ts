@@ -79,8 +79,10 @@ export class TerminalBridge {
         },
         reset: () => {
           titles.reset()
-          this.output = this.output.then(() => (this.disposed ? undefined : this.events.reset?.()))
-          return this.output
+          const reset = this.output.then(() => (this.disposed ? undefined : this.events.reset?.()))
+          // Reattach must see the failure, but buffered output still needs a usable queue.
+          this.output = reset.catch(() => {})
+          return reset
         },
       },
       resume,

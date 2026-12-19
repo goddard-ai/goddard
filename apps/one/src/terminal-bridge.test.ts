@@ -132,3 +132,46 @@ test('terminal output reports titles while forwarding the original bytes', async
   expect(forwarded.join('')).toBe('before\x1b]2;Building\x07after\x1b]2;goddard-shell:begin\x07')
   await bridge.close()
 })
+
+test('a failed renderer reset preserves all output buffered during reconnect', async () => {
+  let output!: (event: unknown) => void
+  let connection!: (state: string) => void
+  let rejectReset!: (cause: Error) => void
+  const client = {
+    subscribe: (_id: string, _runtime: string, listener: typeof output) => {
+      output = listener
+      return () => {}
+    },
+    subscribeConnectionState: (listener: typeof connection) => {
+      connection = listener
+      return () => {}
+    },
+    request: async () => ({ type: 'ack' }),
+  } as unknown as WakuClient
+  const written: string[] = []
+  const errors: string[] = []
+  const bridge = new TerminalBridge(client, 'terminal', undefined, '/work', {
+    write: async (data) => {
+      written.push(atob(data))
+    },
+    title() {},
+    exit() {},
+    error: (message) => errors.push(message),
+    reset: () =>
+      new Promise((_resolve, reject) => {
+        rejectReset = reject
+      }),
+  })
+  bridge.receive({ type: 'ready', cols: 80, rows: 24 })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  connection('disconnected')
+  connection('connected')
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  for (const data of ['first', 'second'])
+    output({ event: { kind: 'terminalOutput', payload: { data: btoa(data) } } })
+  rejectReset(new Error('renderer reset failed'))
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(written).toEqual(['first', 'second'])
+  expect(errors).toEqual(['renderer reset failed'])
+  await bridge.close().catch(() => {})
+})
