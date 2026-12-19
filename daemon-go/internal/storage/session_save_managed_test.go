@@ -61,3 +61,55 @@ func TestManagedSaveConsumesWorkspaceMoveNotice(t *testing.T) {
 		t.Fatalf("move notice not consumed cleanly: %s", got)
 	}
 }
+
+func TestStaleSaveCannotUnfreezePlanning(t *testing.T) {
+	const frozen = `{"planFile":"plans/auth.md","idea":"Auth","label":{"key":"boss.planning_label"},"finalizedAt":10}`
+	existing := sessionSaveFields(`{"updated_at":10,"planning":` + frozen + `}`)
+	incoming := sessionSaveFields(`{"updated_at":11,"planning":{"planFile":"plans/auth.md","idea":"Auth","label":{"key":"boss.planning_label"}}}`)
+	merged, err := mergeManagedSessionSave(existing, incoming)
+	if err != nil || string(merged["planning"]) != frozen {
+		t.Fatalf("clearing finalizedAt changed plan: %s %v", merged["planning"], err)
+	}
+	merged, err = mergeManagedSessionSave(merged, sessionSaveFields(`{"updated_at":12}`))
+	if err != nil || string(merged["planning"]) != frozen {
+		t.Fatalf("omitting planning changed plan: %s %v", merged["planning"], err)
+	}
+	row, applied, err := mergeSessionListSave(sessionSaveFields(`{"updated_at":9}`), existing, false)
+	if err != nil || !applied || string(row["planning"]) != frozen {
+		t.Fatalf("list failed to adopt finalized plan: %s %v", row["planning"], err)
+	}
+}
+
+func TestSelectedConfigurationUsesMetadataRevision(t *testing.T) {
+	const activated = `{"generation":1,"revision":3}`
+	existing := sessionSaveFields(`{"updated_at":10,"metadata_revision":3,"model":"gpt-6","reasoning_effort":"low","config_activation":` + activated + `}`)
+	stale := sessionSaveFields(`{"updated_at":11,"metadata_revision":2,"model":"gpt-5.5","reasoning_effort":"high","config_activation":{"generation":1,"revision":1}}`)
+	check := func(got sessionFields, model string) {
+		t.Helper()
+		if string(got["model"]) != model || string(got["reasoning_effort"]) != `"low"` || string(got["config_activation"]) != activated {
+			t.Fatalf("expected model %s with low effort and unchanged activation, got %s", model, got)
+		}
+	}
+	merged, err := mergeManagedSessionSave(existing, stale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(merged, `"gpt-6"`)
+
+	delete(stale, "config_activation")
+	row, applied, err := mergeSessionListSave(existing, stale, false)
+	if err != nil || !applied {
+		t.Fatalf("list save applied=%v err=%v", applied, err)
+	}
+	check(row, `"gpt-6"`)
+
+	newer := cloneSession(merged)
+	newer["model"] = json.RawMessage(`"gpt-5.5"`)
+	newer["metadata_revision"] = json.RawMessage("4")
+	newer["updated_at"] = json.RawMessage("12")
+	merged, err = mergeManagedSessionSave(merged, newer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(merged, `"gpt-5.5"`)
+}
