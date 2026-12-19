@@ -43,3 +43,12 @@ test('reveal expands a newly selected file without undoing a manual collapse', (
   tree.setVisible(true)
   expect(updates).toBe(3)
 })
+
+test('explicitly revealing the same file reopens collapsed parents and keeps other folders', () => {
+  const tree = createWorkspaceTreeState()
+  tree.toggle('/repo/docs')
+  tree.reveal('src/a.ts', ['/repo/src'])
+  tree.toggle('/repo/src')
+  tree.reveal('src/a.ts', ['/repo/src'], true)
+  expect(tree.getSnapshot().expanded).toEqual(['/repo/docs', '/repo/src'])
+})

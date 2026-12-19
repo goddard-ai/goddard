@@ -30,8 +30,8 @@ export function createWorkspaceTreeState() {
         : [...state.expanded, path]
       update({ ...state, expanded })
     },
-    reveal(selection: string, parents: readonly string[]) {
-      if (selection === revealed) return
+    reveal(selection: string, parents: readonly string[], force = false) {
+      if (selection === revealed && !force) return
       revealed = selection
       const expanded = [...new Set([...state.expanded, ...parents])]
       if (expanded.length !== state.expanded.length) update({ ...state, expanded })

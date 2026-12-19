@@ -11,7 +11,10 @@ import { GitFilePreview } from './git-file-preview'
 import { GitFileHover } from './git-file-hover'
 import { gitRevealPath } from './git-reveal'
 import { revealWorkspacePath } from './workspace-tree-actions.macos'
-import type { GitFileTarget } from './git-file-content'
+import { WorkspaceTree } from './workspace-tree'
+import { workspaceTreeState } from './workspace-tree-state'
+import { fileTreeParents } from './workspace-tree-data'
+import { gitRoot, type GitFileTarget } from './git-file-content'
 import { subscribeWorkspaceInvalidation } from './workspace-invalidation'
 import { WorkspaceReview } from './workspace-review'
 import { reviewTarget, type ReviewTarget } from './workspace-review-data'
@@ -102,10 +105,34 @@ export function GitPanel({
   const [message, setMessage] = useState(() => (commitIntent ? commitIntent.message : ''))
   const [confirmAll, setConfirmAll] = useState(false)
   const [discardTarget, setDiscardTarget] = useState<GitDiscardTarget | null>(null)
+  const [files, setFiles] = useState<{ root: string; target: GitFileTarget } | null>(null)
+  const revealRequest = useRef(0)
+  async function revealInFiles(path: string) {
+    const request = ++revealRequest.current
+    const current = () =>
+      mounted.current &&
+      request === revealRequest.current &&
+      revealScope.current.client === client &&
+      revealScope.current.cwd === cwd
+    setActionError(null)
+    try {
+      const root = await gitRoot(client, cwd)
+      if (!current()) return
+      const target: GitFileTarget = { path, source: 'worktree' }
+      const tree = workspaceTreeState(daemon, task.id, root)
+      tree.reveal(path, fileTreeParents(root, root, target), true)
+      setFiles({ root, target })
+    } catch (cause) {
+      if (current())
+        setActionError(cause instanceof Error ? cause.message : 'Could not reveal file.')
+    }
+  }
   const [fileTarget, setFileTarget] = useState<GitFileTarget | null>(null)
   const [reviewOpen, setReviewOpen] = useState<{ target: ReviewTarget | null } | null>(null)
   useEffect(() => {
     if (!openFile) return
+    revealRequest.current++
+    setFiles(null)
     setReviewOpen(null)
     setFileTarget(openFile.target)
     onFileOpenConsumed?.()
@@ -502,6 +529,10 @@ export function GitPanel({
     }
   }
 
+  useEffect(() => {
+    if (fileTarget || reviewOpen) revealRequest.current++
+  }, [fileTarget, reviewOpen])
+
   if (reviewOpen)
     return (
       <aside aria-label="Git" className={styles.reviewPanel}>
@@ -530,6 +561,34 @@ export function GitPanel({
           onClose={() => {
             setFileTarget(null)
             setRevision((value) => value + 1)
+          }}
+        />
+      </aside>
+    )
+
+  if (files)
+    return (
+      <aside aria-label="Files" className={styles.filesPanel}>
+        <header className={styles.header}>
+          <strong>Files</strong>
+          <button type="button" onClick={() => setFiles(null)}>
+            Close
+          </button>
+        </header>
+        <WorkspaceTree
+          client={client}
+          root={files.root}
+          repository={files.root}
+          target={files.target}
+          tree={workspaceTreeState(daemon, task.id, files.root)}
+          workspaceRevision={revision}
+          panelWidth={0}
+          local={daemon === 'local'}
+          standalone
+          revealSelection={files.target.path}
+          onOpen={(target) => {
+            setFiles({ ...files, target })
+            setFileTarget(target)
           }}
         />
       </aside>
@@ -827,6 +886,13 @@ export function GitPanel({
                         Reveal in Finder
                       </ContextMenu.Item>
                     )}
+                    <ContextMenu.Item
+                      className={styles.fileMenuItem}
+                      disabled={file.status.startsWith('D') || pending || landingBusy || loading}
+                      onClick={() => void revealInFiles(file.path)}
+                    >
+                      Reveal in Files
+                    </ContextMenu.Item>
                   </ContextMenu.Popup>
                 </ContextMenu.Root>
                 <button

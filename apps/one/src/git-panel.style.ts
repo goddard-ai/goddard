@@ -11,6 +11,17 @@ export default {
     padding: '12px',
     fontSize: '12px',
   }),
+  filesPanel: css({
+    width: '320px',
+    flexShrink: 0,
+    display: 'flex',
+    flexDirection: 'column',
+    minHeight: 0,
+    background: 'var(--raised)',
+    color: 'var(--text)',
+    fontSize: '12px',
+    '& > aside': { flex: 1, minHeight: 0 },
+  }),
   reviewPanel: css({
     width: '820px',
     maxWidth: '75%',

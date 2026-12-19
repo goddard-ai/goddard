@@ -1,6 +1,6 @@
 import type { WakuClient, WorkingTreeEntry } from '@waku/client'
 import { createButton } from 'onyxia/pandacss'
-import { One } from 'one'
+import { One, type VirtualListHandle } from 'one'
 import { ContextMenu, VirtualList } from 'one/ui'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { fileFinderTarget, isWindowsWorkspacePath } from './file-finder-search'
@@ -30,6 +30,8 @@ export function WorkspaceTree({
   panelWidth,
   local,
   onOpen,
+  standalone = false,
+  revealSelection,
 }: {
   client: WakuClient
   root: string
@@ -40,7 +42,11 @@ export function WorkspaceTree({
   panelWidth: number
   local: boolean
   onOpen: (target: GitFileTarget) => void
+  standalone?: boolean
+  revealSelection?: string
 }) {
+  const list = useRef<VirtualListHandle>(null)
+  const revealed = useRef<string | null>(null)
   const { expanded, width } = useSyncExternalStore(
     tree.subscribe,
     tree.getSnapshot,
@@ -111,6 +117,20 @@ export function WorkspaceTree({
       active = false
     }
   }, [client, root, expanded, revision, workspaceRevision])
+  useEffect(() => {
+    if (!revealSelection || loading || error || revealed.current === revealSelection) return
+    const index = entries.findIndex((entry) => {
+      if (entry.isDir) return false
+      const path = isWindowsWorkspacePath(root)
+        ? entry.relativePath.replace(/\\/g, '/')
+        : entry.relativePath
+      const file = fileFinderTarget(root, repository, path)
+      return file.path === target.path && file.root === target.root
+    })
+    if (index < 0) return
+    list.current?.scrollToIndex({ index, animated: false })
+    revealed.current = revealSelection
+  }, [entries, error, loading, revealSelection, repository, root, target.path, target.root])
   const name =
     root
       .replace(/[\\/]+$/, '')
@@ -285,54 +305,58 @@ export function WorkspaceTree({
   return (
     <aside
       className={styles.panel}
-      style={{ width: `${displayedWidth}px` }}
+      style={{ width: standalone ? '100%' : `${displayedWidth}px` }}
       aria-label="Project files"
     >
-      <div
-        className={styles.resize}
-        role="separator"
-        tabIndex={0}
-        aria-label="Resize file tree"
-        aria-orientation="vertical"
-        aria-valuemin={TREE_MIN_WIDTH}
-        aria-valuemax={treeWidthLimit(panelWidth)}
-        aria-valuenow={displayedWidth}
-        onPointerDown={(event) => {
-          if (event.button !== 0) return
-          event.preventDefault()
-          drag.current = {
-            pointerId: event.pointerId,
-            x: event.clientX,
-            width: displayedWidth,
-          }
-          event.currentTarget.setPointerCapture(event.pointerId)
-        }}
-        onPointerMove={(event) => {
-          const current = drag.current
-          if (current?.pointerId === event.pointerId)
-            tree.setWidth(fittedTreeWidth(panelWidth, current.width - (event.clientX - current.x)))
-        }}
-        onPointerUp={(event) => {
-          if (drag.current?.pointerId === event.pointerId) drag.current = null
-        }}
-        onPointerCancel={(event) => {
-          if (drag.current?.pointerId === event.pointerId) drag.current = null
-        }}
-        onLostPointerCapture={() => {
-          drag.current = null
-        }}
-        onKeyDown={(event) => {
-          let next: number
-          if (event.key === 'ArrowLeft') next = displayedWidth + 10
-          else if (event.key === 'ArrowRight') next = displayedWidth - 10
-          else if (event.key === 'Home') next = TREE_MIN_WIDTH
-          else if (event.key === 'End') next = treeWidthLimit(panelWidth)
-          else return
-          event.preventDefault()
-          event.stopPropagation()
-          tree.setWidth(fittedTreeWidth(panelWidth, next))
-        }}
-      />
+      {!standalone && (
+        <div
+          className={styles.resize}
+          role="separator"
+          tabIndex={0}
+          aria-label="Resize file tree"
+          aria-orientation="vertical"
+          aria-valuemin={TREE_MIN_WIDTH}
+          aria-valuemax={treeWidthLimit(panelWidth)}
+          aria-valuenow={displayedWidth}
+          onPointerDown={(event) => {
+            if (event.button !== 0) return
+            event.preventDefault()
+            drag.current = {
+              pointerId: event.pointerId,
+              x: event.clientX,
+              width: displayedWidth,
+            }
+            event.currentTarget.setPointerCapture(event.pointerId)
+          }}
+          onPointerMove={(event) => {
+            const current = drag.current
+            if (current?.pointerId === event.pointerId)
+              tree.setWidth(
+                fittedTreeWidth(panelWidth, current.width - (event.clientX - current.x)),
+              )
+          }}
+          onPointerUp={(event) => {
+            if (drag.current?.pointerId === event.pointerId) drag.current = null
+          }}
+          onPointerCancel={(event) => {
+            if (drag.current?.pointerId === event.pointerId) drag.current = null
+          }}
+          onLostPointerCapture={() => {
+            drag.current = null
+          }}
+          onKeyDown={(event) => {
+            let next: number
+            if (event.key === 'ArrowLeft') next = displayedWidth + 10
+            else if (event.key === 'ArrowRight') next = displayedWidth - 10
+            else if (event.key === 'Home') next = TREE_MIN_WIDTH
+            else if (event.key === 'End') next = treeWidthLimit(panelWidth)
+            else return
+            event.preventDefault()
+            event.stopPropagation()
+            tree.setWidth(fittedTreeWidth(panelWidth, next))
+          }}
+        />
+      )}
       <div className={styles.header}>
         <svg
           width="13"
@@ -371,6 +395,7 @@ export function WorkspaceTree({
         </p>
       )}
       <VirtualList
+        ref={list}
         items={entries}
         itemKey={(entry) => entry.absolutePath}
         renderItem={renderRow}

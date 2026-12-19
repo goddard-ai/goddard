@@ -8,7 +8,7 @@ export type GitFileTarget = {
   position?: FilePosition
 }
 
-async function gitRoot(client: WakuClient, cwd: string): Promise<string> {
+export async function gitRoot(client: WakuClient, cwd: string): Promise<string> {
   const identity = await client.request({
     type: 'workspace',
     operation: { type: 'inspectBranchMetadata', cwd, identity_only: true },
