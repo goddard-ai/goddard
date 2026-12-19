@@ -51,3 +51,63 @@ test('daemon startup rejects an oversized readiness line', async () => {
   await daemon.stop()
   expect(alive).toBe(false)
 })
+
+test('a child that exits during spawn is still cleaned up after startup rejects', async () => {
+  let alive = true
+  let terminated = 0
+  const daemon = createManagedDaemon({
+    async loadSettings() {
+      return { token: 'token', allowedOrigins: [] }
+    },
+    async spawn({ onExit }) {
+      onExit()
+      return {
+        pid: 42,
+        isAlive: () => alive,
+        async terminate() {
+          terminated++
+          alive = false
+        },
+      }
+    },
+  })
+  await expect(daemon.start()).rejects.toThrow()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(terminated).toBe(1)
+  await daemon.stop()
+})
+
+test('stopping during an in-flight spawn terminates a child returned later', async () => {
+  let release!: () => void
+  const pending = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  let alive = true
+  let entered!: () => void
+  const started = new Promise<void>((resolve) => {
+    entered = resolve
+  })
+  const daemon = createManagedDaemon({
+    async loadSettings() {
+      return { token: 'token', allowedOrigins: [] }
+    },
+    async spawn() {
+      entered()
+      await pending
+      return {
+        pid: 42,
+        isAlive: () => alive,
+        async terminate() {
+          alive = false
+        },
+      }
+    },
+  })
+  const starting = daemon.start()
+  await started
+  await daemon.stop()
+  await expect(starting).rejects.toThrow('cancelled')
+  release()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(alive).toBe(false)
+})
