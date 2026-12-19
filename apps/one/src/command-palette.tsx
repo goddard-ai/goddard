@@ -1,3 +1,4 @@
+import { paletteSearchJobs, searchPaletteMessages } from './palette-message-search'
 import type { RemotePaletteTask } from './remote-palette'
 import type { AgentSession, Project, SessionMessageMatch, WakuClient } from '@waku/client'
 import { fuzzyScore } from '@waku/client/fuzzy-search'
@@ -42,7 +43,7 @@ export function CommandPalette({
 }: {
   tasks: readonly AgentSession[]
   remoteTasks: ReadonlyMap<string, RemotePaletteTask>
-  onSelectRemote: (target: RemotePaletteTask['target']) => void
+  onSelectRemote: (target: RemotePaletteTask['target'], messageId?: string) => void
   projects: readonly Project[]
   allProjects: readonly Project[]
   sidebarTaskIds: ReadonlySet<string>
@@ -107,68 +108,41 @@ export function CommandPalette({
   }
   const titleTasks = [...tasks, ...Array.from(remoteTasks.values(), (row) => row.task)]
   const hasTitleMatches = titleTasks.some((task) => taskAllowed(task) && matchesTitle(task))
-  const searchableIds = tasks
-    .filter(taskAllowed)
-    .map((task) => task.id)
-    .sort()
-    .join(',')
+  const jobs = paletteSearchJobs(
+    client,
+    mode === 'main' && normalizedNeedle && !hasTitleMatches && parsed.limit !== 0
+      ? titleTasks.filter(taskAllowed)
+      : [],
+    remoteTasks,
+    sidebarTaskIds,
+  )
+  const searchKey = JSON.stringify([query.trim(), jobs.key])
   useEffect(() => {
     let active = true
     setMatches([])
     setSearchError(null)
-    const text = query.trim()
-    if (
-      !client ||
-      mode !== 'main' ||
-      !normalizedNeedle ||
-      hasTitleMatches ||
-      !searchableIds ||
-      parsed.limit === 0
-    ) {
+    if (!jobs.groups.size) {
       setSearching(false)
+      if (jobs.offline) setSearchError('Some transcript search hosts are disconnected.')
       return
     }
     setSearching(true)
     const timer = setTimeout(() => {
-      void client
-        .request({
-          type: 'searchSessionMessages',
-          query: text,
-          limit: Math.min(parsed.limit ?? 40, 200),
-          scope: parsed.scope ?? 'active',
-          sessionIds: searchableIds.split(','),
-        })
-        .then((response) => {
-          if (!active) return
-          if (response.type !== 'sessionMessageMatches')
-            throw new Error('Could not search task messages.')
-          setMatches(response.matches)
-          setMatchesQuery(text)
-        })
-        .catch((cause) => {
-          if (active)
-            setSearchError(
-              cause instanceof Error ? cause.message : 'Could not search task messages.',
-            )
-        })
-        .finally(() => {
-          if (active) setSearching(false)
-        })
+      void searchPaletteMessages(jobs, query.trim(), parsed, (batch) => {
+        if (!active) return
+        setMatches((current) => [...current, ...batch])
+        setMatchesQuery(searchKey)
+      }).then((failed) => {
+        if (!active) return
+        if (failed) setSearchError('Could not search all task messages.')
+        setSearching(false)
+      })
     }, 90)
     return () => {
       active = false
       clearTimeout(timer)
     }
-  }, [
-    client,
-    query,
-    mode,
-    searchableIds,
-    normalizedNeedle,
-    hasTitleMatches,
-    parsed.limit,
-    parsed.scope,
-  ])
+  }, [searchKey])
   const results = useMemo(() => {
     const entries: Entry[] = []
     const add = (
@@ -320,22 +294,24 @@ export function CommandPalette({
       }
     }
     if (mode === 'main' && !hasTitleMatches) {
-      for (const match of matchesQuery === query.trim() ? matches : []) {
-        const task = tasks.find((candidate) => candidate.id === match.session_id)
+      for (const match of matchesQuery === searchKey ? matches : []) {
+        const remote = remoteTasks.get(match.session_id)
+        const task = remote?.task ?? tasks.find((candidate) => candidate.id === match.session_id)
         if (!task || !taskAllowed(task)) continue
         const title =
           task.title.trim() && task.title !== 'New task'
             ? task.title
             : task.auto_title?.trim() || 'New Task'
         entries.push({
-          id: `message:${match.message_id}`,
+          id: `message:${JSON.stringify([task.id, match.message_id])}`,
           label: title,
-          detail: `${task.archived_at != null ? 'Archived · ' : ''}${match.source === 'user' ? 'You' : 'Agent'}: ${match.snippet}`,
+          detail: `${remote ? remote.detail + ' · ' : ''}${task.archived_at != null ? 'Archived · ' : ''}${match.source === 'user' ? 'You' : 'Agent'}: ${match.snippet}`,
           rank: match.relevance ?? 0,
           inSidebar: sidebarTaskIds.has(task.id),
           recency: match.session_updated_at ?? sidebarTaskTimestamp(task),
           run: () => {
-            onSelectTask(task.id, match.message_id)
+            if (remote) onSelectRemote(remote.target, match.message_id)
+            else onSelectTask(task.id, match.message_id)
             onClose()
           },
         })
@@ -367,6 +343,7 @@ export function CommandPalette({
     mode,
     matches,
     matchesQuery,
+    searchKey,
     tasks,
     remoteTasks,
     onSelectRemote,

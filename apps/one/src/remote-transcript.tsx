@@ -68,7 +68,7 @@ export function RemoteTranscript({
   const [annotationError, setAnnotationError] = useState<string | null>(null)
   const { selection, forks } = workspace.catalogs
   const forkState = useSnapshot(forks.state)
-  const { hostId, sessionId, offline, connecting } = useSnapshot(selection.state)
+  const { hostId, sessionId, offline, connecting, landing } = useSnapshot(selection.state)
   const client = hostId ? workspace.remotes.clientFor(hostId) : null
   // Keep the live view subscribed while the user reads an older match.
   const search = useMemo(() => createTranscriptStore(), [hostId, sessionId, client])
@@ -89,6 +89,13 @@ export function RemoteTranscript({
   const hosts = useSnapshot(workspace.remotes.state).hosts
   const identity = hostId && workspace.remotes.identityFor(hostId)
   const checked = useRef<typeof search | null>(null)
+  useEffect(() => {
+    if (!landing || !client || !sessionId || offline || connecting) return
+    checked.current = search
+    selection.consumeLanding(landing.visit)
+    setVisit((n) => n + 1)
+    void search.open(client, sessionId, landing.messageId)
+  }, [landing, client, sessionId, offline, connecting, selection, search])
   const savedPosition = identity && sessionId ? selection.position(identity, sessionId) : undefined
   const missing =
     !searching && checked.current !== search && data?.kind === 'window'

@@ -934,11 +934,11 @@ export default function Home() {
     tasks: mergeDateRows('date:' + index, group.tasks),
   }))
 
-  function selectRemoteTask(target: Parameters<WorkspaceCatalogs['selection']['select']>[0]) {
+  function selectRemoteTask(target: Parameters<WorkspaceCatalogs['selection']['select']>[0], messageId?: string) {
     if (!remoteWorkspace) return
     const { selection } = remoteWorkspace.catalogs
     navigationVersion.current++
-    void selection.select(target).then((opened) => {
+    void selection.select(target, messageId).then((opened) => {
       if (!opened || selection.state.hostId !== target.hostId ||
         selection.state.sessionId !== target.sessionId) return
       setBatch(emptySelection)

@@ -1,9 +1,10 @@
-import type { AgentSession } from '@waku/client'
+import type { AgentSession, WakuClient } from '@waku/client'
 import type { WorkspaceCatalogs } from './remote-host-settings'
 import type { RemoteTaskTarget } from './desktop-workspace-catalogs'
 
 type Row = ReturnType<WorkspaceCatalogs['remoteSidebarTasks']>[number]
 export type RemotePaletteTask = {
+  client: WakuClient | null
   task: AgentSession
   target: RemoteTaskTarget
   project?: string
@@ -11,7 +12,7 @@ export type RemotePaletteTask = {
 }
 
 // Scoped IDs only participate in local ranking. Preserve the original host
-// identity for selection and keep these rows out of daemon message searches.
+// identity for selection and use original task IDs on the wire.
 export function remotePaletteTasks(
   catalogs: WorkspaceCatalogs | undefined,
   targets: ReadonlyMap<string, Row>,
@@ -29,6 +30,7 @@ export function remotePaletteTasks(
     const project = names.get(scopedProject)
     result.set(id, {
       task: { ...row.task, id, project_id: scopedProject } as AgentSession,
+      client: row.status ? null : catalogs.clientFor(hostId),
       target: row.target,
       project,
       detail: [project, row.hostName, row.status].filter(Boolean).join(' · '),

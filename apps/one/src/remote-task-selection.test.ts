@@ -127,3 +127,26 @@ test('returning to the same transport and task never revives an earlier composer
   expect(selection.captureVisit('host', 'same', client)()).toBe(true)
   selection.dispose()
 })
+
+test('palette message landings belong to one successful selection and cannot clear newer requests', async () => {
+  const client = {
+    request: async () => ({ type: 'session', session: { id: 'task' } }),
+  } as unknown as WakuClient
+  const selection = createRemoteTaskSelection(
+    proxy({}),
+    async () => ({ client }),
+    () => ({ client, task: { status: 'idle' } }),
+  )
+  const target = { hostId: 'host', sessionId: 'task', projectId: 'project', identity: {} }
+  await selection.select(target, 'older')
+  const first = selection.state.landing!.visit
+  await selection.select(target, 'newer')
+  selection.consumeLanding(first)
+  expect(selection.state.landing?.messageId).toBe('newer')
+  selection.consumeLanding(selection.state.landing!.visit)
+  expect(selection.state.landing).toBeNull()
+  await selection.select(target, 'another')
+  selection.clear()
+  expect(selection.state.landing).toBeNull()
+  selection.dispose()
+})

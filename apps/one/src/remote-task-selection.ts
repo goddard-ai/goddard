@@ -20,6 +20,7 @@ export function createRemoteTaskSelection(
   const state = proxy({
     hostId: null as string | null,
     sessionId: null as string | null,
+    landing: null as { visit: number; messageId: string } | null,
     connecting: false,
     offline: false,
   })
@@ -39,6 +40,7 @@ export function createRemoteTaskSelection(
     status = undefined
     live.clear()
     transcript.clear()
+    state.landing = null
     state.hostId = null
     state.sessionId = null
     state.offline = false
@@ -132,7 +134,10 @@ export function createRemoteTaskSelection(
         },
       }
     },
-    async select(target: RemoteTaskTarget) {
+    consumeLanding(visit: number) {
+      if (state.landing?.visit === visit) state.landing = null
+    },
+    async select(target: RemoteTaskTarget, messageId?: string) {
       if (disposed) return false
       const request = ++generation
       state.connecting = true
@@ -141,6 +146,7 @@ export function createRemoteTaskSelection(
         if (request !== generation || resolve(target)?.client !== opened.client) return false
         if (selected?.identity !== target.identity || selected?.sessionId !== target.sessionId)
           client = null
+        state.landing = messageId ? { visit: request, messageId } : null
         selected = target
         state.hostId = target.hostId
         state.sessionId = target.sessionId

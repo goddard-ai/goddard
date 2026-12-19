@@ -108,6 +108,7 @@ export function createDesktopWorkspaceCatalogs(
     hosts: remotes.state.hosts,
     state: remotes.state,
     identityFor: remotes.identityFor,
+    clientFor: remotes.clientFor,
     repliesFor: (identity: object) => replies.get(identity),
     applyHostEdit: remotes.applyHostEdit,
     reconnectHost: (id: string) => remotes.connect(id, true),
