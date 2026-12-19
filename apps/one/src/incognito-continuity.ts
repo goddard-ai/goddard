@@ -86,6 +86,7 @@ export function createIncognitoContinuity(clock: Clock = defaultClock) {
     current: () => boolean,
     onSettled: () => void = () => {},
     ownerCurrent: () => boolean = current,
+    unconfirmed: (task: AgentSession) => void = () => {},
   ): Promise<Catalog> {
     invalidate()
     bindStop(client)
@@ -329,11 +330,16 @@ export function createIncognitoContinuity(clock: Clock = defaultClock) {
               session.id,
               (resumeAttempts.get(session.id) ?? 0) + 1,
             )
-            await resumeLostTask(
-              client,
-              response.session,
-              () => connected() && stoppedTurns.get(session.id) !== turn.id,
-            )
+            try {
+              await resumeLostTask(
+                client,
+                response.session,
+                () => connected() && stoppedTurns.get(session.id) !== turn.id,
+              )
+            } catch {
+              if (connected() && stoppedTurns.get(session.id) !== turn.id)
+                unconfirmed(response.session)
+            }
           }
         } finally {
           onSettled()

@@ -1,4 +1,5 @@
-import type { WakuClient } from '@waku/client'
+import type { AgentSession, WakuClient } from '@waku/client'
+import type { RemoteHost } from './remote-hosts'
 import { readMacRemoteHosts } from './remote-hosts.macos'
 import { createRemoteWorkspaceMount, type RemoteWorkspace } from './remote-workspace'
 import { createMacRemoteFactory } from './ssh-remote.macos'
@@ -9,6 +10,7 @@ export function mountMacRemoteWorkspace(
   local: () => WakuClient | null,
   publish: (workspace: RemoteWorkspace | null) => void,
   failed: () => void,
+  unconfirmed: (host: RemoteHost, task: AgentSession) => void,
 ) {
-  return mount(readMacRemoteHosts, createMacRemoteFactory(), local, publish, failed)
+  return mount(readMacRemoteHosts, createMacRemoteFactory(), local, publish, failed, unconfirmed)
 }

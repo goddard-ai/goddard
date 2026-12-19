@@ -16,11 +16,12 @@ export function createRemoteWorkspaceMount() {
     local: () => WakuClient | null,
     publish: (workspace: RemoteWorkspace | null) => void,
     failed: () => void,
+    unconfirmed: Parameters<typeof createRemoteDaemons>[2] = () => {},
   ) {
     let active = true
     const unmount = gate.mount(
       async () => {
-        const remotes = createRemoteDaemons(factory)
+        const remotes = createRemoteDaemons(factory, undefined, unconfirmed)
         const catalogs = createDesktopWorkspaceCatalogs(remotes, local)
         const stop = () => {
           catalogs.dispose()

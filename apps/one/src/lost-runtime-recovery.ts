@@ -60,6 +60,7 @@ export function createLostRuntimeRecovery(delay: Wait = wait) {
     fresh: boolean,
     current: () => boolean,
     changed: () => void,
+    unconfirmed: (task: AgentSession) => void = () => {},
   ) {
     bind(client)
     const observed = ++observation
@@ -176,12 +177,17 @@ export function createLostRuntimeRecovery(delay: Wait = wait) {
           stoppedTurns.get(id) !== turn.id
         ) {
           attempts.set(id, (attempts.get(id) ?? 0) + 1)
-          await resumeLostTask(
-            client,
-            result.session,
-            () =>
-              connected() && !work.stopped && stoppedTurns.get(id) !== turn.id,
-          )
+          try {
+            await resumeLostTask(
+              client,
+              result.session,
+              () =>
+                connected() && !work.stopped && stoppedTurns.get(id) !== turn.id,
+            )
+          } catch {
+            if (connected() && !work.stopped && stoppedTurns.get(id) !== turn.id)
+              unconfirmed(result.session)
+          }
         }
       } finally {
         if (connected()) changed()

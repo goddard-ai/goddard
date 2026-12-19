@@ -1,0 +1,1 @@
+- In the One desktop preview, an unconfirmed task recovery now stays visible until dismissed so you can check the task before sending again.

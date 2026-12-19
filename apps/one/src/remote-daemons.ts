@@ -1,5 +1,5 @@
 import type { OfflineCatalog, RemoteCatalogCache } from './remote-catalog-cache'
-import { WakuClient, type ResponsePayload } from '@waku/client'
+import { WakuClient, type AgentSession, type ResponsePayload } from '@waku/client'
 import { proxy, readonly } from 'onyxia/valtio'
 import type { RemoteHost } from './remote-hosts'
 import { createIncognitoContinuity } from './incognito-continuity'
@@ -132,6 +132,7 @@ export function remoteRetryDelay(failures: number, random: number): number {
 export function createRemoteDaemons(
   open: RemoteLinkFactory = openDirectRemote,
   clock: RetryClock = defaultClock,
+  unconfirmed: (host: RemoteHost, task: AgentSession) => void = () => {},
 ) {
   const state$ = proxy<{ hosts: Record<string, View> }>({ hosts: {} })
   const entries = new Map<string, Entry>()
@@ -250,6 +251,7 @@ export function createRemoteDaemons(
               void refresh(id, entry, generation)
           },
           () => !stopped && entries.get(id) === entry && entry.generation === generation && entry.link === link,
+          (task) => unconfirmed(entry.host, task),
         )
         if (
           stopped || entries.get(id) !== entry || entry.generation !== generation || entry.link !== link
@@ -267,6 +269,7 @@ export function createRemoteDaemons(
             if (!stopped && entries.get(id) === entry && entry.generation === generation && entry.link === link)
               void refresh(id, entry, generation)
           },
+          (task) => unconfirmed(entry.host, task),
         )
         // Cache failures must never take a live workspace offline.
         try {

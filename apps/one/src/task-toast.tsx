@@ -7,12 +7,14 @@ export function TaskToast({
   onUndo,
   error,
   pending,
+  persistent,
 }: {
   message: string
   onDismiss?: () => void
   onUndo?: () => void
   error?: boolean
   pending?: boolean
+  persistent?: boolean
 }) {
   const remaining = useRef(5000)
   const dismiss = useRef(onDismiss)
@@ -20,14 +22,14 @@ export function TaskToast({
   const [hovered, setHovered] = useState(false)
   const [focused, setFocused] = useState(false)
   useEffect(() => {
-    if (hovered || focused || pending) return
+    if (hovered || focused || pending || persistent) return
     const start = Date.now()
     const timer = setTimeout(() => dismiss.current?.(), remaining.current)
     return () => {
       clearTimeout(timer)
       remaining.current -= Date.now() - start
     }
-  }, [hovered, focused, pending])
+  }, [hovered, focused, pending, persistent])
   return (
     <div className={styles.layer}>
       <div

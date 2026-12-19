@@ -103,6 +103,7 @@ function setup() {
   } as unknown as WakuClient
   const recovery = createLostRuntimeRecovery(async () => {})
   let changes = 0
+  const warnings: string[] = []
   const observe = (fresh = true) =>
     recovery.observe(
       client,
@@ -112,6 +113,7 @@ function setup() {
       () => {
         changes++
       },
+      (task) => warnings.push(task.id),
     )
   return {
     running,
@@ -123,6 +125,7 @@ function setup() {
     recovery,
     observe,
     changes: () => changes,
+    warnings,
     finish: (response: unknown) => finishAttach(response),
   }
 }
@@ -204,6 +207,7 @@ test('Stop before attachment settles the turn without automatically continuing i
   expect(f.calls.some((call) => call.command.type === 'startIfAbsent')).toBe(
     false,
   )
+  expect(f.warnings).toEqual([])
   f.recovery.disconnect()
 })
 
@@ -217,6 +221,7 @@ test('a retired connection cannot settle a late attachment or replay an uncertai
   expect(
     stale.calls.some((call) => call.command.type === 'settleLostTurn'),
   ).toBe(false)
+  expect(stale.warnings).toEqual([])
   const uncertain = setup()
   uncertain.state.losePrompt = true
   uncertain.observe()
@@ -227,6 +232,7 @@ test('a retired connection cannot settle a late attachment or replay an uncertai
     ),
   ).toHaveLength(1)
   expect(uncertain.changes()).toBe(1)
+  expect(uncertain.warnings).toEqual(['task'])
   uncertain.recovery.disconnect()
 })
 

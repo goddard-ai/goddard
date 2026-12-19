@@ -288,6 +288,15 @@ function DesktopWorkspace() {
   const [sidebarNow, setSidebarNow] = useState(() => Date.now())
   const attentionNavigation = useMemo(createAttentionNavigation, [])
   const [taskToast, setTaskToast] = useState({ message: '', version: 0, archive: false })
+  const [recoveryWarnings, setRecoveryWarnings] = useState<string[]>([])
+  function reportUnconfirmedRecovery(task: AgentSession, host?: string) {
+    const name = task.title.trim() || 'Untitled task'
+    const location = host ? ` on ${host}` : ''
+    setRecoveryWarnings((warnings) => [
+      ...warnings,
+      `Recovery for “${name}”${location} could not be confirmed. Check the task before sending again.`,
+    ])
+  }
   const [batch, setBatch] = useState(emptySelection)
   const notificationPreferences = useRef(desktopPreferences)
   notificationPreferences.current = desktopPreferences
@@ -527,6 +536,7 @@ function DesktopWorkspace() {
           setRemoteWorkspace(workspace)
         },
         () => setWorkspaceError('Could not start the remote host connections.'),
+        (host, task) => reportUnconfirmedRecovery(task, host.name),
       ),
     [],
   )
@@ -883,6 +893,7 @@ function DesktopWorkspace() {
                     if (current() && client.connected) void refresh()
                   },
                   () => current() && client.connected,
+                  (task) => reportUnconfirmedRecovery(task),
                 )
                 if (current() && requestNumber === latestRefresh) {
                   const firstCatalog = fresh
@@ -897,6 +908,7 @@ function DesktopWorkspace() {
                     () => {
                       if (current() && client.connected) void refresh()
                     },
+                    (task) => reportUnconfirmedRecovery(task),
                   )
                 }
               } catch (cause) {
@@ -5009,7 +5021,15 @@ function DesktopWorkspace() {
       {!archive.failure && archive.working && !archive.warning && (
         <TaskToast message="Preparing archive…" pending />
       )}
-      {!archive.failure && !archive.working && taskToast.message && (
+      {!archive.failure && !archive.working && recoveryWarnings.length > 0 && (
+        <TaskToast
+          message={recoveryWarnings[0]!}
+          error
+          persistent
+          onDismiss={() => setRecoveryWarnings((warnings) => warnings.slice(1))}
+        />
+      )}
+      {!archive.failure && !archive.working && !recoveryWarnings.length && taskToast.message && (
         <TaskToast
           key={taskToast.version}
           message={taskToast.message}
