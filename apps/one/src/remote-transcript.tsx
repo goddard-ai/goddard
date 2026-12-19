@@ -1,11 +1,14 @@
 import type { AgentSession, PendingPermission, PendingUserInput } from '@waku/client'
 import { subscribe, useSnapshot } from 'onyxia/valtio'
-import { useRef, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useSyncExternalStore } from 'react'
 import { PermissionCard, UserInputCard } from './attention-card'
 import type { LiveTranscript } from './live-transcript'
 import type { RemoteWorkspace } from './remote-workspace'
 import type { SavedTranscript } from './transcript-data'
 import type { TranscriptPosition } from './transcript-position'
+import { Composer } from './composer'
+import { pickMacAttachments } from './attachment-picker.macos'
+import { remoteComposerActions, remoteDraftStore } from './remote-composer'
 import { TranscriptView } from './transcript-view'
 import styles from './desktop-home.style'
 
@@ -32,14 +35,37 @@ export function RemoteTranscript({ workspace }: { workspace: RemoteWorkspace }) 
       : null
   const hosts = useSnapshot(workspace.remotes.state).hosts
   const positions = useRef(new WeakMap<object, Map<string, TranscriptPosition>>())
-  if (!hostId || !sessionId) return null
+  const identity = hostId && workspace.remotes.identityFor(hostId)
+  const client = hostId ? workspace.remotes.clientFor(hostId) : null
+  const drafts = identity ? remoteDraftStore(identity) : null
+  useEffect(() => {
+    if (!drafts) return
+    drafts.setClient(client)
+    if (client) void drafts.load()
+    return () => drafts.setClient(null)
+  }, [drafts, client])
+  if (!hostId || !sessionId || !drafts) return null
   const host = hosts[hostId]
   const catalog = host?.catalog
   const task =
     catalog && 'type' in catalog ? catalog.sessions.find((item) => item.id === sessionId) : null
-  const identity = workspace.remotes.identityFor(hostId)
   if (!task || !identity) return null
-  const client = workspace.remotes.clientFor(hostId)
+  const actions = remoteComposerActions(
+    client,
+    () =>
+      selection.state.hostId === hostId &&
+      selection.state.sessionId === sessionId &&
+      workspace.remotes.identityFor(hostId) === identity &&
+      workspace.remotes.clientFor(hostId) === client,
+    async (session) => {
+      if (client) await selection.live.open(client, session)
+    },
+    () => {
+      if (client) void store.retry(client)
+      void workspace.remotes.connect(hostId).catch(() => {})
+    },
+    pickMacAttachments,
+  )
   const key = JSON.stringify([hostId, sessionId])
   const attention =
     runtime.runtimeId && client && !offline
@@ -136,6 +162,13 @@ export function RemoteTranscript({ workspace }: { workspace: RemoteWorkspace }) 
               />
             )
           ))}
+        <Composer
+          key={key + ':composer'}
+          task={task as AgentSession}
+          store={drafts}
+          client={client}
+          {...actions}
+        />
       </div>
     </>
   )
