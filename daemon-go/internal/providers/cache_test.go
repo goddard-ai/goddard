@@ -68,22 +68,31 @@ func TestCachedModelsCompatibilityAndAtomicWrite(t *testing.T) {
 
 // An optional oracle built against the Rust protocol types compares cache
 // decoding and its serialized result, including serde defaults and errors.
-// Build testdata/model_cache_oracle.rs against the workspace's compiled
-// waku_protocol and serde_json libraries, then set GODDARD_COMPAT_MODEL_ORACLE.
+// Build with mbx build -p waku-protocol --example model_cache_oracle.
+// The compatibility script sets GODDARD_COMPAT_MODEL_ORACLE.
 func TestCachedModelsAgainstRustSerde(t *testing.T) {
 	binary := os.Getenv("GODDARD_COMPAT_MODEL_ORACLE")
 	if binary == "" {
 		t.Skip("set GODDARD_COMPAT_MODEL_ORACLE to the Rust model oracle")
 	}
-	cmd := exec.Command(binary)
-	cmd.Stdin = strings.NewReader(strings.Join(cacheCases, "\n") + "\n")
+	// Include the exact bytes published by the Go cache writer.
+	dir := t.TempDir()
+	if err := WriteCachedModels(dir, "codex", codexCacheFixture()); err != nil {
+		t.Fatal(err)
+	}
+	published, err := os.ReadFile(filepath.Join(dir, "codex.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := append([]string{string(published)}, cacheCases...)
+	cmd := exec.CommandContext(t.Context(), binary)
+	cmd.Stdin = strings.NewReader(strings.Join(cases, "\n") + "\n")
 	output, err := cmd.Output()
 	if err != nil {
 		t.Fatal(err)
 	}
 	scanner := bufio.NewScanner(bytes.NewReader(output))
-	dir := t.TempDir()
-	for i, data := range cacheCases {
+	for i, data := range cases {
 		if !scanner.Scan() {
 			t.Fatalf("missing Rust result %d: %v", i, scanner.Err())
 		}
@@ -112,4 +121,41 @@ func TestCachedModelsAgainstRustSerde(t *testing.T) {
 	if scanner.Scan() || scanner.Err() != nil {
 		t.Fatal("unexpected Rust oracle output")
 	}
+}
+
+func codexCacheFixture() []Model {
+	model := newModel("gpt-5.6-sol", "GPT-5.6-Sol")
+	model.IsDefault = true
+	model.ReasoningEfforts = []ModelOption{
+		{ID: "low", Label: "Low", LabelI18n: &Translation{Key: "model_option.low"}},
+		{ID: "high", Label: "High", LabelI18n: &Translation{Key: "model_option.high"}},
+	}
+	model.DefaultReasoningEffort = stringPtr("high")
+	return []Model{model}
+}
+
+func TestCodexModelCacheLifecycle(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "model-cache")
+	assertAbsent := func() {
+		t.Helper()
+		if got, ok := CachedModels(dir, "codex"); ok || got != nil {
+			t.Fatalf("unexpected cache: %+v", got)
+		}
+	}
+	assertAbsent()
+	want := codexCacheFixture()
+	if err := WriteCachedModels(dir, "codex", want); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := CachedModels(dir, "codex"); !ok || !reflect.DeepEqual(got, want) {
+		t.Fatalf("cache round trip: %+v", got)
+	}
+	if err := WriteCachedModels(dir, "codex", []Model{}); err != nil {
+		t.Fatal(err)
+	}
+	assertAbsent()
+	if err := os.WriteFile(filepath.Join(dir, "codex.json"), []byte("not json"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	assertAbsent()
 }

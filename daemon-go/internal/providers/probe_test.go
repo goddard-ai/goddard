@@ -13,17 +13,19 @@ func TestFastProbeUsesCacheAndOverride(t *testing.T) {
 	if err := os.WriteFile(binary, []byte("provider"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteCachedModels(root, "codex", []Model{newModel("cached", "Cached")}); err != nil {
+	cached := newModel("cached-model", "Cached model")
+	cached.IsDefault = true
+	if err := WriteCachedModels(root, "codex", []Model{cached}); err != nil {
 		t.Fatal(err)
 	}
 	config := FastProbeConfig{Environment: SearchEnvironment{Home: root}, CacheDir: root}
 	probe, err := config.FastProbe("codex", &binary)
-	if err != nil || !probe.Installed || probe.Path == nil || *probe.Path != binary || len(probe.Models) != 1 || probe.Models[0].ID != "cached" {
+	if err != nil || !probe.Installed || probe.Path == nil || *probe.Path != binary || len(probe.Models) != 1 || probe.Models[0].ID != cached.ID || !probe.Models[0].IsDefault {
 		t.Fatalf("cached probe: %+v %v", probe, err)
 	}
 	missing := filepath.Join(root, "missing")
 	probe, err = config.FastProbe("codex", &missing)
-	if err != nil || probe.Installed || probe.Path != nil || probe.Models[0].ID != "cached" {
+	if err != nil || probe.Installed || probe.Path != nil || probe.Models[0].ID != cached.ID || !probe.Models[0].IsDefault {
 		t.Fatalf("missing override: %+v %v", probe, err)
 	}
 }
