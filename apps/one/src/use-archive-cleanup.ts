@@ -26,6 +26,7 @@ export function useArchiveCleanup(
   const state = useRef({ client, catalog, selected, terminals, checkpoint, report })
   state.current = { client, catalog, selected, terminals, checkpoint, report }
   const wake = useRef<() => void>(() => {})
+  const recover = useRef<() => void>(() => {})
   useEffect(() => {
     const snapshotAtMount = state.current.catalog
     if (!client || !snapshotAtMount) return
@@ -35,8 +36,9 @@ export function useArchiveCleanup(
     } catch {}
     const journal = createArchiveCleanupJournal(storage, scope)
     journalRef.current = journal
+    let awaitingCatalog = false
     try {
-      journal.recover(snapshotAtMount)
+      awaitingCatalog = journal.recover(snapshotAtMount)
     } catch {
       state.current.report('Could not read the archive cleanup journal.')
     }
@@ -140,14 +142,27 @@ export function useArchiveCleanup(
       }
     }
     wake.current = () => schedule(100)
+    recover.current = () => {
+      if (!awaitingCatalog || !state.current.catalog) return
+      try {
+        awaitingCatalog = journal.recover(state.current.catalog)
+        wake.current()
+      } catch {
+        state.current.report('Could not read the archive cleanup journal.')
+      }
+    }
     wake.current()
     return () => {
       stopped = true
       if (timer !== undefined) clearTimeout(timer)
       journalRef.current = null
+      recover.current = () => {}
       pending.clear()
     }
   }, [client, scope, catalogReady])
+  useEffect(() => {
+    recover.current()
+  }, [catalog])
   useEffect(() => {
     wake.current()
   }, [selected, terminals])

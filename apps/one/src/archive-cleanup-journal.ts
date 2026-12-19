@@ -60,9 +60,14 @@ export function createArchiveCleanupJournal(storage: Storage | null, scope: stri
     const { receipt, projectPath } = entry
     if (!eligible(receipt, projectPath, root, entry.retirement)) return
     const id = receipt.id
+    if (receipt.incognito || receipt.metadata_revision == null) {
+      forget(id)
+      staged.set(id, entry)
+      return
+    }
     pending.delete(id)
     staged.set(id, entry)
-    if (!storage || receipt.incognito || receipt.metadata_revision == null) return
+    if (!storage) return
     storage.setItem(prefix + id, identity(entry))
     durable.add(id)
   }
@@ -73,28 +78,47 @@ export function createArchiveCleanupJournal(storage: Storage | null, scope: stri
   }
 
   function recover(catalog: Catalog) {
-    if (!storage) return
+    if (!storage) return false
+    let awaitingCatalog = false
     const sessions = new Map(catalog.sessions.map((task) => [task.id, task]))
     const projects = new Map(catalog.projects.map((project) => [project.id, project.path]))
     for (let i = storage.length - 1; i >= 0; i--) {
       const key = storage.key(i)
       if (!key?.startsWith(prefix)) continue
       const id = key.slice(prefix.length)
+      if (pending.has(id) || staged.has(id)) continue
       const receipt = sessions.get(id)
       const projectPath = receipt && projects.get(receipt.project_id)
       const retirement = receipt?.archived_at == null ? ('sweep' as const) : undefined
+      const saved = storage.getItem(key)
+      // A different app instance can save a receipt after this catalog was
+      // read. Keep it until a catalog at least as new can validate it.
+      try {
+        const identity = saved && JSON.parse(saved)
+        if (
+          Array.isArray(identity) &&
+          identity[0] === id &&
+          Number.isSafeInteger(identity[4]) &&
+          identity[4] >= 0 &&
+          (!receipt || (receipt.metadata_revision ?? 0) < identity[4])
+        ) {
+          awaitingCatalog = true
+          continue
+        }
+      } catch {}
       if (
         receipt &&
         projectPath &&
         !receipt.incognito &&
         receipt.metadata_revision != null &&
         eligible(receipt, projectPath, catalog.projectlessRoot, retirement) &&
-        storage.getItem(key) === identity({ receipt, projectPath, retirement })
+        saved === identity({ receipt, projectPath, retirement })
       ) {
         pending.set(id, { receipt, projectPath, retirement, recovered: true })
         durable.add(id)
       } else storage.removeItem(key)
     }
+    return awaitingCatalog
   }
 
   // A connection loss after dispatch has an unknown outcome. Never replay

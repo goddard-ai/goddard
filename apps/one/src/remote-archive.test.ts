@@ -100,16 +100,18 @@ async function fixture(worktree = true) {
   } as unknown as WakuClient
   const refresh = { fail: false, stale: false }
   const original = await load()
-  const remotes = createRemoteDaemons(async () => ({
-    client,
-    async load() {
-      if (refresh.fail) throw new Error('Temporary catalog error')
-      return refresh.stale ? original : load()
-    },
-    close() {},
-    subscribe: () => () => {},
-  }))
-  const catalogs = createDesktopWorkspaceCatalogs(remotes, () => null)
+  const newRemotes = () =>
+    createRemoteDaemons(async () => ({
+      client,
+      async load() {
+        if (refresh.fail) throw new Error('Temporary catalog error')
+        return refresh.stale ? original : load()
+      },
+      close() {},
+      subscribe: () => () => {},
+    }))
+  let remotes = newRemotes()
+  let catalogs = createDesktopWorkspaceCatalogs(remotes, () => null)
   const point = (destination: string) =>
     remotes.setHosts([{ id: 'host', name: 'Remote', transport: { kind: 'ssh', destination } }])
   point('first')
@@ -119,7 +121,9 @@ async function fixture(worktree = true) {
   return {
     refresh,
     failures,
-    remotes,
+    get remotes() {
+      return remotes
+    },
     restoreElsewhere() {
       task = {
         ...task,
@@ -132,7 +136,17 @@ async function fixture(worktree = true) {
     errors,
     point,
     target,
-    catalogs,
+    get catalogs() {
+      return catalogs
+    },
+    async restart(destination = 'first') {
+      catalogs.dispose()
+      await remotes.stop()
+      remotes = newRemotes()
+      catalogs = createDesktopWorkspaceCatalogs(remotes, () => null)
+      point(destination)
+      await remotes.connect('host')
+    },
     archive: (confirm = async () => true) =>
       run(
         task,
@@ -205,6 +219,72 @@ test('remote sweep cancellation, host replacement, and restore prevent cleanup',
     expect(g.calls).not.toContain('removeWorktree')
   } finally {
     await g.stop()
+  }
+})
+
+for (const kind of ['archive', 'sweep'] as const) {
+  test(`remote ${kind} cleanup recovers its confirmed receipt after restart`, async () => {
+    const f = await fixture()
+    try {
+      await f[kind]()
+      await f.restart()
+      await f.catalogs.archives.drain()
+      expect(f.calls.filter((op) => op === 'applySidebarIntent')).toHaveLength(1)
+      expect(f.calls.filter((op) => op === 'removeWorktree')).toHaveLength(1)
+      await f.restart()
+      await f.catalogs.archives.drain()
+      expect(f.calls.filter((op) => op === 'removeWorktree')).toHaveLength(1)
+    } finally {
+      await f.stop()
+    }
+  })
+}
+
+test('remote cleanup recovery does not cross a repointed host', async () => {
+  const f = await fixture()
+  try {
+    await f.sweep()
+    await f.restart('replacement')
+    await f.catalogs.archives.drain()
+    expect(f.calls).not.toContain('removeWorktree')
+    await f.restart('first')
+    await f.catalogs.archives.drain()
+    expect(f.calls.filter((op) => op === 'removeWorktree')).toHaveLength(1)
+  } finally {
+    await f.stop()
+  }
+})
+
+test('remote recovery waits for a catalog newer than its receipt', async () => {
+  const f = await fixture()
+  try {
+    await f.sweep()
+    f.refresh.stale = true
+    await f.restart()
+    await f.catalogs.archives.drain()
+    expect(f.calls).not.toContain('removeWorktree')
+    f.refresh.stale = false
+    await f.catalogs.reconnectHost('host')
+    await f.catalogs.archives.drain()
+    expect(f.calls.filter((op) => op === 'removeWorktree')).toHaveLength(1)
+  } finally {
+    await f.stop()
+  }
+})
+
+test('remote cleanup with a lost removal acknowledgment is not replayed after restart', async () => {
+  const f = await fixture()
+  try {
+    await f.sweep()
+    f.failures.remove = true
+    await f.catalogs.archives.drain()
+    expect(f.calls.filter((op) => op === 'removeWorktree')).toHaveLength(1)
+    f.failures.remove = false
+    await f.restart()
+    await f.catalogs.archives.drain()
+    expect(f.calls.filter((op) => op === 'removeWorktree')).toHaveLength(1)
+  } finally {
+    await f.stop()
   }
 })
 

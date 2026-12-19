@@ -57,6 +57,21 @@ test('restart uses fresh daemon data and isolates daemon scopes', () => {
   expect(recover([fresh]).pending.get('a')?.receipt).toBe(fresh)
 })
 
+test('a catalog older than a concurrently saved receipt waits instead of erasing it', () => {
+  const { storage } = setup()
+  const journal = createArchiveCleanupJournal(storage, 'dev')
+  const catalog = (row: AgentSession) =>
+    ({ sessions: [row], projects: [{ id: 'p', path: '/repo' }] }) as unknown as Extract<
+      ResponsePayload,
+      { type: 'taskState' }
+    >
+  expect(journal.recover(catalog({ ...task, archived_at: null, metadata_revision: 2 }))).toBe(true)
+  expect(storage.length).toBe(1)
+  expect(journal.pending.size).toBe(0)
+  expect(journal.recover(catalog(task))).toBe(false)
+  expect(journal.pending.get('a')?.receipt).toBe(task)
+})
+
 test('sweep cleanup survives restart only while its exact dormancy receipt remains current', () => {
   const swept = { ...task, archived_at: null, dormant_at: 50, updated_at: 50, pinned_at: null }
   const storage = memoryStorage()
@@ -98,6 +113,10 @@ test('undo, moved workspaces and changed ownership invalidate the receipt perman
 test('private sessions and ordinary local checkouts leave no durable entry', () => {
   expect(setup({ ...task, incognito: true }).storage.length).toBe(0)
   expect(setup({ ...task, workspace: { kind: 'local' } }).storage.length).toBe(0)
+  const { journal, storage } = setup()
+  journal.finishBatch()
+  journal.stage({ receipt: { ...task, incognito: true }, projectPath: '/repo' }, null)
+  expect(storage.length).toBe(0)
 })
 
 test('consumption retires every sibling even if the daemon reply is lost', () => {

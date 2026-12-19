@@ -3,6 +3,7 @@ import type { RemoteTaskTarget } from './desktop-workspace-catalogs'
 import type { createRemoteDaemons } from './remote-daemons'
 import type { createRemoteTaskSelection } from './remote-task-selection'
 import type { createRemoteFollowUps } from './remote-follow-ups'
+import { subscribe } from 'onyxia/valtio'
 import { remoteSavedTerminalUses, remoteTerminalUses } from './remote-terminals'
 import { cleanupArchivedWorkspace, cleanupSweptWorkspace } from './archive-cleanup'
 import { createArchiveCleanupJournal } from './archive-cleanup-journal'
@@ -25,17 +26,94 @@ export function createRemoteArchives(
   let generation = 0
   let disposed = false
   const pending = new Map<object, ReturnType<typeof createArchiveCleanupJournal>>()
+  const journals = new WeakMap<object, Promise<ReturnType<typeof createArchiveCleanupJournal>>>()
+  const awaitingCatalog = new WeakSet<object>()
   let timer: ReturnType<typeof setTimeout> | undefined
   let running = false
   function schedule() {
     if (!disposed && !timer && !running && pending.size) timer = setTimeout(drain, 30000)
   }
+  function journalFor(hostId: string, identity: object) {
+    const existing = journals.get(identity)
+    if (existing) return existing
+    const operation = (async () => {
+      const scope = await remotes.terminalScopeFor(hostId, identity)
+      const host = remotes.state.hosts[hostId]
+      if (
+        !scope ||
+        disposed ||
+        remotes.identityFor(hostId) !== identity ||
+        host?.phase !== 'connected' ||
+        !host.catalog ||
+        !('type' in host.catalog)
+      )
+        throw new Error('The remote connection changed.')
+      let storage: Storage | null = null
+      try {
+        storage = globalThis.localStorage ?? null
+      } catch {}
+      const journal = createArchiveCleanupJournal(storage, scope)
+      if (journal.recover(host.catalog as unknown as Parameters<typeof journal.recover>[0]))
+        awaitingCatalog.add(identity)
+      if (journal.pending.size) {
+        pending.set(identity, journal)
+        schedule()
+      }
+      return journal
+    })()
+    journals.set(identity, operation)
+    void operation.catch(() => {
+      if (journals.get(identity) === operation) journals.delete(identity)
+    })
+    return operation
+  }
+  function recoverConnected() {
+    if (disposed) return
+    for (const [hostId, host] of Object.entries(remotes.state.hosts)) {
+      if (host.phase !== 'connected' || !host.catalog || !('type' in host.catalog)) continue
+      const identity = remotes.identityFor(hostId)
+      if (identity && !journals.has(identity)) void journalFor(hostId, identity).catch(() => {})
+      else if (identity && awaitingCatalog.has(identity)) {
+        void journalFor(hostId, identity)
+          .then((journal) => {
+            const latest = remotes.state.hosts[hostId]
+            if (
+              disposed ||
+              remotes.identityFor(hostId) !== identity ||
+              latest?.phase !== 'connected' ||
+              !latest.catalog ||
+              !('type' in latest.catalog)
+            )
+              return
+            if (
+              !journal.recover(latest.catalog as unknown as Parameters<typeof journal.recover>[0])
+            )
+              awaitingCatalog.delete(identity)
+            if (journal.pending.size) {
+              pending.set(identity, journal)
+              schedule()
+            }
+          })
+          .catch(() => {})
+      }
+    }
+  }
+  const unsubscribe = subscribe(remotes.state, recoverConnected, true)
+  recoverConnected()
   async function drain() {
     if (timer) clearTimeout(timer)
     timer = undefined
     if (running || disposed) return
     running = true
     try {
+      await Promise.all(
+        Object.entries(remotes.state.hosts).map(async ([hostId, host]) => {
+          if (host.phase !== 'connected' || !host.catalog || !('type' in host.catalog)) return
+          const identity = remotes.identityFor(hostId)
+          if (identity) await journalFor(hostId, identity).catch(() => {})
+        }),
+      )
+      if (disposed) return
       for (const [identity, journal] of pending) {
         const hostId = Object.keys(remotes.state.hosts).find(
           (id) => remotes.identityFor(id) === identity,
@@ -150,6 +228,10 @@ export function createRemoteArchives(
         task.project_id !== projectId
       )
         throw new Error('The remote task is unavailable.')
+      // Recover the host journal before writing a new receipt so a stale
+      // catalog cannot erase a retirement that this action just confirmed.
+      const journal = await journalFor(hostId, identity)
+      if (!current()) throw new Error('The remote connection changed.')
       const context = { client, clientId, generation: () => ++generation, current, confirm }
       const result = undo
         ? await undoTaskArchive(context, task)
@@ -159,7 +241,6 @@ export function createRemoteArchives(
       if (!result) return null
       if (!current() || result.project_id !== projectId)
         throw new Error('The remote connection changed.')
-      const journal = pending.get(identity) ?? createArchiveCleanupJournal(null, 'remote')
       if (undo) journal.forget(sessionId)
       else {
         journal.stage(
@@ -190,6 +271,7 @@ export function createRemoteArchives(
     drain,
     dispose() {
       disposed = true
+      unsubscribe()
       if (timer) clearTimeout(timer)
       pending.clear()
     },
