@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { WakuClient } from '@waku/client'
-import { runPaletteGit } from './palette-git'
+import { ambientGitCheckout, paletteGitEntries, runPaletteGit } from './palette-git'
 import { syncDetails } from './git-sync'
 
 function fixture() {
@@ -90,4 +90,33 @@ test('push stops on navigation during review and targets the selected daemon che
   state.inspect = () => {}
   expect(await run('push')).toBe('Push completed.')
   expect(calls.at(-1)).toEqual({ type: 'push', cwd: '/remote/task' })
+})
+
+test('standalone Git follows the invoking split pane and invalidates selection on cd or exit', () => {
+  const project = { id: 'p', path: '/project' }
+  const panes = ['a', 'b'].map((id) => ({
+    id,
+    exited: false,
+    cwd: '/start',
+    shell: { workingDirectory: '/live/' + id },
+  }))
+  const selected = () => ambientGitCheckout('a', 'b', panes, project)
+  const scope = selected()?.scope
+  expect(selected()?.cwd).toBe('/live/b')
+  panes[1]!.shell.workingDirectory = '/other'
+  expect(selected()?.scope).not.toBe(scope)
+  panes[1]!.exited = true
+  expect(selected()).toBeNull()
+  expect(ambientGitCheckout('missing', null, panes, project)).toBeNull()
+  expect(ambientGitCheckout(null, null, panes, project)?.cwd).toBe('/project')
+  expect(ambientGitCheckout(null, null, panes)).toBeNull()
+})
+test('standalone palette exposes only recovery after a stopped pull and leaves task base recovery alone', async () => {
+  const { run, state } = fixture()
+  await run('pull-rebase')
+  expect(paletteGitEntries(state.raw).map((row) => row[0])).toEqual(['merge', 'abort', 'resolved'])
+  expect(paletteGitEntries('unknown').map((row) => row[0])).toEqual(['resolved'])
+  const record = JSON.parse(state.raw!)
+  record.target = { branch: 'topic', taskId: 'task', original: 'main', destination: 'next' }
+  expect(paletteGitEntries(JSON.stringify(record))).toEqual([])
 })

@@ -1,4 +1,4 @@
-import { gitCommands, type PaletteGit } from './palette-git'
+import type { PaletteGit } from './palette-git'
 import { unarchiveResults } from './palette-unarchive'
 import { paletteSearchJobs, searchPaletteMessages } from './palette-message-search'
 import type { RemotePaletteTask } from './remote-palette'
@@ -219,7 +219,7 @@ export function CommandPalette({
         })
     } else {
       if (git)
-        for (const [action, label, keywords] of gitCommands) {
+        for (const [action, label, keywords] of git.commands) {
           add(
             'git-' + action,
             label,

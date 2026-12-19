@@ -104,7 +104,7 @@ import { remotePaletteTasks } from './remote-palette'
 import { remoteAttention } from './remote-attention'
 import { remoteDateGroups } from './remote-date-groups'
 import { RemoteDateRow, RemoteProjectSidebar, useRemoteRows } from './remote-sidebar'
-import { paletteGit } from './palette-git'
+import { ambientGitCheckout, paletteGit } from './palette-git'
 import { RemoteGitPanel } from './remote-git-panel'
 import { GitPanelToggle } from './git-panel-toggle'
 import { RemoteTranscript, useRemoteSelection } from './remote-transcript'
@@ -1225,10 +1225,19 @@ export default function Home() {
       ? selectedTask
       : null
   const remoteRow = remoteSelected && !selectedTerminalId ? remoteDates.targets.get(remoteSelected) : undefined
+  const ambientGitRef = useRef<string | null>(null)
   function paletteGitCommands() {
     const notify = (message: string) =>
       setTaskToast(({ version }) => ({ message, version: version + 1, archive: false }))
     const navigation = navigationVersion.current
+    if (ambientGit) {
+      const { cwd, scope } = ambientGit
+      return paletteGit(null, connectedClient, daemonIdentity, cwd,
+        () => navigation === navigationVersion.current && ambientGitRef.current === scope &&
+          connectedClientRef.current === connectedClient,
+        notify, () => refreshWorkspace.current?.())
+    }
+    if (selectedTerminalId || standaloneDock) return null
     if (!remoteSelected)
       return paletteGit(viewedTask, connectedClient, daemonIdentity,
         allOrdinaryProjects.find((project) => project.id === viewedTask?.project_id)?.path ?? null,
@@ -2289,6 +2298,16 @@ export default function Home() {
   const visibleIds = visibleGroup ? paneIds(visibleGroup) : []
   const zoomed = selectedTerminalId && paneZoom && visibleIds.includes(paneZoom) ? paneZoom : null
   const frames = visibleGroup ? paneFrames(zoomed ?? visibleGroup) : new Map<string, never>()
+  const ambientGit = ambientGitCheckout(
+    selectedTerminalId ?? standaloneDock,
+    zoomed ?? (paletteTerminalId && frames.has(paletteTerminalId) ? paletteTerminalId :
+      paneFocus && frames.has(paneFocus) ? paneFocus : surfaceId),
+    terminals,
+    !remoteSelected && !selectedTaskId && !draftTask
+      ? allOrdinaryProjects.find((project) => project.id === focusedProjectId)
+      : undefined,
+  )
+  ambientGitRef.current = ambientGit?.scope ?? null
   const split = frames.size > 1
   // Imported sidebar records do not own a PTY until first shown. Once
   // mounted, keep the shell alive while another surface is selected.

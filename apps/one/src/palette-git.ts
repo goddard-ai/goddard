@@ -2,7 +2,7 @@ import { pushReviewedBranch } from './git-push'
 import type { AgentSession, WakuClient } from '@waku/client'
 import { eligibleWorktree, baseChoices } from './git-base'
 import { beginGitOperation, pendingGitOperation, gitPanelFor } from './git-operation'
-import { runGitSync } from './git-sync'
+import { runGitSync, syncDetails, replaceSyncRecord } from './git-sync'
 
 export type PaletteGit = NonNullable<ReturnType<typeof paletteGit>>
 export function paletteGit(
@@ -14,30 +14,34 @@ export function paletteGit(
   notify: (message: string) => void,
   refresh: (conflict: boolean) => void,
 ) {
-  if (
-    !task ||
-    !client?.connected ||
-    task.archived_at != null ||
-    task.workspace?.kind === 'newWorktree'
-  )
+  if (!client?.connected || task?.archived_at != null || task?.workspace?.kind === 'newWorktree')
     return null
-  const workspace = eligibleWorktree(task, true)
-  const cwd = task.workspace?.kind === 'worktree' ? workspace?.path : projectPath
+  const workspace = task && eligibleWorktree(task, true)
+  const cwd = task?.workspace?.kind === 'worktree' ? workspace?.path : projectPath
   if (!cwd) return null
   const base = workspace?.baseBranch ?? null
-  const canChange = !!eligibleWorktree(task)
+  const canChange = !!task && !!eligibleWorktree(task)
   const checkout = JSON.stringify([daemon, cwd])
   const key = 'goddard.one.pending-sync:' + checkout
+  let recovery: string | null = null
+  if (!task) {
+    try {
+      recovery = localStorage.getItem(key)
+    } catch {
+      return null
+    }
+    // A task owns base-change recovery. Never dismiss it from an unrelated terminal.
+    if (syncDetails(recovery)?.destination) return null
+  }
   function available() {
     try {
       return (
         !pendingGitOperation(checkout) &&
         (gitPanelFor(checkout)?.available() ?? true) &&
-        [
-          key,
-          'goddard.one.pending-commit:' + checkout,
-          'goddard.one.legacy-landing:' + checkout,
-        ].every((key) => localStorage.getItem(key) === null)
+        localStorage.getItem(key) === recovery &&
+        ['goddard.one.pending-commit:' + checkout, 'goddard.one.legacy-landing:' + checkout].every(
+          (key) => localStorage.getItem(key) === null,
+        )
       )
     } catch {
       return false
@@ -45,9 +49,9 @@ export function paletteGit(
   }
   if (!available()) return null
   async function execute(
-    action: 'push' | 'pull' | 'pull-rebase' | { destination: string; reviewedBranch?: string },
+    action: GitAction | RecoveryAction | { destination: string; reviewedBranch?: string },
   ) {
-    if (!current() || !client?.connected || !task || !cwd) return
+    if (!current() || !client?.connected || !cwd) return
     const finish = available() && beginGitOperation(checkout)
     if (!finish) return notify('Another Git operation needs attention.')
     const panel = gitPanelFor(checkout)
@@ -56,13 +60,39 @@ export function paletteGit(
     if (action === 'pull') notify('Pulling changes…')
     try {
       if (typeof action === 'string') {
-        const result = await runPaletteGit(client, cwd, base, action, localStorage, key, current)
+        let result: string | null
+        if (action === 'abort' || action === 'merge' || action === 'resolved') {
+          if (!recovery) return
+          if (action === 'resolved') {
+            replaceSyncRecord(localStorage, key, recovery, null)
+            result = 'Sync notice dismissed.'
+          } else {
+            result = await runGitSync(
+              client,
+              cwd,
+              null,
+              { kind: action, record: recovery },
+              localStorage,
+              key,
+              current,
+            )
+          }
+        } else {
+          if (recovery) return
+          result = await runPaletteGit(client, cwd, base, action, localStorage, key, current)
+        }
         if (current()) {
-          notify(result ?? 'Conflict during rebase')
+          notify(
+            result ??
+              (task
+                ? 'Conflict during rebase'
+                : 'Git conflict. Reopen the command palette for recovery options.'),
+          )
           refresh(!result)
         }
         return
       }
+      if (!task) return
       const { destination, reviewedBranch } = action
       let branch = reviewedBranch
       if (!branch) {
@@ -107,8 +137,9 @@ export function paletteGit(
     client,
     canChange,
     cwd,
-    run: (action: GitAction) => execute(action),
-    id: JSON.stringify([checkout, task.id, base]),
+    commands: paletteGitEntries(recovery),
+    run: (action: GitAction | RecoveryAction) => execute(action),
+    id: JSON.stringify([checkout, task?.id, base]),
     load: () => baseChoices(client, cwd, base),
     rebaseCurrent: () => (base ? execute({ destination: base }) : undefined),
     choose(branch: string, destination: string) {
@@ -120,7 +151,7 @@ export function paletteGit(
 }
 
 type GitAction = 'push' | 'pull' | 'pull-rebase'
-export const gitCommands = [
+const gitCommands = [
   ['push', 'Git: Push', 'git push publish upstream remote'],
   ['pull', 'Git: Pull', 'git pull fetch fast forward upstream remote'],
   ['pull-rebase', 'Git: Pull with Rebase', 'git pull fetch rebase sync upstream remote'],
@@ -166,4 +197,42 @@ export async function runPaletteGit(
   }
   if (!snapshot.upstream) throw new Error('This branch has no upstream.')
   return runGitSync(client, cwd, base, { kind: 'sync', reviewed: snapshot }, storage, key, current)
+}
+
+type RecoveryAction = 'abort' | 'merge' | 'resolved'
+export function paletteGitEntries(
+  recovery: string | null,
+): readonly (readonly [GitAction | RecoveryAction, string, string])[] {
+  if (recovery === null) return gitCommands
+  const details = syncDetails(recovery)
+  if (details?.destination) return []
+  const rows: [RecoveryAction, string, string][] = []
+  if (details?.canMerge)
+    rows.push(['merge', 'Merge instead', 'git pull rebase conflict merge instead'])
+  if (details?.detail)
+    rows.push(['abort', 'Abort sync', 'git pull rebase merge conflict abort sync'])
+  rows.push(['resolved', 'I resolved the sync', 'git conflict resolved dismiss sync'])
+  return rows
+}
+
+export function ambientGitCheckout(
+  terminalId: string | null,
+  activePane: string | null,
+  terminals: readonly {
+    id: string
+    cwd: string
+    exited: boolean
+    shell: { workingDirectory: string }
+  }[],
+  project?: { id: string; path: string },
+) {
+  if (terminalId) {
+    const terminal = terminals.find((item) => item.id === (activePane ?? terminalId))
+    if (!terminal || terminal.exited) return null
+    const cwd = terminal.shell.workingDirectory || terminal.cwd
+    return cwd ? { cwd, scope: JSON.stringify(['terminal', terminal.id, cwd]) } : null
+  }
+  return project?.path
+    ? { cwd: project.path, scope: JSON.stringify(['project', project.id, project.path]) }
+    : null
 }
