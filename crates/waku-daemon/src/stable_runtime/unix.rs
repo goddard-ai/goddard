@@ -1988,12 +1988,20 @@ impl StableLink {
     pub(crate) fn require_available(&self) -> anyhow::Result<()> {
         anyhow::ensure!(
             !self.shared.stop.load(Ordering::Acquire),
-            "stable-runtime event application is stopped; explicit reconciliation is required"
+            "stable-runtime event application is stopped; reattach to check the saved checkpoint"
         );
         Ok(())
     }
 
     pub(crate) fn begin_checkpoint(
+        &self,
+        cursor: &RuntimeEventCursor,
+    ) -> anyhow::Result<StableLinkRow> {
+        let row = self.checkpoint_owner(cursor)?;
+        Ok(self.shared.store.stable_link_begin(&row)?)
+    }
+
+    pub(crate) fn checkpoint_owner(
         &self,
         cursor: &RuntimeEventCursor,
     ) -> anyhow::Result<StableLinkRow> {
@@ -2016,7 +2024,11 @@ impl StableLink {
                 && cursor.sequence > row.applied_seq,
             "stable-runtime checkpoint owner or cursor changed"
         );
-        Ok(self.shared.store.stable_link_begin(&row)?)
+        anyhow::ensure!(
+            row.status == "live",
+            "stable-runtime link needs reconciliation"
+        );
+        Ok(row)
     }
 
     pub(crate) fn finish_checkpoint(
@@ -2028,6 +2040,11 @@ impl StableLink {
         self.shared
             .store
             .save_stable_checkpoint(state, applying, cursor.sequence)?;
+        self.acknowledge_checkpoint(cursor);
+        Ok(())
+    }
+
+    pub(crate) fn acknowledge_checkpoint(&self, cursor: &RuntimeEventCursor) {
         // A lost ACK is safe: reattachment repeats it from the durable cursor.
         let _ = self.shared.controller.client.lock().unwrap().acknowledge(
             self.shared.epoch,
@@ -2037,7 +2054,6 @@ impl StableLink {
                 applied: cursor.sequence,
             },
         );
-        Ok(())
     }
 
     /// Detach on projection failure while preserving the provider and its log.
@@ -3389,7 +3405,7 @@ mod tests {
 
     #[test]
     fn stable_forwarder_write_failure_stops_application_without_acknowledging() {
-        let (_server, factory, backend, session_id, _) = daemon_test_rig();
+        let (_server, factory, backend, session_id, root) = daemon_test_rig();
         let events = crate::EventSink::detached();
         let observed = events.tapped_events();
         let (attempt, handle) = backend.ensure_agent_runtime(session_id, &events).unwrap();
@@ -3444,7 +3460,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(row.applied_seq, 3);
-        assert_eq!(row.status, "applying");
+        assert_eq!(row.status, "live");
         assert_eq!(
             backend
                 .task_store()
@@ -3485,6 +3501,45 @@ mod tests {
             .unwrap();
         assert_eq!(session.acknowledged, 3);
         assert_eq!(adapter.terminate_count(), 0);
+
+        // The uncommitted delta is still on the host. Reopen the database
+        // and attach a fresh daemon without any operator cursor repair.
+        drop(client);
+        drop(handle);
+        let host = backend.stable_test_root.clone();
+        drop(backend);
+        rusqlite::Connection::open(root.join("app.db"))
+            .unwrap()
+            .execute_batch("DROP TRIGGER fail_checkpoint")
+            .unwrap();
+        let mut next = WakuBackend::new(
+            crate::DaemonSettingsStore::open(root.join("settings.json")).unwrap(),
+            StateStore::daemon(root.join("app.db")),
+        )
+        .unwrap();
+        next.set_daemon_address("http://127.0.0.1:1".into());
+        next.stable_test_root = host;
+        let next = Arc::new(next);
+        next.install_weak_self();
+        let _attached = next.ensure_agent_runtime(session_id, &events).unwrap();
+        until("retry of the rolled-back delta", || {
+            next.task_store()
+                .stable_link(session_id)
+                .unwrap()
+                .is_some_and(|row| {
+                    row.status == "live"
+                        && row.applied_seq == 4
+                        && row.runtime_session_id == attempt
+                })
+        });
+        let task = next
+            .task_store()
+            .load_session_detail(session_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(task.messages.last().unwrap().content, "saved unsaved");
+        assert_eq!(factory.adapters().len(), 1);
+        assert!(adapter.dispatched().is_empty());
     }
 
     /// The opt-in gate: without a root there is no seam; a named root opts

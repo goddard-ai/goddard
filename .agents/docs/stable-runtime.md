@@ -238,14 +238,25 @@ only that reservation to `live` after any required agent provisioning.
 A different host instance, missing original grant or conflicting generation
 still blocks attachment.
 
-Before any page effect, the daemon writes the `applying` fence. After processing
-the page it commits the session snapshot and new cursor together and returns the
-row to `live`. A terminal process event commits before retiring its forwarder.
+Pages containing only assistant text, reasoning deltas or no visible events
+have no downstream actions. The daemon holds the task state lock while
+projecting one such page and committing the transcript and cursor together
+from `live` to `live`. It restores the in-memory changes on failure and publishes
+the stream only after commit. A replacement replays from the old cursor if the
+daemon died before commit, or acknowledges the new cursor if it died afterward.
+Keep this allowlist narrow. Adding an event requires checking all its effects
+and covering any new mutations in the rollback path.
+
+For all other pages, the daemon writes the `applying` fence first. After
+processing the page it commits the session snapshot and new cursor together
+and returns the row to `live`. Both paths reject a cursor advance if a rewind
+or newer save superseded the transcript write. A terminal process event
+commits before retiring its forwarder.
 A failed write stops application and new dispatch through that link, preserves
 the provider and host log, and reports the failure to clients. A lost host ACK
 is harmless because the next attachment acknowledges the durable cursor again.
-Both transitions compare the recorded host owner, generation, prior cursor and
-status rather than unconditionally replacing the link row.
+Each transition checks the recorded host owner, generation, prior cursor and
+status.
 
 This is a conservative checkpoint, not automatic recovery of a partially applied
 page. Some event handlers persist transcripts or perform automation, queue and
@@ -254,8 +265,8 @@ Boss effects before the final checkpoint. A crash in that interval leaves
 receipts before that state can recover automatically. Do not clear the fence
 and replay blindly. There is not yet a product repair flow for this state.
 
-Tests cover rollback of transcript and cursor on an injected SQLite failure,
-owner replacement, host ACK retention and dispatch refusal after failure, and
+Tests cover rollback and reattachment after an injected SQLite failure,
+rewind conflicts, owner replacement, host ACK retention, dispatch refusal, and
 an unfinished text/reasoning stream across backend replacement without client
 saves or duplicated text. These are controlled harness checks, not actual
 provider/rebuilt-app qualification.

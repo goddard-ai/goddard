@@ -1,0 +1,1 @@
+- With the stable runtime enabled, a daemon restart during a text-only or reasoning update can now resume the reply without repeating or losing that update.

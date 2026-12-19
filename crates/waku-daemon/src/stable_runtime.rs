@@ -57,6 +57,20 @@ impl StableLink {
         match *self {}
     }
 
+    pub(crate) fn checkpoint_owner(
+        &self,
+        _cursor: &waku_protocol::model::RuntimeEventCursor,
+    ) -> anyhow::Result<crate::persistence::StableLinkRow> {
+        match *self {}
+    }
+
+    pub(crate) fn acknowledge_checkpoint(
+        &self,
+        _cursor: &waku_protocol::model::RuntimeEventCursor,
+    ) {
+        match *self {}
+    }
+
     pub(crate) fn finish_checkpoint(
         &self,
         _applying: &crate::persistence::StableLinkRow,

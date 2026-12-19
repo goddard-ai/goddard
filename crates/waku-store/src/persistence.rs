@@ -2694,22 +2694,43 @@ impl StateStore {
         applying: &StableLinkRow,
         sequence: u64,
     ) -> io::Result<()> {
-        if applying.status != "applying" || sequence <= applying.applied_seq {
+        self.commit_stable_page(state, applying, "applying", sequence)
+    }
+
+    /// Only for transcript-only pages projected under the state lock with
+    /// rollback on failure. No effects may escape before this commit.
+    pub fn save_stable_stream(
+        &self,
+        state: &mut PersistedState,
+        live: &StableLinkRow,
+        sequence: u64,
+    ) -> io::Result<()> {
+        self.commit_stable_page(state, live, "live", sequence)
+    }
+
+    fn commit_stable_page(
+        &self,
+        state: &mut PersistedState,
+        owner: &StableLinkRow,
+        expected_status: &str,
+        sequence: u64,
+    ) -> io::Result<()> {
+        if owner.status != expected_status || sequence <= owner.applied_seq {
             return Err(io::Error::other("invalid stable-runtime checkpoint"));
         }
         let session = state
             .sessions
             .iter()
-            .find(|session| session.id == applying.session_id)
+            .find(|session| session.id == owner.session_id)
             .ok_or_else(|| io::Error::other("stable-runtime session is missing"))?;
         if !session.detail_loaded || !session.has_started() || session.incognito {
             return Err(io::Error::other(
                 "stable-runtime checkpoint requires a loaded, persistent session",
             ));
         }
-        state.mark_session_dirty(applying.session_id);
+        state.mark_session_dirty(owner.session_id);
         let batch = self.borrow_save_batch(state);
-        self.write_batch_with_checkpoint(&batch, Some((applying, sequence)))?;
+        self.write_batch_with_checkpoint(&batch, Some((owner, sequence)))?;
         state.dirty_sessions.clear();
         Ok(())
     }
@@ -3185,8 +3206,18 @@ impl StateStore {
             crate::transcript_index::delete_transcript_index(&transaction, &key)?;
         }
 
-        if let Some((applying, sequence)) = checkpoint {
-            update_stable_link(&transaction, applying, "live", sequence)?;
+        if let Some((owner, sequence)) = checkpoint {
+            // A concurrent rewind or newer save can skip a stale detail.
+            // Never advance the cursor for a projection we did not write.
+            if !written_messages
+                .iter()
+                .any(|(id, _)| *id == owner.session_id)
+            {
+                return Err(io::Error::other(
+                    "stable-runtime transcript write was superseded",
+                ));
+            }
+            update_stable_link(&transaction, owner, "live", sequence)?;
         }
         if let Some(write) = boss.as_mut() {
             write(&transaction).map_err(to_io_error)?;
@@ -5411,6 +5442,36 @@ mod tests {
                 .output
                 .as_deref(),
             Some(output.as_str())
+        );
+        fs::remove_dir_all(directory).ok();
+    }
+
+    #[test]
+    fn stable_checkpoint_does_not_advance_when_rewind_skips_the_transcript() {
+        let directory = temporary_directory();
+        let store = store_in(&directory);
+        let mut state = PersistedState::fresh(PathBuf::from("/tmp/project"));
+        state.sessions[0].begin_turn("question");
+        store.save(&mut state).unwrap();
+        let id = state.sessions[0].id;
+        let row = StableLinkRow::admit("goddard", id, Uuid::new_v4(), Uuid::new_v4());
+        store.stable_link_save(&row).unwrap();
+        let original = state.sessions[0].clone();
+        state.session_mut(id).unwrap().history_generation += 1;
+        store.save(&mut state).unwrap();
+        state.sessions[0] = original;
+        state.sessions[0].push_message(MessageRole::Assistant, "obsolete projection");
+        let error = store.save_stable_stream(&mut state, &row, 3).unwrap_err();
+        assert!(error.to_string().contains("superseded"), "{error}");
+        assert_eq!(store.stable_link(id).unwrap().unwrap(), row);
+        assert_eq!(
+            store
+                .load_session_detail(id)
+                .unwrap()
+                .unwrap()
+                .messages
+                .len(),
+            1
         );
         fs::remove_dir_all(directory).ok();
     }
