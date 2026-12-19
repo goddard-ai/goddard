@@ -149,6 +149,14 @@ export function renderCuaApi(
       `  ${propertyName(tool.name)}(args${required ? "" : "?"}: ${typeScript(schema)}): Promise<CuaResult>;`,
     );
   }
+  if (
+    catalog.tools.some((tool) => tool.name === "verify_state") &&
+    !catalog.tools.some((tool) => tool.name === "wait_for_state")
+  ) {
+    lines.push(
+      '  wait_for_state(args: Omit<Parameters<typeof cua.verify_state>[0], "include_screenshot" | "stable_samples">): Promise<{ verified: boolean; status: "satisfied" | "unsatisfied" | "unknown"; samples: number; elapsed_ms: number }>;',
+    );
+  }
   lines.push("};", "```", "");
   return lines.join("\n");
 }

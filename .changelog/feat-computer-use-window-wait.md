@@ -1,0 +1,1 @@
+- Computer Use can wait for a window change locally and report whether it succeeded without sending screenshots.

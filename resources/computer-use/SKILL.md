@@ -229,8 +229,23 @@ Use `run_steps` with `observe` to get the updated window in the same call.
 Batch only actions already justified by the current state. Stop before a
 decision, confirmation, or change of target. On partial failure, check which
 steps ran and refresh the state before continuing. Never replay the whole batch.
-For asynchronous changes, use `verify_state` with a bounded deadline when a
-structured predicate can confirm the effect. Treat unknown as unverified.
+When you know the expected effect, prefer a step with an accessibility check
+such as `expect: [{ name: "Save", enabled: true }]` and omit `observe` unless
+you need the resulting window. For an action already in progress, wait locally
+in the same JavaScript call. Use a label observed in the target app.
+
+```js
+var check = await cua.wait_for_state({
+  pid: appInfo.pid, window_id: windowInfo.window_id,
+  expect: [{ element: { selector: { label_contains: "Save" }, enabled: true } }],
+});
+jsRepl.write(check);
+```
+
+Only `verified: true` confirms two consecutive matches. Sampling stops on
+success or timeout (default 2000 ms, range 1–10000 ms). No screenshots or
+intermediate samples are returned. If verification fails, inspect one fresh
+state when needed. Do not repeat the action or stream observations.
 
 Typing and key presses use the same observed window:
 
