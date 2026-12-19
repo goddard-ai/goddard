@@ -60,24 +60,24 @@ export function sameReviewSource(a: ReviewDiffSource, b: ReviewDiffSource): bool
   )
 }
 
-function reviewLabel(header: string): string {
-  const quoted = header.lastIndexOf(' "b/')
-  const plain = header.lastIndexOf(' b/')
-  if (quoted <= plain && plain >= 0) return header.slice(plain + 3)
-  if (quoted < 0) return header
-  const raw = header.slice(quoted + 4, header.endsWith('"') ? -1 : undefined)
+function decodeGitPath(value: string): string | null {
+  if (!value.startsWith('"')) return value.endsWith('\t') ? value.slice(0, -1) : value
+  if (!value.endsWith('"') || value.length < 2) return null
+  const raw = value.slice(1, -1)
   const bytes: number[] = []
   const encoder = new TextEncoder()
   for (let index = 0; index < raw.length;) {
     if (raw[index] === '\\') {
       const octal = /^[0-7]{1,3}/.exec(raw.slice(index + 1))
       if (octal) {
-        bytes.push(parseInt(octal[0], 8))
+        const byte = parseInt(octal[0], 8)
+        if (byte > 255) return null
+        bytes.push(byte)
         index += octal[0].length + 1
         continue
       }
       const escaped = raw[index + 1]
-      if (escaped === undefined) return header
+      if (escaped === undefined) return null
       const control: Record<string, string> = {
         t: '\t',
         n: '\n',
@@ -86,8 +86,11 @@ function reviewLabel(header: string): string {
         f: '\f',
         v: '\v',
         a: '\x07',
+        '\\': '\\',
+        '"': '"',
       }
-      bytes.push(...encoder.encode(control[escaped] ?? escaped))
+      if (!(escaped in control)) return null
+      bytes.push(...encoder.encode(control[escaped]!))
       index += 2
     } else {
       const character = String.fromCodePoint(raw.codePointAt(index)!)
@@ -95,7 +98,50 @@ function reviewLabel(header: string): string {
       index += character.length
     }
   }
-  return new TextDecoder().decode(new Uint8Array(bytes))
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array(bytes))
+  } catch {
+    return null
+  }
+}
+
+/** Use explicit patch paths where possible; never guess an ambiguous file identity. */
+function reviewLabel(section: string): string {
+  const headerEnd = section.indexOf('\n')
+  const header = headerEnd < 0 ? section : section.slice(0, headerEnd)
+  let oldPath: string | null = null
+  let newPath: string | null = null
+  let start = headerEnd < 0 ? section.length : headerEnd + 1
+  while (start < section.length) {
+    const end = section.indexOf('\n', start)
+    const line = section.slice(start, end < 0 ? section.length : end)
+    start = end < 0 ? section.length : end + 1
+    if (line.startsWith('@@ ')) break
+    if (line.startsWith('rename to ') || line.startsWith('copy to ')) {
+      const path = decodeGitPath(line.slice(line.indexOf(' to ') + 4))
+      if (path !== null) return path
+    }
+    if (line.startsWith('--- ')) oldPath = decodeGitPath(line.slice(4))
+    if (line.startsWith('+++ ')) newPath = decodeGitPath(line.slice(4))
+  }
+  if (newPath?.startsWith('b/')) return newPath.slice(2)
+  if (oldPath?.startsWith('a/')) return oldPath.slice(2)
+  const prefix = 'diff --git a/'
+  if (header.startsWith(prefix)) {
+    const rest = header.slice(prefix.length)
+    for (let at = rest.indexOf(' b/'); at >= 0; at = rest.indexOf(' b/', at + 1)) {
+      if (rest.slice(0, at) === rest.slice(at + 3)) return rest.slice(0, at)
+    }
+  }
+  // Quoted headers with identical paths are common for binary-only changes.
+  const quoted = /^diff --git ("(?:[^"\\]|\\.)*") ("(?:[^"\\]|\\.)*")$/.exec(header)
+  if (quoted) {
+    const left = decodeGitPath(quoted[1]!)
+    const right = decodeGitPath(quoted[2]!)
+    if (left?.startsWith('a/') && right?.startsWith('b/') && left.slice(2) === right.slice(2))
+      return right.slice(2)
+  }
+  return header || 'Changes'
 }
 
 export async function readWorkspaceReview(
@@ -140,17 +186,16 @@ export async function splitReviewPatch(
   active: () => boolean,
 ): Promise<ReviewFile[] | null> {
   const matches = patch.matchAll(/^diff --git .*$/gm)
-  const starts: { offset: number; label: string }[] = []
+  const starts: number[] = []
   for (const match of matches) {
     if (!active()) return null
-    const header = match[0]
-    starts.push({ offset: match.index, label: reviewLabel(header) })
+    starts.push(match.index)
     if (starts.length % 128 === 0) await new Promise<void>((resolve) => setTimeout(resolve, 0))
   }
   if (!active()) return null
-  if (!starts.length || starts[0]!.offset !== 0) return patch ? [{ label: 'Changes', patch }] : []
-  return starts.map((start, index) => ({
-    label: start.label,
-    patch: patch.slice(start.offset, starts[index + 1]?.offset),
-  }))
+  if (!starts.length || starts[0] !== 0) return patch ? [{ label: 'Changes', patch }] : []
+  return starts.map((start, index) => {
+    const section = patch.slice(start, starts[index + 1])
+    return { label: reviewLabel(section), patch: section }
+  })
 }

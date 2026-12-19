@@ -1,5 +1,9 @@
 import { expect, test } from 'bun:test'
 import type { AgentSession, WakuClient } from '@waku/client'
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 import {
   latestReviewTurn,
   readLatestReviewTurn,
@@ -10,6 +14,63 @@ import {
   sameReviewSource,
   splitReviewPatch,
 } from './workspace-review-data'
+
+test('identifies real Git patches with spaces, escaped paths, binary changes and renames', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'one-review-paths-'))
+  function git(...args: string[]) {
+    const result = spawnSync('git', ['-C', root, ...args], { encoding: 'utf8' })
+    if (result.status !== 0) throw new Error(result.stderr)
+    return result.stdout
+  }
+  try {
+    git('init', '-q')
+    const paths = [
+      'x b/y.txt',
+      'café.txt',
+      'tab\tfile.txt',
+      'old name.txt',
+      'bin b/file.bin',
+      'deleted b/name.txt',
+    ]
+    for (const path of paths) {
+      mkdirSync(dirname(join(root, path)), { recursive: true })
+      writeFileSync(
+        join(root, path),
+        path.endsWith('.bin') ? new Uint8Array([0, 1]) : `before ${path}\n`,
+      )
+    }
+    git('add', '.')
+    git(
+      '-c',
+      'user.name=Fixture',
+      '-c',
+      'user.email=fixture@example.invalid',
+      'commit',
+      '-qm',
+      'fixture',
+    )
+    for (const path of paths.slice(0, 3)) writeFileSync(join(root, path), 'after\n')
+    writeFileSync(join(root, 'bin b/file.bin'), new Uint8Array([0, 2]))
+    renameSync(join(root, 'old name.txt'), join(root, 'new name.txt'))
+    rmSync(join(root, 'deleted b/name.txt'))
+    git('add', '-A')
+    const patch = git('diff', '--cached', '--find-renames', '--no-color')
+    const files = await splitReviewPatch(patch, () => true)
+    expect(files?.map((file) => file.label).sort()).toEqual(
+      [
+        'bin b/file.bin',
+        'café.txt',
+        'deleted b/name.txt',
+        'new name.txt',
+        'tab\tfile.txt',
+        'x b/y.txt',
+      ].sort(),
+    )
+    expect(files?.map((file) => file.patch).join('')).toBe(patch)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
 
 test('selected file fallback preserves staged or unstaged scope', async () => {
   const calls: unknown[] = []
