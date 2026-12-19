@@ -71,7 +71,7 @@ func loadDeferredStableCancel(ctx context.Context, conn *sql.Conn, row StableLin
 			return nil, errors.New("invalid deferred cancellation identity")
 		}
 	}
-	if (item.phase == "accepted") != item.receipt.Valid {
+	if (item.phase == "accepted" && !item.receipt.Valid) || (item.phase == "prepared" && item.receipt.Valid) {
 		return nil, errors.New("invalid deferred cancellation receipt")
 	}
 	if item.receipt.Valid {
@@ -79,8 +79,14 @@ func loadDeferredStableCancel(ctx context.Context, conn *sql.Conn, row StableLin
 		if json.Unmarshal([]byte(item.receipt.String), &receipt) != nil || receipt.CommandID != item.command || !json.Valid(receipt.Disposition) {
 			return nil, errors.New("invalid deferred cancellation receipt")
 		}
-		fields, err := strictFields(receipt.Disposition, "state")
-		if err != nil || jsonString(fields["state"]) != "providerAccepted" {
+		fields, err := strictFields(receipt.Disposition, "state", "code", "detail")
+		if err != nil {
+			return nil, errors.New("invalid deferred cancellation receipt")
+		}
+		state := jsonString(fields["state"])
+		var code, detail string
+		rejected := state == "rejected" && json.Unmarshal(fields["code"], &code) == nil && code != "" && saveNonNull(fields["detail"]) && json.Unmarshal(fields["detail"], &detail) == nil
+		if (item.phase == "accepted" && state != "providerAccepted") || (item.phase == "attempting" && !rejected) {
 			return nil, errors.New("invalid deferred cancellation receipt")
 		}
 	}
@@ -109,12 +115,32 @@ func candidateDeferredCancel(ctx context.Context, conn *sql.Conn, row StableLink
 			continue
 		}
 		if intent.Receipt != nil {
-			fields, e := strictFields(intent.Receipt.Disposition, "state")
+			fields, e := strictFields(intent.Receipt.Disposition, "state", "outcome", "eventSequence")
 			if e != nil {
 				return nil, e
 			}
-			if oneOf(jsonString(fields["state"]), "rejected", "terminal", "dispatchPending") {
+			state := jsonString(fields["state"])
+			if oneOf(state, "rejected", "dispatchPending") {
 				continue
+			}
+			if state == "terminal" {
+				outcome, e := strictFields(fields["outcome"], "kind")
+				if e != nil || !oneOf(jsonString(outcome["kind"]), "completed", "cancelled", "interrupted", "refused") {
+					return nil, errors.New("invalid runtime submission outcome")
+				}
+				if !saveNonNull(fields["eventSequence"]) {
+					if jsonString(outcome["kind"]) == "refused" {
+						continue
+					}
+				} else {
+					var sequence *uint64
+					if json.Unmarshal(fields["eventSequence"], &sequence) != nil || sequence == nil || *sequence == 0 {
+						return nil, errors.New("invalid runtime submission event sequence")
+					}
+					if *sequence <= row.AppliedSeq {
+						continue
+					}
+				}
 			}
 		}
 		if candidate != nil {
@@ -125,7 +151,7 @@ func candidateDeferredCancel(ctx context.Context, conn *sql.Conn, row StableLink
 	return candidate, nil
 }
 
-func insertDeferredStableCancel(ctx context.Context, conn *sql.Conn, row StableLink, submission StableSubmission, command string) error {
+func validateDeferredCancelCommand(ctx context.Context, conn *sql.Conn, submission StableSubmission, command string) error {
 	id, err := wireuuid.Normalize(command)
 	if err != nil || id != command || command == submission.SubmitCommandID || command == submission.PermitCommandID {
 		return errors.New("invalid deferred cancellation command")
@@ -155,10 +181,17 @@ func insertDeferredStableCancel(ctx context.Context, conn *sql.Conn, row StableL
 		}
 		return errors.New("deferred cancellation command identity was already used")
 	}
-	if _, err = conn.ExecContext(ctx, stableDeferredCancelSchema); err != nil {
+	return nil
+}
+
+func insertDeferredStableCancel(ctx context.Context, conn *sql.Conn, row StableLink, submission StableSubmission, command string) error {
+	if err := validateDeferredCancelCommand(ctx, conn, submission, command); err != nil {
 		return err
 	}
-	_, err = conn.ExecContext(ctx, `INSERT INTO go_stable_deferred_cancels VALUES(?,?,?,?,?,?,?,'prepared',NULL)`, row.SessionID, row.RuntimeInstance, row.RuntimeSessionID, row.Generation, submission.SubmitCommandID, submission.RuntimeTurnID, command)
+	if _, err := conn.ExecContext(ctx, stableDeferredCancelSchema); err != nil {
+		return err
+	}
+	_, err := conn.ExecContext(ctx, `INSERT INTO go_stable_deferred_cancels VALUES(?,?,?,?,?,?,?,'prepared',NULL)`, row.SessionID, row.RuntimeInstance, row.RuntimeSessionID, row.Generation, submission.SubmitCommandID, submission.RuntimeTurnID, command)
 	return err
 }
 
@@ -255,7 +288,7 @@ func (a *ManagedStableAttachment) advanceDeferredCancel(ctx context.Context) (ru
 	settled := false
 	if state == "rejected" {
 		var code, detail string
-		if json.Unmarshal(fields["code"], &code) != nil || code == "" || json.Unmarshal(fields["detail"], &detail) != nil {
+		if json.Unmarshal(fields["code"], &code) != nil || code == "" || !saveNonNull(fields["detail"]) || json.Unmarshal(fields["detail"], &detail) != nil {
 			return empty, errors.New("invalid deferred submission rejection")
 		}
 		settled = true
@@ -275,7 +308,7 @@ func (a *ManagedStableAttachment) advanceDeferredCancel(ctx context.Context) (ru
 		}
 	}
 	if settled {
-		if item.phase == "attempting" {
+		if item.phase == "attempting" && !item.receipt.Valid {
 			receipt, e := a.stream.Command(ctx, item.command)
 			if e != nil {
 				return empty, e
@@ -322,6 +355,11 @@ func (a *ManagedStableAttachment) advanceDeferredCancel(ctx context.Context) (ru
 		return empty, nil
 	}
 	if item.phase == "attempting" {
+		if item.receipt.Valid {
+			// A rejected cancel does not prove that the old turn's final
+			// event has been replayed. Keep the fence until it is durable.
+			return empty, nil
+		}
 		receipt, err := a.stream.Command(ctx, item.command)
 		if err != nil || receipt == nil || receipt.CommandID != item.command {
 			return empty, errors.New("deferred cancellation outcome requires reconciliation")
@@ -358,7 +396,24 @@ func (a *ManagedStableAttachment) recordDeferredCancelReceipt(ctx context.Contex
 	if receipt.CommandID != item.command {
 		return runtimeipc.CommandReceipt{}, errors.New("deferred cancellation receipt identity changed")
 	}
-	fields, err := strictFields(receipt.Disposition, "state")
+	fields, err := strictFields(receipt.Disposition, "state", "code", "detail")
+	if err == nil && jsonString(fields["state"]) == "rejected" {
+		var code, detail string
+		if json.Unmarshal(fields["code"], &code) == nil && code != "" && saveNonNull(fields["detail"]) && json.Unmarshal(fields["detail"], &detail) == nil {
+			encoded, err := json.Marshal(receipt)
+			if err != nil {
+				return receipt, err
+			}
+			result, err := conn.ExecContext(ctx, `UPDATE go_stable_deferred_cancels SET cancel_receipt_json=? WHERE task_id=? AND cancel_command_id=? AND phase='attempting' AND cancel_receipt_json IS NULL`, string(encoded), row.SessionID, item.command)
+			if err != nil {
+				return receipt, err
+			}
+			if count, e := result.RowsAffected(); e != nil || count != 1 {
+				return receipt, errors.New("deferred cancellation changed")
+			}
+			return receipt, nil
+		}
+	}
 	if err != nil || jsonString(fields["state"]) != "providerAccepted" {
 		return receipt, errors.New("deferred cancellation outcome requires reconciliation")
 	}

@@ -170,6 +170,21 @@ type lostApprovalReceipt struct {
 	calls int
 }
 
+type beforeCancelCommander struct {
+	owner  stableCommandOwner
+	before func()
+}
+
+func (c *beforeCancelCommander) Execute(ctx context.Context, command string, ref *runtimeipc.SessionRef, action json.RawMessage) (runtimeipc.CommandReceipt, error) {
+	var op struct {
+		Op string `json:"op"`
+	}
+	if json.Unmarshal(action, &op) == nil && op.Op == "cancelTurn" {
+		c.before()
+	}
+	return c.owner.Execute(ctx, command, ref, action)
+}
+
 type uncertainConfigReceipt struct {
 	owner      stableCommandOwner
 	dispatched chan struct{}
@@ -253,7 +268,7 @@ func TestStoppedRecoveryRequiresTerminatedInventory(t *testing.T) {
 }
 
 func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
-	for _, mode := range []string{"saved", "product", "stop_after_restart", "stop_write_failure", "receipt_write_failure", "settled_before_restart", "old_request", "prestart_stop", "prestart_stop_live", "prestart_stop_restart", "prestart_stop_lost", "prestart_stop_receipt_failure", "prestart_stop_write_failure", "prestart_stop_retire_failure", "prestart_stop_host_loss", "prestart_stop_ambiguous", "legacy_stopped", "legacy_untracked", "legacy_receipt_failure", "stale_epoch", "provider_terminated"} {
+	for _, mode := range []string{"saved", "product", "stop_after_restart", "stop_write_failure", "receipt_write_failure", "settled_before_restart", "old_request", "open_stop_race", "open_stop_race_restart", "open_stop_race_receipt_failure", "open_stop_already_completed", "open_stop_restart", "open_stop_lost", "open_stop_write_failure", "open_stop_collision", "prestart_stop", "prestart_stop_live", "prestart_stop_restart", "prestart_stop_lost", "prestart_stop_receipt_failure", "prestart_stop_write_failure", "prestart_stop_retire_failure", "prestart_stop_host_loss", "prestart_stop_ambiguous", "legacy_stopped", "legacy_untracked", "legacy_receipt_failure", "stale_epoch", "provider_terminated"} {
 		t.Run(mode, func(t *testing.T) { testStableAttachmentInventoryAgainstRustFixture(t, mode) })
 	}
 }
@@ -801,6 +816,198 @@ func testStableAttachmentInventoryAgainstRustFixture(t *testing.T, mode string) 
 	_ = checkAbsent.Close()
 	if err != nil || unrecorded != nil {
 		t.Fatalf("unsaved prompt reached host: %+v %v", unrecorded, err)
+	}
+	if strings.HasPrefix(mode, "open_stop_") {
+		const cancelID = "30000000-0000-4000-8000-000000000001"
+		inject(`{"sessionId":"` + runtimeSession + `","event":{"kind":"turnStarted","turnId":"` + hostTurn + `","deliveryId":"10000000-0000-4000-8000-000000000027"}}`)
+		probe, err := owner.OpenStream(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer probe.Close()
+		for {
+			inventory, err := probe.Reconcile(ctx, owner.Grant().Epoch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(inventory), hostTurn) {
+				break
+			}
+			if ctx.Err() != nil {
+				t.Fatal("provider turn did not open")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if mode == "open_stop_already_completed" {
+			inject(`{"sessionId":"` + runtimeSession + `","event":{"kind":"turnCompleted","turnId":"` + hostTurn + `","result":{"turn":{"status":"completed"}}}}`)
+			for {
+				receipt, err := probe.Command(ctx, "10000000-0000-4000-8000-000000000026")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if receipt != nil && strings.Contains(string(receipt.Disposition), `"state":"terminal"`) {
+					break
+				}
+				if ctx.Err() != nil {
+					t.Fatal("provider turn did not finish")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if err = second.Close(); err != nil {
+				t.Fatal(err)
+			}
+			second, err = manager.Reattach(ctx, columns.ID, root, identity.Controller, runtimeipc.CurrentHello())
+			if err != nil {
+				t.Fatal(err)
+			}
+		} else if strings.HasPrefix(mode, "open_stop_race") {
+			second.owner = &beforeCancelCommander{owner: second.owner, before: func() {
+				inject(`{"sessionId":"` + runtimeSession + `","event":{"kind":"turnCompleted","turnId":"` + hostTurn + `","result":{"turn":{"status":"completed"}}}}`)
+				for {
+					receipt, err := probe.Command(ctx, "10000000-0000-4000-8000-000000000026")
+					if err != nil {
+						t.Fatal(err)
+					}
+					if receipt != nil && strings.Contains(string(receipt.Disposition), `"state":"terminal"`) {
+						break
+					}
+					if ctx.Err() != nil {
+						t.Fatal("provider turn did not finish")
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			}}
+		} else if mode == "open_stop_lost" {
+			second.owner = &lostApprovalReceipt{owner: second.owner}
+		} else if mode == "open_stop_collision" {
+			if err := insertStableConfigIntent(ctx, conn, *link, cancelID, 987654, json.RawMessage(`{"op":"reconfigure","revision":987654,"target":{}}`)); err != nil {
+				t.Fatal(err)
+			}
+		} else if mode == "open_stop_write_failure" {
+			if _, err = conn.ExecContext(ctx, stableDeferredCancelSchema); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = conn.ExecContext(ctx, `CREATE TRIGGER fail_open_stop BEFORE INSERT ON go_stable_deferred_cancels BEGIN SELECT RAISE(ABORT,'injected stop failure'); END`); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if mode == "open_stop_race_receipt_failure" {
+			if _, err = conn.ExecContext(ctx, stableDeferredCancelSchema); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = conn.ExecContext(ctx, `CREATE TRIGGER fail_rejected_receipt BEFORE UPDATE ON go_stable_deferred_cancels WHEN NEW.phase='attempting' AND NEW.cancel_receipt_json IS NOT NULL BEGIN SELECT RAISE(ABORT,'injected rejected receipt failure'); END`); err != nil {
+				t.Fatal(err)
+			}
+		}
+		receipt, err := second.StopCurrent(ctx, cancelID, 2, StopLabels{Stopped: "Stopped", BeforeStart: "Stopped before start"}, func() (string, error) { return "30000000-0000-4000-8000-000000000002", nil })
+		if mode == "open_stop_collision" {
+			if err == nil || !strings.Contains(err.Error(), "identity was already used") {
+				t.Fatalf("command collision was not reported: %v", err)
+			}
+			actual, e := probe.Command(ctx, cancelID)
+			if e != nil || actual != nil {
+				t.Fatalf("colliding cancellation reached the host: %+v %v", actual, e)
+			}
+			return
+		}
+		if mode == "open_stop_write_failure" {
+			if err == nil || !strings.Contains(err.Error(), "injected stop failure") {
+				t.Fatalf("failed Stop was not reported: %v", err)
+			}
+			actual, e := probe.Command(ctx, cancelID)
+			if e != nil || actual == nil || !strings.Contains(string(actual.Disposition), `"state":"providerAccepted"`) {
+				t.Fatalf("failed task write prevented provider cancellation: %+v %v", actual, e)
+			}
+			return
+		}
+		if mode == "open_stop_lost" {
+			if err == nil || !strings.Contains(err.Error(), "injected lost receipt") {
+				t.Fatalf("lost cancellation response was not reported: %v", err)
+			}
+		} else if mode == "open_stop_already_completed" {
+			if err != nil || len(receipt.Disposition) != 0 {
+				t.Fatalf("already completed turn contacted cancellation: %+v %v", receipt, err)
+			}
+		} else if mode == "open_stop_race_receipt_failure" {
+			if err == nil || !strings.Contains(err.Error(), "injected rejected receipt failure") {
+				t.Fatalf("rejected receipt write failure was not reported: %v", err)
+			}
+			if _, err = conn.ExecContext(ctx, `DROP TRIGGER fail_rejected_receipt`); err != nil {
+				t.Fatal(err)
+			}
+		} else if strings.HasPrefix(mode, "open_stop_race") {
+			if err != nil || !strings.Contains(string(receipt.Disposition), `"state":"rejected"`) {
+				t.Fatalf("expected cancellation to race with completed turn: %+v %v", receipt, err)
+			}
+		} else if err != nil || !strings.Contains(string(receipt.Disposition), `"state":"providerAccepted"`) {
+			t.Fatalf("open turn was not cancelled: %+v %v", receipt, err)
+		}
+		if strings.HasPrefix(mode, "open_stop_race") && mode != "open_stop_race_receipt_failure" {
+			pending, err := loadDeferredStableCancel(ctx, conn, *link)
+			if err != nil || pending == nil || !pending.receipt.Valid || !strings.Contains(pending.receipt.String, `"state":"rejected"`) {
+				t.Fatalf("rejected cancellation was not durably retained: %+v %v", pending, err)
+			}
+		}
+		if mode == "open_stop_race_restart" || mode == "open_stop_race_receipt_failure" || mode == "open_stop_restart" || mode == "open_stop_lost" {
+			if err = second.Close(); err != nil {
+				t.Fatal(err)
+			}
+			second, err = manager.Reattach(ctx, columns.ID, root, identity.Controller, runtimeipc.CurrentHello())
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		followup := StableSubmission{MessageID: "30000000-0000-4000-8000-000000000003", ProductTurnID: "30000000-0000-4000-8000-000000000004", DeliveryID: "30000000-0000-4000-8000-000000000005", RuntimeTurnID: "30000000-0000-4000-8000-000000000006", PermitCommandID: "30000000-0000-4000-8000-000000000007", SubmitCommandID: "30000000-0000-4000-8000-000000000008", Input: "next"}
+		held, err := second.SubmitPromptAndNotify(ctx, SubmittedPrompt{Message: followup.Input, MessageID: followup.MessageID, TurnID: followup.ProductTurnID}, followup, "ask", 2, 2000, func() {})
+		if err != nil || !strings.Contains(string(held.Disposition), `"state":"locallyHeld"`) {
+			t.Fatalf("follow-up bypassed unreplayed terminal event: %s %v", held.Disposition, err)
+		}
+		if mode == "open_stop_lost" {
+			if _, err = second.Poll(ctx, 100, 2, 2000, func() (string, error) { return "30000000-0000-4000-8000-000000000010", nil }); err != nil {
+				t.Fatal(err)
+			}
+			pending, err := loadDeferredStableCancel(ctx, conn, *link)
+			if err != nil || pending == nil || pending.phase != "accepted" || !pending.receipt.Valid {
+				t.Fatalf("lost direct cancellation receipt was not recovered: %+v %v", pending, err)
+			}
+			if delivered, err := probe.Command(ctx, followup.SubmitCommandID); err != nil || delivered != nil {
+				t.Fatalf("follow-up ran before cancellation settled: %+v %v", delivered, err)
+			}
+		}
+		if !strings.HasPrefix(mode, "open_stop_race") && mode != "open_stop_already_completed" {
+			inject(`{"sessionId":"` + runtimeSession + `","event":{"kind":"turnCancelled","turnId":"` + hostTurn + `"}}`)
+		}
+		for {
+			if _, err := second.Poll(ctx, 100, 2, 2000, func() (string, error) { return "30000000-0000-4000-8000-000000000009", nil }); err != nil {
+				t.Fatal(err)
+			}
+			result, err := probe.Command(ctx, followup.SubmitCommandID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result != nil && strings.Contains(string(result.Disposition), `"state":"providerAccepted"`) {
+				break
+			}
+			if ctx.Err() != nil {
+				t.Fatal("follow-up did not resume after terminal replay")
+			}
+		}
+		task, err := live.Get(columns.ID)
+		var turns []map[string]json.RawMessage
+		if err != nil || json.Unmarshal(task["turns"], &turns) != nil || len(turns) < 2 || jsonString(turns[len(turns)-1]["id"]) != followup.ProductTurnID || jsonString(turns[len(turns)-1]["status"]) != "running" {
+			t.Fatalf("old terminal event changed successor: %s %v", task["turns"], err)
+		}
+		var savedReceipt sql.NullString
+		if err = conn.QueryRowContext(ctx, `SELECT cancel_receipt_json FROM go_stable_deferred_cancel_history WHERE cancel_command_id=?`, cancelID).Scan(&savedReceipt); err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasPrefix(mode, "open_stop_race") && (!savedReceipt.Valid || !strings.Contains(savedReceipt.String, `"state":"rejected"`)) {
+			t.Fatalf("rejected cancellation receipt was not retained: %+v", savedReceipt)
+		}
+		if mode == "open_stop_already_completed" && savedReceipt.Valid {
+			t.Fatalf("unneeded cancellation was sent: %s", savedReceipt.String)
+		}
+		return
 	}
 	if strings.HasPrefix(mode, "prestart_stop") {
 		const cancelID = "20000000-0000-4000-8000-000000000090"
