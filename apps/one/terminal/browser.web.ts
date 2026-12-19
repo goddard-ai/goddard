@@ -2,6 +2,7 @@ import { WTerm } from '@wterm/dom'
 import { GhosttyCore } from '@wterm/ghostty'
 import '@wterm/dom/css'
 import { shellControlKey } from './control-keys'
+import { clearScrollbackSequence } from './clear-scrollback'
 import { createTerminalEscape } from './escape'
 import {
   activeTerminalPalette,
@@ -45,6 +46,7 @@ window.terminalConfigureEscape = (docked, running, deadline) => {
   if (deadline && (!docked || !running)) send({ type: 'escape', action: 'clear', deadline })
 }
 const container = document.querySelector<HTMLElement>('#terminal')!
+let clearScrollback: (() => void) | undefined
 function clearOutputSelection() {
   const selection = window.getSelection()
   if (selection && !selection.isCollapsed && container.contains(selection.anchorNode))
@@ -102,6 +104,13 @@ document.addEventListener(
       clearOutputSelection()
     if (!event.metaKey || event.ctrlKey || event.altKey || event.isComposing) return
     const key = event.key.toLowerCase()
+    if (event.shiftKey && key === 'k') {
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      clearOutputSelection()
+      clearScrollback?.()
+      return
+    }
     if (!event.shiftKey && key === 'a') {
       // Exclude the hidden input used for composition and clipboard events.
       const grid = container.querySelector('.term-grid')
@@ -168,6 +177,10 @@ void (async () => {
       terminal.write(terminalPaletteSequence(palette))
     }
     await terminal.init()
+    clearScrollback = () => {
+      const sequence = clearScrollbackSequence(core)
+      if (sequence) terminal.write(sequence)
+    }
     applyPalette()
     if (theme.mode === 'system') systemAppearance.addEventListener('change', applyPalette)
     window.terminalFocus = () => terminal.focus()
