@@ -45,6 +45,16 @@ window.terminalConfigureEscape = (docked, running, deadline) => {
   if (deadline && (!docked || !running)) send({ type: 'escape', action: 'clear', deadline })
 }
 const container = document.querySelector<HTMLElement>('#terminal')!
+function clearOutputSelection() {
+  const selection = window.getSelection()
+  if (selection && !selection.isCollapsed && container.contains(selection.anchorNode))
+    selection.removeAllRanges()
+}
+
+// WTerm's onData also carries automatic replies to terminal queries.
+document.addEventListener('paste', clearOutputSelection, true)
+document.addEventListener('compositionend', clearOutputSelection, true)
+document.addEventListener('beforeinput', clearOutputSelection, true)
 document.addEventListener('focusin', () => send({ type: 'focus', focused: true }))
 document.addEventListener('focusout', () => send({ type: 'focus', focused: false }))
 document.addEventListener(
@@ -78,11 +88,30 @@ document.addEventListener(
     if (control) {
       event.preventDefault()
       event.stopImmediatePropagation()
+      // Captured keys bypass WTerm's usual scroll-to-bottom input handler.
+      container.scrollTop = container.scrollHeight
+      clearOutputSelection()
       send({ type: 'input', data: control })
       return
     }
+    if (
+      !event.metaKey &&
+      !event.isComposing &&
+      !['Alt', 'Control', 'Shift', 'CapsLock', 'Meta'].includes(event.key)
+    )
+      clearOutputSelection()
     if (!event.metaKey || event.ctrlKey || event.altKey || event.isComposing) return
     const key = event.key.toLowerCase()
+    if (!event.shiftKey && key === 'a') {
+      // Exclude the hidden input used for composition and clipboard events.
+      const grid = container.querySelector('.term-grid')
+      const selection = window.getSelection()
+      if (!grid || !selection) return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      selection.selectAllChildren(grid)
+      return
+    }
     const shortcut =
       event.shiftKey && key === 't'
         ? 'cycle'
