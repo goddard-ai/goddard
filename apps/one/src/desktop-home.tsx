@@ -93,6 +93,7 @@ import { createMacDaemonHost } from './managed-daemon-host.macos'
 import { readMacDaemonSettings } from './managed-daemon-settings.macos'
 import { readMacDesktopPreferences } from './composer-preferences.macos'
 import { createTaskNotifications } from './task-notifications.macos'
+import { GithubInboxProvider } from './github-inbox'
 import {
   applySidebarPins,
   emptySelection,
@@ -249,6 +250,7 @@ function DesktopWorkspace() {
     sidebarComposerDrafts: false,
     sidebarDraftPreviewColor: 'subtle' as 'subtle' | 'accent' | 'loud',
     sidebarPullRequests: false,
+    githubInbox: false,
     dormantAfterDays: 7 as number | null,
   })
   const imageViewerOpen = useImageViewerOpen()
@@ -3214,6 +3216,10 @@ function DesktopWorkspace() {
 
   return (
     <main className="workspace">
+      <GithubInboxProvider
+        client={connectedClient}
+        enabled={desktopPreferences.githubInbox && desktopPreferences.sidebarPullRequests}
+      >
       <SidebarOptionProvider><aside className="sidebar" aria-label="Workspace">
         <header className="sidebar-heading">
           <span>Goddard</span>
@@ -3628,6 +3634,7 @@ function DesktopWorkspace() {
           )}
         </div>
       </aside></SidebarOptionProvider>
+      </GithubInboxProvider>
 
       <TaskOrCommit>
         {remoteSelected && remoteWorkspace && !selectedTerminalId && (

@@ -51,6 +51,7 @@ export default {
     flexShrink: 0,
     fontSize: 'calc(12.5px * var(--ui-font-scale, 1))',
   }),
+  pullUnread: css({ width: '5px', height: '5px', borderRadius: '50%', background: 'var(--info)' }),
   pullOpen: css({ color: 'var(--diff-add)' }),
   pullDraft: css({ color: 'var(--text-tertiary)' }),
   pullMerged: css({ color: 'var(--done)' }),

@@ -16,6 +16,7 @@ import {
   type SidebarPullRequestBadge,
 } from './sidebar-pull-request'
 import { subscribeWorkspaceInvalidation } from './workspace-invalidation'
+import { usePullRequestUnread } from './github-inbox'
 
 const marks: Record<
   string,
@@ -143,6 +144,7 @@ function TaskDetail({
 }
 
 function PullRequestBadge({ badge }: { badge: SidebarPullRequestBadge }) {
+  const unread = usePullRequestUnread(badge.urls)
   const color =
     badge.state === 'open'
       ? rowStyles.pullOpen
@@ -191,6 +193,7 @@ function PullRequestBadge({ badge }: { badge: SidebarPullRequestBadge }) {
   )
   return (
     <span className={`${rowStyles.pullRequest} ${color}`} aria-hidden="true">
+      {unread && <span className={rowStyles.pullUnread} />}
       <svg
         width="12"
         height="12"
@@ -450,6 +453,7 @@ export function TaskRow({
     savedPullRequest.cwd === cwd
       ? savedPullRequest.badge
       : null
+  const pullRequestUnread = usePullRequestUnread(pullRequest?.urls)
   const draftText = useSyncExternalStore(
     (changed) => (draftStore && showDraft ? subscribe(draftStore, changed) : () => {}),
     () => (showDraft && !selected ? (draftStore?.drafts[task.id]?.draft.text ?? '') : ''),
@@ -576,6 +580,7 @@ export function TaskRow({
               pullRequest
                 ? `Pull request ${pullRequest.number}, ${pullRequest.state}, ${pullRequest.title}${pullRequest.others ? ` and ${pullRequest.others} more` : ''}${pullRequest.checkStatus ? `, checks ${pullRequest.checkStatus}` : ''}${pullRequest.reviewDecision ? `, review ${pullRequest.reviewDecision === 'changesRequested' ? 'changes requested' : pullRequest.reviewDecision === 'reviewRequired' ? 'required' : 'approved'}` : ''}`
                 : null,
+              pullRequestUnread ? 'Pull request has new activity' : null,
               remote?.status ?? status,
             ]
               .filter(Boolean)

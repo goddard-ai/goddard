@@ -6,6 +6,7 @@ export type SidebarPullRequestBadge = {
   number: number
   others: number
   title: string
+  urls: readonly string[]
   checkStatus: PullRequestSummary['checkStatus']
   reviewDecision: PullRequestSummary['reviewDecision']
 }
@@ -53,6 +54,7 @@ function badgeInWindow(
     number: primary.number,
     others: owned.length - 1,
     title: primary.title,
+    urls: owned.map((entry) => entry.url),
     checkStatus: primary.checkStatus,
     reviewDecision: primary.reviewDecision,
   }

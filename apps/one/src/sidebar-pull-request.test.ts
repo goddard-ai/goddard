@@ -39,6 +39,10 @@ test('badge attributes only requests created during task turns and aggregates st
     state: 'closed',
     number: 2,
   })
+  expect(sidebarPullRequestBadge([entry(8, 'merged'), entry(9, 'open')], task)?.urls).toEqual([
+    'https://example.com/8',
+    'https://example.com/9',
+  ])
   expect(sidebarPullRequestBadge([entry(3, 'merged', false, null)], task)).toMatchObject({
     state: 'merged',
     number: 3,
