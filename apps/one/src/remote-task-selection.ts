@@ -1,5 +1,6 @@
 import type { AgentSession, WakuClient } from '@waku/client'
 import { proxy, readonly, subscribe } from 'onyxia/valtio'
+import type { InputDraft } from './attention-card'
 import type { RemoteTaskTarget } from './desktop-workspace-catalogs'
 import { createLiveRuntimeStore } from './live-runtime-store'
 import { createTranscriptStore } from './transcript-store'
@@ -12,6 +13,7 @@ export function createRemoteTaskSelection(
     target: RemoteTaskTarget,
   ) => { client: WakuClient | null; task: { status: string } } | null,
 ) {
+  const inputDrafts = new WeakMap<object, Map<string, InputDraft>>()
   const transcript = createTranscriptStore()
   const state = proxy({
     hostId: null as string | null,
@@ -69,6 +71,46 @@ export function createRemoteTaskSelection(
     transcript,
     live,
     clear,
+    attention(hostId: string, sessionId: string, runtimeId: string) {
+      const owner = selected
+      const transport = client
+      if (
+        !owner ||
+        !transport ||
+        owner.hostId !== hostId ||
+        owner.sessionId !== sessionId ||
+        live.runtimeId !== runtimeId
+      )
+        return null
+      let drafts = inputDrafts.get(owner.identity)
+      if (!drafts) {
+        drafts = new Map()
+        inputDrafts.set(owner.identity, drafts)
+      }
+      function guard() {
+        if (selected !== owner || client !== transport || live.runtimeId !== runtimeId)
+          throw new Error('This remote request is no longer active.')
+      }
+      return {
+        drafts,
+        async respondPermission(...args: Parameters<typeof live.respondPermission>) {
+          guard()
+          await live.respondPermission(...args)
+        },
+        async respondUserInput(...args: Parameters<typeof live.respondUserInput>) {
+          guard()
+          await live.respondUserInput(...args)
+        },
+        async clarifyUserInput(...args: Parameters<typeof live.clarifyUserInput>) {
+          guard()
+          await live.clarifyUserInput(...args)
+        },
+        async dismissUserInput(...args: Parameters<typeof live.dismissUserInput>) {
+          guard()
+          await live.dismissUserInput(...args)
+        },
+      }
+    },
     async select(target: RemoteTaskTarget) {
       if (disposed) return false
       const request = ++generation

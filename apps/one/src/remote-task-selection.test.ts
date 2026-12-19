@@ -46,3 +46,42 @@ test('live interest follows the selected transport even when task IDs match', as
   selection.dispose()
   expect(watching.size).toBe(0)
 })
+
+test('remote answer drafts and stale response callbacks cannot cross hosts with matching IDs', async () => {
+  const clients = new Map(
+    ['a', 'b'].map((id) => [
+      id,
+      {
+        request: async () => ({ type: 'session', session: { id: 'same' } }),
+      } as unknown as WakuClient,
+    ]),
+  )
+  const selection = createRemoteTaskSelection(
+    proxy({}),
+    async ({ hostId }) => ({ client: clients.get(hostId)! }),
+    ({ hostId }) => ({ client: clients.get(hostId)!, task: { status: 'waiting' } }),
+  )
+  const first = { hostId: 'a', identity: {}, projectId: 'project', sessionId: 'same' }
+  const answers: string[] = []
+  selection.live.respondPermission = async (_id, option) => {
+    answers.push(option)
+  }
+  await selection.select(first)
+  selection.live.runtimeId = 'runtime'
+  const old = selection.attention('a', 'same', 'runtime')!
+  old.drafts.set('question', { index: 0, custom: { text: 'first' }, selections: {} })
+  await selection.select({ ...first, hostId: 'b', identity: {} })
+  selection.live.runtimeId = 'runtime'
+  const current = selection.attention('b', 'same', 'runtime')!
+  expect(current.drafts.size).toBe(0)
+  await expect(old.respondPermission('request', 'allow')).rejects.toThrow('no longer active')
+  await current.respondPermission('request', 'deny')
+  expect(answers).toEqual(['deny'])
+  await selection.select(first)
+  selection.live.runtimeId = 'runtime'
+  expect(selection.attention('a', 'same', 'runtime')!.drafts.get('question')?.custom.text).toBe(
+    'first',
+  )
+  await expect(old.dismissUserInput('question')).rejects.toThrow('no longer active')
+  selection.dispose()
+})

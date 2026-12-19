@@ -1,6 +1,7 @@
-import type { AgentSession } from '@waku/client'
+import type { AgentSession, PendingPermission, PendingUserInput } from '@waku/client'
 import { subscribe, useSnapshot } from 'onyxia/valtio'
 import { useRef, useSyncExternalStore } from 'react'
+import { PermissionCard, UserInputCard } from './attention-card'
 import type { LiveTranscript } from './live-transcript'
 import type { RemoteWorkspace } from './remote-workspace'
 import type { SavedTranscript } from './transcript-data'
@@ -40,6 +41,18 @@ export function RemoteTranscript({ workspace }: { workspace: RemoteWorkspace }) 
   if (!task || !identity) return null
   const client = workspace.remotes.clientFor(hostId)
   const key = JSON.stringify([hostId, sessionId])
+  const attention =
+    runtime.runtimeId && client && !offline
+      ? selection.attention(hostId, sessionId, runtime.runtimeId)
+      : null
+  const input = runtime.userInput as PendingUserInput | null
+  const permission = (runtime.permission ?? runtime.daemonRequest) as PendingPermission | null
+  const requestKey = JSON.stringify([
+    hostId,
+    sessionId,
+    runtime.runtimeId,
+    input?.requestId ?? permission?.requestId,
+  ])
   const title = task.title.trim()
   const rewindDisabled = {
     rewindReplacementRecorded: false,
@@ -100,6 +113,29 @@ export function RemoteTranscript({ workspace }: { workspace: RemoteWorkspace }) 
         ) : (
           <div role="status">Loading…</div>
         )}
+        {attention &&
+          (input ? (
+            <UserInputCard
+              key={requestKey}
+              input={input}
+              draftKey={requestKey}
+              drafts={attention.drafts}
+              onSubmit={attention.respondUserInput}
+              supportsActions={
+                runtime.supportsUserInputActions || input.requestId.startsWith('agent-ask-')
+              }
+              onClarify={attention.clarifyUserInput}
+              onDismiss={attention.dismissUserInput}
+            />
+          ) : (
+            permission && (
+              <PermissionCard
+                key={requestKey}
+                permission={permission}
+                onRespond={attention.respondPermission}
+              />
+            )
+          ))}
       </div>
     </>
   )
