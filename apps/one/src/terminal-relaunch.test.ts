@@ -107,3 +107,30 @@ test('a deleted working directory falls back to the workspace but transport loss
   } as unknown as WakuClient
   await expect(restoredDirectory(lost, '/repo/sub', '/repo')).rejects.toThrow('timeout')
 })
+
+test('only missing path errors for the saved directory permit a change of launch directory', async () => {
+  const restore = (message: string, connected = true) =>
+    restoredDirectory(
+      {
+        connected,
+        request: async () => {
+          throw new WakuRpcError(message)
+        },
+      } as unknown as WakuClient,
+      '/repo/sub',
+      '/repo',
+    )
+  const prefix = 'could not open directory /repo/sub: '
+  const missing = prefix + 'No such file or directory (os error 2)'
+  expect(await restore(missing)).toBe('/repo')
+  expect(await restore(prefix + 'Not a directory (os error 20)')).toBe('/repo')
+  expect(await restore('not a directory: /repo/sub')).toBe('/repo')
+  await expect(restore(missing, false)).rejects.toThrow(missing)
+  for (const message of [
+    prefix + 'Permission denied (os error 13)',
+    'home directory is unavailable',
+    missing.replace('/repo/sub', '/other'),
+  ]) {
+    await expect(restore(message)).rejects.toThrow(message)
+  }
+})

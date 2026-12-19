@@ -59,7 +59,18 @@ export async function restoredDirectory(client: WakuClient, saved: string, root:
       throw new Error('Could not check the saved terminal directory.')
     return saved
   } catch (error) {
-    if (error instanceof WakuRpcError && client.connected) return root
+    // BrowseDirectory reports a context chain instead of a typed filesystem error.
+    // A permission or service failure must not silently change the shell's cwd.
+    if (error instanceof WakuRpcError && client.connected) {
+      const message = error.message
+      if (
+        message === 'Directory not found' ||
+        message === `not a directory: ${saved}` ||
+        (message.startsWith(`could not open directory ${saved}: `) &&
+          /\(os error (?:2|20)\)$/.test(message))
+      )
+        return root
+    }
     throw error
   }
 }
