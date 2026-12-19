@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { AgentSession } from '@waku/client'
-import { createUnseenReplies } from './unseen-replies'
+import { createUnseenReplies, hasUnseenReply } from './unseen-replies'
 
 test('independent daemon stores preserve each other’s unread watermarks', () => {
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
@@ -46,5 +46,42 @@ test('switching daemon scopes retains in-memory watermarks when storage is unava
     expect(state.watermarks.task).toBe(-1)
   } finally {
     if (previous) Object.defineProperty(globalThis, 'localStorage', previous)
+  }
+})
+
+test('mark all read persists once, including manually unread tasks without replies', () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  let stored: string | null = null
+  let writes = 0
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: () => stored,
+      setItem: (_key: string, value: string) => {
+        stored = value
+        writes++
+      },
+    },
+  })
+  try {
+    const unread = createUnseenReplies()
+    const manual = { id: 'manual', last_reply_at: null } as AgentSession
+    const completed = { id: 'completed', last_reply_at: 10 } as AgentSession
+    unread.setDaemon('local')
+    unread.seed([manual, completed])
+    unread.markUnread(manual)
+    const tasks = [manual, { ...completed, last_reply_at: 20 }]
+    writes = 0
+    unread.markAllSeen(tasks)
+    unread.markAllSeen(tasks)
+    expect(writes).toBe(1)
+    const restored = createUnseenReplies()
+    restored.setDaemon('local')
+    expect(restored.watermarks.manual).toBe(0)
+    expect(restored.watermarks.completed).toBe(20)
+    expect(hasUnseenReply({ ...completed, last_reply_at: 21 }, restored.watermarks)).toBe(true)
+  } finally {
+    if (previous) Object.defineProperty(globalThis, 'localStorage', previous)
+    else Reflect.deleteProperty(globalThis, 'localStorage')
   }
 })

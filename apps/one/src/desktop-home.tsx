@@ -1901,6 +1901,47 @@ export default function Home() {
     commandPaletteOpen,
   ])
 
+  function newTaskFromSelection() {
+    const project =
+      focusedProject ?? projects.find((item) => item.id === selectedTask?.project_id)
+    if (project && !isProjectlessPath(project.path, taskState?.projectlessRoot))
+      startDraft(project.id, true)
+    else void startProjectless(true)
+  }
+
+  function attentionTarget(preview: boolean) {
+    const tasks = [
+      ...(collapsedGroups.has('pinned') ? [] : pinnedTasks),
+      ...(sidebarGrouping === 'date'
+        ? dateGroups.flatMap((group, index) =>
+            collapsedGroups.has(`date:${index}`) ? [] : group.tasks,
+          )
+        : [
+            ...ordinaryProjects.flatMap((project) =>
+              collapsedGroups.has(`project:${project.id}`)
+                ? []
+                : projectRows(project.id, tasksByProject.get(project.id) ?? []).tasks,
+            ),
+            ...(focusedProject || collapsedGroups.has('projectless') ? [] : projectlessGroup.tasks),
+          ]),
+    ].filter((task) => !draftTasks[task.id])
+    return attentionNavigation.next(
+      tasks,
+      projects,
+      unseen.watermarks,
+      selectedTaskId,
+      desktopPreferences,
+      preview,
+    )
+  }
+
+  function goToNextUnread() {
+    const target = attentionTarget(false)
+    if (!target) return newTaskFromSelection()
+    navigationVersion.current++
+    setSelectedTaskId(target)
+  }
+
   useEffect(() => {
     const onKeyDown = (raw: Event) => {
       const event = raw as unknown as KeyboardEvent
@@ -1921,33 +1962,8 @@ export default function Home() {
         return
       const key = event.key.toLowerCase()
       if (key === 'd') {
-        const tasks = [
-          ...(collapsedGroups.has('pinned') ? [] : pinnedTasks),
-          ...(sidebarGrouping === 'date'
-            ? dateGroups.flatMap((group, index) =>
-                collapsedGroups.has(`date:${index}`) ? [] : group.tasks,
-              )
-            : [
-                ...ordinaryProjects.flatMap((project) =>
-                  collapsedGroups.has(`project:${project.id}`)
-                    ? []
-                    : projectRows(project.id, tasksByProject.get(project.id) ?? []).tasks,
-                ),
-                ...(collapsedGroups.has('projectless') ? [] : projectlessGroup.tasks),
-              ]),
-        ].filter((task) => !draftTasks[task.id])
-        const target = attentionNavigation.next(
-          tasks,
-          projects,
-          unseen.watermarks,
-          selectedTaskId,
-          desktopPreferences,
-        )
-        if (target) {
-          event.preventDefault()
-          navigationVersion.current++
-          setSelectedTaskId(target)
-        }
+        event.preventDefault()
+        goToNextUnread()
         return
       }
       if (key === 'l' && selectedTask) {
@@ -1960,11 +1976,7 @@ export default function Home() {
       }
       if (key !== 'n') return
       event.preventDefault()
-      const project =
-        focusedProject ?? projects.find((item) => item.id === selectedTask?.project_id)
-      if (project && !isProjectlessPath(project.path, taskState?.projectlessRoot))
-        startDraft(project.id, true)
-      else void startProjectless(true)
+      newTaskFromSelection()
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
@@ -3650,13 +3662,16 @@ export default function Home() {
             void openPaletteTask(id, messageId)
           }}
           onFocusProject={setFocusedProjectId}
-          onNewTask={() => {
-            const project =
-              focusedProject ?? projects.find((item) => item.id === selectedTask?.project_id)
-            if (project && !isProjectlessPath(project.path, taskState?.projectlessRoot))
-              startDraft(project.id, true)
-            else void startProjectless(true)
-          }}
+          onNextUnread={connectedClient && attentionTarget(true) ? goToNextUnread : undefined}
+          onMarkAllRead={
+            connectedClient && taskState?.sessions.some((task) => hasUnseenReply(task, unseen.watermarks))
+              ? () => {
+                  unseen$.markAllSeen(taskState.sessions)
+                  attentionNavigation.reset()
+                }
+              : undefined
+          }
+          onNewTask={newTaskFromSelection}
         />
       )}
       {projectPickerOpen && connectedClient && (

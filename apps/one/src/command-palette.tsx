@@ -30,6 +30,8 @@ export function CommandPalette({
   onClose,
   onSelectTask,
   onFocusProject,
+  onNextUnread,
+  onMarkAllRead,
   onNewTask,
 }: {
   tasks: readonly AgentSession[]
@@ -42,6 +44,8 @@ export function CommandPalette({
   onClose: () => void
   onSelectTask: (id: string, messageId?: string) => void
   onFocusProject: (id: string | null) => void
+  onNextUnread?: () => void
+  onMarkAllRead?: () => void
   onNewTask: () => void
 }) {
   const [query, setQuery] = useState('')
@@ -169,6 +173,30 @@ export function CommandPalette({
         onClose()
         onNewTask()
       })
+      if (onNextUnread)
+        add(
+          'next-unread',
+          'Go to next unread completion',
+          undefined,
+          0,
+          () => {
+            onClose()
+            onNextUnread()
+          },
+          'go to next unseen unread blocked waiting completed finished failed turn task session jump navigate',
+        )
+      if (onMarkAllRead)
+        add(
+          'mark-all-read',
+          'Mark all tasks as read',
+          undefined,
+          0,
+          () => {
+            onClose()
+            onMarkAllRead()
+          },
+          'mark all tasks sessions read seen clear unseen unread completions dots inbox zero dismiss',
+        )
       if (terminalActions) {
         add(
           'terminal-scrollback',
@@ -291,6 +319,8 @@ export function CommandPalette({
     onClose,
     onSelectTask,
     onFocusProject,
+    onNextUnread,
+    onMarkAllRead,
     onNewTask,
   ])
   const matchedIndex =

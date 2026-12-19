@@ -7,6 +7,7 @@ type State = {
   manualVersions: Record<string, number>
   setDaemon(address: string): void
   seed(sessions: readonly AgentSession[]): void
+  markAllSeen(sessions: readonly AgentSession[]): void
   markSeen(session: AgentSession): void
   markUnread(session: AgentSession): void
 }
@@ -34,6 +35,7 @@ export function createUnseenReplies() {
     manualVersions: {},
     setDaemon,
     seed,
+    markAllSeen,
     markSeen,
     markUnread,
   })
@@ -71,11 +73,19 @@ export function createUnseenReplies() {
     persist()
   }
   function markSeen(session: AgentSession) {
+    markAllSeen([session])
+  }
+  function markAllSeen(sessions: readonly AgentSession[]) {
     if (!address) return
-    const seen = state$.watermarks[session.id] ?? 0
-    const reply = session.last_reply_at ?? 0
-    if (seen >= reply) return
-    state$.watermarks[session.id] = reply
+    let changed = false
+    for (const session of sessions) {
+      const seen = state$.watermarks[session.id] ?? 0
+      const reply = session.last_reply_at ?? 0
+      if (seen >= reply) continue
+      state$.watermarks[session.id] = reply
+      changed = true
+    }
+    if (!changed) return
     all[address] = { ...state$.watermarks }
     persist()
   }

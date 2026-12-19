@@ -18,11 +18,14 @@ export function createAttentionNavigation() {
     watermarks: Readonly<Record<string, number>>,
     selected: string | null,
     preferences: Preferences,
+    preview = false,
   ): string | null {
     const now = Date.now()
-    if (now - lastPress >= 600_000) visited.clear()
-    lastPress = now
-    if (selected) visited.add(selected)
+    if (!preview) {
+      if (now - lastPress >= 600_000) visited.clear()
+      lastPress = now
+      if (selected) visited.add(selected)
+    }
     const starred = new Set(
       projects.filter((project) => project.starred).map((project) => project.id),
     )
@@ -75,6 +78,7 @@ export function createAttentionNavigation() {
       }
       return null
     }
+    if (preview) return find(new Set())
     let target = find(visited)
     if (!target && visited.size) {
       visited.clear()
@@ -83,5 +87,5 @@ export function createAttentionNavigation() {
     if (target) visited.add(target)
     return target
   }
-  return { next, forget: (id: string) => visited.delete(id) }
+  return { next, reset: () => visited.clear(), forget: (id: string) => visited.delete(id) }
 }
