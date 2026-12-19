@@ -11,13 +11,14 @@ type stableStreamOpener interface {
 	OpenStream(context.Context) (*runtimeipc.Client, error)
 }
 
-// StableEventWaiter uses a separate controller stream so waiting for provider
-// events does not hold the task lifecycle gate or block commands.
+// StableEventWaiter waits without holding the task lifecycle gate or blocking
+// commands. Managed tasks on one host share a readiness connection.
 type StableEventWaiter struct {
-	owner  *ManagedStableAttachment
-	stream *runtimeipc.Client
-	life   context.Context
-	cancel context.CancelFunc
+	owner        *ManagedStableAttachment
+	stream       *runtimeipc.Client
+	subscription *runtimeipc.EventSubscription
+	life         context.Context
+	cancel       context.CancelFunc
 }
 
 func (a *ManagedStableAttachment) OpenEventWaiter(ctx context.Context) (*StableEventWaiter, error) {
@@ -31,17 +32,28 @@ func (a *ManagedStableAttachment) OpenEventWaiter(ctx context.Context) (*StableE
 	if !ok {
 		return nil, errors.New("stable runtime cannot open event waiter")
 	}
-	stream, err := opener.OpenStream(ctx)
+	var stream *runtimeipc.Client
+	var subscription *runtimeipc.EventSubscription
+	var err error
+	if controller, ok := a.owner.(*runtimeipc.SharedController); ok {
+		subscription, err = controller.OpenEventSubscription(ctx)
+	} else {
+		stream, err = opener.OpenStream(ctx)
+	}
 	if err != nil {
 		return nil, err
 	}
 	life, cancel := context.WithCancel(context.Background())
-	waiter := &StableEventWaiter{owner: a, stream: stream, life: life, cancel: cancel}
+	waiter := &StableEventWaiter{owner: a, stream: stream, subscription: subscription, life: life, cancel: cancel}
 	a.mu.Lock()
 	if a.closed {
 		a.mu.Unlock()
 		cancel()
-		_ = stream.Close()
+		if subscription != nil {
+			_ = subscription.Close()
+		} else {
+			_ = stream.Close()
+		}
 		return nil, errors.New("stable runtime attachment is closed")
 	}
 	if a.waiters == nil {
@@ -82,7 +94,12 @@ func (w *StableEventWaiter) Wait(ctx context.Context) error {
 	waitCtx, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(w.life, cancel)
 	defer func() { stop(); cancel() }()
-	_, err := w.stream.Events(waitCtx, epoch, cursor, 30000)
+	var err error
+	if w.subscription != nil {
+		err = w.subscription.Wait(waitCtx, epoch, cursor)
+	} else {
+		_, err = w.stream.Events(waitCtx, epoch, cursor, 30000)
+	}
 	if err != nil && w.life.Err() != nil && ctx.Err() == nil {
 		return errors.New("stable runtime attachment is closed")
 	}
@@ -93,5 +110,8 @@ func (w *StableEventWaiter) Close() error {
 	w.owner.mu.Lock()
 	delete(w.owner.waiters, w)
 	w.owner.mu.Unlock()
+	if w.subscription != nil {
+		return w.subscription.Close()
+	}
 	return w.stream.Close()
 }

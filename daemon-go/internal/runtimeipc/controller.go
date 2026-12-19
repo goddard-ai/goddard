@@ -31,11 +31,13 @@ type SharedController struct {
 	mu                                    sync.Mutex
 	commandMu                             sync.Mutex
 	serviceMu                             sync.Mutex
+	eventMu                               sync.Mutex
 	root, credential, namespace, instance string
 	hello                                 ClientHello
 	grant                                 ControlGrant
 	stopped                               bool
 	taskStreams                           chan struct{}
+	eventHub                              *eventWaitHub
 }
 
 // Get acquires control on first use, then returns the same controller for the

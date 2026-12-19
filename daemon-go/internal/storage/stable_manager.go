@@ -407,9 +407,15 @@ func (a *ManagedStableAttachment) scheduleConfigReconciliation(ctx context.Conte
 		}()
 		workCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
-		stream, err := opener.OpenStream(workCtx)
-		if err != nil {
-			return
+		var stream *runtimeipc.Client
+		if controller, ok := a.owner.(*runtimeipc.SharedController); ok {
+			stream = controller.TaskStream()
+		} else {
+			var err error
+			stream, err = opener.OpenStream(workCtx)
+			if err != nil {
+				return
+			}
 		}
 		defer stream.Close()
 		conn, err := live.db.Conn(workCtx)
