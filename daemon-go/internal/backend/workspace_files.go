@@ -46,15 +46,45 @@ func (b *WorkspaceFileBackend) Handle(ctx context.Context, request transport.Req
 	if json.Unmarshal(op["type"], &action) != nil {
 		return nil, errors.New("invalid workspace operation")
 	}
-	if action != "readTextFile" && action != "readBinaryFile" && action != "writeTextFile" && action != "listTree" && action != "browseDirectory" && action != "listProjectFiles" && action != "searchDirectories" && action != "inspectBranchMetadata" && action != "inspectUpstreamStatus" && action != "inspectBranches" {
+	if action != "readTextFile" && action != "readBinaryFile" && action != "writeTextFile" && action != "listTree" && action != "browseDirectory" && action != "listProjectFiles" && action != "searchDirectories" && action != "inspectBranchMetadata" && action != "inspectUpstreamStatus" && action != "inspectBranches" && action != "gitCommonDir" && action != "listWorktrees" && action != "listRepoBranches" {
 		return b.fallback(ctx, request, agent)
 	}
 	if agent != "" {
 		return nil, errors.New("an agent credential may only run agent commands")
 	}
-	op, err = exactObject(fields["operation"], "type", "root", "relative_path", "content", "expanded_paths", "path", "cap", "listing", "roots", "max_depth", "cwd", "identity_only")
+	op, err = exactObject(fields["operation"], "type", "root", "relative_path", "content", "expanded_paths", "path", "cap", "listing", "roots", "max_depth", "cwd", "identity_only", "skip_status")
 	if err != nil {
 		return nil, err
+	}
+	if action == "gitCommonDir" || action == "listWorktrees" || action == "listRepoBranches" {
+		var cwd string
+		if err := requiredWorkspaceString(op, "cwd", &cwd); err != nil {
+			return nil, err
+		}
+		switch action {
+		case "gitCommonDir":
+			dir, err := gitCommonDir(ctx, cwd)
+			if err != nil {
+				return nil, err
+			}
+			return workspaceResult(map[string]any{"type": "gitCommonDir", "dir": dir})
+		case "listWorktrees":
+			var skip bool
+			if raw, ok := op["skip_status"]; ok && (string(raw) == "null" || json.Unmarshal(raw, &skip) != nil) {
+				return nil, errors.New("invalid skip_status")
+			}
+			entries, err := listRepoWorktrees(ctx, cwd, skip)
+			if err != nil {
+				return nil, err
+			}
+			return workspaceResult(map[string]any{"type": "repoWorktrees", "entries": entries})
+		default:
+			entries, err := listRepoBranches(ctx, cwd)
+			if err != nil {
+				return nil, err
+			}
+			return workspaceResult(map[string]any{"type": "repoBranches", "entries": entries})
+		}
 	}
 	if action == "inspectBranchMetadata" || action == "inspectUpstreamStatus" || action == "inspectBranches" {
 		var cwd string

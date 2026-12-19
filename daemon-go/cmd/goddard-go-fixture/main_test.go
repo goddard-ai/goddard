@@ -240,6 +240,9 @@ func TestFixtureProcessServesCatalogAndHydration(t *testing.T) {
 		{"type": "listProjectFiles", "root": workspace, "cap": 10},
 		{"type": "searchDirectories", "roots": []string{workspace}, "max_depth": 2, "cap": 10},
 		{"type": "inspectBranchMetadata", "cwd": workspace},
+		{"type": "gitCommonDir", "cwd": workspace},
+		{"type": "listRepoBranches", "cwd": workspace},
+		{"type": "listWorktrees", "cwd": workspace, "skip_status": true},
 	} {
 		id := fmt.Sprintf("00000000-0000-4000-8000-%012d", 900+i)
 		if err := ws.WriteJSON(map[string]any{"type": "request", "requestId": id, "sessionId": fixtureSession, "runtimeId": fixtureSession, "command": map[string]any{"type": "workspace", "operation": operation}}); err != nil {
@@ -262,6 +265,15 @@ func TestFixtureProcessServesCatalogAndHydration(t *testing.T) {
 		}
 		if i == 2 && (result["type"] != "branchMetadata" || result["snapshot"] != nil) {
 			t.Fatalf("branch metadata: %+v", result)
+		}
+		if i == 3 && (result["type"] != "gitCommonDir" || result["dir"] != nil) {
+			t.Fatalf("common dir: %+v", result)
+		}
+		if i == 4 && (result["type"] != "repoBranches" || result["entries"] != nil) {
+			t.Fatalf("branches: %+v", result)
+		}
+		if i == 5 && (result["type"] != "repoWorktrees" || result["entries"] != nil) {
+			t.Fatalf("worktrees: %+v", result)
 		}
 	}
 	for i, command := range []map[string]any{{"type": "loadTaskState"}, {"type": "hydrateSession", "sessionId": fixtureSession}} {

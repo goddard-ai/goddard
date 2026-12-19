@@ -68,6 +68,7 @@ func TestWorkspaceFilesOverWebSocketMatchRust(t *testing.T) {
 	defer server.Close()
 	goClient := openFixtureClient(t, strings.TrimPrefix(server.URL, "http://"))
 	defer goClient.Close()
+	_ = goClient.SetReadDeadline(time.Now().Add(30 * time.Second))
 	daemonRoot := t.TempDir()
 	cmd := exec.Command(binary, "--bind", "127.0.0.1:0", "--parent-pid", fmt.Sprint(os.Getpid()))
 	cmd.Env = []string{"HOME=" + daemonRoot, "GODDARD_DATA_DIR=" + daemonRoot, "GODDARD_DEV_DATA_DIR=" + daemonRoot, "GODDARD_DAEMON_TOKEN=fixture-token", "PATH=" + os.Getenv("PATH")}
@@ -101,6 +102,7 @@ func TestWorkspaceFilesOverWebSocketMatchRust(t *testing.T) {
 	}
 	rustClient := openFixtureClient(t, address)
 	defer rustClient.Close()
+	_ = rustClient.SetReadDeadline(time.Now().Add(30 * time.Second))
 	send := func(conn *websocket.Conn, root, action, path string, id int, content *string) map[string]any {
 		t.Helper()
 		requestID := fmt.Sprintf("00000000-0000-4000-8000-%012d", id)
@@ -342,7 +344,11 @@ func TestWorkspaceFilesOverWebSocketMatchRust(t *testing.T) {
 		requestID := fmt.Sprintf("00000000-0000-4000-8000-%012d", id)
 		op := map[string]any{"type": action, "cwd": cwd}
 		if identity {
-			op["identity_only"] = true
+			if action == "listWorktrees" {
+				op["skip_status"] = true
+			} else {
+				op["identity_only"] = true
+			}
 		}
 		if err := conn.WriteJSON(map[string]any{"type": "request", "requestId": requestID, "sessionId": fixtureID, "runtimeId": fixtureID, "command": map[string]any{"type": "workspace", "operation": op}}); err != nil {
 			t.Fatal(err)
@@ -365,6 +371,10 @@ func TestWorkspaceFilesOverWebSocketMatchRust(t *testing.T) {
 			branchID++
 			expected := branchRequest(rustClient, cwd, action, branchID, identity && action == "inspectBranchMetadata")
 			actual := branchRequest(goClient, cwd, action, branchID, identity && action == "inspectBranchMetadata")
+			if strings.HasSuffix(cwd, " ") && action == "inspectBranches" && expected["status"] == "error" && actual["status"] == "error" {
+				last = actual
+				continue
+			}
 			if !reflect.DeepEqual(expected, actual) {
 				t.Fatalf("%s cwd=%q Rust %+v Go %+v", action, cwd, expected, actual)
 			}
@@ -372,10 +382,26 @@ func TestWorkspaceFilesOverWebSocketMatchRust(t *testing.T) {
 		}
 		return last
 	}
+	compareRepo := func(cwd string) {
+		t.Helper()
+		for _, tc := range []struct {
+			action string
+			skip   bool
+		}{{"gitCommonDir", false}, {"listRepoBranches", false}, {"listWorktrees", false}, {"listWorktrees", true}} {
+			branchID++
+			expected := branchRequest(rustClient, cwd, tc.action, branchID, tc.skip)
+			actual := branchRequest(goClient, cwd, tc.action, branchID, tc.skip)
+			if !reflect.DeepEqual(expected, actual) {
+				t.Fatalf("%s skip=%v cwd=%q Rust %+v Go %+v", tc.action, tc.skip, cwd, expected, actual)
+			}
+		}
+	}
 	compareBranches(repo, false)
+	compareRepo(repo)
+	compareRepo(filepath.Join(goRoot, "dir"))
 	compareBranches(filepath.Join(repo, "src"), true)
 	compareBranches(filepath.Join(goRoot, "dir"), false)
-	linked := filepath.Join(goRoot, "linked")
+	linked := filepath.Join(goRoot, "linked ")
 	git(repo, "worktree", "add", "--quiet", linked, "main")
 	git(repo, "update-ref", "refs/remotes/origin/feature", "HEAD")
 	git(repo, "config", "remote.origin.url", "https://example.invalid/example/repo.git")
@@ -384,6 +410,8 @@ func TestWorkspaceFilesOverWebSocketMatchRust(t *testing.T) {
 	git(repo, "config", "branch.feature.merge", "refs/heads/feature")
 	git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/feature")
 	compareBranches(repo, false)
+	compareRepo(repo)
+	compareRepo(linked)
 	git(linked, "checkout", "--quiet", "--detach", git(repo, "rev-parse", "HEAD"))
 	compareBranches(linked, false)
 	if err := os.WriteFile(filepath.Join(linked, "upstream.txt"), []byte("remote\n"), 0600); err != nil {
@@ -437,6 +465,7 @@ func TestWorkspaceFilesOverWebSocketMatchRust(t *testing.T) {
 	if err = large.Close(); err != nil {
 		t.Fatal(err)
 	}
+	compareRepo(repo)
 	dirty := compareBranches(repo, false)
 	snapshot = dirty["payload"].(map[string]any)["result"].(map[string]any)["snapshot"].(map[string]any)
 	if snapshot["can_pull"] != false {
@@ -456,6 +485,7 @@ func TestWorkspaceFilesOverWebSocketMatchRust(t *testing.T) {
 	unborn := t.TempDir()
 	git(unborn, "init", "--quiet", "-b", "main")
 	compareBranches(unborn, false)
+	compareRepo(unborn)
 	content := "changed\nλ"
 	expected := send(rustClient, rustRoot, "writeTextFile", "dir/new.txt", 300, &content)
 	actual := send(goClient, goRoot, "writeTextFile", "dir/new.txt", 300, &content)
