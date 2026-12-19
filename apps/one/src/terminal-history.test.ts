@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test'
-import { historyNamespace, historyPath, scheduleHistory } from './terminal-history'
+import { historyNamespace, historyPath, scheduleHistory, terminalHistoryAllowed } from './terminal-history'
 import { boundedText } from './terminal-scrollback-snapshot'
 import { relaunchTerminal } from './terminal-relaunch'
 
@@ -91,4 +91,13 @@ test('close or revoked persistence during a pending capture prevents late writes
 })
 test('saved plain text strips controls and cuts oversized snapshots at a line boundary', () => {
   expect(boundedText('界'.repeat(60000) + '\nlast\tline\x1b')).toBe('last line')
+})
+
+test('history belongs only to standalone terminals and known non-private tasks', () => {
+  const tasks = [{ id: 'public' }, { id: 'private', incognito: true }]
+  expect(terminalHistoryAllowed(undefined, tasks)).toBe(true)
+  expect(terminalHistoryAllowed('public', tasks)).toBe(true)
+  expect(terminalHistoryAllowed('private', tasks)).toBe(false)
+  expect(terminalHistoryAllowed('missing', tasks)).toBe(false)
+  expect(terminalHistoryAllowed('public', [...tasks, { id: 'public', incognito: true }])).toBe(false)
 })

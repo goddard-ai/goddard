@@ -14,6 +14,7 @@ import { readTerminalLayout, writeTerminalLayout, type DesktopTerminal } from '.
 import { TerminalPaneMenu } from './terminal-pane-menu'
 import { paneFrames, paneGroup, paneIds, paneLimit, removePane, splitPane, type PaneTree } from './terminal-panes'
 import { TerminalCardHeader } from './terminal-card-header'
+import { terminalHistoryAllowed } from './terminal-history'
 import { terminalCardHeight, terminalCardLocation } from './terminal-card'
 import {
   WakuClient,
@@ -359,6 +360,8 @@ function DesktopWorkspace() {
     navigationVersion: number
   } | null>(null)
   const [draftTasks, setDraftTasks] = useState<Record<string, AgentSession>>({})
+  const terminalHistoryOwners = useRef({ taskState, draftTasks })
+  terminalHistoryOwners.current = { taskState, draftTasks }
   const draftTask = selectedTaskId ? (draftTasks[selectedTaskId] ?? null) : null
   function setDraftTask(
     next: AgentSession | null | ((current: AgentSession | null) => AgentSession | null),
@@ -3407,6 +3410,10 @@ function DesktopWorkspace() {
                   cwd={terminal.launchDirectory ?? terminal.cwd}
                   historyScope={terminalCloseScope}
                   historyId={terminal.scrollbackId ?? terminal.id}
+                  historyAllowed={() => terminalHistoryAllowed(terminal.owner, [
+                    ...(terminalHistoryOwners.current.taskState?.sessions ?? []),
+                    ...Object.values(terminalHistoryOwners.current.draftTasks),
+                  ])}
                   legacyScrollbackId={daemonConfig.kind === 'external' ? undefined : terminal.legacyScrollbackId}
                   resume={!!terminal.resume}
                   savedDirectory={terminal.shell.workingDirectory}

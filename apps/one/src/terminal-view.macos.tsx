@@ -326,10 +326,12 @@ export function TerminalView({
                   // Render history before opening the new PTY. Never send it
                   // through the bridge's input or shell-integration parser.
                   try {
-                    const history =
-                      ((callbacks.current.historyAllowed?.() ?? true) ? store()?.read() : null) ??
-                      (legacyScrollbackId ? readMacLegacyScrollback(legacyScrollbackId) : '')
-                    if (history)
+                    const allowed = callbacks.current.historyAllowed?.() ?? true
+                    const history = allowed
+                      ? (store()?.read() ??
+                        (legacyScrollbackId ? readMacLegacyScrollback(legacyScrollbackId) : ''))
+                      : ''
+                    if (history && (callbacks.current.historyAllowed?.() ?? true))
                       await webview.evaluateJavaScript(
                         'window.terminalRestore(' + JSON.stringify(history) + ')',
                       )

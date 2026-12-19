@@ -1,4 +1,14 @@
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i
+/** Standalone shells may persist; task shells require a known non-private owner. */
+export function terminalHistoryAllowed(
+  owner: string | undefined,
+  sessions: readonly { id: string; incognito?: boolean | null }[],
+) {
+  if (!owner) return true
+  const matching = sessions.filter((task) => task.id === owner)
+  return matching.length > 0 && matching.every((task) => !task.incognito)
+}
+
 export function historyNamespace(storage: Storage, scope: string) {
   const key = 'goddard.one.terminal-history.v1:' + encodeURIComponent(scope)
   const saved = storage.getItem(key)
