@@ -2,6 +2,7 @@ import type { AgentSession, WakuClient } from '@waku/client'
 import { AlertDialog, ContextMenu, TextArea } from 'one/ui'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import styles from './git-panel.style'
+import { pushReviewedBranch } from './git-push'
 import { matchesCommitScope } from './git-commit-scope'
 import { GitHistory } from './git-history'
 import { GitBranchPicker } from './git-branch-picker'
@@ -290,9 +291,7 @@ export function GitPanel({
       uncertain ||
       syncState ||
       !snapshot?.can_push ||
-      snapshot.staged.length ||
-      snapshot.unstaged.length ||
-      (snapshot.upstream?.behind ?? 0) > 0
+      confirmAll
     )
       return
     busy.current = true
@@ -300,13 +299,19 @@ export function GitPanel({
     setActionError(null)
     setNotice(null)
     try {
-      const response = await client.request({ type: 'workspace', operation: { type: 'push', cwd } })
-      if (response.type !== 'workspace' || response.result.type !== 'ack')
-        throw new Error('The daemon did not confirm the push.')
+      await pushReviewedBranch(
+        client,
+        cwd,
+        base,
+        snapshot,
+        () => mounted.current && panelScope.current.client === client && client.connected,
+      )
       setNotice('Push completed.')
     } catch (cause) {
       setActionError(
-        `${cause instanceof Error ? cause.message : 'Could not confirm the push.'} Check the remote before retrying.`,
+        cause instanceof Error
+          ? cause.message
+          : 'Could not confirm the push. Check the remote before retrying.',
       )
     } finally {
       busy.current = false
@@ -1044,14 +1049,7 @@ export function GitPanel({
             <button
               type="button"
               disabled={
-                pending ||
-                landingBusy ||
-                loading ||
-                uncertain ||
-                !!syncState ||
-                !!snapshot.staged.length ||
-                !!snapshot.unstaged.length ||
-                (snapshot.upstream?.behind ?? 0) > 0
+                pending || landingBusy || loading || uncertain || !!syncState || !!confirmAll
               }
               onClick={() => void push()}
             >
