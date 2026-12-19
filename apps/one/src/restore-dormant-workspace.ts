@@ -1,4 +1,5 @@
 import type { AgentSession } from '@waku/client'
+import { withWorkspaceUse } from './workspace-use'
 import { sidebarTaskDormant } from './sidebar-tasks'
 import {
   requireConnection,
@@ -7,6 +8,14 @@ import {
 } from './workspace-restoration'
 
 export async function restoreDormantWorkspace(
+  context: WorkspaceContext,
+  task: Pick<AgentSession, 'id' | 'project_id' | 'metadata_revision'>,
+  days: number | null,
+) {
+  return withWorkspaceUse(task.id, () => restore(context, task, days))
+}
+
+async function restore(
   context: WorkspaceContext,
   task: Pick<AgentSession, 'id' | 'project_id' | 'metadata_revision'>,
   days: number | null,
