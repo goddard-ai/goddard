@@ -81,7 +81,7 @@ impl Service {
         command
             .command_mut()
             .current_dir(&self.cwd)
-            .env("GODDARD_COMPUTER_USE_SERVER", &self.config.server_path)
+            .env("GODDARD_COMPUTER_USE_SERVER", &self.config.server.path)
             .env(
                 "GODDARD_COMPUTER_USE_PROCESS_DIRECTORY",
                 &self.config.process_directory,
@@ -347,7 +347,7 @@ impl Service {
                     .and_then(|child| child.try_wait().ok().flatten());
                 super::stop_registered_processes(
                     &self.config.process_directory,
-                    &self.config.server_path,
+                    &self.config.server.path,
                 );
                 connection.take();
                 if let Some(mut child) = self.child.lock().take() {
@@ -390,7 +390,7 @@ impl Service {
 
     pub fn shutdown(&self) {
         self.closed.store(true, Ordering::Release);
-        super::stop_registered_processes(&self.config.process_directory, &self.config.server_path);
+        super::stop_registered_processes(&self.config.process_directory, &self.config.server.path);
         self.events.lock().take();
         if let Some(mut child) = self.child.lock().take() {
             let _ = child.kill();
@@ -444,7 +444,10 @@ pub fn bind_for_test(
     Service::bind(
         task,
         ComputerUseConfig {
-            server_path: directory.join("native"),
+            server: crate::computer_use::HelperCommand {
+                path: directory.join("native"),
+                lease: None,
+            },
             repl_path,
             skill_path: directory.join("SKILL.md"),
             process_directory: directory.to_owned(),

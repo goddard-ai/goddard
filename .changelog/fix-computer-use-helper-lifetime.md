@@ -1,0 +1,1 @@
+- Fixed a macOS issue where starting another Goddard build could prevent an existing task from using Computer Use after a kernel reset or before its first action.
