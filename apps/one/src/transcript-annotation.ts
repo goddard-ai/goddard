@@ -1,4 +1,5 @@
-import type { ComposerDraftAnnotation } from '@waku/client'
+import type { AgentSession, ComposerDraftAnnotation } from '@waku/client'
+import type { createComposerDraftStore } from './composer-draft-store'
 
 type Endpoint = Element & { parentElement: Element | null }
 export type TranscriptSelection = {
@@ -48,4 +49,19 @@ export function pinPassage(
       },
     ],
   }
+}
+
+/** Add the selected quote to the owning task's existing draft. */
+export function appendPassageToDraft(
+  store: ReturnType<typeof createComposerDraftStore>,
+  task: Pick<AgentSession, 'id' | 'incognito'>,
+  passage: { messageId: string; text: string },
+  comment: string,
+) {
+  const existing = (store.drafts[task.id]?.draft.annotations ?? []).map((item) => ({
+    ...item,
+    spans: [...item.spans],
+  }))
+  store.setAnnotations(task, [...existing, pinPassage(existing, passage, comment)])
+  return store.save(task)
 }

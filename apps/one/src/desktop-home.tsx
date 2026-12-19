@@ -78,6 +78,8 @@ import { FileFinder } from './file-finder'
 import { FinderProjectSwitcher, type FinderProject } from './finder-project-switcher'
 import type { DaemonOwner } from './daemon-routing'
 import { TranscriptFind } from './transcript-find'
+import { AnnotationOffer } from './annotation-offer'
+import { appendPassageToDraft } from './transcript-annotation'
 import { GitPanel } from './git-panel'
 import { GitFilePreview } from './git-file-preview'
 import gitPanelStyles from './git-panel.style'
@@ -199,6 +201,8 @@ function DesktopWorkspace() {
   const remoteTerminal = useRef<((action: RemoteTerminalCommand) => void) | null>(null)
   const remoteFocus = useRef<(() => void) | null>(null)
   const [inboxOpen, setInboxOpen] = useState(false)
+  const transcriptBody = useRef<HTMLDivElement>(null)
+  const [annotationError, setAnnotationError] = useState<{ taskId: string; message: string } | null>(null)
   const [gitPanelOpen, setGitPanelOpen] = useState(false)
   const [fileFinderOpen, setFileFinderOpen] = useState(false)
   const [finderProjectPickerOpen, setFinderProjectPickerOpen] = useState(false)
@@ -4003,7 +4007,7 @@ function DesktopWorkspace() {
             </section>
           ))}
         </div>
-        <div className={selectedTerminalId || remoteSelected ? styles.hiddenTerminalSurface : styles.taskBody}>
+        <div ref={transcriptBody} className={selectedTerminalId || remoteSelected ? styles.hiddenTerminalSurface : styles.taskBody}>
         {transcriptFindOpen && selectedTask && connectedClient && (
           <TranscriptFind
             key={selectedTask.id}
@@ -4243,6 +4247,39 @@ function DesktopWorkspace() {
               <div className="empty-title">Select a task</div>
             )}
           </div>
+        )}
+        {selectedTask && connectedClient && phase === 'connected' && !remoteSelected &&
+        !selectedTerminalId && !inboxOpen && draftTask?.id !== selectedTask.id && (
+          <AnnotationOffer
+            key={JSON.stringify([daemonIdentity, selectedTask.id, !!selectedTask.incognito])}
+            owner={transcriptBody}
+            focus={() => setComposerFocus((current) => ({
+              taskId: selectedTask.id,
+              sequence: (current?.sequence ?? 0) + 1,
+            }))}
+            commit={(passage, comment) => {
+              try {
+                const current = selectedTaskRef.current
+                if (
+                  connectedClientRef.current !== connectedClient ||
+                  current?.id !== selectedTask.id ||
+                  !!current.incognito !== !!selectedTask.incognito
+                )
+                  throw new Error('The task changed. Select the passage again.')
+                const saved = appendPassageToDraft(drafts$, current, passage, comment)
+                setAnnotationError(null)
+                void saved.catch(() => {})
+              } catch (cause) {
+                setAnnotationError({
+                  taskId: selectedTask.id,
+                  message: cause instanceof Error ? cause.message : 'Could not add annotation.',
+                })
+              }
+            }}
+          />
+        )}
+        {selectedTask && annotationError?.taskId === selectedTask.id && (
+          <div role="alert">{annotationError.message}</div>
         )}
         {userInput ? (
           <UserInputCard
