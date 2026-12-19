@@ -1,3 +1,4 @@
+import { terminalHistory } from './terminal-history.macos'
 import { readMacLegacyTerminals } from './legacy-terminal-state.macos'
 import { relaunchTerminal, replacePaneId } from './terminal-relaunch'
 import { readTerminalLayout, writeTerminalLayout, type DesktopTerminal } from './terminal-layout'
@@ -2432,6 +2433,14 @@ export default function Home() {
     for (const target of ids) {
       if (row.members.some((item) => item.id === target && item.deferred)) continue
       terminalCloseIntents.current.add(target)
+      const item = row.members.find((entry) => entry.id === target)
+      if (item && retainedTerminals.current.has(target)) {
+        try {
+          terminalHistory(terminalCloseScope, item.scrollbackId ?? target).remove()
+        } catch {
+          setWorkspaceError('Could not remove the closed terminal’s history.')
+        }
+      }
       if (!terminalCloseQueue.stage(target))
         setWorkspaceError(
           'Could not save the pending terminal close; keep the app open until it reconnects.',
@@ -3231,6 +3240,8 @@ export default function Home() {
                   id={terminal.id}
                   owner={terminal.owner}
                   cwd={terminal.launchDirectory ?? terminal.cwd}
+                  historyScope={terminalCloseScope}
+                  historyId={terminal.scrollbackId ?? terminal.id}
                   legacyScrollbackId={daemonConfig.kind === 'external' ? undefined : terminal.legacyScrollbackId}
                   resume={!!terminal.resume}
                   savedDirectory={terminal.shell.workingDirectory}

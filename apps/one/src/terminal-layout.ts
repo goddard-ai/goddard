@@ -17,6 +17,7 @@ export type DesktopTerminal = {
   resume?: boolean
   deferred?: boolean
   legacyScrollbackId?: string
+  scrollbackId?: string
 }
 export type Layout = {
   terminals: DesktopTerminal[]
@@ -102,6 +103,7 @@ export function encodeTerminalLayout(layout: Layout, sessions: readonly Owner[])
       detached,
       deferred,
       legacyScrollbackId,
+      scrollbackId,
       resume,
     }) => ({
       id,
@@ -110,6 +112,7 @@ export function encodeTerminalLayout(layout: Layout, sessions: readonly Owner[])
       pinned,
       customTitle,
       directory: shell.workingDirectory,
+      scrollbackId: scrollbackId ?? id,
       legacyScrollbackId: resume ? legacyScrollbackId : undefined,
       deferred,
       detached,
@@ -163,6 +166,7 @@ export function readTerminalLayout(
       error: null,
       exited: false,
       resume: true,
+      scrollbackId: validId(item.scrollbackId) ? item.scrollbackId : item.id,
       deferred: item.deferred === true,
       legacyScrollbackId:
         typeof item.legacyScrollbackId === 'string' ? item.legacyScrollbackId : undefined,

@@ -18,3 +18,14 @@ test('copies oldest history through the active screen without styles or wide-cel
   core.writeString('\x1b[?1049l')
   expect(terminalScrollback(core)).toBe(text)
 })
+
+test('snapshot reading excludes concealed cells in scrollback and the visible screen', async () => {
+  const wasm = readFileSync(fileURLToPath(import.meta.resolve('@wterm/ghostty/ghostty-vt.wasm')))
+  const core = await GhosttyCore.load({
+    wasmPath: 'data:application/wasm;base64,' + wasm.toString('base64'),
+  })
+  core.init(20, 3)
+  core.writeString('old\r\na\x1b[8mhidden\x1b[0mb\r\nnext\r\nline\r\n\x1b[8minvisible\x1b[0mend')
+  expect(terminalScrollback(core, 4)).toBe('a      b\nnext\nline\n         end')
+  expect(terminalScrollback(core, 2)).toBe('line\n         end')
+})

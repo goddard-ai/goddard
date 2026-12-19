@@ -3,6 +3,7 @@ import { WTerm } from '@wterm/dom'
 import { GhosttyCore } from '@wterm/ghostty'
 import '@wterm/dom/css'
 import { shellControlKey } from './control-keys'
+import { savedLines, boundedText } from '../src/terminal-scrollback-snapshot'
 import { terminalScrollback } from './scrollback'
 import { clearScrollbackSequence } from './clear-scrollback'
 import { createTerminalEscape } from './escape'
@@ -19,6 +20,7 @@ declare global {
     terminalFind?: (text: string, step?: number) => void
     terminalMode?: () => string
     terminalRestore?: (text: string) => void
+    terminalSnapshot?: () => string | null
     terminalScrollback?: () => string
     terminalWrite?: (base64: string) => void
     terminalFocus?: () => void
@@ -244,10 +246,17 @@ void (async () => {
     window.terminalMode = () =>
       core.usingAltScreen() ? 'alternate' : core.bracketedPaste() ? 'bracketed' : 'plain'
     window.terminalRestore = (text) => terminal.write(text)
+    window.terminalSnapshot = () =>
+      core.usingAltScreen()
+        ? null
+        : boundedText(terminalScrollback(core, savedLines).replace(/^\n+|\n+$/g, ''))
     window.terminalScrollback = () => terminalScrollback(core)
     clearScrollback = () => {
       const sequence = clearScrollbackSequence(core)
-      if (sequence) terminal.write(sequence)
+      if (sequence) {
+        terminal.write(sequence)
+        send({ type: 'historyChanged' })
+      }
     }
     applyPalette()
     if (theme.mode === 'system') systemAppearance.addEventListener('change', applyPalette)

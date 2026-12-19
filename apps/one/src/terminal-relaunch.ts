@@ -31,6 +31,7 @@ export function relaunchTerminal(
   return {
     ...item,
     id: crypto.randomUUID(),
+    scrollbackId: item.scrollbackId ?? item.id,
     resume: false,
     launchDirectory: directory,
     error: null,

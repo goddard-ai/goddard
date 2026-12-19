@@ -4,7 +4,7 @@ import { importLegacyTerminals } from './legacy-terminal-layout'
 import { legacyScrollbackPath, scrollbackOutput } from './terminal-scrollback-snapshot'
 import { readMacRemoteHosts } from './remote-hosts.macos'
 
-function desktopDirectory() {
+export function desktopDirectory() {
   const home = NSURL.initString(FileManager.default.homeDirectoryForCurrentUser)?.path
   return (
     ProcessInfo.processInfo.environment.GODDARD_DEV_DATA_DIR?.trim() ||
