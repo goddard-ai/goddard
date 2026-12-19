@@ -253,7 +253,7 @@ func TestStoppedRecoveryRequiresTerminatedInventory(t *testing.T) {
 }
 
 func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
-	for _, mode := range []string{"saved", "product", "stop_after_restart", "stop_write_failure", "receipt_write_failure", "settled_before_restart", "old_request", "legacy_stopped", "legacy_untracked", "legacy_receipt_failure", "stale_epoch", "provider_terminated"} {
+	for _, mode := range []string{"saved", "product", "stop_after_restart", "stop_write_failure", "receipt_write_failure", "settled_before_restart", "old_request", "prestart_stop", "prestart_stop_live", "prestart_stop_restart", "prestart_stop_lost", "prestart_stop_receipt_failure", "prestart_stop_write_failure", "prestart_stop_retire_failure", "prestart_stop_host_loss", "prestart_stop_ambiguous", "legacy_stopped", "legacy_untracked", "legacy_receipt_failure", "stale_epoch", "provider_terminated"} {
 		t.Run(mode, func(t *testing.T) { testStableAttachmentInventoryAgainstRustFixture(t, mode) })
 	}
 }
@@ -752,31 +752,38 @@ func testStableAttachmentInventoryAgainstRustFixture(t *testing.T, mode string) 
 	if err != nil || blockedReceipt != nil {
 		t.Fatalf("failed intent reached host: %+v %v", blockedReceipt, err)
 	}
-	if _, err = conn.ExecContext(ctx, `CREATE TRIGGER fail_intent_receipt BEFORE UPDATE ON go_stable_submission_intents BEGIN SELECT RAISE(ABORT, 'injected receipt failure'); END`); err != nil {
-		t.Fatal(err)
+	if mode != "prestart_stop_live" {
+		if _, err = conn.ExecContext(ctx, `CREATE TRIGGER fail_intent_receipt BEFORE UPDATE ON go_stable_submission_intents BEGIN SELECT RAISE(ABORT, 'injected receipt failure'); END`); err != nil {
+			t.Fatal(err)
+		}
 	}
 	_, err = second.SubmitSavedPrompt(ctx, StableSubmission{MessageID: "10000000-0000-4000-8000-000000000014", ProductTurnID: "10000000-0000-4000-8000-000000000015", DeliveryID: "10000000-0000-4000-8000-000000000027", RuntimeTurnID: hostTurn, PermitCommandID: "10000000-0000-4000-8000-000000000035", SubmitCommandID: "10000000-0000-4000-8000-000000000026", Input: "first"})
-	if err == nil || !strings.Contains(err.Error(), "injected receipt failure") {
-		t.Fatalf("expected lost receipt write: %v", err)
+	if mode == "prestart_stop_live" {
+		if err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		if err == nil || !strings.Contains(err.Error(), "injected receipt failure") {
+			t.Fatalf("expected lost receipt write: %v", err)
+		}
+		intent, err := LoadStableSubmissionIntent(ctx, conn, columns.ID, "10000000-0000-4000-8000-000000000026")
+		if err != nil || intent == nil || intent.State != "attempting" || intent.Receipt != nil || intent.Submission.Input != "first" {
+			t.Fatalf("lost durable intent: %+v %v", intent, err)
+		}
+		if _, err = conn.ExecContext(ctx, `DROP TRIGGER fail_intent_receipt`); err != nil {
+			t.Fatal(err)
+		}
+		if err = second.Close(); err != nil {
+			t.Fatal(err)
+		}
+		second, err = manager.Reattach(ctx, columns.ID, root, identity.Controller, runtimeipc.CurrentHello())
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	intent, err := LoadStableSubmissionIntent(ctx, conn, columns.ID, "10000000-0000-4000-8000-000000000026")
-	if err != nil || intent == nil || intent.State != "attempting" || intent.Receipt != nil || intent.Submission.Input != "first" {
-		t.Fatalf("lost durable intent: %+v %v", intent, err)
-	}
-	if _, err = conn.ExecContext(ctx, `DROP TRIGGER fail_intent_receipt`); err != nil {
-		t.Fatal(err)
-	}
-
-	if err = second.Close(); err != nil {
-		t.Fatal(err)
-	}
-	second, err = manager.Reattach(ctx, columns.ID, root, identity.Controller, runtimeipc.CurrentHello())
-	if err != nil {
-		t.Fatal(err)
-	}
-	intent, err = LoadStableSubmissionIntent(ctx, conn, columns.ID, "10000000-0000-4000-8000-000000000026")
 	if err != nil || intent == nil || intent.State != "recorded" || intent.Receipt == nil {
-		t.Fatalf("reattach did not discover receipt: %+v %v", intent, err)
+		t.Fatalf("submission receipt unavailable: %+v %v", intent, err)
 	}
 	intent, err = second.ReconcileSubmission(ctx, "10000000-0000-4000-8000-000000000026")
 	if err != nil || intent == nil || intent.Receipt == nil || !strings.Contains(string(intent.Receipt.Disposition), `"state":"providerAccepted"`) {
@@ -794,6 +801,220 @@ func testStableAttachmentInventoryAgainstRustFixture(t *testing.T, mode string) 
 	_ = checkAbsent.Close()
 	if err != nil || unrecorded != nil {
 		t.Fatalf("unsaved prompt reached host: %+v %v", unrecorded, err)
+	}
+	if strings.HasPrefix(mode, "prestart_stop") {
+		const cancelID = "20000000-0000-4000-8000-000000000090"
+		if mode == "prestart_stop_host_loss" {
+			if err := cmd.Process.Kill(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if mode == "prestart_stop_write_failure" {
+			if _, err := conn.ExecContext(ctx, stableDeferredCancelSchema); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := conn.ExecContext(ctx, `CREATE TRIGGER fail_deferred_stop BEFORE INSERT ON go_stable_deferred_cancels BEGIN SELECT RAISE(ABORT,'injected stop failure'); END`); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_, err = second.StopCurrent(ctx, cancelID, 2, StopLabels{Stopped: "Stopped", BeforeStart: "Stopped before start"}, func() (string, error) { return "20000000-0000-4000-8000-000000000091", nil })
+		if mode == "prestart_stop_host_loss" {
+			if err == nil {
+				t.Fatal("lost host was not reported")
+			}
+			task, e := live.Get(columns.ID)
+			if e != nil || !strings.Contains(string(task["turns"]), `"interruption":"you"`) {
+				t.Fatalf("lost host erased user Stop: %s %v", task["turns"], e)
+			}
+			pending, e := loadDeferredStableCancel(ctx, conn, *link)
+			if e != nil || pending == nil || pending.command != cancelID {
+				t.Fatalf("lost host erased deferred cancellation: %+v %v", pending, e)
+			}
+			return
+		}
+		if mode == "prestart_stop_write_failure" {
+			if err == nil || !strings.Contains(err.Error(), "injected stop failure") {
+				t.Fatalf("failed Stop was not reported: %v", err)
+			}
+			task, err := live.Get(columns.ID)
+			if err != nil || strings.Contains(string(task["turns"]), `"interruption":"you"`) {
+				t.Fatalf("failed Stop changed transcript: %s %v", task["turns"], err)
+			}
+			return
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mode == "prestart_stop_restart" {
+			if err = second.Close(); err != nil {
+				t.Fatal(err)
+			}
+			second, err = manager.Reattach(ctx, columns.ID, root, identity.Controller, runtimeipc.CurrentHello())
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		followup := StableSubmission{MessageID: "20000000-0000-4000-8000-000000000093", ProductTurnID: "20000000-0000-4000-8000-000000000094", DeliveryID: "20000000-0000-4000-8000-000000000095", RuntimeTurnID: "20000000-0000-4000-8000-000000000096", PermitCommandID: "20000000-0000-4000-8000-000000000097", SubmitCommandID: "20000000-0000-4000-8000-000000000098", Input: "follow-up"}
+		held, err := second.SubmitPromptAndNotify(ctx, SubmittedPrompt{Message: followup.Input, MessageID: followup.MessageID, TurnID: followup.ProductTurnID}, followup, "ask", 2, 2000, func() {})
+		if err != nil || !strings.Contains(string(held.Disposition), `"state":"locallyHeld"`) {
+			t.Fatalf("follow-up bypassed pending Stop: %s %v", held.Disposition, err)
+		}
+		if mode == "prestart_stop_ambiguous" {
+			if _, err := conn.ExecContext(ctx, `UPDATE go_stable_deferred_cancels SET phase='attempting' WHERE cancel_command_id=?`, cancelID); err != nil {
+				t.Fatal(err)
+			}
+			if err = second.Close(); err != nil {
+				t.Fatal(err)
+			}
+			second, err = manager.Reattach(ctx, columns.ID, root, identity.Controller, runtimeipc.CurrentHello())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = second.Poll(ctx, 0, 2, 2000, func() (string, error) { return "20000000-0000-4000-8000-000000000092", nil }); err == nil || !strings.Contains(err.Error(), "outcome requires reconciliation") {
+				t.Fatalf("ambiguous cancellation was retried: %v", err)
+			}
+			check, err := owner.OpenStream(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer check.Close()
+			for _, id := range []string{cancelID, followup.SubmitCommandID} {
+				receipt, e := check.Command(ctx, id)
+				if e != nil || receipt != nil {
+					t.Fatalf("ambiguous cancellation dispatched command %s: %+v %v", id, receipt, e)
+				}
+			}
+			return
+		}
+		if mode == "prestart_stop" {
+			link, err := LoadStableLink(ctx, conn, columns.ID)
+			if err != nil || link == nil {
+				t.Fatalf("pending Stop lost runtime link: %+v %v", link, err)
+			}
+			if err := ensureSwitchCanStopIntents(ctx, conn, columns.ID, link, nil); err == nil {
+				t.Fatal("provider switch bypassed deferred Stop")
+			}
+			collision := followup
+			collision.SubmitCommandID = cancelID
+			collision.MessageID = "20000000-0000-4000-8000-000000000100"
+			collision.PermitCommandID = "20000000-0000-4000-8000-000000000101"
+			if err := insertStableSubmissionIntent(ctx, conn, *link, collision); err == nil {
+				t.Fatal("submission reused a pending cancellation identity")
+			}
+			if err := insertStableConfigIntent(ctx, conn, *link, cancelID, 1, json.RawMessage(`{"op":"reconfigure","revision":1,"target":{}}`)); err == nil {
+				t.Fatal("configuration reused a pending cancellation identity")
+			}
+			if err := insertSwitchStop(ctx, conn, *link, cancelID); err == nil {
+				t.Fatal("provider switch reused a pending cancellation identity")
+			}
+		}
+		if mode == "prestart_stop_lost" {
+			second.owner = &lostApprovalReceipt{owner: second.owner}
+		}
+		if mode == "prestart_stop_receipt_failure" {
+			if _, err := conn.ExecContext(ctx, `CREATE TRIGGER fail_deferred_receipt BEFORE UPDATE ON go_stable_deferred_cancels WHEN NEW.phase='accepted' BEGIN SELECT RAISE(ABORT,'injected cancel receipt failure'); END`); err != nil {
+				t.Fatal(err)
+			}
+		}
+		inject(`{"sessionId":"` + runtimeSession + `","event":{"kind":"turnStarted","turnId":"` + hostTurn + `","deliveryId":"10000000-0000-4000-8000-000000000027"}}`)
+		check, err := owner.OpenStream(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer check.Close()
+		failedOnce := false
+		for {
+			if _, err = second.Poll(ctx, 100, 2, 2000, func() (string, error) { return "20000000-0000-4000-8000-000000000092", nil }); err != nil {
+				if failedOnce || (mode != "prestart_stop_lost" && mode != "prestart_stop_receipt_failure") {
+					t.Fatal(err)
+				}
+				failedOnce = true
+				if mode == "prestart_stop_receipt_failure" {
+					if _, err := conn.ExecContext(ctx, `DROP TRIGGER fail_deferred_receipt`); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err = second.Close(); err != nil {
+					t.Fatal(err)
+				}
+				second, err = manager.Reattach(ctx, columns.ID, root, identity.Controller, runtimeipc.CurrentHello())
+				if err != nil {
+					t.Fatal(err)
+				}
+				continue
+			}
+			receipt, err := check.Command(ctx, cancelID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if receipt != nil && strings.Contains(string(receipt.Disposition), `"state":"providerAccepted"`) {
+				if (mode == "prestart_stop_lost" || mode == "prestart_stop_receipt_failure") && !failedOnce {
+					t.Fatal("injected cancellation failure was not observed")
+				}
+				break
+			}
+			if ctx.Err() != nil {
+				t.Fatalf("late turn was not cancelled under original Stop identity: %+v", receipt)
+			}
+		}
+		followupReceipt, err := check.Command(ctx, followup.SubmitCommandID)
+		if err != nil || followupReceipt != nil {
+			t.Fatalf("follow-up reached provider before cancellation settled: %+v %v", followupReceipt, err)
+		}
+		if mode == "prestart_stop_retire_failure" {
+			if _, err := conn.ExecContext(ctx, `CREATE TRIGGER fail_deferred_retirement BEFORE DELETE ON go_stable_deferred_cancels BEGIN SELECT RAISE(ABORT,'injected retirement failure'); END`); err != nil {
+				t.Fatal(err)
+			}
+		}
+		inject(`{"sessionId":"` + runtimeSession + `","event":{"kind":"turnCancelled","turnId":"` + hostTurn + `"}}`)
+		retirementFailed := false
+		for {
+			if _, err = second.Poll(ctx, 100, 2, 2000, func() (string, error) { return "20000000-0000-4000-8000-000000000099", nil }); err != nil {
+				if mode != "prestart_stop_retire_failure" || retirementFailed || !strings.Contains(err.Error(), "injected retirement failure") {
+					t.Fatal(err)
+				}
+				retirementFailed = true
+				var active, historical int
+				if err = conn.QueryRowContext(ctx, `SELECT count(*) FROM go_stable_deferred_cancels WHERE cancel_command_id=?`, cancelID).Scan(&active); err != nil {
+					t.Fatal(err)
+				}
+				if err = conn.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name='go_stable_deferred_cancel_history'`).Scan(&historical); err != nil || active != 1 || historical != 0 {
+					t.Fatalf("failed retirement changed evidence: active=%d history table=%d err=%v", active, historical, err)
+				}
+				if _, err = conn.ExecContext(ctx, `DROP TRIGGER fail_deferred_retirement`); err != nil {
+					t.Fatal(err)
+				}
+				if err = second.Close(); err != nil {
+					t.Fatal(err)
+				}
+				second, err = manager.Reattach(ctx, columns.ID, root, identity.Controller, runtimeipc.CurrentHello())
+				if err != nil {
+					t.Fatal(err)
+				}
+				continue
+			}
+			followupReceipt, err = check.Command(ctx, followup.SubmitCommandID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if followupReceipt != nil && strings.Contains(string(followupReceipt.Disposition), `"state":"providerAccepted"`) {
+				break
+			}
+			if ctx.Err() != nil {
+				t.Fatalf("follow-up did not resume after cancellation: %+v", followupReceipt)
+			}
+		}
+		if mode == "prestart_stop_retire_failure" && !retirementFailed {
+			t.Fatal("injected retirement failure was not observed")
+		}
+		var cancelReceipt string
+		if err = conn.QueryRowContext(ctx, `SELECT cancel_receipt_json FROM go_stable_deferred_cancel_history WHERE cancel_command_id=?`, cancelID).Scan(&cancelReceipt); err != nil || !strings.Contains(cancelReceipt, `"state":"providerAccepted"`) {
+			t.Fatalf("original cancellation receipt was not retained: %s %v", cancelReceipt, err)
+		}
+		if collision, err := deferredCancelCommandExists(ctx, conn, cancelID, cancelID); err != nil || !collision {
+			t.Fatalf("settled cancellation identity was lost: %v %v", collision, err)
+		}
+		return
 	}
 	inject(`{"sessionId":"` + runtimeSession + `","event":{"kind":"turnStarted","turnId":"` + hostTurn + `","deliveryId":"10000000-0000-4000-8000-000000000027"}}`)
 	checkStream, err := owner.OpenStream(ctx)
@@ -995,7 +1216,7 @@ func testStableAttachmentInventoryAgainstRustFixture(t *testing.T, mode string) 
 		return
 	}
 	if mode == "receipt_write_failure" {
-		if _, err := conn.ExecContext(ctx, `CREATE TRIGGER fail_held_receipt BEFORE UPDATE ON go_stable_submission_intents WHEN NEW.state='recorded' BEGIN SELECT RAISE(ABORT,'injected receipt failure'); END`); err != nil {
+		if _, err := conn.ExecContext(ctx, `CREATE TRIGGER fail_held_receipt BEFORE UPDATE ON go_stable_submission_intents WHEN NEW.state='recorded' AND NEW.submit_command_id='`+heldCommand+`' BEGIN SELECT RAISE(ABORT,'injected receipt failure'); END`); err != nil {
 			t.Fatal(err)
 		}
 		inject(`{"sessionId":"` + runtimeSession + `","event":{"kind":"turnCancelled","turnId":"` + hostTurn + `"}}`)

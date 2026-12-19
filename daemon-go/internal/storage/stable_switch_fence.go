@@ -18,6 +18,15 @@ func ensureSwitchCanRetireIntents(ctx context.Context, conn *sql.Conn, task stri
 // host-held command; retirement still requires its eventual terminal receipt.
 func ensureSwitchCanStopIntents(ctx context.Context, conn *sql.Conn, task string, current *StableLink, stopped map[string]bool) error {
 	unsettled := errors.New("runtime work requires reconciliation before switching providers")
+	if current != nil {
+		pending, err := loadDeferredStableCancel(ctx, conn, *current)
+		if err != nil {
+			return err
+		}
+		if pending != nil {
+			return unsettled
+		}
+	}
 	intents, err := ListStableSubmissionIntents(ctx, conn, task)
 	if err != nil {
 		return err

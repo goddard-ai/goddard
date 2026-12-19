@@ -170,6 +170,11 @@ func insertSwitchStop(ctx context.Context, conn *sql.Conn, row StableLink, comma
 	if err := ensureNoPendingSwitchStop(ctx, conn, row.SessionID); err != nil {
 		return err
 	}
+	if collision, err := deferredCancelCommandExists(ctx, conn, command, command); err != nil {
+		return err
+	} else if collision {
+		return errors.New("runtime command identity was already used")
+	}
 	if collision, err := configCommandExists(ctx, conn, command, command); err != nil {
 		return err
 	} else if collision {

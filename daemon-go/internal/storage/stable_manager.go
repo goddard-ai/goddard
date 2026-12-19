@@ -257,6 +257,10 @@ func (m *StableRuntimeManager) reattachLocked(ctx context.Context, id, root, cre
 		return nil, err
 	}
 	held, _, _, err := localHeldSubmission(ctx, conn, *row)
+	var deferred *deferredStableCancel
+	if err == nil {
+		deferred, err = loadDeferredStableCancel(ctx, conn, *row)
+	}
 	var heldTurns map[string]bool
 	if err == nil {
 		heldTurns, err = loadSuppressedHoldTurns(ctx, conn, *row)
@@ -267,6 +271,15 @@ func (m *StableRuntimeManager) reattachLocked(ctx context.Context, id, root, cre
 		return nil, err
 	}
 	attachment.mu.Lock()
+	if deferred != nil {
+		if attachment.gate.cancelling == nil {
+			attachment.gate.cancelling = make(map[string]struct{})
+		}
+		attachment.gate.cancelling[deferred.turn] = struct{}{}
+		if attachment.gate.active == deferred.turn {
+			attachment.gate.active = ""
+		}
+	}
 	if heldTurns[attachment.gate.active] {
 		attachment.gate.active = ""
 		for turn := range attachment.gate.inherited {
@@ -390,8 +403,19 @@ func (a *ManagedStableAttachment) PollAndNotify(ctx context.Context, waitMS, now
 	if err != nil || result.AckErr != nil {
 		return result, err
 	}
+	if result.Committed {
+		for _, event := range result.Events {
+			if event.Kind == "configActivated" {
+				a.scheduleConfigReconciliation(ctx)
+				break
+			}
+		}
+	}
 	if result.caughtUp {
 		blocked := false
+		if _, err = a.advanceDeferredCancel(ctx); err != nil {
+			return result, err
+		}
 		if err = a.releaseHeld(ctx, newID); err != nil {
 			if errors.Is(err, ErrHostHeldReconciliation) {
 				if notify != nil && !a.hostHoldReported {
@@ -407,14 +431,6 @@ func (a *ManagedStableAttachment) PollAndNotify(ctx context.Context, waitMS, now
 		if !blocked {
 			if err = a.resumeLocalHold(ctx); err != nil {
 				return result, err
-			}
-		}
-	}
-	if result.Committed {
-		for _, event := range result.Events {
-			if event.Kind == "configActivated" {
-				a.scheduleConfigReconciliation(ctx)
-				break
 			}
 		}
 	}

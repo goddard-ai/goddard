@@ -206,8 +206,35 @@ func (a *ManagedStableAttachment) stopLocked(ctx context.Context, runtimeTurnID,
 	if !current {
 		return receipt, errors.New("stable runtime attachment was replaced")
 	}
+	var deferred *StableSubmissionIntent
+	if a.stream != nil {
+		snapshot, _, err := a.attachment.live.BeginSessionUpdate(ctx, a.taskID)
+		if err != nil {
+			return receipt, err
+		}
+		conn, err := a.attachment.live.db.Conn(ctx)
+		if err != nil {
+			return receipt, err
+		}
+		deferred, err = candidateDeferredCancel(ctx, conn, a.attachment.row, snapshot, runtimeTurnID)
+		_ = conn.Close()
+		if err != nil {
+			return receipt, err
+		}
+		if deferred != nil {
+			runtimeTurnID = deferred.Submission.RuntimeTurnID
+			open, err := a.deferredTurnIsOpen(ctx, a.attachment.row, runtimeTurnID)
+			if err == nil && open {
+				// Preserve the immediate cancellation path for a turn already
+				// open, including its behavior if transcript persistence fails.
+				deferred = nil
+			}
+			// An unavailable inventory cannot prove the turn is open. Keep
+			// the Stop durable and let deferred recovery report the failure.
+		}
+	}
 	var cancelErr error
-	if runtimeTurnID != "" {
+	if runtimeTurnID != "" && deferred == nil {
 		var attempted bool
 		receipt, attempted, cancelErr = a.cancelTurnLocked(ctx, runtimeTurnID, commandID)
 		if cancelErr != nil && !attempted {
@@ -221,13 +248,17 @@ func (a *ManagedStableAttachment) stopLocked(ctx context.Context, runtimeTurnID,
 			return receipt, errors.New("stable runtime attachment is stopped")
 		}
 		attachment.live.writeMu.Lock()
-		conn, err := attachment.live.db.Conn(ctx)
+		validationCtx := ctx
+		if deferred != nil {
+			validationCtx = context.WithoutCancel(ctx)
+		}
+		conn, err := attachment.live.db.Conn(validationCtx)
 		if err != nil {
 			attachment.live.writeMu.Unlock()
 			attachment.mu.Unlock()
 			return receipt, err
 		}
-		row, err := LoadStableLink(ctx, conn, a.taskID)
+		row, err := LoadStableLink(validationCtx, conn, a.taskID)
 		_ = conn.Close()
 		attachment.live.writeMu.Unlock()
 		attachment.mu.Unlock()
@@ -240,6 +271,18 @@ func (a *ManagedStableAttachment) stopLocked(ctx context.Context, runtimeTurnID,
 	}
 	var stoppedHostHold bool
 	stopErr := a.attachment.live.recordUserStop(context.WithoutCancel(ctx), a.taskID, now, labels, newID, func(ctx context.Context, conn *sql.Conn, snapshot map[string]json.RawMessage) error {
+		if deferred != nil {
+			candidate, err := candidateDeferredCancel(ctx, conn, a.attachment.row, snapshot, runtimeTurnID)
+			if err != nil {
+				return err
+			}
+			if candidate == nil || candidate.Submission != deferred.Submission {
+				return errors.New("deferred cancellation submission changed")
+			}
+			if err = insertDeferredStableCancel(ctx, conn, a.attachment.row, candidate.Submission, commandID); err != nil {
+				return err
+			}
+		}
 		if err := recordStableResourceStop(ctx, conn, a.attachment.row, runtimeTurnID); err != nil {
 			return err
 		}
@@ -249,6 +292,17 @@ func (a *ManagedStableAttachment) stopLocked(ctx context.Context, runtimeTurnID,
 	})
 	if stopErr == nil {
 		a.localHold = false
+		if deferred != nil {
+			a.attachment.mu.Lock()
+			if a.attachment.gate.cancelling == nil {
+				a.attachment.gate.cancelling = make(map[string]struct{})
+			}
+			a.attachment.gate.cancelling[runtimeTurnID] = struct{}{}
+			if a.attachment.gate.active == runtimeTurnID {
+				a.attachment.gate.active = ""
+			}
+			a.attachment.mu.Unlock()
+		}
 		stopErr = a.drainResourceLifecycleLocked(context.WithoutCancel(ctx))
 	}
 	if notify != nil {
@@ -256,6 +310,9 @@ func (a *ManagedStableAttachment) stopLocked(ctx context.Context, runtimeTurnID,
 	}
 	if stopErr == nil && stoppedHostHold {
 		return receipt, errors.Join(cancelErr, errors.New("stopped host-held submission requires reconciliation"))
+	}
+	if stopErr == nil && deferred != nil {
+		receipt, cancelErr = a.advanceDeferredCancel(ctx)
 	}
 	return receipt, errors.Join(cancelErr, stopErr)
 }

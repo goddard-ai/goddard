@@ -82,6 +82,11 @@ func insertStableSubmissionIntentPhase(ctx context.Context, conn *sql.Conn, row 
 	if err := ensureStableIntentSchema(ctx, conn); err != nil {
 		return err
 	}
+	if collision, err := deferredCancelCommandExists(ctx, conn, submission.SubmitCommandID, submission.PermitCommandID); err != nil {
+		return err
+	} else if collision {
+		return errors.New("runtime command identity was already used")
+	}
 	if collision, err := switchStopCommandExists(ctx, conn, submission.SubmitCommandID, submission.PermitCommandID); err != nil {
 		return err
 	} else if collision {
