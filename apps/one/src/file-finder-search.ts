@@ -54,11 +54,12 @@ export function fileFinderPreviewTarget(
   path: string,
   baseRef: string | null | undefined,
   plannedRef: string | undefined,
+  linked = false,
 ): GitFileTarget | null {
   const target = fileFinderTarget(cwd, repository, path)
   if (baseRef === undefined) return target
   if (!plannedRef || target.root) return null
-  return { ...target, source: 'base', ref: plannedRef }
+  return { ...target, source: 'base', ref: plannedRef, ...(linked ? { linked: true } : {}) }
 }
 
 /** Return UTF-16 ranges matching the same contiguous-first search used for ranking. */

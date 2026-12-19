@@ -53,6 +53,7 @@ export function GitFilePreview({
     target.source,
     target.root ?? null,
     target.ref ?? null,
+    !!target.linked,
   ])
   const editor = useMemo(() => {
     let existing = editors.get(key)
@@ -156,9 +157,11 @@ export function GitFilePreview({
               {target.path}
               {target.source === 'head'
                 ? ' (HEAD)'
-                : target.source === 'base'
-                  ? ` (${target.ref})`
-                  : ''}
+                : target.source === 'base' && state.origin === 'linked'
+                  ? ' (project untracked file)'
+                  : target.source === 'base'
+                    ? ` (${target.ref})`
+                    : ''}
             </strong>
             {target.source === 'worktree' && dirty && <span>Unsaved</span>}
             {target.source !== 'base' && (

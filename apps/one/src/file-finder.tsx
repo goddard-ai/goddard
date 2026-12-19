@@ -61,6 +61,7 @@ export function FileFinder({
   const [entries, setEntries] = useState<FileEntry[]>([])
   const [repository, setRepository] = useState<string | null>(null)
   const [plannedRef, setPlannedRef] = useState<string>()
+  const [linkedPaths, setLinkedPaths] = useState<readonly string[]>([])
   const [results, setResults] = useState<FileEntry[]>([])
   const [ranked, setRanked] = useState<{ entries: FileEntry[]; query: string } | null>(null)
   const [query, setQuery] = useState('')
@@ -83,6 +84,7 @@ export function FileFinder({
     setLoading(true)
     setEntries([])
     setPlannedRef(undefined)
+    setLinkedPaths([])
     setError(null)
     void (async () => {
       let links: string[] = []
@@ -104,12 +106,14 @@ export function FileFinder({
         if (!active || !found) return null
         links = found
       }
-      return readFileFinderWorkspace(client, root, baseRef, () => active, links)
+      const result = await readFileFinderWorkspace(client, root, baseRef, () => active, links)
+      return result && { ...result, linkedPaths: links }
     })()
       .then((result) => {
         if (!active || !result) return
         setRepository(result.repository)
         setPlannedRef(result.plannedRef)
+        setLinkedPaths(result.linkedPaths)
         setEntries(result.entries)
       })
       .catch((cause) => {
@@ -158,7 +162,14 @@ export function FileFinder({
   function select(position: number) {
     const item = visible[position]
     if (item) {
-      const target = fileFinderPreviewTarget(root, repository, item.path, baseRef, plannedRef)
+      const target = fileFinderPreviewTarget(
+        root,
+        repository,
+        item.path,
+        baseRef,
+        plannedRef,
+        linkedPaths.includes(item.path),
+      )
       if (!target) {
         setError('Could not open this file from the planned worktree base.')
         return

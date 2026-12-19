@@ -3,6 +3,7 @@ import { openGitFile, writeGitFile, type GitFileTarget } from './git-file-conten
 
 type State = {
   root: string | null
+  origin: 'worktree' | 'head' | 'base' | 'linked' | null
   base: string | null
   text: string
   loading: boolean
@@ -19,6 +20,7 @@ export function createGitFileEditor(client: WakuClient, cwd: string, target: Git
   let loadGeneration = 0
   let state: State = {
     root: null,
+    origin: null,
     base: null,
     text: '',
     loading: true,
@@ -41,6 +43,7 @@ export function createGitFileEditor(client: WakuClient, cwd: string, target: Git
       if (generation !== loadGeneration) return
       update({
         root: file.root,
+        origin: file.origin,
         base: file.content,
         text: file.content,
         loading: false,

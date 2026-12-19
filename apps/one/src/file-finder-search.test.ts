@@ -25,6 +25,12 @@ test('planned task selections open their base, never the live checkout', () => {
     path: 'a.ts',
     source: 'worktree',
   })
+  expect(fileFinderPreviewTarget('/repo', '/repo', 'a.ts', 'main', 'main', true)).toEqual({
+    path: 'a.ts',
+    source: 'base',
+    ref: 'main',
+    linked: true,
+  })
 })
 
 test('keeps project scope while mapping paths to the Git editor', () => {

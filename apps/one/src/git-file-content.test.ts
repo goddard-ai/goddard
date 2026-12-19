@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { WakuClient } from '@waku/client'
-import { readGitFile } from './git-file-content'
+import { openGitFile, readGitFile } from './git-file-content'
 
 test('reads worktree and HEAD content from the selected daemon workspace', async () => {
   const requests: unknown[] = []
@@ -112,4 +112,63 @@ test('planned worktree files read their selected base and cannot be written', as
   await expect(
     writeGitFile(client, '/repo', target, '/repo', 'base content', 'changed', () => {}),
   ).rejects.toThrow('read-only')
+})
+
+test('linked untracked files are read-only project previews and rechecked after reading', async () => {
+  let checks = 0
+  let changing = false
+  let untracked = true
+  const calls: string[] = []
+  const client = {
+    request: async ({ operation }: any) => {
+      calls.push(operation.type)
+      if (operation.type === 'inspectBranchMetadata')
+        return {
+          type: 'workspace',
+          result: { type: 'branchMetadata', snapshot: { repository: '/repo' } },
+        }
+      if (operation.type === 'inspectGitPanel') {
+        checks++
+        const listed = untracked && (!changing || checks === 1)
+        return {
+          type: 'workspace',
+          result: {
+            type: 'gitPanel',
+            snapshot: {
+              unstaged: listed ? [{ path: 'new.txt', untracked: true }] : [],
+            },
+          },
+        }
+      }
+      return {
+        type: 'workspace',
+        result: {
+          type: 'textFile',
+          content: operation.type === 'readTextFile' ? 'project text' : 'base text',
+        },
+      }
+    },
+  } as unknown as WakuClient
+  const target = { path: 'new.txt', source: 'base', ref: 'main', linked: true } as const
+  expect(await openGitFile(client, '/repo', target)).toMatchObject({
+    origin: 'linked',
+    content: 'project text',
+  })
+  expect(calls).toEqual([
+    'inspectBranchMetadata',
+    'inspectGitPanel',
+    'readTextFile',
+    'inspectGitPanel',
+    'inspectBranchMetadata',
+  ])
+  checks = 0
+  changing = true
+  await expect(openGitFile(client, '/repo', target)).rejects.toThrow('changed')
+  checks = 0
+  changing = false
+  untracked = false
+  expect(await openGitFile(client, '/repo', target)).toMatchObject({
+    origin: 'base',
+    content: 'base text',
+  })
 })
