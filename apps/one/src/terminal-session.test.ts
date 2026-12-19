@@ -78,7 +78,7 @@ test('reconnecting claims the existing PTY without opening a replacement', async
   connection('disconnected')
   connection('connected')
   await terminal.write(new Uint8Array([97]))
-  expect(calls).toEqual(['openTerminal', 'resizeTerminal', 'reset', 'writeTerminal'])
+  expect(calls).toEqual(['openTerminal', 'resizeTerminal', 'writeTerminal'])
   await terminal.close()
 })
 
@@ -145,13 +145,34 @@ test('replayed output waits for a successful claim before resetting the screen',
     },
   })
   await terminal.open(80, 24)
+  output({ event: { kind: 'terminalOutput', payload: { data: btoa('old') } } })
   connection('disconnected')
   connection('connected')
   output({ event: { kind: 'terminalOutput', payload: { data: btoa('replayed') } } })
-  expect(calls).toEqual([])
+  expect(calls).toEqual(['old'])
   acknowledge({ type: 'ack' })
   await terminal.write(new Uint8Array([97]))
-  expect(calls).toEqual(['reset', 'replayed'])
+  expect(calls).toEqual(['old', 'reset', 'replayed'])
+  const emit = (text: string) =>
+    output({ event: { kind: 'terminalOutput', payload: { data: btoa(text) } } })
+  emit('before')
+  for (const frames of [['before:offline', 'live'], ['live:next'], [], ['after']]) {
+    connection('disconnected')
+    connection('connected')
+    for (const frame of frames) emit(frame)
+    acknowledge({ type: 'ack' })
+    await terminal.write(new Uint8Array([97]))
+  }
+  expect(calls).toEqual([
+    'old',
+    'reset',
+    'replayed',
+    'before',
+    ':offline',
+    'live',
+    ':next',
+    'after',
+  ])
   await terminal.close()
 })
 

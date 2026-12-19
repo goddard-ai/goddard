@@ -1,3 +1,4 @@
+import { TerminalReplay } from './terminal-replay'
 import { WakuRpcError, type WakuClient } from '@waku/client'
 
 function terminalSize(value: number): number {
@@ -16,6 +17,7 @@ export class TerminalSession {
   private disconnected = false
   private connectionEpoch = 0
   private size = { cols: 80, rows: 24 }
+  private readonly replay = new TerminalReplay()
   private replayBuffer: Uint8Array[] | undefined
 
   constructor(
@@ -44,6 +46,7 @@ export class TerminalSession {
       return Promise.reject(cause)
     }
     this.size = { cols, rows }
+    let initialClaim = this.resume
     this.unsubscribe = this.client.subscribe(this.id, this.id, (event) => {
       if (this.disposed) return
       if (event.event.kind === 'terminalOutput') {
@@ -54,7 +57,12 @@ export class TerminalSession {
           const bytes = new Uint8Array(raw.length)
           for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i)
           if (this.replayBuffer) this.replayBuffer.push(bytes)
-          else this.events.output(bytes)
+          else {
+            if (initialClaim) {
+              initialClaim = false
+            } else this.replay.observe(bytes)
+            this.events.output(bytes)
+          }
         } catch {
           this.events.error('Could not decode terminal output.')
         }
@@ -71,6 +79,7 @@ export class TerminalSession {
       this.unsubscribeConnection = this.client.subscribeConnectionState((state) => {
         if (this.disposed || this.exited) return
         if (state === 'disconnected') {
+          initialClaim = false
           this.disconnected = true
           this.connectionEpoch++
           this.events.disconnected?.()
@@ -102,6 +111,9 @@ export class TerminalSession {
         this.id,
       )
       .then((response) => {
+        if (initialClaim && openingEpoch === this.connectionEpoch) {
+          initialClaim = false
+        }
         if (response.type !== 'ack')
           throw new Error(
             this.resume
@@ -221,10 +233,15 @@ export class TerminalSession {
       )
       if (response.type !== 'ack') throw new Error('The daemon could not reconnect the terminal.')
       if (this.disposed || this.connectionEpoch !== epoch) return
-      await this.events.reset?.()
+      const { reset, skip } = this.replay.consume(buffer[0])
+      if (reset) await this.events.reset?.()
       if (this.disposed || this.connectionEpoch !== epoch) return
       this.replayBuffer = undefined
-      for (const bytes of buffer) this.events.output(bytes)
+      for (const [index, bytes] of buffer.entries()) {
+        if (index > 0) this.replay.observe(bytes)
+        const unseen = index === 0 ? bytes.subarray(skip) : bytes
+        if (unseen.length) this.events.output(unseen)
+      }
     } catch (cause) {
       // Keep the existing screen if the claim fails; any received data is still useful.
       if (!this.disposed && this.connectionEpoch === epoch) {
