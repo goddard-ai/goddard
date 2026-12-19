@@ -526,6 +526,7 @@ export function GitPanel({
         <WorkspaceReview
           client={client}
           cwd={cwd}
+          taskId={task.id}
           revision={revision}
           onClose={() => setReviewOpen(false)}
         />

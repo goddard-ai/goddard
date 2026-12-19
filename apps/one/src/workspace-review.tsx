@@ -3,7 +3,10 @@ import { useEffect, useState } from 'react'
 import { GitFileDiff } from './git-file-diff'
 import {
   readWorkspaceReview,
+  readLatestReviewTurn,
+  sameReviewSource,
   splitReviewPatch,
+  type LastTurnReviewSource,
   type ReviewFile,
   type WorkspaceReviewSource,
 } from './workspace-review-data'
@@ -12,11 +15,13 @@ import styles from './workspace-review.style'
 export function WorkspaceReview({
   client,
   cwd,
+  taskId,
   revision,
   onClose,
 }: {
   client: WakuClient
   cwd: string
+  taskId: string
   revision: number
   onClose: () => void
 }) {
@@ -28,6 +33,26 @@ export function WorkspaceReview({
   } | null>(null)
   const [selected, setSelected] = useState(0)
   const [error, setError] = useState<string | null>(null)
+  const [lastTurn, setLastTurn] = useState<LastTurnReviewSource | null>(null)
+  const [turnError, setTurnError] = useState<string | null>(null)
+  const [turnRetry, setTurnRetry] = useState(0)
+  useEffect(() => {
+    let active = true
+    setLastTurn(null)
+    setTurnError(null)
+    void readLatestReviewTurn(client, taskId).then(
+      (turn) => {
+        if (active) setLastTurn(turn)
+      },
+      (cause) => {
+        if (active)
+          setTurnError(cause instanceof Error ? cause.message : 'Could not load task checkpoints.')
+      },
+    )
+    return () => {
+      active = false
+    }
+  }, [client, taskId, revision, turnRetry])
   useEffect(() => {
     let active = true
     setData(null)
@@ -49,8 +74,10 @@ export function WorkspaceReview({
       active = false
     }
   }, [client, cwd, source, revision])
-  const current = data?.source === source ? data : null
+  const current = data && sameReviewSource(data.source, source) ? data : null
   const file = current?.files[selected]
+  const pinned = typeof source !== 'string' && (!lastTurn || !sameReviewSource(source, lastTurn))
+  const sourceValue = typeof source === 'string' ? source : pinned ? 'pinnedTurn' : 'lastTurn'
   return (
     <section className={styles.panel} aria-label="Review changes">
       <div className={styles.toolbar}>
@@ -58,9 +85,20 @@ export function WorkspaceReview({
           Review{' '}
           <select
             aria-label="Review source"
-            value={source}
-            onChange={(event) => setSource(event.target.value as WorkspaceReviewSource)}
+            value={sourceValue}
+            onChange={(event) => {
+              const value = event.target.value
+              if (value === 'lastTurn') {
+                if (lastTurn) setSource(lastTurn)
+              } else if (value !== 'pinnedTurn') setSource(value as WorkspaceReviewSource)
+            }}
           >
+            {pinned && typeof source !== 'string' && (
+              <option value="pinnedTurn">Turn {source.lastTurn.turn_count}</option>
+            )}
+            <option value="lastTurn" disabled={!lastTurn}>
+              Last turn
+            </option>
             <option value="uncommitted">Uncommitted</option>
             <option value="unstaged">Unstaged</option>
             <option value="staged">Staged</option>
@@ -72,6 +110,14 @@ export function WorkspaceReview({
           Close
         </button>
       </div>
+      {turnError && (
+        <p role="alert">
+          {turnError}{' '}
+          <button type="button" onClick={() => setTurnRetry((value) => value + 1)}>
+            Retry
+          </button>
+        </p>
+      )}
       {error && <p role="alert">{error}</p>}
       {!current && !error && <p role="status">Loading changes…</p>}
       {current && !current.completeContext && (
@@ -93,7 +139,13 @@ export function WorkspaceReview({
           ))}
         </div>
       )}
-      {file && <GitFileDiff key={`${source}:${selected}`} path={file.label} patch={file.patch} />}
+      {file && (
+        <GitFileDiff
+          key={`${JSON.stringify(source)}:${selected}`}
+          path={file.label}
+          patch={file.patch}
+        />
+      )}
     </section>
   )
 }

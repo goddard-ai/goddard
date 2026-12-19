@@ -1,10 +1,41 @@
-import type { ReviewDiffData, ReviewDiffSource, WakuClient } from '@waku/client'
+import type { AgentSession, ReviewDiffData, ReviewDiffSource, WakuClient } from '@waku/client'
 
-export type WorkspaceReviewSource = Extract<
-  ReviewDiffSource,
-  'uncommitted' | 'unstaged' | 'staged' | 'committed' | 'branch'
->
+export type WorkspaceReviewSource = Exclude<ReviewDiffSource, 'commit'>
+export type LastTurnReviewSource = Extract<ReviewDiffSource, { lastTurn: unknown }>
 export type ReviewFile = { label: string; patch: string }
+
+export function latestReviewTurn(task: AgentSession): LastTurnReviewSource | null {
+  for (let index = task.turns.length - 1; index >= 0; index--) {
+    const turn = task.turns[index]!
+    if (turn.turn_count > 0 && turn.checkpoint?.status === 'ready')
+      return { lastTurn: { session_id: task.id, turn_id: turn.id, turn_count: turn.turn_count } }
+  }
+  return null
+}
+
+export async function readLatestReviewTurn(
+  client: WakuClient,
+  taskId: string,
+): Promise<LastTurnReviewSource | null> {
+  const response = await client.request({ type: 'hydrateSession', sessionId: taskId })
+  if (
+    response.type !== 'session' ||
+    !response.session ||
+    response.session.id !== taskId ||
+    response.session.detail_loaded === false
+  )
+    throw new Error('Could not load task checkpoints.')
+  return latestReviewTurn(response.session)
+}
+
+export function sameReviewSource(a: ReviewDiffSource, b: ReviewDiffSource): boolean {
+  if (typeof a === 'string' || typeof b === 'string') return a === b
+  return (
+    a.lastTurn.session_id === b.lastTurn.session_id &&
+    a.lastTurn.turn_id === b.lastTurn.turn_id &&
+    a.lastTurn.turn_count === b.lastTurn.turn_count
+  )
+}
 
 function reviewLabel(header: string): string {
   const quoted = header.lastIndexOf(' "b/')
@@ -56,7 +87,7 @@ export async function readWorkspaceReview(
   if (
     response.type !== 'workspace' ||
     response.result.type !== 'reviewDiff' ||
-    response.result.data.source !== source
+    !sameReviewSource(response.result.data.source, source)
   )
     throw new Error('Could not load review changes.')
   return response.result.data

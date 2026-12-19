@@ -1,6 +1,57 @@
 import { expect, test } from 'bun:test'
-import type { WakuClient } from '@waku/client'
-import { readWorkspaceReview, splitReviewPatch } from './workspace-review-data'
+import type { AgentSession, WakuClient } from '@waku/client'
+import {
+  latestReviewTurn,
+  readLatestReviewTurn,
+  readWorkspaceReview,
+  sameReviewSource,
+  splitReviewPatch,
+} from './workspace-review-data'
+
+test('last-turn review uses the latest ready checkpoint from hydrated task details', async () => {
+  const task = {
+    id: 'task',
+    detail_loaded: true,
+    turns: [
+      { id: 'baseline', turn_count: 0, checkpoint: { status: 'ready' } },
+      { id: 'ready', turn_count: 2, checkpoint: { status: 'ready' } },
+      { id: 'pending', turn_count: 3, checkpoint: { status: 'unavailable' } },
+    ],
+  } as AgentSession
+  const expected = { lastTurn: { session_id: 'task', turn_id: 'ready', turn_count: 2 } }
+  expect(latestReviewTurn(task)).toEqual(expected)
+  const client = {
+    request: async () => ({ type: 'session', session: task }),
+  } as unknown as WakuClient
+  expect(await readLatestReviewTurn(client, 'task')).toEqual(expected)
+  await expect(readLatestReviewTurn(client, 'other')).rejects.toThrow(
+    'Could not load task checkpoints.',
+  )
+  expect(sameReviewSource(expected, { lastTurn: { ...expected.lastTurn } })).toBe(true)
+  expect(sameReviewSource(expected, { lastTurn: { ...expected.lastTurn, turn_id: 'other' } })).toBe(
+    false,
+  )
+  const reviewClient = {
+    request: async () => ({
+      type: 'workspace',
+      result: {
+        type: 'reviewDiff',
+        data: {
+          source: { lastTurn: { ...expected.lastTurn } },
+          patch: '',
+          numstat: '',
+          completeContext: true,
+        },
+      },
+    }),
+  } as unknown as WakuClient
+  expect((await readWorkspaceReview(reviewClient, '/repo', expected)).source).toEqual(expected)
+  await expect(
+    readWorkspaceReview(reviewClient, '/repo', {
+      lastTurn: { ...expected.lastTurn, turn_id: 'other' },
+    }),
+  ).rejects.toThrow('Could not load review changes.')
+})
 
 test('requests the selected workspace review source', async () => {
   const calls: unknown[] = []
