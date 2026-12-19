@@ -149,7 +149,7 @@ export function selectedFilePassage(
 /** Add the selected quote to the owning task's existing draft. */
 export function appendPassageToDraft(
   store: ReturnType<typeof createComposerDraftStore>,
-  task: Pick<AgentSession, 'id' | 'incognito'>,
+  task: Pick<AgentSession, 'id' | 'incognito'> & { draftProjectId?: string },
   passage: AnnotationPassage,
   comment: string,
 ) {

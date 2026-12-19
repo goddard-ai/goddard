@@ -1,5 +1,5 @@
 import type { PendingSubmission } from './remote-submission'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useRemoteSubmission } from './remote-submission-recovery'
 import {
   browserComposerPreferenceStorage,
@@ -15,6 +15,7 @@ import { renameDraft } from './rename-submission'
 import { newTask } from './new-task'
 import { startRemoteTask } from './remote-new-task'
 import { remoteComposerActions, remoteDraftStore } from './remote-composer'
+import { captureRemoteDraftFinder, type RemoteDraftFinder } from './remote-file-finder'
 import type { RemoteWorkspace } from './remote-workspace'
 import type { DraftDirectory } from './saved-drafts'
 import styles from './desktop-home.style'
@@ -29,6 +30,7 @@ export function RemoteDraftComposer({
   client,
   focus,
   onLand,
+  onFinderDraft,
 }: {
   workspace: RemoteWorkspace
   hostId: string
@@ -39,6 +41,7 @@ export function RemoteDraftComposer({
   client: WakuClient | null
   focus?: number
   onLand: (task: AgentSession, client: WakuClient) => void
+  onFinderDraft: (draft: RemoteDraftFinder | null) => void
 }) {
   const { selection } = workspace.catalogs
   const owner = JSON.stringify(['remote', hostId])
@@ -53,6 +56,40 @@ export function RemoteDraftComposer({
       context_window: prefs.lastContextWindow,
     } as AgentSession
   })
+  const latestDraft = useRef(draft)
+  latestDraft.current = draft
+  const scopeKey = JSON.stringify([draft.id, draft.project_id, draft.workspace, !!draft.incognito])
+  const scopeRevision = useRef({ key: scopeKey, value: 0 })
+  if (scopeRevision.current.key !== scopeKey)
+    scopeRevision.current = { key: scopeKey, value: scopeRevision.current.value + 1 }
+  useEffect(() => {
+    if (!client) return
+    onFinderDraft(
+      captureRemoteDraftFinder(
+        workspace,
+        hostId,
+        identity,
+        projectId,
+        path,
+        client,
+        draft,
+        () => latestDraft.current,
+        () => scopeRevision.current.value,
+      ),
+    )
+    return () => onFinderDraft(null)
+  }, [
+    workspace,
+    hostId,
+    identity,
+    projectId,
+    path,
+    client,
+    draft.id,
+    draft.workspace,
+    draft.incognito,
+    onFinderDraft,
+  ])
   const visit = selection.captureDraft()
   const current = () =>
     visit() &&

@@ -1,7 +1,12 @@
 import { expect, test } from 'bun:test'
 import type { AgentSession, WakuClient } from '@waku/client'
 import type { RemoteWorkspace } from './remote-workspace'
-import { remoteFileScope, remoteFinderCurrent, remoteFinderEditorOwner } from './remote-file-finder'
+import {
+  captureRemoteDraftFinder,
+  remoteFileScope,
+  remoteFinderCurrent,
+  remoteFinderEditorOwner,
+} from './remote-file-finder'
 
 test('remote finder scopes local, worktree and planned task files to their owner', () => {
   const projects = [{ id: 'p', path: '/project' }]
@@ -28,6 +33,63 @@ test('remote finder scopes local, worktree and planned task files to their owner
   ).toBeNull()
   expect(remoteFileScope({ ...task, archived_at: 1 }, projects)).toBeNull()
   expect(remoteFileScope(task, [])).toBeNull()
+})
+
+test('a remote draft finder follows its selected workspace and expires on draft or owner changes', () => {
+  const identity = {}
+  const client = { connected: true } as WakuClient
+  let visit = true
+  let currentIdentity = identity
+  let revision = 0
+  let draft = {
+    id: 'draft',
+    project_id: 'p',
+    workspace: { kind: 'newWorktree', baseBranch: 'dev' },
+  } as AgentSession
+  const host = {
+    phase: 'connected',
+    catalog: { type: 'taskState', projects: [{ id: 'p', path: '/repo' }] },
+  }
+  const workspace = {
+    catalogs: { selection: { captureDraft: () => () => visit } },
+    remotes: {
+      state: { hosts: { host } },
+      identityFor: () => currentIdentity,
+      clientFor: () => client,
+    },
+  } as unknown as RemoteWorkspace
+  const captured = captureRemoteDraftFinder(
+    workspace,
+    'host',
+    identity,
+    'p',
+    '/repo',
+    client,
+    draft,
+    () => draft,
+    () => revision,
+  )!
+  expect(captured.scope).toMatchObject({ cwd: '/repo', baseRef: 'dev' })
+  expect(captured.current()).toBe(true)
+  draft = { ...draft, workspace: { kind: 'newWorktree', baseBranch: 'other' } }
+  expect(captured.current()).toBe(false)
+  draft = { ...draft, workspace: { kind: 'newWorktree', baseBranch: 'dev' }, id: 'replacement' }
+  expect(captured.current()).toBe(false)
+  draft = { ...draft, id: 'draft' }
+  currentIdentity = {}
+  expect(captured.current()).toBe(false)
+  currentIdentity = identity
+  host.catalog.projects[0]!.path = '/moved'
+  expect(captured.current()).toBe(false)
+  host.catalog.projects[0]!.path = '/repo'
+  visit = false
+  expect(captured.current()).toBe(false)
+  visit = true
+  draft = { ...draft, workspace: { kind: 'newWorktree', baseBranch: 'other' } }
+  revision++
+  draft = { ...draft, workspace: { kind: 'newWorktree', baseBranch: 'dev' } }
+  revision++
+  expect(captured.current()).toBe(false)
 })
 
 test('remote finder rejects changed visits, host identities, clients, privacy and checkout', () => {

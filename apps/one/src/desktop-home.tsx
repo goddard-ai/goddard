@@ -75,7 +75,8 @@ import { createProjectlessProject, isProjectlessPath } from './projectless'
 import { ProjectPicker } from './project-picker'
 import { CommandPalette } from './command-palette'
 import { FileFinder } from './file-finder'
-import { remoteFileScope, remoteFinderCurrent, remoteFinderEditorOwner, type RemoteFileRequest } from './remote-file-finder'
+import { remoteFileScope, remoteFinderCurrent, remoteFinderEditorOwner, type RemoteDraftFinder, type RemoteFileRequest } from './remote-file-finder'
+import { remoteDraftStore } from './remote-composer'
 import { FinderProjectSwitcher, type FinderProject } from './finder-project-switcher'
 import type { DaemonOwner } from './daemon-routing'
 import { TranscriptFind } from './transcript-find'
@@ -208,6 +209,7 @@ function DesktopWorkspace() {
   const [fileFinderOpen, setFileFinderOpen] = useState(false)
   const [remoteFinderOpen, setRemoteFinderOpen] = useState(false)
   const [remoteFileRequest, setRemoteFileRequest] = useState<RemoteFileRequest | null>(null)
+  const [remoteDraftFinder, setRemoteDraftFinder] = useState<RemoteDraftFinder | null>(null)
   const [finderProjectPickerOpen, setFinderProjectPickerOpen] = useState(false)
   const [finderProjectError, setFinderProjectError] = useState<string | null>(null)
   const [finderProjectConnecting, setFinderProjectConnecting] = useState(false)
@@ -1515,17 +1517,21 @@ function DesktopWorkspace() {
       ? selectedTask
       : null
   const remoteRow = remoteSelected && !selectedTerminalId ? remoteDates.targets.get(remoteSelected) : undefined
-  const remoteFinderHost = remoteRow && remoteWorkspace?.remotes.state.hosts[remoteRow.target.hostId]
+  const activeRemoteDraft = !selectedTerminalId && remoteDraftFinder && remoteSelected ===
+    JSON.stringify([remoteDraftFinder.hostId, 'new', remoteDraftFinder.projectId]) ? remoteDraftFinder : null
+  const remoteFinderHostId = remoteRow?.target.hostId ?? activeRemoteDraft?.hostId
+  const remoteFinderHost = remoteFinderHostId ? remoteWorkspace?.remotes.state.hosts[remoteFinderHostId] : undefined
   const remoteFinderCatalog = remoteFinderHost?.catalog
-  const remoteFinderClient = remoteRow && remoteWorkspace?.remotes.clientFor(remoteRow.target.hostId)
+  const remoteFinderClient = remoteRow && remoteWorkspace
+    ? remoteWorkspace.remotes.clientFor(remoteRow.target.hostId) : activeRemoteDraft?.client
   const remoteTaskFileScope = remoteRow && remoteFinderCatalog && 'type' in remoteFinderCatalog
-    ? remoteFileScope(remoteRow.task as AgentSession, remoteFinderCatalog.projects) : null
+    ? remoteFileScope(remoteRow.task as AgentSession, remoteFinderCatalog.projects) : activeRemoteDraft?.scope
   const remoteFinderVisit = remoteRow && remoteFinderClient && remoteWorkspace
     ? remoteWorkspace.catalogs.selection.captureVisit(
         remoteRow.target.hostId, remoteRow.target.sessionId, remoteFinderClient,
       )
     : null
-  const remoteFinderCurrentVisit = () => Boolean(remoteRow && remoteWorkspace && remoteTaskFileScope &&
+  const remoteFinderCurrentVisit = () => activeRemoteDraft ? activeRemoteDraft.current() : Boolean(remoteRow && remoteWorkspace && remoteTaskFileScope &&
     remoteFinderClient && remoteFinderVisit && remoteFinderCurrent(remoteWorkspace,
       remoteRow.target.hostId, remoteRow.target.sessionId, remoteRow.target.identity,
       remoteFinderClient, remoteTaskFileScope.key, remoteFinderVisit))
@@ -1538,7 +1544,7 @@ function DesktopWorkspace() {
     if (remoteFileRequest && !remoteFileRequest.current()) setRemoteFileRequest(null)
   }, [
     remoteFinderOpen, remoteFileRequest, remoteFinderClient,
-    remoteFinderHost?.phase, remoteRow?.target.identity, remoteTaskFileScope?.key,
+    remoteFinderHost?.phase, remoteRow?.target.identity, remoteTaskFileScope?.key, activeRemoteDraft,
   ])
   const paletteRemoteScope = useRemoteTreeScope(
     remoteWorkspace?.remotes ?? null, remoteRow?.target.hostId ?? null, remoteRow?.target.identity ?? null,
@@ -3770,6 +3776,7 @@ function DesktopWorkspace() {
       <TaskOrCommit hidden={inboxOpen && desktopPreferences.githubInbox}>
         {remoteSelected && remoteWorkspace && !selectedTerminalId && (
           <RemoteTranscript
+            onFinderDraft={setRemoteDraftFinder}
             compact={compactTarget()}
             onLand={landFromComposer}
             readDelay={desktopPreferences.taskReadDelaySeconds}
@@ -4621,7 +4628,7 @@ function DesktopWorkspace() {
       {!inboxOpen && remoteSelected && remoteWorkspace && !selectedTerminalId && gitPanelOpen && (
         <RemoteGitPanel
           workspace={remoteWorkspace}
-          openFile={remoteFileRequest?.planned ? null : remoteFileRequest}
+          openFile={remoteFileRequest?.standalone ? null : remoteFileRequest}
           onFileOpenConsumed={(id) =>
             setRemoteFileRequest((current) => current?.id === id ? null : current)
           }
@@ -4630,7 +4637,7 @@ function DesktopWorkspace() {
         />
       )}
       {!inboxOpen && remoteSelected && !selectedTerminalId && gitPanelOpen &&
-        remoteFileRequest?.planned && remoteFileRequest.current() && (
+        remoteFileRequest?.standalone && remoteFileRequest.current() && (
         <aside aria-label="Files" className={gitPanelStyles.panel}>
           <GitFilePreview
             key={remoteFileRequest.id}
@@ -4642,7 +4649,18 @@ function DesktopWorkspace() {
             privateTask={remoteFileRequest.privateTask}
             workspaceRevision={0}
             target={remoteFileRequest.target}
-            onOpen={() => {}}
+            onAnnotate={remoteFileRequest.draftProjectId ? (passage, comment) => {
+              if (!remoteFileRequest.current()) throw new Error('The draft changed. Select the passage again.')
+              void appendPassageToDraft(remoteDraftStore(remoteFileRequest.identity), {
+                id: 'new:' + remoteFileRequest.draftProjectId,
+                draftProjectId: remoteFileRequest.draftProjectId,
+                incognito: remoteFileRequest.privateTask,
+              }, passage, comment).catch(() => {})
+            } : undefined}
+            onOpen={(target) => setRemoteFileRequest((current) =>
+              current?.id === remoteFileRequest.id && current.current()
+                ? { ...current, id: crypto.randomUUID(), target } : current,
+            )}
             onClose={() => {
               setRemoteFileRequest(null)
               setGitPanelOpen(false)
@@ -4874,20 +4892,25 @@ function DesktopWorkspace() {
           }}
         />
       )}
-      {remoteFinderOpen && remoteRow && remoteWorkspace && remoteTaskFileScope && remoteFinderClient &&
+      {remoteFinderOpen && (remoteRow || activeRemoteDraft) && remoteWorkspace && remoteTaskFileScope && remoteFinderClient &&
         remoteFinderCurrentVisit() && (
         <FileFinder
           key={JSON.stringify([remoteSelected, remoteTaskFileScope.key])}
           client={remoteFinderClient}
           root={remoteTaskFileScope.cwd}
           baseRef={remoteTaskFileScope.baseRef}
-          task={remoteRow.task as AgentSession}
+          task={(remoteRow?.task ?? activeRemoteDraft?.task) as AgentSession}
           previousFocus={fileFinderPreviousFocus.current}
           canRestoreFocus={remoteFinderCurrentVisit}
           onClose={() => setRemoteFinderOpen(false)}
           onSelect={(target) => {
             if (!remoteFinderCurrentVisit()) return
-            const owner = remoteRow.target
+            const owner = remoteRow?.target ?? (activeRemoteDraft && {
+              hostId: activeRemoteDraft.hostId,
+              sessionId: activeRemoteDraft.task.id,
+              identity: activeRemoteDraft.identity,
+            })
+            if (!owner) return
             setRemoteFileRequest({
               id: crypto.randomUUID(),
               hostId: owner.hostId,
@@ -4897,7 +4920,9 @@ function DesktopWorkspace() {
               cwd: remoteTaskFileScope.cwd,
               scope: remoteTaskFileScope.key,
               planned: remoteTaskFileScope.baseRef !== undefined,
-              privateTask: !!remoteRow.task.incognito,
+              standalone: !!activeRemoteDraft || remoteTaskFileScope.baseRef !== undefined,
+              draftProjectId: activeRemoteDraft?.projectId,
+              privateTask: !!(remoteRow?.task ?? activeRemoteDraft?.task)?.incognito,
               target,
               current: remoteFinderCurrentVisit,
             })

@@ -38,6 +38,7 @@ import { pickMacAttachments } from './attachment-picker.macos'
 import { remoteComposerActions, remoteDraftStore } from './remote-composer'
 import { remoteQueueJournal } from './remote-queue-journal'
 import { TranscriptFind } from './transcript-find'
+import type { RemoteDraftFinder } from './remote-file-finder'
 import { transcriptLanding } from './transcript-landing'
 import { createTranscriptStore } from './transcript-store'
 import { TranscriptView } from './transcript-view'
@@ -69,6 +70,7 @@ export function RemoteTranscript({
   onLand,
   findOpen,
   closeFind,
+  onFinderDraft,
   ...terminal
 }: RemoteTerminalProps & {
   workspace: RemoteWorkspace
@@ -80,6 +82,7 @@ export function RemoteTranscript({
   focusComposer: React.RefObject<(() => void) | null>
   findOpen: boolean
   closeFind: () => void
+  onFinderDraft: (draft: RemoteDraftFinder | null) => void
 }) {
   const body = useRef<HTMLDivElement>(null)
   const [focus, setFocus] = useState<number>()
@@ -251,6 +254,7 @@ export function RemoteTranscript({
         client={client}
         focus={focus}
         onLand={onLand}
+        onFinderDraft={onFinderDraft}
       />
     )
   if (!sessionId || !task) return null

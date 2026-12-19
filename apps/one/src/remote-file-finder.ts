@@ -39,9 +39,55 @@ export type RemoteFileRequest = {
   cwd: string
   scope: string
   planned: boolean
+  standalone?: boolean
+  draftProjectId?: string
   privateTask: boolean
   target: GitFileTarget
   current: () => boolean
+}
+
+export type RemoteDraftFinder = {
+  hostId: string
+  identity: object
+  client: WakuClient
+  projectId: string
+  task: AgentSession
+  scope: NonNullable<ReturnType<typeof remoteFileScope>>
+  current: () => boolean
+}
+
+/** Capture a draft visit without publishing its composer contents. */
+export function captureRemoteDraftFinder(
+  workspace: RemoteWorkspace,
+  hostId: string,
+  identity: object,
+  projectId: string,
+  path: string,
+  client: WakuClient,
+  task: AgentSession,
+  latest: () => AgentSession,
+  revision: () => number,
+): RemoteDraftFinder | null {
+  const scope = remoteFileScope(task, [{ id: projectId, path }])
+  if (!scope || task.project_id !== projectId) return null
+  const visit = workspace.catalogs.selection.captureDraft()
+  const capturedRevision = revision()
+  const current = () => {
+    if (
+      !visit() ||
+      revision() !== capturedRevision ||
+      !client.connected ||
+      workspace.remotes.identityFor(hostId) !== identity ||
+      workspace.remotes.clientFor(hostId) !== client
+    )
+      return false
+    const host = workspace.remotes.state.hosts[hostId]
+    const catalog = host?.catalog
+    if (host?.phase !== 'connected' || !catalog || !('type' in catalog)) return false
+    const draft = latest()
+    return draft.id === task.id && remoteFileScope(draft, catalog.projects)?.key === scope.key
+  }
+  return { hostId, identity, client, projectId, task, scope, current }
 }
 
 const owners = new WeakMap<object, string>()

@@ -108,3 +108,22 @@ test('adding a passage preserves the draft and keeps private annotations in memo
     ),
   ).toThrow('privacy changed')
 })
+
+test('file annotations for a new task save under the project draft target', async () => {
+  const writes: any[] = []
+  const client = {
+    request: async (command: any) => {
+      if (command.type === 'getSettings')
+        return { type: 'settings', settings: { composer_drafts_experiment_enabled: true } }
+      if (command.type === 'loadComposerDrafts') return { type: 'composerDrafts', drafts: {} }
+      writes.push(command)
+      return { type: 'ack' }
+    },
+  } as unknown as WakuClient
+  const store = createComposerDraftStore(client)
+  await store.load()
+  const task = { id: 'new:project', draftProjectId: 'project' }
+  await appendPassageToDraft(store, task, selectedFilePassage('a.ts', 'test', 0, 4)!, 'note')
+  expect(writes[0].changes[0].target).toEqual({ type: 'newSession', projectId: 'project' })
+  expect(writes[0].changes[0].draft.annotations[0].file.path).toBe('a.ts')
+})
