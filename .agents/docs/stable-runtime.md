@@ -18,7 +18,10 @@ daemon/app reconciliation, watcher/updater.
   event capture/replay, stop/cancel/drain fences, bounded budgets with
   protected control capacity, crash-vs-clean recovery.
 - `waku-runtime::journal` — framed append-only record log (`len|crc32|json`),
-  corrupt-tail truncation, snapshot compaction.
+  torn or checksum-invalid tail truncation, snapshot compaction. A complete,
+  checksum-valid frame that this binary cannot decode prevents startup without
+  truncation; it may belong to a newer host. Older binaries still truncate
+  unknown records, so this change alone does not make downgrade safe.
 - `waku-runtime::adapter` — the provider-ownership seam: `AdapterFactory`,
   `AdapterHandle`, `SessionContext` (bounded intake channel),
   `DispatchOutcome`/`CancelOutcome`/`Termination`, `OfflineMatrix`.

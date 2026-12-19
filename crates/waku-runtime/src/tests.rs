@@ -1828,3 +1828,34 @@ fn ingress_descriptor_uses_the_wire_field_names() {
     foreign["extra"] = json!(true);
     assert!(serde_json::from_value::<IngressDescriptor>(foreign).is_err());
 }
+
+#[test]
+fn intact_unknown_journal_record_does_not_truncate_later_evidence() {
+    use std::io::Write as _;
+    let root = TestRoot::new();
+    let mut rig = open(&root, Budgets::default());
+    let grant = rig.control();
+    let (_session, _) = rig.admit(&grant);
+    drop(rig.host);
+    let journal = root.path().join("journal.log");
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&journal)
+        .unwrap();
+    // A future action inside an otherwise valid command is the relevant
+    // downgrade case: an older host must not discard it as a torn write.
+    let payload = br#"{"atMs":1000000,"rec":"command","commandId":"00000000-0000-4000-8000-000000000001","session":null,"action":{"op":"steer","turnId":"00000000-0000-4000-8000-000000000002","deliveryId":"00000000-0000-4000-8000-000000000003","input":"continue"},"retryWindowId":"00000000-0000-4000-8000-000000000004","expiresAtMs":2000000}"#;
+    file.write_all(&(payload.len() as u32).to_be_bytes())
+        .unwrap();
+    file.write_all(&crc32fast::hash(payload).to_be_bytes())
+        .unwrap();
+    file.write_all(payload).unwrap();
+    file.write_all(b"later evidence").unwrap();
+    drop(file);
+    let before = std::fs::read(&journal).unwrap();
+    assert!(matches!(
+        crate::journal::Journal::open(&journal, None),
+        Err(crate::journal::JournalError::UnsupportedRecord { .. })
+    ));
+    assert_eq!(std::fs::read(&journal).unwrap(), before);
+}

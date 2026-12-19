@@ -193,6 +193,8 @@ impl JournalRecord {
 pub enum JournalError {
     #[error("journal io: {0}")]
     Io(#[from] io::Error),
+    #[error("journal contains an unsupported or invalid record at byte {offset}")]
+    UnsupportedRecord { offset: u64 },
     #[error("journal write failed (injected fault)")]
     Injected,
 }
@@ -258,11 +260,12 @@ impl Journal {
                     frames.push(frame);
                     valid = end;
                 }
-                // A frame that fails to decode cannot be trusted or skipped
-                // safely — everything after it is suspect.
+                // An intact frame may have been written by a newer host.
+                // Refuse to open without truncating it or later evidence.
                 Err(_) => {
-                    tail_corrupt = true;
-                    break;
+                    return Err(JournalError::UnsupportedRecord {
+                        offset: valid as u64,
+                    });
                 }
             }
         }
