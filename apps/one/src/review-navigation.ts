@@ -1,4 +1,5 @@
 import type { WorkspaceReviewSource } from './workspace-review-data'
+import type { ReviewScrollAnchor } from './review-scroll'
 
 export type ReviewSelection = { label: string | null; index: number }
 export type ReviewTreeMemory = {
@@ -18,6 +19,7 @@ function sourceKey(source: WorkspaceReviewSource): string {
 export function createReviewNavigation() {
   let source: StableSource = 'uncommitted'
   const selections = new Map<string, ReviewSelection>()
+  const anchors = new Map<string, ReviewScrollAnchor>()
   let filter = ''
   let tree: { key: string; state: ReviewTreeMemory } | null = null
   return {
@@ -50,6 +52,15 @@ export function createReviewNavigation() {
       selections.delete(key)
       selections.set(key, { ...selection })
       if (selections.size > 16) selections.delete(selections.keys().next().value!)
+    },
+    anchor(next: WorkspaceReviewSource) {
+      return anchors.get(sourceKey(next)) ?? null
+    },
+    rememberAnchor(next: WorkspaceReviewSource, anchor: ReviewScrollAnchor | null) {
+      const key = sourceKey(next)
+      anchors.delete(key)
+      if (anchor) anchors.set(key, anchor)
+      if (anchors.size > 16) anchors.delete(anchors.keys().next().value!)
     },
   }
 }

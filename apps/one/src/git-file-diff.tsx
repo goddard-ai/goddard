@@ -10,9 +10,12 @@ import {
   diffStack,
   preparePagedDiffFile,
   prepareDiffFiles,
+  reviewViewportTop,
+  REVIEW_LINE_LIMIT,
   stickyFile,
   type DiffFile,
 } from './git-diff-stack'
+import { anchorFileIndex, anchorRowIndex, type ReviewScrollAnchor } from './review-scroll'
 import type { ReviewFile } from './workspace-review-data'
 import { FileTypeIcon } from './file-type-icon-view'
 import styles from './git-file-diff.style'
@@ -47,12 +50,16 @@ export function WorkspaceDiff({
   selected,
   jump,
   onTruncated,
+  initialAnchor,
+  onAnchorChange,
 }: {
   files: readonly ReviewFile[]
   completeContext: boolean
   selected: number
   jump: number
   onTruncated?: () => void
+  initialAnchor?: ReviewScrollAnchor | null
+  onAnchorChange?: (anchor: ReviewScrollAnchor) => void
 }) {
   const [result, setResult] = useState<{
     source: readonly ReviewFile[]
@@ -104,6 +111,9 @@ export function WorkspaceDiff({
         onTruncated={onTruncated}
         prepared={selectedFile.prepared}
         jump={jump}
+        fileIndex={selected}
+        initialAnchor={initialAnchor}
+        onAnchorChange={onAnchorChange}
       />
     )
   }
@@ -114,6 +124,8 @@ export function WorkspaceDiff({
       initial={result.files}
       selected={selected}
       jump={jump}
+      initialAnchor={initialAnchor}
+      onAnchorChange={onAnchorChange}
     />
   )
 }
@@ -122,12 +134,32 @@ function PagedWorkspaceRows({
   prepared,
   jump,
   onTruncated,
+  fileIndex,
+  initialAnchor,
+  onAnchorChange,
 }: {
   prepared: NonNullable<Awaited<ReturnType<typeof preparePagedDiffFile>>>
   jump: number
   onTruncated?: () => void
+  fileIndex: number
+  initialAnchor?: ReviewScrollAnchor | null
+  onAnchorChange?: (anchor: ReviewScrollAnchor) => void
 }) {
-  const [page, setPage] = useState(0)
+  const [page, setPage] = useState(() => {
+    if (
+      !initialAnchor ||
+      initialAnchor.index !== fileIndex ||
+      initialAnchor.label !== prepared.file.label
+    )
+      return 0
+    if (
+      initialAnchor.raw &&
+      prepared.file.rawLines?.[initialAnchor.raw.index] === initialAnchor.raw.text
+    )
+      return Math.floor(initialAnchor.raw.index / (REVIEW_LINE_LIMIT - 1))
+    const row = anchorRowIndex(prepared.file, initialAnchor)
+    return row === null ? 0 : Math.floor(row / (REVIEW_LINE_LIMIT - 1))
+  })
   const initial = useMemo(() => [diffFilePage(prepared, page)], [prepared, page])
   return (
     <div className={styles.list}>
@@ -154,6 +186,10 @@ function PagedWorkspaceRows({
         selected={0}
         jump={jump}
         onTruncated={onTruncated}
+        fileIndex={fileIndex}
+        rawOffset={page * (REVIEW_LINE_LIMIT - 1)}
+        initialAnchor={initialAnchor}
+        onAnchorChange={onAnchorChange}
       />
     </div>
   )
@@ -164,11 +200,19 @@ function WorkspaceRows({
   selected,
   jump,
   onTruncated,
+  fileIndex,
+  rawOffset = 0,
+  initialAnchor,
+  onAnchorChange,
 }: {
   initial: DiffFile[]
   selected: number
   jump: number
   onTruncated?: () => void
+  fileIndex?: number
+  rawOffset?: number
+  initialAnchor?: ReviewScrollAnchor | null
+  onAnchorChange?: (anchor: ReviewScrollAnchor) => void
 }) {
   const [files, setFiles] = useState(initial)
   const stack = useMemo(() => diffStack(files), [files])
@@ -180,6 +224,23 @@ function WorkspaceRows({
   const position = useRef({ first: 0, y: 0 })
   const [sticky, setSticky] = useState<ReturnType<typeof stickyFile>>(null)
   const handled = useRef(jump)
+  const [initialIndex] = useState(() => {
+    if (!initialAnchor) return stack.headers[selected]
+    const index =
+      fileIndex === undefined
+        ? anchorFileIndex(files, initialAnchor)
+        : initialAnchor.index === fileIndex && initialAnchor.label === files[0]?.label
+          ? 0
+          : -1
+    if (index < 0) return stack.headers[selected]
+    const header = stack.headers[index]
+    if (header === undefined) return stack.headers[selected]
+    const rawIndex = initialAnchor.raw && initialAnchor.raw.index - rawOffset
+    if (rawIndex !== undefined && files[index]?.rawLines?.[rawIndex] === initialAnchor.raw?.text)
+      return header + rawIndex + 1
+    const row = anchorRowIndex(files[index]!, initialAnchor)
+    return row === null ? header : header + row + 1
+  })
   useEffect(() => {
     if (handled.current === jump) return
     handled.current = jump
@@ -203,7 +264,7 @@ function WorkspaceRows({
         ref={list}
         style={styles.virtualList}
         items={stack.items}
-        initialIndex={stack.headers[selected]}
+        initialIndex={initialIndex}
         itemKey={(item) => item.key}
         estimatedRowHeight={18}
         onRowFrame={(index, frame) => {
@@ -217,6 +278,28 @@ function WorkspaceRows({
         onScroll={(event) => {
           position.current.y = event.offset.y
           updateSticky()
+          const top = reviewViewportTop(stack, frames, position.current.first, event.offset.y)
+          if (!frames.has(top) || !onAnchorChange) return
+          const item = stack.items[top]
+          if (!item) return
+          const file = files[item.index]!
+          const line =
+            typeof item.row === 'object' && item.row.kind === 'line' ? item.row.line : null
+          const lineIndex =
+            line && typeof item.row === 'object' ? Number(item.row.key.slice(5)) : null
+          const rawIndex =
+            item.row === 'raw' ? Number(item.key.slice(item.key.lastIndexOf(':') + 1)) : -1
+          onAnchorChange({
+            label: file.label,
+            index: fileIndex ?? item.index,
+            line: line
+              ? { kind: line.kind, text: line.text, oldLine: line.oldLine, newLine: line.newLine }
+              : null,
+            ...(lineIndex !== null && Number.isSafeInteger(lineIndex) ? { lineIndex } : {}),
+            ...(item.row === 'raw' && Number.isSafeInteger(rawIndex) && item.raw !== undefined
+              ? { raw: { index: rawOffset + rawIndex, text: item.raw } }
+              : {}),
+          })
         }}
         renderItem={({ index, row, raw }) => {
           const file = files[index]!

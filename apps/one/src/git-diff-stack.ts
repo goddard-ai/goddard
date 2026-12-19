@@ -145,7 +145,7 @@ export function diffStack(files: DiffFile[], collapsed: ReadonlySet<number> = ne
 }
 
 // The range can include overscan. Advance through measured rows to find the viewport top.
-export function stickyFile(
+export function reviewViewportTop(
   stack: ReturnType<typeof diffStack>,
   frames: ReadonlyMap<number, number>,
   first: number,
@@ -154,6 +154,16 @@ export function stickyFile(
   let top = first
   while (top > 0 && (frames.get(top) ?? y) > y && frames.has(top - 1)) top--
   while ((frames.get(top + 1) ?? Infinity) <= y) top++
+  return top
+}
+
+export function stickyFile(
+  stack: ReturnType<typeof diffStack>,
+  frames: ReadonlyMap<number, number>,
+  first: number,
+  y: number,
+) {
+  const top = reviewViewportTop(stack, frames, first, y)
   const item = stack.items[top]
   if (!item || y <= 0) return null
   if (item.row === 'header' && (frames.get(top) ?? y) >= y) return null

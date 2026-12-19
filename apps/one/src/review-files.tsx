@@ -28,6 +28,7 @@ import {
 } from './review-tree'
 import type { ReviewFile } from './workspace-review-data'
 import type { ReviewSelection, ReviewTreeMemory } from './review-navigation'
+import { anchorFileIndex, type ReviewScrollAnchor } from './review-scroll'
 import styles from './review-files.style'
 
 const ReviewTreeButton = createButton(() => styles.row)
@@ -39,9 +40,11 @@ export function ReviewFiles({
   initialSelection,
   initialTree,
   initialFilter,
+  initialAnchor,
   onSelectionChange,
   onTreeChange,
   onFilterChange,
+  onAnchorChange,
   completeContext,
   onSelectFile,
   onTruncated,
@@ -52,9 +55,11 @@ export function ReviewFiles({
   initialSelection?: ReviewSelection | null
   initialTree?: ReviewTreeMemory | null
   initialFilter?: string
+  initialAnchor?: ReviewScrollAnchor | null
   onSelectionChange?: (selection: ReviewSelection) => void
   onTreeChange?: (tree: ReviewTreeMemory) => void
   onFilterChange?: (filter: string) => void
+  onAnchorChange?: (anchor: ReviewScrollAnchor | null) => void
   completeContext: boolean
   onTruncated?: () => void
   onSelectFile?: (index: number) => void
@@ -69,8 +74,14 @@ export function ReviewFiles({
   )
   const expandedRef = useRef(expanded)
   const commit = !!onSelectFile
+  const [anchor] = useState(() => {
+    if (initialPath || commit || !initialAnchor) return null
+    const index = anchorFileIndex(files, initialAnchor)
+    return index < 0 ? null : { ...initialAnchor, index }
+  })
+  const anchorRef = useRef(anchor)
   const [selected, setSelected] = useState(() =>
-    initialReviewSelection(files, initialPath, initialSelection),
+    initialReviewSelection(files, initialPath, anchor ?? initialSelection),
   )
   const [jump, setJump] = useState(0)
   const [filter, setFilter] = useState(initialFilter ?? '')
@@ -126,6 +137,8 @@ export function ReviewFiles({
     if (row.kind === 'directory') toggle(row.path)
     else {
       const selection = { label: files[row.index]!.label, index: row.index }
+      anchorRef.current = null
+      onAnchorChange?.(null)
       setSelected(selection)
       onSelectionChange?.(selection)
       setJump((value) => value + 1)
@@ -154,6 +167,11 @@ export function ReviewFiles({
             files={files}
             selected={Math.max(0, selectedIndex)}
             jump={jump}
+            initialAnchor={anchorRef.current}
+            onAnchorChange={(next) => {
+              anchorRef.current = next
+              onAnchorChange?.(next)
+            }}
             completeContext={completeContext}
           />
         </div>

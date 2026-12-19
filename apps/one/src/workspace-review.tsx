@@ -6,6 +6,7 @@ import type { ReviewedPatch } from './git-reviewed-patch'
 import type { WakuClient } from '@waku/client'
 import { useCallback, useEffect, useState } from 'react'
 import type { ReviewNavigation, ReviewSelection, ReviewTreeMemory } from './review-navigation'
+import type { ReviewScrollAnchor } from './review-scroll'
 import { ReviewFiles } from './review-files'
 import {
   readWorkspaceReview,
@@ -63,6 +64,10 @@ export function WorkspaceReview({
   const rememberFilter = useCallback(
     (filter: string) => navigation.rememberFilter(filter),
     [navigation],
+  )
+  const rememberAnchor = useCallback(
+    (anchor: ReviewScrollAnchor | null) => navigation.rememberAnchor(source, anchor),
+    [navigation, source],
   )
   useEffect(() => {
     navigation.rememberSource(source)
@@ -226,11 +231,13 @@ export function WorkspaceReview({
             completeContext={current.completeContext}
             initialPath={source === routeTarget?.source ? routeTarget.path : null}
             initialSelection={navigation.selection(source)}
+            initialAnchor={navigation.anchor(source)}
             initialTree={navigation.tree(source)}
             initialFilter={navigation.filter()}
             onSelectionChange={rememberSelection}
             onTreeChange={rememberTree}
             onFilterChange={rememberFilter}
+            onAnchorChange={rememberAnchor}
           />
         </ReviewLinks>
       )}
