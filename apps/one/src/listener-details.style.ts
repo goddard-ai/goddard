@@ -1,0 +1,42 @@
+import { css } from '../styled-system/css/index.mjs'
+const button = {
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  height: '27px',
+  gap: '5px',
+  borderRadius: '8px',
+  fontSize: '12.5px',
+  color: 'var(--text-secondary)',
+  border: '1px solid var(--hairline)',
+  _hover: { background: 'var(--selected)' },
+  _focusVisible: { outline: '2px solid var(--accent)' },
+} as const
+export default {
+  card: css({ padding: '15px 20px', borderRadius: '16px', background: 'var(--raised)' }),
+  rows: css({ marginTop: '13px' }),
+  row: css({
+    display: 'flex',
+    alignItems: 'center',
+    paddingBlock: '8px',
+    gap: '10px',
+    fontSize: '12.5px',
+    '& > svg': { width: '20px', height: '16px', color: 'var(--text-tertiary)' },
+  }),
+  label: css({ width: '80px', flexShrink: 0, color: 'var(--text-tertiary)' }),
+  value: css({ flex: 1, minWidth: 0, truncate: true, fontFamily: 'monospace' }),
+  button: css({ ...button, paddingInline: '9px' }),
+  toggle: css({ ...button, width: '27px' }),
+  warning: css({
+    display: 'flex',
+    gap: '8px',
+    marginTop: '7px',
+    padding: '8px 10px',
+    borderRadius: '10px',
+    background: 'var(--selected)',
+    color: 'var(--text-secondary)',
+    fontSize: '12.5px',
+    lineHeight: '15px',
+    '& svg': { flexShrink: 0, color: 'var(--warning)' },
+  }),
+}

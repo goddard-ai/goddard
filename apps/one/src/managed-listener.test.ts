@@ -150,3 +150,104 @@ test('an unavailable saved port leaves the local workspace usable once closure i
   expect(listener.state.settings?.enabled).toBe(false)
   expect(listener.state.error).toContain('off')
 })
+
+async function rotationFixture() {
+  const { storage, client, calls } = fixture()
+  const items = new Map<string, string>()
+  const credentials = {
+    get: async (id: string) => items.get(id) ?? null,
+    set: async (id: string, value: string) => {
+      items.set(id, value)
+    },
+    remove: async (id: string) => {
+      items.delete(id)
+    },
+  }
+  const preferences = { ...storage, credentials }
+  const listener = createManagedListener(preferences)
+  await listener.restore(client, defaults)
+  await listener.apply(client, true, '4321', '')
+  return { preferences, client, calls, items, listener }
+}
+
+test('rotation commits a Keychain reference only after acknowledgement and survives a cold start', async () => {
+  const { preferences, client, items, listener } = await rotationFixture()
+  const rotating = listener.regenerate(client, '4433', 'https://example.org')
+  expect(listener.credential(client)).toBeNull()
+  await rotating
+  const replacement = listener.credential(client)!
+  expect(!!replacement && replacement !== defaults.token).toBe(true)
+  expect(preferences.read()!.includes(replacement)).toBe(false)
+  expect(JSON.stringify(listener.state).includes(replacement)).toBe(false)
+  expect(items.size).toBe(1)
+  const restarted = createManagedListener(preferences)
+  await restarted.restore(client, defaults)
+  expect(restarted.credential(client) === replacement).toBe(true)
+  expect(restarted.state.settings?.port).toBe(4433)
+  await restarted.regenerate(client, '4433', '')
+  expect(items.size).toBe(1)
+  expect(restarted.credential(client) !== replacement).toBe(true)
+  await restarted.apply(client, false, '', '')
+  expect(restarted.credential(client)).toBeNull()
+})
+
+test('missing Keychain material keeps the listener off without reverting to an old token', async () => {
+  const { preferences, client, calls, items, listener } = await rotationFixture()
+  await listener.regenerate(client, '4321', '')
+  items.clear()
+  calls.length = 0
+  const restarted = createManagedListener(preferences)
+  await restarted.restore(client, defaults)
+  await restarted.apply(client, true, '4321', '')
+  expect(restarted.credential(client)).toBeNull()
+  expect(restarted.state.settings?.enabled).toBe(false)
+  expect(calls.every((command) => command.exposure === null)).toBe(true)
+})
+
+test('a rejected Keychain write never sends or persists the replacement', async () => {
+  const { preferences, client, calls, items, listener } = await rotationFixture()
+  const before = preferences.read()
+  preferences.credentials.set = async () => {
+    throw new Error('private storage failure')
+  }
+  await listener.regenerate(client, '4433', '')
+  expect(calls.length).toBe(1)
+  expect(items.size).toBe(0)
+  expect(preferences.read()).toBe(before)
+  expect(listener.state.error).not.toContain('private')
+  expect(listener.credential(client) === defaults.token).toBe(true)
+})
+
+test('a failed preference write restores the previous credential and cleans up the staged item', async () => {
+  const { preferences, client, calls, items, listener } = await rotationFixture()
+  preferences.write = () => {
+    throw new Error('unavailable')
+  }
+  await listener.regenerate(client, '4433', '')
+  expect(calls.map((command) => command.exposure?.port)).toEqual([4321, 4433, 4321])
+  expect(items.size).toBe(0)
+  expect(listener.credential(client) === defaults.token).toBe(true)
+  expect(listener.state.uncertain).toBe(false)
+})
+
+test('a reconnect during Keychain staging retires the attempt before changing the daemon', async () => {
+  const { preferences, client, calls, items, listener } = await rotationFixture()
+  let release!: () => void
+  const write = preferences.credentials.set
+  preferences.credentials.set = async (id, value) => {
+    await new Promise<void>((resolve) => {
+      release = resolve
+    })
+    await write(id, value)
+  }
+  const operation = listener.regenerate(client, '4433', '')
+  await Promise.resolve()
+  const replacement = { ...client } as WakuClient
+  const reconnect = listener.restore(replacement, defaults)
+  release()
+  await Promise.all([operation, reconnect])
+  expect(calls.map((command) => command.exposure?.port)).toEqual([4321, 4321])
+  expect(items.size).toBe(0)
+  expect(listener.credential(client)).toBeNull()
+  expect(listener.credential(replacement) === defaults.token).toBe(true)
+})

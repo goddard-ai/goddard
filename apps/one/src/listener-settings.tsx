@@ -1,3 +1,4 @@
+import { ListenerDetails } from './listener-details'
 import type { WakuClient } from '@waku/client'
 import { Input } from 'one/ui'
 import { useSnapshot } from 'onyxia/valtio'
@@ -162,6 +163,15 @@ export function ListenerSettings({
             </div>
           )}
         </section>
+      )}
+      {enabled && client && !pending && !uncertain && (
+        <ListenerDetails
+          listener={listener}
+          client={client}
+          port={savedPort}
+          searching={searching}
+          regenerate={() => void listener.regenerate(client, port, origins)}
+        />
       )}
     </>
   )

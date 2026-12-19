@@ -1,3 +1,4 @@
+import { One } from 'one'
 import { FileManager } from 'one/macos/Foundation'
 import { desktopDirectory } from './desktop-directory.macos'
 import { createManagedListener } from './managed-listener'
@@ -11,9 +12,18 @@ function location() {
 }
 
 // Keep One's listener preferences separate from the original app.json.
-// Authentication continues to use the existing managed daemon credential.
+// New listener tokens live in Keychain. The loopback credential stays unchanged.
 export function createMacManagedListener() {
+  const options = {
+    keychainService: 'Goddard.One.Listener',
+    keychainAccessible: 'whenUnlockedThisDeviceOnly',
+  } as const
   return createManagedListener({
+    credentials: {
+      get: (id) => One.SecureStore.getItem(id, options),
+      set: (id, value) => One.SecureStore.setItem(id, value, options),
+      remove: (id) => One.SecureStore.deleteItem(id, options),
+    },
     read() {
       const { path } = location()
       const files = FileManager.default

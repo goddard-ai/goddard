@@ -3,7 +3,15 @@ import { proxy, readonly } from 'onyxia/valtio'
 import type { ManagedDaemonSettings } from './managed-daemon'
 
 export type ListenerSettings = { enabled: boolean; port: number; allowedOrigins: string[] }
-type Storage = { read(): string | null; write(text: string): void }
+type Storage = {
+  read(): string | null
+  write(text: string): void
+  credentials?: {
+    get(id: string): Promise<string | null>
+    set(id: string, value: string): Promise<void>
+    remove(id: string): Promise<void>
+  }
+}
 
 export function listenerFields(portText: string, originsText: string): ListenerSettings {
   const port = Number(portText)
@@ -33,7 +41,7 @@ export function listenerFields(portText: string, originsText: string): ListenerS
   return { enabled: true, port, allowedOrigins: [...origins] }
 }
 
-function initialSettings(raw: string | null, defaults: ManagedDaemonSettings): ListenerSettings {
+function initialSettings(raw: string | null, defaults: ManagedDaemonSettings) {
   const saved =
     raw === null
       ? {
@@ -49,9 +57,19 @@ function initialSettings(raw: string | null, defaults: ManagedDaemonSettings): L
     saved.allowedOrigins.some((origin: unknown) => typeof origin !== 'string')
   )
     throw new Error('Invalid listener settings.')
+  const credentialId: unknown = saved.credentialId
+  if (
+    credentialId !== undefined &&
+    (typeof credentialId !== 'string' ||
+      !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(credentialId))
+  )
+    throw new Error('Invalid credential reference.')
   return {
-    ...listenerFields(String(saved.port), saved.allowedOrigins.join(',')),
-    enabled: saved.enabled,
+    credentialId,
+    settings: {
+      ...listenerFields(String(saved.port), saved.allowedOrigins.join(',')),
+      enabled: saved.enabled,
+    },
   }
 }
 
@@ -64,13 +82,14 @@ export function createManagedListener(storage: Storage) {
   }>({ settings: null, uncertain: false, pending: false, error: null })
   let client: WakuClient | undefined
   let token = ''
+  let credentialId: string | undefined
   let generation = 0
   let queue = Promise.resolve()
   let settings: ListenerSettings | undefined
   let unsaved = false
   function save(next: ListenerSettings) {
     try {
-      storage.write(JSON.stringify(next))
+      storage.write(JSON.stringify({ ...next, credentialId }))
       unsaved = false
     } catch {
       unsaved = true
@@ -82,11 +101,17 @@ export function createManagedListener(storage: Storage) {
     queue = next.catch(() => {})
     return next
   }
-  async function configure(target: WakuClient, next: ListenerSettings) {
+  async function loadCredential() {
+    if (!credentialId || token) return
+    const stored = await storage.credentials?.get(credentialId)
+    if (!stored?.trim()) throw new Error('Missing listener credential.')
+    token = stored
+  }
+  async function configure(target: WakuClient, next: ListenerSettings, credential = token) {
     const response = await target.request({
       type: 'setDaemonExposure',
       exposure: next.enabled
-        ? { port: next.port, allowedOrigins: next.allowedOrigins, token }
+        ? { port: next.port, allowedOrigins: next.allowedOrigins, token: credential }
         : null,
     })
     if (response.type !== 'exposure' || response.port !== (next.enabled ? next.port : null))
@@ -98,18 +123,25 @@ export function createManagedListener(storage: Storage) {
     state.pending = true
     return run(async () => {
       if (epoch !== generation) return
-      token = defaults.exposure?.token ?? defaults.token
+      if (!credentialId) token = defaults.exposure?.token ?? defaults.token
       try {
         const reconnect = !!settings
         if (!unsaved) state.error = null
         try {
-          settings ??= initialSettings(storage.read(), defaults)
+          if (!settings) {
+            const initial = initialSettings(storage.read(), defaults)
+            credentialId = initial.credentialId
+            if (credentialId) token = ''
+            settings = initial.settings
+          }
         } catch {
           settings = { enabled: false, port: 34123, allowedOrigins: [] }
           state.error = 'Invalid listener preferences. Network access is off.'
         }
         if (settings.enabled || reconnect) {
           try {
+            if (settings.enabled && !token) await loadCredential()
+            if (epoch !== generation) return
             await configure(target, settings)
           } catch (error) {
             if (epoch !== generation) return
@@ -155,6 +187,15 @@ export function createManagedListener(storage: Storage) {
     return run(async () => {
       if (epoch !== generation) return
       try {
+        if (enabled && !token) {
+          try {
+            await loadCredential()
+          } catch {
+            state.error = 'Could not read the listener token from Keychain.'
+            return
+          }
+          if (epoch !== generation) return
+        }
         await configure(target, next)
         // Reconnects wait for the in-flight change and use its result.
         settings = next
@@ -186,6 +227,69 @@ export function createManagedListener(storage: Storage) {
       }
     })
   }
-  return { state: readonly(state), restore, apply }
+  function credential(target: WakuClient) {
+    if (
+      target !== client ||
+      !target.connected ||
+      !settings?.enabled ||
+      state.pending ||
+      state.uncertain
+    )
+      return null
+    return token
+  }
+  function regenerate(target: WakuClient, port: string, origins: string) {
+    const keys = storage.credentials
+    if (!keys || !credential(target) || !settings) return Promise.resolve()
+    let next: ListenerSettings
+    try {
+      next = listenerFields(port, origins)
+    } catch (error) {
+      state.error = (error as Error).message
+      return Promise.resolve()
+    }
+    const previous = settings
+    const epoch = generation
+    const oldId = credentialId
+    state.pending = true
+    state.error = null
+    return run(async () => {
+      let staged: string | undefined
+      let sent = false
+      try {
+        if (epoch !== generation) return
+        const id = crypto.randomUUID()
+        const replacement = crypto.randomUUID()
+        await keys.set(id, replacement)
+        staged = id
+        if (epoch !== generation) return
+        sent = true
+        await configure(target, next, replacement)
+        // Publish the reference only after the daemon accepts the new token.
+        storage.write(JSON.stringify({ ...next, credentialId: id }))
+        staged = undefined
+        credentialId = id
+        token = replacement
+        settings = next
+        state.settings = next
+        unsaved = false
+        if (oldId) await keys.remove(oldId).catch(() => {})
+      } catch {
+        state.error = 'Could not regenerate the daemon token.'
+        if (sent && epoch === generation) {
+          try {
+            await configure(target, previous)
+          } catch {
+            state.uncertain = true
+            state.error = 'Token change could not be confirmed. Turn off network access to retry.'
+          }
+        }
+      } finally {
+        if (staged) await keys.remove(staged).catch(() => {})
+        if (epoch === generation) state.pending = false
+      }
+    })
+  }
+  return { state: readonly(state), restore, apply, credential, regenerate }
 }
 export type ManagedListener = ReturnType<typeof createManagedListener>
