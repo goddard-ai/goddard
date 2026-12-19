@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -99,5 +101,67 @@ func TestCheckpointWriteFencesHistoryAndPreservesTerminalResult(t *testing.T) {
 	}
 	if got, err := LoadTurnCheckpoint(ctx, conn, columns.ID, 1); err != nil || got != nil {
 		t.Fatalf("deleted session checkpoint: %s %v", got, err)
+	}
+	if rows, err := LoadSessionColumns(ctx, conn); err != nil || len(rows) != 0 {
+		t.Fatalf("catalog after late checkpoint: %d rows, %v", len(rows), err)
+	}
+}
+
+func TestCheckpointAfterTurnNumberReuse(t *testing.T) {
+	const removed = "00000000-0000-4000-8000-000000000021"
+	const replacement = "00000000-0000-4000-8000-000000000022"
+	for _, generation := range []uint64{0, 1} {
+		t.Run(fmt.Sprintf("generation-%d", generation), func(t *testing.T) {
+			ctx := context.Background()
+			db, conn, _ := persistedTasks(t, persistedTask)
+			// Model a rewind in SQLite. The checkpoint writer must compare both the
+			// stored generation and the unique turn ID when turn number two is reused.
+			appendTurn := func(id string) {
+				t.Helper()
+				if _, err := conn.ExecContext(ctx, `UPDATE session_details SET data=json_insert(data,'$.turns[#]',
+ json_object('id',?,'turn_count',2,'status','completed','started_at',5,'completed_at',6)) WHERE session_id=?`, id, persistedTask); err != nil {
+					t.Fatal(err)
+				}
+			}
+			appendTurn(removed)
+			var retired string
+			if err := conn.QueryRowContext(ctx, `SELECT json_extract(data,'$.turns[1].id') FROM session_details WHERE session_id=?`, persistedTask).Scan(&retired); err != nil || retired != removed {
+				t.Fatalf("retired turn %q: %v", retired, err)
+			}
+			if _, err := conn.ExecContext(ctx, `UPDATE session_details SET data=json_set(json_remove(data,'$.turns[1]'),'$.history_generation',?) WHERE session_id=?`, generation, persistedTask); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := conn.ExecContext(ctx, `UPDATE sessions SET history_generation=? WHERE id=?`, generation, persistedTask); err != nil {
+				t.Fatal(err)
+			}
+			appendTurn(replacement)
+			late := json.RawMessage(`{"turn_count":2,"git_ref":"refs/waku/removed-turn-snapshot","status":"ready","files":[],"created_at":7}`)
+			if _, err := SaveTurnCheckpoint(ctx, conn, persistedTask, 2, TurnCheckpointIdentity{TurnID: retired}, late); !errors.Is(err, ErrObsoleteCheckpoint) {
+				t.Fatalf("retired checkpoint: %v", err)
+			}
+			row, err := persistedCatalog(t, db).Hydrate(ctx, persistedTask)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := saveUint(row, "history_generation")
+			if err != nil || got != generation {
+				t.Fatalf("generation %d: %v", got, err)
+			}
+			var turns []struct {
+				ID         string
+				Checkpoint *json.RawMessage
+			}
+			if err := json.Unmarshal(row["turns"], &turns); err != nil || len(turns) != 2 || turns[1].ID != replacement || turns[1].Checkpoint != nil {
+				t.Fatalf("replacement turn %+v: %v", turns, err)
+			}
+			current := TurnCheckpointIdentity{TurnID: replacement, HistoryGeneration: generation}
+			fresh := json.RawMessage(`{"turn_count":2,"git_ref":"refs/waku/replacement-turn-snapshot","status":"ready","files":[],"created_at":8}`)
+			result, err := SaveTurnCheckpoint(ctx, conn, persistedTask, 2, current, fresh)
+			gotCheckpoint, ok := decodeCheckpoint(result)
+			wantCheckpoint, valid := decodeCheckpoint(fresh)
+			if err != nil || !ok || !valid || !reflect.DeepEqual(gotCheckpoint, wantCheckpoint) {
+				t.Fatalf("fresh checkpoint %s: %v", result, err)
+			}
+		})
 	}
 }
