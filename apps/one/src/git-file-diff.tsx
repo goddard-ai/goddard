@@ -29,12 +29,10 @@ export function GitFileDiff({
   patch,
   completeContext,
   change,
-  fill,
 }: {
   path: string
   patch: string
   completeContext: boolean
-  fill?: boolean
   change?: ReviewChange
 }) {
   const [showRaw, setShowRaw] = useState(false)
@@ -61,6 +59,52 @@ export function GitFileDiff({
         : current,
     )
   }
+  return (
+    <div className={styles.panel}>
+      <div className={styles.header}>
+        <FileTypeIcon name={path.split('/').at(-1) ?? path} />
+        <span className={styles.path}>{path}</span>
+        {change?.additions != null && (
+          <span className={styles.additions} aria-label={`${change.additions} additions`}>
+            +{change.additions}
+          </span>
+        )}
+        {change?.deletions != null && (
+          <span className={styles.deletions} aria-label={`${change.deletions} deletions`}>
+            −{change.deletions}
+          </span>
+        )}
+      </div>
+      <button type="button" onClick={() => setShowRaw((value) => !value)}>
+        {showRaw ? 'Show formatted diff' : 'Show full diff'}
+      </button>
+      {showRaw || (current && !current.lines.length) ? (
+        <pre className={styles.raw}>{patch}</pre>
+      ) : !current ? (
+        <p role="status">Loading diff…</p>
+      ) : (
+        <div className={styles.list} aria-label={`Changes in ${path}`}>
+          <VirtualList
+            key={path}
+            style={styles.virtualList}
+            items={current.rows}
+            itemKey={(row) => row.key}
+            estimatedRowHeight={18}
+            renderItem={(row) => <DiffRow row={row} expand={expand} />}
+          />
+        </div>
+      )}
+    </div>
+  )
+}
+
+export function DiffRow({
+  row,
+  expand,
+}: {
+  row: ReviewRow
+  expand: (gap: ReviewGap, direction: ExpansionDirection) => void
+}) {
   function gapControl(gap: ReviewGap, direction: ExpansionDirection) {
     const title =
       direction === 'start'
@@ -99,94 +143,56 @@ export function GitFileDiff({
       </GapButton>
     )
   }
-  return (
-    <div className={styles.panel} data-fill={fill ? 'true' : undefined}>
-      <div className={styles.header}>
-        <FileTypeIcon name={path.split('/').at(-1) ?? path} />
-        <span className={styles.path}>{path}</span>
-        {change?.additions != null && (
-          <span className={styles.additions} aria-label={`${change.additions} additions`}>
-            +{change.additions}
+  if (row.kind === 'gap') {
+    const count = row.missing ?? row.end - row.start
+    const directions: ExpansionDirection[] =
+      row.position === 'leading'
+        ? ['end']
+        : row.position === 'trailing'
+          ? ['start']
+          : count > 100
+            ? ['start', 'end']
+            : ['both']
+    return (
+      <div className={styles.gap}>
+        <div className={styles.gapControls}>
+          {!row.missing &&
+            directions.map((direction) => (
+              <span key={direction}>{gapControl(row, direction)}</span>
+            ))}
+        </div>
+        {row.missing ? (
+          <span className={styles.gapUnavailable}>
+            {count} unmodified {count === 1 ? 'line' : 'lines'} unavailable
           </span>
-        )}
-        {change?.deletions != null && (
-          <span className={styles.deletions} aria-label={`${change.deletions} deletions`}>
-            −{change.deletions}
-          </span>
+        ) : (
+          <GapLabel type="button" onClick={() => expand(row, 'all')}>
+            {count} unmodified {count === 1 ? 'line' : 'lines'}
+          </GapLabel>
         )}
       </div>
-      <button type="button" onClick={() => setShowRaw((value) => !value)}>
-        {showRaw ? 'Show formatted diff' : 'Show full diff'}
-      </button>
-      {showRaw || (current && !current.lines.length) ? (
-        <pre className={styles.raw}>{patch}</pre>
-      ) : !current ? (
-        <p role="status">Loading diff…</p>
-      ) : (
-        <div className={styles.list} aria-label={`Changes in ${path}`}>
-          <VirtualList
-            key={path}
-            style={styles.virtualList}
-            items={current.rows}
-            itemKey={(row) => row.key}
-            estimatedRowHeight={18}
-            renderItem={(row) => {
-              if (row.kind === 'gap') {
-                const count = row.missing ?? row.end - row.start
-                const directions: ExpansionDirection[] =
-                  row.position === 'leading'
-                    ? ['end']
-                    : row.position === 'trailing'
-                      ? ['start']
-                      : count > 100
-                        ? ['start', 'end']
-                        : ['both']
-                return (
-                  <div className={styles.gap}>
-                    <div className={styles.gapControls}>
-                      {!row.missing &&
-                        directions.map((direction) => (
-                          <span key={direction}>{gapControl(row, direction)}</span>
-                        ))}
-                    </div>
-                    {row.missing ? (
-                      <span className={styles.gapUnavailable}>
-                        {count} unmodified {count === 1 ? 'line' : 'lines'} unavailable
-                      </span>
-                    ) : (
-                      <GapLabel type="button" onClick={() => expand(row, 'all')}>
-                        {count} unmodified {count === 1 ? 'line' : 'lines'}
-                      </GapLabel>
-                    )}
-                  </div>
-                )
-              }
-              const line = row.line
-              return (
-                <div
-                  className={`${styles.row} ${line.kind === 'add' ? styles.added : line.kind === 'remove' ? styles.removed : ''}`}
-                >
-                  <span className={styles.gutter} aria-hidden="true">
-                    {line.newLine ?? line.oldLine ?? ''}
-                  </span>
-                  <span
-                    className={styles.text}
-                    aria-label={
-                      line.kind === 'add'
-                        ? `Added: ${line.text}`
-                        : line.kind === 'remove'
-                          ? `Removed: ${line.text}`
-                          : undefined
-                    }
-                  >
-                    {line.text}
-                  </span>
-                </div>
-              )
-            }}
-          />
-        </div>
-      )}
+    )
+  }
+  const line = row.line
+  return (
+    <div
+      className={`${styles.row} ${line.kind === 'add' ? styles.added : line.kind === 'remove' ? styles.removed : ''}`}
+    >
+      <span className={styles.gutter} aria-hidden="true">
+        {line.newLine ?? line.oldLine ?? ''}
+      </span>
+      <span
+        className={styles.text}
+        aria-label={
+          line.kind === 'add'
+            ? `Added: ${line.text}`
+            : line.kind === 'remove'
+              ? `Removed: ${line.text}`
+              : undefined
+        }
+      >
+        {line.text}
+      </span>
     </div>
   )
 }

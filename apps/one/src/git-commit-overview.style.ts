@@ -1,5 +1,16 @@
 import { css } from '../styled-system/css/index.mjs'
 export default {
+  toggleAll: css({
+    flexShrink: 0,
+    padding: '4px 8px',
+    borderRadius: '5px',
+    fontSize: '11.5px',
+    color: 'var(--text-secondary)',
+    background: 'transparent',
+    border: 0,
+    _hover: { background: 'var(--selected)' },
+    _focusVisible: { outline: '2px solid var(--accent)' },
+  }),
   tooltip: css({
     maxWidth: '320px',
     padding: '6px 9px',

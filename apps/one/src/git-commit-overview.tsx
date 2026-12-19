@@ -13,7 +13,8 @@ import {
 import { createButton } from 'onyxia/pandacss'
 import { commitView, commitBody, type CommitView } from './git-commit-overview-state'
 import { readCommitReview, splitReviewPatch } from './workspace-review-data'
-import { GitFileDiff } from './git-file-diff'
+import { CommitFiles } from './git-commit-files'
+import { prepareCommitFiles } from './git-commit-stack'
 import styles from './git-commit-overview.style'
 import home from './desktop-home.style'
 
@@ -56,6 +57,7 @@ function commitText(text: string, base: string | null) {
     ),
   )
 }
+const ToggleAll = createButton(() => styles.toggleAll)
 const Close = createButton(() => styles.close)
 const Context = createContext<{
   view: CommitView | null
@@ -77,7 +79,9 @@ export function CommitOverviewProvider({ children }: { children: ReactNode }) {
       try {
         const data = await readCommitReview(request.client, request.cwd, request.commit.sha)
         if (!active) return
-        const files = await splitReviewPatch(data.patch, () => active)
+        const patches = await splitReviewPatch(data.patch, () => active)
+        if (!active || !patches) return
+        const files = await prepareCommitFiles(patches, data.completeContext, () => active)
         if (active && files)
           dispatch({ type: 'loaded', request, files, completeContext: data.completeContext })
       } catch (cause) {
@@ -104,7 +108,6 @@ export function TaskOrCommit({ children }: { children: ReactNode }) {
   }, [view?.request])
   const base = view?.request.githubBase ?? null
   const commit = view?.request.commit
-  const file = view?.files?.[view.selected]
   function close() {
     if (!view) return
     dispatch({ type: 'close', request: view.request })
@@ -135,6 +138,16 @@ export function TaskOrCommit({ children }: { children: ReactNode }) {
           <header className={styles.header}>
             <span className={styles.sha}>{commit.sha.slice(0, 8)}</span>
             <span className={styles.subject}>{commitText(commit.subject, base)}</span>
+            {view.files && view.files.length > 0 && (
+              <ToggleAll
+                type="button"
+                onClick={() => dispatch({ type: 'toggle', request: view.request })}
+              >
+                {view.collapsed.size === view.files.length
+                  ? 'Expand all files'
+                  : 'Collapse all files'}
+              </ToggleAll>
+            )}
             {base && (
               <GitHubLink
                 className={styles.close}
@@ -170,21 +183,14 @@ export function TaskOrCommit({ children }: { children: ReactNode }) {
             <p role="status" className={styles.status}>
               Loading diff…
             </p>
-          ) : !file ? (
+          ) : !view.files.length ? (
             <p className={styles.status}>No changes.</p>
           ) : (
             <>
               {!view.completeContext && (
                 <p className={styles.status}>Some unchanged context is unavailable.</p>
               )}
-              <GitFileDiff
-                key={JSON.stringify([commit.sha, file.label])}
-                path={file.label}
-                patch={file.patch}
-                change={file.change}
-                completeContext={view.completeContext}
-                fill
-              />
+              <CommitFiles view={view} files={view.files} dispatch={dispatch} />
             </>
           )}
         </section>

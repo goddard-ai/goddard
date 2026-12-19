@@ -1,3 +1,4 @@
+import { commitStack, prepareCommitFiles } from './git-commit-stack'
 import { expect, test } from 'bun:test'
 import { commitView, commitBody, type CommitRequest } from './git-commit-overview-state'
 
@@ -21,8 +22,8 @@ function request(): CommitRequest {
   }
 }
 const files = [
-  { label: 'first', patch: 'a' },
-  { label: 'second', patch: 'b' },
+  { lines: [], rows: [], label: 'first', patch: 'a' },
+  { lines: [], rows: [], label: 'second', patch: 'b' },
 ]
 test('another host or a reopened commit owns a fresh request even for the same SHA', () => {
   const old = request()
@@ -66,4 +67,62 @@ test('file selection stays within the active commit and resets on switch', () =>
 })
 test('commit body folds wrapped lines and retains paragraphs', () => {
   expect(commitBody('first\r\nline\r\n\r\nnext\n')).toBe('first line\n\nnext')
+})
+
+test('jumping twice to the same collapsed file keeps it closed and requests two scrolls', () => {
+  const owner = request()
+  const send = (type: 'toggle' | 'select', index: number) => ({ type, request: owner, index })
+  const loaded = commitView(commitView(null, { type: 'open', request: owner }), {
+    type: 'loaded',
+    request: owner,
+    files,
+    completeContext: true,
+  })
+  const partial = commitView(loaded, send('toggle', 1))
+  const jump = commitView(commitView(partial, send('select', 1)), send('select', 1))
+  expect(jump?.jump).toBe(2)
+  expect(jump?.collapsed).toEqual(new Set([1]))
+  const all = commitView(jump, { type: 'toggle', request: owner })
+  expect(all?.collapsed).toEqual(new Set([0, 1]))
+  expect(commitView(all, { type: 'toggle', request: owner })?.collapsed.size).toBe(0)
+  expect(commitView(all, { type: 'toggle', request: request() })).toBe(all)
+})
+
+test('stack indexes visible headers and preserves expanded context across collapse', async () => {
+  const owner = request()
+  const patch = '@@ -1,21 +1,21 @@\n' + ' context\n'.repeat(20) + '-before\n+after\n'
+  const prepared = await prepareCommitFiles(
+    [
+      { label: 'a', patch },
+      { label: 'b', patch },
+      { label: 'c', patch: 'Binary files differ' },
+    ],
+    true,
+    () => true,
+  )
+  const loaded = commitView(commitView(null, { type: 'open', request: owner }), {
+    type: 'loaded',
+    request: owner,
+    files: prepared!,
+    completeContext: true,
+  })
+  const gap = prepared![0]!.rows.find((row) => row.kind === 'gap')!
+  const expanded = commitView(loaded, {
+    type: 'expand',
+    request: owner,
+    index: 0,
+    key: gap.key,
+    direction: 'all',
+  })!
+  expect(expanded.files![0]!.rows.length).toBeGreaterThan(prepared![0]!.rows.length)
+  expect(expanded.files![1]).toBe(prepared![1])
+  const closed = commitView(expanded, { type: 'toggle', request: owner, index: 0 })!
+  const stack = commitStack(closed.files!, closed.collapsed)
+  expect(stack.headers).toEqual([0, 1, 2 + prepared![1]!.rows.length])
+  expect(stack.items.at(-1)?.row).toBe('raw')
+  const reopened = commitView(closed, { type: 'toggle', request: owner, index: 0 })!
+  const visible = commitStack(reopened.files!, reopened.collapsed)
+  expect(visible.headers[1]).toBe(1 + expanded.files![0]!.rows.length)
+  expect(new Set(visible.items.map((item) => item.key)).size).toBe(visible.items.length)
+  expect(await prepareCommitFiles(files, true, () => false)).toBeNull()
 })

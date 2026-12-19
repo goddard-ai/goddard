@@ -6,7 +6,6 @@ export default {
     flexDirection: 'column',
     minHeight: 0,
     height: '400px',
-    '&[data-fill=true]': { flex: 1, height: 'auto' },
   }),
   header: css({
     display: 'flex',
