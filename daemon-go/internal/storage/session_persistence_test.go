@@ -24,7 +24,20 @@ func persistedCatalog(t *testing.T, db *sql.DB) *LiveSessions {
 	return live
 }
 
+func taskColumns(id string) SessionColumns {
+	return SessionColumns{ID: id, ProjectID: "00000000-0000-4000-8000-000000000009", Title: "New task", Provider: "codex", Status: "idle", CreatedAt: 1, UpdatedAt: 4}
+}
+
 func persistedTasks(t *testing.T, ids ...string) (*sql.DB, *sql.Conn, *LiveSessions) {
+	t.Helper()
+	rows := make([]SessionColumns, len(ids))
+	for i, id := range ids {
+		rows[i] = taskColumns(id)
+	}
+	return persistedRows(t, rows...)
+}
+
+func persistedRows(t *testing.T, rows ...SessionColumns) (*sql.DB, *sql.Conn, *LiveSessions) {
 	t.Helper()
 	ctx := context.Background()
 	db, conn := sqliteConn(t, filepath.Join(t.TempDir(), "app.db"))
@@ -33,8 +46,7 @@ func persistedTasks(t *testing.T, ids ...string) (*sql.DB, *sql.Conn, *LiveSessi
 	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		t.Fatal(err)
 	}
-	for i, id := range ids {
-		columns := SessionColumns{ID: id, ProjectID: "00000000-0000-4000-8000-000000000009", Title: "New task", Provider: "codex", Status: "idle", CreatedAt: 1, UpdatedAt: 4}
+	for i, columns := range rows {
 		row, err := ProjectSession(columns)
 		if err != nil {
 			t.Fatal(err)
@@ -206,5 +218,143 @@ func TestPersistedFlushLeavesCleanPeerUntouched(t *testing.T) {
 	var content string
 	if err := conn.QueryRowContext(ctx, "SELECT content FROM messages WHERE session_id=? AND position=2", persistedTask).Scan(&content); err != nil || content != "Second" {
 		t.Fatalf("saved message %q: %v", content, err)
+	}
+}
+
+func TestPersistedListSideChatAndOrdering(t *testing.T) {
+	parent, child := taskColumns(persistedTask), taskColumns(persistedPeer)
+	child.SideChatOf = &parent.ID
+	child.Title = "Newer"
+	child.UpdatedAt = parent.UpdatedAt + 100
+	_, conn, live := persistedRows(t, parent, child)
+	for _, item := range []struct{ id, link string }{{persistedTask, ""}, {persistedPeer, persistedTask}} {
+		row, err := live.Get(item.id)
+		if err != nil || row == nil || sessionDetailLoaded(row) || metadataString(row, "side_chat_of") != item.link {
+			t.Fatalf("session %s parent %s: %v", item.id, row["side_chat_of"], err)
+		}
+	}
+	// Match the Rust store's direct query, independent of the catalog's own sort.
+	rows, err := conn.QueryContext(context.Background(), "SELECT title FROM sessions ORDER BY updated_at DESC")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var titles []string
+	for rows.Next() {
+		var title string
+		if err := rows.Scan(&title); err != nil {
+			t.Fatal(err)
+		}
+		titles = append(titles, title)
+	}
+	if rows.Err() != nil || len(titles) != 2 || titles[0] != child.Title || titles[1] != parent.Title {
+		t.Fatalf("titles %v: %v", titles, rows.Err())
+	}
+}
+
+func TestPersistedCursorBeforeAndAfterHydration(t *testing.T) {
+	cols := taskColumns(persistedTask)
+	want := runtimeCursor{RuntimeID: persistedTask, Epoch: persistedPeer, Sequence: 7}
+	raw, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cursor := string(raw)
+	cols.RuntimeEventCursor = &cursor
+	_, _, live := persistedRows(t, cols)
+	row, err := live.Get(persistedTask)
+	for _, loaded := range []bool{false, true} {
+		if loaded {
+			row, err = live.Hydrate(context.Background(), persistedTask)
+		}
+		if err != nil || sessionDetailLoaded(row) != loaded {
+			t.Fatalf("loaded=%t: %v", loaded, err)
+		}
+		var got runtimeCursor
+		if err := json.Unmarshal(row["runtime_event_cursor"], &got); err != nil || got != want {
+			t.Fatalf("loaded=%t cursor %+v: %v", loaded, got, err)
+		}
+	}
+}
+
+func TestPersistedColdSaveKeepsHistory(t *testing.T) {
+	db, _, live := persistedTasks(t, persistedTask)
+	ctx := context.Background()
+	before, cols, err := live.BeginColdSessionUpdate(ctx, persistedTask)
+	if err != nil || before == nil || sessionDetailLoaded(before) {
+		t.Fatalf("expected list row: %v", err)
+	}
+	if err := live.ApplySessionUpdates(ctx, []LiveSessionChange{{Expected: before, Candidate: cloneSession(before), Columns: cols}}); err != nil {
+		t.Fatal(err)
+	}
+	row, err := persistedCatalog(t, db).Hydrate(ctx, persistedTask)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var turns []json.RawMessage
+	if err := json.Unmarshal(row["turns"], &turns); err != nil || len(turns) != 1 {
+		t.Fatalf("turns %d: %v", len(turns), err)
+	}
+	var messages []struct{ Content string }
+	if err := json.Unmarshal(row["messages"], &messages); err != nil || len(messages) != 2 || messages[0].Content != "First" {
+		t.Fatalf("messages %+v: %v", messages, err)
+	}
+}
+
+func TestPersistedQueueDropsDeliveredID(t *testing.T) {
+	db, conn, _ := persistedTasks(t, persistedTask)
+	ctx := context.Background()
+	// Recreate the stale queue on disk so the writer cannot deduplicate it first.
+	const queue = `[{"id":"00000000-0000-4000-8000-000000000011","content":"First","created_at":1},{"id":"00000000-0000-4000-8000-000000000014","content":"still waiting","created_at":5}]`
+	if _, err := conn.ExecContext(ctx, "UPDATE session_details SET data=json_set(data,'$.queued_messages',json(?)) WHERE session_id=?", queue, persistedTask); err != nil {
+		t.Fatal(err)
+	}
+	row, err := persistedCatalog(t, db).Hydrate(ctx, persistedTask)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []struct {
+		ID, Content string
+		CreatedAt   int `json:"created_at"`
+	}
+	if err := json.Unmarshal(row["queued_messages"], &got); err != nil || len(got) != 1 || got[0].ID != "00000000-0000-4000-8000-000000000014" || got[0].Content != "still waiting" || got[0].CreatedAt != 5 {
+		t.Fatalf("queue %+v: %v", got, err)
+	}
+}
+
+func TestPersistedLegacySessionWithoutTranscriptBlocks(t *testing.T) {
+	cols := taskColumns(persistedTask)
+	cols.Provider = "grok"
+	db, conn, _ := persistedRows(t, cols)
+	ctx := context.Background()
+	if _, err := conn.ExecContext(ctx, "UPDATE session_details SET data=json_remove(data,'$.transcript_blocks') WHERE session_id=?", persistedTask); err != nil {
+		t.Fatal(err)
+	}
+	row, err := persistedCatalog(t, db).Hydrate(ctx, persistedTask)
+	if err != nil || !sessionDetailLoaded(row) || metadataString(row, "provider") != "grok" || string(row["transcript_blocks"]) != "[]" {
+		t.Fatalf("provider %s, blocks %s: %v", row["provider"], row["transcript_blocks"], err)
+	}
+}
+
+func TestPersistedDeletionKeepsOtherSession(t *testing.T) {
+	db, conn, live := persistedTasks(t, persistedTask, persistedPeer)
+	ctx := context.Background()
+	plan, err := live.BeginSessionRemoval(ctx, persistedPeer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := live.CommitSessionRemoval(ctx, plan); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := LoadSessionColumns(ctx, conn)
+	if err != nil || len(rows) != 1 || rows[0].ID != persistedTask {
+		t.Fatalf("remaining rows %+v: %v", rows, err)
+	}
+	restored := persistedCatalog(t, db)
+	if row, err := restored.Get(persistedPeer); err != nil || row != nil {
+		t.Fatalf("removed session still present: %v", err)
+	}
+	if row, err := restored.Get(persistedTask); err != nil || row == nil {
+		t.Fatalf("missing survivor: %v", err)
 	}
 }
