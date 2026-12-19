@@ -1,0 +1,1 @@
+- Turn on **Keep Codex running during daemon restarts** in Settings → Experiments to keep supported local Codex tasks running when Goddard restarts its daemon. The setting is off by default.

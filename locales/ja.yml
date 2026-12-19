@@ -3147,6 +3147,8 @@ experiments.voice_briefing_sleep_range: "開始 {start} · 終了 {end}"
 experiments.voice_briefing_dnd_caption: 現地時刻で15分刻み。自動ブリーフィングは時間帯が終わるまで待機し、手動再生は可能です。開始と終了が同じ場合は無効になります。
 experiments.voice_scratchpad_title: VoicePad
 experiments.voice_scratchpad_description: 送信ボタンの横にある VP ボタンで音声メモ帳を開き、マイクの音声をメッセージに文字起こしします——Enter で送信、Esc で破棄します。「推論プロバイダー」にある Vercel AI Gateway の認証情報を使用します。
+experiments.stable_runtime_title: デーモンの再起動中も Codex を実行
+experiments.stable_runtime_description: 新しいローカルの Codex タスクを別のプロセスで起動します。Computer Use、MCP、仮想マシン、または未対応の設定を使うタスクは従来どおり動作します。オフにしても既存のタスクは停止しません。
 experiments.wireframes_title: ワイヤーフレーム
 experiments.wireframes_description: タスクのエージェントや計画セッションが作成した低忠実度の画面ワイヤーフレームを、右パネルでテーマ付き UI としてプレビューします。オフにするとプレビューは非表示になりますが、ファイルは削除されません。
 daemon.restart: デーモンを再起動

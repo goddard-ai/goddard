@@ -1993,6 +1993,7 @@ impl Backend for WakuBackend {
                 #[cfg(not(test))]
                 let test_root = None;
                 let serialized = if !stable_sessions.is_empty()
+                    || self.settings.stable_runtime_experiment_enabled()
                     || crate::stable_runtime::configured(test_root)
                 {
                     Some(state)

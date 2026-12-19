@@ -660,6 +660,19 @@ fn resolve_attachment<'a>(
     Ok(Some(inv))
 }
 
+pub(crate) fn existing_default_root(data_dir: &Path, owner: &StableLinkRow) -> Option<PathBuf> {
+    let root = super::default_root(data_dir);
+    let endpoint = waku_runtime::ipc::Endpoint::load(&root).ok()?;
+    (endpoint.namespace == owner.namespace && endpoint.instance == owner.runtime_instance)
+        .then_some(root)
+}
+
+/// The settings toggle only selects launches the host can represent.
+/// Explicit environment opt-ins still report unsupported options as errors.
+pub(crate) fn eligible_codex_launch(options: &DriverStartOptions) -> bool {
+    !options.ephemeral && launch_payload(ProviderKind::Codex, options, None).is_ok()
+}
+
 /// Match the strict, independently versioned adapter schemas. Unsupported
 /// product options fail before admission instead of silently losing policy.
 /// A provisioned [`AgentIngress`] rides the launch verbatim: the adapter
@@ -687,11 +700,12 @@ fn launch_payload(
         "stable runtime MCP routing is not qualified"
     );
     anyhow::ensure!(
-        options
-            .subagents
-            .as_ref()
-            .is_none_or(|spec| spec.agents.is_empty())
-            && options.agent_preset.is_none(),
+        options.agent_preset.is_none()
+            && (provider == ProviderKind::Codex
+                || options
+                    .subagents
+                    .as_ref()
+                    .is_none_or(|spec| spec.agents.is_empty())),
         "stable runtime provider presets are not supported"
     );
     anyhow::ensure!(
@@ -710,16 +724,27 @@ fn launch_payload(
             };
             let mut payload = json!({"binary": options.binary, "cwd": options.cwd,
                 "approvalPolicy": approval, "sandbox": sandbox});
+            let mut instructions = Vec::new();
             if let Some(prepared) = agent {
                 payload["agent"] = serde_json::to_value(&prepared.ingress)?;
-                // `thread/start`'s developer instructions are this
-                // provider's announcement channel for the CLI surface.
                 if let Some(env) = &options.agent {
-                    payload["developerInstructions"] = json!(crate::agent::surface_instruction(
+                    instructions.push(crate::agent::surface_instruction(
                         "goddard-agent",
-                        &env.scope()
+                        &env.scope(),
                     ));
                 }
+            }
+            // Codex uses advisory developer instructions for subagents,
+            // just as it does in the in-process driver.
+            if let Some(hint) = options
+                .subagents
+                .as_ref()
+                .and_then(crate::subagents::codex_hint)
+            {
+                instructions.push(hint);
+            }
+            if !instructions.is_empty() {
+                payload["developerInstructions"] = json!(instructions.join("\n\n"));
             }
             Ok(payload)
         }
@@ -3062,8 +3087,16 @@ mod tests {
     }
 
     fn daemon_test_rig() -> (RuntimeServer, FakeFactory, Arc<WakuBackend>, Uuid, PathBuf) {
-        let runtime_root = temp_root("runtime");
+        daemon_test_rig_with_root(Some(temp_root("runtime")))
+    }
+
+    fn daemon_test_rig_with_root(
+        test_root: Option<PathBuf>,
+    ) -> (RuntimeServer, FakeFactory, Arc<WakuBackend>, Uuid, PathBuf) {
         let backend_root = temp_root("backend");
+        let runtime_root = test_root
+            .clone()
+            .unwrap_or_else(|| crate::stable_runtime::default_root(&backend_root));
         let factory = FakeFactory::new();
         let mut registry = AdapterRegistry::new();
         registry.register(
@@ -3110,10 +3143,76 @@ mod tests {
         }
         let (mut backend, session_id) = crate::daemon::tests::surface_test_backend(&backend_root);
         backend.set_daemon_address("http://127.0.0.1:1".into());
-        backend.stable_test_root = Some(runtime_root.clone());
+        backend.stable_test_root = test_root;
         let backend = Arc::new(backend);
         backend.install_weak_self();
         (server, factory, backend, session_id, backend_root)
+    }
+
+    #[test]
+    fn stable_experiment_toggles_new_admissions_without_stranding_the_owner() {
+        let (_server, factory, backend, task, root) = daemon_test_rig_with_root(None);
+        let events = crate::EventSink::detached();
+        let settings_path = root.join("settings.json");
+        let read = || {
+            crate::DaemonSettingsStore::open(settings_path.clone())
+                .unwrap()
+                .get()
+        };
+        assert!(!read().stable_runtime_experiment_enabled);
+        let toggle = |enabled| {
+            let mut settings = read();
+            settings.stable_runtime_experiment_enabled = enabled;
+            settings.subagents_enabled = true;
+            backend
+                .handle(
+                    Request {
+                        request_id: Uuid::new_v4(),
+                        session_id: Uuid::nil(),
+                        runtime_id: Uuid::nil(),
+                        command: Command::UpdateSettings { settings },
+                    },
+                    events.clone(),
+                    None,
+                )
+                .unwrap();
+            assert_eq!(read().stable_runtime_experiment_enabled, enabled);
+        };
+        toggle(true);
+        let (attempt, handle) = backend.ensure_agent_runtime(task, &events).unwrap();
+        let adapter = factory
+            .for_session(attempt)
+            .expect("settings select the host");
+        assert!(
+            adapter.launch()["developerInstructions"]
+                .as_str()
+                .unwrap()
+                .contains("spawn_agent")
+        );
+        toggle(false);
+        drop(handle);
+        drop(backend);
+
+        let next = WakuBackend::new(
+            crate::DaemonSettingsStore::open(settings_path).unwrap(),
+            StateStore::daemon(root.join("app.db")),
+        )
+        .unwrap();
+        next.set_daemon_address("http://127.0.0.1:1".into());
+        let next = Arc::new(next);
+        next.install_weak_self();
+        let (_, handle) = next.ensure_agent_runtime(task, &events).unwrap();
+        handle.prompt("still connected".into());
+        wait_until(|| adapter.dispatched().len() == 1);
+        assert_eq!(factory.adapters().len(), 1);
+        assert_eq!(
+            next.task_store()
+                .stable_link(task)
+                .unwrap()
+                .unwrap()
+                .runtime_session_id,
+            attempt
+        );
     }
 
     #[test]

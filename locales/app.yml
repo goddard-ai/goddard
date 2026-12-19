@@ -1256,6 +1256,10 @@ experiments.sandbox_title:
   en: Sandbox VM
 experiments.sandbox_description:
   en: Reveal the environment choice in the composer's access menu — run a task on this Mac or in an isolated Linux VM — and the Sandboxed badge on the session header. Applies to sessions started after turning it on.
+experiments.stable_runtime_title:
+  en: Keep Codex running during daemon restarts
+experiments.stable_runtime_description:
+  en: Start new local Codex tasks in a separate process. Tasks using Computer Use, MCP, a VM or unsupported settings keep their usual behavior. Turning this off leaves existing tasks running.
 experiments.wireframes_title:
   en: Wireframes
 experiments.wireframes_description:

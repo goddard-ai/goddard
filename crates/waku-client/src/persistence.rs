@@ -2924,6 +2924,9 @@ pub struct PersistedState {
     /// and preview surfaces.
     #[serde(default = "default_experiment_enabled")]
     pub wireframes_experiment_enabled: bool,
+    /// Daemon-owned. Enabling this only changes new, compatible launches.
+    #[serde(default)]
+    pub stable_runtime_experiment_enabled: bool,
     /// Connected integrations. Daemon-owned; mirrored in memory so a client
     /// `UpdateSettings` round-trips them instead of wiping the list. Writes
     /// go through the integration commands.
@@ -3260,6 +3263,7 @@ impl PersistedState {
             sandbox_experiment_enabled: default_experiment_enabled(),
             sandbox_default_enabled: false,
             wireframes_experiment_enabled: default_experiment_enabled(),
+            stable_runtime_experiment_enabled: false,
             runtime_idle_timeout_secs: None,
             agent_memory_limit_mb: None,
             daemon_settings_extra: BTreeMap::new(),
@@ -3641,6 +3645,7 @@ impl PersistedState {
             sandbox_experiment_enabled: self.sandbox_experiment_enabled,
             sandbox_default_enabled: self.sandbox_default_enabled,
             wireframes_experiment_enabled: self.wireframes_experiment_enabled,
+            stable_runtime_experiment_enabled: self.stable_runtime_experiment_enabled,
             runtime_idle_timeout_secs: self.runtime_idle_timeout_secs,
             agent_memory_limit_mb: self.agent_memory_limit_mb,
             extra: self.daemon_settings_extra.clone(),
@@ -3682,6 +3687,7 @@ impl PersistedState {
         self.sandbox_experiment_enabled = settings.sandbox_experiment_enabled;
         self.sandbox_default_enabled = settings.sandbox_default_enabled;
         self.wireframes_experiment_enabled = settings.wireframes_experiment_enabled;
+        self.stable_runtime_experiment_enabled = settings.stable_runtime_experiment_enabled;
         self.runtime_idle_timeout_secs = settings.runtime_idle_timeout_secs;
         self.agent_memory_limit_mb = settings.agent_memory_limit_mb;
         self.daemon_settings_extra = settings.extra;
@@ -7582,6 +7588,18 @@ mod tests {
         // A provider with no hosted environment falls back to the host.
         let session = state.new_session(Uuid::new_v4(), ProviderKind::Pi);
         assert_eq!(session.environment(), SessionEnvironment::Local);
+    }
+
+    #[test]
+    fn stable_runtime_experiment_is_opt_in_and_round_trips_through_daemon_settings() {
+        let mut state = PersistedState::empty();
+        assert!(!state.stable_runtime_experiment_enabled);
+        state.stable_runtime_experiment_enabled = true;
+        let mut mirror = PersistedState::empty();
+        mirror.apply_daemon_settings(state.daemon_settings());
+        assert!(mirror.stable_runtime_experiment_enabled);
+        mirror.apply_daemon_settings(serde_json::from_str("{}").unwrap());
+        assert!(!mirror.stable_runtime_experiment_enabled);
     }
 
     #[test]

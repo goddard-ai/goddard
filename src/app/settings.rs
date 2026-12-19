@@ -474,6 +474,8 @@ pub(super) const SETTINGS_SEARCH_TITLES: &[(SettingsPage, &[&str])] = &[
         SettingsPage::Experiments,
         &[
             "experiments.subagents_title",
+            #[cfg(unix)]
+            "experiments.stable_runtime_title",
             "experiments.automations_title",
             "experiments.boss_title",
             "experiments.counsel_title",
@@ -5919,6 +5921,18 @@ impl Waku {
                 eval_backed: false,
                 tuning: None,
             },
+            #[cfg(unix)]
+            ExperimentDef {
+                group: ExperimentGroup::Sessions,
+                id: "stable-runtime-experiment-toggle",
+                icon: "icons/server.svg",
+                title_key: "experiments.stable_runtime_title",
+                description_key: "experiments.stable_runtime_description",
+                enabled: self.state.stable_runtime_experiment_enabled,
+                set: Self::set_stable_runtime_experiment_enabled,
+                eval_backed: false,
+                tuning: None,
+            },
             ExperimentDef {
                 group: ExperimentGroup::Sessions,
                 id: "automations-experiment-toggle",
@@ -8424,6 +8438,13 @@ impl Waku {
             }
         }
         self.state.review_queue_enabled = enabled;
+        self.save();
+        cx.notify();
+    }
+
+    #[cfg(unix)]
+    fn set_stable_runtime_experiment_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.state.stable_runtime_experiment_enabled = enabled;
         self.save();
         cx.notify();
     }

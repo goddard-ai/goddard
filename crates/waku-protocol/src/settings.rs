@@ -144,6 +144,10 @@ pub struct DaemonSettings {
     /// way. Defaults on in development builds, opt-in in release builds.
     #[serde(default = "default_experiment_enabled")]
     pub wireframes_experiment_enabled: bool,
+    /// Keep eligible local Codex tasks running across daemon restarts.
+    /// Off by default even in development builds.
+    #[serde(default)]
+    pub stable_runtime_experiment_enabled: bool,
     /// Seconds a settled provider runtime may sit idle before the daemon
     /// reclaims it. `None` keeps the built-in default (30 minutes); `0`
     /// disables eviction. A reclaimed runtime restarts lazily from the
@@ -226,6 +230,7 @@ impl Default for DaemonSettings {
             sandbox_experiment_enabled: default_experiment_enabled(),
             sandbox_default_enabled: false,
             wireframes_experiment_enabled: default_experiment_enabled(),
+            stable_runtime_experiment_enabled: false,
             runtime_idle_timeout_secs: None,
             agent_memory_limit_mb: None,
             qa_branch: DEFAULT_QA_BRANCH.to_owned(),

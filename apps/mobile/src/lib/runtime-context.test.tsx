@@ -90,6 +90,7 @@ function fixture(options: { attached?: boolean; provider?: 'codex' | 'claude'; a
             counsel_experiment_enabled: false,
             boss_rotation_context_threshold: 0.75, employee_chat_search_days: 3,
             wireframes_experiment_enabled: false,
+            stable_runtime_experiment_enabled: false,
           } };
         case 'loadTaskState':
           return {

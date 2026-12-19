@@ -43,12 +43,17 @@ daemon/app reconciliation, watcher/updater.
   surviving host session, pumps replay into the forwarder from the durable
   `stable_runtime_links.applied_seq` cursor, acks only after the forwarder
   applies, and answers forwarded agent requests from durable
-  `stable_runtime_receipts` before executing them. Opt-in is
-  `WAKU_STABLE_RUNTIME_ROOT`/`WAKU_STABLE_RUNTIME_PROVIDERS` (and
-  `WAKU_RUNTIME_HOST_BIN` to locate the host executable); without them the
-  legacy in-process drivers own new tasks until stage 4. A task with an
-  existing runtime link requires its original host settings to reconnect.
-  Disabling the opt-in blocks a competing legacy launch.
+  `stable_runtime_receipts` before executing them.
+  On macOS and Linux, Settings → Experiments → Sessions & agents →
+  Keep Codex running during daemon restarts enables eligible local Codex
+  launches. The daemon setting defaults off, including debug builds. The
+  bundled host sits beside the daemon and uses `<data-dir>/runtime/goddard`.
+  Turning the experiment off leaves existing ownership intact. Reattachment
+  verifies the default host instance and generation before using it.
+  A missing or mismatched owner blocks a competing legacy launch.
+  Explicit `WAKU_STABLE_RUNTIME_ROOT` and `WAKU_STABLE_RUNTIME_PROVIDERS`
+  overrides retain their strict launch checks. `WAKU_RUNTIME_HOST_BIN`
+  overrides the host executable.
 
 The crate has **no `waku-*` dependencies** by design: nothing in its
 transitive inputs is product, locale, UI, daemon, or CLI code, so ordinary
@@ -161,10 +166,13 @@ host cursor commit in one SQLite transaction before host acknowledgement.
 
 Codex admissions use the strict adapter launch schema: supervised mode maps to
 `untrusted`/`read-only`, automatic edits to `on-request`/`workspace-write`, and
-full access to `never`/`danger-full-access`. Devin admissions carry only `cwd`
-and require supervised mode. Unsupported product options fail before admission:
-CLI credentials, MCP, Computer Use, nonempty presets/subagents, service tiers,
-context windows, sandbox VMs, ephemeral sessions and legacy resume cursors.
+full access to `never`/`danger-full-access`. The Codex subagent hint shares
+`developerInstructions` with scoped CLI instructions. Devin requires supervised
+mode and the explicit environment opt-in. The desktop experiment keeps new
+launches on the ordinary driver for automated approval review, MCP, Computer
+Use, agent presets, service tiers, context windows, sandbox VMs, ephemeral
+sessions and legacy resume cursors. Once admission begins, a host error
+cannot trigger a second launch through the ordinary driver.
 Stable admission also requires a saved, persistent product task so output has a
 durable transcript owner before the provider starts. This is a qualification
 boundary, not a replacement bridge. The default remains the legacy driver.

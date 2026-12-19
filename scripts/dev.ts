@@ -946,6 +946,9 @@ async function buildDaemon(publishRuntime = true): Promise<boolean> {
       ...(serveMode ? [] : ["--features", "dev-binary"]),
       "--bin",
       serveMode ? "goddard-daemon" : "goddard-debug-daemon",
+      ...(process.platform === "win32"
+        ? []
+        : ["--package", "waku-runtime-host", "--bin", "waku-runtime-host"]),
       "--package",
       "waku-agent",
       "--bin",
@@ -961,8 +964,8 @@ async function buildDaemon(publishRuntime = true): Promise<boolean> {
     const source = laneAppPath(latestLane!);
     const lane = appBuildLane();
     retireLane(lane);
-    // Reuse the unchanged app and helpers, then replace daemon + CLI and
-    // re-sign the new bundle. Neither live lane is modified.
+    // Refresh the daemon, runtime host and CLI in a copy of the latest
+    // bundle. Re-sign it without modifying either live lane.
     console.log("[goddard-dev] Packaging rebuilt daemon...");
     const result = await $`env GODDARD_SKIP_CARGO_BUILD=1 GODDARD_BUNDLE_SOURCE=${source} GODDARD_BUNDLE_DIR=${laneAppPath(lane)} ${bundleScript} debug`.nothrow();
     if (result.exitCode !== 0) {
@@ -1841,6 +1844,10 @@ const daemonOnlyCrates = new Set([
   "waku-git",
   "waku-memory-engine",
   "waku-repo-map",
+  "waku-runtime",
+  "waku-runtime-codex",
+  "waku-runtime-devin",
+  "waku-runtime-host",
   "waku-server",
   "waku-sessions",
   "waku-store",

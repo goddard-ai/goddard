@@ -18,6 +18,7 @@ trap 'rm -rf -- "$staging"' EXIT
 
 cargo build --locked --release \
   --package waku --bin goddard --bin goddard-updater --bin goddard_js_repl \
+  --package waku-runtime-host --bin waku-runtime-host \
   --package waku-daemon --bin goddard-daemon \
   --package waku-agent --bin goddard-agent \
   --package waku-computer-use --bin goddard_computer_use
@@ -26,6 +27,7 @@ package_dir="$staging/$package"
 bun scripts/cua-driver.ts bundle "$package_dir/bin" "$package_dir/share/goddard" release
 install -Dm755 "$target_dir/release/goddard" "$package_dir/bin/goddard"
 install -Dm755 "$target_dir/release/goddard-updater" "$package_dir/bin/goddard-updater"
+install -Dm755 "$target_dir/release/waku-runtime-host" "$package_dir/bin/waku-runtime-host"
 install -Dm755 "$target_dir/release/goddard-daemon" "$package_dir/bin/goddard-daemon"
 install -Dm755 "$target_dir/release/goddard-agent" "$package_dir/bin/goddard-agent"
 install -Dm644 resources/linux/org.goddardai.app.desktop \

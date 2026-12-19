@@ -749,6 +749,7 @@ impl PersistedState {
             sandbox_default_enabled: false,
             // The wireframes experiment postdates it too.
             wireframes_experiment_enabled: cfg!(debug_assertions),
+            stable_runtime_experiment_enabled: false,
             // Idle eviction postdates it too; absent means the default.
             runtime_idle_timeout_secs: None,
             agent_memory_limit_mb: None,
