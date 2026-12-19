@@ -345,11 +345,18 @@ test('terminal dimensions are valid wire integers on open and resize', async () 
 test('a second reconnect retires stale writes and claims the latest offline dimensions', async () => {
   let connection!: (state: 'connected' | 'disconnected') => void
   let rejectFirst!: (cause: Error) => void
+  let output!: (event: unknown) => void
+  const rendered: string[] = []
+  const emit = (text: string) =>
+    output({ event: { kind: 'terminalOutput', payload: { data: btoa(text) } } })
   const claims: unknown[] = []
   const writes: string[] = []
   const errors: string[] = []
   const client = {
-    subscribe: () => () => {},
+    subscribe: (_id: string, _runtime: string, listener: typeof output) => {
+      output = listener
+      return () => {}
+    },
     subscribeConnectionState: (listener: typeof connection) => {
       connection = listener
       return () => {}
@@ -369,18 +376,21 @@ test('a second reconnect retires stale writes and claims the latest offline dime
     },
   } as unknown as WakuClient
   const terminal = new TerminalSession(client, 'terminal', undefined, '/work', {
-    output() {},
+    output: (bytes) => rendered.push(String.fromCharCode(...bytes)),
     exit() {},
     error: (message) => errors.push(message),
   })
   await terminal.open(80, 24)
   connection('disconnected')
   connection('connected')
+  emit('first')
+  emit('live')
   const oldWrite = terminal.write(new Uint8Array([97]))
   connection('disconnected')
   await terminal.resize(123, 45)
   await terminal.write(new Uint8Array([98]))
   connection('connected')
+  emit('live:second')
   rejectFirst(new Error('old connection lost'))
   await oldWrite
   await terminal.write(new Uint8Array([99]))
@@ -388,6 +398,7 @@ test('a second reconnect retires stale writes and claims the latest offline dime
     { type: 'resizeTerminal', cols: 80, rows: 24 },
     { type: 'resizeTerminal', cols: 123, rows: 45 },
   ])
+  expect(rendered).toEqual(['first', 'live', ':second'])
   expect(writes).toEqual(['c'])
   expect(errors).toEqual([])
   await terminal.close()

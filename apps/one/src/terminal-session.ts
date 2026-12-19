@@ -82,6 +82,9 @@ export class TerminalSession {
           initialClaim = false
           this.disconnected = true
           this.connectionEpoch++
+          // A lost acknowledgement does not undo a daemon tail drain.
+          // Finish this batch before a second claim can supply its own tail.
+          this.flushReplay()
           this.events.disconnected?.()
         }
         if (state === 'connected' && this.disconnected) {
@@ -221,9 +224,23 @@ export class TerminalSession {
     return true
   }
 
+  private flushReplay(skip?: number) {
+    const buffer = this.replayBuffer
+    this.replayBuffer = undefined
+    if (!buffer?.length) return
+    // Without an acknowledgement keep the screen, but still deduplicate
+    // the drained frame and track subsequent live bytes for the next claim.
+    const prefix = skip ?? this.replay.consume(buffer[0]).skip
+    for (const [index, bytes] of buffer.entries()) {
+      if (index > 0) this.replay.observe(bytes)
+      const unseen = index === 0 ? bytes.subarray(prefix) : bytes
+      if (unseen.length) this.events.output(unseen)
+    }
+  }
+
   private async reattach(): Promise<void> {
     const epoch = this.connectionEpoch
-    const buffer = this.replayBuffer ?? []
+    const buffer: Uint8Array[] = []
     this.replayBuffer = buffer
     try {
       const response = await this.client.request(
@@ -236,18 +253,9 @@ export class TerminalSession {
       const { reset, skip } = this.replay.consume(buffer[0])
       if (reset) await this.events.reset?.()
       if (this.disposed || this.connectionEpoch !== epoch) return
-      this.replayBuffer = undefined
-      for (const [index, bytes] of buffer.entries()) {
-        if (index > 0) this.replay.observe(bytes)
-        const unseen = index === 0 ? bytes.subarray(skip) : bytes
-        if (unseen.length) this.events.output(unseen)
-      }
+      this.flushReplay(skip)
     } catch (cause) {
-      // Keep the existing screen if the claim fails; any received data is still useful.
-      if (!this.disposed && this.connectionEpoch === epoch) {
-        this.replayBuffer = undefined
-        for (const bytes of buffer) this.events.output(bytes)
-      }
+      if (!this.disposed && this.connectionEpoch === epoch) this.flushReplay()
       throw cause
     }
   }
