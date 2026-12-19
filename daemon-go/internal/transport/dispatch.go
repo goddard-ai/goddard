@@ -45,8 +45,7 @@ func isAgentCommand(kind string) bool {
 
 // Dispatch checks the agent scope before consulting the shared response cache.
 // Only completed results are cached; concurrent duplicates can both execute.
-// taskCatalogChanged mirrors the Rust server's changed-command list. Load,
-// save and project removal need separate catalog reconciliation.
+// taskCatalogChanged mirrors the Rust server's changed-command list.
 func taskCatalogChanged(kind string, command map[string]json.RawMessage) bool {
 	switch kind {
 	case "applySidebarIntent", "updateTaskMetadata", "switchSessionProvider", "removeSession", "forkSessionFromResponse", "rewindSessionToMessage", "agentCreateSession", "agentPrompt", "agentRenameSelf", "agentProposeArchive", "cancelQueuedPrompt", "setDesktopQueuedPrompt", "setFriendNickname":
@@ -124,6 +123,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, request Request, admission Ad
 		}
 	}
 	if envelope.Status == "ok" {
+		d.Hub.reconcileTaskCatalog(kind, command, outcome, SubscriptionFromContext(ctx))
 		if taskCatalogChanged(kind, command) {
 			d.Hub.BroadcastTaskStateChanged(SubscriptionFromContext(ctx))
 		}

@@ -90,6 +90,8 @@ type Hub struct {
 	epoch             string
 	nextID            uint64
 	taskStateRevision uint64
+	catalogProjects   map[string]catalogProject
+	catalogSessions   map[string]catalogSession
 	active            map[string]string
 	sequences         map[eventKey]uint64
 	journals          map[eventKey]*replayJournal
@@ -109,7 +111,7 @@ func NewHub() (*Hub, error) {
 	b[8] = (b[8] & 0x3f) | 0x80
 	v := hex.EncodeToString(b[:])
 	epoch := v[:8] + "-" + v[8:12] + "-" + v[12:16] + "-" + v[16:20] + "-" + v[20:]
-	return &Hub{epoch: epoch, active: make(map[string]string), sequences: make(map[eventKey]uint64), journals: make(map[eventKey]*replayJournal), subscribers: make(map[uint64]*hubSubscriber), terminalOwners: make(map[string]uint64), attention: make(map[string]*taskAttention), taskOutput: make(map[string]*taskOutput), external: make(map[string]bool)}, nil
+	return &Hub{epoch: epoch, catalogProjects: make(map[string]catalogProject), catalogSessions: make(map[string]catalogSession), active: make(map[string]string), sequences: make(map[eventKey]uint64), journals: make(map[eventKey]*replayJournal), subscribers: make(map[uint64]*hubSubscriber), terminalOwners: make(map[string]uint64), attention: make(map[string]*taskAttention), taskOutput: make(map[string]*taskOutput), external: make(map[string]bool)}, nil
 }
 
 func (h *Hub) BeginRuntime(session, runtime string) {
@@ -131,6 +133,10 @@ func (h *Hub) BeginRuntime(session, runtime string) {
 func (h *Hub) BroadcastTaskStateChanged(source *Subscription) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.broadcastTaskStateChangedLocked(source)
+}
+
+func (h *Hub) broadcastTaskStateChangedLocked(source *Subscription) {
 	if h.taskStateRevision < math.MaxUint64 {
 		h.taskStateRevision++
 	}
