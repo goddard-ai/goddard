@@ -4,6 +4,7 @@ import type { ReviewFile } from './workspace-review-data'
 export type CommitRequest = {
   client: WakuClient
   cwd: string
+  githubBase: string | null
   commit: CommitEntry
   restore: () => void
 }

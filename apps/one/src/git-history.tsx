@@ -1,3 +1,4 @@
+import { githubRemoteBase } from './git-commit-links'
 import { historySearchKey, historySelection } from './git-history-search'
 import type { CommitSearchScope, UpstreamStatus, WakuClient } from '@waku/client'
 import { useLayoutEffect, useEffect, useRef, useState, type RefObject } from 'react'
@@ -20,6 +21,7 @@ export function GitHistory({
   searchRef,
   baseBranch,
   searchBase,
+  origin,
   branch,
   upstream,
   mergeBase,
@@ -30,6 +32,7 @@ export function GitHistory({
   searchRef: RefObject<HTMLInputElement | null>
   baseBranch: string | null
   searchBase: boolean
+  origin: string | null
   branch: string
   upstream: UpstreamStatus | null
   mergeBase: string | null
@@ -261,6 +264,7 @@ export function GitHistory({
       client,
       cwd,
       commit: entry,
+      githubBase: githubRemoteBase(origin),
       restore: () => {
         if (activeSearch) searchRef.current?.focus()
         else row?.focus()

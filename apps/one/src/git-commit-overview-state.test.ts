@@ -5,6 +5,7 @@ function request(): CommitRequest {
   return {
     client: {} as CommitRequest['client'],
     cwd: '/repo',
+    githubBase: null,
     commit: {
       sha: '123456789',
       short_sha: '1234567',

@@ -1,5 +1,28 @@
 import { css } from '../styled-system/css/index.mjs'
 export default {
+  tooltip: css({
+    maxWidth: '320px',
+    padding: '6px 9px',
+    borderRadius: '8px',
+    border: '1px solid var(--hairline)',
+    background: 'var(--raised)',
+    color: 'var(--text)',
+    fontSize: '12px',
+    lineHeight: '16px',
+    whiteSpace: 'pre-wrap',
+    overflowWrap: 'anywhere',
+  }),
+  github: css({ width: '14px', height: '14px' }),
+  issue: css({
+    display: 'inline',
+    background: 'transparent',
+    border: 0,
+    padding: 0,
+    font: 'inherit',
+    color: 'var(--accent)',
+    textDecoration: 'underline',
+    _focusVisible: { outline: '2px solid var(--accent)' },
+  }),
   pane: css({
     display: 'flex',
     flexDirection: 'column',

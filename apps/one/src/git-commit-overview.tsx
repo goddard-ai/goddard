@@ -1,3 +1,6 @@
+import { Tooltip } from 'one/ui'
+import { NSWorkspace } from 'one/macos/AppKit'
+import { commitIssueParts } from './git-commit-links'
 import {
   createContext,
   useContext,
@@ -14,6 +17,45 @@ import { GitFileDiff } from './git-file-diff'
 import styles from './git-commit-overview.style'
 import home from './desktop-home.style'
 
+function GitHubLink({
+  url,
+  label,
+  children,
+  className,
+}: {
+  url: string
+  label: string
+  children: ReactNode
+  className: string
+}) {
+  return (
+    <Tooltip.Root>
+      <Tooltip.Trigger
+        className={className}
+        aria-label={label}
+        onClick={() => NSWorkspace.shared.open(url)}
+      >
+        {children}
+      </Tooltip.Trigger>
+      <Tooltip.Popup className={styles.tooltip} side="bottom" sideOffset={6}>
+        {label}
+      </Tooltip.Popup>
+    </Tooltip.Root>
+  )
+}
+
+function commitText(text: string, base: string | null) {
+  if (!base) return text
+  return commitIssueParts(text, base).map((part, index) =>
+    typeof part === 'string' ? (
+      part
+    ) : (
+      <GitHubLink key={index} className={styles.issue} label={part.url} url={part.url}>
+        {part.label}
+      </GitHubLink>
+    ),
+  )
+}
 const Close = createButton(() => styles.close)
 const Context = createContext<{
   view: CommitView | null
@@ -60,6 +102,7 @@ export function TaskOrCommit({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (view) pane.current?.focus()
   }, [view?.request])
+  const base = view?.request.githubBase ?? null
   const commit = view?.request.commit
   const file = view?.files?.[view.selected]
   function close() {
@@ -91,7 +134,16 @@ export function TaskOrCommit({ children }: { children: ReactNode }) {
         >
           <header className={styles.header}>
             <span className={styles.sha}>{commit.sha.slice(0, 8)}</span>
-            <span className={styles.subject}>{commit.subject}</span>
+            <span className={styles.subject}>{commitText(commit.subject, base)}</span>
+            {base && (
+              <GitHubLink
+                className={styles.close}
+                label="View on GitHub"
+                url={base + '/commit/' + encodeURIComponent(commit.sha)}
+              >
+                <img className={styles.github} src="/github.svg" alt="" />
+              </GitHubLink>
+            )}
             <Close type="button" aria-label="Close commit overview" onClick={close}>
               <svg
                 width="14"
@@ -107,7 +159,9 @@ export function TaskOrCommit({ children }: { children: ReactNode }) {
               </svg>
             </Close>
           </header>
-          {commit.body && <div className={styles.body}>{commitBody(commit.body)}</div>}
+          {commit.body && (
+            <div className={styles.body}>{commitText(commitBody(commit.body), base)}</div>
+          )}
           {view.error ? (
             <p role="alert" className={styles.status}>
               {view.error}
