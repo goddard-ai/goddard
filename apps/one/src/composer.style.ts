@@ -1,6 +1,31 @@
 import { cva, css } from '../styled-system/css/index.mjs'
 
 export default {
+  annotationChip: css({
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '2px',
+    padding: '2px 4px 2px 8px',
+    marginBottom: '6px',
+    border: '1px solid var(--hairline)',
+    borderRadius: '999px',
+    color: 'var(--text-secondary)',
+    fontSize: '12px',
+    lineHeight: '14px',
+  }),
+  annotationClear: css({
+    width: '18px',
+    height: '18px',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    border: 0,
+    borderRadius: '5px',
+    background: 'transparent',
+    color: 'var(--text-tertiary)',
+    _hover: { background: 'var(--selected)' },
+    _focusVisible: { outline: '2px solid var(--accent)' },
+  }),
   attachments: css({ display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '8px' }),
   attachment: css({
     display: 'flex',
@@ -58,8 +83,16 @@ export default {
     color: 'var(--text)',
     font: 'inherit',
   }),
-  status: css({ color: 'var(--text-secondary)', fontSize: 'calc(12px * var(--ui-font-scale, 1))', marginTop: '8px' }),
-  error: css({ color: 'var(--text-secondary)', fontSize: 'calc(12px * var(--ui-font-scale, 1))', marginTop: '8px' }),
+  status: css({
+    color: 'var(--text-secondary)',
+    fontSize: 'calc(12px * var(--ui-font-scale, 1))',
+    marginTop: '8px',
+  }),
+  error: css({
+    color: 'var(--text-secondary)',
+    fontSize: 'calc(12px * var(--ui-font-scale, 1))',
+    marginTop: '8px',
+  }),
   actions: css({
     display: 'flex',
     justifyContent: 'flex-end',

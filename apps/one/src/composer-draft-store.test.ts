@@ -3,6 +3,51 @@ import type { WakuClient } from '@waku/client'
 import { snapshot } from 'onyxia/valtio'
 import { createComposerDraftStore } from './composer-draft-store'
 
+test('explicitly clearing annotations preserves draft fields and rejects stale versions', async () => {
+  const writes: unknown[] = []
+  const client = {
+    request: async (command: any) => {
+      if (command.type === 'getSettings')
+        return { type: 'settings', settings: { composer_drafts_experiment_enabled: true } }
+      if (command.type === 'loadComposerDrafts')
+        return {
+          type: 'composerDrafts',
+          drafts: {
+            sessions: {
+              a: {
+                text: 'draft',
+                attachments: [{ name: 'file' }],
+                annotations: [{ id: 1, message_id: 'm', spans: [], comment: 'note' }],
+              },
+            },
+          },
+        }
+      writes.push(command)
+      return { type: 'ack' }
+    },
+  } as unknown as WakuClient
+  const store = createComposerDraftStore(client)
+  const task = { id: 'a', incognito: false }
+  await store.load()
+  const version = snapshot(store).drafts.a!.version
+  store.edit(task, 'newer draft')
+  expect(store.clearAnnotations(task, version)).toBe(false)
+  expect(snapshot(store).drafts.a!.draft.annotations).toHaveLength(1)
+  expect(store.clearAnnotations(task, snapshot(store).drafts.a!.version)).toBe(true)
+  expect(snapshot(store).drafts.a!.draft).toEqual({
+    text: 'newer draft',
+    attachments: [{ name: 'file' }],
+    annotations: [],
+  })
+  await store.save(task)
+  expect(writes).toHaveLength(1)
+  expect((writes[0] as any).changes[0].draft).toEqual({
+    text: 'newer draft',
+    attachments: [{ name: 'file' }],
+    annotations: [],
+  })
+})
+
 test('serializes writes, preserves other draft fields and keeps failed edits for retry', async () => {
   const requests: any[] = []
   const replies: Array<(value: unknown) => void> = []

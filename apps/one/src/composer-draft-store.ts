@@ -21,6 +21,7 @@ type DraftState = {
   load(): Promise<void>
   edit(task: Task, text: string): void
   setAttachments(task: Task, attachments: ComposerDraftAttachment[]): void
+  clearAnnotations(task: Task, version: number): boolean
   clearSubmitted(task: Task, version: number): void
   save(task: Task): Promise<void>
   beginSend(taskId: string): boolean
@@ -46,6 +47,7 @@ export function createComposerDraftStore(initialClient: WakuClient | null = null
     load,
     edit,
     setAttachments,
+    clearAnnotations,
     clearSubmitted,
     save,
     beginSend,
@@ -162,6 +164,14 @@ export function createComposerDraftStore(initialClient: WakuClient | null = null
     const text = state$.drafts[task.id]?.draft.text ?? ''
     edit(task, text)
     state$.drafts[task.id]!.draft = { ...state$.drafts[task.id]!.draft, attachments }
+  }
+
+  function clearAnnotations(task: Task, version: number): boolean {
+    const slot = state$.drafts[task.id]
+    if (!slot || slot.version !== version || !slot.draft.annotations?.length) return false
+    edit(task, slot.draft.text ?? '')
+    state$.drafts[task.id]!.draft = { ...state$.drafts[task.id]!.draft, annotations: [] }
+    return true
   }
 
   function save(task: Task): Promise<void> {

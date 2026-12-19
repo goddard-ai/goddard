@@ -194,6 +194,46 @@ export function Composer({
   return (
     <div className={styles.root}>
       <div className={styles.surface}>
+        {rich && slot && (
+          <div className={styles.annotationChip}>
+            <span>
+              {slot.draft.annotations!.length}{' '}
+              {slot.draft.annotations!.length === 1 ? 'annotation' : 'annotations'}
+            </span>
+            <button
+              type="button"
+              className={styles.annotationClear}
+              aria-label="Remove all annotations"
+              disabled={!['ready', 'disabled', 'offline'].includes(state.status)}
+              onClick={() => {
+                try {
+                  if (!store.clearAnnotations(draftTarget, slot.version))
+                    throw new Error('The draft changed. Review it before removing annotations.')
+                  setSendError(null)
+                  void store.save(draftTarget).catch(() => {})
+                } catch (cause) {
+                  setSendError(
+                    cause instanceof Error ? cause.message : 'Could not remove annotations.',
+                  )
+                }
+              }}
+            >
+              <svg
+                width="10"
+                height="10"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="m6 6 12 12M18 6 6 18" />
+              </svg>
+            </button>
+          </div>
+        )}
         {!!slot?.draft.attachments?.length && (
           <div className={styles.attachments}>
             {slot.draft.attachments.map((attachment, index) => (
