@@ -20,6 +20,7 @@ import {
   replaceFileRegexInBackground,
 } from './file-regex-worker'
 import styles from './file-find.style'
+import type { FileFindMemory } from './file-find-memory'
 
 const Button = createButton(styles.button)
 
@@ -33,26 +34,6 @@ type Scan = {
   error: string | null
   matches: FileMatch[]
   limited: boolean
-}
-
-export type FileFindMemory = {
-  query: string
-  replacement: string
-  replaceOpen: boolean
-  matchCase: boolean
-  wholeWord: boolean
-  useRegex: boolean
-}
-
-export function emptyFileFindMemory(): FileFindMemory {
-  return {
-    query: '',
-    replacement: '',
-    replaceOpen: false,
-    matchCase: false,
-    wholeWord: false,
-    useRegex: false,
-  }
 }
 
 export function FileFind({

@@ -1,0 +1,1 @@
+- In the One desktop preview, file search settings return when you reopen a file or return to a task.

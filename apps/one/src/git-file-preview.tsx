@@ -5,7 +5,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalS
 import { createGitFileEditor } from './git-file-editor-store'
 import type { GitFileTarget } from './git-file-content'
 import { filePositionOffset } from './file-position'
-import { emptyFileFindMemory, FileFind } from './file-find'
+import { FileFind } from './file-find'
+import { fileFindMemory } from './file-find-memory'
 import { WorkspaceTree } from './workspace-tree'
 import { fileTreeParents } from './workspace-tree-data'
 import { workspaceTreeState } from './workspace-tree-state'
@@ -109,9 +110,7 @@ export function GitFilePreview({
   const [replaceRequest, setReplaceRequest] = useState(0)
   const findOwnerKey = JSON.stringify([daemon, cwd, taskId, !!privateTask])
   const previousFindOwner = useRef(findOwnerKey)
-  const findMemory = useRef({ owner: findOwnerKey, value: emptyFileFindMemory() })
-  if (findMemory.current.owner !== findOwnerKey)
-    findMemory.current = { owner: findOwnerKey, value: emptyFileFindMemory() }
+  const findMemory = useMemo(() => fileFindMemory(findOwnerKey), [findOwnerKey])
   useLayoutEffect(() => {
     if (previousFindOwner.current !== findOwnerKey) {
       previousFindOwner.current = findOwnerKey
@@ -244,7 +243,7 @@ export function GitFilePreview({
               editable={target.source === 'worktree' && state.base !== null}
               field={input}
               seed={findSeed}
-              memory={findMemory.current.value}
+              memory={findMemory}
               focusRequest={findFocus}
               replaceRequest={replaceRequest}
               edit={editor.edit}
