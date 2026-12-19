@@ -2,6 +2,10 @@ import { expect, test } from 'bun:test'
 import type { WakuClient } from '@waku/client'
 import { createComposerDraftStore } from './composer-draft-store'
 import {
+  projectDrafts,
+  restoreProjectDraft,
+  draftDestinations,
+  type DraftDirectory,
   changeSaved,
   undoSavedDraft,
   forgetSavedDraft,
@@ -17,6 +21,10 @@ const key = savedDraftKey('local', 'project', target.id)
 async function fixture(enabled = true) {
   const records = new Map<string, string>()
   const storage = {
+    get length() {
+      return records.size
+    },
+    key: (i: number) => Array.from(records.keys())[i] ?? null,
     getItem: (k: string) => records.get(k) ?? null,
     setItem: (k: string, v: string) => records.set(k, v),
   } as unknown as Storage
@@ -198,4 +206,105 @@ test('the seventeenth park evicts the oldest undo without evicting the saved dra
   expect(undoSavedDraft(storage, 'slot0', store, { id: 'slot0' }, true)).toBeUndefined()
   expect(readSaved(storage, 'slot0')[0]?.draft.text).toBe('draft0')
   expect(await undoSavedDraft(storage, 'slot1', store, { id: 'slot1' }, true)?.done).toBe(true)
+})
+
+const directory: DraftDirectory = {
+  name: 'Example',
+  canStart: true,
+  open: async () => true,
+  sessions: [{ id: 'task', project_id: 'project', title: 'Previous task' }],
+}
+const other = savedDraftKey('local', 'project', 'other')
+test('project browsing isolates hosts and projects, searches title and restores the owning slot', async () => {
+  const { storage, store, records } = await fixture()
+  await parkDraft(storage, key, store, target)
+  records.set(savedDraftKey('remote', 'project', 'task'), 'malformed')
+  records.set(savedDraftKey('local', 'project-x', 'task'), 'malformed')
+  store.edit({ id: 'other' }, 'leave this alone')
+  const entries = projectDrafts(storage, other)
+  expect(entries.map((e) => e.slot)).toEqual(['task'])
+  const resolve = draftDestinations(directory, 'project')
+  expect(
+    filterSaved(
+      entries.map((e) => e.saved),
+      false,
+      'previous',
+      () => resolve('task')!.label,
+    ),
+  ).toHaveLength(1)
+  const opened: (string | null)[] = []
+  expect(
+    await restoreProjectDraft(
+      storage,
+      store,
+      entries[0]!,
+      {
+        ...directory,
+        open: async (id) => {
+          opened.push(id)
+          return true
+        },
+      },
+      other,
+    ),
+  ).toBe(true)
+  expect(opened).toEqual(['task'])
+  expect(store.drafts.task!.draft.text).toBe('first')
+  expect(store.drafts.other!.draft.text).toBe('leave this alone')
+  expect(projectDrafts(storage, other)).toHaveLength(0)
+})
+test('removed local task lands in project draft and undo returns it there', async () => {
+  const { storage, store } = await fixture()
+  await parkDraft(storage, key, store, target)
+  const entry = projectDrafts(storage, other)[0]!
+  const orphan = { ...directory, sessions: [], open: async (id: string | null) => id === null }
+  expect(await restoreProjectDraft(storage, store, entry, orphan, other)).toBe(true)
+  const draft = { id: 'new:project', draftProjectId: 'project' }
+  expect(store.drafts[draft.id]?.draft.text).toBe('first')
+  await undoSavedDraft(storage, savedDraftKey('local', 'project', draft.id), store, draft, true)
+    ?.done
+  expect(projectDrafts(storage, key)[0]?.slot).toBe(draft.id)
+})
+test('failed navigation, replacement hosts and edits during opening do not consume a draft', async () => {
+  const { storage, store } = await fixture()
+  await parkDraft(storage, key, store, target)
+  const entry = projectDrafts(storage, other)[0]!
+  await expect(
+    restoreProjectDraft(storage, store, entry, { ...directory, open: async () => false }, other),
+  ).rejects.toThrow()
+  await expect(
+    restoreProjectDraft(
+      storage,
+      store,
+      entry,
+      directory,
+      savedDraftKey('remote', 'project', 'task'),
+    ),
+  ).rejects.toThrow()
+  await expect(
+    restoreProjectDraft(
+      storage,
+      store,
+      entry,
+      {
+        ...directory,
+        open: async () => {
+          store.edit(target, 'later')
+          return true
+        },
+      },
+      other,
+    ),
+  ).rejects.toThrow()
+  expect(store.drafts.task!.draft.text).toBe('later')
+  expect(projectDrafts(storage, key)).toEqual([entry])
+})
+test('unreadable sibling storage cannot hide healthy drafts or be overwritten by browsing', async () => {
+  const { storage, store, records } = await fixture()
+  await parkDraft(storage, key, store, target)
+  records.set(other, 'broken')
+  let failures = 0
+  expect(projectDrafts(storage, key, () => failures++).map((row) => row.slot)).toEqual(['task'])
+  expect(failures).toBe(1)
+  expect(records.get(other)).toBe('broken')
 })

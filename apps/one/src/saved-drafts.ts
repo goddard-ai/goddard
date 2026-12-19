@@ -1,11 +1,96 @@
-import type { ComposerDraft } from '@waku/client'
+import type { AgentSession, ComposerDraft } from '@waku/client'
 import type { createComposerDraftStore } from './composer-draft-store'
 
 type Store = ReturnType<typeof createComposerDraftStore>
 type Target = Parameters<Store['edit']>[0]
 export type SavedDraft = { id: string; created_at: number; hidden?: boolean; draft: ComposerDraft }
+const prefix = 'goddard.savedDrafts.v1.'
+export type DraftDirectory = {
+  name: string
+  sessions: readonly Pick<
+    AgentSession,
+    'id' | 'project_id' | 'title' | 'auto_title' | 'incognito' | 'archived_at'
+  >[]
+  open: (sessionId: string | null) => Promise<boolean>
+  canStart: boolean
+}
+export type ProjectEntry = { key: string; slot: string; saved: SavedDraft }
+
+export function projectDrafts(storage: Storage, activeKey: string, onUnreadable?: () => void) {
+  const [owner, project] = JSON.parse(activeKey.slice(prefix.length))
+  const start = prefix + JSON.stringify([owner, project]).slice(0, -1) + ','
+  const result: ProjectEntry[] = []
+  for (let i = 0, length = storage.length; i < length; i++) {
+    const key = storage.key(i)
+    if (!key?.startsWith(start)) continue
+    let slot
+    try {
+      slot = JSON.parse(key.slice(prefix.length))[2]
+    } catch {
+      continue
+    }
+    if (typeof slot !== 'string' || !slot || key !== savedDraftKey(owner, project, slot)) continue
+    try {
+      for (const saved of readSaved(storage, key)) result.push({ key, slot, saved })
+    } catch (error) {
+      if (!onUnreadable) throw error
+      onUnreadable()
+    }
+  }
+  return result.sort((a, b) => b.saved.created_at - a.saved.created_at)
+}
+
+export function draftDestinations(directory: DraftDirectory, project: string) {
+  const sessions = new Map(directory.sessions.map((task) => [task.id, task]))
+  return (slot: string) => {
+    const session = sessions.get(slot)
+    if (session) {
+      if (session.project_id !== project || session.incognito) return null
+      return {
+        target: { id: slot } as Target,
+        sessionId: slot,
+        label: session.title.trim() || session.auto_title || directory.name,
+      }
+    }
+    if (!directory.canStart) return null
+    return {
+      target: { id: 'new:' + project, draftProjectId: project } as Target,
+      sessionId: null,
+      label: slot === 'new:' + project ? 'New task in ' + directory.name : directory.name,
+    }
+  }
+}
+
+export async function restoreProjectDraft(
+  storage: Storage,
+  store: Store,
+  entry: ProjectEntry,
+  directory: DraftDirectory,
+  activeKey: string,
+) {
+  const [owner, project, current] = JSON.parse(activeKey.slice(prefix.length))
+  const to = draftDestinations(directory, project)(entry.slot)
+  if (!to || entry.key !== savedDraftKey(owner, project, entry.slot))
+    throw new Error('The draft destination changed.')
+  check(store, to.target)
+  if (populated(store.drafts[to.target.id]?.draft)) throw new Error('Save the current draft first.')
+  if (to.target.id !== current && !(await directory.open(to.sessionId)))
+    throw new Error('Could not open the original task.')
+  // The destination may have been hydrated or edited during navigation.
+  return useDraft(
+    storage,
+    entry.key,
+    store,
+    to.target,
+    entry.saved.id,
+    entry.saved,
+    true,
+    savedDraftKey(owner, project, to.target.id),
+  )
+}
+
 export function savedDraftKey(owner: string, project: string, target: string) {
-  return 'goddard.savedDrafts.v1.' + JSON.stringify([owner, project, target])
+  return prefix + JSON.stringify([owner, project, target])
 }
 export function populated(draft?: Store['drafts'][string]['draft']) {
   return !!(draft?.text || draft?.attachments?.length || draft?.annotations?.length)
@@ -20,12 +105,23 @@ export function readSaved(storage: Storage, key: string): SavedDraft[] {
         (row.hidden == null || typeof row.hidden === 'boolean') &&
         populated(row.draft) &&
         (row.draft.text == null || typeof row.draft.text === 'string') &&
-        (row.draft.attachments == null || Array.isArray(row.draft.attachments)) &&
+        (row.draft.attachments == null ||
+          (Array.isArray(row.draft.attachments) &&
+            row.draft.attachments.every(
+              (attachment: { name?: unknown }) => typeof attachment?.name === 'string',
+            ))) &&
         (row.draft.annotations == null || Array.isArray(row.draft.annotations)),
     )
   )
     throw new Error('Could not read saved drafts.')
   return value
+}
+const listeners = new Set<() => void>()
+export function observeDrafts(reload: () => void) {
+  listeners.add(reload)
+  return () => {
+    listeners.delete(reload)
+  }
 }
 function write(
   storage: Storage,
@@ -35,6 +131,7 @@ function write(
   const raw = JSON.stringify(rows)
   storage.setItem(key, raw)
   if (storage.getItem(key) !== raw) throw new Error('Could not verify saved drafts.')
+  for (const reload of listeners) reload()
 }
 function replace(store: Store, target: Target, draft: ComposerDraft) {
   store.edit(target, draft.text ?? '')
@@ -109,6 +206,7 @@ export async function useDraft(
   id: string,
   expected?: SavedDraft,
   recordUndo = true,
+  undoKey = key,
 ) {
   check(store, target)
   if (populated(store.drafts[target.id]?.draft)) throw new Error('Save the current draft first.')
@@ -127,7 +225,8 @@ export async function useDraft(
   const current = readSaved(storage, key).find((row) => row.id === id)
   if (!current || JSON.stringify(current) !== JSON.stringify(saved)) return false
   changeSaved(storage, key, saved, { type: 'delete' })
-  if (recordUndo) remember(store, { kind: 'use', key, saved, index, previousVersion, version })
+  if (recordUndo)
+    remember(store, { kind: 'use', key: undoKey, saved, index, previousVersion, version })
   return true
 }
 
@@ -204,13 +303,21 @@ export function changeSaved(
   return rows
 }
 
-export function filterSaved(rows: SavedDraft[], hidden: boolean, query: string) {
-  const needle = query.trim().toLowerCase()
-  return rows.filter(
-    (row) =>
-      !!row.hidden === hidden &&
-      (!needle ||
-        row.draft.text?.toLowerCase().includes(needle) ||
-        row.draft.attachments?.some((a) => a.name.toLowerCase().includes(needle))),
+export function matchesSaved(row: SavedDraft, hidden: boolean, needle: string, context = '') {
+  return (
+    !!row.hidden === hidden &&
+    (!needle ||
+      context.toLowerCase().includes(needle) ||
+      row.draft.text?.toLowerCase().includes(needle) ||
+      row.draft.attachments?.some((a) => a.name.toLowerCase().includes(needle)))
   )
+}
+export function filterSaved(
+  rows: SavedDraft[],
+  hidden: boolean,
+  query: string,
+  context?: (row: SavedDraft) => string,
+) {
+  const needle = query.trim().toLowerCase()
+  return rows.filter((row) => matchesSaved(row, hidden, needle, context?.(row)))
 }

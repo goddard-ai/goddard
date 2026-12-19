@@ -13,6 +13,12 @@ export default {
     _focusVisible: { borderColor: 'var(--accent)' },
   }),
   editor: css({ padding: '8px', display: 'flex', flexDirection: 'column', gap: '6px' }),
+  context: css({
+    display: 'block',
+    fontSize: '12px',
+    color: 'var(--text-secondary)',
+    marginBottom: '4px',
+  }),
   badge: css({
     height: '18px',
     minWidth: '18px',

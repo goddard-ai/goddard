@@ -1,5 +1,5 @@
 import { SavedDraftControl } from './saved-draft-control'
-import { savedDraftKey } from './saved-drafts'
+import { savedDraftKey, type DraftDirectory } from './saved-drafts'
 import { GoalChip } from './goal-chip'
 import { GoalDialog } from './goal-dialog'
 import { submitGoal, type GoalEditor } from './goal-command'
@@ -27,6 +27,7 @@ const SendButton = createButton(styles.sendButton)
 
 export function Composer({
   draftOwner,
+  draftDirectory,
   task,
   store,
   compact,
@@ -46,6 +47,7 @@ export function Composer({
 }: {
   task: AgentSession
   draftOwner: string
+  draftDirectory: DraftDirectory
   store: Store
   allowAnnotations?: boolean
   compact: CompactTarget | null
@@ -514,6 +516,8 @@ export function Composer({
           <SavedDraftControl
             key={storageKey}
             storageKey={storageKey}
+            directory={draftDirectory}
+            project={task.project_id}
             store={store}
             target={draftTarget}
             input={input}

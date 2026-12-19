@@ -398,6 +398,30 @@ export function RemoteTranscript({
         {annotationError && <div role="alert">{annotationError}</div>}
         <Composer
           draftOwner={JSON.stringify(['remote', hostId])}
+          draftDirectory={{
+            name:
+              catalog?.projects.find((project) => project.id === task.project_id)?.name ??
+              'No project',
+            sessions: catalog && 'type' in catalog ? catalog.sessions : [],
+            canStart: false,
+            open: async (id) => {
+              if (!id || !currentVisit?.() || workspace.remotes.identityFor(hostId) !== identity)
+                return false
+              if (!catalog || !('type' in catalog)) return false
+              const destination = catalog.sessions.find((session) => session.id === id)
+              if (!destination || destination.project_id !== task.project_id) return false
+              return selection.select({
+                hostId,
+                identity,
+                projectId: task.project_id,
+                sessionId: id,
+                archive:
+                  destination.archived_at == null
+                    ? undefined
+                    : { at: destination.archived_at, revision: destination.metadata_revision ?? 0 },
+              })
+            },
+          }}
           goalState={composerGoal(task as AgentSession, queue?.goals[sessionId], activeLive?.session)}
           compact={compact && { ...compact, goalChanged: queue?.observeGoal }}
           onLand={onLand}

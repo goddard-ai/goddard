@@ -1675,6 +1675,7 @@ function DesktopWorkspace() {
     if (navigationVersion.current !== version || connectedClientRef.current !== client) return
     setSearchLanding(messageId ? { taskId: id, messageId, key: crypto.randomUUID() } : null)
     setSelectedTaskId(id)
+    return true
   }
 
   function copyTaskDirectory(task: AgentSession) {
@@ -3582,6 +3583,19 @@ function DesktopWorkspace() {
         {selectedTask && (
           <Composer
             draftOwner={daemonIdentity}
+            draftDirectory={{
+              name: projects.find((project) => project.id === selectedTask.project_id)?.name ?? 'No project',
+              sessions: taskState?.sessions ?? [],
+              canStart: projects.some((project) => project.id === selectedTask.project_id),
+              open: async (id) => {
+                if (!connectedClient || connectedClientRef.current !== connectedClient) return false
+                if (!id) {
+                  startDraft(selectedTask.project_id, true)
+                  return true
+                }
+                return (await openPaletteTask(id)) === true
+              },
+            }}
             goalState={composerGoal(selectedTask, followUps.goals[selectedTask.id], activeLive?.session)}
             compact={compactTarget()}
             onLand={landFromComposer}

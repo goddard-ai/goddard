@@ -9,13 +9,16 @@ import {
   changeSaved,
   undoSavedDraft,
   forgetSavedDraft,
-  filterSaved,
+  matchesSaved,
   type DraftChange,
   populated,
-  readSaved,
+  projectDrafts,
+  draftDestinations,
+  restoreProjectDraft,
+  observeDrafts,
+  type DraftDirectory,
+  type ProjectEntry,
   parkDraft,
-  useDraft,
-  type SavedDraft,
 } from './saved-drafts'
 import styles from './saved-draft-control.style'
 
@@ -26,6 +29,8 @@ export function SavedDraftControl({
   store,
   target,
   storageKey,
+  directory,
+  project,
   input,
   blocked,
   report,
@@ -33,16 +38,18 @@ export function SavedDraftControl({
   store: Parameters<typeof parkDraft>[2]
   target: Parameters<typeof parkDraft>[3]
   storageKey: string
+  directory: DraftDirectory
+  project: string
   input: RefObject<HTMLElement | null>
   blocked: boolean
   report: (error: string | null) => void
 }) {
   const state = useSnapshot(store)
-  const [rows, setRows] = useState<SavedDraft[]>([])
+  const [rows, setRows] = useState<ProjectEntry[]>([])
   const [open, setOpen] = useState(false)
   const [hidden, setHidden] = useState(false)
   const [query, setQuery] = useState('')
-  const [editing, setEditing] = useState<SavedDraft | null>(null)
+  const [editing, setEditing] = useState<ProjectEntry | null>(null)
   const [text, setText] = useState('')
   const [error, setError] = useState('')
   function show() {
@@ -53,10 +60,10 @@ export function SavedDraftControl({
     setError('')
     setOpen(true)
   }
-  function apply(row: SavedDraft, change: DraftChange) {
+  function apply(entry: ProjectEntry, change: DraftChange) {
     try {
-      setRows(changeSaved(localStorage, storageKey, row, change))
-      if (change.type === 'delete') forgetSavedDraft(store, storageKey, row.id)
+      changeSaved(localStorage, entry.key, entry.saved, change)
+      if (change.type === 'delete') forgetSavedDraft(store, entry.key, entry.saved.id)
       setEditing(null)
       setError('')
     } catch (cause) {
@@ -72,13 +79,19 @@ export function SavedDraftControl({
   }, [])
   function reload() {
     try {
-      setRows(readSaved(localStorage, storageKey))
+      setRows(
+        projectDrafts(localStorage, storageKey, () =>
+          report('Some saved drafts could not be read.'),
+        ),
+      )
     } catch {
       report('Could not read saved drafts.')
     }
   }
   useEffect(() => {
-    if (!target.incognito) reload()
+    if (target.incognito) return
+    reload()
+    return observeDrafts(reload)
   }, [storageKey, target.incognito])
   useEffect(
     () =>
@@ -93,7 +106,6 @@ export function SavedDraftControl({
           }
           try {
             const saving = parkDraft(localStorage, storageKey, store, target)
-            reload()
             void saving?.catch(() => {
               if (mounted.current) report('Draft saved locally. Could not clear the synced copy.')
             })
@@ -143,7 +155,6 @@ export function SavedDraftControl({
         void action.done
           .then((confirmed) => {
             if (!mounted.current) return
-            reload()
             if (!confirmed)
               report(
                 'Kept the saved copy because draft sync is unavailable or the message changed.',
@@ -159,12 +170,29 @@ export function SavedDraftControl({
     document.addEventListener('keydown', undo)
     return () => document.removeEventListener('keydown', undo)
   }, [blocked, open, store, storageKey, target.id, target.incognito])
-  async function restore(row: SavedDraft) {
-    if (blocked) return
-    setOpen(false)
+  const resolve = open ? draftDestinations(directory, project) : null
+  function destination(entry: ProjectEntry) {
+    return resolve?.(entry.slot)
+  }
+  function unavailable(entry: ProjectEntry) {
+    const to = destination(entry)
+    return (
+      blocked ||
+      !!editing ||
+      !to ||
+      populated(state.drafts[to.target.id]?.draft) ||
+      !!state.sending[to.target.id] ||
+      !!state.uncertain[to.target.id]
+    )
+  }
+  async function restore(entry: ProjectEntry) {
+    const to = destination(entry)
+    if (!to || unavailable(entry)) return
     try {
-      const restoring = useDraft(localStorage, storageKey, store, target, row.id, row)
-      input.current?.focus()
+      const same = to.target.id === target.id
+      const restoring = restoreProjectDraft(localStorage, store, entry, directory, storageKey)
+      setOpen(false)
+      if (same) input.current?.focus()
       const consumed = await restoring
       if (!mounted.current) return
       if (!consumed)
@@ -173,12 +201,20 @@ export function SavedDraftControl({
       if (!mounted.current) return
       report('Could not confirm restoration. Check the composer and saved drafts.')
     }
-    reload()
   }
-  const count = rows.filter((row) => !row.hidden).length
+  const count = rows.filter((row) => !row.saved.hidden).length
   const empty = !populated(state.drafts[target.id]?.draft)
   if (target.incognito || (!open && (!empty || !count))) return null
-  const filtered = open ? filterSaved(rows, hidden, query) : []
+  const filtered = open
+    ? rows.filter((entry) =>
+        matchesSaved(
+          entry.saved,
+          hidden,
+          query.trim().toLowerCase(),
+          destination(entry)?.label ?? directory.name,
+        ),
+      )
+    : []
   return (
     <>
       {empty && count > 0 && (
@@ -241,8 +277,9 @@ export function SavedDraftControl({
                   {query.trim() ? 'No matching drafts' : hidden ? 'No hidden drafts' : 'No drafts'}
                 </div>
               )}
-              {filtered.map((row) =>
-                editing?.id === row.id ? (
+              {filtered.map((entry) => {
+                const row = entry.saved
+                return editing?.saved.id === row.id ? (
                   <div key={row.id} className={styles.editor}>
                     <TextArea
                       autoFocus
@@ -264,9 +301,12 @@ export function SavedDraftControl({
                   <div key={row.id} className={styles.line}>
                     <Row
                       type="button"
-                      disabled={blocked || !empty || !!editing}
-                      onClick={() => void restore(row)}
+                      disabled={unavailable(entry)}
+                      onClick={() => void restore(entry)}
                     >
+                      <span className={styles.context}>
+                        {destination(entry)?.label ?? directory.name}
+                      </span>
                       {row.draft.text ||
                         row.draft.attachments?.map((a) => a.name).join(', ') ||
                         'Annotations'}
@@ -293,7 +333,7 @@ export function SavedDraftControl({
                         <Menu.Item
                           className={menu.taskMenuItem}
                           onClick={() => {
-                            setEditing(row)
+                            setEditing(entry)
                             setText(row.draft.text ?? '')
                           }}
                         >
@@ -301,28 +341,28 @@ export function SavedDraftControl({
                         </Menu.Item>
                         <Menu.Item
                           className={menu.taskMenuItem}
-                          onClick={() => apply(row, { type: 'visibility', hidden: !hidden })}
+                          onClick={() => apply(entry, { type: 'visibility', hidden: !hidden })}
                         >
                           {hidden ? 'Unhide' : 'Hide'}
                         </Menu.Item>
                         <Menu.Item
                           className={menu.taskMenuItem}
-                          disabled={blocked || !empty}
-                          onClick={() => void restore(row)}
+                          disabled={unavailable(entry)}
+                          onClick={() => void restore(entry)}
                         >
                           Use draft
                         </Menu.Item>
                         <Menu.Item
                           className={menu.taskMenuItem}
-                          onClick={() => apply(row, { type: 'delete' })}
+                          onClick={() => apply(entry, { type: 'delete' })}
                         >
                           Delete
                         </Menu.Item>
                       </Menu.Popup>
                     </Menu.Root>
                   </div>
-                ),
-              )}
+                )
+              })}
               <Row type="button" onClick={() => setOpen(false)}>
                 Cancel
               </Row>
