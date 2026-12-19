@@ -21,6 +21,14 @@ export function sidebarPullRequestBadge(
 ): SidebarPullRequestBadge | null {
   const since = task.turns[0]?.started_at ?? task.created_at
   const until = task.turns.at(-1)?.completed_at ?? null
+  return badgeInWindow(entries, since, until)
+}
+
+function badgeInWindow(
+  entries: readonly PullRequestSummary[],
+  since: number,
+  until: number | null,
+): SidebarPullRequestBadge | null {
   const owned = entries.filter(
     (entry) =>
       entry.createdAt == null ||
@@ -64,7 +72,7 @@ function cached<T>(
   client: WakuClient,
   key: string,
   active: () => boolean,
-  read: () => Promise<T>,
+  read: (wanted: () => boolean) => Promise<T>,
 ): Promise<T> {
   let cache = caches.get(client)
   if (!cache) caches.set(client, (cache = new Map()))
@@ -80,7 +88,7 @@ function cached<T>(
   const promise = previous.then(() => {
     if (!client.connected || ![...interests].some((interest) => interest()))
       throw new Error('Sidebar lookup cancelled.')
-    return read()
+    return read(() => client.connected && [...interests].some((interest) => interest()))
   })
   const entry: Entry = { expires: 0, pending: true, interests, promise }
   cache.set(key, entry)
@@ -151,9 +159,9 @@ export async function readSidebarPullRequest(
     return response.result.entries
   })
   if (!entries.length || !active() || !client.connected) return null
-  let currentTask = task
+  let bounds: { since: number; until: number | null } | null = null
   if (task.detail_loaded === false) {
-    currentTask = await cached(
+    bounds = await cached(
       client,
       JSON.stringify([
         'turns',
@@ -165,7 +173,57 @@ export async function readSidebarPullRequest(
         task.status,
       ]),
       active,
-      async () => {
+      async (wanted) => {
+        if (client.transcriptWindowsAvailable) {
+          const bounded = await client.request(
+            {
+              type: 'readTranscriptWindow',
+              request: {
+                sessionId: task.id,
+                target: { kind: 'latest' },
+                maxEntries: 1,
+                maxBytes: 4096,
+                deferNavigation: true,
+                includeTurnBounds: true,
+              },
+            },
+            undefined,
+            undefined,
+            { timeoutMs: 15000 },
+          )
+          if (
+            bounded.type !== 'transcriptWindow' ||
+            bounded.window.sessionId !== task.id ||
+            bounded.window.invalidCursor
+          )
+            throw new Error('Could not read task history.')
+          const header = bounded.window.sessionHeader
+          if (
+            header &&
+            (header.id !== task.id ||
+              header.project_id !== task.project_id ||
+              JSON.stringify(header.workspace) !== JSON.stringify(task.workspace) ||
+              (header.history_generation ?? 0) !== (task.history_generation ?? 0))
+          )
+            throw new Error('Task history changed.')
+          const turns = bounded.window.turnBounds
+          if (turns && header) {
+            if (
+              (turns.firstStartedAt !== null &&
+                (!Number.isSafeInteger(turns.firstStartedAt) || turns.firstStartedAt < 0)) ||
+              (turns.lastCompletedAt !== null &&
+                (!Number.isSafeInteger(turns.lastCompletedAt) || turns.lastCompletedAt < 0)) ||
+              (turns.firstStartedAt === null && turns.lastCompletedAt !== null)
+            )
+              throw new Error('Invalid task turn times.')
+            return {
+              since: turns.firstStartedAt ?? task.created_at,
+              until: turns.lastCompletedAt ?? null,
+            }
+          }
+        }
+        if (!wanted()) throw new Error('Sidebar lookup cancelled.')
+        // Daemons without turn bounds retain the established compatibility path.
         const response = await client.request(
           { type: 'hydrateSession', sessionId: task.id },
           undefined,
@@ -182,10 +240,15 @@ export async function readSidebarPullRequest(
           (response.session.history_generation ?? 0) !== (task.history_generation ?? 0)
         )
           throw new Error('Task history changed.')
-        return response.session
+        return {
+          since: response.session.turns[0]?.started_at ?? response.session.created_at,
+          until: response.session.turns.at(-1)?.completed_at ?? null,
+        }
       },
     )
   }
   if (!active() || !client.connected) return null
-  return sidebarPullRequestBadge(entries, currentTask)
+  return bounds
+    ? badgeInWindow(entries, bounds.since, bounds.until)
+    : sidebarPullRequestBadge(entries, task)
 }

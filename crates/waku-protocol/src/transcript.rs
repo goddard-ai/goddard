@@ -92,6 +92,45 @@ pub struct TranscriptWindowRequest {
     /// Fetch the turn rail separately from the content window.
     #[serde(default, skip_serializing_if = "crate::model::is_false")]
     pub defer_navigation: bool,
+    /// Include first/last turn timestamps without loading transcript history.
+    #[serde(default, skip_serializing_if = "crate::model::is_false")]
+    pub include_turn_bounds: bool,
+}
+
+/// Task-wide turn timestamps, independent of which transcript entries have loaded.
+#[derive(Clone, Debug, Deserialize, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptTurnBounds {
+    pub first_started_at: Option<u64>,
+    pub last_completed_at: Option<u64>,
+}
+
+#[cfg(test)]
+mod turn_bounds_wire_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_windows_and_requests_do_not_require_turn_bounds() {
+        let request: TranscriptWindowRequest = serde_json::from_value(serde_json::json!({
+            "sessionId": Uuid::nil(), "target": { "kind": "latest" },
+            "maxEntries": 1, "maxBytes": 4096
+        }))
+        .unwrap();
+        assert!(!request.include_turn_bounds);
+        assert!(
+            serde_json::to_value(request)
+                .unwrap()
+                .get("includeTurnBounds")
+                .is_none()
+        );
+
+        let window: TranscriptWindow = serde_json::from_value(serde_json::json!({
+            "sessionId": Uuid::nil(), "revision": 1, "entries": [],
+            "messageCount": 0, "entryCount": 0
+        }))
+        .unwrap();
+        assert!(window.turn_bounds.is_none());
+    }
 }
 
 /// A transcript field that can hold bulk text — the unit lazy loading and
@@ -260,6 +299,9 @@ pub struct TranscriptWindow {
     /// builders read status/timing from these.
     #[serde(default)]
     pub turns: Vec<AgentTurn>,
+    /// Present only when requested and supported by the daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_bounds: Option<TranscriptTurnBounds>,
     /// Complete visible-prompt index on Latest/Around snapshots. History pages
     /// omit it and retain the client's index; labels are bounded separately
     /// from transcript content. Absent on older daemons.

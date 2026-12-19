@@ -413,6 +413,7 @@ export type { TranscriptNoticeStatus } from "./TranscriptNoticeStatus";
 export type { TranscriptPayload } from "./TranscriptPayload";
 export type { TranscriptPayloadField } from "./TranscriptPayloadField";
 export type { TranscriptPayloadRequest } from "./TranscriptPayloadRequest";
+export type { TranscriptTurnBounds } from "./TranscriptTurnBounds";
 export type { TranscriptWindow } from "./TranscriptWindow";
 export type { TranscriptWindowRequest } from "./TranscriptWindowRequest";
 export type { TranscriptWindowTarget } from "./TranscriptWindowTarget";

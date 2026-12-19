@@ -6,6 +6,7 @@ import type { RuntimeEventCursor } from "./RuntimeEventCursor";
 import type { TranscriptCursor } from "./TranscriptCursor";
 import type { TranscriptEntry } from "./TranscriptEntry";
 import type { TranscriptNavigationEntry } from "./TranscriptNavigationEntry";
+import type { TranscriptTurnBounds } from "./TranscriptTurnBounds";
 
 /**
  * A bounded slice of the flattened transcript plus the anchors a view needs
@@ -57,6 +58,10 @@ converted: boolean, legacyRead: boolean,
  * builders read status/timing from these.
  */
 turns: Array<AgentTurn>,
+/**
+ * Present only when requested and supported by the daemon.
+ */
+turnBounds?: TranscriptTurnBounds | null,
 /**
  * Complete visible-prompt index on Latest/Around snapshots. History pages
  * omit it and retain the client's index; labels are bounded separately

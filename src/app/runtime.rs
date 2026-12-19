@@ -126,6 +126,7 @@ fn check_submission_runtime(
             max_bytes: Some(4096),
             known_revision: None,
             defer_navigation: true,
+            include_turn_bounds: false,
         })?;
         if window.session_id == session_id
             && !window.invalid_cursor

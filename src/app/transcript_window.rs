@@ -734,6 +734,7 @@ impl Waku {
                         max_bytes: None,
                         known_revision: None,
                         defer_navigation: false,
+                        include_turn_bounds: false,
                     })
                 })
                 .await;
@@ -789,6 +790,7 @@ impl Waku {
                             max_bytes: None,
                             known_revision: None,
                             defer_navigation: false,
+                            include_turn_bounds: false,
                         },
                     )
                 })
@@ -1009,6 +1011,7 @@ impl Waku {
                         max_bytes: None,
                         known_revision: None,
                         defer_navigation: false,
+                        include_turn_bounds: false,
                     })?;
                     anyhow::ensure!(
                         window.session_id == session_id,
@@ -1560,6 +1563,7 @@ mod tests {
             converted: true,
             legacy_read: false,
             turns: Vec::new(),
+            turn_bounds: None,
             navigation: None,
             queued_messages: Vec::new(),
             session_header: None,

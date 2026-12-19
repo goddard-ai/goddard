@@ -129,3 +129,119 @@ test('cancelled queued rows never start another host query', async () => {
   await expect(next).rejects.toThrow('cancelled')
   expect(calls).toEqual(['/first'])
 })
+
+test('modern daemons attribute requests from bounded first and last turn times', async () => {
+  const calls: string[] = []
+  const compact = {
+    ...task,
+    detail_loaded: false,
+    turns: [],
+    workspace: { kind: 'worktree', path: '/work', name: 'work', branch: 'feature' },
+  } as AgentSession
+  const client = {
+    connected: true,
+    transcriptWindowsAvailable: true,
+    request: async (command: any) => {
+      const kind = command.operation?.type ?? command.type
+      calls.push(kind)
+      if (kind === 'listPullRequests')
+        return {
+          type: 'workspace',
+          result: {
+            type: 'pullRequests',
+            entries: [
+              entry(1, 'open', false, 90),
+              entry(2, 'open', false, 150),
+              entry(3, 'open', false, 210),
+            ],
+          },
+        }
+      if (kind === 'readTranscriptWindow') {
+        expect(command.request).toEqual({
+          sessionId: task.id,
+          target: { kind: 'latest' },
+          maxEntries: 1,
+          maxBytes: 4096,
+          deferNavigation: true,
+          includeTurnBounds: true,
+        })
+        return {
+          type: 'transcriptWindow',
+          window: {
+            sessionId: task.id,
+            sessionHeader: compact,
+            turnBounds: { firstStartedAt: 100, lastCompletedAt: 200 },
+          },
+        }
+      }
+      throw new Error(kind)
+    },
+  } as unknown as WakuClient
+  expect(await readSidebarPullRequest(client, compact, '/work', () => true)).toMatchObject({
+    number: 2,
+    others: 0,
+  })
+  expect(calls).toEqual(['listPullRequests', 'readTranscriptWindow'])
+})
+
+test('a daemon without turn bounds falls back to full hydration', async () => {
+  const calls: string[] = []
+  const compact = {
+    ...task,
+    detail_loaded: false,
+    turns: [],
+    workspace: { kind: 'worktree', path: '/work', name: 'work', branch: 'feature' },
+  } as AgentSession
+  const client = {
+    connected: true,
+    transcriptWindowsAvailable: true,
+    request: async (command: any) => {
+      const kind = command.operation?.type ?? command.type
+      calls.push(kind)
+      if (kind === 'listPullRequests')
+        return { type: 'workspace', result: { type: 'pullRequests', entries: [entry(2, 'open')] } }
+      if (kind === 'readTranscriptWindow')
+        return { type: 'transcriptWindow', window: { sessionId: task.id, sessionHeader: compact } }
+      if (kind === 'hydrateSession')
+        return { type: 'session', session: { ...task, workspace: compact.workspace } }
+      throw new Error(kind)
+    },
+  } as unknown as WakuClient
+  expect((await readSidebarPullRequest(client, compact, '/work', () => true))?.number).toBe(2)
+  expect(calls).toEqual(['listPullRequests', 'readTranscriptWindow', 'hydrateSession'])
+})
+
+test('leaving a row while waiting for an older daemon skips its full-history fallback', async () => {
+  const gate = Promise.withResolvers<void>()
+  const started = Promise.withResolvers<void>()
+  const calls: string[] = []
+  const compact = {
+    ...task,
+    detail_loaded: false,
+    turns: [],
+    workspace: { kind: 'worktree', path: '/work', name: 'work', branch: 'feature' },
+  } as AgentSession
+  const client = {
+    connected: true,
+    transcriptWindowsAvailable: true,
+    request: async (command: any) => {
+      const kind = command.operation?.type ?? command.type
+      calls.push(kind)
+      if (kind === 'listPullRequests')
+        return { type: 'workspace', result: { type: 'pullRequests', entries: [entry(2, 'open')] } }
+      if (kind === 'readTranscriptWindow') {
+        started.resolve()
+        await gate.promise
+        return { type: 'transcriptWindow', window: { sessionId: task.id, sessionHeader: compact } }
+      }
+      throw new Error(kind)
+    },
+  } as unknown as WakuClient
+  let active = true
+  const request = readSidebarPullRequest(client, compact, '/work', () => active)
+  await started.promise
+  active = false
+  gate.resolve()
+  await expect(request).rejects.toThrow('cancelled')
+  expect(calls).toEqual(['listPullRequests', 'readTranscriptWindow'])
+})

@@ -1092,6 +1092,7 @@ pub(crate) fn read_transcript_window(
     max_bytes: u32,
     known_revision: Option<u64>,
     defer_navigation: bool,
+    include_turn_bounds: bool,
 ) -> io::Result<Option<TranscriptWindow>> {
     let sid = session_id.to_string();
     let Some(head) = read_head(connection, &sid)? else {
@@ -1141,11 +1142,35 @@ pub(crate) fn read_transcript_window(
         converted: true,
         legacy_read: false,
         turns: Vec::new(),
+        turn_bounds: None,
         navigation: None,
         queued_messages,
         session_header,
         event_cursor,
     };
+    if include_turn_bounds {
+        let first_started_at = connection
+            .query_row(
+                "SELECT json_extract(data, '$.started_at') FROM transcript_turns WHERE session_id = ?1 ORDER BY position ASC LIMIT 1",
+                params![sid],
+                |row| row.get::<_, u64>(0),
+            )
+            .optional()
+            .map_err(to_io_error)?;
+        let last_completed_at = connection
+            .query_row(
+                "SELECT json_extract(data, '$.completed_at') FROM transcript_turns WHERE session_id = ?1 ORDER BY position DESC LIMIT 1",
+                params![sid],
+                |row| row.get::<_, Option<u64>>(0),
+            )
+            .optional()
+            .map_err(to_io_error)?
+            .flatten();
+        window.turn_bounds = Some(waku_protocol::transcript::TranscriptTurnBounds {
+            first_started_at,
+            last_completed_at,
+        });
+    }
     if known_revision == Some(head.revision) {
         window.unchanged = true;
         return Ok(Some(window));
@@ -2183,6 +2208,71 @@ mod tests {
     }
 
     #[test]
+    fn bounded_window_can_include_first_and_last_turn_times() {
+        let directory = temporary_directory();
+        let store = store_in(&directory);
+        let mut state = PersistedState::empty();
+        let mut session = session_with_transcript();
+        session.turns[0].started_at = 123;
+        session.turns.last_mut().unwrap().completed_at = Some(456);
+        let id = session.id;
+        state.push_session(session);
+        let mut without_turns = AgentSession::new(Uuid::nil(), ProviderKind::Codex);
+        without_turns.push_message(MessageRole::User, "message without a turn");
+        let without_turns_id = without_turns.id;
+        state.push_session(without_turns);
+        store.save(&mut state).unwrap();
+
+        let read = |include_bounds| {
+            store
+                .read_transcript_window_with_options(
+                    id,
+                    &TranscriptWindowTarget::Latest,
+                    1,
+                    4096,
+                    None,
+                    true,
+                    include_bounds,
+                )
+                .unwrap()
+                .unwrap()
+        };
+        assert!(read(false).turn_bounds.is_none());
+        let window = read(true);
+        assert!(window.entries.len() <= 1);
+        let bounds = window.turn_bounds.unwrap();
+        assert_eq!(bounds.first_started_at, Some(123));
+        assert_eq!(bounds.last_completed_at, Some(456));
+        let empty = store
+            .read_transcript_window_with_options(
+                without_turns_id,
+                &TranscriptWindowTarget::Latest,
+                1,
+                4096,
+                None,
+                true,
+                true,
+            )
+            .unwrap()
+            .unwrap()
+            .turn_bounds
+            .unwrap();
+        assert_eq!(empty.first_started_at, None);
+        assert_eq!(empty.last_completed_at, None);
+
+        state
+            .session_mut(id)
+            .unwrap()
+            .turns
+            .last_mut()
+            .unwrap()
+            .completed_at = None;
+        state.mark_session_dirty(id);
+        store.save(&mut state).unwrap();
+        assert_eq!(read(true).turn_bounds.unwrap().last_completed_at, None);
+    }
+
+    #[test]
     fn transcript_entries_keep_activity_order_at_shared_anchors() {
         let mut session = session_with_transcript();
         let mut extra = session.transcript_blocks[0].clone();
@@ -2496,6 +2586,7 @@ mod tests {
                 4096,
                 None,
                 true,
+                false,
             )
             .unwrap()
             .unwrap();

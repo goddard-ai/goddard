@@ -1118,6 +1118,7 @@ impl WakuBackend {
                     max_bytes,
                     request.known_revision,
                     request.defer_navigation,
+                    request.include_turn_bounds,
                 )
             })?
             .unwrap_or_else(|| waku_protocol::transcript::TranscriptWindow {
@@ -1136,6 +1137,7 @@ impl WakuBackend {
                 converted: false,
                 legacy_read: false,
                 turns: Vec::new(),
+                turn_bounds: None,
                 navigation: None,
                 queued_messages: Vec::new(),
                 session_header: None,

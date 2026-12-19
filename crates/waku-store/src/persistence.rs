@@ -2251,7 +2251,13 @@ impl StateStore {
         known_revision: Option<u64>,
     ) -> io::Result<Option<TranscriptWindow>> {
         self.read_transcript_window_with_options(
-            session_id, target, max_entries, max_bytes, known_revision, false,
+            session_id,
+            target,
+            max_entries,
+            max_bytes,
+            known_revision,
+            false,
+            false,
         )
     }
 
@@ -2263,6 +2269,7 @@ impl StateStore {
         max_bytes: u32,
         known_revision: Option<u64>,
         defer_navigation: bool,
+        include_turn_bounds: bool,
     ) -> io::Result<Option<TranscriptWindow>> {
         self.with_reader(|connection| {
             let transaction = connection.transaction().map_err(to_io_error)?;
@@ -2274,6 +2281,7 @@ impl StateStore {
                 max_bytes,
                 known_revision,
                 defer_navigation,
+                include_turn_bounds,
             )
         })
     }

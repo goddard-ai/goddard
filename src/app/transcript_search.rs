@@ -517,6 +517,7 @@ impl Waku {
                             max_bytes: None,
                             known_revision: None,
                             defer_navigation: false,
+                            include_turn_bounds: false,
                         },
                     )
                 })

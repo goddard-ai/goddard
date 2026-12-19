@@ -14,4 +14,8 @@ knownRevision?: number | null,
 /**
  * Fetch the turn rail separately from the content window.
  */
-deferNavigation?: boolean, };
+deferNavigation?: boolean,
+/**
+ * Include first/last turn timestamps without loading transcript history.
+ */
+includeTurnBounds?: boolean, };
