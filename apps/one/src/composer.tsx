@@ -1,3 +1,5 @@
+import { GoalDialog } from './goal-dialog'
+import { submitGoal, type GoalEditor } from './goal-command'
 import { fastCommand, toggleFast } from './fast-mode'
 import { renameTitle } from './rename-submission'
 import { prepareAnnotationSubmission, type AnnotationSubmission } from './annotation-submission'
@@ -88,6 +90,7 @@ export function Composer({
     task.status === 'working' ||
     task.status === 'waiting' ||
     task.status === 'background'
+  const [goalEditor, setGoalEditor] = useState<GoalEditor | null>(null)
   const picker = useCommandPicker(
     editable &&
       !uncertain &&
@@ -107,11 +110,23 @@ export function Composer({
       const shrink = replacement.text.trim() === '/compact' && hasCompactPath([command])
       store.edit(draftTarget, land || shrink ? '' : replacement.text)
       void store.save(draftTarget).catch(() => {})
-      if (replacement.text.trim() === '/fast' && task.provider === 'codex' && fastCommand(command)) {
+      const goal =
+        replacement.text.trim() === '/goal' &&
+        command.scope === 'Builtin' &&
+        task.provider === 'codex' &&
+        !compact.draft &&
+        !task.thread_goal?.managedId
+      const fast =
+        replacement.text.trim() === '/fast' && task.provider === 'codex' && fastCommand(command)
+      if (goal || fast) {
         const version = store.drafts[draftTarget.id]?.version
         if (!store.beginSend(task.id)) return
         setSendError(null)
-        void toggleFast(compact, () => store.drafts[draftTarget.id]?.version === version, command)
+        const current = () => store.drafts[draftTarget.id]?.version === version
+        const operation = goal
+          ? submitGoal(compact, replacement.text, current, setGoalEditor, command)
+          : toggleFast(compact, current, command)
+        void operation
           .then((handled) => {
             if (handled && store.drafts[draftTarget.id]?.version === version) {
               store.edit(draftTarget, '')
@@ -120,7 +135,7 @@ export function Composer({
           })
           .catch((cause) => {
             if (compact.current())
-              setSendError(cause instanceof Error ? cause.message : 'Could not change Fast mode.')
+              setSendError(cause instanceof Error ? cause.message : 'Could not run the command.')
           })
           .finally(() => store.endSend(task.id))
       } else if (land) onLand(task, client)
@@ -238,11 +253,15 @@ export function Composer({
     if (!store.beginSend(task.id)) return
     setSendError(null)
     try {
-      if (text.trim() === '/fast' && task.provider === 'codex') {
+      const goal = /^\/goal(?:\s|$)/u.test(text.trim())
+      if (goal || (text.trim() === '/fast' && task.provider === 'codex')) {
         if (!compact || compact.task.id !== task.id || compact.client !== client)
           throw new Error('Task settings are unavailable.')
         const current = () => store.drafts[draftTarget.id]?.version === version
-        if (await toggleFast(compact, current)) {
+        const handled = goal
+          ? await submitGoal(compact, text, current, setGoalEditor)
+          : await toggleFast(compact, current)
+        if (handled) {
           if (current()) {
             store.edit(draftTarget, '')
             void store.save(draftTarget).catch(() => {})
@@ -310,6 +329,15 @@ export function Composer({
   }
   return (
     <div className={styles.root}>
+      {goalEditor && (
+        <GoalDialog
+          editor={goalEditor}
+          onClose={() => {
+            setGoalEditor(null)
+            if (goalEditor.target.current()) input.current?.focus()
+          }}
+        />
+      )}
       {picker.popup}
       <div className={styles.surface}>
         {rich && slot && (
