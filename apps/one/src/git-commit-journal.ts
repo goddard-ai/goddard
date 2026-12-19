@@ -30,7 +30,9 @@ export function saveCommitIntent(
   incognito: boolean,
   headBefore?: string | null,
   push = false,
-): void {
+): string {
+  if (storage.getItem(key) !== null)
+    throw new Error('A commit already needs review. Check the Git history before trying again.')
   const intent: CommitIntent = {
     version: 1,
     message,
@@ -38,12 +40,24 @@ export function saveCommitIntent(
     headBefore,
     ...(push ? { push } : {}),
   }
-  storage.setItem(key, incognito ? 'pending' : JSON.stringify(intent))
+  // Identical messages and private commits still represent distinct attempts.
+  const attempt = crypto.randomUUID()
+  const raw = incognito ? 'pending:' + attempt : JSON.stringify({ ...intent, attempt })
+  storage.setItem(key, raw)
+  if (storage.getItem(key) !== raw) throw new Error('The pending commit changed.')
+  return raw
 }
 
-export function readCommitIntent(storage: Storage, key: string): CommitIntent | null {
-  const raw = storage.getItem(key)
-  if (!raw || raw === 'pending') return null
+export function clearCommitIntent(storage: Storage, key: string, expected: string): boolean {
+  const actual = storage.getItem(key)
+  if (actual === null) return true
+  if (actual !== expected) return false
+  storage.removeItem(key)
+  return true
+}
+
+export function parseCommitIntent(raw: string | null | undefined): CommitIntent | null {
+  if (!raw || raw === 'pending' || raw.startsWith('pending:')) return null
   try {
     const value: unknown = JSON.parse(raw)
     if (!value || typeof value !== 'object') return null

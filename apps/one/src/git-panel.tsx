@@ -1,7 +1,7 @@
 import { verifyReviewedPatch, type ReviewedPatch } from './git-reviewed-patch'
 import type { AgentSession, WakuClient } from '@waku/client'
 import { AlertDialog, ContextMenu, TextArea } from 'one/ui'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import styles from './git-panel.style'
 import { beginGitOperation, pendingGitOperation } from './git-operation'
 import { pushReviewedBranch, samePushTarget } from './git-push'
@@ -9,7 +9,12 @@ import { matchesCommitScope } from './git-commit-scope'
 import { GitHistory } from './git-history'
 import { GitBranchPicker } from './git-branch-picker'
 import { GitLanding } from './git-landing'
-import { readCommitHead, readCommitIntent, saveCommitIntent } from './git-commit-journal'
+import {
+  clearCommitIntent,
+  parseCommitIntent,
+  readCommitHead,
+  saveCommitIntent,
+} from './git-commit-journal'
 import { discardGitFile, gitDiscardTarget, type GitDiscardTarget } from './git-discard'
 import { GitFilePreview } from './git-file-preview'
 import { GitFileHover } from './git-file-hover'
@@ -144,14 +149,20 @@ function ReadyGitPanel({
       return 'unknown'
     }
   })
-  const [commitIntent, setCommitIntent] = useState(() => {
-    if (task.incognito) return null
+  function readPendingCommit() {
     try {
-      return readCommitIntent(localStorage, commitKey)
+      return localStorage.getItem(commitKey)
     } catch {
-      return null
+      // Storage unavailable is not evidence that the previous commit finished.
+      return undefined
     }
-  })
+  }
+  const [pendingCommit, setPendingCommit] = useState(readPendingCommit)
+  const uncertain = pendingCommit !== null
+  const commitIntent = useMemo(
+    () => (task.incognito ? null : parseCommitIntent(pendingCommit)),
+    [task.incognito, pendingCommit],
+  )
   const [message, setMessage] = useState(() => (commitIntent ? commitIntent.message : ''))
   const [includeWorking, setIncludeWorking] = useState(commitIntent?.includeUnstaged ?? true)
   const [counts, setCounts] = useState<
@@ -203,14 +214,6 @@ function ReadyGitPanel({
     onFileOpenConsumed?.()
   }, [openFile?.id])
   const [notice, setNotice] = useState<string | null>(null)
-  const [uncertain, setUncertain] = useState(() => {
-    try {
-      return localStorage.getItem(commitKey) !== null
-    } catch {
-      return true
-    }
-  })
-
   async function generateMessage(): Promise<void> {
     if (busy.current || landingBusy || loading || uncertain || syncState || !snapshot || !canCommit)
       return
@@ -420,7 +423,7 @@ function ReadyGitPanel({
     busy.current = true
     setPending(true)
     setActionError(null)
-    let attempted = false
+    let receipt: string | undefined
     const patch = lastReview.current
     try {
       const headBefore = await readCommitHead(client, cwd)
@@ -455,7 +458,7 @@ function ReadyGitPanel({
       if (incognito.current !== Boolean(task.incognito))
         throw new Error('Task privacy changed. Review the commit and try again.')
       try {
-        saveCommitIntent(
+        receipt = saveCommitIntent(
           localStorage,
           commitKey,
           commitMessage,
@@ -465,17 +468,14 @@ function ReadyGitPanel({
           pushAfter,
         )
       } catch {
-        throw new Error('Could not save commit state. Check local storage and try again.')
+        const existing = readPendingCommit()
+        setPendingCommit(existing)
+        throw new Error(
+          typeof existing === 'string'
+            ? 'Another commit needs review. Check the Git history before trying again.'
+            : 'Could not save commit state. Check local storage and try again.',
+        )
       }
-      if (!task.incognito)
-        setCommitIntent({
-          version: 1,
-          message: commitMessage,
-          includeUnstaged,
-          headBefore,
-          push: pushAfter,
-        })
-      attempted = true
       const response = await client.request({
         type: 'workspace',
         operation: {
@@ -489,17 +489,17 @@ function ReadyGitPanel({
       if (response.type !== 'workspace' || response.result.type !== 'ack')
         throw new Error('The daemon did not confirm the commit.')
       if (lastReview.current === patch) lastReview.current = null
-      localStorage.removeItem(commitKey)
-      setCommitIntent(null)
       setMessage('')
+      if (!clearCommitIntent(localStorage, commitKey, receipt))
+        throw new Error('Commit confirmed. Another pending commit needs review.')
     } catch (cause) {
-      if (attempted) setUncertain(true)
+      if (receipt) setPendingCommit(readPendingCommit() ?? receipt)
       setActionError(cause instanceof Error ? cause.message : 'Could not confirm the commit.')
     } finally {
       finish()
       busy.current = false
       setPending(false)
-      if (attempted) setRevision((value) => value + 1)
+      if (receipt) setRevision((value) => value + 1)
     }
   }
 
@@ -901,9 +901,22 @@ function ReadyGitPanel({
             type="button"
             onClick={() => {
               try {
-                localStorage.removeItem(commitKey)
-                setCommitIntent(null)
-                setUncertain(false)
+                if (pendingGitOperation(checkout)) {
+                  setActionError('Wait for the current Git operation to finish.')
+                  return
+                }
+                if (
+                  pendingCommit === undefined ||
+                  !clearCommitIntent(localStorage, commitKey, pendingCommit)
+                ) {
+                  setPendingCommit(readPendingCommit())
+                  setActionError(
+                    'Commit state changed. Check the latest history before continuing.',
+                  )
+                  return
+                }
+                setPendingCommit(null)
+                setActionError(null)
               } catch {
                 setActionError('Could not update commit state.')
               }
