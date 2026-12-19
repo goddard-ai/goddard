@@ -145,6 +145,7 @@ export function RemoteDraftComposer({
                   record = recovery.begin(ids, version)
                   setPending(record)
                 },
+                (checkout) => recovery.recordWorktree(record!, checkout),
               )
               acknowledged = true
               await recovery.finish(record!, 'confirmed', version)

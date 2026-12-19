@@ -78,6 +78,12 @@ export function useRemoteSubmission({
       {pending && !sending && (
         <div role="status">
           A message may have been sent before the connection closed.
+          {pending.worktreePath && (
+            <div>
+              Remote worktree created at {pending.worktreePath}. Check the task location before
+              retrying. Keeping the draft leaves the worktree in place.
+            </div>
+          )}
           <button
             type="button"
             className="retry-button"

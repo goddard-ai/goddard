@@ -15,6 +15,7 @@ export async function startRemoteTask(
   attachments: MessageAttachment[],
   annotations: AnnotationSubmission | undefined,
   claimed: (ids: { taskId: string; messageId: string; turnId: string }) => void,
+  worktreeCreated?: (path: string) => void,
 ) {
   function check() {
     if (!client.connected || !current()) throw new Error('The remote draft changed.')
@@ -48,6 +49,6 @@ export async function startRemoteTask(
     attachments,
     annotations,
     check,
-    prepared,
+    { ...prepared, worktreeCreated },
   )
 }

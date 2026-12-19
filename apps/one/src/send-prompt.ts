@@ -42,7 +42,7 @@ export function sendRemotePrompt(
   attachments: MessageAttachment[],
   annotations: AnnotationSubmission | undefined,
   assertConnection: () => void,
-  prepared?: { turnId: string; messageId: string },
+  prepared?: { turnId: string; messageId: string; worktreeCreated?: (path: string) => void },
   beforePrompt?: BeforeRemotePrompt,
 ) {
   return sendPrompt(
@@ -65,7 +65,7 @@ async function submitPrompt(
   text: string,
   observe: () => Promise<void>,
   queued?: QueuedMessage,
-  prepared?: { turnId: string; messageId: string },
+  prepared?: { turnId: string; messageId: string; worktreeCreated?: (path: string) => void },
   attachments: MessageAttachment[] = [],
   annotations?: AnnotationSubmission,
   assertConnection?: () => void,
@@ -116,6 +116,7 @@ async function submitPrompt(
     const worktree = task.workspace
     let saved
     try {
+      prepared?.worktreeCreated?.(worktree.path)
       assertConnection?.()
       saved = await client.request({
         type: 'saveTaskState',

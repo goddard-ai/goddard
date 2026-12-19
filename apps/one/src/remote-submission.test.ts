@@ -289,3 +289,18 @@ test('existing task recovery excludes queued sends and refuses stale or private 
   expect(f.calls).not.toContain('promptWithConfiguration')
   expect(f.records.size).toBe(0)
 })
+
+test('remote checkout survives a lost task update and only the active owner can record it', async () => {
+  const f = await fixture()
+  const journal = f.journal()
+  const pending = journal.begin(f.ids, f.version)
+  expect(() => journal.recordWorktree({ ...pending }, '/other')).toThrow()
+  journal.recordWorktree(pending, '/linked')
+  expect(() => journal.recordWorktree(pending, '/other')).toThrow()
+  journal.release(pending)
+  const reopened = f.journal()
+  expect(reopened.sending()).toBe(false)
+  expect(reopened.read()?.worktreePath).toBe('/linked')
+  await reopened.finish(reopened.read()!, 'park')
+  expect(reopened.read()).toBeNull()
+})

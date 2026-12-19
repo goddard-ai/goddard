@@ -79,7 +79,7 @@ function fixture(switchAt = '', loseAck = false, worktree = false) {
   if (worktree) task.workspace = { kind: 'newWorktree', baseBranch: 'topic' }
   return {
     calls,
-    send: (path = '/repo') =>
+    send: (path = '/repo', worktreeCreated?: (path: string) => void) =>
       startRemoteTask(
         client,
         () => current,
@@ -91,6 +91,7 @@ function fixture(switchAt = '', loseAck = false, worktree = false) {
         () => {
           claimed = true
         },
+        worktreeCreated,
       ),
     read: () => ({ claimed, saved, prompt }),
   }
@@ -180,7 +181,20 @@ test('remote worktree uses the chosen base and saves the resulting checkout befo
   expect(f.calls.filter((type) => type === 'saveTaskState')).toHaveLength(2)
   expect(f.calls.at(-1)).toBe('promptWithConfiguration')
   const stale = fixture('workspace', false, true)
-  await expect(stale.send()).rejects.toThrow()
+  const paths: string[] = []
+  await expect(stale.send('/repo', (path) => paths.push(path))).rejects.toThrow()
+  expect(paths).toEqual(['/linked'])
   expect(stale.calls.filter((type) => type === 'saveTaskState')).toHaveLength(1)
   expect(stale.calls).not.toContain('promptWithConfiguration')
+})
+
+test('failed checkout checkpoint stops before task update or prompt and reports the path', async () => {
+  const f = fixture('', false, true)
+  await expect(
+    f.send('/repo', () => {
+      throw new Error('storage unavailable')
+    }),
+  ).rejects.toThrow('/linked')
+  expect(f.calls.filter((type) => type === 'saveTaskState')).toHaveLength(1)
+  expect(f.calls).not.toContain('promptWithConfiguration')
 })

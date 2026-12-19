@@ -5,7 +5,12 @@ import type { createComposerDraftStore } from './composer-draft-store'
 
 type Store = ReturnType<typeof createComposerDraftStore>
 type IDs = { taskId: string; turnId: string; messageId: string }
-export type PendingSubmission = IDs & { draft: ComposerDraft; created_at: number; path: string }
+export type PendingSubmission = IDs & {
+  draft: ComposerDraft
+  created_at: number
+  path: string
+  worktreePath?: string
+}
 // The composer can remount while a send still owns this project.
 const active = new Map<string, PendingSubmission>()
 const watchers = new Map<string, Set<() => void>>()
@@ -64,6 +69,10 @@ export function remoteSubmission(
       !Number.isSafeInteger(row.created_at) ||
       !validDraftPayload(row.draft) ||
       !populated(row.draft) ||
+      (row.worktreePath !== undefined &&
+        (sessionId !== undefined ||
+          typeof row.worktreePath !== 'string' ||
+          !row.worktreePath.trim())) ||
       row.path !== path
     )
       throw new Error('Cannot verify the remote submission record.')
@@ -92,6 +101,22 @@ export function remoteSubmission(
   function verify(pending: PendingSubmission) {
     if (JSON.stringify(read()) !== JSON.stringify(pending))
       throw new Error('The remote submission changed.')
+  }
+  // Creation can succeed even when the connection changes before saveTaskState.
+  function recordWorktree(pending: PendingSubmission, worktreePath: string) {
+    if (
+      sessionId !== undefined ||
+      active.get(key) !== pending ||
+      pending.worktreePath ||
+      !worktreePath.trim()
+    )
+      throw new Error('Cannot record the remote worktree.')
+    verify(pending)
+    const raw = JSON.stringify({ ...pending, worktreePath })
+    storage.setItem(key, raw)
+    if (storage.getItem(key) !== raw) throw new Error('Could not verify the remote worktree.')
+    pending.worktreePath = worktreePath
+    notify()
   }
   async function started(pending: PendingSubmission, client: WakuClient, current: () => boolean) {
     verify(pending)
@@ -142,5 +167,14 @@ export function remoteSubmission(
     if (storage.getItem(key) !== null) throw new Error('Could not finish remote draft recovery.')
     if (!active.has(key)) notify()
   }
-  return { read, begin, started, finish, release, observe, sending: () => active.has(key) }
+  return {
+    read,
+    begin,
+    recordWorktree,
+    started,
+    finish,
+    release,
+    observe,
+    sending: () => active.has(key),
+  }
 }
