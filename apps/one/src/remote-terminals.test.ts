@@ -191,3 +191,28 @@ test('restoration excludes terminals with a durable close intent', () => {
   expect(restored.state.panes.map((pane) => pane.id)).toEqual([first])
   expect(restored.state.groups).toEqual([])
 })
+
+test('late remote layout recovery keeps a live pane and restores saved splits', () => {
+  const data = new Map<string, string>()
+  const storage = {
+    getItem: (key: string) => data.get(key) ?? null,
+    setItem: (key: string, value: string) => { data.set(key, value) },
+  } as Storage
+  const previous = remoteDock({}, 'task', '/repo')
+  previous.open()
+  const first = previous.state.selected
+  previous.state.panes[0]!.started = true
+  previous.open(first)
+  const second = previous.state.selected
+  previous.state.panes[1]!.started = true
+  previous.saveLayout(storage, 'scope')
+
+  const current = remoteDock({}, 'task', '/repo')
+  current.open()
+  const live = current.state.selected
+  current.restoreLayout(storage, 'scope', () => false, true)
+  expect(current.state.panes.map((pane) => pane.id)).toEqual([live, first, second])
+  expect(current.state.selected).toBe(live)
+  expect(current.state.visible).toBe(true)
+  expect(paneIds(current.state.groups[0]!)).toEqual([first, second])
+})

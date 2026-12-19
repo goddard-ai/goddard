@@ -63,8 +63,16 @@ export function PersistedRemoteTerminalDock({
     let cancelled = false
     let unsubscribe: (() => void) | undefined
     let queue: ReturnType<typeof createTerminalCloseQueue> | undefined
+    let retry: ReturnType<typeof setTimeout> | undefined
     setReady(false)
     setCloseState(null)
+    function scheduleRetry() {
+      if (cancelled || !git.current() || retry !== undefined) return
+      retry = setTimeout(() => {
+        retry = undefined
+        void setup()
+      }, 5000)
+    }
     async function setup() {
       if (git.task.incognito) privateDocks.add(dock)
       if (privateDocks.has(dock)) {
@@ -73,12 +81,18 @@ export function PersistedRemoteTerminalDock({
       }
       try {
         const transport = await workspace.remotes.terminalScopeFor(hostId, identity)
-        if (!transport || cancelled || !git.current()) return
+        if (cancelled || !git.current()) return
+        if (!transport) {
+          setReady(true)
+          scheduleRetry()
+          return
+        }
         const scope = JSON.stringify([transport, git.task.id, git.target.cwd])
         queue = createTerminalCloseQueue()
         queue.restore(localStorage, scope)
+        if (!queue.isDurable()) throw new Error('Terminal close recovery is unavailable.')
         if (!restoredDocks.has(dock)) {
-          if (!dock.state.panes.length) dock.restoreLayout(localStorage, scope, queue.isPending)
+          dock.restoreLayout(localStorage, scope, queue.isPending, true)
           restoredDocks.add(dock)
         } else {
           for (const pane of [...dock.state.panes]) {
@@ -102,12 +116,20 @@ export function PersistedRemoteTerminalDock({
         setCloseState({ queue, scope })
         setReady(true)
       } catch {
-        if (!cancelled && git.current()) setReady(true)
+        unsubscribe?.()
+        unsubscribe = undefined
+        queue?.dispose()
+        queue = undefined
+        if (!cancelled && git.current()) {
+          setReady(true)
+          scheduleRetry()
+        }
       }
     }
     void setup()
     return () => {
       cancelled = true
+      if (retry !== undefined) clearTimeout(retry)
       unsubscribe?.()
       queue?.dispose()
     }

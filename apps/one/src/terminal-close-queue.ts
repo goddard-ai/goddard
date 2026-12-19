@@ -48,6 +48,7 @@ export function createTerminalCloseQueue() {
 
   return {
     isPending: (id: string) => pending.has(id) || restoredCloses.has(id),
+    isDurable: () => storage !== null && prefix !== '',
     restore(source: Storage | null, scope: string) {
       if (disposed || restored) return
       restored = true

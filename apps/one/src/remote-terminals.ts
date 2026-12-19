@@ -40,11 +40,13 @@ function createDock(owner: string, cwd: string) {
     storage: Storage,
     scope: string,
     closing: (id: string) => boolean = () => false,
+    merge = false,
   ) {
-    if (state.panes.length) throw new Error('The terminal dock is already in use.')
+    if (state.panes.length && !merge) throw new Error('The terminal dock is already in use.')
     const layout = readTerminalLayout(storage, scope, [{ id: owner }], closing)
-    state.panes = layout.terminals
-      .filter((item) => item.owner === owner && item.cwd === cwd)
+    const existing = new Set(state.panes.map((item) => item.id))
+    const restored = layout.terminals
+      .filter((item) => item.owner === owner && item.cwd === cwd && !existing.has(item.id))
       .map((item) => ({
         id: item.id,
         cwd: item.shell.workingDirectory,
@@ -56,10 +58,14 @@ function createDock(owner: string, cwd: string) {
         error: null,
         shell: item.shell,
       }))
-    const ids = new Set(state.panes.map((item) => item.id))
-    state.groups = layout.groups.filter((group) => paneIds(group).every((id) => ids.has(id)))
-    state.selected = layout.selected && ids.has(layout.selected) ? layout.selected : ''
-    state.visible = false
+    const ids = new Set(restored.map((item) => item.id))
+    state.panes = [...state.panes, ...restored]
+    state.groups = [
+      ...state.groups,
+      ...layout.groups.filter((group) => paneIds(group).every((id) => ids.has(id))),
+    ]
+    if (!state.selected && layout.selected && ids.has(layout.selected))
+      state.selected = layout.selected
   }
   function saveLayout(storage: Storage, scope: string) {
     writeTerminalLayout(

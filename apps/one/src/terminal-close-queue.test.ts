@@ -26,6 +26,20 @@ function memoryStorage(): Storage {
   }
 }
 
+test('reports an unreadable close journal so layout recovery can retry safely', () => {
+  const broken = {
+    get length(): number { throw new Error('storage unavailable') },
+  } as Storage
+  const queue = createTerminalCloseQueue()
+  queue.restore(broken, 'daemon')
+  expect(queue.isDurable()).toBe(false)
+  queue.dispose()
+  const recovered = createTerminalCloseQueue()
+  recovered.restore(memoryStorage(), 'daemon')
+  expect(recovered.isDurable()).toBe(true)
+  recovered.dispose()
+})
+
 test('a staged close survives restart and is scoped to its daemon endpoint', async () => {
   const storage = memoryStorage()
   const id = 'ed55618b-4a31-4f4c-81d7-ff98b920cf1f'
