@@ -1,0 +1,175 @@
+import type { AgentSession, GitPanelSnapshot, WakuClient } from '@waku/client'
+import { readCommitHead, saveCommitIntent, clearCommitIntent } from './git-commit-journal'
+import { matchesCommitScope } from './git-commit-scope'
+import { pushReviewedBranch, samePushTarget } from './git-push'
+
+export type CommitContext = {
+  client: WakuClient
+  cwd: string
+  base: string | null
+  task: AgentSession | null
+  checkout: string
+  current: () => boolean
+}
+export type CommitAction = 'generate' | 'commit' | 'both' | 'push'
+
+async function panel({ client, cwd, base }: CommitContext) {
+  const result = await client.request({
+    type: 'workspace',
+    operation: { type: 'inspectGitPanel', cwd, base },
+  })
+  if (result.type !== 'workspace' || result.result.type !== 'gitPanel' || !result.result.snapshot)
+    throw new Error('Could not load the checkout.')
+  return result.result.snapshot
+}
+
+export async function loadCommitReview(context: CommitContext) {
+  const [reviewed, result] = await Promise.all([
+    panel(context),
+    context.client.request({
+      type: 'workspace',
+      operation: { type: 'inspectCommit', cwd: context.cwd },
+    }),
+  ])
+  if (
+    result.type !== 'workspace' ||
+    result.result.type !== 'commitSnapshot' ||
+    !result.result.snapshot ||
+    result.result.snapshot.branch !== reviewed.branch
+  )
+    throw new Error('Could not confirm the branch and changes.')
+  return { reviewed, counts: result.result.snapshot }
+}
+
+export function commitAction(action: CommitAction, message: string) {
+  return action !== 'push' && !message.trim() ? 'generate' : action
+}
+
+export async function generateSubject(
+  client: WakuClient,
+  cwd: string,
+  task: AgentSession | null,
+  include: boolean,
+  current: () => boolean,
+) {
+  const unavailable = 'The current agent CLI is unavailable, so it cannot generate a commit message'
+  if (!task) throw new Error(unavailable)
+  const settings = await client.request({ type: 'getSettings' })
+  if (settings.type !== 'settings') throw new Error('Could not load provider settings.')
+  if (!current()) throw new Error('The selected checkout changed.')
+  const probe = await client.request({
+    type: 'probeProvider',
+    provider: task.provider,
+    binaryOverride: settings.settings.provider_binary_overrides?.[task.provider] ?? null,
+    discoverModels: false,
+    probeVersion: false,
+  })
+  if (probe.type !== 'providerProbe' || !probe.probe.installed || !probe.probe.path)
+    throw new Error(unavailable)
+  if (!current()) throw new Error('The selected checkout changed.')
+  const reply = await client.request({
+    type: 'workspace',
+    operation: {
+      type: 'generateCommitMessage',
+      cwd,
+      include_unstaged: include,
+      invocation: {
+        provider: task.provider,
+        binary: probe.probe.path,
+        model: task.model ?? null,
+        reasoning_effort: task.reasoning_effort ?? null,
+      },
+    },
+  })
+  if (
+    reply.type !== 'workspace' ||
+    reply.result.type !== 'commitMessage' ||
+    !reply.result.message.trim()
+  )
+    throw new Error('Could not generate a commit message.')
+  return reply.result.message.trim()
+}
+
+export async function runCommitAction(
+  context: CommitContext,
+  reviewed: GitPanelSnapshot,
+  requested: CommitAction,
+  message: string,
+  include: boolean,
+  storage: Storage,
+) {
+  const { client, cwd, task, base, checkout } = context
+  const current = () =>
+    client.connected &&
+    context.current() &&
+    storage.getItem('goddard.one.pending-sync:' + checkout) === null
+  const key = 'goddard.one.pending-commit:' + checkout
+  if (!current() || storage.getItem(key) !== null)
+    throw new Error('Check the checkout and pending Git operations.')
+  const action = commitAction(requested, message)
+  if (action === 'push') {
+    await pushReviewedBranch(client, cwd, base, reviewed, current)
+    return { notice: 'Pushed changes' }
+  }
+  const head = action === 'generate' ? undefined : await readCommitHead(client, cwd)
+  const next = await panel(context)
+  if (!current() || !matchesCommitScope(reviewed, next, include))
+    throw new Error('The branch or file list changed. Reopen the dialog to review them.')
+  if (action === 'generate') {
+    const subject = await generateSubject(client, cwd, task, include, current)
+    return { subject }
+  }
+  const push = action === 'both'
+  if (push && !samePushTarget(reviewed, next))
+    throw new Error('The push target changed. Review the branch and remote.')
+  if (!current()) throw new Error('The selected checkout changed.')
+  const receipt = saveCommitIntent(
+    storage,
+    key,
+    message.trim(),
+    include,
+    !task || !!task.incognito,
+    head,
+    push,
+  )
+  const reply = await client.request({
+    type: 'workspace',
+    operation: { type: 'commit', cwd, message: message.trim(), include_unstaged: include, push },
+  })
+  if (reply.type !== 'workspace' || reply.result.type !== 'ack')
+    throw new Error('The daemon did not confirm the commit.')
+  if (!clearCommitIntent(storage, key, receipt))
+    throw new Error('Commit confirmed. Another pending commit needs review.')
+  return { notice: push ? 'Committed and pushed changes' : 'Committed changes' }
+}
+
+// Mirrors ProviderKind::display_name and commit_generation_model in waku-protocol.
+// The daemon chooses the actual generation model even when the task has a different one.
+export function generationLabel(task: Pick<AgentSession, 'provider' | 'model'>) {
+  const names: Record<AgentSession['provider'], string> = {
+    antigravity: 'Antigravity CLI',
+    amp: 'Amp',
+    claude: 'Claude Code',
+    codex: 'Codex CLI',
+    copilot: 'GitHub Copilot',
+    cursor: 'Cursor CLI',
+    deepSeek: 'DeepSeek Harness',
+    devin: 'Devin CLI',
+    droid: 'Droid',
+    fx: 'Fx',
+    openCode: 'OpenCode',
+    goose: 'Goose',
+    grok: 'Grok Build',
+    kimi: 'Kimi Code',
+    muse: 'Muse Code',
+    ohMyPi: 'Oh My Pi',
+    pi: 'Pi',
+  }
+  const model =
+    task.provider === 'codex'
+      ? 'GPT-5.6-Luna'
+      : task.provider === 'claude'
+        ? 'Claude Haiku 4.5'
+        : task.model
+  return [names[task.provider], model].filter(Boolean).join(' · ')
+}

@@ -23,10 +23,13 @@ export function paletteGit(
   const canChange = !!task && !!eligibleWorktree(task)
   const checkout = JSON.stringify([daemon, cwd])
   const key = 'goddard.one.pending-sync:' + checkout
+  const commitKey = 'goddard.one.pending-commit:' + checkout
+  let pendingCommit: string | null = null
   let recovery: string | null = null
   if (!task) {
     try {
       recovery = localStorage.getItem(key)
+      pendingCommit = localStorage.getItem(commitKey)
     } catch {
       return null
     }
@@ -39,9 +42,8 @@ export function paletteGit(
         !pendingGitOperation(checkout) &&
         (gitPanelFor(checkout)?.available() ?? true) &&
         localStorage.getItem(key) === recovery &&
-        ['goddard.one.pending-commit:' + checkout, 'goddard.one.legacy-landing:' + checkout].every(
-          (key) => localStorage.getItem(key) === null,
-        )
+        localStorage.getItem(commitKey) === pendingCommit &&
+        localStorage.getItem('goddard.one.legacy-landing:' + checkout) === null
       )
     } catch {
       return false
@@ -51,7 +53,7 @@ export function paletteGit(
   async function execute(
     action: GitAction | RecoveryAction | { destination: string; reviewedBranch?: string },
   ) {
-    if (!current() || !client?.connected || !cwd) return
+    if (pendingCommit !== null || !current() || !client?.connected || !cwd) return
     const finish = available() && beginGitOperation(checkout)
     if (!finish) return notify('Another Git operation needs attention.')
     const panel = gitPanelFor(checkout)
@@ -137,7 +139,11 @@ export function paletteGit(
     client,
     canChange,
     cwd,
-    commands: paletteGitEntries(recovery),
+    commit:
+      recovery === null
+        ? { client, cwd, task, base, checkout, current, notify, refresh, available, pendingCommit }
+        : null,
+    commands: pendingCommit === null ? paletteGitEntries(recovery) : [],
     run: (action: GitAction | RecoveryAction) => execute(action),
     id: JSON.stringify([checkout, task?.id, base]),
     load: () => baseChoices(client, cwd, base),

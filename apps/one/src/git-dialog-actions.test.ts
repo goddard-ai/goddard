@@ -1,0 +1,135 @@
+import { test, expect } from 'bun:test'
+import type { AgentSession, GitPanelSnapshot, WakuClient } from '@waku/client'
+import {
+  generationLabel,
+  loadCommitReview,
+  runCommitAction,
+  type CommitAction,
+} from './git-dialog-actions'
+
+function fixture() {
+  const reviewed = {
+    branch: 'topic',
+    staged: [{ path: 'tracked', status: 'M', untracked: false, additions: 1, deletions: 0 }],
+    unstaged: [],
+    can_push: true,
+    origin_url: 'origin',
+    upstream: null,
+  } as unknown as GitPanelSnapshot
+  const state = { next: reviewed, active: true, lost: false, afterProbe: () => {} }
+  const calls: any[] = []
+  const values = new Map<string, string>()
+  const storage = {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, v: string) => values.set(key, v),
+    removeItem: (key: string) => values.delete(key),
+  } as unknown as Storage
+  const client = {
+    connected: true,
+    async request({ type, operation }: any) {
+      if (type === 'getSettings') return { type: 'settings', settings: {} }
+      if (type === 'probeProvider') {
+        state.afterProbe()
+        return { type: 'providerProbe', probe: { installed: true, path: '/bin/agent' } }
+      }
+      calls.push(operation)
+      const reply = (result: unknown) => ({ type: 'workspace', result })
+      switch (operation.type) {
+        case 'inspectCommit':
+          return reply({
+            type: 'commitSnapshot',
+            snapshot: { branch: 'topic', has_staged: true, staged_additions: 1, additions: 3 },
+          })
+        case 'inspectGitPanel':
+          return reply({ type: 'gitPanel', snapshot: state.next })
+        case 'generateCommitMessage':
+          return reply({ type: 'commitMessage', message: ' generated subject ' })
+        case 'listCommits':
+          return reply({ type: 'commits', entries: [{ sha: 'abc' }] })
+        case 'push':
+          return reply({ type: 'ack' })
+        case 'commit':
+          if (state.lost) throw new Error('Disconnected')
+          return reply({ type: 'ack' })
+        default:
+          throw new Error(operation.type)
+      }
+    },
+  } as unknown as WakuClient
+  const context = {
+    client,
+    cwd: '/remote',
+    base: 'main',
+    checkout: 'remote',
+    current: () => state.active,
+    task: { provider: 'codex', incognito: true } as AgentSession,
+  }
+  const run = (action: CommitAction, message = 'subject') =>
+    runCommitAction(context, reviewed, action, message, false, storage)
+  return { context, state, run, calls, values }
+}
+
+test('blank confirm generates a reviewable subject without committing or pushing', async () => {
+  const f = fixture()
+  expect((await loadCommitReview(f.context)).counts).toMatchObject({
+    staged_additions: 1,
+    additions: 3,
+  })
+  expect(await f.run('both', '  ')).toEqual({ subject: 'generated subject' })
+  expect(f.calls.at(-1)).toMatchObject({
+    type: 'generateCommitMessage',
+    cwd: '/remote',
+    include_unstaged: false,
+    invocation: { provider: 'codex', binary: '/bin/agent' },
+  })
+  expect(f.calls.some((op) => op.type === 'commit' || op.type === 'push')).toBe(false)
+  expect(await f.run('both', ' revised ')).toEqual({ notice: 'Committed and pushed changes' })
+  expect(f.calls.at(-1)).toEqual({
+    type: 'commit',
+    cwd: '/remote',
+    message: 'revised',
+    include_unstaged: false,
+    push: true,
+  })
+  expect(f.values.size).toBe(0)
+})
+test('dismissing during provider lookup prevents generation on the old checkout', async () => {
+  const f = fixture()
+  f.state.afterProbe = () => {
+    f.state.active = false
+  }
+  await expect(f.run('generate')).rejects.toThrow('checkout changed')
+  expect(f.calls.map((op) => op.type)).toEqual(['inspectGitPanel'])
+})
+test('commit review rejects branch, file and remote changes before submission', async () => {
+  const f = fixture()
+  const original = f.state.next
+  for (const patch of [{ branch: 'other' }, { staged: [] }, { origin_url: 'changed' }]) {
+    f.state.next = { ...original, ...patch }
+    await expect(f.run('both')).rejects.toThrow('changed')
+  }
+  expect(f.calls.some((op) => op.type === 'commit')).toBe(false)
+  expect(f.values.size).toBe(0)
+})
+test('unconfirmed private commit leaves a redacted receipt and prevents duplicate submission', async () => {
+  const f = fixture()
+  f.state.lost = true
+  await expect(f.run('commit', 'secret subject')).rejects.toThrow('Disconnected')
+  expect([...f.values.values()][0]).toMatch(/^pending:/)
+  expect([...f.values.values()][0]).not.toContain('secret')
+  await expect(f.run('commit')).rejects.toThrow('pending Git')
+  expect(f.calls.filter((op) => op.type === 'commit')).toHaveLength(1)
+})
+test('push with no message publishes the reviewed branch without generating or committing', async () => {
+  const f = fixture()
+  expect(await f.run('push', '')).toEqual({ notice: 'Pushed changes' })
+  expect(f.calls.map((op) => op.type)).toEqual(['inspectGitPanel', 'push'])
+})
+
+test('generation footer shows pinned provider tiers instead of the selected task model', () => {
+  expect(generationLabel({ provider: 'codex', model: 'other' })).toBe('Codex CLI · GPT-5.6-Luna')
+  expect(generationLabel({ provider: 'claude', model: 'other' })).toBe(
+    'Claude Code · Claude Haiku 4.5',
+  )
+  expect(generationLabel({ provider: 'cursor', model: 'custom' })).toBe('Cursor CLI · custom')
+})

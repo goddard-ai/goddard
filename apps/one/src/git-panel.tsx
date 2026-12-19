@@ -1,3 +1,4 @@
+import { generateSubject } from './git-dialog-actions'
 import { replaceSyncRecord, runGitSync, syncDetails } from './git-sync'
 import { verifyReviewedPatch, type ReviewedPatch } from './git-reviewed-patch'
 import type { AgentSession, WakuClient } from '@waku/client'
@@ -172,6 +173,7 @@ function ReadyGitPanel({
           setPending(value)
           if (!value) {
             setSyncState(readSyncState())
+            setPendingCommit(readPendingCommit())
             setRevision((n) => n + 1)
           }
         },
@@ -240,38 +242,14 @@ function ReadyGitPanel({
     setPending(true)
     setActionError(null)
     try {
-      const settings = await client.request({ type: 'getSettings' })
-      if (settings.type !== 'settings') throw new Error('Could not load provider settings.')
+      const generated = await generateSubject(
+        client,
+        cwd,
+        task,
+        includeWorking && snapshot.unstaged.length > 0,
+        activeCheckout,
+      )
       if (!activeCheckout()) return
-      const probe = await client.request({
-        type: 'probeProvider',
-        provider: task.provider,
-        binaryOverride: settings.settings.provider_binary_overrides?.[task.provider] ?? null,
-        discoverModels: false,
-        probeVersion: false,
-      })
-      if (probe.type !== 'providerProbe' || !probe.probe.installed || !probe.probe.path)
-        throw new Error('The task provider is unavailable.')
-      if (!activeCheckout()) return
-      const response = await client.request({
-        type: 'workspace',
-        operation: {
-          type: 'generateCommitMessage',
-          cwd,
-          include_unstaged: includeWorking && snapshot.unstaged.length > 0,
-          invocation: {
-            provider: task.provider,
-            binary: probe.probe.path,
-            model: task.model ?? null,
-            reasoning_effort: task.reasoning_effort ?? null,
-          },
-        },
-      })
-      if (response.type !== 'workspace' || response.result.type !== 'commitMessage')
-        throw new Error('Could not generate a commit message.')
-      if (!activeCheckout()) return
-      const generated = response.result.message.trim()
-      if (!generated) throw new Error('The provider returned an empty commit message.')
       setMessage(generated)
     } catch (cause) {
       setActionError(

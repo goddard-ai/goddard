@@ -1,3 +1,4 @@
+import { GitCommitDialog } from './git-commit-dialog'
 import type { PaletteGit } from './palette-git'
 import { unarchiveResults } from './palette-unarchive'
 import { paletteSearchJobs, searchPaletteMessages } from './palette-message-search'
@@ -66,6 +67,7 @@ export function CommandPalette({
 }) {
   const input = useRef<HTMLInputElement>(null)
   const rows = useRef<Array<HTMLButtonElement | null>>([])
+  const [commit, setCommit] = useState<PaletteGit['commit']>(null)
   const [query, setQuery] = useState('')
   const [mode, setMode] = useState<'main' | 'focus' | 'unarchive' | 'base'>('main')
   const [picker, setPicker] = useState<{
@@ -218,6 +220,18 @@ export function CommandPalette({
           onClose()
         })
     } else {
+      if (git?.commit)
+        add(
+          'git-commit',
+          'Git: Commit…',
+          git.cwd,
+          0,
+          () => {
+            setQuery('')
+            setCommit(git.commit)
+          },
+          'git commit changes message staged',
+        )
       if (git)
         for (const [action, label, keywords] of git.commands) {
           add(
@@ -499,6 +513,7 @@ export function CommandPalette({
   useEffect(() => {
     if (highlighted) rows.current[index]?.scrollIntoView({ block: 'nearest' })
   }, [index, highlighted])
+  if (commit) return <GitCommitDialog context={commit} onClose={onClose} />
   return (
     <div className={styles.overlay} onClick={onClose}>
       <section
