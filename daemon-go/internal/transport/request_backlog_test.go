@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http/httptest"
 	"slices"
 	"strings"
@@ -65,20 +66,25 @@ func newBacklogClient(t *testing.T) *backlogClient {
 	t.Cleanup(srv.Close)
 	release := sync.OnceFunc(func() { close(b.release) })
 	t.Cleanup(release)
-	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http")+"/v1", nil)
+	return &backlogClient{t, dialBacklogClient(t, srv.URL, 1), b.started, release, 0}
+}
+
+func dialBacklogClient(t *testing.T, url string, id int) *websocket.Conn {
+	t.Helper()
+	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(url, "http")+"/v1", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { ws.Close() })
 	ws.SetReadDeadline(time.Now().Add(5 * time.Second))
-	if err = ws.WriteJSON(map[string]any{"type": "hello", "protocolVersion": 21, "token": "test", "clientId": backlogID(1)}); err != nil {
+	if err = ws.WriteJSON(map[string]any{"type": "hello", "protocolVersion": 21, "token": "test", "clientId": backlogID(id)}); err != nil {
 		t.Fatal(err)
 	}
 	var hello struct{ Type string }
 	if err = ws.ReadJSON(&hello); err != nil || hello.Type != "hello" {
 		t.Fatalf("hello: %s %v", hello.Type, err)
 	}
-	return &backlogClient{t, ws, b.started, release, 0}
+	return ws
 }
 
 func backlogID(n int) string { return fmt.Sprintf("80000000-0000-4000-8000-%012d", n) }
@@ -267,4 +273,72 @@ func TestRequestSlowFriendsAndSandbox(t *testing.T) {
 			}
 		})
 	}
+}
+
+type orderingBackend struct {
+	started chan string
+	release chan struct{}
+}
+
+func (b orderingBackend) Handle(_ context.Context, r Request, _ string) (json.RawMessage, error) {
+	var cmd struct{ Type string }
+	if err := json.Unmarshal(r.Command, &cmd); err != nil {
+		return nil, err
+	}
+	if cmd.Type == "getSettings" {
+		return json.RawMessage(backlogAck), nil
+	}
+	b.started <- r.RequestID
+	if r.RequestID == backlogID(10) {
+		<-b.release
+	}
+	return json.RawMessage(backlogAck), nil
+}
+
+func TestRuntimeOrderingAcrossClients(t *testing.T) {
+	hub, err := NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := orderingBackend{make(chan string, 5), make(chan struct{})}
+	release := sync.OnceFunc(func() { close(b.release) })
+	defer release()
+	d := &Dispatcher{Hub: hub, Cache: &ResponseCache{}, Backend: b}
+	conn := &ExperimentalConnection{Dispatcher: d, Runtime: NewRuntimeQueues(d)}
+	srv := httptest.NewServer(&Server{ProtocolVersion: 21, PrimaryToken: "test", Pair: func(context.Context, string) PairDecision { return PairDecision{} }, Handle: conn.Handle})
+	t.Cleanup(srv.Close)
+	client := func(id int) *backlogClient {
+		return &backlogClient{t: t, conn: dialBacklogClient(t, srv.URL, id), started: b.started}
+	}
+	first, second, other := client(1), client(2), client(3)
+	send := func(c *backlogClient, id, session int, command string) backlogRequests {
+		t.Helper()
+		request := backlogID(id)
+		pending := backlogRequests{request: time.Now()}
+		if err := c.conn.WriteJSON(map[string]any{"type": "request", "requestId": request, "sessionId": backlogID(session), "runtimeId": backlogID(session + 100), "command": json.RawMessage(command)}); err != nil {
+			t.Fatal(err)
+		}
+		return pending
+	}
+	const start = `{"type":"start","options":{"provider":"codex","binary":"codex","cwd":".","mode":"fullAccess"}}`
+	held := send(first, 10, 101, start)
+	first.waitStarted(held, 1, time.Second)
+	prompt := send(second, 11, 101, `{"type":"prompt","prompt":"after start"}`)
+	// A successful reply on the same socket proves the prompt was read.
+	second.roundTrip(`{"type":"getSettings"}`)
+	independent := send(other, 12, 102, start)
+	other.waitStarted(independent, 1, time.Second)
+	other.replies(independent, time.Time{})
+	select {
+	case id := <-b.started:
+		t.Fatalf("started %s before release", id)
+	case <-time.After(50 * time.Millisecond):
+	}
+	release()
+	first.replies(held, time.Time{})
+	second.waitStarted(prompt, 1, time.Second)
+	second.replies(prompt, time.Time{})
+	closes := send(other, 13, 101, `{"type":"closeSession"}`)
+	maps.Copy(closes, send(other, 14, 102, `{"type":"closeSession"}`))
+	other.replies(closes, time.Time{})
 }
