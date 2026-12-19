@@ -40,7 +40,11 @@ function createDock(owner: string, cwd: string) {
   }
   function open(source?: string, down = false) {
     const parent = state.panes.find((item) => item.id === source)
-    if (source && (!parent || paneIds(paneGroup(state.groups, source)).length >= paneLimit)) return
+    if (
+      source &&
+      (!parent || parent.closing || paneIds(paneGroup(state.groups, source)).length >= paneLimit)
+    )
+      return
     const directory = parent?.shell.workingDirectory || cwd
     const id = crypto.randomUUID()
     state.panes.push({
@@ -55,6 +59,12 @@ function createDock(owner: string, cwd: string) {
     })
     if (source) state.groups = splitPane(state.groups, source, id, down)
     select(id)
+  }
+  function newTerminal(focused: string) {
+    const source = state.visible && (state.zoom || focused)
+    if (!source) return open()
+    if (!paneIds(paneGroup(state.groups, state.selected)).includes(source)) return
+    open(source)
   }
   function close(id: string) {
     const remaining = paneIds(paneGroup(state.groups, id)).find((item) => item !== id)
@@ -113,7 +123,18 @@ function createDock(owner: string, cwd: string) {
     const index = state.panes.findIndex((item) => item.id === state.selected)
     select(state.panes[(index + 1) % state.panes.length]!.id)
   }
-  return { owner, key: crypto.randomUUID(), state, open, select, close, restore, disposed, cycle }
+  return {
+    owner,
+    key: crypto.randomUUID(),
+    state,
+    open,
+    newTerminal,
+    select,
+    close,
+    restore,
+    disposed,
+    cycle,
+  }
 }
 
 export type RemoteDock = ReturnType<typeof createDock>
