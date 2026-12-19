@@ -48,3 +48,16 @@ func TestManagedSessionSavePreservesDaemonQueueAndDetails(t *testing.T) {
 		t.Fatal("resident data mutated")
 	}
 }
+
+func TestManagedSaveConsumesWorkspaceMoveNotice(t *testing.T) {
+	existing := sessionSaveFields(`{"metadata_revision":1,"updated_at":10,"workspace":{"kind":"worktree","path":"/worktree","name":"worktree"},"workspace_moved_from":"/fixture","messages":[{"content":"original"}]}`)
+	consumed := cloneSession(existing)
+	delete(consumed, "workspace_moved_from")
+	got, err := mergeManagedSessionSave(existing, consumed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saveNonNull(got["workspace_moved_from"]) || string(got["workspace"]) != string(existing["workspace"]) || string(got["messages"]) != string(existing["messages"]) {
+		t.Fatalf("move notice not consumed cleanly: %s", got)
+	}
+}

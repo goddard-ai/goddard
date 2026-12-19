@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"database/sql"
@@ -20,76 +19,69 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+// An empty binary starts the Go fixture. Rust subtests must supply a binary.
+func startSaveClient(t *testing.T, root, migrations, binary string) func(int, map[string]any) map[string]any {
+	t.Helper()
+	var stdout io.ReadCloser
+	if binary == "" {
+		_, stdout = startFixture(t, root, migrations)
+	} else {
+		cmd := exec.Command(binary, "--bind", "127.0.0.1:0", "--parent-pid", fmt.Sprint(os.Getpid()))
+		cmd.Env = []string{"HOME=" + root, "GODDARD_DATA_DIR=" + root, "GODDARD_DEV_DATA_DIR=" + root, "GODDARD_DAEMON_TOKEN=fixture-secret", "PATH=" + os.Getenv("PATH")}
+		var err error
+		stdout, err = cmd.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	}
+	address := awaitCommandFixtureAddress(t, stdout)
+	ws, _, err := websocket.DefaultDialer.Dial("ws://"+address+"/v1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ws.Close() })
+	_ = ws.SetReadDeadline(time.Now().Add(15 * time.Second))
+	if err := ws.WriteJSON(map[string]any{"type": "hello", "protocolVersion": 21, "token": "fixture-secret", "clientId": fixtureSession}); err != nil {
+		t.Fatal(err)
+	}
+	var hello map[string]any
+	if err := ws.ReadJSON(&hello); err != nil || hello["type"] != "hello" {
+		t.Fatalf("hello: %v %v", hello, err)
+	}
+	return func(n int, command map[string]any) map[string]any {
+		t.Helper()
+		id := fmt.Sprintf("00000000-0000-4000-8000-%012d", n)
+		if err := ws.WriteJSON(map[string]any{"type": "request", "requestId": id, "sessionId": fixtureSession, "runtimeId": fixtureSession, "command": command}); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			var response map[string]any
+			if err := ws.ReadJSON(&response); err != nil {
+				t.Fatal(err)
+			}
+			if response["type"] == "response" && response["requestId"] == id {
+				return response["outcome"].(map[string]any)
+			}
+		}
+	}
+}
+
 func TestFixtureTaskStateSaveOverWebSocket(t *testing.T) {
 	for _, kind := range []string{"go", "rust"} {
 		t.Run(kind, func(t *testing.T) {
 			root, migrations := prepareFixture(t)
-			var stdout io.ReadCloser
-			if kind == "go" {
-				_, stdout = startFixture(t, root, migrations)
-			} else {
-				binary := os.Getenv("GODDARD_COMPAT_DAEMON")
+			binary := ""
+			if kind == "rust" {
+				binary = os.Getenv("GODDARD_COMPAT_DAEMON")
 				if binary == "" {
 					t.Skip("set GODDARD_COMPAT_DAEMON to Rust daemon")
 				}
-				cmd := exec.Command(binary, "--bind", "127.0.0.1:0", "--parent-pid", fmt.Sprint(os.Getpid()))
-				cmd.Env = []string{"HOME=" + root, "GODDARD_DATA_DIR=" + root, "GODDARD_DEV_DATA_DIR=" + root, "GODDARD_DAEMON_TOKEN=fixture-secret", "PATH=" + os.Getenv("PATH")}
-				var err error
-				stdout, err = cmd.StdoutPipe()
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := cmd.Start(); err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
 			}
-			ready := make(chan string, 1)
-			go func() {
-				var row struct {
-					Address string `json:"address"`
-				}
-				_ = json.NewDecoder(bufio.NewReader(stdout)).Decode(&row)
-				ready <- row.Address
-			}()
-			var address string
-			select {
-			case address = <-ready:
-			case <-time.After(15 * time.Second):
-				t.Fatal("readiness timed out")
-			}
-			if address == "" {
-				t.Fatal("daemon did not start")
-			}
-			ws, _, err := websocket.DefaultDialer.Dial("ws://"+address+"/v1", nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer ws.Close()
-			_ = ws.SetReadDeadline(time.Now().Add(15 * time.Second))
-			if err := ws.WriteJSON(map[string]any{"type": "hello", "protocolVersion": 21, "token": "fixture-secret", "clientId": fixtureSession}); err != nil {
-				t.Fatal(err)
-			}
-			var hello map[string]any
-			if err := ws.ReadJSON(&hello); err != nil || hello["type"] != "hello" {
-				t.Fatalf("hello: %v %v", hello, err)
-			}
-			send := func(n int, command map[string]any) map[string]any {
-				t.Helper()
-				id := fmt.Sprintf("00000000-0000-4000-8000-%012d", n)
-				if err := ws.WriteJSON(map[string]any{"type": "request", "requestId": id, "sessionId": fixtureSession, "runtimeId": fixtureSession, "command": command}); err != nil {
-					t.Fatal(err)
-				}
-				for {
-					var response map[string]any
-					if err := ws.ReadJSON(&response); err != nil {
-						t.Fatal(err)
-					}
-					if response["type"] == "response" && response["requestId"] == id {
-						return response["outcome"].(map[string]any)
-					}
-				}
-			}
+			send := startSaveClient(t, root, migrations, binary)
 			payload := func(outcome map[string]any) map[string]any {
 				t.Helper()
 				if outcome["status"] != "ok" {
