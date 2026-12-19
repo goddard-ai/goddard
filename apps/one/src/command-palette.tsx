@@ -1,3 +1,4 @@
+import type { RemotePaletteTask } from './remote-palette'
 import type { AgentSession, Project, SessionMessageMatch, WakuClient } from '@waku/client'
 import { fuzzyScore } from '@waku/client/fuzzy-search'
 import { parseSessionMessageSearch, resolveNamedSearchProject } from '@waku/client/session-search'
@@ -21,6 +22,8 @@ type Entry = {
 /** The task and project commands of the desktop command palette. */
 export function CommandPalette({
   tasks,
+  remoteTasks,
+  onSelectRemote,
   projects,
   allProjects,
   sidebarTaskIds,
@@ -38,6 +41,8 @@ export function CommandPalette({
   onDaemonSettings,
 }: {
   tasks: readonly AgentSession[]
+  remoteTasks: ReadonlyMap<string, RemotePaletteTask>
+  onSelectRemote: (target: RemotePaletteTask['target']) => void
   projects: readonly Project[]
   allProjects: readonly Project[]
   sidebarTaskIds: ReadonlySet<string>
@@ -68,6 +73,14 @@ export function CommandPalette({
       .map((value) => resolveNamedSearchProject(allProjects, value))
       .filter((id): id is string => id != null),
   )
+  for (const { task, project, target } of remoteTasks.values()) {
+    if (
+      parsed.projects.some(
+        (value) => value === target.projectId || value.toLowerCase() === project?.toLowerCase(),
+      )
+    )
+      projectIds.add(task.project_id)
+  }
   const taskAllowed = (task: AgentSession) =>
     sidebarTaskVisible({ ...task, archived_at: null }) &&
     (parsed.scope === 'any' ||
@@ -92,7 +105,8 @@ export function CommandPalette({
           title.includes(normalizedNeedle)))
     )
   }
-  const hasTitleMatches = tasks.some((task) => taskAllowed(task) && matchesTitle(task))
+  const titleTasks = [...tasks, ...Array.from(remoteTasks.values(), (row) => row.task)]
+  const hasTitleMatches = titleTasks.some((task) => taskAllowed(task) && matchesTitle(task))
   const searchableIds = tasks
     .filter(taskAllowed)
     .map((task) => task.id)
@@ -275,27 +289,31 @@ export function CommandPalette({
           onFocusProject(null)
           onClose()
         })
-      for (const task of tasks) {
+      for (const task of titleTasks) {
         if (!taskAllowed(task) || !matchesTitle(task)) continue
         const title =
           task.title.trim() && task.title !== 'New task'
             ? task.title
             : task.auto_title?.trim() || 'New Task'
+        const remote = remoteTasks.get(task.id)
         const project = projects.find((candidate) => candidate.id === task.project_id)
         const rank = fuzzyScore(parsed.text, title)
         if (rank != null)
           entries.push({
             id: `task:${task.id}`,
             label: title,
-            detail: [task.archived_at != null ? 'Archived' : null, project?.name]
-              .filter(Boolean)
-              .join(' · '),
+            detail:
+              remote?.detail ??
+              [task.archived_at != null ? 'Archived' : null, project?.name]
+                .filter(Boolean)
+                .join(' · '),
             rank,
             exact: title.trim().toLowerCase() === normalizedNeedle,
             inSidebar: sidebarTaskIds.has(task.id),
             recency: sidebarTaskTimestamp(task),
             run: () => {
-              onSelectTask(task.id)
+              if (remote) onSelectRemote(remote.target)
+              else onSelectTask(task.id)
               onClose()
             },
           })
@@ -350,6 +368,8 @@ export function CommandPalette({
     matches,
     matchesQuery,
     tasks,
+    remoteTasks,
+    onSelectRemote,
     projects,
     allProjects,
     sidebarTaskIds,
