@@ -1,9 +1,9 @@
 import { historySearchKey, historySelection } from './git-history-search'
 import type { CommitSearchScope, UpstreamStatus, WakuClient } from '@waku/client'
-import { useEffect, useRef, useState, type RefObject } from 'react'
-import { ReviewFiles } from './review-files'
+import { useLayoutEffect, useEffect, useRef, useState, type RefObject } from 'react'
+import { useCommitOverview } from './git-commit-overview'
 import { GitHistoryRow, type CommitLane } from './git-history-row'
-import { readCommitReview, splitReviewPatch, type ReviewFile } from './workspace-review-data'
+import type { CommitRequest } from './git-commit-overview-state'
 import styles from './git-panel.style'
 
 type WorkspaceResult = Extract<
@@ -64,17 +64,9 @@ export function GitHistory({
     error: string | null
   } | null>(null)
   const currentUpstream = upstreamHistory?.key === upstreamKey ? upstreamHistory : null
-  const opener = useRef<HTMLElement | null>(null)
-  const overview = useRef<HTMLElement>(null)
-  const [selectedCommit, setSelectedCommit] = useState<Commit | null>(null)
-  const [review, setReview] = useState<{
-    client: WakuClient
-    cwd: string
-    sha: string
-    files: ReviewFile[]
-    completeContext: boolean
-  } | null>(null)
-  const [reviewError, setReviewError] = useState<string | null>(null)
+  const { view, dispatch } = useCommitOverview()
+  const owned = useRef<CommitRequest | null>(null)
+  const selectedCommit = view?.request === owned.current ? view?.request.commit : null
   const [query, setQuery] = useState('')
   const [allRefs, setAllRefs] = useState(false)
   const [selectedIndex, setSelectedIndex] = useState(0)
@@ -158,9 +150,13 @@ export function GitHistory({
     setSelectedIndex(0)
   }, [searchKey])
 
-  useEffect(() => {
-    setSelectedCommit(null)
-  }, [cwd, searchBase, baseBranch])
+  useLayoutEffect(
+    () => () => {
+      if (owned.current) dispatch({ type: 'close', request: owned.current })
+      owned.current = null
+    },
+    [client, cwd, searchBase, baseBranch, dispatch],
+  )
   useEffect(() => {
     let active = true
     setHistory((previous) => ({
@@ -254,55 +250,31 @@ export function GitHistory({
     }
   }, [client, upstreamKey, upstreamExpanded, upstreamRetry])
 
-  useEffect(() => {
-    if (!selectedCommit) return
-    overview.current?.focus()
-    overview.current?.scrollIntoView({ block: 'nearest' })
-    let active = true
-    setReview(null)
-    setReviewError(null)
-    const sha = selectedCommit.sha
-    void (async () => {
-      try {
-        const data = await readCommitReview(client, cwd, sha)
-        const files = await splitReviewPatch(data.patch, () => active)
-        if (active && files)
-          setReview({ client, cwd, sha, files, completeContext: data.completeContext })
-      } catch (cause) {
-        if (active)
-          setReviewError(cause instanceof Error ? cause.message : 'Could not load commit diff.')
-      }
-    })()
-    return () => {
-      active = false
-    }
-  }, [client, cwd, selectedCommit?.sha])
-
-  function closeOverview() {
-    setSelectedCommit(null)
-    if (activeSearch) searchRef.current?.focus()
-    else opener.current?.focus()
-    opener.current = null
-  }
-
   function toggleCommit(entry: Commit, row?: HTMLElement) {
-    if (entry.sha === selectedCommit?.sha) closeOverview()
-    else {
-      opener.current = row ?? searchRef.current
-      setSelectedCommit(entry)
+    const previous = owned.current
+    if (previous && view?.request === previous && entry.sha === previous.commit.sha) {
+      dispatch({ type: 'close', request: previous })
+      previous.restore()
+      return
     }
+    const request = {
+      client,
+      cwd,
+      commit: entry,
+      restore: () => {
+        if (activeSearch) searchRef.current?.focus()
+        else row?.focus()
+      },
+    }
+    owned.current = request
+    dispatch({ type: 'open', request })
   }
-
   function requestSearchPage() {
     if (!currentSearch || currentSearch.loading) return
     const offset = currentSearch.error ? searchRequest.offset : currentSearch.next
     if (offset !== null) setPage({ key: searchKey, offset, retry: searchRequest.retry + 1 })
   }
 
-  const currentReview =
-    review?.client === client && review.cwd === cwd && review.sha === selectedCommit?.sha
-      ? review
-      : null
   const mergeBaseIndex = currentHistory?.entries.findIndex((entry) => entry.sha === mergeBase) ?? -1
   function laneFor(index: number): CommitLane {
     if (searchBase) return index === 0 ? 'baseHead' : 'base'
@@ -540,62 +512,6 @@ export function GitHistory({
         <button type="button" onClick={() => setHistoryPage({ key: historyKey, page: pages + 1 })}>
           Show more
         </button>
-      )}
-      {selectedCommit && (
-        <section
-          ref={overview}
-          tabIndex={-1}
-          aria-label="Commit overview"
-          onKeyDown={(event) => {
-            if (event.key !== 'Escape' || event.nativeEvent.isComposing || event.defaultPrevented)
-              return
-            event.preventDefault()
-            event.stopPropagation()
-            closeOverview()
-          }}
-        >
-          <div className={styles.header}>
-            <h3>{selectedCommit.subject}</h3>
-            <button type="button" aria-label="Close commit overview" onClick={closeOverview}>
-              <svg
-                width="14"
-                height="14"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                aria-hidden="true"
-              >
-                <path d="M6 6l12 12M18 6 6 18" />
-              </svg>
-            </button>
-          </div>
-          {selectedCommit && (
-            <div>
-              <p>
-                {selectedCommit.short_sha} · {selectedCommit.author} ·{' '}
-                {new Date(selectedCommit.authored_at * 1000).toLocaleString()}
-              </p>
-              {selectedCommit.body && <pre className={styles.patch}>{selectedCommit.body}</pre>}
-              <p>
-                +{selectedCommit.additions} −{selectedCommit.deletions}
-              </p>
-            </div>
-          )}
-          {reviewError && <p role="alert">{reviewError}</p>}
-          {!currentReview && !reviewError && <p role="status">Loading diff…</p>}
-          {currentReview && !currentReview.completeContext && (
-            <p>Some unchanged context is unavailable.</p>
-          )}
-          {currentReview && (
-            <ReviewFiles
-              key={selectedCommit.sha}
-              files={currentReview.files}
-              completeContext={currentReview.completeContext}
-            />
-          )}
-        </section>
       )}
     </section>
   )

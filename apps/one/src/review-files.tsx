@@ -21,10 +21,12 @@ export function ReviewFiles({
   files,
   initialPath,
   completeContext,
+  onSelectFile,
 }: {
   files: readonly ReviewFile[]
   initialPath?: string | null
   completeContext: boolean
+  onSelectFile?: (index: number) => void
 }) {
   const directories = useMemo(() => reviewDirectories(files), [files])
   const previousDirectories = useRef(directories)
@@ -72,7 +74,10 @@ export function ReviewFiles({
   }
   function activate(row: ReviewTreeRow) {
     if (row.kind === 'directory') toggle(row.path)
-    else setSelected(files[row.index]!.label)
+    else {
+      setSelected(files[row.index]!.label)
+      onSelectFile?.(row.index)
+    }
   }
   function handleKey(
     event: { key: string; preventDefault(): void; stopPropagation(): void },
@@ -104,18 +109,20 @@ export function ReviewFiles({
   if (!files.length) return <p>No changes.</p>
   return (
     <div className={styles.content}>
-      <div className={styles.diff}>
-        {file && (
-          <GitFileDiff
-            key={file.label}
-            path={file.label}
-            patch={file.patch}
-            change={file.change}
-            completeContext={completeContext}
-          />
-        )}
-      </div>
-      <div className={styles.tree}>
+      {!onSelectFile && (
+        <div className={styles.diff}>
+          {file && (
+            <GitFileDiff
+              key={file.label}
+              path={file.label}
+              patch={file.patch}
+              change={file.change}
+              completeContext={completeContext}
+            />
+          )}
+        </div>
+      )}
+      <div className={onSelectFile ? styles.commitTree : styles.tree}>
         {initialPath && !files.some((item) => item.label === initialPath) && (
           <p role="status">The selected file is no longer in this review.</p>
         )}

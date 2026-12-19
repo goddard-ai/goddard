@@ -1,3 +1,5 @@
+import { useCommitOverview } from './git-commit-overview'
+import { ReviewFiles } from './review-files'
 import { generateSubject } from './git-dialog-actions'
 import { replaceSyncRecord, runGitSync, syncDetails } from './git-sync'
 import { verifyReviewedPatch, type ReviewedPatch } from './git-reviewed-patch'
@@ -95,6 +97,8 @@ function ReadyGitPanel({
   onResolveConflict,
   onClose,
 }: GitPanelProps & { checkout: string }) {
+  const { view, dispatch } = useCommitOverview()
+  const overview = view?.request.client === client && view.request.cwd === cwd ? view : null
   const [snapshot, setSnapshot] = useState<GitSnapshot>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -718,6 +722,18 @@ function ReadyGitPanel({
       className={styles.panel}
       onKeyDown={(event) => {
         if (
+          overview &&
+          event.key === 'Escape' &&
+          !event.defaultPrevented &&
+          !event.nativeEvent.isComposing
+        ) {
+          event.preventDefault()
+          event.stopPropagation()
+          dispatch({ type: 'close', request: overview.request })
+          overview.request.restore()
+          return
+        }
+        if (
           event.key.toLowerCase() === 'f' &&
           event.metaKey &&
           !event.altKey &&
@@ -747,508 +763,526 @@ function ReadyGitPanel({
           Close
         </button>
       </div>
-      {loading && <p role="status">Loading changes…</p>}
-      {error && <p role="alert">{error}</p>}
-      {actionError && <p role="alert">{actionError}</p>}
-      {notice && <p role="status">{notice}</p>}
-      <GitBranchPicker
-        client={client}
-        cwd={cwd}
-        task={task}
-        disabled={pending || landingBusy || loading || uncertain || !!syncState}
-        revision={revision}
-        onPendingChange={(value) => {
-          busy.current = value
-          setPending(value)
-        }}
-        onChanged={() => {
-          setRevision((value) => value + 1)
-          onWorkspaceChanged()
-        }}
-      />
-      {syncState && (
-        <div role="alert">
-          <p>
-            {conflict?.completed
-              ? 'Git finished changing the base to ' +
-                conflict.destination +
-                '. Task settings may still need updating.'
-              : (conflict?.detail ??
-                'Sync may be incomplete. Check the checkout before continuing.')}
-          </p>
-          {conflict?.detail && (
-            <button
-              type="button"
-              disabled={pending}
-              onClick={() => {
-                if (busy.current) return
-                busy.current = true
-                setPending(true)
-                const prompt = conflict.destination
-                  ? 'Resolve the conflicts in the working tree and ' +
-                    (conflict.detail?.startsWith('Conflict during merge')
-                      ? 'complete the merge'
-                      : 'continue the rebase') +
-                    ' onto ' +
-                    conflict.destination +
-                    '.'
-                  : conflict.detail?.startsWith('Conflict during merge')
-                    ? 'The `git pull` merge in this repository stopped on conflicts. Resolve the conflicts in the working tree and complete the merge.'
-                    : 'The `git pull --rebase` in this repository stopped on conflicts. Resolve the conflicts in the working tree and continue the rebase.'
-                void onResolveConflict(prompt)
-                  .catch((cause) =>
-                    setActionError(
-                      cause instanceof Error
-                        ? cause.message
-                        : 'Could not prepare the resolution prompt.',
-                    ),
-                  )
-                  .finally(() => {
-                    busy.current = false
-                    setPending(false)
-                  })
-              }}
-            >
-              Resolve in chat
-            </button>
-          )}
-          {conflict?.canMerge && (
-            <button type="button" disabled={pending} onClick={() => void sync('merge')}>
-              Merge instead
-            </button>
-          )}
-          {conflict?.completed ? (
-            conflict.canSave && (
-              <button type="button" disabled={pending} onClick={() => void sync('save')}>
-                Retry saving base branch
-              </button>
-            )
-          ) : (
-            <button type="button" disabled={pending} onClick={() => void sync('abort')}>
-              Abort sync
-            </button>
-          )}
-          <button
-            type="button"
-            disabled={pending}
-            onClick={() => {
-              try {
-                if (pendingGitOperation(checkout)) return
-                replaceSyncRecord(localStorage, syncKey, syncState, null)
-                setSyncState(null)
-              } catch {
-                setSyncState(readSyncState())
-                setActionError('Could not update sync state.')
-              }
-            }}
-          >
-            {conflict?.completed ? 'I checked the task settings' : 'I resolved the sync'}
-          </button>
-        </div>
+      {overview?.files && (
+        <ReviewFiles
+          key={overview.request.commit.sha}
+          files={overview.files}
+          completeContext={overview.completeContext}
+          onSelectFile={(index) => dispatch({ type: 'select', request: overview.request, index })}
+        />
       )}
-      {snapshot?.upstream && (
-        <div>
-          <p>
-            {snapshot.upstream.name} · {snapshot.upstream.ahead} ahead · {snapshot.upstream.behind}{' '}
-            behind
-          </p>
-          <button
-            type="button"
-            disabled={pending || landingBusy || loading}
-            onClick={() => void fetchUpstream()}
-          >
-            Fetch upstream
-          </button>
-        </div>
-      )}
-      {snapshot?.upstream && snapshot.upstream.behind > 0 && (
-        <button
-          type="button"
-          disabled={pending || landingBusy || loading || uncertain || !!syncState}
-          onClick={() => void sync()}
-        >
-          Sync
-        </button>
-      )}
-      {task.workspace?.kind === 'worktree' && (
-        <GitLanding
-          key={landingVersion}
-          current={activeCheckout}
+      <div className={overview ? styles.hiddenChanges : undefined}>
+        {loading && <p role="status">Loading changes…</p>}
+        {error && <p role="alert">{error}</p>}
+        {actionError && <p role="alert">{actionError}</p>}
+        {notice && <p role="status">{notice}</p>}
+        <GitBranchPicker
           client={client}
-          taskId={task.id}
-          historyGeneration={task.history_generation ?? 0}
-          incognito={!!task.incognito}
           cwd={cwd}
-          daemon={daemon}
-          base={base}
-          target={snapshot?.land_target?.branch ?? null}
-          disabled={
-            pending ||
-            loading ||
-            uncertain ||
-            !!syncState ||
-            ['connecting', 'working', 'waiting', 'background'].includes(task.status)
-          }
-          onBusyChange={updateLandingBusy}
-          onResolveConflict={onResolveConflict}
+          task={task}
+          disabled={pending || landingBusy || loading || uncertain || !!syncState}
+          revision={revision}
+          onPendingChange={(value) => {
+            busy.current = value
+            setPending(value)
+          }}
           onChanged={() => {
             setRevision((value) => value + 1)
             onWorkspaceChanged()
           }}
         />
-      )}
-      {uncertain && (
-        <div role="alert">
-          {commitIntent?.push || !commitIntent
-            ? 'The commit may have succeeded locally. Check local history and the remote before trying again.'
-            : 'The commit outcome is unknown. Check the Git history before trying again.'}{' '}
-          {commitIntent && (
+        {syncState && (
+          <div role="alert">
             <p>
-              {commitIntent.headBefore === undefined
-                ? 'The previous HEAD was not recorded.'
-                : commitIntent.headBefore === null
-                  ? 'No commit existed when history was checked.'
-                  : `HEAD when history was checked: ${commitIntent.headBefore}.`}{' '}
-              {commitIntent.includeUnstaged
-                ? 'All changes were requested.'
-                : 'Staged changes were requested.'}
+              {conflict?.completed
+                ? 'Git finished changing the base to ' +
+                  conflict.destination +
+                  '. Task settings may still need updating.'
+                : (conflict?.detail ??
+                  'Sync may be incomplete. Check the checkout before continuing.')}
             </p>
-          )}
-          <button
-            type="button"
-            onClick={() => {
-              try {
-                if (pendingGitOperation(checkout)) {
-                  setActionError('Wait for the current Git operation to finish.')
-                  return
-                }
-                if (
-                  pendingCommit === undefined ||
-                  !clearCommitIntent(localStorage, commitKey, pendingCommit)
-                ) {
-                  setPendingCommit(readPendingCommit())
-                  setActionError(
-                    'Commit state changed. Check the latest history before continuing.',
-                  )
-                  return
-                }
-                setPendingCommit(null)
-                setActionError(null)
-              } catch {
-                setActionError('Could not update commit state.')
-              }
-            }}
-          >
-            I checked the history
-          </button>
-        </div>
-      )}
-      {!loading && !error && !snapshot && <p>No Git repository found.</p>}
-      {snapshot &&
-        (
-          [
-            ['Staged', snapshot.staged, true],
-            ['Changes', snapshot.unstaged, false],
-          ] as const
-        ).map(([label, files, staged]) => (
-          <section key={label}>
-            <h3>
-              {label} ({files.length})
-            </h3>
-            {files.map((file) => (
-              <GitFileHover
-                key={file.path}
-                client={client}
-                cwd={cwd}
-                path={file.path}
-                staged={staged}
-                additions={file.additions}
-                deletions={file.deletions}
-                revision={revision}
+            {conflict?.detail && (
+              <button
+                type="button"
+                disabled={pending}
+                onClick={() => {
+                  if (busy.current) return
+                  busy.current = true
+                  setPending(true)
+                  const prompt = conflict.destination
+                    ? 'Resolve the conflicts in the working tree and ' +
+                      (conflict.detail?.startsWith('Conflict during merge')
+                        ? 'complete the merge'
+                        : 'continue the rebase') +
+                      ' onto ' +
+                      conflict.destination +
+                      '.'
+                    : conflict.detail?.startsWith('Conflict during merge')
+                      ? 'The `git pull` merge in this repository stopped on conflicts. Resolve the conflicts in the working tree and complete the merge.'
+                      : 'The `git pull --rebase` in this repository stopped on conflicts. Resolve the conflicts in the working tree and continue the rebase.'
+                  void onResolveConflict(prompt)
+                    .catch((cause) =>
+                      setActionError(
+                        cause instanceof Error
+                          ? cause.message
+                          : 'Could not prepare the resolution prompt.',
+                      ),
+                    )
+                    .finally(() => {
+                      busy.current = false
+                      setPending(false)
+                    })
+                }}
               >
-                <ContextMenu.Root>
-                  <ContextMenu.Trigger>
-                    <button
-                      className={styles.row}
-                      type="button"
-                      onClick={() => setReviewOpen({ target: reviewTarget(file.path, staged) })}
-                    >
-                      <span>{file.status}</span>
-                      <span>{file.path}</span>
-                      {(file.additions > 0 || file.deletions > 0) && (
-                        <span
-                          aria-label={`${file.additions} additions, ${file.deletions} deletions`}
-                        >
-                          +{file.additions} −{file.deletions}
-                        </span>
-                      )}
-                    </button>
-                  </ContextMenu.Trigger>
-                  <ContextMenu.Popup className={styles.fileMenu}>
-                    <ContextMenu.Item
-                      className={styles.fileMenuItem}
-                      onClick={() => setReviewOpen({ target: reviewTarget(file.path, staged) })}
-                    >
-                      Open changes
-                    </ContextMenu.Item>
-                    <ContextMenu.Item
-                      className={styles.fileMenuItem}
-                      disabled={pending || landingBusy || loading || file.status.startsWith('D')}
-                      onClick={() => setFileTarget({ path: file.path, source: 'worktree' })}
-                    >
-                      Open file
-                    </ContextMenu.Item>
-                    <ContextMenu.Item
-                      className={styles.fileMenuItem}
-                      disabled={
-                        pending ||
-                        landingBusy ||
-                        loading ||
-                        file.untracked ||
-                        /^[ACR]/.test(file.status)
-                      }
-                      onClick={() => setFileTarget({ path: file.path, source: 'head' })}
-                    >
-                      Open file (HEAD)
-                    </ContextMenu.Item>
-                    <ContextMenu.Item
-                      className={styles.fileMenuItem}
-                      disabled={pending || landingBusy || loading || uncertain || !!syncState}
-                      onClick={() => void requestDiscard(file.path)}
-                    >
-                      Discard changes
-                    </ContextMenu.Item>
-                    <ContextMenu.Item
-                      className={styles.fileMenuItem}
-                      disabled={pending || landingBusy || loading || uncertain || !!syncState}
-                      onClick={() => void changeStage(file.path, staged)}
-                    >
-                      {staged ? 'Unstage changes' : 'Stage changes'}
-                    </ContextMenu.Item>
-                    <ContextMenu.Item
-                      className={styles.fileMenuItem}
-                      disabled={pending || landingBusy || loading || uncertain || !!syncState}
-                      onClick={() => void ignoreFile(file.path)}
-                    >
-                      Add to .gitignore
-                    </ContextMenu.Item>
-                    {daemon === 'local' && !file.status.startsWith('D') && (
-                      <ContextMenu.Item
-                        className={styles.fileMenuItem}
-                        onClick={() => void revealFile(file.path)}
-                      >
-                        <svg className={styles.fileMenuIcon} viewBox="0 0 16 16" aria-hidden="true">
-                          <path
-                            fill="currentColor"
-                            fillRule="evenodd"
-                            clipRule="evenodd"
-                            d="M4.75488 2.1416C5.30942 2.14164 5.74594 2.23705 6.11816 2.38965C6.48323 2.53934 6.76728 2.73817 7.00391 2.9043L7.02148 2.91699C7.47057 3.23238 7.8162 3.47463 8.55176 3.47461H11.333C12.7194 3.47484 13.8311 4.61217 13.8311 6L13.875 6.38281H13.8594C14.8729 6.38292 15.5982 7.3629 15.3018 8.33203L14.0068 12.5586C13.7703 13.3297 13.0576 13.8563 12.251 13.8564H3.83984C3.4199 13.8564 3.04144 13.7174 2.73828 13.4883L2.67383 13.4346C1.99907 12.9811 1.55577 12.2065 1.55566 11.3311L0.941406 4.66699C0.941406 3.2792 2.05315 2.1419 3.43945 2.1416H4.75488ZM4.7627 7.42969C4.56039 7.42972 4.3807 7.5625 4.32129 7.75586L3.08594 11.7891C2.96123 12.1965 3.18214 12.6072 3.54883 12.7529C3.63476 12.7768 3.74102 12.7958 3.88184 12.8086H12.251C12.5974 12.8085 12.9033 12.5821 13.0049 12.251L14.2998 8.02539C14.3901 7.72947 14.1688 7.42979 13.8594 7.42969H4.7627ZM3.43945 3.19141C2.64724 3.1917 1.99121 3.84481 1.99121 4.66699L2.49316 10.1201L3.32031 7.44922C3.51452 6.81571 4.10008 6.38284 4.7627 6.38281H12.8252L12.7812 6C12.7812 5.22902 12.2045 4.607 11.4795 4.53223L11.333 4.52441H8.55176C8.05756 4.52442 7.64464 4.44062 7.2666 4.2793C6.91453 4.12896 6.6274 3.92345 6.41797 3.77637L6.40039 3.76367C6.16212 3.59639 5.96404 3.46151 5.71973 3.36133C5.54113 3.28812 5.32754 3.2289 5.05176 3.2041L4.75488 3.19141H3.43945Z"
-                          />
-                        </svg>
-                        Reveal in Finder
-                      </ContextMenu.Item>
-                    )}
-                    <ContextMenu.Item
-                      className={styles.fileMenuItem}
-                      disabled={file.status.startsWith('D') || pending || landingBusy || loading}
-                      onClick={() => void revealInFiles(file.path)}
-                    >
-                      Reveal in Files
-                    </ContextMenu.Item>
-                  </ContextMenu.Popup>
-                </ContextMenu.Root>
-                <button
-                  type="button"
-                  disabled={pending || landingBusy || loading || uncertain || !!syncState}
-                  onClick={() => void changeStage(file.path, staged)}
-                >
-                  {staged ? 'Unstage' : 'Stage'}
-                </button>
-              </GitFileHover>
-            ))}
-          </section>
-        ))}
-      {snapshot && (
-        <div>
-          <button
-            type="button"
-            role="checkbox"
-            aria-checked={includeWorking}
-            className={styles.includeRow}
-            disabled={pending || loading || landingBusy || uncertain || !!syncState || !!confirmAll}
-            onClick={() => setIncludeWorking((value) => !value)}
-          >
-            <span className={styles.includeBox} aria-hidden="true">
-              {includeWorking && (
-                <svg
-                  width="12"
-                  height="12"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <path d="M20 6 9 17l-5-5" />
-                </svg>
-              )}
-            </span>
-            <span className={styles.includeLabel}>Include unstaged</span>
-            {counts && (
-              <span className={styles.includeCounts}>
-                <span className={styles.includeAdded}>
-                  +
-                  {(includeWorking ? counts.additions : counts.staged_additions).toLocaleString(
-                    'en-US',
-                  )}
-                </span>
-                <span className={styles.includeRemoved}>
-                  -
-                  {(includeWorking ? counts.deletions : counts.staged_deletions).toLocaleString(
-                    'en-US',
-                  )}
-                </span>
-              </span>
+                Resolve in chat
+              </button>
             )}
-          </button>
-          <TextArea
-            aria-label="Commit message"
-            placeholder="Commit message"
-            value={message}
-            readOnly={pending}
-            onValueChange={setMessage}
-            onKeyDown={(event) => {
-              if (
-                (event.key !== 'Enter' && event.key.toLowerCase() !== 'g') ||
-                !event.metaKey ||
-                event.altKey ||
-                event.ctrlKey ||
-                event.shiftKey ||
-                event.nativeEvent.isComposing
+            {conflict?.canMerge && (
+              <button type="button" disabled={pending} onClick={() => void sync('merge')}>
+                Merge instead
+              </button>
+            )}
+            {conflict?.completed ? (
+              conflict.canSave && (
+                <button type="button" disabled={pending} onClick={() => void sync('save')}>
+                  Retry saving base branch
+                </button>
               )
-                return
-              event.preventDefault()
-              event.stopPropagation()
-              if (event.repeat || confirmAll) return
-              if (event.key.toLowerCase() === 'g') void generateMessage()
-              else submitCommit()
-            }}
-          />
+            ) : (
+              <button type="button" disabled={pending} onClick={() => void sync('abort')}>
+                Abort sync
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={pending}
+              onClick={() => {
+                try {
+                  if (pendingGitOperation(checkout)) return
+                  replaceSyncRecord(localStorage, syncKey, syncState, null)
+                  setSyncState(null)
+                } catch {
+                  setSyncState(readSyncState())
+                  setActionError('Could not update sync state.')
+                }
+              }}
+            >
+              {conflict?.completed ? 'I checked the task settings' : 'I resolved the sync'}
+            </button>
+          </div>
+        )}
+        {snapshot?.upstream && (
+          <div>
+            <p>
+              {snapshot.upstream.name} · {snapshot.upstream.ahead} ahead ·{' '}
+              {snapshot.upstream.behind} behind
+            </p>
+            <button
+              type="button"
+              disabled={pending || landingBusy || loading}
+              onClick={() => void fetchUpstream()}
+            >
+              Fetch upstream
+            </button>
+          </div>
+        )}
+        {snapshot?.upstream && snapshot.upstream.behind > 0 && (
           <button
             type="button"
+            disabled={pending || landingBusy || loading || uncertain || !!syncState}
+            onClick={() => void sync()}
+          >
+            Sync
+          </button>
+        )}
+        {task.workspace?.kind === 'worktree' && (
+          <GitLanding
+            key={landingVersion}
+            current={activeCheckout}
+            client={client}
+            taskId={task.id}
+            historyGeneration={task.history_generation ?? 0}
+            incognito={!!task.incognito}
+            cwd={cwd}
+            daemon={daemon}
+            base={base}
+            target={snapshot?.land_target?.branch ?? null}
             disabled={
               pending ||
-              landingBusy ||
               loading ||
               uncertain ||
               !!syncState ||
-              !!confirmAll ||
-              !canCommit
+              ['connecting', 'working', 'waiting', 'background'].includes(task.status)
             }
-            onClick={() => void generateMessage()}
-          >
-            Generate message
-          </button>
-          {snapshot.can_push && (
+            onBusyChange={updateLandingBusy}
+            onResolveConflict={onResolveConflict}
+            onChanged={() => {
+              setRevision((value) => value + 1)
+              onWorkspaceChanged()
+            }}
+          />
+        )}
+        {uncertain && (
+          <div role="alert">
+            {commitIntent?.push || !commitIntent
+              ? 'The commit may have succeeded locally. Check local history and the remote before trying again.'
+              : 'The commit outcome is unknown. Check the Git history before trying again.'}{' '}
+            {commitIntent && (
+              <p>
+                {commitIntent.headBefore === undefined
+                  ? 'The previous HEAD was not recorded.'
+                  : commitIntent.headBefore === null
+                    ? 'No commit existed when history was checked.'
+                    : `HEAD when history was checked: ${commitIntent.headBefore}.`}{' '}
+                {commitIntent.includeUnstaged
+                  ? 'All changes were requested.'
+                  : 'Staged changes were requested.'}
+              </p>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                try {
+                  if (pendingGitOperation(checkout)) {
+                    setActionError('Wait for the current Git operation to finish.')
+                    return
+                  }
+                  if (
+                    pendingCommit === undefined ||
+                    !clearCommitIntent(localStorage, commitKey, pendingCommit)
+                  ) {
+                    setPendingCommit(readPendingCommit())
+                    setActionError(
+                      'Commit state changed. Check the latest history before continuing.',
+                    )
+                    return
+                  }
+                  setPendingCommit(null)
+                  setActionError(null)
+                } catch {
+                  setActionError('Could not update commit state.')
+                }
+              }}
+            >
+              I checked the history
+            </button>
+          </div>
+        )}
+        {!loading && !error && !snapshot && <p>No Git repository found.</p>}
+        {snapshot &&
+          (
+            [
+              ['Staged', snapshot.staged, true],
+              ['Changes', snapshot.unstaged, false],
+            ] as const
+          ).map(([label, files, staged]) => (
+            <section key={label}>
+              <h3>
+                {label} ({files.length})
+              </h3>
+              {files.map((file) => (
+                <GitFileHover
+                  key={file.path}
+                  client={client}
+                  cwd={cwd}
+                  path={file.path}
+                  staged={staged}
+                  additions={file.additions}
+                  deletions={file.deletions}
+                  revision={revision}
+                >
+                  <ContextMenu.Root>
+                    <ContextMenu.Trigger>
+                      <button
+                        className={styles.row}
+                        type="button"
+                        onClick={() => setReviewOpen({ target: reviewTarget(file.path, staged) })}
+                      >
+                        <span>{file.status}</span>
+                        <span>{file.path}</span>
+                        {(file.additions > 0 || file.deletions > 0) && (
+                          <span
+                            aria-label={`${file.additions} additions, ${file.deletions} deletions`}
+                          >
+                            +{file.additions} −{file.deletions}
+                          </span>
+                        )}
+                      </button>
+                    </ContextMenu.Trigger>
+                    <ContextMenu.Popup className={styles.fileMenu}>
+                      <ContextMenu.Item
+                        className={styles.fileMenuItem}
+                        onClick={() => setReviewOpen({ target: reviewTarget(file.path, staged) })}
+                      >
+                        Open changes
+                      </ContextMenu.Item>
+                      <ContextMenu.Item
+                        className={styles.fileMenuItem}
+                        disabled={pending || landingBusy || loading || file.status.startsWith('D')}
+                        onClick={() => setFileTarget({ path: file.path, source: 'worktree' })}
+                      >
+                        Open file
+                      </ContextMenu.Item>
+                      <ContextMenu.Item
+                        className={styles.fileMenuItem}
+                        disabled={
+                          pending ||
+                          landingBusy ||
+                          loading ||
+                          file.untracked ||
+                          /^[ACR]/.test(file.status)
+                        }
+                        onClick={() => setFileTarget({ path: file.path, source: 'head' })}
+                      >
+                        Open file (HEAD)
+                      </ContextMenu.Item>
+                      <ContextMenu.Item
+                        className={styles.fileMenuItem}
+                        disabled={pending || landingBusy || loading || uncertain || !!syncState}
+                        onClick={() => void requestDiscard(file.path)}
+                      >
+                        Discard changes
+                      </ContextMenu.Item>
+                      <ContextMenu.Item
+                        className={styles.fileMenuItem}
+                        disabled={pending || landingBusy || loading || uncertain || !!syncState}
+                        onClick={() => void changeStage(file.path, staged)}
+                      >
+                        {staged ? 'Unstage changes' : 'Stage changes'}
+                      </ContextMenu.Item>
+                      <ContextMenu.Item
+                        className={styles.fileMenuItem}
+                        disabled={pending || landingBusy || loading || uncertain || !!syncState}
+                        onClick={() => void ignoreFile(file.path)}
+                      >
+                        Add to .gitignore
+                      </ContextMenu.Item>
+                      {daemon === 'local' && !file.status.startsWith('D') && (
+                        <ContextMenu.Item
+                          className={styles.fileMenuItem}
+                          onClick={() => void revealFile(file.path)}
+                        >
+                          <svg
+                            className={styles.fileMenuIcon}
+                            viewBox="0 0 16 16"
+                            aria-hidden="true"
+                          >
+                            <path
+                              fill="currentColor"
+                              fillRule="evenodd"
+                              clipRule="evenodd"
+                              d="M4.75488 2.1416C5.30942 2.14164 5.74594 2.23705 6.11816 2.38965C6.48323 2.53934 6.76728 2.73817 7.00391 2.9043L7.02148 2.91699C7.47057 3.23238 7.8162 3.47463 8.55176 3.47461H11.333C12.7194 3.47484 13.8311 4.61217 13.8311 6L13.875 6.38281H13.8594C14.8729 6.38292 15.5982 7.3629 15.3018 8.33203L14.0068 12.5586C13.7703 13.3297 13.0576 13.8563 12.251 13.8564H3.83984C3.4199 13.8564 3.04144 13.7174 2.73828 13.4883L2.67383 13.4346C1.99907 12.9811 1.55577 12.2065 1.55566 11.3311L0.941406 4.66699C0.941406 3.2792 2.05315 2.1419 3.43945 2.1416H4.75488ZM4.7627 7.42969C4.56039 7.42972 4.3807 7.5625 4.32129 7.75586L3.08594 11.7891C2.96123 12.1965 3.18214 12.6072 3.54883 12.7529C3.63476 12.7768 3.74102 12.7958 3.88184 12.8086H12.251C12.5974 12.8085 12.9033 12.5821 13.0049 12.251L14.2998 8.02539C14.3901 7.72947 14.1688 7.42979 13.8594 7.42969H4.7627ZM3.43945 3.19141C2.64724 3.1917 1.99121 3.84481 1.99121 4.66699L2.49316 10.1201L3.32031 7.44922C3.51452 6.81571 4.10008 6.38284 4.7627 6.38281H12.8252L12.7812 6C12.7812 5.22902 12.2045 4.607 11.4795 4.53223L11.333 4.52441H8.55176C8.05756 4.52442 7.64464 4.44062 7.2666 4.2793C6.91453 4.12896 6.6274 3.92345 6.41797 3.77637L6.40039 3.76367C6.16212 3.59639 5.96404 3.46151 5.71973 3.36133C5.54113 3.28812 5.32754 3.2289 5.05176 3.2041L4.75488 3.19141H3.43945Z"
+                            />
+                          </svg>
+                          Reveal in Finder
+                        </ContextMenu.Item>
+                      )}
+                      <ContextMenu.Item
+                        className={styles.fileMenuItem}
+                        disabled={file.status.startsWith('D') || pending || landingBusy || loading}
+                        onClick={() => void revealInFiles(file.path)}
+                      >
+                        Reveal in Files
+                      </ContextMenu.Item>
+                    </ContextMenu.Popup>
+                  </ContextMenu.Root>
+                  <button
+                    type="button"
+                    disabled={pending || landingBusy || loading || uncertain || !!syncState}
+                    onClick={() => void changeStage(file.path, staged)}
+                  >
+                    {staged ? 'Unstage' : 'Stage'}
+                  </button>
+                </GitFileHover>
+              ))}
+            </section>
+          ))}
+        {snapshot && (
+          <div>
+            <button
+              type="button"
+              role="checkbox"
+              aria-checked={includeWorking}
+              className={styles.includeRow}
+              disabled={
+                pending || loading || landingBusy || uncertain || !!syncState || !!confirmAll
+              }
+              onClick={() => setIncludeWorking((value) => !value)}
+            >
+              <span className={styles.includeBox} aria-hidden="true">
+                {includeWorking && (
+                  <svg
+                    width="12"
+                    height="12"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <path d="M20 6 9 17l-5-5" />
+                  </svg>
+                )}
+              </span>
+              <span className={styles.includeLabel}>Include unstaged</span>
+              {counts && (
+                <span className={styles.includeCounts}>
+                  <span className={styles.includeAdded}>
+                    +
+                    {(includeWorking ? counts.additions : counts.staged_additions).toLocaleString(
+                      'en-US',
+                    )}
+                  </span>
+                  <span className={styles.includeRemoved}>
+                    -
+                    {(includeWorking ? counts.deletions : counts.staged_deletions).toLocaleString(
+                      'en-US',
+                    )}
+                  </span>
+                </span>
+              )}
+            </button>
+            <TextArea
+              aria-label="Commit message"
+              placeholder="Commit message"
+              value={message}
+              readOnly={pending}
+              onValueChange={setMessage}
+              onKeyDown={(event) => {
+                if (
+                  (event.key !== 'Enter' && event.key.toLowerCase() !== 'g') ||
+                  !event.metaKey ||
+                  event.altKey ||
+                  event.ctrlKey ||
+                  event.shiftKey ||
+                  event.nativeEvent.isComposing
+                )
+                  return
+                event.preventDefault()
+                event.stopPropagation()
+                if (event.repeat || confirmAll) return
+                if (event.key.toLowerCase() === 'g') void generateMessage()
+                else submitCommit()
+              }}
+            />
             <button
               type="button"
               disabled={
-                pending || landingBusy || loading || uncertain || !!syncState || !!confirmAll
+                pending ||
+                landingBusy ||
+                loading ||
+                uncertain ||
+                !!syncState ||
+                !!confirmAll ||
+                !canCommit
               }
-              onClick={() => void push()}
+              onClick={() => void generateMessage()}
             >
-              Push
+              Generate message
             </button>
-          )}
-          <button
-            type="button"
-            disabled={
-              pending ||
-              landingBusy ||
-              loading ||
-              uncertain ||
-              !!syncState ||
-              !message.trim() ||
-              !canCommit
-            }
-            onClick={() => submitCommit()}
-          >
-            {includeWorking && snapshot.unstaged.length
-              ? 'Commit changes'
-              : 'Commit staged changes'}
-          </button>
-          <button
-            type="button"
-            disabled={
-              pending ||
-              landingBusy ||
-              loading ||
-              uncertain ||
-              !!syncState ||
-              !!confirmAll ||
-              !message.trim() ||
-              !canCommit
-            }
-            onClick={() => submitCommit(true)}
-          >
-            Commit and push
-          </button>
-          {confirmAll && (
-            <div
-              role="dialog"
-              aria-label={confirmAll.push ? 'Commit all changes and push' : 'Commit all changes'}
-              onKeyDown={(event) => {
-                if (event.key === 'Escape') setConfirmAll(null)
-              }}
-            >
-              <p>
-                {confirmAll.push
-                  ? 'Commit all changes, including untracked files, and push?'
-                  : 'Commit all changes, including untracked files?'}
-              </p>
+            {snapshot.can_push && (
               <button
                 type="button"
-                disabled={pending || loading}
-                onClick={() => commitWithMessage(true, confirmAll.push)}
+                disabled={
+                  pending || landingBusy || loading || uncertain || !!syncState || !!confirmAll
+                }
+                onClick={() => void push()}
               >
-                {confirmAll.push ? 'Commit all changes and push' : 'Commit all changes'}
+                Push
               </button>
-              <button type="button" onClick={() => setConfirmAll(null)}>
-                Cancel
-              </button>
-            </div>
-          )}
-        </div>
-      )}
-      <AlertDialog.Root
-        open={discardTarget !== null}
-        onOpenChange={(open) => {
-          if (!open) setDiscardTarget(null)
-        }}
-      >
-        <AlertDialog.Viewport>
-          <AlertDialog.Backdrop />
-          <AlertDialog.Popup className={styles.discardDialog}>
-            <AlertDialog.Title>
-              {discardTarget?.scope.deletesFile ? 'Delete untracked changes?' : 'Discard changes?'}
-            </AlertDialog.Title>
-            <AlertDialog.Description>
-              {discardTarget?.scope.deletesFile
-                ? `This permanently deletes ${discardTarget.scope.path} and any contents, including staged and unstaged changes.`
-                : `This restores ${discardTarget?.scope.path ?? 'the file'} to HEAD, discarding its staged and unstaged changes.`}
-            </AlertDialog.Description>
+            )}
             <button
               type="button"
-              disabled={pending || landingBusy || loading || uncertain || !!syncState}
-              onClick={() => void confirmDiscard()}
+              disabled={
+                pending ||
+                landingBusy ||
+                loading ||
+                uncertain ||
+                !!syncState ||
+                !message.trim() ||
+                !canCommit
+              }
+              onClick={() => submitCommit()}
             >
-              {discardTarget?.scope.deletesFile ? 'Delete changes' : 'Discard changes'}
+              {includeWorking && snapshot.unstaged.length
+                ? 'Commit changes'
+                : 'Commit staged changes'}
             </button>
-            <AlertDialog.Close>Cancel</AlertDialog.Close>
-          </AlertDialog.Popup>
-        </AlertDialog.Viewport>
-      </AlertDialog.Root>
+            <button
+              type="button"
+              disabled={
+                pending ||
+                landingBusy ||
+                loading ||
+                uncertain ||
+                !!syncState ||
+                !!confirmAll ||
+                !message.trim() ||
+                !canCommit
+              }
+              onClick={() => submitCommit(true)}
+            >
+              Commit and push
+            </button>
+            {confirmAll && (
+              <div
+                role="dialog"
+                aria-label={confirmAll.push ? 'Commit all changes and push' : 'Commit all changes'}
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape') setConfirmAll(null)
+                }}
+              >
+                <p>
+                  {confirmAll.push
+                    ? 'Commit all changes, including untracked files, and push?'
+                    : 'Commit all changes, including untracked files?'}
+                </p>
+                <button
+                  type="button"
+                  disabled={pending || loading}
+                  onClick={() => commitWithMessage(true, confirmAll.push)}
+                >
+                  {confirmAll.push ? 'Commit all changes and push' : 'Commit all changes'}
+                </button>
+                <button type="button" onClick={() => setConfirmAll(null)}>
+                  Cancel
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+        <AlertDialog.Root
+          open={discardTarget !== null}
+          onOpenChange={(open) => {
+            if (!open) setDiscardTarget(null)
+          }}
+        >
+          <AlertDialog.Viewport>
+            <AlertDialog.Backdrop />
+            <AlertDialog.Popup className={styles.discardDialog}>
+              <AlertDialog.Title>
+                {discardTarget?.scope.deletesFile
+                  ? 'Delete untracked changes?'
+                  : 'Discard changes?'}
+              </AlertDialog.Title>
+              <AlertDialog.Description>
+                {discardTarget?.scope.deletesFile
+                  ? `This permanently deletes ${discardTarget.scope.path} and any contents, including staged and unstaged changes.`
+                  : `This restores ${discardTarget?.scope.path ?? 'the file'} to HEAD, discarding its staged and unstaged changes.`}
+              </AlertDialog.Description>
+              <button
+                type="button"
+                disabled={pending || landingBusy || loading || uncertain || !!syncState}
+                onClick={() => void confirmDiscard()}
+              >
+                {discardTarget?.scope.deletesFile ? 'Delete changes' : 'Discard changes'}
+              </button>
+              <AlertDialog.Close>Cancel</AlertDialog.Close>
+            </AlertDialog.Popup>
+          </AlertDialog.Viewport>
+        </AlertDialog.Root>
+      </div>
       <GitHistory
         client={client}
         cwd={cwd}

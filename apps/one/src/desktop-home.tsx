@@ -1,3 +1,4 @@
+import { CommitOverviewProvider, TaskOrCommit } from './git-commit-overview'
 import { composerGoal } from './goal-command'
 import { saveModelSettings } from './model-settings'
 import { renameDraft } from './rename-submission'
@@ -154,6 +155,14 @@ async function readTaskState(client: WakuClient): Promise<TaskState> {
 }
 
 export default function Home() {
+  return (
+    <CommitOverviewProvider>
+      <DesktopWorkspace />
+    </CommitOverviewProvider>
+  )
+}
+
+function DesktopWorkspace() {
   const remoteTerminalFocused = useRef('')
   const remoteTerminal = useRef<((action: RemoteTerminalCommand) => void) | null>(null)
   const remoteFocus = useRef<(() => void) | null>(null)
@@ -2950,10 +2959,7 @@ export default function Home() {
         </div>
       </aside>
 
-      <section
-        aria-label="Task"
-        className={`main-panel ${styles.mainPanel}`}
-      >
+      <TaskOrCommit>
         {remoteSelected && remoteWorkspace && !selectedTerminalId && (
           <RemoteTranscript
             compact={compactTarget()}
@@ -3716,7 +3722,7 @@ export default function Home() {
           />
         )}
         </div>
-      </section>
+      </TaskOrCommit>
       {remoteSelected && remoteWorkspace && !selectedTerminalId && gitPanelOpen && (
         <RemoteGitPanel
           workspace={remoteWorkspace}

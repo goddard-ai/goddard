@@ -1,7 +1,13 @@
 import { css } from '../styled-system/css/index.mjs'
 
 export default {
-  panel: css({ display: 'flex', flexDirection: 'column', minHeight: 0, height: '400px' }),
+  panel: css({
+    display: 'flex',
+    flexDirection: 'column',
+    minHeight: 0,
+    height: '400px',
+    '&[data-fill=true]': { flex: 1, height: 'auto' },
+  }),
   header: css({
     display: 'flex',
     alignItems: 'center',

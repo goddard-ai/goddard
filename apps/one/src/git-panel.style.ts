@@ -197,10 +197,5 @@ export default {
     background: 'var(--raised)',
     color: 'var(--text)',
   }),
-  patch: css({
-    whiteSpace: 'pre-wrap',
-    overflowWrap: 'anywhere',
-    fontFamily: 'monospace',
-    fontSize: '11px',
-  }),
+  hiddenChanges: css({ display: 'none' }),
 }

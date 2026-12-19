@@ -29,10 +29,12 @@ export function GitFileDiff({
   patch,
   completeContext,
   change,
+  fill,
 }: {
   path: string
   patch: string
   completeContext: boolean
+  fill?: boolean
   change?: ReviewChange
 }) {
   const [showRaw, setShowRaw] = useState(false)
@@ -98,7 +100,7 @@ export function GitFileDiff({
     )
   }
   return (
-    <div className={styles.panel}>
+    <div className={styles.panel} data-fill={fill ? 'true' : undefined}>
       <div className={styles.header}>
         <FileTypeIcon name={path.split('/').at(-1) ?? path} />
         <span className={styles.path}>{path}</span>
