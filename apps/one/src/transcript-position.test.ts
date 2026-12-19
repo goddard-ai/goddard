@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { capturePosition, positionIndex } from './transcript-position'
+import { capturePosition, missingTranscriptMessage, positionIndex } from './transcript-position'
 
 test('restores a row by identity after rows are prepended', () => {
   const position = capturePosition(['a', 'b'], 1, 210, 235, false, 4)
@@ -15,4 +15,17 @@ test('restores a row by identity after rows are prepended', () => {
 test('records tail following and ignores unmeasured rows', () => {
   expect(capturePosition(['a'], 0, undefined, 10, true)).toEqual({ kind: 'tail' })
   expect(capturePosition(['a'], 0, undefined, 10, false)).toBeNull()
+})
+
+test('only request another window for a stable message missing from a partial transcript', () => {
+  const position = { kind: 'row' as const, key: 'message-old-id', viewOffset: -20 }
+  const window = {
+    hasMoreBefore: true,
+    entries: [{ data: { kind: 'message', message: { id: 'recent' } } }],
+  }
+  expect(missingTranscriptMessage(position, window)).toBe('old-id')
+  expect(missingTranscriptMessage({ ...position, key: 'message-recent' }, window)).toBeUndefined()
+  expect(missingTranscriptMessage({ ...position, key: 'block-12' }, window)).toBeUndefined()
+  expect(missingTranscriptMessage(position, { ...window, hasMoreBefore: false })).toBeUndefined()
+  expect(missingTranscriptMessage({ kind: 'tail' }, window)).toBeUndefined()
 })

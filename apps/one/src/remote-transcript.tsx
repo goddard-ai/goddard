@@ -1,3 +1,4 @@
+import { missingTranscriptMessage } from './transcript-position'
 import {
   RemoteTerminalDock,
   RemoteTerminalToggle,
@@ -83,6 +84,21 @@ export function RemoteTranscript({
       : null
   const hosts = useSnapshot(workspace.remotes.state).hosts
   const identity = hostId && workspace.remotes.identityFor(hostId)
+  const checked = useRef<typeof search | null>(null)
+  const savedPosition = identity && sessionId ? selection.position(identity, sessionId) : undefined
+  const missing =
+    !searching && checked.current !== search && data?.kind === 'window'
+      ? missingTranscriptMessage(savedPosition, data.window)
+      : undefined
+  useEffect(() => {
+    if (!client || !sessionId || offline || checked.current === search || (!data && !searching))
+      return
+    checked.current = search
+    if (missing && !search.targetMessage) {
+      setVisit(0)
+      void search.open(client, sessionId, missing)
+    }
+  }, [search, client, sessionId, offline, data, searching, missing])
   const drafts = identity ? remoteDraftStore(identity) : null
   useEffect(() => {
     if (!drafts) return
@@ -215,6 +231,8 @@ export function RemoteTranscript({
           >
             {host?.needsAuth ? 'Password required' : 'Offline'}
           </button>
+        ) : missing ? (
+          <div role="status">Loading…</div>
         ) : data ? (
           <TranscriptView
             key={searching ? key + ':match:' + visit : key}
@@ -246,17 +264,17 @@ export function RemoteTranscript({
             onMoreMessage={(id) => void paging.moreMessage(client, id)}
             onMoreActivity={(id, field) => void paging.moreActivity(client, id, field)}
             initialPosition={
-              landingRowKey
+              landingRowKey && visit !== 0
                 ? {
                     kind: 'row',
                     key: landingRowKey,
                     viewOffset: 0,
                     revision: data.kind === 'window' ? data.window.revision : undefined,
                   }
-                : selection.position(identity, sessionId)
+                : savedPosition
             }
             onSavePosition={(position) => {
-              if (searching) return
+              if (searching && (visit !== 0 || !search.targetMessage)) return
               selection.savePosition(identity, sessionId, position)
             }}
           />

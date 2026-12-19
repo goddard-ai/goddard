@@ -28,3 +28,19 @@ export function positionIndex(
   const index = keys.indexOf(position.key)
   return index < 0 ? undefined : index
 }
+
+// Only message IDs survive a transcript revision and can address an older window.
+export function missingTranscriptMessage(
+  position: TranscriptPosition | undefined,
+  window: {
+    hasMoreBefore: boolean
+    entries: readonly { data: { kind: string; message?: { id: string } } }[]
+  },
+) {
+  if (!window.hasMoreBefore || position?.kind !== 'row' || !position.key.startsWith('message-'))
+    return undefined
+  const id = position.key.slice('message-'.length)
+  if (!id || window.entries.some(({ data }) => data.kind === 'message' && data.message?.id === id))
+    return undefined
+  return id
+}
