@@ -13,6 +13,18 @@ const button = {
   _focusVisible: { outline: '2px solid var(--accent)' },
 } as const
 export default {
+  qr: css({ display: 'flex', padding: '10px', background: 'white', borderRadius: '8px' }),
+  qrColumn: css({
+    flex: 1,
+    minWidth: 0,
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'flex-start',
+    gap: '6px',
+    fontSize: '12px',
+    lineHeight: '15px',
+    color: 'var(--text-tertiary)',
+  }),
   card: css({ padding: '15px 20px', borderRadius: '16px', background: 'var(--raised)' }),
   rows: css({ marginTop: '13px' }),
   row: css({

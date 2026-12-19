@@ -27,7 +27,7 @@ export function daemonSections(query: string, external: boolean) {
     listener:
       !external &&
       matches(
-        'expose managed daemon listener access port allowed browser origins websocket network connection details token local hostname',
+        'expose managed daemon listener access port allowed browser origins websocket network connection details token local hostname qr code',
       ),
     hosts: matches('remote hosts projects tasks connect ssh server websocket'),
     external:

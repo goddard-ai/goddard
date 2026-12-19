@@ -1,6 +1,7 @@
 import type { WakuClient } from '@waku/client'
 import { One } from 'one'
-import { ProcessInfo } from 'one/macos/Foundation'
+import { pairingCode, pairingAddress } from './listener-qr'
+import { Host, ProcessInfo } from 'one/macos/Foundation'
 import { useEffect, useRef, useState } from 'react'
 import type { ManagedListener } from './managed-listener'
 import shared from './daemon-settings-page.style'
@@ -55,6 +56,26 @@ export function ListenerDetails({
   regenerate(): void
   searching: boolean
 }) {
+  const [code, setCode] = useState<ReturnType<typeof pairingCode> | null>(null)
+  const [qrError, setQrError] = useState(false)
+  function toggleCode() {
+    setQrError(false)
+    if (code) {
+      setCode(null)
+      return
+    }
+    const token = listener.credential(client)
+    if (!token) return
+    let addresses: string[] = []
+    try {
+      addresses = Host.current().addresses
+    } catch {}
+    try {
+      setCode(pairingCode(pairingAddress(hostname, addresses, port), hostname, token))
+    } catch {
+      setQrError(true)
+    }
+  }
   const [hostname, setHostname] = useState('')
   const [revealed, setRevealed] = useState(false)
   const [copied, setCopied] = useState<'url' | 'token' | 'failed' | null>(null)
@@ -130,10 +151,51 @@ export function ListenerDetails({
             className={styles.button}
             onClick={() => {
               setRevealed(false)
+              setCode(null)
               regenerate()
             }}
           >
             Regenerate
+          </button>
+        </div>
+        <div className={styles.row}>
+          <svg
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            aria-hidden="true"
+          >
+            <path d="M3 3h6v6H3zM15 3h6v6h-6zM3 15h6v6H3zM15 15h3v3h3M15 20v2M21 13v2" />
+          </svg>
+          <span className={styles.label}>QR code</span>
+          <div className={styles.qrColumn}>
+            {code && (
+              <div className={styles.qr}>
+                <svg
+                  role="img"
+                  aria-label="Goddard pairing code"
+                  width="120"
+                  height="120"
+                  viewBox={'0 0 ' + code.size + ' ' + code.size}
+                >
+                  <path fill="black" d={code.path} />
+                </svg>
+              </div>
+            )}
+            <span>Scan with the Goddard mobile app to connect.</span>
+            {qrError && <span role="alert">Could not create the QR code.</span>}
+          </div>
+          <button
+            type="button"
+            className={styles.button}
+            aria-expanded={!!code}
+            disabled={!hostname}
+            onClick={toggleCode}
+          >
+            {code ? 'Hide' : 'Show QR code'}
           </button>
         </div>
       </div>
