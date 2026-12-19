@@ -721,6 +721,53 @@ func TestControllerAgainstRustRuntimeFixture(t *testing.T) {
 	if firstLease.err != nil || secondLease.err != nil || owner != shared || owner == nil {
 		t.Fatalf("concurrent task controllers were not shared: %v %v", firstLease.err, secondLease.err)
 	}
+	// A task handle must not reserve a host socket for its entire lifetime.
+	// More handles than the host's ordinary connection limit can issue
+	// concurrent reads without one task's retirement affecting the others.
+	const taskCount = 12
+	tasks := make([]*Client, taskCount)
+	taskResults := make(chan error, taskCount)
+	for i := range tasks {
+		tasks[i] = owner.TaskStream()
+		defer tasks[i].Close()
+		go func(task *Client) {
+			_, err := task.Reconcile(ctx, owner.Grant().Epoch)
+			taskResults <- err
+		}(tasks[i])
+	}
+	for range tasks {
+		if err := <-taskResults; err != nil {
+			t.Fatalf("concurrent task reconciliation: %v", err)
+		}
+	}
+	if err := tasks[0].Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tasks[0].Reconcile(ctx, owner.Grant().Epoch); err == nil {
+		t.Fatal("closed task handle remained usable")
+	}
+	if _, err := tasks[1].Reconcile(ctx, owner.Grant().Epoch); err != nil {
+		t.Fatalf("closing a task affected another task: %v", err)
+	}
+	for range cap(owner.taskStreams) {
+		owner.taskStreams <- struct{}{}
+	}
+	waitCtx, stopWait := context.WithCancel(ctx)
+	waitResult := make(chan error, 1)
+	go func() {
+		_, err := tasks[1].Reconcile(waitCtx, owner.Grant().Epoch)
+		waitResult <- err
+	}()
+	stopWait()
+	if err := <-waitResult; !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled task waiting for capacity: %v", err)
+	}
+	for range cap(owner.taskStreams) {
+		<-owner.taskStreams
+	}
+	if _, err := tasks[1].Reconcile(ctx, owner.Grant().Epoch); err != nil {
+		t.Fatalf("capacity wait cancellation fenced an unused handle: %v", err)
+	}
 	if _, err := registry.Get(ctx, root, "wrong-credential", CurrentHello()); err == nil {
 		t.Fatal("registry accepted a different credential")
 	}

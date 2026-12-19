@@ -35,6 +35,7 @@ type SharedController struct {
 	hello                                 ClientHello
 	grant                                 ControlGrant
 	stopped                               bool
+	taskStreams                           chan struct{}
 }
 
 // Get acquires control on first use, then returns the same controller for the
@@ -116,6 +117,39 @@ func (c *SharedController) OpenStream(ctx context.Context) (*Client, error) {
 		return nil, errors.New("runtime controller is stopped")
 	}
 	return c.open(ctx)
+}
+
+// TaskStream is a task-owned handle, not a permanently occupied host socket.
+// Calls lease a bounded connection; closing or fencing one handle does not
+// affect other tasks that share this controller epoch.
+func (c *SharedController) TaskStream() *Client {
+	return &Client{owner: c}
+}
+
+func (c *SharedController) leaseTaskStream(ctx context.Context) (*Client, func(), error) {
+	c.mu.Lock()
+	if c.stopped {
+		c.mu.Unlock()
+		return nil, nil, errors.New("runtime controller is stopped")
+	}
+	if c.taskStreams == nil {
+		// Reserve ordinary host capacity for admission, command recovery,
+		// ingress supervision, and event readiness.
+		c.taskStreams = make(chan struct{}, 3)
+	}
+	leases := c.taskStreams
+	c.mu.Unlock()
+	select {
+	case leases <- struct{}{}:
+	case <-ctx.Done():
+		return nil, nil, ctx.Err()
+	}
+	stream, err := c.OpenStream(ctx)
+	if err != nil {
+		<-leases
+		return nil, nil, err
+	}
+	return stream, func() { _ = stream.Close(); <-leases }, nil
 }
 
 // OpenServiceStream opens an epoch-bound ingress service connection without

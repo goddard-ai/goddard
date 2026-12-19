@@ -248,6 +248,9 @@ func (m *StableRuntimeManager) reattachLocked(ctx context.Context, id, root, cre
 		_ = stream.Close()
 		return nil, err
 	}
+	_ = stream.Close()
+	stream = owner.TaskStream()
+	attachment.host = stream
 	handle := &ManagedStableAttachment{manager: m, taskID: id, stream: stream, attachment: attachment, owner: owner}
 	if stopCompleted {
 		attachment.stopped = true

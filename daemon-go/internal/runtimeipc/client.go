@@ -70,6 +70,7 @@ type Client struct {
 	mu     sync.Mutex
 	conn   *net.UnixConn
 	closed bool
+	owner  *SharedController
 }
 
 func writeFrame(w io.Writer, value any) error {
@@ -223,6 +224,21 @@ func (c *Client) call(ctx context.Context, request any, expected string) (json.R
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if c.owner != nil {
+		stream, release, err := c.owner.leaseTaskStream(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+		raw, err := stream.call(ctx, request, expected)
+		if stream.closed {
+			// A transport failure can leave an operation's outcome unknown.
+			// Fence this task handle just as a damaged dedicated stream was
+			// fenced; recovery must reconcile before using a new handle.
+			c.closed = true
+		}
+		return raw, err
+	}
 	deadline := time.Now().Add(35 * time.Second)
 	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
 		deadline = d
@@ -338,5 +354,8 @@ func (c *Client) Close() error {
 		return nil
 	}
 	c.closed = true
+	if c.owner != nil {
+		return nil
+	}
 	return c.conn.Close()
 }
