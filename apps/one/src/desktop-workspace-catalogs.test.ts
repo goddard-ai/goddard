@@ -349,7 +349,10 @@ test('remote pins preserve placement, move out of project rows and reject stale 
       new Set(),
     )
   expect(projects()).toHaveLength(1)
-  await Promise.all([catalogs.toggleRemotePin(target, 4), catalogs.toggleRemotePin(target, 4)])
+  await Promise.all([
+    catalogs.changeRemotePlacement(target, 4, { kind: 'pin' }),
+    catalogs.changeRemotePlacement(target, 4, { kind: 'pin' }),
+  ])
   expect(calls).toHaveLength(1)
   expect(calls[0]).toMatchObject({
     type: 'applySidebarIntent',
@@ -360,10 +363,85 @@ test('remote pins preserve placement, move out of project rows and reject stale 
     },
   })
   expect(projects()).toHaveLength(0)
-  await expect(catalogs.toggleRemotePin(target, 4)).rejects.toThrow('changed')
-  await catalogs.toggleRemotePin(target, 5)
+  await expect(catalogs.changeRemotePlacement(target, 4, { kind: 'pin' })).rejects.toThrow(
+    'changed',
+  )
+  await catalogs.changeRemotePlacement(target, 5, { kind: 'pin' })
   expect(calls).toHaveLength(2)
   expect(projects()).toHaveLength(1)
+  catalogs.dispose()
+  await remotes.stop()
+})
+
+test('remote restore checks the latest task before repairing its checkout and clearing dormancy', async () => {
+  let revision = 2
+  const commands: any[] = []
+  const catalog = () =>
+    ({
+      type: 'taskState',
+      projects: [{ id: 'project', path: '/primary' }],
+      sessions: [
+        {
+          id: 'old',
+          project_id: 'project',
+          metadata_revision: revision,
+          detail_loaded: false,
+          updated_at: 10,
+          dormant_at: 11,
+          pinned_at: 8,
+          workspace: { kind: 'worktree', path: '/linked', branch: 'feature' },
+        },
+      ],
+    }) as unknown as Extract<ResponsePayload, { type: 'taskState' }>
+  const remotes = createRemoteDaemons(async () => ({
+    client: {
+      connected: true,
+      async request(command: any) {
+        commands.push(command)
+        if (command.type === 'loadTaskState') return catalog()
+        if (command.operation?.type === 'hasRef')
+          return { type: 'workspace', result: { type: 'bool', value: true } }
+        if (command.operation?.type === 'ensureWorktree')
+          return { type: 'workspace', result: { type: 'worktreeEnsured', created: false } }
+        if (command.type === 'applySidebarIntent')
+          return { type: 'sidebarIntent', result: { type: 'task' } }
+        throw new Error('unexpected request')
+      },
+    } as unknown as WakuClient,
+    load: async () => catalog(),
+    close() {},
+    subscribe: () => () => {},
+  }))
+  const catalogs = createDesktopWorkspaceCatalogs(remotes, () => null)
+  remotes.setHosts([
+    { id: 'host', name: 'Remote', transport: { kind: 'ssh', destination: 'host' } },
+  ])
+  await remotes.connect('host')
+  const target = catalogs.remoteSidebarTasks()[0]!.target
+  const restore = (expected: number) =>
+    catalogs.changeRemotePlacement(target, expected, { kind: 'restore', days: 7 })
+  revision++
+  await expect(restore(2)).rejects.toThrow('changed elsewhere')
+  expect(commands).toEqual([{ type: 'loadTaskState' }])
+  const now = Math.floor(Date.now() / 1000)
+  await restore(3)
+  expect(commands.map((c) => c.operation?.type ?? c.type)).toEqual([
+    'loadTaskState',
+    'loadTaskState',
+    'hasRef',
+    'ensureWorktree',
+    'applySidebarIntent',
+  ])
+  expect(commands[3].operation).toMatchObject({
+    path: '/linked',
+    project_path: '/primary',
+    base_ref: 'refs/waku/session-old-archive',
+  })
+  expect(commands[4].intent).toMatchObject({
+    expected_revision: 3,
+    edit: { id: 'old', edit: { dormant_at: null, pinned_at: 8 } },
+  })
+  expect(commands[4].intent.edit.edit.dormant_exempt_until).toBeGreaterThanOrEqual(now + 7 * 86400)
   catalogs.dispose()
   await remotes.stop()
 })

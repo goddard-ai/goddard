@@ -1,3 +1,4 @@
+import { sidebarTaskDormant } from './sidebar-tasks'
 import { subscribe, useSnapshot } from 'onyxia/valtio'
 import { useEffect, useState } from 'react'
 import type { WorkspaceCatalogs } from './remote-host-settings'
@@ -9,6 +10,8 @@ import styles from './desktop-home.style'
 
 export function RemoteProjectSidebar({
   catalogs,
+  now,
+  days,
   groups,
   collapsed,
   heading,
@@ -16,6 +19,8 @@ export function RemoteProjectSidebar({
   onSelect,
 }: {
   catalogs: WorkspaceCatalogs
+  now: number
+  days: number | null
   groups: ReturnType<typeof remoteProjectGroups>
   collapsed: ReadonlySet<string>
   heading: (key: string, name: string) => React.ReactNode
@@ -46,6 +51,8 @@ export function RemoteProjectSidebar({
                   <RemoteTaskRow
                     key={catalogs.forks.key(target.identity, task.id)}
                     catalogs={catalogs}
+                    now={now}
+                    days={days}
                     {...{ task, target, status, name, selected, onSelect }}
                   />
                 )
@@ -76,10 +83,14 @@ export function useRemoteRows(catalogs?: WorkspaceCatalogs) {
 
 export function RemoteDateRow({
   catalogs,
+  now,
+  days,
   row,
   onSelect,
 }: {
   catalogs: WorkspaceCatalogs
+  now: number
+  days: number | null
   row: Row
   onSelect: (target: Row['target']) => void
 }) {
@@ -88,6 +99,8 @@ export function RemoteDateRow({
     <RemoteTaskRow
       key={catalogs.forks.key(row.target.identity, row.task.id)}
       catalogs={catalogs}
+      now={now}
+      days={days}
       {...row}
       name={row.hostName}
       selected={selected}
@@ -99,6 +112,8 @@ export function RemoteDateRow({
 
 function RemoteTaskRow({
   catalogs,
+  now,
+  days,
   task,
   target,
   status,
@@ -108,6 +123,8 @@ function RemoteTaskRow({
   showHost,
 }: Pick<Row, 'task' | 'target' | 'status'> & {
   catalogs: WorkspaceCatalogs
+  now: number
+  days: number | null
   name: string
   selected: { hostId: string | null; sessionId: string | null }
   onSelect: (target: Row['target']) => void
@@ -115,14 +132,18 @@ function RemoteTaskRow({
 }) {
   const [error, setError] = useState<string | null>(null)
   const [pinPending, setPinPending] = useState(false)
-  async function togglePin() {
+  async function changePlacement(kind: 'pin' | 'restore') {
     if (status || pinPending) return
     setPinPending(true)
     setError(null)
     try {
-      await catalogs.toggleRemotePin(target, task.metadata_revision ?? 0)
+      await catalogs.changeRemotePlacement(
+        target,
+        task.metadata_revision ?? 0,
+        kind === 'pin' ? { kind } : { kind, days },
+      )
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not update the task pin.')
+      setError(cause instanceof Error ? cause.message : 'Could not update task placement.')
     } finally {
       setPinPending(false)
     }
@@ -143,10 +164,12 @@ function RemoteTaskRow({
         remote={{ name, status, showHost }}
         selected={selected.hostId === target.hostId && selected.sessionId === task.id}
         unread={false}
+        dormant={sidebarTaskDormant(task as AgentSession, Math.floor(now / 1000), days)}
+        onRestore={() => void changePlacement('restore')}
         allPinned={task.pinned_at != null}
         pinPending={pinPending || !!status}
-        onShiftPin={() => void togglePin()}
-        onTogglePin={() => void togglePin()}
+        onShiftPin={() => void changePlacement('pin')}
+        onTogglePin={() => void changePlacement('pin')}
         onSelect={() => onSelect(target)}
         onRename={(title) => catalogs.renameRemoteTask(target, title)}
         onCopyDirectory={() => void copyDirectory()}

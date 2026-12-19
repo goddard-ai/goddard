@@ -1,3 +1,4 @@
+import { restoreDormantWorkspace } from './restore-dormant-workspace'
 import { applyTaskPin } from './task-pin'
 import type { WakuClient } from '@waku/client'
 import { subscribe } from 'onyxia/valtio'
@@ -23,7 +24,7 @@ export function createDesktopWorkspaceCatalogs(
   const routing = createDaemonRouting({ local: localClient, remote: remotes.clientFor })
   const sidebarClientId = crypto.randomUUID()
   let generation = 0
-  const pinRequests = new Set<string>()
+  const placementRequests = new Set<string>()
   const knownHosts = new Set<string>()
   function sync() {
     const hosts = remotes.state.hosts
@@ -128,21 +129,37 @@ export function createDesktopWorkspaceCatalogs(
         )?.path ?? null
       )
     },
-    async toggleRemotePin(target: RemoteTaskTarget, expectedRevision: number) {
+    async changeRemotePlacement(
+      target: RemoteTaskTarget,
+      expectedRevision: number,
+      action: { kind: 'pin' } | { kind: 'restore'; days: number | null },
+    ) {
       const row = currentTask(target)
       if (!row?.client?.connected) throw new Error('The remote task is unavailable.')
       if ((row.task.metadata_revision ?? 0) !== expectedRevision)
         throw new Error('The task changed. Try again.')
       const key = JSON.stringify([target.hostId, target.sessionId])
-      if (pinRequests.has(key)) return
-      pinRequests.add(key)
+      if (placementRequests.has(key)) return
+      placementRequests.add(key)
       try {
-        await applyTaskPin(row.client, row.task, sidebarClientId, ++generation)
+        if (action.kind === 'pin')
+          await applyTaskPin(row.client, row.task, sidebarClientId, ++generation)
+        else
+          await restoreDormantWorkspace(
+            {
+              client: row.client,
+              clientId: sidebarClientId,
+              generation: () => ++generation,
+              current: () => currentTask(target)?.client === row.client,
+            },
+            row.task,
+            action.days,
+          )
       } finally {
         try {
           if (currentTask(target)?.client === row.client) await remotes.connect(target.hostId)
         } finally {
-          pinRequests.delete(key)
+          placementRequests.delete(key)
         }
       }
     },

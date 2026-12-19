@@ -33,7 +33,7 @@ import { TerminalSidebarRow } from './terminal-sidebar-row'
 import { confirmedTerminalRow, terminalRows, withoutTerminal } from './terminal-sidebar'
 import { createDaemonConnection } from './daemon-connection'
 import { externalDaemonConfig } from './daemon-config'
-import { restoreTaskWorkspace } from './workspace-restoration'
+import { restoreDormantWorkspace } from './restore-dormant-workspace'
 import {
   sidebarDateGroup,
   sidebarOlderTasks,
@@ -949,7 +949,14 @@ export default function Home() {
   function renderDateRow(task: AgentSession, index: number, tasks: AgentSession[]) {
     const row = remoteDates.targets.get(task.id)
     return row && remoteWorkspace ? (
-      <RemoteDateRow key={task.id} catalogs={remoteWorkspace.catalogs} row={row} onSelect={selectRemoteTask} />
+      <RemoteDateRow
+        key={task.id}
+        catalogs={remoteWorkspace.catalogs}
+        row={row}
+        now={sidebarNow}
+        days={desktopPreferences.dormantAfterDays}
+        onSelect={selectRemoteTask}
+      />
     ) : renderSidebarTask(task, index, tasks)
   }
 
@@ -1474,63 +1481,16 @@ export default function Home() {
     pinRequests.current.add(task.id)
     setPendingPins((current) => new Set(current).add(task.id))
     try {
-      const fresh = await readTaskState(client)
-      const latest = fresh.sessions.find((session) => session.id === task.id)
-      if (
-        !latest ||
-        latest.metadata_revision !== task.metadata_revision ||
-        !sidebarTaskDormant(
-          latest,
-          Math.floor(Date.now() / 1000),
-          desktopPreferences.dormantAfterDays,
-        )
-      )
-        throw new Error('The task changed elsewhere. Refresh before restoring it.')
-      const current = await restoreTaskWorkspace(
+      await restoreDormantWorkspace(
         {
           client,
           clientId: sidebarClientId.current,
           generation: () => ++sidebarGeneration.current,
           current: () => connectedClientRef.current === client,
         },
-        latest,
-        fresh,
+        task,
+        desktopPreferences.dormantAfterDays,
       )
-      const placement = {
-        type: 'placement' as const,
-        dormant_at: current.dormant_at ?? null,
-        dormant_exempt_until: current.dormant_exempt_until ?? null,
-        pinned_at: current.pinned_at ?? null,
-      }
-      const now = Math.floor(Date.now() / 1000)
-      const response = await client.request({
-        type: 'applySidebarIntent',
-        intent: {
-          client_id: sidebarClientId.current,
-          generation: ++sidebarGeneration.current,
-          operation_id: crypto.randomUUID(),
-          expected_revision: current.metadata_revision ?? 0,
-          expected: { type: 'task', id: task.id, edit: placement },
-          edit: {
-            type: 'task',
-            id: task.id,
-            edit: {
-              ...placement,
-              dormant_at: null,
-              dormant_exempt_until:
-                desktopPreferences.dormantAfterDays == null
-                  ? null
-                  : now + desktopPreferences.dormantAfterDays * 86400,
-            },
-          },
-        },
-      })
-      if (response.type !== 'sidebarIntent' || response.result.type !== 'task')
-        throw new Error(
-          response.type === 'sidebarIntent' && response.result.type === 'blocked'
-            ? response.result.reason
-            : 'Could not restore the task.',
-        )
       if (connectedClientRef.current === client) refreshWorkspace.current?.()
     } catch (cause) {
       if (connectedClientRef.current === client) {
@@ -2739,6 +2699,8 @@ export default function Home() {
             })}
           {remoteWorkspace && sidebarGrouping === 'project' && !focusedProject && (
             <RemoteProjectSidebar
+              now={sidebarNow}
+              days={desktopPreferences.dormantAfterDays}
               catalogs={remoteWorkspace.catalogs}
               groups={remoteProjects}
               collapsed={collapsedGroups}
