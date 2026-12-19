@@ -43,6 +43,7 @@ import { confirmedTerminalRow, terminalRows, withoutTerminal } from './terminal-
 import { createDaemonConnection } from './daemon-connection'
 import { daemonTreeScope, externalDaemonConfig } from './daemon-config'
 import { useRemoteTreeScope } from './workspace-tree-persistence'
+import { useForkRecovery } from './use-fork-recovery'
 import { restoreDormantWorkspace } from './restore-dormant-workspace'
 import {
   sidebarDateGroup,
@@ -1458,6 +1459,11 @@ function DesktopWorkspace() {
     draftTask?.id === selectedTaskId
       ? draftTask
       : taskState?.sessions.find((task) => task.id === selectedTaskId)
+  const forkRecovery = useForkRecovery(
+    primaryTreeScope ? JSON.stringify([terminalCloseScope, primaryTreeScope]) : null,
+    selectedTask?.id ?? null,
+    Boolean(selectedTask?.incognito),
+  )
   const viewedTask =
     !selectedTerminalId && !draftTask && selectedTask && sidebarTaskVisible(selectedTask)
       ? selectedTask
@@ -2439,6 +2445,8 @@ function DesktopWorkspace() {
     const client = connectedClientRef.current
     if (
       !client?.connected ||
+      !forkRecovery.ready ||
+      forkRecovery.pending ||
       forkingTasks.current.has(task.id) ||
       rewindRunning.current.has(task.id)
     )
@@ -2457,6 +2465,8 @@ function DesktopWorkspace() {
       return next
     })
     const navigation = navigationVersion.current
+    const privateAtStart = Boolean(task.incognito)
+    let receipt: string | undefined
     try {
       const result = await forkResponse(
         client,
@@ -2467,11 +2477,14 @@ function DesktopWorkspace() {
           client.connected &&
           navigationVersion.current === navigation &&
           selectedTaskRef.current?.id === task.id &&
+          Boolean(selectedTaskRef.current?.incognito) === privateAtStart &&
           !selectedTerminalRef.current,
         task.workspace?.kind === 'worktree'
           ? task.workspace.path
           : projects.find((project) => project.id === task.project_id)?.path,
+        () => { receipt = forkRecovery.begin() },
       )
+      if (receipt) forkRecovery.clear(receipt)
       if (connectedClientRef.current !== client) return
       setTaskState((current) =>
         current && current.sessions.some((item) => item.id === result.session.id)
@@ -3797,8 +3810,23 @@ function DesktopWorkspace() {
           <TranscriptView
             client={connectedClient}
             task={selectedTask}
-            forking={forkingTaskIds.has(selectedTask.id)}
+            forking={forkingTaskIds.has(selectedTask.id) || !forkRecovery.ready || !!forkRecovery.pending}
             forkNotice={forkNotices[selectedTask.id]}
+            forkRecoveryPending={!!forkRecovery.pending}
+            forkRecoveryError={forkRecovery.error}
+            forkRecoveryBusy={forkingTaskIds.has(selectedTask.id)}
+            onClearForkRecovery={() => {
+              try {
+                if (forkRecovery.pending) forkRecovery.clear(forkRecovery.pending)
+                setForkNotices((current) => {
+                  const next = { ...current }
+                  delete next[selectedTask.id]
+                  return next
+                })
+              } catch {
+                setWorkspaceError('Could not clear fork recovery. Check local storage and retry.')
+              }
+            }}
             onFork={(turnCount, turnId, historyGeneration) =>
               void forkTaskResponse(selectedTask, turnCount, turnId, historyGeneration)
             }

@@ -55,6 +55,7 @@ export async function forkResponse(
   target: { turnId: string; turnCount: number; historyGeneration: number },
   current: () => boolean = () => true,
   reviewedCwd?: string,
+  beforeDispatch: () => void = () => {},
 ) {
   let connectionChanged = false
   const unsubscribe = client.subscribeConnectionState((state) => {
@@ -92,6 +93,7 @@ export async function forkResponse(
           cwd: reviewedCwd!,
         }
       : { type: 'forkSessionFromResponse' as const, turnCount: target.turnCount }
+    beforeDispatch()
     const response = await client.request(
       command,
       taskId,

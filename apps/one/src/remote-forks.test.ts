@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test } from 'bun:test'
 import type { ResponsePayload, WakuClient } from '@waku/client'
 import { createDesktopWorkspaceCatalogs } from './desktop-workspace-catalogs'
 import { createRemoteDaemons } from './remote-daemons'
+import { createForkRecovery } from './fork-recovery'
 
 const priorStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
 beforeEach(() => {
@@ -31,7 +32,7 @@ const source = {
 }
 const turn = { turnId: 'turn', turnCount: 1, historyGeneration: 0 }
 
-async function fixture(checked = false) {
+async function fixture(checked = false, loseReply = false) {
   let release!: () => void
   const waiting = new Promise<void>((resolve) => {
     release = resolve
@@ -56,6 +57,7 @@ async function fixture(checked = false) {
           command.type === 'forkSessionFromResponseChecked'
         ) {
           forks++
+          if (loseReply) throw new Error('connection lost')
           return { type: 'sessionForked', session: child, checkpointWarning: 'partial' }
         }
         throw new Error('Unexpected request')
@@ -90,7 +92,8 @@ async function fixture(checked = false) {
     catalogs,
     release,
     target,
-    fork: () => catalogs.forks.fork('host', target.identity, 'source', turn),
+    fork: (recovery = { begin: () => 'receipt', clear: (_id: string) => {} }) =>
+      catalogs.forks.fork('host', target.identity, 'source', turn, recovery),
     count: () => forks,
     commands,
     stop: async () => {
@@ -99,6 +102,20 @@ async function fixture(checked = false) {
     },
   }
 }
+
+test('remote fork retains recovery when the daemon reply is lost', async () => {
+  const f = await fixture(true, true)
+  const recovery = createForkRecovery('remote-test', 'source', false)
+  await f.fork(recovery)
+  const pending = recovery.read()
+  expect(pending).not.toBeNull()
+  expect(() => recovery.begin()).toThrow('previous fork')
+  expect(f.catalogs.forks.state.notices[f.catalogs.forks.key(f.target.identity, 'source')])
+    .toContain('Could not confirm')
+  recovery.clear(pending!)
+  f.release()
+  await f.stop()
+})
 
 test('checked remote fork uses the reviewed remote project directory', async () => {
   const f = await fixture(true)

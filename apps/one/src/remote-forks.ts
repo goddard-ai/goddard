@@ -3,6 +3,7 @@ import type { createRemoteDaemons } from './remote-daemons'
 import type { createRemoteTaskSelection } from './remote-task-selection'
 import type { createRemoteFollowUps } from './remote-follow-ups'
 import { forkResponse } from './response-fork'
+import type { ForkRecoveryActions } from './fork-recovery'
 
 export function createRemoteForks(
   remotes: ReturnType<typeof createRemoteDaemons>,
@@ -22,16 +23,35 @@ export function createRemoteForks(
   return {
     state: readonly(state),
     key,
+    clearNotice(identity: object, taskId: string) {
+      delete state.notices[key(identity, taskId)]
+    },
     async fork(
       hostId: string,
       identity: object,
       taskId: string,
       target: Parameters<typeof forkResponse>[2],
+      recovery: ForkRecoveryActions,
     ) {
       const client = remotes.clientFor(hostId)
       const source = key(identity, taskId)
       if (!client || state.pending[source] || remotes.identityFor(hostId) !== identity) return
-      const current = selection.captureVisit(hostId, taskId, client)
+      const visit = selection.captureVisit(hostId, taskId, client)
+      const initial = remotes.state.hosts[hostId]?.catalog
+      const initialTask =
+        initial && 'type' in initial
+          ? initial.sessions.find((item) => item.id === taskId)
+          : undefined
+      if (!initialTask) return
+      const initialPrivate = !!initialTask.incognito
+      const current = () => {
+        const catalog = remotes.state.hosts[hostId]?.catalog
+        const task =
+          catalog && 'type' in catalog
+            ? catalog.sessions.find((item) => item.id === taskId)
+            : undefined
+        return visit() && !!task && !!task.incognito === initialPrivate
+      }
       if (!current()) return
       const queue = followUps.watch(hostId, identity, taskId)
       if (!queue || !queue.allowsComposerSend(taskId, client) || !queue.beginExclusive(taskId)) {
@@ -41,16 +61,27 @@ export function createRemoteForks(
       state.pending[source] = true
       delete state.notices[source]
       let confirmed = false
+      let receipt: string | undefined
       try {
         const catalog = remotes.state.hosts[hostId]?.catalog
-        const task = catalog && 'type' in catalog
-          ? catalog.sessions.find((item) => item.id === taskId)
-          : undefined
-        const cwd = task?.workspace?.kind === 'worktree'
-          ? task.workspace.path
-          : catalog?.projects.find((item) => item.id === task?.project_id)?.path
-        const { session, warning } = await forkResponse(client, taskId, target, current, cwd)
+        const task =
+          catalog && 'type' in catalog
+            ? catalog.sessions.find((item) => item.id === taskId)
+            : undefined
+        const cwd =
+          task?.workspace?.kind === 'worktree'
+            ? task.workspace.path
+            : catalog?.projects.find((item) => item.id === task?.project_id)?.path
+        const { session, warning } = await forkResponse(
+          client,
+          taskId,
+          target,
+          current,
+          cwd,
+          () => { receipt = recovery.begin() },
+        )
         confirmed = true
+        if (receipt) recovery.clear(receipt)
         if (remotes.identityFor(hostId) !== identity) return
         if (warning)
           state.notices[key(identity, session.id)] =

@@ -41,6 +41,8 @@ import { TranscriptFind } from './transcript-find'
 import { transcriptLanding } from './transcript-landing'
 import { createTranscriptStore } from './transcript-store'
 import { TranscriptView } from './transcript-view'
+import { useRemoteTreeScope } from './workspace-tree-persistence'
+import { useForkRecovery } from './use-fork-recovery'
 import styles from './desktop-home.style'
 
 export function useRemoteSelection(workspace: RemoteWorkspace | null) {
@@ -88,6 +90,7 @@ export function RemoteTranscript({
     }
   }, [focusComposer])
   const [annotationError, setAnnotationError] = useState<string | null>(null)
+  const [forkRecoveryMessage, setForkRecoveryMessage] = useState<string | null>(null)
   const { selection, forks } = workspace.catalogs
   const forkState = useSnapshot(forks.state)
   const { hostId, sessionId, draftProjectId, offline, connecting, landing } = useSnapshot(
@@ -189,6 +192,9 @@ export function RemoteTranscript({
   const catalog = host?.catalog
   const task =
     catalog && 'type' in catalog ? catalog.sessions.find((item) => item.id === sessionId) : null
+  const forkScope = useRemoteTreeScope(workspace.remotes, hostId, identity || null)
+  const forkRecovery = useForkRecovery(forkScope, task?.id ?? null, !!task?.incognito)
+  useEffect(() => setForkRecoveryMessage(null), [identity, sessionId])
   const replies = identity ? workspace.catalogs.repliesFor(identity) : undefined
   const reading = !!data && !offline && !connecting && !searching
   useEffect(() => {
@@ -388,10 +394,24 @@ export function RemoteTranscript({
             task={task as AgentSession}
             data={data}
             live={live ?? undefined}
-            forking={!!forkState.pending[forkKey]}
-            forkNotice={forkState.notices[forkKey]}
+            forking={!!forkState.pending[forkKey] || !forkRecovery.ready || !!forkRecovery.pending}
+            forkNotice={forkRecoveryMessage ?? forkState.notices[forkKey]}
+            forkRecoveryPending={!!forkRecovery.pending}
+            forkRecoveryError={forkRecovery.error}
+            forkRecoveryBusy={!!forkState.pending[forkKey]}
+            onClearForkRecovery={() => {
+              try {
+                if (forkRecovery.pending) forkRecovery.clear(forkRecovery.pending)
+                forks.clearNotice(identity, sessionId)
+                setForkRecoveryMessage(null)
+              } catch {
+                setForkRecoveryMessage('Could not clear fork recovery. Check local storage and retry.')
+              }
+            }}
             onFork={(turnCount, turnId, historyGeneration) =>
-              void forks.fork(hostId, identity, sessionId, { turnCount, turnId, historyGeneration })
+              void forks.fork(
+                hostId, identity, sessionId, { turnCount, turnId, historyGeneration }, forkRecovery,
+              )
             }
             steerPreviews={previews}
             removablePreviews={new Set(messages.map((message) => message.id))}

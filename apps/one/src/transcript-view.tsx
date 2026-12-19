@@ -112,6 +112,10 @@ export function TranscriptView({
   task,
   forking,
   forkNotice,
+  forkRecoveryPending,
+  forkRecoveryError,
+  forkRecoveryBusy,
+  onClearForkRecovery,
   onFork,
   rewindEdit,
   onBeginRewind,
@@ -151,6 +155,10 @@ export function TranscriptView({
   task: AgentSession
   forking: boolean
   forkNotice?: string
+  forkRecoveryPending?: boolean
+  forkRecoveryError?: boolean
+  forkRecoveryBusy?: boolean
+  onClearForkRecovery?: () => void
   onFork?: (turnCount: number, turnId: string, historyGeneration: number) => void
   rewindEdit?: { target: RewindTarget; text: string; busy: boolean; error: string | null }
   onBeginRewind: (target: RewindTarget) => void
@@ -746,6 +754,24 @@ export function TranscriptView({
       {forkNotice && (
         <div className="transcript-status" role="status">
           {forkNotice}
+        </div>
+      )}
+      {forkRecoveryPending && (
+        <div className="transcript-status" role="alert">
+          The fork may have completed or may still be running. Check the task list before trying again.
+          <button
+            type="button"
+            className="retry-button"
+            disabled={forkRecoveryBusy}
+            onClick={onClearForkRecovery}
+          >
+            I checked the task list
+          </button>
+        </div>
+      )}
+      {forkRecoveryError && (
+        <div className="transcript-status" role="alert">
+          Fork recovery is unavailable. Trying again when storage is available.
         </div>
       )}
       {(error || refreshing) && (
