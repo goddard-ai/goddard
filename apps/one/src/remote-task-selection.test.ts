@@ -85,3 +85,25 @@ test('remote answer drafts and stale response callbacks cannot cross hosts with 
   await expect(old.dismissUserInput('question')).rejects.toThrow('no longer active')
   selection.dispose()
 })
+
+test('remote reading positions survive leaving the transcript and stay scoped to the host identity', () => {
+  const selection = createRemoteTaskSelection(
+    proxy({}),
+    async () => {
+      throw new Error('unexpected connection')
+    },
+    () => null,
+  )
+  const host = {}
+  const anchor = { kind: 'row' as const, key: 'message-1', viewOffset: -12, revision: 7 }
+  selection.savePosition(host, 'same', anchor)
+  selection.clear()
+  expect(selection.position(host, 'same')).toEqual(anchor)
+  expect(selection.position({}, 'same')).toBeUndefined()
+  for (let n = 0; n < 7; n++) selection.savePosition(host, String(n), { kind: 'tail' })
+  selection.savePosition(host, 'same', { kind: 'tail' })
+  selection.savePosition(host, 'new', anchor)
+  expect(selection.position(host, 'same')).toEqual({ kind: 'tail' })
+  expect(selection.position(host, '0')).toBeUndefined()
+  selection.dispose()
+})

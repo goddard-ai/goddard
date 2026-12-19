@@ -13,7 +13,6 @@ import { PermissionCard, UserInputCard } from './attention-card'
 import type { LiveTranscript } from './live-transcript'
 import type { RemoteWorkspace } from './remote-workspace'
 import type { SavedTranscript } from './transcript-data'
-import type { TranscriptPosition } from './transcript-position'
 import type { RemoteQueue } from './remote-follow-ups'
 import { FollowUpList } from './follow-up-list'
 import { restoreQueuedFollowUp } from './queued-follow-up-edit'
@@ -83,7 +82,6 @@ export function RemoteTranscript({
       ? (transcript.data as SavedTranscript | null)
       : null
   const hosts = useSnapshot(workspace.remotes.state).hosts
-  const positions = useRef(new WeakMap<object, Map<string, TranscriptPosition>>())
   const identity = hostId && workspace.remotes.identityFor(hostId)
   const drafts = identity ? remoteDraftStore(identity) : null
   useEffect(() => {
@@ -179,7 +177,7 @@ export function RemoteTranscript({
             type="button"
             className="retry-button"
             onClick={() => {
-              positions.current.get(identity)?.set(sessionId, { kind: 'tail' })
+              selection.savePosition(identity, sessionId, { kind: 'tail' })
               search.clear()
             }}
           >
@@ -255,14 +253,11 @@ export function RemoteTranscript({
                     viewOffset: 0,
                     revision: data.kind === 'window' ? data.window.revision : undefined,
                   }
-                : positions.current.get(identity)?.get(sessionId)
+                : selection.position(identity, sessionId)
             }
             onSavePosition={(position) => {
               if (searching) return
-              const saved = positions.current.get(identity) ?? new Map<string, TranscriptPosition>()
-              saved.set(sessionId, position)
-              if (saved.size > 8) saved.delete(saved.keys().next().value!)
-              positions.current.set(identity, saved)
+              selection.savePosition(identity, sessionId, position)
             }}
           />
         ) : transcript.error ? (

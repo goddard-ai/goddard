@@ -1,5 +1,6 @@
 import type { AgentSession, WakuClient } from '@waku/client'
 import { proxy, readonly, subscribe } from 'onyxia/valtio'
+import type { TranscriptPosition } from './transcript-position'
 import type { InputDraft } from './attention-card'
 import type { RemoteTaskTarget } from './desktop-workspace-catalogs'
 import { createLiveRuntimeStore } from './live-runtime-store'
@@ -13,6 +14,7 @@ export function createRemoteTaskSelection(
     target: RemoteTaskTarget,
   ) => { client: WakuClient | null; task: { status: string } } | null,
 ) {
+  const positions = new WeakMap<object, Map<string, TranscriptPosition>>()
   const inputDrafts = new WeakMap<object, Map<string, InputDraft>>()
   const transcript = createTranscriptStore()
   const state = proxy({
@@ -71,6 +73,16 @@ export function createRemoteTaskSelection(
     transcript,
     live,
     clear,
+    position(identity: object, sessionId: string) {
+      return positions.get(identity)?.get(sessionId)
+    },
+    savePosition(identity: object, sessionId: string, position: TranscriptPosition) {
+      const saved = positions.get(identity) ?? new Map<string, TranscriptPosition>()
+      saved.delete(sessionId)
+      saved.set(sessionId, position)
+      if (saved.size > 8) saved.delete(saved.keys().next().value!)
+      positions.set(identity, saved)
+    },
     captureVisit(hostId: string, sessionId: string, transport: WakuClient) {
       const visit = generation
       return () =>
