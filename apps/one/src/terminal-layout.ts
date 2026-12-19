@@ -15,8 +15,9 @@ export type DesktopTerminal = {
   launchDirectory?: string
   detached?: DetachedTerminalReason
   resume?: boolean
+  deferred?: boolean
 }
-type Layout = {
+export type Layout = {
   terminals: DesktopTerminal[]
   groups: PaneTree[]
   selected: string | null
@@ -89,15 +90,18 @@ export function encodeTerminalLayout(layout: Layout, sessions: readonly Owner[])
   const live = layout.terminals.filter(
     (item) => !item.exited && (!item.owner || owners.has(item.owner)),
   )
-  const terminals = live.map(({ id, cwd, owner, pinned, customTitle, shell, detached }) => ({
-    id,
-    cwd,
-    owner,
-    pinned,
-    customTitle,
-    directory: shell.workingDirectory,
-    detached,
-  }))
+  const terminals = live.map(
+    ({ id, cwd, owner, pinned, customTitle, shell, detached, deferred }) => ({
+      id,
+      cwd,
+      owner,
+      pinned,
+      customTitle,
+      directory: shell.workingDirectory,
+      deferred,
+      detached,
+    }),
+  )
   const selected = live.some((item) => item.id === layout.selected) ? layout.selected : null
   return {
     ids: new Set(live.map((item) => item.id)),
@@ -115,8 +119,13 @@ export function readTerminalLayout(
   scope: string,
   sessions: readonly Owner[],
   closing: (id: string) => boolean,
+  legacy?: () => Layout | undefined,
 ): Layout {
   const raw = storage.getItem(key(scope))
+  if (raw === null && legacy) {
+    const imported = legacy()
+    if (imported) return imported
+  }
   const data = raw === null ? { terminals: [] } : JSON.parse(raw)
   if (!Array.isArray(data?.terminals)) throw new Error('Invalid terminal layout')
   const owners = new Set(sessions.filter((item) => !item.incognito).map((item) => item.id))
@@ -141,6 +150,7 @@ export function readTerminalLayout(
       error: null,
       exited: false,
       resume: true,
+      deferred: item.deferred === true,
       shell: {
         workingDirectory: directory(item.directory) ? item.directory : item.cwd,
         running: false,

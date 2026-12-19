@@ -133,3 +133,28 @@ test('restored PTYs reattach only, detach on shutdown and close even before rend
   await session().close()
   expect(calls).toEqual(['resizeTerminal', 'closeTerminal'])
 })
+
+test('an existing One layout including an empty one suppresses legacy import', () => {
+  const { storage, layout } = fixture()
+  let reads = 0
+  const read = () =>
+    readTerminalLayout(
+      storage,
+      'local',
+      owners,
+      () => false,
+      () => {
+        reads++
+        return layout
+      },
+    )
+  expect(read()).toBe(layout)
+  writeTerminalLayout(
+    storage,
+    'local',
+    { terminals: [], groups: [], selected: null, expanded: false },
+    owners,
+  )
+  expect(read().terminals).toEqual([])
+  expect(reads).toBe(1)
+})

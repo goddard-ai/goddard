@@ -1,3 +1,4 @@
+import { readMacLegacyTerminals } from './legacy-terminal-state.macos'
 import { relaunchTerminal, replacePaneId } from './terminal-relaunch'
 import { readTerminalLayout, writeTerminalLayout, type DesktopTerminal } from './terminal-layout'
 import { TerminalPaneMenu } from './terminal-pane-menu'
@@ -985,7 +986,13 @@ export default function Home() {
     if (terminalStorage !== undefined || !taskState || !connectedClient) return
     try {
       const storage = globalThis.localStorage
-      const saved = readTerminalLayout(storage, terminalCloseScope, taskState.sessions, terminalCloseQueue.isPending)
+      const saved = readTerminalLayout(
+        storage,
+        terminalCloseScope,
+        taskState.sessions,
+        terminalCloseQueue.isPending,
+        daemonConfig.kind === 'external' ? undefined : () => readMacLegacyTerminals(taskState),
+      )
       if (saved.terminals.length) {
         retainedTerminals.current = new Set(saved.terminals.map((item) => item.id))
         setTerminals((current) => [...saved.terminals, ...current])
@@ -2423,6 +2430,7 @@ export default function Home() {
       return
     }
     for (const target of ids) {
+      if (row.members.some((item) => item.id === target && item.deferred)) continue
       terminalCloseIntents.current.add(target)
       if (!terminalCloseQueue.stage(target))
         setWorkspaceError(
@@ -2508,6 +2516,14 @@ export default function Home() {
   const zoomed = selectedTerminalId && paneZoom && visibleIds.includes(paneZoom) ? paneZoom : null
   const frames = visibleGroup ? paneFrames(zoomed ?? visibleGroup) : new Map<string, never>()
   const split = frames.size > 1
+  // Imported sidebar records do not own a PTY until first shown. Once
+  // mounted, keep the shell alive while another surface is selected.
+  useEffect(() => {
+    if (!visibleIds.length || !terminals.some((item) => item.deferred && frames.has(item.id))) return
+    setTerminals((items) => items.map((item) =>
+      item.deferred && frames.has(item.id) ? { ...item, deferred: false } : item,
+    ))
+  }, [terminals, paneGroups, surfaceId, zoomed, visibleGroup])
 
   function splitTerminal(terminal: (typeof terminals)[number], down: boolean) {
     if (!terminalIsVisible(terminal) || terminalToClose || !surface || !connectedClient?.connected) return
@@ -3089,7 +3105,7 @@ export default function Home() {
           style={!selectedTerminalId && split ? { height: cardHeight } : undefined}
         >
         {terminalClient.current &&
-          terminals.map((terminal) => (
+          terminals.filter((terminal) => !terminal.deferred).map((terminal) => (
             <section
               key={terminal.id}
               aria-label="Terminal"

@@ -5,6 +5,7 @@ import { cleanupArchivedWorkspace, insideWorkspace } from './archive-cleanup'
 import { isProjectlessPath } from './projectless'
 
 type Terminal = {
+  deferred?: boolean
   owner?: string
   exited: boolean
   cwd: string
@@ -96,6 +97,7 @@ export function useArchiveCleanup(
               terminals.some(
                 (item) =>
                   !item.exited &&
+                  !item.deferred &&
                   ((item.owner && ids.includes(item.owner)) ||
                     insideWorkspace(item.cwd, path) ||
                     insideWorkspace(item.shell.workingDirectory, path)),
