@@ -121,6 +121,7 @@ import type { CompactTarget } from './compact-context'
 import { dispatchComposerLand } from './landing-submission'
 import { ambientGitCheckout, paletteGit, paletteTaskCheckout, sameGitTaskPrivacy } from './palette-git'
 import { RemoteGitPanel } from './remote-git-panel'
+import { sidebarTaskDetail } from './sidebar-task-detail'
 import { remoteGitTarget } from './remote-git'
 import { useRemoteGitOwner } from './remote-git-owner'
 import { GitPanelToggle } from './git-panel-toggle'
@@ -1011,6 +1012,7 @@ function DesktopWorkspace() {
   const allOrdinaryProjects = projects.filter(
     (project) => !isProjectlessPath(project.path, taskState?.projectlessRoot),
   )
+  const projectsById = useMemo(() => new Map(projects.map((project) => [project.id, project])), [projects])
   const ordinaryProjectsRef = useRef(allOrdinaryProjects)
   ordinaryProjectsRef.current = allOrdinaryProjects
   const finderProjects = useMemo(() => {
@@ -1208,7 +1210,7 @@ function DesktopWorkspace() {
         onArchive={archive.working ? undefined : archiveRemoteTask}
         onSelect={selectRemoteTask}
       />
-    ) : renderSidebarTask(task, index, tasks)
+    ) : renderSidebarTask(task, index, tasks, false)
   }
 
   function setGroupCollapsed(group: string, collapsed: boolean) {
@@ -2004,7 +2006,7 @@ function DesktopWorkspace() {
   }
 
   function copyTaskDirectory(task: AgentSession) {
-    const project = projects.find((item) => item.id === task.project_id)
+    const project = projectsById.get(task.project_id)
     const path = task.workspace?.kind === 'worktree' ? task.workspace.path : project?.path
     if (!path) {
       setWorkspaceError('The task working directory is unavailable.')
@@ -2428,10 +2430,15 @@ function DesktopWorkspace() {
     )
   }
 
-  function renderSidebarTask(task: AgentSession, index: number, tasks: readonly AgentSession[]) {
+  function renderSidebarTask(task: AgentSession, index: number, tasks: readonly AgentSession[], grouped = true) {
     const batchSelected = batch.ids.has(task.id)
     const targets = batchSelected ? batchTasks : [task]
     const root = task.spawn_group_root ?? task.id
+    const project = projects.find((item) => item.id === task.project_id)
+    const detail = sidebarTaskDetail(task, project ? {
+      name: project.name,
+      projectless: isProjectlessPath(project.path, taskState?.projectlessRoot),
+    } : null, grouped)
     const connected = (neighbor: AgentSession | undefined) =>
       desktopPreferences.sidebarGroupRelatedTasks &&
       neighbor != null &&
@@ -2440,6 +2447,7 @@ function DesktopWorkspace() {
       <TaskRow
         key={task.id}
         task={task}
+        detail={detail}
         selected={!selectedTerminalId && selectedTaskId === task.id}
         batchSelected={batchSelected}
         targetCount={targets.length}

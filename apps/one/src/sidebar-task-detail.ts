@@ -1,0 +1,47 @@
+import type { AgentSession } from '@waku/client'
+
+export type SidebarTaskDetail = {
+  label: string
+  icon: 'folder' | 'branch' | 'server' | 'chat' | 'user'
+  worktree: boolean
+}
+
+/** Match the desktop's project-or-workspace detail for ordinary task rows. */
+export function sidebarTaskDetail(
+  task: Pick<AgentSession, 'workspace' | 'friend_peer_name' | 'friend_peer_id'>,
+  project: { name: string; projectless: boolean } | null,
+  groupedByProject: boolean,
+  remote?: { name: string; status: string | null; showHost?: boolean },
+): SidebarTaskDetail | null {
+  const workspace = task.workspace
+  const worktree = workspace?.kind === 'worktree'
+  let label =
+    task.friend_peer_name ??
+    (groupedByProject
+      ? workspace?.kind === 'worktree'
+        ? workspace.name
+        : workspace?.kind === 'newWorktree'
+          ? workspace.baseBranch
+          : null
+      : project?.projectless
+        ? 'Chat'
+        : (project?.name ?? 'Unknown Project'))
+  if (remote?.showHost)
+    label = [label, remote.name, remote.status === 'Password required' ? remote.status : null]
+      .filter(Boolean)
+      .join(' · ')
+  if (!label) return null
+  return {
+    label,
+    icon: task.friend_peer_id
+      ? 'user'
+      : groupedByProject
+        ? 'branch'
+        : remote?.showHost
+          ? 'server'
+          : project?.projectless
+            ? 'chat'
+            : 'folder',
+    worktree,
+  }
+}

@@ -2,7 +2,93 @@ import type { AgentSession } from '@waku/client'
 import { ContextMenu, Input } from 'one/ui'
 import { useRef, useState } from 'react'
 import { TaskStatus, taskStatusLabel } from './task-status'
+import type { SidebarTaskDetail } from './sidebar-task-detail'
 import styles from './desktop-home.style'
+import rowStyles from './task-row.style'
+
+function DetailIcon({ icon }: { icon: SidebarTaskDetail['icon'] | 'fork' }) {
+  if (icon === 'folder')
+    return (
+      <svg
+        className={rowStyles.detailIcon}
+        width="12"
+        height="12"
+        viewBox="0 0 12 12"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <g transform="translate(1 1.5)">
+          <path d="M10 6.85000818V3.35494282C10 2.33048619 9.16951381 1.5 8.14505718 1.5H6.05C5.7101663 1.50333179 5.39190119 1.33384149 5.205 1.05L4.8.45C4.61503877.169139834 4.30129316 0 3.965 0H1.71665232C.768571421 0 0 .768571421 0 1.71665232V6.90140835C0 7.78428614.715713862 8.5 1.59859165 8.5H8.35000818C9.2612735 8.5 10 7.7612735 10 6.85000818Z" />
+          <path d="M2.5 4H8.2C9.19411255 4 10 4.80588745 10 5.8V6.16435612" />
+        </g>
+      </svg>
+    )
+  return (
+    <svg
+      className={rowStyles.detailIcon}
+      width="12"
+      height="12"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      {icon === 'branch' ? (
+        <>
+          <path d="M6 3v12" />
+          <circle cx="18" cy="6" r="3" />
+          <circle cx="6" cy="18" r="3" />
+          <path d="M18 9a9 9 0 0 1-9 9" />
+        </>
+      ) : icon === 'server' ? (
+        <>
+          <rect x="3" y="4" width="18" height="6" rx="2" />
+          <rect x="3" y="14" width="18" height="6" rx="2" />
+          <path d="M7 7h.01M7 17h.01" />
+        </>
+      ) : icon === 'chat' ? (
+        <path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z" />
+      ) : icon === 'user' ? (
+        <>
+          <circle cx="12" cy="8" r="5" />
+          <path d="M20 21a8 8 0 0 0-16 0" />
+        </>
+      ) : icon === 'fork' ? (
+        <>
+          <path d="M2 12h9L21 2M13 2h8v8M13 14l8 8M13 22h8v-8" />
+        </>
+      ) : null}
+    </svg>
+  )
+}
+
+function TaskDetail({
+  detail,
+  worktree,
+}: {
+  detail?: SidebarTaskDetail | null
+  worktree: boolean
+}) {
+  return (
+    <span className={rowStyles.detail}>
+      {detail && (
+        <>
+          <DetailIcon icon={detail.icon} />
+          <span className={rowStyles.detailText}>{detail.label}</span>
+        </>
+      )}
+      <span className={rowStyles.spacer} />
+      {worktree && <DetailIcon icon="fork" />}
+    </span>
+  )
+}
 
 export function taskTitle(title: string, automaticTitle: string | null | undefined) {
   const explicitTitle = title.trim()
@@ -15,6 +101,7 @@ export function TaskRow({
   selected,
   batchSelected,
   remote,
+  detail,
   targetCount = 1,
   allPinned,
   onBatchSelect,
@@ -35,6 +122,7 @@ export function TaskRow({
   task: AgentSession
   selected: boolean
   remote?: { name: string; status: string | null; showHost?: boolean }
+  detail?: SidebarTaskDetail | null
   batchSelected?: boolean
   targetCount?: number
   allPinned?: boolean
@@ -92,32 +180,35 @@ export function TaskRow({
   }
   if (editing)
     return (
-      <div className={`task-row ${styles.taskRow}`}>
-        <Input
-          className={styles.renameInput}
-          aria-label="Task title"
-          autoFocus
-          value={value}
-          disabled={saving}
-          onValueChange={setValue}
-          onBlur={() => void commitRename()}
-          onKeyDown={(event) => {
-            if (event.key === 'Escape') {
-              event.stopPropagation()
-              cancelledRef.current = true
-              setEditing(false)
-            } else if (event.key === 'Enter') {
-              event.preventDefault()
-              void commitRename()
-            }
-          }}
-        />
-        <TaskStatus
-          status={task.status}
-          unread={unread}
-          landed={landed}
-          landConflict={landConflict}
-        />
+      <div className={`task-row ${rowStyles.row}`}>
+        <span className={rowStyles.title}>
+          <Input
+            className={styles.renameInput}
+            aria-label="Task title"
+            autoFocus
+            value={value}
+            disabled={saving}
+            onValueChange={setValue}
+            onBlur={() => void commitRename()}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') {
+                event.stopPropagation()
+                cancelledRef.current = true
+                setEditing(false)
+              } else if (event.key === 'Enter') {
+                event.preventDefault()
+                void commitRename()
+              }
+            }}
+          />
+          <TaskStatus
+            status={task.status}
+            unread={unread}
+            landed={landed}
+            landConflict={landConflict}
+          />
+        </span>
+        <TaskDetail detail={detail} worktree={task.workspace?.kind === 'worktree'} />
         {renameError && <span role="alert">{renameError}</span>}
       </div>
     )
@@ -126,11 +217,11 @@ export function TaskRow({
       <ContextMenu.Trigger>
         <button
           type="button"
-          className={`task-row ${styles.taskRow}`}
+          className={`task-row ${rowStyles.row}`}
           data-testid="task-row"
           aria-pressed={batchSelected}
           aria-current={selected ? 'true' : undefined}
-          aria-label={[title, remote?.name, remote?.status ?? status].filter(Boolean).join(', ')}
+          aria-label={[title, detail?.label, remote?.status ?? status].filter(Boolean).join(', ')}
           onClick={(event) => {
             if (event.metaKey && onBatchSelect) return onBatchSelect(event.shiftKey)
             if (event.shiftKey && onShiftPin) return onShiftPin()
@@ -153,18 +244,16 @@ export function TaskRow({
               className={`${styles.relatedLine} ${relatedAbove ? styles.relatedAbove : styles.relatedTopEnd} ${relatedBelow ? styles.relatedBelow : styles.relatedBottomEnd}`}
             />
           )}
-          <span className={styles.taskTitle}>
-            {title}
-            {remote?.showHost
-              ? ' · ' + remote.name + (remote.status ? ' · ' + remote.status : '')
-              : ''}
+          <span className={rowStyles.title}>
+            <span className={styles.taskTitle}>{title}</span>
+            <TaskStatus
+              status={task.status}
+              unread={unread}
+              landed={landed}
+              landConflict={landConflict}
+            />
           </span>
-          <TaskStatus
-            status={task.status}
-            unread={unread}
-            landed={landed}
-            landConflict={landConflict}
-          />
+          <TaskDetail detail={detail} worktree={task.workspace?.kind === 'worktree'} />
         </button>
       </ContextMenu.Trigger>
       <ContextMenu.Popup className={styles.taskMenu}>

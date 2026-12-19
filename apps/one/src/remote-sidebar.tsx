@@ -8,6 +8,8 @@ import type { remoteProjectGroups } from './remote-sidebar-groups'
 import { One } from 'one'
 import type { AgentSession } from '@waku/client'
 import { TaskRow } from './task-row'
+import { sidebarTaskDetail } from './sidebar-task-detail'
+import { isProjectlessPath } from './projectless'
 import styles from './desktop-home.style'
 
 export function RemoteProjectSidebar({
@@ -166,6 +168,22 @@ function RemoteTaskRow({
   )
   const [error, setError] = useState<string | null>(null)
   const [pinPending, setPinPending] = useState(false)
+  const catalog = catalogs.hosts[target.hostId]?.catalog
+  const project = catalog?.projects.find((item) => item.id === target.projectId)
+  const detail = sidebarTaskDetail(
+    task as AgentSession,
+    project
+      ? {
+          name: project.name,
+          projectless: isProjectlessPath(
+            project.path,
+            catalog && 'type' in catalog ? catalog.projectlessRoot : null,
+          ),
+        }
+      : null,
+    !showHost,
+    { name, status, showHost },
+  )
   async function changePlacement(kind: 'pin' | 'restore') {
     if (status || pinPending) return
     setPinPending(true)
@@ -195,6 +213,7 @@ function RemoteTaskRow({
     <>
       <TaskRow
         task={task as AgentSession}
+        detail={detail}
         remote={{ name, status, showHost }}
         selected={selected.hostId === target.hostId && selected.sessionId === task.id}
         unread={unread}
