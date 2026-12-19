@@ -1,5 +1,6 @@
 import type { WakuClient } from '@waku/client'
 import { subscribe } from 'onyxia/valtio'
+import { createRemoteFollowUps } from './remote-follow-ups'
 import { createRemoteTaskSelection } from './remote-task-selection'
 import { sidebarTaskVisible } from './sidebar-tasks'
 import { createDaemonRouting } from './daemon-routing'
@@ -76,7 +77,9 @@ export function createDesktopWorkspaceCatalogs(
   const unsubscribe = subscribe(remotes.state, sync, true)
   sync()
   const selection = createRemoteTaskSelection(remotes.state, connectRemoteTask, currentTask)
+  const followUps = createRemoteFollowUps(remotes, selection)
   return {
+    followUps,
     routing,
     hosts: remotes.state.hosts,
     state: remotes.state,
@@ -128,6 +131,7 @@ export function createDesktopWorkspaceCatalogs(
       }
     },
     dispose() {
+      followUps.dispose()
       selection.dispose()
       unsubscribe()
     },

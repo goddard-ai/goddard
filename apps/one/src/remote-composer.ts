@@ -1,5 +1,6 @@
-import type { AgentSession, MessageAttachment, WakuClient } from '@waku/client'
+import type { AgentSession, MessageAttachment, QueuedMessage, WakuClient } from '@waku/client'
 import { createComposerDraftStore } from './composer-draft-store'
+import type { RemoteQueue } from './remote-follow-ups'
 import { sendPrompt } from './send-prompt'
 
 const stores = new WeakMap<object, ReturnType<typeof createComposerDraftStore>>()
@@ -19,6 +20,7 @@ export function remoteComposerActions(
   observe: (task: AgentSession) => Promise<void>,
   refresh: () => void,
   pick: (client: WakuClient) => Promise<MessageAttachment[]>,
+  queue?: RemoteQueue | null,
 ) {
   function active() {
     if (!client?.connected || !current()) throw new Error('The remote connection changed.')
@@ -46,8 +48,22 @@ export function remoteComposerActions(
       annotations?: unknown,
     ) {
       if (annotations) throw new Error('Remote annotations are not supported yet.')
-      if (steer && ['connecting', 'working', 'waiting', 'background'].includes(task.status))
-        throw new Error('Remote steering is not supported yet.')
+      const response = await active().request({ type: 'hydrateSession', sessionId: task.id })
+      active()
+      if (
+        response.type !== 'session' ||
+        !response.session ||
+        response.session.id !== task.id ||
+        response.session.project_id !== task.project_id ||
+        response.session.archived_at != null
+      )
+        throw new Error('The remote task is unavailable.')
+      if (['connecting', 'working', 'waiting', 'background'].includes(response.session.status)) {
+        if (!queue) throw new Error('The remote queue is unavailable.')
+        if (steer) await queue.enqueueSteer(response.session, text, attachments)
+        else await queue.enqueue(response.session, text, attachments)
+        return
+      }
       await sendPrompt(
         active(),
         task,
@@ -63,8 +79,15 @@ export function remoteComposerActions(
       )
       if (current()) refresh()
     },
-    async retryQueuedSave() {
-      throw new Error('Remote queue recovery is not supported yet.')
+    async retryQueuedSave(taskId: string, message: QueuedMessage, steerTurnId?: string | null) {
+      active()
+      if (
+        !queue ||
+        !('retryUncertainSave' in queue) ||
+        typeof queue.retryUncertainSave !== 'function'
+      )
+        throw new Error('The remote queue is unavailable.')
+      await queue.retryUncertainSave(taskId, message, steerTurnId)
     },
   }
 }

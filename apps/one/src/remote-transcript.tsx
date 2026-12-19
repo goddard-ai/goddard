@@ -1,11 +1,14 @@
-import type { AgentSession, PendingPermission, PendingUserInput } from '@waku/client'
+import type { AgentSession, PendingPermission, PendingUserInput, QueuedMessage } from '@waku/client'
 import { subscribe, useSnapshot } from 'onyxia/valtio'
-import { useEffect, useRef, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { PermissionCard, UserInputCard } from './attention-card'
 import type { LiveTranscript } from './live-transcript'
 import type { RemoteWorkspace } from './remote-workspace'
 import type { SavedTranscript } from './transcript-data'
 import type { TranscriptPosition } from './transcript-position'
+import type { RemoteQueue } from './remote-follow-ups'
+import { FollowUpList } from './follow-up-list'
+import { restoreQueuedFollowUp } from './queued-follow-up-edit'
 import { Composer } from './composer'
 import { pickMacAttachments } from './attachment-picker.macos'
 import { remoteComposerActions, remoteDraftStore } from './remote-composer'
@@ -44,6 +47,19 @@ export function RemoteTranscript({ workspace }: { workspace: RemoteWorkspace }) 
     if (client) void drafts.load()
     return () => drafts.setClient(null)
   }, [drafts, client])
+  const [binding, setBinding] = useState<{ identity: object; queue: RemoteQueue } | null>(null)
+  const [, changed] = useState(0)
+  const queue = binding && binding.identity === identity ? binding.queue : null
+  useEffect(() => {
+    if (!hostId || !identity || !sessionId) return
+    const queue = workspace.catalogs.followUps.watch(hostId, identity, sessionId)
+    if (!queue) return
+    setBinding({ identity, queue })
+    return subscribe(queue, () => changed((n) => n + 1))
+  }, [workspace, hostId, identity, sessionId])
+  useEffect(() => {
+    if (live) queue?.observeLive(live.session)
+  }, [queue, live])
   if (!hostId || !sessionId || !drafts) return null
   const host = hosts[hostId]
   const catalog = host?.catalog
@@ -65,7 +81,19 @@ export function RemoteTranscript({ workspace }: { workspace: RemoteWorkspace }) 
       void workspace.remotes.connect(hostId).catch(() => {})
     },
     pickMacAttachments,
+    queue,
   )
+  const messages = (queue?.queues[sessionId] ?? []) as readonly QueuedMessage[]
+  const previews = (queue?.previews[sessionId] ?? []) as readonly QueuedMessage[]
+  const visibleIds = new Set(
+    data?.kind === 'legacy'
+      ? data.session.messages.map((message) => message.id)
+      : (data?.window.entries.flatMap(({ data }) =>
+          data.kind === 'message' ? [data.message.id] : [],
+        ) ?? []),
+  )
+  if (data) for (const preview of previews) visibleIds.add(preview.id)
+  const editOptions = { canEditAnnotations: () => false }
   const key = JSON.stringify([hostId, sessionId])
   const attention =
     runtime.runtimeId && client && !offline
@@ -112,6 +140,9 @@ export function RemoteTranscript({ workspace }: { workspace: RemoteWorkspace }) 
             data={data}
             live={live ?? undefined}
             forking={false}
+            steerPreviews={previews}
+            removablePreviews={new Set(messages.map((message) => message.id))}
+            onRemovePreview={queue ? (id) => queue.remove(sessionId, id) : undefined}
             refreshing={transcript.loading}
             loadingEarlier={live ? runtime.loadingEarlier : transcript.loadingEarlier}
             loadingPayload={live ? runtime.loadingPayload : transcript.loadingPayload}
@@ -162,6 +193,27 @@ export function RemoteTranscript({ workspace }: { workspace: RemoteWorkspace }) 
               />
             )
           ))}
+        {queue && client && (
+          <FollowUpList
+            key={key + ':queue'}
+            {...editOptions}
+            messages={messages}
+            transcriptMessageIds={visibleIds}
+            error={queue.errors[sessionId]}
+            remove={(id) => queue.remove(sessionId, id)}
+            edit={async (message) => {
+              const restore = (remove: () => Promise<void>) =>
+                restoreQueuedFollowUp(drafts, task as AgentSession, message, remove)
+              if ('edit' in queue && typeof queue.edit === 'function')
+                await queue.edit(sessionId, message.id, restore)
+              else await restore(() => queue.remove(sessionId, message.id))
+            }}
+            steer={(id) => queue.steer(sessionId, id)}
+            steering={queue.steering}
+            canSteer={runtime.taskId === sessionId && runtime.supportsSteer}
+            retry={() => queue.retry(sessionId)}
+          />
+        )}
         <Composer
           key={key + ':composer'}
           task={task as AgentSession}
