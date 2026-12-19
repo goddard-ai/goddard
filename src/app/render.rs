@@ -430,7 +430,7 @@ impl Waku {
         cx: &mut Context<Self>,
     ) {
         if *hovered {
-            // The pointer is back on the panel — a row action's hold is
+            // The pointer is back on the panel — an action's hold is
             // spent, and a mid-exit return settles the overlay back.
             self.sidebar_peek_action_hold = false;
             if matches!(self.sidebar_peek, SidebarPeek::Exiting { .. }) {
@@ -474,9 +474,9 @@ impl Waku {
         cx.notify();
     }
 
-    /// A row action run from the peek-mounted sidebar (pin, archive) keeps
-    /// the overlay after its menu closes or its contents change; the hold
-    /// releases the next time the pointer enters the panel.
+    /// Keep a peek open across actions that can interrupt hover, such as
+    /// archiving a row or toggling the right panel with the keyboard.
+    /// The hold releases the next time the pointer enters the panel.
     pub(super) fn hold_sidebar_peek(&mut self) {
         if matches!(
             self.sidebar_peek,

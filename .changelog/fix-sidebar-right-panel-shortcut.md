@@ -1,0 +1,1 @@
+- Toggling the right panel with the keyboard shortcut no longer hides the sidebar while you’re peeking at it.

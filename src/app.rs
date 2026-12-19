@@ -3773,9 +3773,8 @@ pub struct Waku {
     /// root-mounted dock, which occludes the exit probe — held the pointer.
     /// Settled once neither does by re-checking the pointer.
     sidebar_peek_exit_hold: bool,
-    /// A row action (pin, archive) ran from the peek-mounted sidebar, so the
-    /// deferred exit at menu close is suppressed — the overlay stays until
-    /// the pointer next enters and leaves it.
+    /// Keep the peek open through a sidebar action or right-panel shortcut
+    /// that temporarily interrupts hover.
     sidebar_peek_action_hold: bool,
     sidebar_hovered_session: Option<Uuid>,
     /// Pointer is inside the sidebar's bottom strip — the whole footer row,

@@ -4711,6 +4711,7 @@ impl Waku {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.hold_sidebar_peek();
         self.set_right_panel_visible(!self.right_panel_visible, cx);
     }
 
