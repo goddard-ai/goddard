@@ -1,3 +1,4 @@
+import { replaceSyncRecord, runGitSync, syncDetails } from './git-sync'
 import { verifyReviewedPatch, type ReviewedPatch } from './git-reviewed-patch'
 import type { AgentSession, WakuClient } from '@waku/client'
 import { AlertDialog, ContextMenu, TextArea } from 'one/ui'
@@ -142,13 +143,15 @@ function ReadyGitPanel({
   }, [])
   const commitKey = `goddard.one.pending-commit:${checkout}`
   const syncKey = `goddard.one.pending-sync:${checkout}`
-  const [syncState, setSyncState] = useState(() => {
+  function readSyncState() {
     try {
       return localStorage.getItem(syncKey)
     } catch {
       return 'unknown'
     }
-  })
+  }
+  const [syncState, setSyncState] = useState(readSyncState)
+  const conflict = useMemo(() => syncDetails(syncState), [syncState])
   function readPendingCommit() {
     try {
       return localStorage.getItem(commitKey)
@@ -264,82 +267,31 @@ function ReadyGitPanel({
     }
   }
 
-  async function sync() {
-    if (!activeCheckout()) return
-    if (
-      busy.current ||
-      landingBusy ||
-      loading ||
-      uncertain ||
-      syncState ||
-      !snapshot?.upstream ||
-      snapshot.upstream.behind <= 0
-    )
-      return
+  async function sync(kind: 'sync' | 'merge' | 'abort' = 'sync') {
+    if (!activeCheckout() || busy.current || landingBusy) return
+    const action =
+      kind === 'sync'
+        ? !loading && !uncertain && !syncState && snapshot?.upstream && snapshot.upstream.behind > 0
+          ? ({ kind, reviewed: snapshot } as const)
+          : null
+        : syncState
+          ? ({ kind, record: syncState } as const)
+          : null
+    if (!action) return
     const finish = beginGitOperation(checkout)
     if (!finish) return
-    try {
-      localStorage.setItem(syncKey, 'pending')
-    } catch {
-      finish()
-      setActionError('Could not save sync state.')
-      return
-    }
-    setSyncState('pending')
     busy.current = true
     setPending(true)
     setActionError(null)
     setNotice(null)
     try {
-      const response = await client.request({
-        type: 'workspace',
-        operation: { type: 'pullUpstream', cwd, strategy: 'rebase' },
-      })
-      if (response.type !== 'workspace' || response.result.type !== 'pull')
-        throw new Error('The daemon did not confirm the sync.')
-      const outcome = response.result.outcome
-      if (typeof outcome === 'object' && 'conflict' in outcome) {
-        const detail = `Conflict during ${outcome.conflict.in_progress}${outcome.conflict.files.length ? ': ' + outcome.conflict.files.join(', ') : '.'}`
-        localStorage.setItem(syncKey, detail)
-        setSyncState(detail)
-      } else {
-        localStorage.removeItem(syncKey)
-        setSyncState(null)
-        setNotice('Sync completed.')
-      }
+      setNotice(await runGitSync(client, cwd, base, action, localStorage, syncKey, activeCheckout))
     } catch (cause) {
       setActionError(
         `${cause instanceof Error ? cause.message : 'Could not confirm sync.'} Check the checkout before continuing.`,
       )
     } finally {
-      finish()
-      busy.current = false
-      setPending(false)
-      setRevision((value) => value + 1)
-    }
-  }
-
-  async function abortSync() {
-    if (!activeCheckout()) return
-    if (busy.current || !syncState) return
-    const finish = beginGitOperation(checkout)
-    if (!finish) return
-    busy.current = true
-    setPending(true)
-    setActionError(null)
-    try {
-      const response = await client.request({
-        type: 'workspace',
-        operation: { type: 'abortSync', cwd },
-      })
-      if (response.type !== 'workspace' || response.result.type !== 'ack')
-        throw new Error('The daemon did not confirm that sync was aborted.')
-      localStorage.removeItem(syncKey)
-      setSyncState(null)
-      setNotice('Sync aborted.')
-    } catch (cause) {
-      setActionError(cause instanceof Error ? cause.message : 'Could not abort sync.')
-    } finally {
+      setSyncState(readSyncState())
       finish()
       busy.current = false
       setPending(false)
@@ -781,11 +733,9 @@ function ReadyGitPanel({
       {syncState && (
         <div role="alert">
           <p>
-            {syncState === 'pending' || syncState === 'unknown'
-              ? 'Sync may be incomplete. Check the checkout before continuing.'
-              : syncState}
+            {conflict?.detail ?? 'Sync may be incomplete. Check the checkout before continuing.'}
           </p>
-          {syncState.startsWith('Conflict during ') && (
+          {conflict?.detail && (
             <button
               type="button"
               disabled={pending}
@@ -793,7 +743,7 @@ function ReadyGitPanel({
                 if (busy.current) return
                 busy.current = true
                 setPending(true)
-                const prompt = syncState.startsWith('Conflict during merge')
+                const prompt = conflict.detail?.startsWith('Conflict during merge')
                   ? 'The `git pull` merge in this repository stopped on conflicts. Resolve the conflicts in the working tree and complete the merge.'
                   : 'The `git pull --rebase` in this repository stopped on conflicts. Resolve the conflicts in the working tree and continue the rebase.'
                 void onResolveConflict(prompt)
@@ -813,7 +763,12 @@ function ReadyGitPanel({
               Resolve in chat
             </button>
           )}
-          <button type="button" disabled={pending} onClick={() => void abortSync()}>
+          {conflict?.canMerge && (
+            <button type="button" disabled={pending} onClick={() => void sync('merge')}>
+              Merge instead
+            </button>
+          )}
+          <button type="button" disabled={pending} onClick={() => void sync('abort')}>
             Abort sync
           </button>
           <button
@@ -821,9 +776,11 @@ function ReadyGitPanel({
             disabled={pending}
             onClick={() => {
               try {
-                localStorage.removeItem(syncKey)
+                if (pendingGitOperation(checkout)) return
+                replaceSyncRecord(localStorage, syncKey, syncState, null)
                 setSyncState(null)
               } catch {
+                setSyncState(readSyncState())
                 setActionError('Could not update sync state.')
               }
             }}
