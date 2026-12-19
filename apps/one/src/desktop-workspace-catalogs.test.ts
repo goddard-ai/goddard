@@ -544,3 +544,50 @@ test('archived palette selection restores on the original host only after revisi
   catalogs.dispose()
   await remotes.stop()
 })
+
+test('empty remote projects open unsent drafts without borrowing local IDs or following a repointed host', async () => {
+  const host = (destination: string): RemoteHost => ({
+    id: 'remote',
+    name: 'Box',
+    transport: { kind: 'ssh', destination },
+  })
+  const remotes = createRemoteDaemons(async () => ({
+    client: {} as WakuClient,
+    close() {},
+    subscribe: () => () => {},
+    load: async () =>
+      ({
+        type: 'taskState',
+        projects: [
+          { id: 'project', path: '/repo', name: 'Repo' },
+          { id: 'friends', path: '/friends', name: 'Friends', kind: 'friends' },
+        ],
+        sessions: [],
+      }) as unknown as Extract<ResponsePayload, { type: 'taskState' }>,
+  }))
+  const catalogs = createDesktopWorkspaceCatalogs(remotes, () => null)
+  try {
+    remotes.setHosts([host('first')])
+    await remotes.connect('remote')
+    const identity = remotes.identityFor('remote')!
+    const groups = remoteProjectGroups(
+      catalogs.remoteSidebarTasks(),
+      catalogs.hosts,
+      'last_updated',
+    )
+    expect(groups.map((group) => group.name)).toEqual(['Repo · Box'])
+    expect(visibleRemoteProjects(groups, new Set())).toEqual([])
+    expect(catalogs.startRemoteDraft('remote', identity, 'friends')).toBe(false)
+    expect(catalogs.startRemoteDraft('remote', identity, 'project')).toBe(true)
+    expect(catalogs.selection.state.draftProjectId).toBe('project')
+    const visit = catalogs.selection.captureDraft()
+    remotes.setHosts([host('second')])
+    expect(visit()).toBe(false)
+    expect(catalogs.selection.state.draftProjectId).toBeNull()
+    await remotes.connect('remote')
+    expect(catalogs.startRemoteDraft('remote', identity, 'project')).toBe(false)
+  } finally {
+    catalogs.dispose()
+    await remotes.stop()
+  }
+})

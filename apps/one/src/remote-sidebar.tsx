@@ -18,6 +18,7 @@ export function RemoteProjectSidebar({
   collapsed,
   heading,
   onReconnect,
+  onNewTask,
   onSelect,
   onArchive,
 }: {
@@ -27,6 +28,7 @@ export function RemoteProjectSidebar({
   groups: ReturnType<typeof remoteProjectGroups>
   collapsed: ReadonlySet<string>
   heading: (key: string, name: string) => React.ReactNode
+  onNewTask: (target: Pick<Row['target'], 'hostId' | 'projectId' | 'identity'>) => void
   onReconnect: (hostId: string) => void
   onArchive?: (task: AgentSession, target: Row['target']) => void
   onSelect: (target: Parameters<WorkspaceCatalogs['selection']['select']>[0]) => void
@@ -34,15 +36,33 @@ export function RemoteProjectSidebar({
   const selected = useSnapshot(catalogs.selection.state)
   return (
     <>
-      {groups.map(({ key, name, rows, status }) => (
+      {groups.map(({ key, name, rows, status, hostId, projectId }) => (
         <section className="project-group" key={key}>
           <div className={`project-name ${styles.projectHeading}`}>
             {heading(key, name)}
+            {!status && (
+              <button
+                type="button"
+                className={styles.newTaskButton}
+                aria-label={`New task in ${name}`}
+                onClick={() => {
+                  const identity = catalogs.identityFor(hostId)
+                  if (identity) onNewTask({ hostId, identity, projectId })
+                }}
+              >
+                <svg width="12" height="12" viewBox="0 0 56 56" aria-hidden="true">
+                  <path
+                    fill="currentColor"
+                    d="M27.988 47.734c1.149 0 2.11-.914 2.11-2.039V30.11h15.14c1.125 0 2.11-.96 2.11-2.109 0-1.148-.985-2.086-2.11-2.086h-15.14v-15.61c0-1.124-.961-2.038-2.11-2.038-1.148 0-2.086.914-2.086 2.039v15.61h-15.14c-1.125 0-2.11.937-2.11 2.085s.985 2.11 2.11 2.11h15.14v15.585c0 1.125.938 2.039 2.086 2.039"
+                  />
+                </svg>
+              </button>
+            )}
             {status && (
               <button
                 type="button"
                 aria-label={`Reconnect ${name}`}
-                onClick={() => onReconnect(rows[0]!.target.hostId)}
+                onClick={() => onReconnect(hostId)}
               >
                 {status}
               </button>

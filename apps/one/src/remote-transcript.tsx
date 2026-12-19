@@ -1,3 +1,5 @@
+import { RemoteDraftComposer } from './remote-draft-composer'
+import type { DraftDirectory } from './saved-drafts'
 import { composerGoal } from './goal-command'
 import type { CompactTarget } from './compact-context'
 import { watchTaskRead } from './task-read.macos'
@@ -42,7 +44,12 @@ export function useRemoteSelection(workspace: RemoteWorkspace | null) {
   const state = workspace?.catalogs.selection.state
   return useSyncExternalStore(
     (change) => (state ? subscribe(state, change) : () => {}),
-    () => (state?.sessionId ? JSON.stringify([state.hostId, state.sessionId]) : null),
+    () =>
+      state?.draftProjectId
+        ? JSON.stringify([state.hostId, 'new', state.draftProjectId])
+        : state?.sessionId
+          ? JSON.stringify([state.hostId, state.sessionId])
+          : null,
   )
 }
 
@@ -80,7 +87,9 @@ export function RemoteTranscript({
   const [annotationError, setAnnotationError] = useState<string | null>(null)
   const { selection, forks } = workspace.catalogs
   const forkState = useSnapshot(forks.state)
-  const { hostId, sessionId, offline, connecting, landing } = useSnapshot(selection.state)
+  const { hostId, sessionId, draftProjectId, offline, connecting, landing } = useSnapshot(
+    selection.state,
+  )
   const client = hostId ? workspace.remotes.clientFor(hostId) : null
   // Keep the live view subscribed while the user reads an older match.
   const search = useMemo(() => createTranscriptStore(), [hostId, sessionId, client])
@@ -160,7 +169,57 @@ export function RemoteTranscript({
       selection.captureVisit(hostId, task.id, client),
     )
   }, [reading, client, hostId, task?.id, task?.last_reply_at, replies, readDelay, selection])
-  if (!hostId || !sessionId || !drafts || !task || !identity) return null
+  const projectId = draftProjectId ?? task?.project_id
+  if (!hostId || !identity || !projectId || !drafts) return null
+  const project = catalog?.projects.find((p) => p.id === projectId)
+  const draftVisit = draftProjectId
+    ? selection.captureDraft()
+    : client && sessionId
+      ? selection.captureVisit(hostId, sessionId, client)
+      : null
+  const directory: DraftDirectory = {
+    name: project?.name ?? 'No project',
+    sessions: catalog && 'type' in catalog ? catalog.sessions : [],
+    canStart: !!client && !!project,
+    open: async (id) => {
+      if (
+        !draftVisit?.() ||
+        workspace.remotes.identityFor(hostId) !== identity ||
+        !catalog ||
+        !('type' in catalog)
+      )
+        return false
+      if (!id) return workspace.catalogs.startRemoteDraft(hostId, identity, projectId)
+      const destination = catalog.sessions.find((item) => item.id === id)
+      if (!destination || destination.project_id !== projectId) return false
+      return selection.select({
+        hostId,
+        identity,
+        projectId,
+        sessionId: id,
+        archive:
+          destination.archived_at == null
+            ? undefined
+            : { at: destination.archived_at, revision: destination.metadata_revision ?? 0 },
+      })
+    },
+  }
+  if (draftProjectId && project)
+    return (
+      <RemoteDraftComposer
+        key={JSON.stringify([hostId, projectId])}
+        workspace={workspace}
+        hostId={hostId}
+        identity={identity}
+        projectId={projectId}
+        path={project.path}
+        directory={directory}
+        client={client}
+        focus={focus}
+        onLand={onLand}
+      />
+    )
+  if (!sessionId || !task) return null
   const currentVisit = client && selection.captureVisit(hostId, sessionId, client)
   const actions = remoteComposerActions(
     client,
@@ -398,31 +457,12 @@ export function RemoteTranscript({
         {annotationError && <div role="alert">{annotationError}</div>}
         <Composer
           draftOwner={JSON.stringify(['remote', hostId])}
-          draftDirectory={{
-            name:
-              catalog?.projects.find((project) => project.id === task.project_id)?.name ??
-              'No project',
-            sessions: catalog && 'type' in catalog ? catalog.sessions : [],
-            canStart: false,
-            open: async (id) => {
-              if (!id || !currentVisit?.() || workspace.remotes.identityFor(hostId) !== identity)
-                return false
-              if (!catalog || !('type' in catalog)) return false
-              const destination = catalog.sessions.find((session) => session.id === id)
-              if (!destination || destination.project_id !== task.project_id) return false
-              return selection.select({
-                hostId,
-                identity,
-                projectId: task.project_id,
-                sessionId: id,
-                archive:
-                  destination.archived_at == null
-                    ? undefined
-                    : { at: destination.archived_at, revision: destination.metadata_revision ?? 0 },
-              })
-            },
-          }}
-          goalState={composerGoal(task as AgentSession, queue?.goals[sessionId], activeLive?.session)}
+          draftDirectory={directory}
+          goalState={composerGoal(
+            task as AgentSession,
+            queue?.goals[sessionId],
+            activeLive?.session,
+          )}
           compact={compact && { ...compact, goalChanged: queue?.observeGoal }}
           onLand={onLand}
           onRename={(title) =>

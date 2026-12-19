@@ -20,10 +20,12 @@ export function createRemoteTaskSelection(
   const state = proxy({
     hostId: null as string | null,
     sessionId: null as string | null,
+    draftProjectId: null as string | null,
     landing: null as { visit: number; messageId: string } | null,
     connecting: false,
     offline: false,
   })
+  let draftCurrent: (() => boolean) | null = null
   let generation = 0
   let disposed = false
   let selected: RemoteTaskTarget | null = null
@@ -35,6 +37,8 @@ export function createRemoteTaskSelection(
   })
 
   function releaseTask() {
+    draftCurrent = null
+    state.draftProjectId = null
     selected = null
     client = null
     status = undefined
@@ -53,6 +57,7 @@ export function createRemoteTaskSelection(
   }
 
   function sync() {
+    if (draftCurrent && !draftCurrent()) return clear()
     if (!selected) return
     const current = resolve(selected)
     if (!current) return releaseTask()
@@ -75,6 +80,18 @@ export function createRemoteTaskSelection(
     transcript,
     live,
     clear,
+    beginDraft(hostId: string, projectId: string, current: () => boolean) {
+      if (disposed || !current()) return false
+      clear()
+      draftCurrent = current
+      state.hostId = hostId
+      state.draftProjectId = projectId
+      return true
+    },
+    captureDraft() {
+      const visit = generation
+      return () => !disposed && visit === generation && !!draftCurrent?.()
+    },
     position(identity: object, sessionId: string) {
       return positions.get(identity)?.get(sessionId)
     },
@@ -147,6 +164,8 @@ export function createRemoteTaskSelection(
         if (selected?.identity !== target.identity || selected?.sessionId !== target.sessionId)
           client = null
         state.landing = messageId ? { visit: request, messageId } : null
+        draftCurrent = null
+        state.draftProjectId = null
         selected = target
         state.hostId = target.hostId
         state.sessionId = target.sessionId

@@ -36,6 +36,7 @@ export function sendRemotePrompt(
   attachments: MessageAttachment[],
   annotations: AnnotationSubmission | undefined,
   assertConnection: () => void,
+  prepared?: { turnId: string; messageId: string },
 ) {
   return sendPrompt(
     client,
@@ -43,7 +44,7 @@ export function sendRemotePrompt(
     text,
     observe,
     undefined,
-    undefined,
+    prepared,
     attachments,
     annotations,
     assertConnection,
@@ -101,11 +102,12 @@ async function submitPrompt(
   const project = catalog.projects.find((item) => item.id === task.project_id)
   if (!project) throw new Error('The task project is unavailable.')
   if (task.workspace?.kind === 'newWorktree') {
-    task = await createDraftWorktree(client, task, project.path)
+    task = await createDraftWorktree(client, task, project.path, assertConnection)
     if (task.workspace?.kind !== 'worktree') throw new Error('The worktree is unavailable.')
     const worktree = task.workspace
     let saved
     try {
+      assertConnection?.()
       saved = await client.request({
         type: 'saveTaskState',
         projects: [],
@@ -136,6 +138,7 @@ async function submitPrompt(
   if (attached.type !== 'sessionRuntime') throw new Error('Could not attach to the task.')
   let runtimeId = attached.runtimeId
   // Like the existing clients, checkpoint failure does not prevent a prompt.
+  assertConnection?.()
   try {
     await client.request({
       type: 'workspace',

@@ -27,7 +27,6 @@ import {
   type PendingUserInput,
   type QueuedMessage,
   type MessageAttachment,
-  type ProviderKind,
   type ResponsePayload,
 } from '@waku/client'
 import { FileManager, NSURL, ProcessInfo } from 'one/macos/Foundation'
@@ -78,7 +77,7 @@ import { GitPanel } from './git-panel'
 import { GitFilePreview } from './git-file-preview'
 import gitPanelStyles from './git-panel.style'
 import type { GitFileTarget } from './git-file-content'
-import { WorktreeBasePicker } from './worktree-base-picker'
+import { NewTaskOptions } from './new-task-options'
 import { addProject } from './projects'
 import { createCheckpointCoordinator } from './checkpoint-coordinator'
 import { createUnseenReplies, hasUnseenReply } from './unseen-replies'
@@ -2937,6 +2936,14 @@ function DesktopWorkspace() {
             })}
           {remoteWorkspace && sidebarGrouping === 'project' && !focusedProject && (
             <RemoteProjectSidebar
+              onNewTask={({ hostId, identity, projectId }) => {
+                if (!remoteWorkspace.catalogs.startRemoteDraft(hostId, identity, projectId)) return
+                navigationVersion.current++
+                setBatch(emptySelection)
+                setSelectedTerminalId(null)
+                setSelectedTask(null)
+                setWorkspaceError(null)
+              }}
               now={sidebarNow}
               days={desktopPreferences.dormantAfterDays}
               catalogs={remoteWorkspace.catalogs}
@@ -3503,95 +3510,13 @@ function DesktopWorkspace() {
           />
         )}
         {selectedTask && draftTask?.id === selectedTask.id && (
-          <div className={styles.newTaskOptions}>
-            <label>
-              Provider{' '}
-              <select
-                aria-label="Provider"
-                value={draftTask.provider}
-                disabled={preparedDrafts.current.has(draftTask.id)}
-                onChange={(event) =>
-                  setDraftTask({
-                    ...draftTask,
-                    provider: event.target.value as ProviderKind,
-                    model: null,
-                    reasoning_effort: null,
-                    service_tier: null,
-                    context_window: null,
-                  })
-                }
-              >
-                {(
-                  [
-                    'codex',
-                    'claude',
-                    'copilot',
-                    'cursor',
-                    'openCode',
-                    'amp',
-                    'antigravity',
-                    'deepSeek',
-                    'devin',
-                    'droid',
-                    'fx',
-                    'goose',
-                    'grok',
-                    'kimi',
-                    'muse',
-                    'ohMyPi',
-                    'pi',
-                  ] as ProviderKind[]
-                ).map((provider) => (
-                  <option key={provider} value={provider}>
-                    {provider}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Workspace{' '}
-              <select
-                aria-label="Workspace"
-                value={draftTask.workspace?.kind ?? 'local'}
-                disabled={preparedDrafts.current.has(draftTask.id)}
-                onChange={(event) =>
-                  setDraftTask({
-                    ...draftTask,
-                    workspace:
-                      event.target.value === 'newWorktree'
-                        ? { kind: 'newWorktree' }
-                        : { kind: 'local' },
-                  })
-                }
-              >
-                <option value="local">Local</option>
-                <option value="newWorktree">New worktree</option>
-                {draftTask.workspace?.kind === 'worktree' && (
-                  <option value="worktree">{draftTask.workspace.name}</option>
-                )}
-              </select>
-            </label>
-            {draftTask.workspace?.kind === 'newWorktree' &&
-              connectedClient &&
-              projects.find((project) => project.id === draftTask.project_id) && (
-                <WorktreeBasePicker
-                  key={draftTask.id}
-                  client={connectedClient}
-                  projectPath={
-                    projects.find((project) => project.id === draftTask.project_id)!.path
-                  }
-                  value={draftTask.workspace.baseBranch ?? null}
-                  disabled={preparedDrafts.current.has(draftTask.id)}
-                  onChange={(baseBranch) =>
-                    setDraftTask((current) =>
-                      current?.id === draftTask.id && current.workspace?.kind === 'newWorktree'
-                        ? { ...current, workspace: { kind: 'newWorktree', baseBranch } }
-                        : current,
-                    )
-                  }
-                />
-              )}
-          </div>
+          <NewTaskOptions
+            draftTask={draftTask}
+            setDraftTask={setDraftTask}
+            connectedClient={connectedClient}
+            projectPath={projects.find((project) => project.id === draftTask.project_id)?.path}
+            disabled={preparedDrafts.current.has(draftTask.id)}
+          />
         )}
         {selectedTask && connectedClient && (
           <ModelOptions

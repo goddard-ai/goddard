@@ -251,6 +251,22 @@ export function createDesktopWorkspaceCatalogs(
     },
     connectRemoteTask,
     selection,
+    startRemoteDraft(hostId: string, identity: object, projectId: string) {
+      const project = remotes.state.hosts[hostId]?.catalog?.projects.find(
+        (row) => row.id === projectId,
+      )
+      if (!project || project.kind === 'friends' || !remotes.clientFor(hostId)) return false
+      const path = project.path
+      return selection.beginDraft(
+        hostId,
+        projectId,
+        () =>
+          remotes.identityFor(hostId) === identity &&
+          !!remotes.state.hosts[hostId]?.catalog?.projects.some(
+            (row) => row.id === projectId && row.path === path && row.kind !== 'friends',
+          ),
+      )
+    },
     async connectRemoteProject(hostId: string, projectId: string, path: string) {
       const identity = remotes.identityFor(hostId)
       if (!identity) throw new Error('The remote host is unavailable.')

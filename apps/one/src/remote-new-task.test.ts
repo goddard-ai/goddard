@@ -1,0 +1,186 @@
+import { expect, test } from 'bun:test'
+import type { WakuClient, AgentSession } from '@waku/client'
+import { proxy } from 'onyxia/valtio'
+import { createRemoteTaskSelection } from './remote-task-selection'
+import { startRemoteTask } from './remote-new-task'
+import { newTask } from './new-task'
+import { PromptDeliveryUncertainError } from './send-prompt'
+
+test('opening a project draft does not attach, save or send and host replacement releases it', () => {
+  const hosts = proxy({ valid: true })
+  const selection = createRemoteTaskSelection(
+    hosts,
+    async () => {
+      throw new Error('unexpected connection')
+    },
+    () => {
+      throw new Error('unexpected resolution')
+    },
+  )
+  try {
+    expect(selection.beginDraft('host', 'project', () => hosts.valid)).toBe(true)
+    const current = selection.captureDraft()
+    expect(current()).toBe(true)
+    expect(selection.state.sessionId).toBeNull()
+    expect(selection.state.draftProjectId).toBe('project')
+    hosts.valid = false
+    expect(current()).toBe(false)
+    expect(selection.state.hostId).toBeNull()
+    expect(selection.beginDraft('host', 'project', () => false)).toBe(false)
+  } finally {
+    selection.dispose()
+  }
+})
+function fixture(switchAt = '', loseAck = false, worktree = false) {
+  const calls: string[] = []
+  let saved: AgentSession | undefined
+  let current = true
+  let claimed = false
+  let prompt: { turnId: string; messageId: string; prompt: string } | undefined
+  const client = {
+    connected: true,
+    async request(command: any) {
+      calls.push(command.type)
+      if (switchAt === command.type) current = false
+      switch (command.type) {
+        case 'loadTaskState':
+          return {
+            type: 'taskState',
+            projects: [{ id: 'p', path: '/repo' }],
+            sessions: saved ? [saved] : [],
+          }
+        case 'saveTaskState':
+          saved = command.sessions[0]
+          return { type: 'taskStateSaved', sessions: [saved] }
+        case 'hydrateSession':
+          return { type: 'session', session: saved }
+        case 'attachSession':
+          return { type: 'sessionRuntime', runtimeId: 'runtime' }
+        case 'workspace':
+          if (command.operation.type === 'createWorktree') {
+            expect(command.operation).toMatchObject({ base_ref: 'topic', project_path: '/repo' })
+            return {
+              type: 'workspace',
+              result: { type: 'worktreeCreated', worktree: { path: '/linked', name: 'linked' } },
+            }
+          }
+          if (worktree) expect(command.operation.cwd).toBe('/linked')
+          return { type: 'workspace', result: { type: 'ack' } }
+        case 'promptWithConfiguration':
+          prompt = command
+          if (loseAck) throw new Error('offline')
+          return { type: 'ack' }
+        default:
+          throw new Error(command.type)
+      }
+    },
+  } as unknown as WakuClient
+  const task = newTask('p')
+  if (worktree) task.workspace = { kind: 'newWorktree', baseBranch: 'topic' }
+  return {
+    calls,
+    send: (path = '/repo') =>
+      startRemoteTask(
+        client,
+        () => current,
+        task,
+        path,
+        'hello',
+        [],
+        undefined,
+        () => {
+          claimed = true
+        },
+      ),
+    read: () => ({ claimed, saved, prompt }),
+  }
+}
+test('explicit send persists the first turn and reuses the identical task and message IDs', async () => {
+  const f = fixture()
+  await f.send()
+  const { claimed, saved, prompt } = f.read()
+  expect(claimed).toBe(true)
+  expect(prompt?.messageId).toBe(saved?.messages[0]?.id)
+  expect(prompt?.turnId).toBe(saved?.turns[0]?.id)
+  expect(prompt?.prompt).toBe('hello')
+  expect(f.calls.indexOf('saveTaskState')).toBeLessThan(f.calls.indexOf('promptWithConfiguration'))
+  await expect(f.send()).rejects.toThrow()
+  expect(f.calls.filter((c) => c === 'promptWithConfiguration')).toHaveLength(1)
+})
+test('stale checkout and navigation races block provider dispatch', async () => {
+  const moved = fixture()
+  await expect(moved.send('/elsewhere')).rejects.toThrow()
+  expect(moved.read().claimed).toBe(false)
+  for (const step of ['loadTaskState', 'saveTaskState', 'attachSession', 'workspace']) {
+    const f = fixture(step)
+    await expect(f.send()).rejects.toThrow()
+    expect(f.calls).not.toContain('promptWithConfiguration')
+  }
+})
+test('lost prompt acknowledgement remains uncertain and is not replayed', async () => {
+  const f = fixture('', true)
+  await expect(f.send()).rejects.toBeInstanceOf(PromptDeliveryUncertainError)
+  expect(f.calls.filter((c) => c === 'promptWithConfiguration')).toHaveLength(1)
+})
+
+test('a saved remote new-task draft restores to its project slot without creating a task', async () => {
+  const { remoteDraftStore } = await import('./remote-composer')
+  const { restoreProjectDraft, savedDraftKey, readSaved } = await import('./saved-drafts')
+  const calls: string[] = []
+  const store = remoteDraftStore({})
+  store.setClient({
+    request: async (command: { type: string }) => {
+      calls.push(command.type)
+      if (command.type === 'getSettings')
+        return { type: 'settings', settings: { composer_drafts_experiment_enabled: true } }
+      if (command.type === 'loadComposerDrafts') return { type: 'composerDrafts', drafts: {} }
+      return { type: 'ack' }
+    },
+  } as unknown as WakuClient)
+  await store.load()
+  const owner = JSON.stringify(['remote', 'host'])
+  const key = savedDraftKey(owner, 'project', 'new:project')
+  const saved = { id: 'parked', created_at: 123, draft: { text: 'unsent' } }
+  const records = new Map([[key, JSON.stringify([saved])]])
+  const storage = {
+    getItem: (k: string) => records.get(k) ?? null,
+    setItem: (k: string, v: string) => records.set(k, v),
+  } as unknown as Storage
+  const opened: (string | null)[] = []
+  const restored = await restoreProjectDraft(
+    storage,
+    store,
+    { key, slot: 'new:project', saved },
+    {
+      name: 'Project',
+      canStart: true,
+      sessions: [],
+      open: async (id) => {
+        opened.push(id)
+        return true
+      },
+    },
+    savedDraftKey(owner, 'project', 'task'),
+  )
+  expect(restored).toBe(true)
+  expect(opened).toEqual([null])
+  expect(store.drafts['new:project']?.draft.text).toBe('unsent')
+  expect(readSaved(storage, key)).toEqual([])
+  expect(calls).toEqual(['getSettings', 'loadComposerDrafts', 'applyComposerDraftChanges'])
+})
+
+test('remote worktree uses the chosen base and saves the resulting checkout before prompting', async () => {
+  const f = fixture('', false, true)
+  await f.send()
+  expect(f.read().saved?.workspace).toMatchObject({
+    kind: 'worktree',
+    path: '/linked',
+    baseBranch: 'topic',
+  })
+  expect(f.calls.filter((type) => type === 'saveTaskState')).toHaveLength(2)
+  expect(f.calls.at(-1)).toBe('promptWithConfiguration')
+  const stale = fixture('workspace', false, true)
+  await expect(stale.send()).rejects.toThrow()
+  expect(stale.calls.filter((type) => type === 'saveTaskState')).toHaveLength(1)
+  expect(stale.calls).not.toContain('promptWithConfiguration')
+})
