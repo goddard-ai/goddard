@@ -1,6 +1,7 @@
 import { css } from '../styled-system/css/index.mjs'
 
 export default {
+  wrapper: css({ position: 'relative', '&[data-open=true]': { zIndex: 10 } }),
   row: css({
     width: '100%',
     height: '26px',
@@ -31,4 +32,54 @@ export default {
   }),
   unpushed: css({ flexShrink: 0, color: 'var(--accent)' }),
   age: css({ flexShrink: 0, color: 'var(--text-tertiary)', fontSize: '11px' }),
+  card: css({
+    position: 'absolute',
+    top: '30px',
+    left: '8px',
+    right: '8px',
+    overflow: 'hidden',
+    borderRadius: '10px',
+    border: '1px solid var(--hairline)',
+    background: 'var(--raised)',
+    boxShadow: '0 8px 24px rgba(0, 0, 0, 0.22)',
+    color: 'var(--text)',
+    '&[data-above=true]': { top: 'auto', bottom: '30px' },
+  }),
+  cardSubject: css({
+    paddingX: '12px',
+    paddingTop: '8px',
+    paddingBottom: '6px',
+    fontSize: '12.5px',
+    lineHeight: '16px',
+    fontWeight: 500,
+  }),
+  cardBody: css({
+    paddingX: '12px',
+    paddingBottom: '8px',
+    maxHeight: '72px',
+    overflow: 'hidden',
+    whiteSpace: 'pre-wrap',
+    color: 'var(--text-secondary)',
+    fontSize: '12px',
+    lineHeight: '16px',
+  }),
+  cardMeta: css({
+    paddingX: '12px',
+    paddingY: '5px',
+    display: 'flex',
+    alignItems: 'center',
+    gap: '6px',
+    borderTop: '1px solid var(--hairline)',
+    color: 'var(--text-tertiary)',
+    fontSize: '11px',
+  }),
+  cardByline: css({
+    flex: 1,
+    minWidth: 0,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  }),
+  additions: css({ flexShrink: 0, color: 'var(--diff-add)' }),
+  deletions: css({ flexShrink: 0, color: 'var(--diff-remove)' }),
 }

@@ -1,5 +1,6 @@
 import type { CommitEntry } from '@waku/client'
 import { createButton } from 'onyxia/pandacss'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import styles from './git-history-row.style'
 
 export type CommitLane = 'head' | 'worktree' | 'baseHead' | 'firstBase' | 'base'
@@ -45,27 +46,111 @@ export function GitHistoryRow({
   selected?: boolean
   onOpen: () => void
 }) {
+  const [open, setOpen] = useState(false)
+  const [above, setAbove] = useState(false)
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const wrapper = useRef<HTMLDivElement>(null)
+  const card = useRef<HTMLDivElement>(null)
+  useEffect(
+    () => () => {
+      if (timer.current) clearTimeout(timer.current)
+    },
+    [],
+  )
+  useEffect(() => {
+    if (!open) return
+    const close = () => setOpen(false)
+    window.addEventListener('scroll', close, true)
+    window.addEventListener('resize', close)
+    return () => {
+      window.removeEventListener('scroll', close, true)
+      window.removeEventListener('resize', close)
+    }
+  }, [open])
+  useLayoutEffect(() => {
+    if (!open || !wrapper.current || !card.current) return
+    const bounds = wrapper.current.getBoundingClientRect()
+    const panel = wrapper.current.closest('aside')?.getBoundingClientRect()
+    const bottom = panel?.bottom ?? window.innerHeight
+    setAbove(bounds.bottom + 4 + card.current.getBoundingClientRect().height > bottom - 8)
+  }, [open])
+  const body = commit.body
+    .split('\n\n')
+    .map((paragraph) => paragraph.split('\n').join(' '))
+    .join('\n\n')
   return (
-    <Row type="button" aria-current={selected ? 'true' : undefined} onClick={onOpen}>
-      {lane && <Graph lane={lane} />}
-      <span className={styles.subject}>{commit.subject}</span>
-      {unpushed && (
-        <svg
-          className={styles.unpushed}
-          width="10"
-          height="10"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-label="Unpushed commit"
+    <div
+      className={styles.wrapper}
+      data-open={open ? 'true' : undefined}
+      ref={wrapper}
+      onPointerEnter={(event) => {
+        if (event.pointerType !== 'mouse') return
+        if (timer.current) clearTimeout(timer.current)
+        timer.current = setTimeout(() => {
+          timer.current = null
+          setOpen(true)
+        }, 350)
+      }}
+      onPointerLeave={() => {
+        if (timer.current) clearTimeout(timer.current)
+        timer.current = null
+        setOpen(false)
+      }}
+    >
+      <Row
+        type="button"
+        aria-current={selected ? 'true' : undefined}
+        onClick={() => {
+          if (timer.current) clearTimeout(timer.current)
+          timer.current = null
+          setOpen(false)
+          onOpen()
+        }}
+      >
+        {lane && <Graph lane={lane} />}
+        <span className={styles.subject}>{commit.subject}</span>
+        {unpushed && (
+          <svg
+            className={styles.unpushed}
+            width="10"
+            height="10"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-label="Unpushed commit"
+          >
+            <path d="M12 19V5M5 12l7-7 7 7" />
+          </svg>
+        )}
+        <span className={styles.age}>{age(commit.authored_at)}</span>
+      </Row>
+      {open && (
+        <div
+          ref={card}
+          className={styles.card}
+          data-above={above ? 'true' : undefined}
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={(event) => event.stopPropagation()}
         >
-          <path d="M12 19V5M5 12l7-7 7 7" />
-        </svg>
+          <div className={styles.cardSubject}>{commit.subject}</div>
+          {body && <div className={styles.cardBody}>{body}</div>}
+          <div className={styles.cardMeta}>
+            <span className={styles.cardByline}>
+              {commit.author ? `${commit.author} · ` : ''}
+              {age(commit.authored_at)}
+            </span>
+            {commit.additions + commit.deletions > 0 && (
+              <>
+                <span className={styles.additions}>+{commit.additions}</span>
+                <span className={styles.deletions}>-{commit.deletions}</span>
+              </>
+            )}
+          </div>
+        </div>
       )}
-      <span className={styles.age}>{age(commit.authored_at)}</span>
-    </Row>
+    </div>
   )
 }
