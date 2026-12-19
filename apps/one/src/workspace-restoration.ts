@@ -1,3 +1,4 @@
+import { withWorkspaceUse } from './workspace-use'
 import type { AgentSession, ResponsePayload, WakuClient } from '@waku/client'
 import { isProjectlessPath } from './projectless'
 
@@ -14,7 +15,11 @@ export function requireConnection(context: WorkspaceContext) {
 }
 
 /** The workspace belongs to the daemon host, which may have a different filesystem. */
-export async function restoreTaskWorkspace(
+export function restoreTaskWorkspace(...args: Parameters<typeof restore>) {
+  return withWorkspaceUse(args[1].id, () => restore(...args))
+}
+
+async function restore(
   context: WorkspaceContext,
   task: AgentSession,
   catalog: Extract<ResponsePayload, { type: 'taskState' }>,

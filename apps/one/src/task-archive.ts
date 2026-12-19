@@ -1,3 +1,4 @@
+import { withWorkspaceUse } from './workspace-use'
 import {
   requireConnection,
   restoreTaskWorkspace,
@@ -133,7 +134,11 @@ export async function archiveTask(context: ArchiveContext, selected: AgentSessio
   return saveArchive(context, task, Math.floor(Date.now() / 1000))
 }
 
-export async function undoTaskArchive(context: WorkspaceContext, receipt: AgentSession) {
+export function undoTaskArchive(context: WorkspaceContext, receipt: AgentSession) {
+  return withWorkspaceUse(receipt.id, () => restoreArchive(context, receipt))
+}
+
+async function restoreArchive(context: WorkspaceContext, receipt: AgentSession) {
   if (receipt.archived_at == null) throw new Error('Missing archive receipt.')
   const { task, catalog } = await freshTask(context, receipt)
   if (task.boss_managed || task.friend_peer_id || task.side_chat_of)

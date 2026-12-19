@@ -29,7 +29,7 @@ export function ArchiveDialog({
             <AlertDialog.Description className={styles.description}>
               {busy && 'A turn is still in progress. Archiving stops it. '}
               {files.length || commits.length
-                ? 'This checkout still has work in progress. Its files will stay on disk.'
+                ? 'This checkout still has work in progress. Archiving snapshots it before removing the worktree. Unarchiving restores it.'
                 : 'Unarchiving restores the task.'}
             </AlertDialog.Description>
           </div>

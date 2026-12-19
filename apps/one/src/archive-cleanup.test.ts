@@ -1,0 +1,194 @@
+import { expect, test } from 'bun:test'
+import type { AgentSession, WakuClient } from '@waku/client'
+import { cleanupArchivedWorkspace } from './archive-cleanup'
+import { withWorkspaceUse } from './workspace-use'
+
+function fixture(chat = false) {
+  const path = chat ? '/chats/2026-12-19/example' : '/linked'
+  const projectPath = chat ? path : '/repo'
+  const task = {
+    id: 'task',
+    project_id: 'p',
+    metadata_revision: 5,
+    archived_at: 123,
+    status: 'idle',
+    workspace: chat ? { kind: 'local' } : { kind: 'worktree', name: 'linked', path },
+  } as AgentSession
+  const state = {
+    checkpointFailed: false,
+    sessions: [task],
+    runtime: null as string | null,
+    verified: true,
+    held: false,
+    current: true,
+    main: false,
+    afterVerify: () => {},
+    onRemove: async () => {},
+    projectPath,
+  }
+  const calls: string[] = []
+  const client = {
+    connected: true,
+    request: async (command: any, id?: string) => {
+      if (command.type === 'loadTaskState')
+        return {
+          type: 'taskState',
+          projectlessRoot: '/chats',
+          projects: [{ id: 'p', path: state.projectPath }],
+          sessions: state.sessions,
+        }
+      if (command.type === 'attachSession') {
+        calls.push('runtime:' + id)
+        return { type: 'sessionRuntime', runtimeId: state.runtime }
+      }
+      const op = command.operation
+      calls.push(op.type)
+      function reply(result: unknown) {
+        return { type: 'workspace', result }
+      }
+      switch (op.type) {
+        case 'listWorktrees':
+          return reply({ type: 'repoWorktrees', entries: [{ path, isMain: state.main }] })
+        case 'captureRef':
+          expect(op.cwd).toBe(path)
+          expect(op.git_ref).toMatch(/^refs\/waku\/session-(task|second)-archive$/)
+          return reply({ type: 'ack' })
+        case 'hasRef':
+          state.afterVerify()
+          return reply({ type: 'bool', value: state.verified })
+        case 'removeWorktree':
+          expect(op).toEqual({ type: 'removeWorktree', path, force: true })
+          await state.onRemove()
+          return reply({ type: 'ack' })
+        case 'archiveProjectlessWorkspace':
+          expect(op.path).toBe(path)
+          return reply({ type: 'ack' })
+        default:
+          throw new Error(op.type)
+      }
+    },
+  } as unknown as WakuClient
+  const cleanup = () =>
+    cleanupArchivedWorkspace(client, task, {
+      projectPath,
+      current: () => state.current,
+      held: () => state.held,
+      checkpoint: async (id) => {
+        calls.push('checkpoint:' + id)
+        if (state.checkpointFailed) throw new Error('Checkpoint failed')
+      },
+    })
+  return { state, calls, task, cleanup }
+}
+
+test('all siblings must retire before capturing and verifying each archive ref', async () => {
+  const { state, calls, task, cleanup } = fixture()
+  state.sessions.push({ ...task, id: 'second', archived_at: null })
+  expect(await cleanup()).toBe(false)
+  expect(calls).toEqual([])
+  state.sessions[1] = { ...task, id: 'second' }
+  expect(await cleanup()).toBe(true)
+  expect(calls).toEqual([
+    'checkpoint:second',
+    'checkpoint:task',
+    'runtime:second',
+    'runtime:task',
+    'listWorktrees',
+    'captureRef',
+    'hasRef',
+    'captureRef',
+    'hasRef',
+    'runtime:second',
+    'runtime:task',
+    'removeWorktree',
+  ])
+})
+test('a missing snapshot blocks forced removal', async () => {
+  const { state, calls, cleanup } = fixture()
+  state.verified = false
+  await expect(cleanup()).rejects.toThrow('verify')
+  expect(calls).not.toContain('removeWorktree')
+})
+test('busy, queued, selected, attached, borrowed, adopted and primary checkouts are retained', async () => {
+  for (const reason of [
+    'busy',
+    'queued',
+    'held',
+    'attached',
+    'borrowed',
+    'adopted',
+    'main',
+    'revision',
+    'prompt',
+  ]) {
+    const { state, calls, task, cleanup } = fixture()
+    if (reason === 'busy') task.status = 'working'
+    if (reason === 'queued') task.queued_messages = [{} as never]
+    if (reason === 'held') state.held = true
+    if (reason === 'attached') state.runtime = 'runtime'
+    if (reason === 'borrowed' && task.workspace?.kind === 'worktree') task.workspace.borrowed = true
+    if (reason === 'adopted' && task.workspace?.kind === 'worktree')
+      task.workspace.adoptedBy = 'other'
+    if (reason === 'main') state.main = true
+    if (reason === 'revision') state.sessions = [{ ...task, metadata_revision: 6 }]
+    expect(await (reason === 'prompt' ? withWorkspaceUse(task.id, cleanup) : cleanup())).toBe(false)
+    expect(calls).not.toContain('captureRef')
+    expect(calls).not.toContain('removeWorktree')
+  }
+})
+test('an undo, fresh runtime, terminal, or disconnect after verification cancels removal', async () => {
+  for (const reason of ['undo', 'runtime', 'held', 'disconnect']) {
+    const { state, calls, task, cleanup } = fixture()
+    state.afterVerify = () => {
+      if (reason === 'undo') state.sessions = [{ ...task, archived_at: null }]
+      if (reason === 'runtime') state.runtime = 'new'
+      if (reason === 'held') state.held = true
+      if (reason === 'disconnect') state.current = false
+    }
+    expect(await cleanup()).toBe(false)
+    expect(calls).not.toContain('removeWorktree')
+  }
+})
+test('restore starting during final removal waits for the daemon acknowledgment', async () => {
+  const { state, calls, cleanup, task } = fixture()
+  let restore!: Promise<void>
+  state.onRemove = async () => {
+    restore = withWorkspaceUse(task.id, async () => {
+      calls.push('restore')
+    })
+    await Promise.resolve()
+    calls.push('ack')
+  }
+  await cleanup()
+  await restore
+  expect(calls.slice(-3)).toEqual(['removeWorktree', 'ack', 'restore'])
+})
+test('projectless zip requires every task retired and the original project path', async () => {
+  const { state, calls, cleanup, task } = fixture(true)
+  state.sessions.push({ ...task, id: 'second', archived_at: null })
+  expect(await cleanup()).toBe(false)
+  state.sessions.pop()
+  const original = state.projectPath
+  state.projectPath = '/chats/other'
+  expect(await cleanup()).toBe(false)
+  state.projectPath = original
+  expect(await cleanup()).toBe(true)
+  expect(calls.at(-1)).toBe('archiveProjectlessWorkspace')
+})
+
+test('a changed sibling revision keeps the checkout', async () => {
+  const { state, calls, cleanup, task } = fixture()
+  state.sessions.push({ ...task, id: 'second' })
+  state.afterVerify = () => {
+    state.sessions[1] = { ...state.sessions[1]!, metadata_revision: 12 }
+  }
+  expect(await cleanup()).toBe(false)
+  expect(calls).not.toContain('removeWorktree')
+})
+
+test('an ending checkpoint failure leaves the original workspace untouched', async () => {
+  const { state, calls, cleanup } = fixture()
+  state.checkpointFailed = true
+  await expect(cleanup()).rejects.toThrow('Checkpoint failed')
+  expect(calls).toEqual(['checkpoint:task'])
+})

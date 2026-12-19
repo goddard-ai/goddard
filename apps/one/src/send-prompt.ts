@@ -1,3 +1,4 @@
+import { withWorkspaceUse } from './workspace-use'
 import {
   promptConfigurationForSession,
   reconcileSavedSession,
@@ -19,7 +20,11 @@ export class PromptDeliveryUncertainError extends Error {
 }
 
 /** Start or attach the selected task's runtime and submit an ordinary text turn. */
-export async function sendPrompt(
+export function sendPrompt(...args: Parameters<typeof submitPrompt>) {
+  return withWorkspaceUse(args[1].id, () => submitPrompt(...args))
+}
+
+async function submitPrompt(
   client: WakuClient,
   selected: AgentSession,
   text: string,

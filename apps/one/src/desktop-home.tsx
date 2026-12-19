@@ -77,6 +77,7 @@ import {
 } from './sidebar-selection'
 import { ArchiveDialog } from './archive-dialog'
 import { archivableTask, undoTaskArchive } from './task-archive'
+import { useArchiveCleanup } from './use-archive-cleanup'
 import { useTaskArchive } from './use-task-archive'
 import { TaskToast } from './task-toast'
 import { createAttentionNavigation } from './attention-navigation'
@@ -1948,6 +1949,14 @@ export default function Home() {
     if (notify) showTaskToast(tasks.length, 'marked as unread')
   }
 
+  const queueArchiveCleanup = useArchiveCleanup(
+    connectedClient,
+    taskState,
+    selectedTaskId,
+    terminals,
+    checkpoints.ensure,
+    setWorkspaceError,
+  )
   const archive = useTaskArchive(
     connectedClient,
     sidebarClientId.current,
@@ -1955,6 +1964,7 @@ export default function Home() {
     (saved, undo) => {
       refreshWorkspace.current?.()
       if (!saved.length) return
+      queueArchiveCleanup(saved, undo)
       const changed = new Map(saved.map((task) => [task.id, task]))
       setTaskState((state) =>
         state
