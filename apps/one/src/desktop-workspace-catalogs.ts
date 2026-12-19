@@ -37,6 +37,7 @@ export function createDesktopWorkspaceCatalogs(
   return {
     routing,
     hosts: remotes.state.hosts,
+    identityFor: remotes.identityFor,
     dispose: unsubscribe,
   }
 }

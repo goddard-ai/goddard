@@ -22,6 +22,7 @@ type View = {
 }
 type Entry = {
   host: RemoteHost
+  identity: object
   generation: number
   link?: Link
   unsubscribe?: () => void
@@ -162,6 +163,7 @@ export function createRemoteDaemons(
         if (existing) fence(host.id, existing)
         entries.set(host.id, {
           host: saved,
+          identity: {},
           generation: (existing?.generation ?? 0) + 1,
           refreshing: false,
           pending: false,
@@ -341,6 +343,7 @@ export function createRemoteDaemons(
     },
     connect,
     clientFor: (id: string) => entries.get(id)?.link?.client ?? null,
+    identityFor: (id: string) => entries.get(id)?.identity ?? null,
     stop,
   }
 }
