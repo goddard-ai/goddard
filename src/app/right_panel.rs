@@ -7193,6 +7193,10 @@ impl Waku {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.git_commit_overview_visible() {
+            self.close_git_commit_overview(window, cx);
+            return;
+        }
         // The floating terminal card is the lightest layer over the
         // column. ⌘W with a pane focused closes that pane's shell —
         // asking first while a command runs, like the standalone page;

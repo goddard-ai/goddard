@@ -6632,7 +6632,11 @@ impl Waku {
             .into_any_element()
     }
 
-    fn close_git_commit_overview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_git_commit_overview(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.dismiss_git_panel_modal(cx);
         if (self.git_panel_visible || self.git_tab_visible())
             && self

@@ -10876,7 +10876,10 @@ mod live_employee_approvals {
         let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
         let (view, vcx) = test_app(cx, supervisor);
         update_app(vcx, &view, |waku, window, cx| {
-            cx.bind_keys([gpui::KeyBinding::new("secondary-alt-g", ToggleGitPanel, None)]);
+            cx.bind_keys([
+                gpui::KeyBinding::new("secondary-alt-g", ToggleGitPanel, None),
+                gpui::KeyBinding::new("secondary-w", crate::CloseWindow, None),
+            ]);
             waku_ui::input::init(cx);
             super::super::git_panel::init(cx);
             cx.set_reduce_motion(true);
@@ -10988,6 +10991,22 @@ mod live_employee_approvals {
         vcx.simulate_keystrokes("escape");
         vcx.update(|window, cx| window.simulate_next_frame(cx));
         assert!(vcx.debug_bounds("git-panel-commit-0").is_some());
+
+        click(vcx, "git-panel-commit-0");
+        update_app(vcx, &view, |waku, window, cx| {
+            assert_eq!(waku.main_screen(false), MainScreen::GitCommitOverview);
+            window.focus(&waku.git_tab_focus(cx), cx);
+        });
+        vcx.simulate_keystrokes("secondary-w");
+        vcx.run_until_parked();
+        update_app(vcx, &view, |waku, window, cx| {
+            assert_eq!(waku.main_screen(false), MainScreen::Session);
+            assert!(waku.right_panel_visible);
+            assert!(waku.git_tab_focus(cx).is_focused(window));
+        });
+        vcx.simulate_keystrokes("secondary-w");
+        vcx.run_until_parked();
+        read_app(vcx, &view, |waku| assert!(!waku.right_panel_visible));
     }
 
     // Deliver late snapshots explicitly so the ordering is deterministic.
