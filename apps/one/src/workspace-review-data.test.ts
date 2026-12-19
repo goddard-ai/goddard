@@ -3,10 +3,40 @@ import type { AgentSession, WakuClient } from '@waku/client'
 import {
   latestReviewTurn,
   readLatestReviewTurn,
+  readCommitReview,
   readWorkspaceReview,
   sameReviewSource,
   splitReviewPatch,
 } from './workspace-review-data'
+
+test('loads a pinned commit diff from its checkout and rejects other review responses', async () => {
+  const calls: unknown[] = []
+  const client = {
+    request: async (request: unknown) => {
+      calls.push(request)
+      return {
+        type: 'workspace',
+        result: {
+          type: 'reviewDiff',
+          data: { source: 'commit', numstat: '', patch: 'patch', completeContext: true },
+        },
+      }
+    },
+  } as unknown as WakuClient
+  expect((await readCommitReview(client, '/repo', 'abc123')).patch).toBe('patch')
+  expect(calls).toEqual([
+    { type: 'workspace', operation: { type: 'commitDiff', cwd: '/repo', sha: 'abc123' } },
+  ])
+  const wrong = {
+    request: async () => ({
+      type: 'workspace',
+      result: { type: 'reviewDiff', data: { source: 'staged' } },
+    }),
+  } as unknown as WakuClient
+  await expect(readCommitReview(wrong, '/repo', 'abc123')).rejects.toThrow(
+    'Could not load commit diff.',
+  )
+})
 
 test('last-turn review uses the latest ready checkpoint from hydrated task details', async () => {
   const task = {

@@ -93,6 +93,24 @@ export async function readWorkspaceReview(
   return response.result.data
 }
 
+export async function readCommitReview(
+  client: WakuClient,
+  cwd: string,
+  sha: string,
+): Promise<ReviewDiffData> {
+  const response = await client.request({
+    type: 'workspace',
+    operation: { type: 'commitDiff', cwd, sha },
+  })
+  if (
+    response.type !== 'workspace' ||
+    response.result.type !== 'reviewDiff' ||
+    response.result.data.source !== 'commit'
+  )
+    throw new Error('Could not load commit diff.')
+  return response.result.data
+}
+
 /** Split only at Git file headers, retaining each section verbatim for raw fallback. */
 export async function splitReviewPatch(
   patch: string,

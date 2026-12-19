@@ -1,6 +1,6 @@
 import type { WakuClient } from '@waku/client'
 import { useEffect, useState } from 'react'
-import { GitFileDiff } from './git-file-diff'
+import { ReviewFiles } from './review-files'
 import {
   readWorkspaceReview,
   readLatestReviewTurn,
@@ -31,7 +31,6 @@ export function WorkspaceReview({
     files: ReviewFile[]
     completeContext: boolean
   } | null>(null)
-  const [selected, setSelected] = useState(0)
   const [error, setError] = useState<string | null>(null)
   const [lastTurn, setLastTurn] = useState<LastTurnReviewSource | null>(null)
   const [turnError, setTurnError] = useState<string | null>(null)
@@ -63,7 +62,6 @@ export function WorkspaceReview({
         const files = await splitReviewPatch(response.patch, () => active)
         if (active && files) {
           setData({ source, files, completeContext: response.completeContext })
-          setSelected(0)
         }
       } catch (cause) {
         if (active)
@@ -75,7 +73,6 @@ export function WorkspaceReview({
     }
   }, [client, cwd, source, revision])
   const current = data && sameReviewSource(data.source, source) ? data : null
-  const file = current?.files[selected]
   const pinned = typeof source !== 'string' && (!lastTurn || !sameReviewSource(source, lastTurn))
   const sourceValue = typeof source === 'string' ? source : pinned ? 'pinnedTurn' : 'lastTurn'
   return (
@@ -123,29 +120,7 @@ export function WorkspaceReview({
       {current && !current.completeContext && (
         <p className={styles.notice}>Some unchanged context is unavailable.</p>
       )}
-      {current && !current.files.length && <p>No changes.</p>}
-      {current && current.files.length > 0 && (
-        <div className={styles.files} aria-label="Changed files">
-          {current.files.map((item, index) => (
-            <button
-              key={index}
-              type="button"
-              className={styles.row}
-              aria-current={selected === index ? 'true' : undefined}
-              onClick={() => setSelected(index)}
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>
-      )}
-      {file && (
-        <GitFileDiff
-          key={`${JSON.stringify(source)}:${selected}`}
-          path={file.label}
-          patch={file.patch}
-        />
-      )}
+      {current && <ReviewFiles key={JSON.stringify(source)} files={current.files} />}
     </section>
   )
 }
