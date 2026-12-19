@@ -1,0 +1,1 @@
+- In the One desktop preview, Find stays open when switching files and Replace advances to the next match.

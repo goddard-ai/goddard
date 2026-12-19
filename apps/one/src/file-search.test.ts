@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import {
   fileMatches,
+  fileMatchAtOrAfter,
   replaceFileMatches,
   scanFileMatches,
   replaceAllFileMatches,
@@ -88,4 +89,17 @@ test('large replacement is discarded when its owner changes or output is too lar
       10,
     ),
   ).rejects.toThrow('too large')
+})
+
+test('find navigation anchors at or after the caret and wraps', () => {
+  const matches = [
+    { start: 1, end: 3 },
+    { start: 8, end: 10 },
+    { start: 14, end: 16 },
+  ]
+  expect(fileMatchAtOrAfter(matches, 0)).toBe(0)
+  expect(fileMatchAtOrAfter(matches, 8)).toBe(1)
+  expect(fileMatchAtOrAfter(matches, 9)).toBe(2)
+  expect(fileMatchAtOrAfter(matches, 17)).toBe(0)
+  expect(fileMatchAtOrAfter([], 1)).toBe(0)
 })

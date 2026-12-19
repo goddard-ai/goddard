@@ -9,6 +9,7 @@ import {
 } from 'react'
 import {
   scanFileMatches,
+  fileMatchAtOrAfter,
   replaceFileMatches,
   replaceAllFileMatches,
   type FileMatch,
@@ -23,6 +24,7 @@ import styles from './file-find.style'
 const Button = createButton(styles.button)
 
 type Scan = {
+  target: string
   text: string
   query: string
   matchCase: boolean
@@ -35,6 +37,8 @@ type Scan = {
 
 export function FileFind({
   text,
+  targetKey,
+  ready,
   editable,
   field,
   seed,
@@ -45,6 +49,8 @@ export function FileFind({
   close,
 }: {
   text: string
+  targetKey: string
+  ready: boolean
   editable: boolean
   field: RefObject<HTMLTextAreaElement | null>
   seed: string
@@ -55,6 +61,7 @@ export function FileFind({
   close: () => void
 }) {
   const input = useRef<HTMLInputElement>(null)
+  const bar = useRef<HTMLDivElement>(null)
   const [query, setQuery] = useState(seed)
   const [replacement, setReplacement] = useState('')
   const [replacing, setReplacing] = useState(false)
@@ -78,7 +85,22 @@ export function FileFind({
   const [wholeWord, setWholeWord] = useState(false)
   const [useRegex, setUseRegex] = useState(false)
   const regexTail = useRef<Promise<void>>(Promise.resolve())
+  const previousScan = useRef<Scan | null>(null)
+  const selectedStart = useRef(0)
+  const revealScan = useRef<Scan | null>(null)
+  const replaceAnchor = useRef<{
+    target: string
+    text: string
+    offset: number
+  } | null>(null)
+  useLayoutEffect(() => {
+    operation.current++
+    replaceAnchor.current = null
+    setReplacing(false)
+    setReplaceError(null)
+  }, [targetKey])
   const [scan, setScan] = useState<Scan>({
+    target: '',
     text: '',
     query: '',
     matchCase: false,
@@ -90,6 +112,8 @@ export function FileFind({
   })
   const [index, setIndex] = useState(0)
   const valid =
+    ready &&
+    scan.target === targetKey &&
     scan.text === text &&
     scan.query === query &&
     scan.matchCase === matchCase &&
@@ -110,6 +134,7 @@ export function FileFind({
     if (replaceRequest && editable) setReplaceOpen(true)
   }, [replaceRequest])
   useEffect(() => {
+    if (!ready) return
     let active = true
     const timer = setTimeout(() => {
       const input = { text, query, matchCase, wholeWord }
@@ -132,7 +157,29 @@ export function FileFind({
       void work
         .then((result) => {
           if (!active || !result) return
-          setScan({
+          const previous = previousScan.current
+          const targetChanged =
+            previous !== null && previous.target !== targetKey
+          const queryChanged =
+            !previous ||
+            previous.query !== query ||
+            previous.matchCase !== matchCase ||
+            previous.wholeWord !== wholeWord ||
+            previous.regex !== useRegex
+          const replacement = replaceAnchor.current
+          const afterReplacement =
+            replacement?.target === targetKey && replacement.text === text
+          replaceAnchor.current = null
+          const anchor = targetChanged
+            ? 0
+            : afterReplacement
+              ? replacement.offset
+              : queryChanged
+                ? (field.current?.selectionStart ?? 0)
+                : selectedStart.current
+          const nextIndex = fileMatchAtOrAfter(result.matches, anchor)
+          const next: Scan = {
+            target: targetKey,
             text,
             query,
             matchCase,
@@ -140,14 +187,18 @@ export function FileFind({
             regex: useRegex,
             error: null,
             ...result,
-          })
-          setIndex((current) =>
-            Math.min(current, Math.max(0, result.matches.length - 1)),
-          )
+          }
+          previousScan.current = next
+          selectedStart.current = result.matches[nextIndex]?.start ?? 0
+          revealScan.current =
+            !targetChanged && (queryChanged || afterReplacement) ? next : null
+          setScan(next)
+          setIndex(nextIndex)
         })
         .catch((cause) => {
           if (!active) return
           setScan({
+            target: targetKey,
             text,
             query,
             matchCase,
@@ -166,7 +217,7 @@ export function FileFind({
       active = false
       clearTimeout(timer)
     }
-  }, [text, query, matchCase, wholeWord, useRegex])
+  }, [targetKey, ready, text, query, matchCase, wholeWord, useRegex])
 
   function reveal(match: FileMatch | undefined) {
     if (!match) return
@@ -183,10 +234,18 @@ export function FileFind({
       (Math.min(index, matches.length - 1) + step + matches.length) %
       matches.length
     setIndex(next)
+    selectedStart.current = matches[next]?.start ?? 0
     reveal(matches[next])
   }
   useEffect(() => {
-    if (valid && document.activeElement === input.current) reveal(selected)
+    if (valid && revealScan.current === scan) {
+      revealScan.current = null
+      if (
+        document.activeElement &&
+        bar.current?.contains(document.activeElement)
+      )
+        reveal(selected)
+    }
   }, [scan])
   useEffect(() => {
     const navigate = (raw: Event) => {
@@ -221,7 +280,17 @@ export function FileFind({
       void replaceRegex(selected)
       return
     }
-    edit(replaceFileMatches(text, [selected], replacement))
+    const next = replaceFileMatches(text, [selected], replacement)
+    if (next === text) {
+      move(1)
+      return
+    }
+    replaceAnchor.current = {
+      target: targetKey,
+      text: next,
+      offset: selected.start + replacement.length,
+    }
+    edit(next)
   }
   async function replaceRegex(only?: FileMatch) {
     const request = ++operation.current
@@ -243,8 +312,21 @@ export function FileFind({
         ...(only ? { only } : {}),
       })
       if (current() && result.count) {
+        if (result.text === text) {
+          if (only) move(1)
+          return
+        }
+        if (only) {
+          const inserted =
+            result.text.length - (text.length - (only.end - only.start))
+          replaceAnchor.current = {
+            target: targetKey,
+            text: result.text,
+            offset: only.start + inserted,
+          }
+        }
         edit(result.text)
-        setIndex(0)
+        if (!only) setIndex(0)
       }
     } catch (cause) {
       if (current())
@@ -312,6 +394,7 @@ export function FileFind({
               : `${Math.min(index, matches.length - 1) + 1} of ${matches.length}${scan.limited ? '+' : ''}`)
   return (
     <div
+      ref={bar}
       className={styles.bar}
       role="search"
       aria-label="Find in file"

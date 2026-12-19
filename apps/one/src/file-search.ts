@@ -142,3 +142,19 @@ export async function replaceAllFileMatches(
   chunks.push(batch.join(''), tail)
   return { text: chunks.join(''), count }
 }
+
+/** Select the first match at or after an editor offset, wrapping at the end. */
+export function fileMatchAtOrAfter(
+  matches: readonly FileMatch[],
+  offset: number,
+) {
+  if (!matches.length) return 0
+  let low = 0
+  let high = matches.length
+  while (low < high) {
+    const middle = (low + high) >>> 1
+    if (matches[middle]!.start < offset) low = middle + 1
+    else high = middle
+  }
+  return low === matches.length ? 0 : low
+}

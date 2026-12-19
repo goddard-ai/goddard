@@ -1,7 +1,7 @@
 import { registerSavePreview } from './palette-save'
 import type { WakuClient } from '@waku/client'
 import { TextArea } from 'one/ui'
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createGitFileEditor } from './git-file-editor-store'
 import type { GitFileTarget } from './git-file-content'
 import { filePositionOffset } from './file-position'
@@ -107,6 +107,14 @@ export function GitFilePreview({
   const [findSeed, setFindSeed] = useState('')
   const [findFocus, setFindFocus] = useState(0)
   const [replaceRequest, setReplaceRequest] = useState(0)
+  const findOwnerKey = JSON.stringify([daemon, cwd, taskId, !!privateTask])
+  const previousFindOwner = useRef(findOwnerKey)
+  useLayoutEffect(() => {
+    if (previousFindOwner.current !== findOwnerKey) {
+      previousFindOwner.current = findOwnerKey
+      setFindOpen(false)
+    }
+  }, [findOwnerKey])
   const [annotationError, setAnnotationError] = useState<string | null>(null)
   const [panelWidth, setPanelWidth] = useState(0)
   useEffect(() => {
@@ -225,11 +233,12 @@ export function GitFilePreview({
               Close
             </button>
           </header>
-          {findOpen && state.base !== null && (
+          {findOpen && (
             <FileFind
-              key={key}
               text={state.text}
-              editable={target.source === 'worktree'}
+              targetKey={JSON.stringify([findOwnerKey, key])}
+              ready={state.base !== null}
+              editable={target.source === 'worktree' && state.base !== null}
               field={input}
               seed={findSeed}
               focusRequest={findFocus}

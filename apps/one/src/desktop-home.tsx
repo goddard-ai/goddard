@@ -4725,7 +4725,12 @@ function DesktopWorkspace() {
         remoteFileRequest?.standalone && remoteFileRequest.current() && (
         <aside aria-label="Files" className={gitPanelStyles.panel}>
           <GitFilePreview
-            key={remoteFileRequest.id}
+            key={JSON.stringify([
+              remoteFinderEditorOwner(remoteFileRequest.identity),
+              remoteFileRequest.sessionId,
+              remoteFileRequest.cwd,
+              remoteFileRequest.privateTask,
+            ])}
             client={remoteFileRequest.client}
             cwd={remoteFileRequest.cwd}
             daemon={remoteFinderEditorOwner(remoteFileRequest.identity)}
