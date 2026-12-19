@@ -1,5 +1,6 @@
 use super::boss::QueuedCardPhase;
 use super::right_panel::{DiffRowStyle, render_diff_code_row};
+use super::transcript_window::TranscriptJump;
 use super::*;
 use crate::ui::ActivationExt;
 use base64::Engine as _;
@@ -408,16 +409,21 @@ impl Waku {
                 self.pin_transcript_to_tail();
             }
         }
-        let scroll_to_bottom_visible = should_show_scroll_to_bottom(
-            self.transcript_is_scrolled.get(),
-            self.transcript_anchor_following.get(),
-            transcript_scrollable,
-            viewport_bottom,
-            tail_bottom,
-            end_space,
-            scroll_top,
-            scroll_max,
-        );
+        let has_more_after = self
+            .transcript_session_id()
+            .and_then(|id| self.transcript_views.get(&id))
+            .is_some_and(|view| view.has_more_after);
+        let scroll_to_bottom_visible = has_more_after
+            || should_show_scroll_to_bottom(
+                self.transcript_is_scrolled.get(),
+                self.transcript_anchor_following.get(),
+                transcript_scrollable,
+                viewport_bottom,
+                tail_bottom,
+                end_space,
+                scroll_top,
+                scroll_max,
+            );
         const NAVIGATION_RAIL_ENABLED: bool = true;
         let navigation_rail_fits = navigation_rail_fits_width(chat_viewport_width);
         let navigation_rail = NAVIGATION_RAIL_ENABLED.then(|| {
@@ -432,11 +438,7 @@ impl Waku {
                 chat_viewport_width,
             );
             let scroll_top_row = transcript_rows.logical_scroll_top().item_ix;
-            let at_full_tail = !self.transcript_is_scrolled.get()
-                && self
-                    .transcript_session_id()
-                    .and_then(|id| self.transcript_views.get(&id))
-                    .is_none_or(|view| !view.has_more_after);
+            let at_full_tail = !self.transcript_is_scrolled.get() && !has_more_after;
             let active_turn = self
                 .active_navigation_turn(scroll_top_row, at_full_tail)
                 .map(|index| navigation_turns[index].message_id);
@@ -483,6 +485,7 @@ impl Waku {
                 .child(
                     div()
                         .id("transcript-scroll-to-bottom")
+                        .debug_selector(|| "transcript-scroll-to-bottom".into())
                         .track_focus(&focus)
                         .tab_index(0)
                         .size(px(32.0))
@@ -1048,6 +1051,16 @@ impl Waku {
     }
 
     fn scroll_transcript_to_bottom(&mut self, cx: &mut Context<Self>) {
+        if let Some(session_id) = self.transcript_session_id()
+            && let Some(view) = self.transcript_views.get_mut(&session_id)
+        {
+            if view.has_more_after {
+                self.load_transcript_jump(TranscriptJump::End, cx);
+                return;
+            }
+            view.navigation_request = None;
+        }
+        self.transcript_landing = None;
         self.sync_transcript_rows();
         self.pin_transcript_to_tail();
         cx.notify();
@@ -1643,7 +1656,7 @@ impl Waku {
             );
             cx.notify();
         } else {
-            self.load_navigation_turn(message_id, cx);
+            self.load_transcript_jump(TranscriptJump::Turn(message_id), cx);
         }
     }
 

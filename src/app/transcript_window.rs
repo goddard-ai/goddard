@@ -29,6 +29,12 @@ pub(super) enum WindowMerge {
     After,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum TranscriptJump {
+    Turn(Uuid),
+    End,
+}
+
 /// One payload field's lazy state — the descriptor the window carried plus
 /// any bytes a range read already fetched.
 #[derive(Clone, Debug)]
@@ -134,6 +140,33 @@ pub(super) fn materialize_session(
     }
     session.detail_loaded = true;
     view
+}
+
+fn replace_transcript_window(
+    session: &mut AgentSession,
+    window: &TranscriptWindow,
+) -> Option<TranscriptViewState> {
+    let generation = window
+        .session_header
+        .as_ref()
+        .map_or(session.history_generation, |header| {
+            header.history_generation
+        });
+    if generation < session.history_generation {
+        return None;
+    }
+    let follow_ups = std::mem::take(&mut session.queued_messages);
+    session.turns.clear();
+    let same_history = generation == session.history_generation;
+    if !same_history {
+        session.history_generation = generation;
+        session.runtime_event_cursor = None;
+    }
+    let view = materialize_session(session, window);
+    if same_history {
+        super::runtime::carry_local_follow_ups(follow_ups, session);
+    }
+    Some(view)
 }
 
 /// Merge a `Before`/`After` page into the materialized slice. Pages carry
@@ -757,17 +790,27 @@ impl Waku {
         .detach();
     }
 
-    /// A rail target outside the slice is an entry reveal, never a reason to
-    /// hydrate every intervening transcript page. Only the latest click wins.
-    pub(super) fn load_navigation_turn(&mut self, message_id: Uuid, cx: &mut Context<Self>) {
+    /// Jump directly to an unloaded destination. Only the latest jump wins.
+    pub(super) fn load_transcript_jump(&mut self, jump: TranscriptJump, cx: &mut Context<Self>) {
+        use super::transcript_preload::read_latest_window;
+        use waku_protocol::transcript::{TranscriptWindowRequest, TranscriptWindowTarget};
+
         let Some(session_id) = self.transcript_session_id() else {
             return;
         };
+        let failure_message = match jump {
+            TranscriptJump::Turn(_) => tr!("transcript.navigation_load_failed"),
+            TranscriptJump::End => tr!("transcript.jump_to_end_failed"),
+        };
         let Some(daemon) = self.daemon_for_session(session_id) else {
+            self.show_toast(failure_message);
+            cx.notify();
             return;
         };
         let client = daemon.client();
         if !client.transcript_windows_available() {
+            self.show_toast(failure_message);
+            cx.notify();
             return;
         }
         let Some(view) = self.transcript_views.get_mut(&session_id) else {
@@ -775,26 +818,29 @@ impl Waku {
         };
         let request = Uuid::new_v4();
         view.navigation_request = Some(request);
+        let navigation_generation = self.navigation_rail_reset_generation.get();
         cx.spawn(async move |waku, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    client.read_transcript_window(
-                        waku_protocol::transcript::TranscriptWindowRequest {
-                            session_id,
-                            target: waku_protocol::transcript::TranscriptWindowTarget::Around {
-                                entry_id: message_id,
-                            },
-                            max_entries: None,
-                            max_bytes: None,
-                            known_revision: None,
-                            defer_navigation: false,
-                        },
-                    )
+                    match jump {
+                        TranscriptJump::Turn(entry_id) => {
+                            client.read_transcript_window(TranscriptWindowRequest {
+                                session_id,
+                                target: TranscriptWindowTarget::Around { entry_id },
+                                max_entries: None,
+                                max_bytes: None,
+                                known_revision: None,
+                                defer_navigation: false,
+                            })
+                        }
+                        TranscriptJump::End => read_latest_window(&client, session_id, None),
+                    }
                 })
                 .await;
             let _ = waku.update(cx, |waku, cx| {
-                let visible = waku.transcript_session_id() == Some(session_id);
+                let visible = waku.transcript_session_id() == Some(session_id)
+                    && waku.navigation_rail_reset_generation.get() == navigation_generation;
                 let Some(view) = waku.transcript_views.get_mut(&session_id) else {
                     return;
                 };
@@ -807,17 +853,20 @@ impl Waku {
                 }
                 let window = match result {
                     Ok(window)
-                        if !window.invalid_cursor
+                        if window.session_id == session_id
+                            && !window.invalid_cursor
                             && window.revision >= view.revision
-                            && window
-                                .entries
-                                .iter()
-                                .any(|entry| entry.entry_id() == message_id) =>
+                            && match jump {
+                                TranscriptJump::Turn(id) => {
+                                    window.entries.iter().any(|entry| entry.entry_id() == id)
+                                }
+                                TranscriptJump::End => !window.has_more_after,
+                            } =>
                     {
                         window
                     }
                     _ => {
-                        waku.show_toast(tr!("transcript.navigation_load_failed"));
+                        waku.show_toast(failure_message);
                         cx.notify();
                         return;
                     }
@@ -825,17 +874,23 @@ impl Waku {
                 let Some(session) = waku.state.session_mut(session_id) else {
                     return;
                 };
-                let follow_ups = std::mem::take(&mut session.queued_messages);
-                let view = materialize_session(session, &window);
-                super::runtime::carry_local_follow_ups(follow_ups, session);
+                let Some(view) = replace_transcript_window(session, &window) else {
+                    waku.show_toast(failure_message);
+                    cx.notify();
+                    return;
+                };
                 waku.transcript_views.insert(session_id, view);
                 waku.transcript_navigation_turns_fingerprint.set(None);
-                waku.sync_transcript_rows();
                 // Replacing a window can preserve its row count while changing
                 // every row. Discard those old measurements before revealing.
-                let count = waku.transcript_row_kinds.borrow().len();
-                waku.reset_transcript_rows(count);
-                waku.scroll_to_navigation_turn(message_id, cx);
+                waku.reset_transcript_rows(waku.transcript_row_count());
+                match jump {
+                    TranscriptJump::Turn(id) => waku.scroll_to_navigation_turn(id, cx),
+                    TranscriptJump::End => {
+                        waku.transcript_landing = None;
+                        waku.pin_transcript_to_tail();
+                    }
+                }
                 cx.notify();
             });
         })
@@ -983,7 +1038,7 @@ impl Waku {
             ),
             WindowMerge::After => (view.next, &mut view.loading_after, &mut view.after_error),
         };
-        let Some(cursor) = cursor.filter(|_| !*loading) else {
+        let Some(cursor) = cursor.filter(|_| !*loading && view.navigation_request.is_none()) else {
             return;
         };
         *loading = true;
@@ -1056,6 +1111,10 @@ impl Waku {
                     return;
                 }
                 *loading = false;
+                // A direct jump owns the next landing while its read is in flight.
+                if view.navigation_request.is_some() {
+                    return;
+                }
                 let (window, landing) = match result {
                     Ok(result) if result.0.revision >= view.revision => result,
                     Ok(_) => {
@@ -1072,27 +1131,10 @@ impl Waku {
                     let Some(session) = waku.state.session_mut(session_id) else {
                         return;
                     };
-                    let generation = window
-                        .session_header
-                        .as_ref()
-                        .map_or(session.history_generation, |header| {
-                            header.history_generation
-                        });
-                    if generation < session.history_generation {
+                    let Some(recovered) = replace_transcript_window(session, &window) else {
                         cx.notify();
                         return;
-                    }
-                    let follow_ups = std::mem::take(&mut session.queued_messages);
-                    session.turns.clear();
-                    let same_history = generation == session.history_generation;
-                    if !same_history {
-                        session.history_generation = generation;
-                        session.runtime_event_cursor = None;
-                    }
-                    let recovered = materialize_session(session, &window);
-                    if same_history {
-                        super::runtime::carry_local_follow_ups(follow_ups, session);
-                    }
+                    };
                     waku.transcript_views.insert(session_id, recovered);
                     waku.transcript_navigation_turns_fingerprint.set(None);
                     if waku.transcript_session_id() == Some(session_id) {

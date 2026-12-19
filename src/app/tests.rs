@@ -9749,6 +9749,139 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
+    fn jump_to_end_requests_latest_from_a_partial_transcript(cx: &mut gpui::TestAppContext) {
+        use waku_protocol::transcript::{TranscriptWindow, TranscriptWindowTarget};
+
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.clone());
+        let mut session = AgentSession::new(project.id, ProviderKind::Codex);
+        session.begin_turn("Earlier prompt");
+        session.finish_active_turn(TurnStatus::Completed);
+        session.begin_turn("Latest prompt");
+        session.finish_active_turn(TurnStatus::Completed);
+        let session_id = session.id;
+        let earlier_id = session.messages[0].id;
+        let latest_id = session.messages[1].id;
+        let header = session.list_projection();
+        let window = |message_index: usize, seq: i64, has_more_after: bool| -> TranscriptWindow {
+            let message = &session.messages[message_index];
+            serde_json::from_value(serde_json::json!({
+                "sessionId": session_id,
+                "revision": 1,
+                "sessionHeader": header,
+                "messageBase": seq,
+                "messageCount": 1001,
+                "entryCount": 1001,
+                "hasMoreBefore": seq > 0,
+                "hasMoreAfter": has_more_after,
+                "entries": [{
+                    "seq": seq,
+                    "turnId": message.turn_id,
+                    "afterMessage": seq,
+                    "revision": 1,
+                    "data": {"kind": "message", "message": message, "payloads": []}
+                }],
+                "turns": [&session.turns[message_index]],
+            }))
+            .unwrap()
+        };
+        let earlier = window(0, 0, true);
+        let latest = window(1, 1000, false);
+        let daemon = FakeDaemon::start_with_capabilities(
+            dir,
+            project,
+            vec![session],
+            boss_state(None, Vec::new()),
+            true,
+            true,
+        );
+        let fail_latest = AtomicBool::new(true);
+        *daemon.response_hook.lock() = Some(Arc::new(move |_, command| {
+            if matches!(command, Command::AttachSession) {
+                return Some(ResponseOutcome::Ok {
+                    payload: ResponsePayload::SessionRuntime {
+                        runtime_id: None,
+                        supports_steer: false,
+                        supports_user_input_actions: false,
+                    },
+                });
+            }
+            let Command::ReadTranscriptWindow { request } = command else {
+                return None;
+            };
+            let window = match request.target {
+                TranscriptWindowTarget::Around { entry_id } if entry_id == earlier_id => {
+                    earlier.clone()
+                }
+                TranscriptWindowTarget::Latest => {
+                    if fail_latest.swap(false, Ordering::Relaxed) {
+                        return Some(ResponseOutcome::Error {
+                            error: anyhow::anyhow!("latest page unavailable").into(),
+                        });
+                    }
+                    latest.clone()
+                }
+                TranscriptWindowTarget::Navigation => {
+                    let mut window = earlier.clone();
+                    window.entries.clear();
+                    window.navigation = Some(Vec::new());
+                    window
+                }
+                _ => panic!("unexpected transcript request: {:?}", request.target),
+            };
+            Some(ResponseOutcome::Ok {
+                payload: ResponsePayload::TranscriptWindow { window },
+            })
+        }));
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.transcript_scroll_positions.insert(
+                session_id,
+                TranscriptScrollPosition {
+                    offset: ListOffset {
+                        item_ix: 0,
+                        offset_in_item: px(0.0),
+                    },
+                    tail_while_busy: false,
+                    entry_id: Some(earlier_id),
+                },
+            );
+            waku.select_session(session_id, cx);
+        });
+        wait_for(vcx, &view, |waku| {
+            waku.transcript_views
+                .get(&session_id)
+                .is_some_and(|view| view.has_more_after)
+        });
+
+        click(vcx, "transcript-scroll-to-bottom");
+        wait_for(vcx, &view, |waku| {
+            waku.toast
+                .as_ref()
+                .is_some_and(|toast| toast.message == tr!("transcript.jump_to_end_failed"))
+        });
+        read_app(vcx, &view, |waku| {
+            assert_eq!(
+                waku.transcript_session().unwrap().messages[0].id,
+                earlier_id
+            );
+        });
+
+        click(vcx, "transcript-scroll-to-bottom");
+        wait_for(vcx, &view, |waku| {
+            !waku.transcript_views[&session_id].has_more_after
+        });
+        read_app(vcx, &view, |waku| {
+            let session = waku.transcript_session().unwrap();
+            assert_eq!(session.messages.len(), 1);
+            assert_eq!(session.messages[0].id, latest_id);
+            assert!(waku.transcript_views[&session_id].has_more_before);
+            assert!(!waku.transcript_is_scrolled.get());
+        });
+    }
+
+    #[gpui::test]
     fn worktree_archive_hands_off_then_returns_to_the_task_on_cancel(
         cx: &mut gpui::TestAppContext,
     ) {

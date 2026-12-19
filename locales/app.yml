@@ -5162,6 +5162,8 @@ common.copy_named:
 
 transcript.navigation_load_failed:
   en: Could not load that turn. Select it to try again.
+transcript.jump_to_end_failed:
+  en: Could not load the latest messages. Select Jump to End to try again.
 transcript.history_loading:
   en: Loading earlier messages…
 transcript.history_retry:
