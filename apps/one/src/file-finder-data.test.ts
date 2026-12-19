@@ -24,10 +24,12 @@ test('finder asks the task daemon for the planned base rather than the current c
   })
   await readFileFinderWorkspace(client, '/repo', null, () => true)
   await readFileFinderWorkspace(client, '/repo', undefined, () => true)
+  await readFileFinderWorkspace(client, '/repo', 'feature', () => true, ['src/draft.ts'])
   expect(listings).toEqual([
     { kind: 'baseRef', base_ref: 'feature' },
     { kind: 'baseRef', base_ref: null },
     { kind: 'workingTree' },
+    { kind: 'baseRefWithUntracked', base_ref: 'feature', paths: ['src/draft.ts'] },
   ])
 })
 

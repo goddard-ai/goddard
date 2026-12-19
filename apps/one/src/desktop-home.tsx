@@ -3571,6 +3571,7 @@ export default function Home() {
           client={connectedClient}
           root={finderCwd}
           baseRef={finderBase}
+          task={selectedTask}
           previousFocus={fileFinderPreviousFocus.current}
           canRestoreFocus={() =>
             selectedTaskRef.current?.id === selectedTask.id &&

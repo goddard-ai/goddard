@@ -1,0 +1,174 @@
+import { atomVisibleText, type AgentSession } from '@waku/client'
+import { fromMarkdown } from 'mdast-util-from-markdown'
+import { gfmFromMarkdown } from 'mdast-util-gfm'
+import { gfm } from 'micromark-extension-gfm'
+import { isWindowsWorkspacePath } from './file-finder-search'
+
+type Node = { type: string; value?: string; url?: string; identifier?: string; children?: Node[] }
+
+function stripLocation(value: string): string {
+  return value.replace(/#L[1-9]\d*(?:C[1-9]\d*)?$/, '').replace(/(?::[1-9]\d*){1,2}$/, '')
+}
+
+/** Normalize lexically, retaining only paths inside the daemon workspace. */
+function relativePath(root: string, raw: string): string | null {
+  if (!raw || raw.includes('\0')) return null
+  const windows = isWindowsWorkspacePath(root)
+  const separator = (value: string) => (windows ? value.replace(/\\/g, '/') : value)
+  const normalize = (value: string): string | null => {
+    value = separator(value)
+    const prefix = windows && /^[a-z]:\//i.test(value) ? value.slice(0, 2) : ''
+    if (!prefix && !value.startsWith('/')) return null
+    const parts: string[] = []
+    for (const part of value.slice(prefix.length).split('/')) {
+      if (!part || part === '.') continue
+      if (part === '..') {
+        if (!parts.length) return null
+        parts.pop()
+      } else parts.push(part)
+    }
+    return `${prefix}/${parts.join('/')}`
+  }
+  const base = normalize(root)
+  if (!base) return null
+  let candidate = separator(raw)
+  if (windows && /^\/[a-z]:\//i.test(candidate)) candidate = candidate.slice(1)
+  const absolute =
+    candidate.startsWith('/') || (windows && /^[a-z]:\//i.test(candidate))
+      ? candidate
+      : `${base}/${candidate}`
+  const path = normalize(absolute)
+  if (!path) return null
+  const compare = (value: string) => (windows ? value.toLowerCase() : value)
+  const prefix = base.endsWith('/') ? base : `${base}/`
+  if (!compare(path).startsWith(compare(prefix))) return null
+  const relative = path.slice(prefix.length)
+  return relative && relative !== '.' ? relative : null
+}
+
+function markdownTarget(target: string): string | null {
+  let value = stripLocation(target.trim())
+  if (/\.md#[^#]+$/i.test(value)) value = value.slice(0, value.lastIndexOf('#'))
+  if (/^file:/i.test(value)) {
+    try {
+      const url = new URL(value)
+      if (url.protocol !== 'file:' || (url.hostname && url.hostname !== 'localhost')) return null
+      return decodeURIComponent(url.pathname)
+    } catch {
+      return null
+    }
+  }
+  try {
+    value = decodeURIComponent(value)
+  } catch {
+    return null
+  }
+  return value.startsWith('/') || /^[a-z]:[\\/]/i.test(value) ? value : null
+}
+
+function collectMarkdown(source: string, root: string, paths: Set<string>): void {
+  const tree = fromMarkdown(source, {
+    extensions: [gfm()],
+    mdastExtensions: [gfmFromMarkdown()],
+  }) as Node
+  const definitions = new Map<string, string>()
+  const add = (path: string | null) => {
+    if (!path) return
+    const relative = relativePath(root, path)
+    if (relative) paths.add(relative)
+  }
+  for (const node of tree.children ?? [])
+    if (node.type === 'definition' && node.identifier && node.url)
+      definitions.set(node.identifier, node.url)
+  function collectRuns(node: Node): void {
+    let text = ''
+    const excluded: Array<[number, number]> = []
+    function append(value: string, skip: boolean) {
+      const start = text.length
+      text += value
+      if (skip) excluded.push([start, text.length])
+    }
+    function inline(item: Node, skip = false): void {
+      if (item.type === 'link' || item.type === 'linkReference') {
+        const target = item.url ?? (item.identifier ? definitions.get(item.identifier) : undefined)
+        if (target) add(markdownTarget(target))
+        for (const child of item.children ?? []) inline(child, true)
+      } else if (item.type === 'text' || item.type === 'inlineCode') {
+        append(item.value ?? '', skip || item.type === 'inlineCode')
+      } else if (item.type === 'break') {
+        append('\n', skip)
+      } else if (item.type === 'image' || item.type === 'imageReference' || item.type === 'html') {
+        append(' ', true)
+      } else {
+        for (const child of item.children ?? []) inline(child, skip)
+      }
+    }
+    inline(node)
+    const mentions = /(?:^|[^\p{L}\p{N}_@])(@\S+)/gu
+    for (const match of text.matchAll(mentions)) {
+      const token = match[1]?.replace(/[.,;:!?)\]}'"`]+$/g, '')
+      if (!token || token.length <= 1) continue
+      const start = (match.index ?? 0) + match[0].length - match[1]!.length
+      const end = start + token.length
+      if (excluded.some(([from, to]) => from < end && start < to)) continue
+      add(token.slice(1))
+    }
+  }
+  function visit(node: Node): void {
+    if (node.type === 'paragraph' || node.type === 'heading' || node.type === 'tableCell') {
+      collectRuns(node)
+      return
+    }
+    if (['code', 'inlineCode', 'html', 'image', 'imageReference', 'definition'].includes(node.type))
+      return
+    for (const child of node.children ?? []) visit(child)
+  }
+  visit(tree)
+}
+
+/** Collect visible transcript links without reading files or walking the workspace. */
+export async function transcriptFinderLinks(
+  task: AgentSession,
+  root: string,
+  active: () => boolean,
+): Promise<string[] | null> {
+  const paths = new Set<string>()
+  let count = 0
+  for (const message of task.messages) {
+    if (!active()) return null
+    if (!message.hidden) {
+      let text = message.display_content ?? message.content
+      if (message.role === 'user') {
+        const open = '<boss-session-rotation>'
+        const close = '</boss-session-rotation>'
+        let offset = text.indexOf(open)
+        while (offset !== -1) {
+          const end = text.indexOf(close, offset + open.length)
+          if (end === -1) break
+          text = text.slice(0, offset) + text.slice(end + close.length)
+          offset = text.indexOf(open, offset)
+        }
+      }
+      collectMarkdown(atomVisibleText(text), root, paths)
+    }
+    if (++count % 8 === 0) await new Promise<void>((resolve) => setTimeout(resolve, 0))
+  }
+  for (const block of task.transcript_blocks) {
+    if (!active()) return null
+    if (block.content.kind !== 'activities') continue
+    for (const activity of block.content.data) {
+      const path =
+        activity.kind === 'fileRead' || activity.kind === 'fileList'
+          ? activity.display_target?.trim()
+          : activity.kind === 'fileChange' && activity.file_changes?.length === 1
+            ? activity.file_changes[0]?.path
+            : undefined
+      if (path) {
+        const relative = relativePath(root, markdownTarget(path) ?? path)
+        if (relative) paths.add(relative)
+      }
+    }
+    if (++count % 8 === 0) await new Promise<void>((resolve) => setTimeout(resolve, 0))
+  }
+  return active() ? [...paths].sort() : null
+}

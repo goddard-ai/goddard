@@ -1,9 +1,10 @@
-import type { FileEntry, WakuClient } from '@waku/client'
+import type { AgentSession, FileEntry, WakuClient } from '@waku/client'
 import { Input } from 'one/ui'
 import { useEffect, useRef, useState } from 'react'
 import { fileFinderTarget, rankFileFinderResults } from './file-finder-search'
 import { readFileFinderWorkspace } from './file-finder-data'
 import { fileFinderSelection } from './file-finder-navigation'
+import { transcriptFinderLinks } from './file-finder-links'
 import { splitFilePosition } from './file-position'
 import type { GitFileTarget } from './git-file-content'
 import styles from './file-finder.style'
@@ -13,6 +14,7 @@ export function FileFinder({
   client,
   root,
   baseRef,
+  task,
   previousFocus,
   canRestoreFocus,
   onClose,
@@ -22,6 +24,7 @@ export function FileFinder({
   root: string
   /** Undefined means a checkout; null means the default base of a planned worktree. */
   baseRef?: string | null
+  task: AgentSession
   previousFocus: HTMLElement | null
   canRestoreFocus: () => boolean
   onClose: () => void
@@ -38,6 +41,7 @@ export function FileFinder({
   const [ranking, setRanking] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const restoreFocus = useRef(true)
+  const initialTask = useRef(task)
   const input = useRef<HTMLInputElement>(null)
   const rows = useRef<Array<HTMLButtonElement | null>>([])
   useEffect(() => {
@@ -50,7 +54,28 @@ export function FileFinder({
     setLoading(true)
     setEntries([])
     setError(null)
-    void readFileFinderWorkspace(client, root, baseRef, () => active)
+    void (async () => {
+      let links: string[] = []
+      if (baseRef !== undefined) {
+        let snapshot = initialTask.current
+        if (snapshot.detail_loaded === false) {
+          try {
+            const response = await client.request({
+              type: 'hydrateSession',
+              sessionId: snapshot.id,
+            })
+            if (response.type === 'session' && response.session?.id === snapshot.id)
+              snapshot = response.session
+          } catch {
+            // A failed hydration still leaves the base tree usable.
+          }
+        }
+        const found = await transcriptFinderLinks(snapshot, root, () => active)
+        if (!active || !found) return null
+        links = found
+      }
+      return readFileFinderWorkspace(client, root, baseRef, () => active, links)
+    })()
       .then((result) => {
         if (!active || !result) return
         setRepository(result.repository)

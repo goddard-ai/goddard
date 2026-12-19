@@ -6,6 +6,7 @@ export async function readFileFinderWorkspace(
   root: string,
   baseRef: string | null | undefined,
   active: () => boolean,
+  linkedPaths: readonly string[] = [],
 ): Promise<{ entries: FileEntry[]; repository: string | null } | null> {
   const identity = await client.request({
     type: 'workspace',
@@ -21,7 +22,11 @@ export async function readFileFinderWorkspace(
       root,
       cap: 50_000,
       listing:
-        baseRef !== undefined ? { kind: 'baseRef', base_ref: baseRef } : { kind: 'workingTree' },
+        baseRef === undefined
+          ? { kind: 'workingTree' }
+          : linkedPaths.length
+            ? { kind: 'baseRefWithUntracked', base_ref: baseRef, paths: [...linkedPaths] }
+            : { kind: 'baseRef', base_ref: baseRef },
     },
   })
   if (!active()) return null
