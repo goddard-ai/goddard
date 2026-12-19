@@ -3,6 +3,7 @@ import { Input } from 'one/ui'
 import { useEffect, useRef, useState } from 'react'
 import { fileFinderTarget, rankFileFinderResults } from './file-finder-search'
 import { readFileFinderWorkspace } from './file-finder-data'
+import { fileFinderSelection } from './file-finder-navigation'
 import { splitFilePosition } from './file-position'
 import type { GitFileTarget } from './git-file-content'
 import styles from './file-finder.style'
@@ -37,6 +38,7 @@ export function FileFinder({
   const [ranking, setRanking] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const restoreFocus = useRef(true)
+  const input = useRef<HTMLInputElement>(null)
   const rows = useRef<Array<HTMLButtonElement | null>>([])
   useEffect(() => {
     return () => {
@@ -113,12 +115,31 @@ export function FileFinder({
             event.preventDefault()
             event.stopPropagation()
             onClose()
-          } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-            event.preventDefault()
-            if (visible.length)
-              setSelected(
-                (index + (event.key === 'ArrowDown' ? 1 : visible.length - 1)) % visible.length,
-              )
+          } else if (
+            event.target === input.current ||
+            event.key === 'ArrowDown' ||
+            event.key === 'ArrowUp'
+          ) {
+            const next = fileFinderSelection(
+              {
+                key: event.key,
+                ctrlKey: event.ctrlKey,
+                metaKey: event.metaKey,
+                altKey: event.altKey,
+                shiftKey: event.shiftKey,
+                isComposing: event.nativeEvent.isComposing,
+              },
+              index,
+              visible.length,
+            )
+            if (next !== null) {
+              event.preventDefault()
+              event.stopPropagation()
+              setSelected(next)
+            } else if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+              event.preventDefault()
+              select(index)
+            }
           } else if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
             event.preventDefault()
             select(index)
@@ -126,6 +147,7 @@ export function FileFinder({
         }}
       >
         <Input
+          ref={input}
           autoFocus
           className={styles.input}
           aria-label="Find file"
