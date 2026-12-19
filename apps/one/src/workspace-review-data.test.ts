@@ -187,6 +187,84 @@ test('last-turn review uses the latest ready checkpoint from hydrated task detai
   ).rejects.toThrow('Could not load review changes.')
 })
 
+test('last-turn review uses a bounded window when it identifies the latest ready turn', async () => {
+  const calls: unknown[] = []
+  const client = {
+    transcriptWindowsAvailable: true,
+    request: async (command: unknown) => {
+      calls.push(command)
+      return {
+        type: 'transcriptWindow',
+        window: {
+          sessionId: 'task',
+          turns: [{ id: 'latest', turn_count: 3, checkpoint: { status: 'ready' } }],
+        },
+      }
+    },
+  } as unknown as WakuClient
+  expect(await readLatestReviewTurn(client, 'task')).toEqual({
+    lastTurn: { session_id: 'task', turn_id: 'latest', turn_count: 3 },
+  })
+  expect(calls).toEqual([
+    {
+      type: 'readTranscriptWindow',
+      request: {
+        sessionId: 'task',
+        target: { kind: 'latest' },
+        maxEntries: 1,
+        maxBytes: 4096,
+        deferNavigation: true,
+      },
+    },
+  ])
+})
+
+test('last-turn review hydrates when the window cannot establish the latest ready checkpoint', async () => {
+  const calls: string[] = []
+  const client = {
+    transcriptWindowsAvailable: true,
+    request: async (command: { type: string }) => {
+      calls.push(command.type)
+      if (command.type === 'readTranscriptWindow')
+        return {
+          type: 'transcriptWindow',
+          window: {
+            sessionId: 'task',
+            turns: [
+              { id: 'old', turn_count: 2, checkpoint: { status: 'ready' } },
+              { id: 'new', turn_count: 3, checkpoint: { status: 'unavailable' } },
+            ],
+          },
+        }
+      return {
+        type: 'session',
+        session: {
+          id: 'task',
+          detail_loaded: true,
+          turns: [
+            { id: 'old', turn_count: 2, checkpoint: { status: 'ready' } },
+            { id: 'new', turn_count: 3, checkpoint: { status: 'unavailable' } },
+          ],
+        },
+      }
+    },
+  } as unknown as WakuClient
+  expect(await readLatestReviewTurn(client, 'task')).toEqual({
+    lastTurn: { session_id: 'task', turn_id: 'old', turn_count: 2 },
+  })
+  expect(calls).toEqual(['readTranscriptWindow', 'hydrateSession'])
+})
+
+test('last-turn review rejects a window belonging to another task', async () => {
+  const client = {
+    transcriptWindowsAvailable: true,
+    request: async () => ({ type: 'transcriptWindow', window: { sessionId: 'other', turns: [] } }),
+  } as unknown as WakuClient
+  await expect(readLatestReviewTurn(client, 'task')).rejects.toThrow(
+    'Could not load task checkpoints.',
+  )
+})
+
 test('requests the selected workspace review source', async () => {
   const calls: unknown[] = []
   const client = {

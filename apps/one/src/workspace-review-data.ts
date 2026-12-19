@@ -45,6 +45,33 @@ export async function readLatestReviewTurn(
   client: WakuClient,
   taskId: string,
 ): Promise<LastTurnReviewSource | null> {
+  if (client.transcriptWindowsAvailable) {
+    const response = await client.request({
+      type: 'readTranscriptWindow',
+      request: {
+        sessionId: taskId,
+        target: { kind: 'latest' },
+        maxEntries: 1,
+        maxBytes: 4096,
+        deferNavigation: true,
+      },
+    })
+    if (
+      response.type !== 'transcriptWindow' ||
+      response.window.sessionId !== taskId ||
+      response.window.invalidCursor ||
+      response.window.unchanged
+    )
+      throw new Error('Could not load task checkpoints.')
+    // The window always includes the latest turn, but its array is not
+    // ordered. One turn proves it is the latest; otherwise hydrate so an
+    // earlier ready checkpoint is not mistaken for the latest one.
+    if (response.window.turns.length === 1) {
+      const turn = response.window.turns[0]!
+      if (turn.turn_count > 0 && turn.checkpoint?.status === 'ready')
+        return { lastTurn: { session_id: taskId, turn_id: turn.id, turn_count: turn.turn_count } }
+    }
+  }
   const response = await client.request({ type: 'hydrateSession', sessionId: taskId })
   if (
     response.type !== 'session' ||
