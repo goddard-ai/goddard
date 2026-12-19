@@ -1,3 +1,4 @@
+import { insideWorkspace } from './archive-cleanup'
 import type { AgentSession, Project } from '@waku/client'
 import { relaunchTerminal, replacePaneId } from './terminal-relaunch'
 import { proxy } from 'onyxia/valtio'
@@ -112,7 +113,7 @@ function createDock(owner: string, cwd: string) {
     const index = state.panes.findIndex((item) => item.id === state.selected)
     select(state.panes[(index + 1) % state.panes.length]!.id)
   }
-  return { key: crypto.randomUUID(), state, open, select, close, restore, disposed, cycle }
+  return { owner, key: crypto.randomUUID(), state, open, select, close, restore, disposed, cycle }
 }
 
 export type RemoteDock = ReturnType<typeof createDock>
@@ -129,3 +130,21 @@ export function remoteDock(identity: object, task: string, cwd: string) {
 }
 
 export type RemoteTerminalCommand = 'toggle' | 'new' | 'cycle'
+
+export function remoteTerminalUses(identity: object, ids: readonly string[], path: string) {
+  const docks = hosts.get(identity)
+  if (!docks) return false
+  for (const { owner, state } of docks.values()) {
+    if (
+      state.panes.some(
+        (pane) =>
+          !pane.exited &&
+          (ids.includes(owner) ||
+            insideWorkspace(pane.cwd, path) ||
+            insideWorkspace(pane.shell.workingDirectory, path)),
+      )
+    )
+      return true
+  }
+  return false
+}

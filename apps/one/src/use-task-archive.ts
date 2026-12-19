@@ -1,3 +1,4 @@
+import type { RemoteArchive } from './remote-archive'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { AgentSession, WakuClient } from '@waku/client'
 import { createArchiveBatch } from './archive-batch'
@@ -8,11 +9,12 @@ export function useTaskArchive(
   clientId: string,
   generation: () => number,
   cleanup: { record(task: AgentSession, undo: boolean): void; finishBatch(): void },
-  finish: (saved: AgentSession[], undo: boolean) => void,
+  finish: (saved: AgentSession[], undo: boolean, remote: boolean) => void,
 ) {
   const batch = useMemo(() => createArchiveBatch(), [client])
   const owner = useRef<typeof batch | null>(batch)
   owner.current = batch
+  const receiptOwner = useRef<RemoteArchive | undefined>(undefined)
   const pending = useRef(false)
   const [working, setWorking] = useState(false)
   const [failure, setFailure] = useState('')
@@ -34,7 +36,7 @@ export function useTaskArchive(
     }
   }, [batch])
 
-  async function run(tasks: readonly AgentSession[], undo = false) {
+  async function run(tasks: readonly AgentSession[], undo = false, remote?: RemoteArchive) {
     if (owner.current !== batch || !client || !client.connected || pending.current || !tasks.length)
       return
     pending.current = true
@@ -56,12 +58,16 @@ export function useTaskArchive(
       for (const task of tasks) {
         if (!context.current() || !client.connected) break
         try {
-          const result = undo
-            ? await undoTaskArchive(context, task)
-            : await archiveTask(context, task)
+          const result = remote
+            ? await remote(task, undo, context.confirm, context.current, (message) => {
+                if (context.current()) setFailure(message)
+              })
+            : undo
+              ? await undoTaskArchive(context, task)
+              : await archiveTask(context, task)
           if (result && context.current()) {
             saved.push(result)
-            cleanup.record(result, undo)
+            if (!remote) cleanup.record(result, undo)
           }
         } catch (error) {
           failures.push(error instanceof Error ? error.message : 'Could not update the archive.')
@@ -70,13 +76,15 @@ export function useTaskArchive(
     } finally {
       if (context.current()) {
         pending.current = false
+        if (saved.length && !undo) receiptOwner.current = remote
         batch.finish(saved, undo)
         setWorking(false)
         setFailure([...new Set(failures)].join(' '))
-        completed.current(saved, undo)
-        cleanup.finishBatch()
+        completed.current(saved, undo, !!remote)
+        if (!remote) cleanup.finishBatch()
       }
     }
+    return saved.length > 0 && context.current()
   }
   const receipts = batch.receipts
   return {
@@ -85,11 +93,12 @@ export function useTaskArchive(
     respond,
     failure,
     dismissFailure: () => setFailure(''),
+    archiveRemote: (task: AgentSession, remote: RemoteArchive) => run([task], false, remote),
     archive: (tasks: readonly AgentSession[]) => void run(tasks),
     undo:
       receipts.length && !working && client
         ? () => {
-            if (receipts === batch.receipts) void run(receipts, true)
+            if (receipts === batch.receipts) void run(receipts, true, receiptOwner.current)
           }
         : undefined,
   }

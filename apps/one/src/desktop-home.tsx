@@ -959,6 +959,7 @@ export default function Home() {
         row={row}
         now={sidebarNow}
         days={desktopPreferences.dormantAfterDays}
+        onArchive={archive.working ? undefined : archiveRemoteTask}
         onSelect={selectRemoteTask}
       />
     ) : renderSidebarTask(task, index, tasks)
@@ -1692,7 +1693,11 @@ export default function Home() {
     sidebarClientId.current,
     () => ++sidebarGeneration.current,
     queueArchiveCleanup,
-    (saved, undo) => {
+    (saved, undo, remote) => {
+      if (remote) {
+        if (saved.length) showTaskToast(saved.length, undo ? 'unarchived' : 'archived')
+        return
+      }
       refreshWorkspace.current?.()
       if (!saved.length) return
       const changed = new Map(saved.map((task) => [task.id, task]))
@@ -1715,6 +1720,26 @@ export default function Home() {
       showTaskToast(saved.length, undo ? 'unarchived' : 'archived')
     },
   )
+
+  function archiveRemoteTask(task: AgentSession, target: Parameters<WorkspaceCatalogs['archives']['forTask']>[0]) {
+    if (!remoteWorkspace) return
+    const { catalogs } = remoteWorkspace
+    const version = navigationVersion.current
+    const id = JSON.stringify([target.hostId, target.sessionId])
+    const rows = remoteSelected === id ? visibleSidebarIds(true) : []
+    const index = rows.indexOf(id)
+    const next = index < 0 ? rows[0] : rows[index + 1] ?? rows[index - 1]
+    void archive.archiveRemote(task, catalogs.archives.forTask(target)).then((saved) => {
+      if (!saved || remoteSelected !== id || navigationVersion.current !== version ||
+        selectedTerminalRef.current || catalogs.selection.state.sessionId ||
+        catalogs.identityFor(target.hostId) !== target.identity) return
+      if (!next) return newTaskFromSelection()
+      const remote = remoteDates.targets.get(next)
+      if (remote) return selectRemoteTask(remote.target)
+      navigationVersion.current++
+      setSelectedTaskId(next)
+    })
+  }
 
   function showTaskToast(count: number, action: string) {
     const message = count === 1 ? `Task ${action}.` : `${count} tasks ${action}.`
@@ -1784,7 +1809,14 @@ export default function Home() {
           }
           return
         }
-        if (event.altKey || key === 'l' || (event.shiftKey && key === 'a')) return
+        if (!event.altKey && event.shiftKey && key === 'a') {
+          if (remoteRow && !remoteRow.status && archivableTask(remoteRow.task as AgentSession)) {
+            event.preventDefault()
+            if (!event.repeat) archiveRemoteTask(remoteRow.task as AgentSession, remoteRow.target)
+          }
+          return
+        }
+        if (event.altKey || key === 'l') return
       }
       if (event.altKey) {
         const targets = batchTasks.length ? batchTasks : viewedTask ? [viewedTask] : []
@@ -2703,6 +2735,7 @@ export default function Home() {
               onReconnect={(id) => {
                 void remoteWorkspace.catalogs.reconnectHost(id).catch(() => setWorkspaceError('Could not reconnect.'))
               }}
+              onArchive={archive.working ? undefined : archiveRemoteTask}
               onSelect={selectRemoteTask}
             />
           )}

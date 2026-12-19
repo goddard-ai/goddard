@@ -1,3 +1,4 @@
+import { archivableTask } from './task-archive'
 import { hasUnseenReply } from './unseen-replies'
 import { sidebarTaskDormant } from './sidebar-tasks'
 import { subscribe, useSnapshot } from 'onyxia/valtio'
@@ -18,6 +19,7 @@ export function RemoteProjectSidebar({
   heading,
   onReconnect,
   onSelect,
+  onArchive,
 }: {
   catalogs: WorkspaceCatalogs
   now: number
@@ -26,6 +28,7 @@ export function RemoteProjectSidebar({
   collapsed: ReadonlySet<string>
   heading: (key: string, name: string) => React.ReactNode
   onReconnect: (hostId: string) => void
+  onArchive?: (task: AgentSession, target: Row['target']) => void
   onSelect: (target: Parameters<WorkspaceCatalogs['selection']['select']>[0]) => void
 }) {
   const selected = useSnapshot(catalogs.selection.state)
@@ -54,7 +57,7 @@ export function RemoteProjectSidebar({
                     catalogs={catalogs}
                     now={now}
                     days={days}
-                    {...{ task, target, status, name, selected, onSelect }}
+                    {...{ task, target, status, name, selected, onSelect, onArchive }}
                   />
                 )
               })}
@@ -88,11 +91,13 @@ export function RemoteDateRow({
   days,
   row,
   onSelect,
+  onArchive,
 }: {
   catalogs: WorkspaceCatalogs
   now: number
   days: number | null
   row: Row
+  onArchive?: (task: AgentSession, target: Row['target']) => void
   onSelect: (target: Row['target']) => void
 }) {
   const selected = useSnapshot(catalogs.selection.state)
@@ -105,6 +110,7 @@ export function RemoteDateRow({
       {...row}
       name={row.hostName}
       selected={selected}
+      onArchive={onArchive}
       onSelect={onSelect}
       showHost
     />
@@ -121,6 +127,7 @@ function RemoteTaskRow({
   name,
   selected,
   onSelect,
+  onArchive,
   showHost,
 }: Pick<Row, 'task' | 'target' | 'status'> & {
   catalogs: WorkspaceCatalogs
@@ -128,6 +135,7 @@ function RemoteTaskRow({
   days: number | null
   name: string
   selected: { hostId: string | null; sessionId: string | null }
+  onArchive?: (task: AgentSession, target: Row['target']) => void
   onSelect: (target: Row['target']) => void
   showHost?: boolean
 }) {
@@ -181,6 +189,11 @@ function RemoteTaskRow({
         onShiftPin={() => void changePlacement('pin')}
         onTogglePin={() => void changePlacement('pin')}
         onSelect={() => onSelect(target)}
+        onArchive={
+          !status && onArchive && archivableTask(task as AgentSession)
+            ? () => onArchive(task as AgentSession, target)
+            : undefined
+        }
         onRename={(title) => catalogs.renameRemoteTask(target, title)}
         onCopyDirectory={() => void copyDirectory()}
       />

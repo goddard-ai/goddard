@@ -1,0 +1,154 @@
+import type { AgentSession } from '@waku/client'
+import type { RemoteTaskTarget } from './desktop-workspace-catalogs'
+import type { createRemoteDaemons } from './remote-daemons'
+import type { createRemoteTaskSelection } from './remote-task-selection'
+import type { createRemoteFollowUps } from './remote-follow-ups'
+import { remoteTerminalUses } from './remote-terminals'
+import { cleanupArchivedWorkspace } from './archive-cleanup'
+import { createArchiveCleanupJournal } from './archive-cleanup-journal'
+import { archiveTask, undoTaskArchive, type ArchiveContext } from './task-archive'
+
+export type RemoteArchive = (
+  task: AgentSession,
+  undo: boolean,
+  confirm: ArchiveContext['confirm'],
+  active: () => boolean,
+  report: (message: string) => void,
+) => Promise<AgentSession | null>
+
+export function createRemoteArchives(
+  remotes: ReturnType<typeof createRemoteDaemons>,
+  selection: ReturnType<typeof createRemoteTaskSelection>,
+  followUps: ReturnType<typeof createRemoteFollowUps>,
+) {
+  const clientId = crypto.randomUUID()
+  let generation = 0
+  let disposed = false
+  const pending = new Map<object, ReturnType<typeof createArchiveCleanupJournal>>()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let running = false
+  function schedule() {
+    if (!disposed && !timer && !running && pending.size) timer = setTimeout(drain, 30000)
+  }
+  async function drain() {
+    if (timer) clearTimeout(timer)
+    timer = undefined
+    if (running || disposed) return
+    running = true
+    try {
+      for (const [identity, journal] of pending) {
+        const hostId = Object.keys(remotes.state.hosts).find(
+          (id) => remotes.identityFor(id) === identity,
+        )
+        if (!hostId) {
+          pending.delete(identity)
+          continue
+        }
+        const client = remotes.clientFor(hostId)
+        if (!client?.connected) continue
+        for (const [id, entry] of [...journal.pending]) {
+          const current = () =>
+            !disposed &&
+            remotes.identityFor(hostId) === identity &&
+            remotes.clientFor(hostId) === client &&
+            journal.pending.get(id) === entry
+          if (!current()) continue
+          const catalog = remotes.state.hosts[hostId]?.catalog
+          if (!catalog || !('type' in catalog)) continue
+          const task = catalog.sessions.find((row) => row.id === id)
+          if (
+            !task ||
+            task.archived_at !== entry.receipt.archived_at ||
+            task.metadata_revision !== entry.receipt.metadata_revision
+          ) {
+            journal.forget(id)
+            continue
+          }
+          const held = (ids: readonly string[], path: string) =>
+            (selection.state.hostId === hostId &&
+              !!selection.state.sessionId &&
+              ids.includes(selection.state.sessionId)) ||
+            remoteTerminalUses(identity, ids, path)
+          try {
+            await cleanupArchivedWorkspace(client, entry.receipt, {
+              projectPath: entry.projectPath,
+              current,
+              held,
+              // A remote task may have completed without ever being selected on this desktop.
+              recovered: () => true,
+              checkpoint: async (taskId) => {
+                await followUps.checkpointsFor(hostId, identity)?.ensure(taskId)
+              },
+              beforeRemoval: journal.consume,
+            })
+          } catch {
+            if (current() && client.connected) journal.forget(id)
+            if (!disposed && remotes.identityFor(hostId) === identity)
+              reports.get(identity)?.(
+                'Could not confirm remote workspace cleanup. Check the host before retrying.',
+              )
+          }
+        }
+        if (!journal.pending.size) pending.delete(identity)
+      }
+    } finally {
+      running = false
+      schedule()
+    }
+  }
+  const reports = new WeakMap<object, (message: string) => void>()
+  function forTask({ hostId, identity, projectId, sessionId }: RemoteTaskTarget): RemoteArchive {
+    return async (task, undo, confirm, active, report) => {
+      const client = remotes.clientFor(hostId)
+      const current = () =>
+        !disposed &&
+        active() &&
+        remotes.identityFor(hostId) === identity &&
+        remotes.clientFor(hostId) === client
+      const catalog = remotes.state.hosts[hostId]?.catalog
+      const project = catalog?.projects.find((row) => row.id === projectId)
+      if (
+        !client?.connected ||
+        !current() ||
+        !catalog ||
+        !('type' in catalog) ||
+        !project ||
+        project.kind === 'friends' ||
+        task.id !== sessionId ||
+        task.project_id !== projectId
+      )
+        throw new Error('The remote task is unavailable.')
+      const context = { client, clientId, generation: () => ++generation, current, confirm }
+      const result = undo ? await undoTaskArchive(context, task) : await archiveTask(context, task)
+      if (!result) return null
+      if (!current() || result.project_id !== projectId)
+        throw new Error('The remote connection changed.')
+      const journal = pending.get(identity) ?? createArchiveCleanupJournal(null, 'remote')
+      if (undo) journal.forget(sessionId)
+      else {
+        journal.stage({ receipt: result, projectPath: project.path }, catalog.projectlessRoot)
+        journal.finishBatch()
+        if (journal.pending.size) {
+          pending.set(identity, journal)
+          reports.set(identity, report)
+        }
+      }
+      try {
+        await remotes.connect(hostId)
+      } finally {
+        schedule()
+      }
+      if (!current()) throw new Error('The remote connection changed.')
+      return result
+    }
+  }
+  return {
+    forTask,
+    drain,
+    dispose() {
+      disposed = true
+      if (timer) clearTimeout(timer)
+      pending.clear()
+    },
+  }
+}

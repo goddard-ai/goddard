@@ -1,3 +1,4 @@
+import { createRemoteArchives } from './remote-archive'
 import { createUnseenReplies } from './unseen-replies'
 import type { AgentSession } from '@waku/client'
 import { restoreDormantWorkspace } from './restore-dormant-workspace'
@@ -131,7 +132,9 @@ export function createDesktopWorkspaceCatalogs(
   sync()
   const selection = createRemoteTaskSelection(remotes.state, connectRemoteTask, currentTask)
   const followUps = createRemoteFollowUps(remotes, selection)
+  const archives = createRemoteArchives(remotes, selection, followUps)
   return {
+    archives,
     forks: createRemoteForks(remotes, selection),
     followUps,
     routing,
@@ -266,6 +269,7 @@ export function createDesktopWorkspaceCatalogs(
       }
     },
     dispose() {
+      archives.dispose()
       followUps.dispose()
       selection.dispose()
       unsubscribe()
