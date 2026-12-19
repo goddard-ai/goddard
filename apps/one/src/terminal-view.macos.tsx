@@ -11,7 +11,7 @@ import type { TerminalActions } from './terminal-checkout'
 import { restoredDirectory } from './terminal-relaunch'
 import { readMacLegacyScrollback } from './legacy-terminal-state.macos'
 import { terminalHistory } from './terminal-history.macos'
-import { scheduleHistory } from './terminal-history'
+import { createTerminalHistoryBinding } from './terminal-history-binding'
 import { TerminalFind } from './terminal-find'
 import { TerminalBridge } from './terminal-bridge'
 import { readMacDesktopPreferences } from './composer-preferences.macos'
@@ -106,6 +106,11 @@ export function TerminalView({
   const originalDirectory = useRef(savedDirectory)
   const latestClient = useRef(client)
   latestClient.current = client
+  const latestHistory = useRef({ scope: historyScope, id: historyId })
+  latestHistory.current = { scope: historyScope, id: historyId }
+  const retainRef = useRef(retain)
+  retainRef.current = retain
+  const historyBinding = useRef<ReturnType<typeof createTerminalHistoryBinding> | null>(null)
   const callbacks = useRef({
     historyAllowed,
     onStarted,
@@ -132,6 +137,11 @@ export function TerminalView({
     onEscape,
     onDisposed,
   }
+
+  useEffect(() => {
+    historyBinding.current?.bind(historyScope, historyId)
+    historyBinding.current?.retry()
+  }, [historyScope, historyId, historyAllowed, retain])
 
   useEffect(() => {
     if (!view || !rendererReady || !active) return
@@ -187,7 +197,7 @@ export function TerminalView({
     let disposed = false
     let controller: Awaited<WKWebViewConfiguration['userContentController']> | undefined
     let bridge: TerminalBridge | undefined
-    let history: ReturnType<typeof scheduleHistory> | undefined
+    let history: ReturnType<typeof createTerminalHistoryBinding> | undefined
     let messages = Promise.resolve()
     void (async () => {
       const path =
@@ -202,17 +212,22 @@ export function TerminalView({
         config,
       )
       if (disposed) return
-      const store = () => (historyScope === null ? null : terminalHistory(historyScope, historyId))
-      history = scheduleHistory({
+      history = createTerminalHistoryBinding({
         enabled: () =>
-          historyScope !== null &&
-          !disposed &&
-          retain() &&
+          !disposed && retainRef.current() && (callbacks.current.historyAllowed?.() ?? true),
+        finalAllowed: () =>
+          latestClient.current === client &&
+          retainRef.current() &&
           (callbacks.current.historyAllowed?.() ?? true),
-        read: () => webview.evaluateJavaScript('window.terminalSnapshot()'),
-        save: (text) => store()?.save(text),
+        isTargetCurrent: (scope, savedId) =>
+          latestHistory.current.scope === scope && latestHistory.current.id === savedId,
+        readSnapshot: () => webview.evaluateJavaScript('window.terminalSnapshot()'),
+        open: terminalHistory,
+        readLegacy: () => (legacyScrollbackId ? readMacLegacyScrollback(legacyScrollbackId) : ''),
         failed: () => callbacks.current.onError('Could not save terminal history.'),
       })
+      historyBinding.current = history
+      history.bind(latestHistory.current.scope, latestHistory.current.id)
       bridge = new TerminalBridge(
         client,
         id,
@@ -250,6 +265,7 @@ export function TerminalView({
             callbacks.current.onStarted?.()
             firstRestore.current = false
             started.current = true
+            history?.started()
             setRendererReady(true)
           },
         },
@@ -290,7 +306,7 @@ export function TerminalView({
                     return
                   }
                   if (body.type === 'historyChanged') {
-                    history?.changed()
+                    history?.cleared()
                     return
                   }
                   if (body.type === 'findOpen') {
@@ -326,15 +342,14 @@ export function TerminalView({
                   // Render history before opening the new PTY. Never send it
                   // through the bridge's input or shell-integration parser.
                   try {
-                    const allowed = callbacks.current.historyAllowed?.() ?? true
-                    const history = allowed
-                      ? (store()?.read() ??
-                        (legacyScrollbackId ? readMacLegacyScrollback(legacyScrollbackId) : ''))
-                      : ''
-                    if (history && (callbacks.current.historyAllowed?.() ?? true))
-                      await webview.evaluateJavaScript(
-                        'window.terminalRestore(' + JSON.stringify(history) + ')',
-                      )
+                    const restored = history?.initial()
+                    if (restored && (callbacks.current.historyAllowed?.() ?? true)) {
+                      if (restored.text)
+                        await webview.evaluateJavaScript(
+                          'window.terminalRestore(' + JSON.stringify(restored.text) + ')',
+                        )
+                      history?.restored(restored)
+                    }
                   } catch {
                     // Missing or unreadable history must not block launch.
                   }
@@ -376,6 +391,7 @@ export function TerminalView({
     return () => {
       currentBridge.current = null
       disposed = true
+      if (historyBinding.current === history) historyBinding.current = null
       history?.dispose()
       if (controller) void controller.removeScriptMessageHandlerForName('terminal').catch(() => {})
       if (bridge && (latestClient.current !== client || retain())) {
