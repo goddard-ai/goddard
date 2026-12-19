@@ -2,6 +2,7 @@ package storage
 
 import (
 	"encoding/json"
+	"strconv"
 	"testing"
 )
 
@@ -64,4 +65,71 @@ func TestSpliceSavedTailColdEmptyPrefixNeedsNoSignature(t *testing.T) {
 	if err != nil || string(got["messages"]) != `[{}]` || len(bases) != 0 {
 		t.Fatalf("got %v, bases %v, error %v", got, bases, err)
 	}
+}
+
+// Exercise the real signature function with the two-message prefix used by
+// waku-daemon's tail_save tests. Only the suffix crosses the save boundary.
+func TestSpliceSignedMessageTail(t *testing.T) {
+	base := sessionSaveFields(`{"detail_loaded":true,"messages":[
+ {"id":"00000000-0000-4000-8000-000000000001","role":"user","content":"Ask","created_at":1,"streaming":false},
+ {"id":"00000000-0000-4000-8000-000000000002","role":"assistant","content":"an answer","created_at":2,"streaming":false}
+ ],"transcript_blocks":[]}`)
+	suffix := sessionSaveFields(`{"detail_loaded":true,"messages":[{"id":"00000000-0000-4000-8000-000000000003","role":"assistant","content":"a follow-up","created_at":3,"streaming":false}],"transcript_blocks":[]}`)
+	messages, err := savedObjects(base, "messages")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig, err := savedDetailPrefixSignature(messages, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tail := SessionSaveTail{SessionID: "s", MessagesFrom: 2, PrefixSignature: sig}
+	check := func(t *testing.T, got sessionFields, err error, want ...string) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got["detail_loaded"]) != strconv.FormatBool(len(want) > 0) || string(got["transcript_blocks"]) != "[]" || got["messages"] == nil {
+			t.Fatalf("unexpected detail: %s", got)
+		}
+		rows, err := savedObjects(got, "messages")
+		if err != nil || len(rows) != len(want) {
+			t.Fatalf("messages: %s, error %v", got["messages"], err)
+		}
+		for i, content := range want {
+			if metadataString(rows[i], "content") != content {
+				t.Errorf("message %d: %s, want %q", i, rows[i]["content"], content)
+			}
+		}
+	}
+	t.Run("resident", func(t *testing.T) {
+		got, err := spliceSavedTail(suffix, tail, map[string]sessionFields{"s": base}, nil)
+		check(t, got, err, "Ask", "an answer", "a follow-up")
+	})
+	t.Run("stored", func(t *testing.T) {
+		got, err := spliceSavedTail(suffix, tail, nil, map[string]sessionFields{"s": base})
+		check(t, got, err, "Ask", "an answer", "a follow-up")
+	})
+	t.Run("diverged", func(t *testing.T) {
+		changed := cloneSession(base)
+		diverged, err := savedObjects(changed, "messages")
+		if err != nil {
+			t.Fatal(err)
+		}
+		diverged[1]["content"] = json.RawMessage(`"someone else's answer"`)
+		changed["messages"], err = json.Marshal(diverged)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := spliceSavedTail(suffix, tail, map[string]sessionFields{"s": changed}, nil)
+		check(t, got, err)
+	})
+	t.Run("missing", func(t *testing.T) {
+		got, err := spliceSavedTail(suffix, tail, nil, nil)
+		check(t, got, err)
+	})
+	t.Run("complete", func(t *testing.T) {
+		got, err := spliceSavedTail(base, SessionSaveTail{SessionID: "s"}, nil, nil)
+		check(t, got, err, "Ask", "an answer")
+	})
 }

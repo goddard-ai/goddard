@@ -3,6 +3,7 @@ package storage
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -59,4 +60,61 @@ func TestCheckpointMergeUsesFirstMatchingTurn(t *testing.T) {
 	if _, ok := rows[0]["checkpoint"]; ok {
 		t.Fatal("later duplicate turn supplied a checkpoint")
 	}
+}
+
+func TestCheckpointMergeRejectsConflictingClientRef(t *testing.T) {
+	const stored = `{"turns":[{"id":"00000000-0000-4000-8000-000000000011","turn_count":1,"status":"completed","started_at":1,"checkpoint":{"turn_count":1,"git_ref":"refs/waku/canonical","status":"ready","files":[],"additions":0,"deletions":0,"created_at":1}}]}`
+	incoming := sessionSaveFields(strings.Replace(stored, "refs/waku/canonical", "refs/waku/stale-client", 1))
+	got, err := preserveTerminalCheckpoints(incoming, stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var expected, actual []map[string]any
+	if err := json.Unmarshal(sessionSaveFields(stored)["turns"], &expected); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(got["turns"], &actual); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(expected, actual) {
+		t.Fatalf("client replaced checkpoint: %s", got["turns"])
+	}
+}
+
+func TestClientQueueOwnership(t *testing.T) {
+	const user = `{"id":"00000000-0000-4000-8000-000000000001","content":"mine","created_at":10}`
+	const agent = `{"id":"00000000-0000-4000-8000-000000000002","content":"parked","created_at":20,"source":{"agent":{"sentBy":null}}}`
+	const later = `{"id":"00000000-0000-4000-8000-000000000003","content":"queued later","created_at":30}`
+	session := func(entries ...string) sessionFields {
+		return sessionSaveFields(`{"queued_messages":[` + strings.Join(entries, ",") + `]}`)
+	}
+	check := func(t *testing.T, got sessionFields, err error, want ...string) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		expected, err := savedQueue(session(want...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		actual, err := savedQueue(got)
+		if err != nil || !reflect.DeepEqual(expected, actual) {
+			t.Fatalf("queue: %s, want %v, error %v", got["queued_messages"], want, err)
+		}
+	}
+	t.Run("staleAndFresh", func(t *testing.T) {
+		// A client cannot bring back a delivered prompt or drop a newly parked one.
+		got, err := mergeManagedSessionSave(session(user), session(user, agent))
+		check(t, got, err, user)
+		got, err = preserveDaemonQueueFull(session(user, agent), session(user))
+		check(t, got, err, user, agent)
+	})
+	t.Run("removalAndSkeleton", func(t *testing.T) {
+		got, err := mergeManagedSessionSave(session(user, agent), session(agent))
+		check(t, got, err, agent)
+		skeleton := session()
+		skeleton["detail_loaded"] = json.RawMessage("false")
+		got, err = mergeManagedSessionSave(session(agent, later), skeleton)
+		check(t, got, err, agent, later)
+	})
 }
