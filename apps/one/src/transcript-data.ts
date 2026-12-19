@@ -132,6 +132,12 @@ export async function readEarlierTranscript(
 }
 
 /** Load a bounded page containing a search hit, or hydrate on older daemons. */
+export class MissingTranscriptEntry extends Error {
+  constructor() {
+    super('The matching transcript entry is no longer available.')
+  }
+}
+
 export async function readTranscriptAround(
   client: WakuClient,
   sessionId: string,
@@ -170,10 +176,16 @@ export async function readTranscriptAround(
       ...request,
       request: { ...request.request, maxBytes: MAX_WINDOW_BYTES },
     })
+  // An invalid Around cursor means this session no longer contains the entry.
+  if (
+    response.type === 'transcriptWindow' &&
+    response.window.sessionId === sessionId &&
+    response.window.invalidCursor
+  )
+    throw new MissingTranscriptEntry()
   if (
     response.type !== 'transcriptWindow' ||
     response.window.sessionId !== sessionId ||
-    response.window.invalidCursor ||
     response.window.unchanged ||
     !response.window.entries.some((entry) =>
       entry.data.kind === 'message'

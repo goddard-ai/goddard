@@ -94,11 +94,14 @@ export function RemoteTranscript({
     if (!client || !sessionId || offline || checked.current === search || (!data && !searching))
       return
     checked.current = search
-    if (missing && !search.targetMessage) {
+    if (missing && hostId && identity && !search.targetMessage) {
+      const current = selection.captureVisit(hostId, sessionId, client)
       setVisit(0)
-      void search.open(client, sessionId, missing)
+      void search.open(client, sessionId, missing, () => {
+        if (current()) selection.savePosition(identity, sessionId, { kind: 'tail' })
+      })
     }
-  }, [search, client, sessionId, offline, data, searching, missing])
+  }, [search, client, sessionId, offline, data, searching, missing, selection, hostId, identity])
   const drafts = identity ? remoteDraftStore(identity) : null
   useEffect(() => {
     if (!drafts) return

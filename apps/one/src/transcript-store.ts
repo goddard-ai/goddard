@@ -1,6 +1,7 @@
 import type { WakuClient } from '@waku/client'
 import { proxy, readonly } from 'onyxia/valtio'
 import {
+  MissingTranscriptEntry,
   readEarlierTranscript,
   readSavedTranscript,
   readTranscriptAround,
@@ -17,7 +18,12 @@ type TranscriptState = {
   loading: boolean
   loadingEarlier: boolean
   loadingPayload: string | null
-  open(client: WakuClient, taskId: string, messageId?: string): Promise<void>
+  open(
+    client: WakuClient,
+    taskId: string,
+    messageId?: string,
+    onMissing?: () => void,
+  ): Promise<void>
   earlier(client: WakuClient): Promise<void>
   moreMessage(client: WakuClient, messageId: string): Promise<void>
   moreActivity(
@@ -33,6 +39,7 @@ export function createTranscriptStore() {
   let generation = 0
   let owner: WakuClient | null = null
   let targetMessage: string | undefined
+  let missingHandler: (() => void) | undefined
   const cache = new Map<string, SavedTranscript>()
   const state$ = proxy<TranscriptState>({
     taskId: null,
@@ -58,6 +65,7 @@ export function createTranscriptStore() {
       if (cache.size > 8) cache.delete(cache.keys().next().value!)
     }
     targetMessage = undefined
+    missingHandler = undefined
     state$.taskId = null
     state$.targetMessage = null
     state$.data = null
@@ -71,15 +79,21 @@ export function createTranscriptStore() {
     const taskId = state$.taskId
     if (!taskId || state$.loading) return
     if (state$.data && owner === client && !targetMessage) cache.set(taskId, state$.data)
-    await open(client, taskId, targetMessage)
+    await open(client, taskId, targetMessage, missingHandler)
   }
 
-  async function open(client: WakuClient, taskId: string, messageId?: string) {
+  async function open(
+    client: WakuClient,
+    taskId: string,
+    messageId?: string,
+    onMissing?: () => void,
+  ) {
     const request = ++generation
     if (owner !== client) {
       cache.clear()
       owner = client
     }
+    missingHandler = onMissing
     targetMessage = messageId
     const saved = messageId ? null : (cache.get(taskId) ?? null)
     state$.taskId = taskId
@@ -108,6 +122,11 @@ export function createTranscriptStore() {
         } else state$.data = data
       }
     } catch (cause) {
+      if (request === generation && onMissing && cause instanceof MissingTranscriptEntry) {
+        clear()
+        onMissing()
+        return
+      }
       if (request === generation)
         state$.error = cause instanceof Error ? cause.message : 'Could not load this task.'
     } finally {

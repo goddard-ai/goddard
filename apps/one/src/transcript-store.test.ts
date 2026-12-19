@@ -394,3 +394,39 @@ test('retries a failed task load and preserves a current window on unchanged ret
   const data = snapshot(store).data
   expect(data?.kind === 'window' && data.window.entries.length).toBe(1)
 })
+
+test('restore falls back only for a confirmed missing entry and never overrides a newer search', async () => {
+  const pending: Array<(result: unknown) => void> = []
+  const client = {
+    transcriptWindowsAvailable: true,
+    request: () => new Promise((resolve) => pending.push(resolve)),
+  } as unknown as WakuClient
+  const store = createTranscriptStore()
+  const missing = {
+    type: 'transcriptWindow',
+    window: { sessionId: 'task', entries: [], invalidCursor: true },
+  }
+  let resets = 0
+  const reset = () => {
+    resets++
+  }
+  const restore = store.open(client, 'task', 'old', reset)
+  pending.shift()!({ ...missing, window: { ...missing.window, sessionId: 'other' } })
+  await restore
+  expect(resets).toBe(0)
+  expect(store.error).toBeTruthy()
+  const retry = store.retry(client)
+  pending.shift()!(missing)
+  await retry
+  expect(resets).toBe(1)
+  expect(store.targetMessage).toBeNull()
+  expect(store.error).toBeNull()
+  const late = store.open(client, 'task', 'old', reset)
+  const search = store.open(client, 'task', 'requested')
+  pending.shift()!(missing)
+  pending.shift()!(missing)
+  await Promise.all([late, search])
+  expect(resets).toBe(1)
+  expect(store.targetMessage).toBe('requested')
+  expect(store.error).toContain('no longer available')
+})
