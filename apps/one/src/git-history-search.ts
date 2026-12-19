@@ -1,0 +1,24 @@
+export function historySearchKey(
+  event: Pick<KeyboardEvent, 'key' | 'altKey' | 'metaKey' | 'ctrlKey' | 'shiftKey' | 'repeat'>,
+  composing: boolean | undefined,
+  query: string,
+  count: number,
+  failed: boolean,
+) {
+  if (composing || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return null
+  if (event.key === 'Escape' && query) return 'clear'
+  if (!query.trim()) return null
+  if (event.key === 'Enter' && !event.repeat) {
+    if (count) return 'open'
+    if (failed) return 'retry'
+  }
+  if (!count) return null
+  if (event.key === 'ArrowDown') return 1
+  if (event.key === 'ArrowUp') return -1
+  return null
+}
+
+export function historySelection(index: number, length: number, delta: 1 | -1) {
+  if (!length) return 0
+  return (Math.min(index, length - 1) + length + delta) % length
+}

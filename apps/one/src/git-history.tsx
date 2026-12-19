@@ -1,3 +1,4 @@
+import { historySearchKey, historySelection } from './git-history-search'
 import type { CommitSearchScope, UpstreamStatus, WakuClient } from '@waku/client'
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { ReviewFiles } from './review-files'
@@ -63,6 +64,8 @@ export function GitHistory({
     error: string | null
   } | null>(null)
   const currentUpstream = upstreamHistory?.key === upstreamKey ? upstreamHistory : null
+  const opener = useRef<HTMLElement | null>(null)
+  const overview = useRef<HTMLElement>(null)
   const [selectedCommit, setSelectedCommit] = useState<Commit | null>(null)
   const [review, setReview] = useState<{
     client: WakuClient
@@ -143,7 +146,7 @@ export function GitHistory({
               }))
           })
       },
-      offset === 0 ? 180 : 0,
+      offset === 0 && !searchRequest.retry ? 180 : 0,
     )
     return () => {
       active = false
@@ -253,6 +256,8 @@ export function GitHistory({
 
   useEffect(() => {
     if (!selectedCommit) return
+    overview.current?.focus()
+    overview.current?.scrollIntoView({ block: 'nearest' })
     let active = true
     setReview(null)
     setReviewError(null)
@@ -272,6 +277,27 @@ export function GitHistory({
       active = false
     }
   }, [client, cwd, selectedCommit?.sha])
+
+  function closeOverview() {
+    setSelectedCommit(null)
+    if (activeSearch) searchRef.current?.focus()
+    else opener.current?.focus()
+    opener.current = null
+  }
+
+  function toggleCommit(entry: Commit, row?: HTMLElement) {
+    if (entry.sha === selectedCommit?.sha) closeOverview()
+    else {
+      opener.current = row ?? searchRef.current
+      setSelectedCommit(entry)
+    }
+  }
+
+  function requestSearchPage() {
+    if (!currentSearch || currentSearch.loading) return
+    const offset = currentSearch.error ? searchRequest.offset : currentSearch.next
+    if (offset !== null) setPage({ key: searchKey, offset, retry: searchRequest.retry + 1 })
+  }
 
   const currentReview =
     review?.client === client && review.cwd === cwd && review.sha === selectedCommit?.sha
@@ -316,31 +342,25 @@ export function GitHistory({
               setQuery(event.target.value)
             }}
             onKeyDown={(event) => {
-              if (event.key === 'Escape' && query) {
-                event.preventDefault()
-                event.stopPropagation()
+              const entries = currentSearch?.entries ?? []
+              const action = historySearchKey(
+                event,
+                event.nativeEvent.isComposing,
+                query,
+                entries.length,
+                !!currentSearch?.error,
+              )
+              if (action === null) return
+              event.preventDefault()
+              event.stopPropagation()
+              if (action === 'clear') {
                 setPage({ key: '', offset: 0, retry: 0 })
                 setQuery('')
-                return
-              }
-              if (!activeSearch || !currentSearch?.entries.length) return
-              if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-                event.preventDefault()
-                setSelectedIndex((index) =>
-                  Math.max(
-                    0,
-                    Math.min(
-                      currentSearch.entries.length - 1,
-                      index + (event.key === 'ArrowDown' ? 1 : -1),
-                    ),
-                  ),
-                )
-              } else if (event.key === 'Enter') {
-                event.preventDefault()
-                const entry =
-                  currentSearch.entries[Math.min(selectedIndex, currentSearch.entries.length - 1)]
-                if (entry) setSelectedCommit(entry)
-              }
+              } else if (action === 'retry') requestSearchPage()
+              else if (action === 'open') {
+                const entry = entries[Math.min(selectedIndex, entries.length - 1)]
+                if (entry) toggleCommit(entry)
+              } else setSelectedIndex((index) => historySelection(index, entries.length, action))
             }}
           />
           {query && (
@@ -448,7 +468,7 @@ export function GitHistory({
                   key={entry.sha}
                   commit={entry}
                   selected={selectedCommit?.sha === entry.sha}
-                  onOpen={() => setSelectedCommit(entry)}
+                  onOpen={(row) => toggleCommit(entry, row)}
                 />
               ))}
               {(!currentUpstream || currentUpstream.loading) && (
@@ -484,11 +504,10 @@ export function GitHistory({
             key={commit.sha}
             commit={commit}
             lane={activeSearch ? undefined : laneFor(index)}
-            selected={
-              (activeSearch && selectedIndex === index) || selectedCommit?.sha === commit.sha
-            }
+            highlighted={activeSearch && selectedIndex === index}
+            selected={activeSearch ? selectedIndex === index : selectedCommit?.sha === commit.sha}
             unpushed={!activeSearch && !searchBase && index < (upstream?.ahead ?? 0)}
-            onOpen={() => setSelectedCommit(commit)}
+            onOpen={(row) => toggleCommit(commit, row)}
           />
         ),
       )}
@@ -505,16 +524,7 @@ export function GitHistory({
         currentSearch &&
         !currentSearch.loading &&
         (currentSearch.error || currentSearch.next !== null) && (
-          <button
-            type="button"
-            onClick={() =>
-              setPage({
-                key: searchKey,
-                offset: currentSearch.error ? searchRequest.offset : currentSearch.next!,
-                retry: searchRequest.retry + 1,
-              })
-            }
-          >
+          <button type="button" onClick={requestSearchPage}>
             {currentSearch.error ? 'Retry' : 'Show more'}
           </button>
         )}
@@ -532,8 +542,35 @@ export function GitHistory({
         </button>
       )}
       {selectedCommit && (
-        <section>
-          <h3>{selectedCommit.subject}</h3>
+        <section
+          ref={overview}
+          tabIndex={-1}
+          aria-label="Commit overview"
+          onKeyDown={(event) => {
+            if (event.key !== 'Escape' || event.nativeEvent.isComposing || event.defaultPrevented)
+              return
+            event.preventDefault()
+            event.stopPropagation()
+            closeOverview()
+          }}
+        >
+          <div className={styles.header}>
+            <h3>{selectedCommit.subject}</h3>
+            <button type="button" aria-label="Close commit overview" onClick={closeOverview}>
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                aria-hidden="true"
+              >
+                <path d="M6 6l12 12M18 6 6 18" />
+              </svg>
+            </button>
+          </div>
           {selectedCommit && (
             <div>
               <p>

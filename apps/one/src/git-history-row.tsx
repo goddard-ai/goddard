@@ -38,19 +38,24 @@ export function GitHistoryRow({
   lane,
   unpushed,
   selected,
+  highlighted,
   onOpen,
 }: {
   commit: CommitEntry
   lane?: CommitLane
   unpushed?: boolean
   selected?: boolean
-  onOpen: () => void
+  highlighted?: boolean
+  onOpen: (row: HTMLElement) => void
 }) {
   const [open, setOpen] = useState(false)
   const [above, setAbove] = useState(false)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const wrapper = useRef<HTMLDivElement>(null)
   const card = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (highlighted) wrapper.current?.scrollIntoView({ block: 'nearest' })
+  }, [highlighted])
   useEffect(
     () => () => {
       if (timer.current) clearTimeout(timer.current)
@@ -100,11 +105,11 @@ export function GitHistoryRow({
       <Row
         type="button"
         aria-current={selected ? 'true' : undefined}
-        onClick={() => {
+        onClick={(event) => {
           if (timer.current) clearTimeout(timer.current)
           timer.current = null
           setOpen(false)
-          onOpen()
+          onOpen(event.currentTarget)
         }}
       >
         {lane && <Graph lane={lane} />}
@@ -126,6 +131,21 @@ export function GitHistoryRow({
           </svg>
         )}
         <span className={styles.age}>{age(commit.authored_at)}</span>
+        {highlighted && (
+          <svg
+            width="10"
+            height="10"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="m9 6 6 6-6 6" />
+          </svg>
+        )}
       </Row>
       {open && (
         <div
