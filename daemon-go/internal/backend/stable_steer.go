@@ -37,16 +37,6 @@ func (b *StableRuntimeBackend) rejectUnsupportedSteer(ctx context.Context, task,
 		if b.Sessions == nil {
 			return nil, errors.New("task state coordination unavailable")
 		}
-		// Boss identity and rotation are not yet owned by the Go fixture.
-		snapshot, _, err := b.Sessions.BeginSessionUpdate(ctx, task)
-		if err != nil {
-			return nil, err
-		}
-		var managed bool
-		_ = json.Unmarshal(snapshot["boss_managed"], &managed)
-		if managed {
-			return nil, errors.New("Boss-managed steering is unavailable")
-		}
 		now := uint64(time.Now().Unix())
 		if b.Now != nil {
 			now = b.Now()
@@ -75,7 +65,7 @@ func (b *StableRuntimeBackend) rejectUnsupportedSteer(ctx context.Context, task,
 		if err != nil {
 			return nil, err
 		}
-		pending, err := b.Sessions.RecordUserSteerSubmission(ctx, task, prompt, queued, false, now)
+		pending, err := b.Sessions.RecordOrdinaryUserSteerSubmission(ctx, task, prompt, queued, now)
 		if err != nil {
 			return nil, err
 		}

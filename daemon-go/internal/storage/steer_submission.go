@@ -14,6 +14,17 @@ import (
 // reports whether it is still queued. The caller supplies a stable identity
 // and serializes runtime ownership; this method does not contact a provider.
 func (s *LiveSessions) RecordUserSteerSubmission(ctx context.Context, task, prompt string, raw json.RawMessage, requireBoss bool, now uint64) (bool, error) {
+	return s.recordUserSteerSubmission(ctx, task, prompt, raw, requireBoss, false, now)
+}
+
+// RecordOrdinaryUserSteerSubmission fences Boss chats until their rotation
+// and successor routing are owned by this daemon. Check the same snapshot
+// that is used for the queue write, not a preliminary backend lookup.
+func (s *LiveSessions) RecordOrdinaryUserSteerSubmission(ctx context.Context, task, prompt string, raw json.RawMessage, now uint64) (bool, error) {
+	return s.recordUserSteerSubmission(ctx, task, prompt, raw, false, true, now)
+}
+
+func (s *LiveSessions) recordUserSteerSubmission(ctx context.Context, task, prompt string, raw json.RawMessage, requireBoss, ordinaryOnly bool, now uint64) (bool, error) {
 	queued, ok := decodeQueuedMessage(raw)
 	if !ok || queued["source"] != nil || queued["hidden"] == true || queued["content"] != prompt || queued["id"] == "00000000-0000-0000-0000-000000000000" {
 		return false, errors.New("a steer must carry a visible user submission")
@@ -31,6 +42,9 @@ func (s *LiveSessions) RecordUserSteerSubmission(ctx context.Context, task, prom
 	}
 	if requireBoss && (!metadataBool(snapshot, "boss_managed") || saveNonNull(snapshot["planning"])) {
 		return false, errors.New("steer submission target is not a Boss chat")
+	}
+	if ordinaryOnly && metadataBool(snapshot, "boss_managed") {
+		return false, errors.New("Boss-managed steering is unavailable")
 	}
 	if columns.ArchivedAt != nil {
 		return false, errors.New("task is archived; reopen it before steering")
