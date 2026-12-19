@@ -55,6 +55,7 @@ import { Composer } from './composer'
 import { PermissionCard, UserInputCard } from './attention-card'
 import { PromptDeliveryUncertainError, sendPrompt } from './send-prompt'
 import { createFollowUpStore } from './follow-up-store'
+import { CheckpointAlert } from './checkpoint-alert'
 import { FollowUpList } from './follow-up-list'
 import { restoreQueuedFollowUp } from './queued-follow-up-edit'
 import { activateNewTask, newTask, prepareNewTask } from './new-task'
@@ -688,7 +689,7 @@ export default function Home() {
   const live = useSnapshot(live$)
   const unseen$ = useMemo(createUnseenReplies, [])
   const unseen = useSnapshot(unseen$)
-  const checkpoints = useMemo(() => createCheckpointCoordinator(setWorkspaceError), [])
+  const checkpoints = useMemo(() => createCheckpointCoordinator(), [])
   const followUps$ = useMemo(
     () =>
       createFollowUpStore(
@@ -2923,6 +2924,14 @@ export default function Home() {
                 <path d="m6 6 12 12M18 6 6 18" />
               </svg>
             </button>
+          )}
+          {phase === 'connected' && selectedTask && !remoteSelected && (
+            <CheckpointAlert
+              checkpoints={checkpoints}
+              taskId={selectedTask.id}
+              queueError={followUps.errors[selectedTask.id]}
+              label="Retry"
+            />
           )}
           {phase === 'connected' && workspaceError && (
             <div className="error-message" role="status">
