@@ -4434,6 +4434,13 @@ function DesktopWorkspace() {
         {selectedTask && (
           <Composer
             draftOwner={daemonIdentity}
+            onSetIncognito={draftTask?.id === selectedTask.id ? (id, previous, next) => {
+              const current = selectedTaskRef.current
+              if (!connectedClient || connectedClientRef.current !== connectedClient || current?.id !== id ||
+                  !!current.incognito !== previous || preparedDrafts.current.has(id)) return false
+              setDraftTask((item) => item?.id === id && !!item.incognito === previous ? { ...item, incognito: next } : item)
+              return true
+            } : undefined}
             draftDirectory={{
               name: projects.find((project) => project.id === selectedTask.project_id)?.name ?? 'No project',
               sessions: taskState?.sessions ?? [],

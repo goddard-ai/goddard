@@ -158,6 +158,17 @@ export function RemoteDraftComposer({
         )}
         <Composer
           task={draft}
+          onSetIncognito={(id, previous, next) => {
+            if (
+              !current() ||
+              latestDraft.current.id !== id ||
+              !!latestDraft.current.incognito !== previous ||
+              busy
+            )
+              return false
+            setDraft((value) => ({ ...value, incognito: next }))
+            return true
+          }}
           sendBlocked={busy}
           store={store}
           draftOwner={owner}

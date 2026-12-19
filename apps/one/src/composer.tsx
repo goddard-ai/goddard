@@ -20,8 +20,14 @@ import { PromptDeliveryUncertainError } from './send-prompt'
 import { importPastedFiles } from './attachments'
 import { clipboardFilePaths, importClipboardFiles } from './clipboard.macos'
 import { prepareAnnotationSubmission, type AnnotationSubmission } from './annotation-submission'
-import { isIncognitoSubmission } from './command-submission'
 import { composerDraftTarget } from './composer-drafts'
+import { IncognitoChip } from './incognito-chip'
+import { parseIncognitoCommand, transitionIncognitoDraft } from './incognito-transition'
+import {
+  IncognitoDisclosure,
+  acknowledgeIncognitoDisclosure,
+  incognitoDisclosureAcknowledged,
+} from './incognito-disclosure'
 import { QueuedPromptSaveUncertainError } from './follow-up-store'
 
 type Store = ReturnType<typeof createComposerDraftStore>
@@ -48,6 +54,7 @@ export function Composer({
   onFocusHandled,
   enterSteers = false,
   escapeBlocked = false,
+  onSetIncognito,
 }: {
   task: AgentSession
   sendBlocked?: boolean
@@ -78,6 +85,7 @@ export function Composer({
   onFocusHandled?: (sequence: number) => void
   enterSteers?: boolean
   escapeBlocked?: boolean
+  onSetIncognito?: (taskId: string, previous: boolean, next: boolean) => boolean
 }) {
   const state = useSnapshot(store)
   const sending = Boolean(state.sending[task.id])
@@ -88,6 +96,31 @@ export function Composer({
   const stopPending = useRef(false)
   const [picking, setPicking] = useState(false)
   const [checkingDelivery, setCheckingDelivery] = useState(false)
+  const [transitioning, setTransitioning] = useState(false)
+  const transitioningRef = useRef(false)
+  const [disclosure, setDisclosure] = useState<{
+    version: number
+    prompt: string | null
+    taskId: string
+    projectId: string
+    client: WakuClient
+    store: Store
+  } | null>(null)
+  const [temporarySend, setTemporarySend] = useState<{
+    taskId: string
+    privateTask: boolean
+    version: number
+    workspace: string
+    client: WakuClient
+    store: Store
+  } | null>(null)
+  const taskRef = useRef(task)
+  taskRef.current = task
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
   const [recoveryNotFound, setRecoveryNotFound] = useState(false)
   const currentClient = useRef(client)
   currentClient.current = client
@@ -111,7 +144,8 @@ export function Composer({
   const storageKey = savedDraftKey(draftOwner, task.project_id, draftTarget.id)
   const rich = Boolean(slot?.draft.annotations?.length)
   const editable =
-    state.status === 'ready' || state.status === 'disabled' || state.status === 'offline'
+    !transitioning &&
+    (state.status === 'ready' || state.status === 'disabled' || state.status === 'offline')
   const busy =
     task.status === 'connecting' ||
     task.status === 'working' ||
@@ -250,8 +284,68 @@ export function Composer({
         : state.status === 'disabled'
           ? 'Draft synchronization is disabled.'
           : null)
+  async function changeTemporary(version: number, prompt: string | null, sendAfter: boolean) {
+    if (!draftProjectId || !onSetIncognito || !client || transitioningRef.current) return
+    const initial = task
+    const workspace = JSON.stringify(initial.workspace ?? null)
+    const current = () =>
+      mounted.current && currentClient.current === client && client.connected &&
+      taskRef.current.id === initial.id && taskRef.current.project_id === initial.project_id &&
+      !!taskRef.current.incognito === !!initial.incognito &&
+      JSON.stringify(taskRef.current.workspace ?? null) === workspace
+    transitioningRef.current = true
+    setTransitioning(true)
+    setSendError(null)
+    try {
+      const result = await transitionIncognitoDraft(
+        store, client, initial, draftProjectId, version, prompt, current,
+        (next) => current() && onSetIncognito(initial.id, !!initial.incognito, !!next.incognito),
+      )
+      if (sendAfter)
+        setTemporarySend({
+          taskId: initial.id, privateTask: !!result.task.incognito, version: result.version,
+          workspace, client, store,
+        })
+    } catch (cause) {
+      if (mounted.current)
+        setSendError(cause instanceof Error ? cause.message : 'Could not change temporary-chat mode.')
+    } finally {
+      transitioningRef.current = false
+      if (mounted.current) setTransitioning(false)
+    }
+  }
+  useEffect(() => {
+    if (!temporarySend) return
+    if (
+      temporarySend.taskId !== task.id || temporarySend.client !== client ||
+      temporarySend.store !== store ||
+      temporarySend.workspace !== JSON.stringify(task.workspace ?? null)
+    ) {
+      setTemporarySend(null)
+      setSendError('The task changed. Review the draft before sending.')
+      return
+    }
+    if (!!task.incognito !== temporarySend.privateTask) return
+    if (transitioning || sendBlocked) return
+    if (!client?.connected) {
+      setTemporarySend(null)
+      setSendError('The daemon disconnected. The draft was kept.')
+      return
+    }
+    if (slot?.version !== temporarySend.version) {
+      setTemporarySend(null)
+      setSendError('The draft changed. Review it before sending.')
+      return
+    }
+    setTemporarySend(null)
+    void submit()
+  }, [
+    temporarySend, transitioning, sendBlocked, task.id, task.incognito,
+    task.workspace, client, store, slot?.version,
+  ])
   async function submit(steer = false) {
     if (
+      transitioningRef.current ||
       sendBlocked ||
       !slot ||
       (!slot.draft.text?.trim() && !slot.draft.attachments?.length && !rich) ||
@@ -266,8 +360,18 @@ export function Composer({
       return
     const version = slot.version
     const text = slot.draft.text ?? ''
-    if (isIncognitoSubmission(text)) {
-      setSendError('Temporary chat is not available in this app yet. Your draft was kept.')
+    const temporary = parseIncognitoCommand(text)
+    if (temporary) {
+      if (!draftProjectId || !onSetIncognito) {
+        setSendError('Temporary chat applies only to a new task.')
+        return
+      }
+      if (!task.incognito && !incognitoDisclosureAcknowledged())
+        setDisclosure({
+          version, prompt: temporary.prompt, taskId: task.id,
+          projectId: draftProjectId, client, store,
+        })
+      else await changeTemporary(version, temporary.prompt, temporary.prompt !== null)
       return
     }
     if (
@@ -367,6 +471,24 @@ export function Composer({
   }
   return (
     <div className={styles.root}>
+      {disclosure && (
+        <IncognitoDisclosure
+          cancel={() => setDisclosure(null)}
+          confirm={() => {
+            const pending = disclosure
+            setDisclosure(null)
+            if (
+              pending.taskId !== task.id || pending.projectId !== draftProjectId ||
+              pending.client !== client || pending.store !== store || task.incognito
+            ) {
+              setSendError('The task changed. Review the draft before continuing.')
+              return
+            }
+            acknowledgeIncognitoDisclosure()
+            void changeTemporary(pending.version, pending.prompt, pending.prompt !== null)
+          }}
+        />
+      )}
       {goalEditor && (
         <GoalDialog
           editor={goalEditor}
@@ -592,6 +714,16 @@ export function Composer({
           </div>
         )}
         <div className={styles.actions}>
+          {task.incognito && (
+            <IncognitoChip
+              disabled={!editable || sending || sendBlocked}
+              disable={draftProjectId && onSetIncognito ? () => {
+                  if (!store.drafts[draftTarget.id]) store.edit(draftTarget, '')
+                  const current = store.drafts[draftTarget.id]
+                  if (current) void changeTemporary(current.version, current.draft.text ?? '', false)
+                } : undefined}
+            />
+          )}
           <SavedDraftControl
             key={storageKey}
             storageKey={storageKey}
@@ -673,6 +805,7 @@ export function Composer({
           <SendButton
             type="button"
             disabled={
+              transitioning ||
               !['ready', 'disabled', 'offline'].includes(state.status) ||
               !client?.connected ||
               !!state.queueRecoveryError ||
