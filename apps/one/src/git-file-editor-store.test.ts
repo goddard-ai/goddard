@@ -160,7 +160,10 @@ test('a late save acknowledgement after reconnect stays uncertain and retains ed
   first.release()
   await saving
   expect(editor.getSnapshot()).toMatchObject({
-    base: 'before', text: 'my edit', uncertain: true, submitted: 'my edit',
+    base: 'before',
+    text: 'my edit',
+    uncertain: true,
+    submitted: 'my edit',
   })
   expect(second.written).toBe(0)
   await editor.reconcile()
@@ -172,14 +175,24 @@ test('a connection change during save preflight prevents the old client write', 
   let writes = 0
   let start!: () => void
   let release!: () => void
-  const started = new Promise<void>((resolve) => { start = resolve })
-  const waiting = new Promise<void>((resolve) => { release = resolve })
+  const started = new Promise<void>((resolve) => {
+    start = resolve
+  })
+  const waiting = new Promise<void>((resolve) => {
+    release = resolve
+  })
   const first = {
     request: async ({ operation }: { operation: { type: string } }) => {
       if (operation.type === 'inspectBranchMetadata')
-        return { type: 'workspace', result: { type: 'branchMetadata', snapshot: { repository: '/repo' } } }
+        return {
+          type: 'workspace',
+          result: { type: 'branchMetadata', snapshot: { repository: '/repo' } },
+        }
       if (operation.type === 'readTextFile') {
-        if (++reads === 2) { start(); await waiting }
+        if (++reads === 2) {
+          start()
+          await waiting
+        }
         return { type: 'workspace', result: { type: 'textFile', content: 'before' } }
       }
       if (operation.type === 'writeTextFile') writes++
