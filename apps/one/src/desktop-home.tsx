@@ -3806,6 +3806,8 @@ function DesktopWorkspace() {
               cwd={finderCwd}
               daemon={daemonIdentity}
               taskId={selectedTask.id}
+              treeScope={daemonIdentity === 'local' ? 'local' : null}
+              privateTask={!!selectedTask.incognito}
               workspaceRevision={0}
               target={fileToOpen.target}
               onOpen={(target) =>

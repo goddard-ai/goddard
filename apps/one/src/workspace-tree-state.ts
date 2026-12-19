@@ -1,10 +1,13 @@
 import { fittedTreeWidth, TREE_DEFAULT_WIDTH } from './workspace-tree-width'
 
-type TreeState = { visible: boolean; expanded: readonly string[]; width: number }
+export type TreeState = { visible: boolean; expanded: readonly string[]; width: number }
 
 /** Keep each task's tree independent while its panel is unmounted. */
 export function createWorkspaceTreeState() {
   let state: TreeState = { visible: false, expanded: [], width: TREE_DEFAULT_WIDTH }
+  let visibleChanged = false
+  let widthChanged = false
+  let expansionChanged = false
   let revealed: string | null = null
   const listeners = new Set<() => void>()
   function update(next: TreeState) {
@@ -18,13 +21,16 @@ export function createWorkspaceTreeState() {
       return () => listeners.delete(listener)
     },
     setVisible(visible: boolean) {
+      visibleChanged = true
       if (visible !== state.visible) update({ ...state, visible })
     },
     setWidth(width: number) {
+      widthChanged = true
       const next = fittedTreeWidth(0, width)
       if (next !== state.width) update({ ...state, width: next })
     },
     toggle(path: string) {
+      expansionChanged = true
       const expanded = state.expanded.includes(path)
         ? state.expanded.filter((item) => item !== path)
         : [...state.expanded, path]
@@ -35,6 +41,15 @@ export function createWorkspaceTreeState() {
       revealed = selection
       const expanded = [...new Set([...state.expanded, ...parents])]
       if (expanded.length !== state.expanded.length) update({ ...state, expanded })
+    },
+    restore(saved: TreeState) {
+      update({
+        visible: visibleChanged ? state.visible : saved.visible,
+        width: widthChanged ? state.width : fittedTreeWidth(0, saved.width),
+        expanded: expansionChanged
+          ? state.expanded
+          : [...new Set([...saved.expanded, ...state.expanded])],
+      })
     },
   }
 }

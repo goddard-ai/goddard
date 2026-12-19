@@ -8,6 +8,7 @@ import { filePositionOffset } from './file-position'
 import { WorkspaceTree } from './workspace-tree'
 import { fileTreeParents } from './workspace-tree-data'
 import { workspaceTreeState } from './workspace-tree-state'
+import { useWorkspaceTreePersistence } from './workspace-tree-persistence'
 import styles from './git-file-preview.style'
 
 const editors = new Map<string, ReturnType<typeof createGitFileEditor>>()
@@ -17,6 +18,9 @@ export function GitFilePreview({
   cwd,
   daemon,
   taskId,
+  treeScope,
+  treeOwner,
+  privateTask = true,
   workspaceRevision,
   target,
   onOpen,
@@ -26,6 +30,9 @@ export function GitFilePreview({
   cwd: string
   daemon: string
   taskId: string
+  treeScope?: string | null
+  treeOwner?: string
+  privateTask?: boolean
   workspaceRevision: number
   target: GitFileTarget
   onOpen: (target: GitFileTarget) => void
@@ -54,7 +61,9 @@ export function GitFilePreview({
     return existing
   }, [key])
   const state = useSyncExternalStore(editor.subscribe, editor.getSnapshot, editor.getSnapshot)
-  const tree = useMemo(() => workspaceTreeState(daemon, taskId, cwd), [daemon, taskId, cwd])
+  const owner = treeOwner ?? treeScope ?? daemon
+  const tree = useMemo(() => workspaceTreeState(owner, taskId, cwd), [owner, taskId, cwd])
+  useWorkspaceTreePersistence(tree, treeScope ?? null, taskId, cwd, privateTask)
   const { visible: treeOpen } = useSyncExternalStore(
     tree.subscribe,
     tree.getSnapshot,

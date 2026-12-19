@@ -1,4 +1,5 @@
 import type { WorkspaceTreeState } from './workspace-tree-state'
+import { useWorkspaceTreePersistence } from './workspace-tree-persistence'
 import { ReviewToolbar } from './workspace-review-toolbar'
 import { ReviewLinks } from './git-review-links'
 import type { ReviewedPatch } from './git-reviewed-patch'
@@ -20,6 +21,8 @@ import styles from './workspace-review.style'
 
 export function WorkspaceReview({
   tree,
+  treeScope,
+  privateTask,
   local,
   client,
   cwd,
@@ -30,6 +33,8 @@ export function WorkspaceReview({
   onClose,
 }: {
   tree: WorkspaceTreeState
+  treeScope: string | null
+  privateTask: boolean
   local: boolean
   client: WakuClient
   cwd: string
@@ -39,6 +44,7 @@ export function WorkspaceReview({
   revision: number
   onClose: () => void
 }) {
+  useWorkspaceTreePersistence(tree, treeScope, taskId, cwd, privateTask)
   const [source, setSource] = useState<WorkspaceReviewSource>(() => target?.source ?? 'uncommitted')
   const [routeTarget, setRouteTarget] = useState(target)
   const [data, setData] = useState<{

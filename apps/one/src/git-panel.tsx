@@ -41,6 +41,8 @@ type GitPanelProps = {
   cwd: string
   base: string | null
   daemon: string
+  treeScope?: string | null
+  treeOwner?: string
   task: AgentSession
   openFile?: { id: string; target: GitFileTarget } | null
   onFileOpenConsumed?: () => void
@@ -90,6 +92,8 @@ function ReadyGitPanel({
   cwd,
   base,
   daemon,
+  treeScope = daemon === 'local' ? 'local' : null,
+  treeOwner = treeScope ?? daemon,
   task,
   openFile,
   onFileOpenConsumed,
@@ -216,7 +220,7 @@ function ReadyGitPanel({
       const root = await gitRoot(client, cwd)
       if (!current()) return
       const target: GitFileTarget = { path, source: 'worktree' }
-      const tree = workspaceTreeState(daemon, task.id, root)
+      const tree = workspaceTreeState(treeOwner, task.id, root)
       tree.reveal(path, fileTreeParents(root, root, target), true)
       setFiles({ root, target })
     } catch (cause) {
@@ -658,7 +662,9 @@ function ReadyGitPanel({
     return (
       <aside aria-label="Git" className={styles.reviewPanel}>
         <WorkspaceReview
-          tree={workspaceTreeState(daemon, task.id, cwd)}
+          tree={workspaceTreeState(treeOwner, task.id, cwd)}
+          treeScope={treeScope}
+          privateTask={!!task.incognito}
           local={daemon === 'local'}
           client={client}
           cwd={cwd}
@@ -678,6 +684,9 @@ function ReadyGitPanel({
           client={client}
           cwd={cwd}
           daemon={daemon}
+          treeScope={treeScope}
+          treeOwner={treeOwner}
+          privateTask={!!task.incognito}
           taskId={task.id}
           workspaceRevision={revision}
           target={fileTarget}
@@ -704,7 +713,8 @@ function ReadyGitPanel({
           root={files.root}
           repository={files.root}
           target={files.target}
-          tree={workspaceTreeState(daemon, task.id, files.root)}
+          tree={workspaceTreeState(treeOwner, task.id, files.root)}
+          persistence={{ scope: treeScope, task: task.id, privateTask: !!task.incognito }}
           workspaceRevision={revision}
           panelWidth={0}
           local={daemon === 'local'}

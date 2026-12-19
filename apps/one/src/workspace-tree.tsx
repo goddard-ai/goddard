@@ -12,6 +12,7 @@ import { fittedTreeWidth, TREE_MIN_WIDTH, treeWidthLimit } from './workspace-tre
 import { useWorkspaceMenu } from './workspace-menu'
 import { FileTypeIcon } from './file-type-icon-view'
 import styles from './workspace-tree.style'
+import { useWorkspaceTreePersistence } from './workspace-tree-persistence'
 
 const TreeRow = createButton(() => styles.row)
 
@@ -26,6 +27,7 @@ export function WorkspaceTree({
   local,
   onOpen,
   standalone = false,
+  persistence,
   revealSelection,
 }: {
   client: WakuClient
@@ -38,8 +40,16 @@ export function WorkspaceTree({
   local: boolean
   onOpen: (target: GitFileTarget) => void
   standalone?: boolean
+  persistence?: { scope: string | null; task: string; privateTask: boolean }
   revealSelection?: string
 }) {
+  useWorkspaceTreePersistence(
+    tree,
+    persistence?.scope ?? null,
+    persistence?.task ?? '',
+    root,
+    persistence?.privateTask ?? true,
+  )
   const list = useRef<VirtualListHandle>(null)
   const revealed = useRef<string | null>(null)
   const { expanded, width } = useSyncExternalStore(
