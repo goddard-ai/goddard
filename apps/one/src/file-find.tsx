@@ -35,6 +35,26 @@ type Scan = {
   limited: boolean
 }
 
+export type FileFindMemory = {
+  query: string
+  replacement: string
+  replaceOpen: boolean
+  matchCase: boolean
+  wholeWord: boolean
+  useRegex: boolean
+}
+
+export function emptyFileFindMemory(): FileFindMemory {
+  return {
+    query: '',
+    replacement: '',
+    replaceOpen: false,
+    matchCase: false,
+    wholeWord: false,
+    useRegex: false,
+  }
+}
+
 export function FileFind({
   text,
   targetKey,
@@ -42,6 +62,7 @@ export function FileFind({
   editable,
   field,
   seed,
+  memory,
   focusRequest,
   replaceRequest,
   edit,
@@ -54,6 +75,7 @@ export function FileFind({
   editable: boolean
   field: RefObject<HTMLTextAreaElement | null>
   seed: string
+  memory: FileFindMemory
   focusRequest: number
   replaceRequest: number
   edit: (text: string) => void
@@ -62,8 +84,8 @@ export function FileFind({
 }) {
   const input = useRef<HTMLInputElement>(null)
   const bar = useRef<HTMLDivElement>(null)
-  const [query, setQuery] = useState(seed)
-  const [replacement, setReplacement] = useState('')
+  const [query, setQuery] = useState(seed || memory.query)
+  const [replacement, setReplacement] = useState(memory.replacement)
   const [replacing, setReplacing] = useState(false)
   const [replaceError, setReplaceError] = useState<string | null>(null)
   const operation = useRef(0)
@@ -80,10 +102,13 @@ export function FileFind({
       operation.current++
     }
   }, [])
-  const [replaceOpen, setReplaceOpen] = useState(false)
-  const [matchCase, setMatchCase] = useState(false)
-  const [wholeWord, setWholeWord] = useState(false)
-  const [useRegex, setUseRegex] = useState(false)
+  const [replaceOpen, setReplaceOpen] = useState(memory.replaceOpen)
+  const [matchCase, setMatchCase] = useState(memory.matchCase)
+  const [wholeWord, setWholeWord] = useState(memory.wholeWord)
+  const [useRegex, setUseRegex] = useState(memory.useRegex)
+  useLayoutEffect(() => {
+    Object.assign(memory, { query, replacement, replaceOpen, matchCase, wholeWord, useRegex })
+  }, [memory, query, replacement, replaceOpen, matchCase, wholeWord, useRegex])
   const regexTail = useRef<Promise<void>>(Promise.resolve())
   const previousScan = useRef<Scan | null>(null)
   const selectedStart = useRef(0)

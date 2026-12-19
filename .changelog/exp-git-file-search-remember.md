@@ -1,0 +1,1 @@
+- The Git panel remembers file search and replacement options when you close and reopen the search bar.
