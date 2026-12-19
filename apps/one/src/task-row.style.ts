@@ -1,6 +1,38 @@
 import { css } from '../styled-system/css/index.mjs'
 
 export default {
+  container: css({ position: 'relative' }),
+  actions: css({
+    position: 'absolute',
+    top: '6px',
+    right: '8px',
+    display: 'flex',
+    alignItems: 'center',
+    gap: '6px',
+  }),
+  action: css({
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    width: 0,
+    height: '18px',
+    overflow: 'hidden',
+    padding: 0,
+    border: 0,
+    borderRadius: '4px',
+    background: 'transparent',
+    color: 'var(--text-secondary)',
+    opacity: 0,
+    cursor: 'default',
+    _hover: { background: 'var(--selected)' },
+    _focusVisible: {
+      width: '20px',
+      opacity: 1,
+      outline: '2px solid var(--accent)',
+    },
+  }),
+  actionVisible: css({ width: '20px', opacity: 1 }),
+  titleWithActions: css({ paddingRight: '52px' }),
   row: css({
     display: 'flex',
     position: 'relative',
@@ -28,7 +60,11 @@ export default {
     color: 'var(--text-tertiary)',
     fontSize: 'calc(12.5px * var(--ui-font-scale, 1))',
   }),
-  detailText: css({ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }),
+  detailText: css({
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  }),
   detailIcon: css({ flexShrink: 0 }),
   providerIcon: css({
     width: '12.5px',

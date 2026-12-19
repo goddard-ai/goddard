@@ -1400,8 +1400,8 @@ function DesktopWorkspace() {
       } else {
         const click = event as PointerEvent
         if (click.button === 2) {
-          const row = (click.target as Element | null)?.closest?.('[data-testid="task-row"]')
-          if (!row || row.getAttribute('aria-pressed') === 'true') return
+          const row = (click.target as Element | null)?.closest?.('[data-sidebar-row-pressed]')
+          if (!row || row.getAttribute('data-sidebar-row-pressed') === 'true') return
         } else if (click.button !== 0 || click.metaKey) return
       }
       setBatch(emptySelection)
@@ -2471,6 +2471,8 @@ function DesktopWorkspace() {
         }
         onMarkUnread={() => markUnread(targets, false)}
         onTogglePin={() => void toggleBatchPins(targets)}
+        onRowPin={() => void toggleTaskPin(task)}
+        onRowArchive={!archive.working && archivableTask(task) ? () => archive.archive([task]) : undefined}
         pinPending={batchSelected ? batchPending : pendingPins.has(task.id)}
         dormant={isDormant(task)}
         onRestore={() => void restoreDormantTask(task)}

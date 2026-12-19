@@ -246,6 +246,12 @@ function RemoteTaskRow({
         pinPending={pinPending || !!status}
         onShiftPin={() => void changePlacement('pin')}
         onTogglePin={() => void changePlacement('pin')}
+        onRowPin={() => void changePlacement('pin')}
+        onRowArchive={
+          !status && onArchive && archivableTask(task as AgentSession)
+            ? () => onArchive(task as AgentSession, target)
+            : undefined
+        }
         onSelect={() => onSelect(target)}
         onArchive={
           !status && onArchive && archivableTask(task as AgentSession)

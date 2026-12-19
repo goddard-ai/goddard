@@ -155,6 +155,8 @@ export function TaskRow({
   onArchive,
   onMarkUnread,
   onTogglePin,
+  onRowPin,
+  onRowArchive,
   pinPending,
   dormant,
   onRestore,
@@ -178,6 +180,8 @@ export function TaskRow({
   onArchive?: () => void
   onMarkUnread?: () => void
   onTogglePin?: () => void
+  onRowPin?: () => void
+  onRowArchive?: () => void
   pinPending?: boolean
   dormant?: boolean
   onRestore?: () => void
@@ -189,6 +193,7 @@ export function TaskRow({
   const landConflict = task.work_activity?.land_conflict != null
   const status = taskStatusLabel(task.status, unread, landed, landConflict)
   const option = useSidebarOption()
+  const [hovered, setHovered] = useState(false)
   const [catalog, setCatalog] = useState<{
     client: WakuClient
     provider: AgentSession['provider']
@@ -284,52 +289,148 @@ export function TaskRow({
   return (
     <ContextMenu.Root>
       <ContextMenu.Trigger>
-        <button
-          type="button"
-          className={`task-row ${rowStyles.row}`}
-          data-testid="task-row"
-          aria-pressed={batchSelected}
-          aria-current={selected ? 'true' : undefined}
-          aria-label={[title, model?.label ?? detail?.label, remote?.status ?? status]
-            .filter(Boolean)
-            .join(', ')}
-          onClick={(event) => {
-            if (event.metaKey && onBatchSelect) return onBatchSelect(event.shiftKey)
-            if (event.shiftKey && onShiftPin) return onShiftPin()
-            onSelect()
-            if (event.detail === 2) beginRename()
-          }}
-          onKeyDown={(event) => {
-            if (onBatchSelect && event.metaKey && (event.key === 'Enter' || event.key === ' ')) {
-              event.preventDefault()
-              onBatchSelect(event.shiftKey)
-            } else if (event.key === 'F2') {
-              event.preventDefault()
-              beginRename()
-            }
-          }}
+        <div
+          className={rowStyles.container}
+          data-sidebar-row-pressed={batchSelected ? 'true' : 'false'}
+          onPointerEnter={() => setHovered(true)}
+          onPointerLeave={() => setHovered(false)}
         >
-          {(relatedAbove || relatedBelow) && (
-            <span
-              aria-hidden="true"
-              className={`${styles.relatedLine} ${relatedAbove ? styles.relatedAbove : styles.relatedTopEnd} ${relatedBelow ? styles.relatedBelow : styles.relatedBottomEnd}`}
+          <button
+            type="button"
+            className={`task-row ${rowStyles.row}`}
+            data-testid="task-row"
+            aria-pressed={batchSelected}
+            aria-current={selected ? 'true' : undefined}
+            aria-label={[title, model?.label ?? detail?.label, remote?.status ?? status]
+              .filter(Boolean)
+              .join(', ')}
+            onClick={(event) => {
+              if (event.metaKey && onBatchSelect) return onBatchSelect(event.shiftKey)
+              if (event.shiftKey && onShiftPin) return onShiftPin()
+              onSelect()
+              if (event.detail === 2) beginRename()
+            }}
+            onKeyDown={(event) => {
+              if (onBatchSelect && event.metaKey && (event.key === 'Enter' || event.key === ' ')) {
+                event.preventDefault()
+                onBatchSelect(event.shiftKey)
+              } else if (event.key === 'F2') {
+                event.preventDefault()
+                beginRename()
+              }
+            }}
+          >
+            {(relatedAbove || relatedBelow) && (
+              <span
+                aria-hidden="true"
+                className={`${styles.relatedLine} ${relatedAbove ? styles.relatedAbove : styles.relatedTopEnd} ${relatedBelow ? styles.relatedBelow : styles.relatedBottomEnd}`}
+              />
+            )}
+            <span className={`${rowStyles.title} ${hovered ? rowStyles.titleWithActions : ''}`}>
+              <span className={styles.taskTitle}>{title}</span>
+              {!hovered && (
+                <TaskStatus
+                  status={task.status}
+                  unread={unread}
+                  landed={landed}
+                  landConflict={landConflict}
+                />
+              )}
+            </span>
+            <TaskDetail
+              detail={detail}
+              model={model}
+              worktree={task.workspace?.kind === 'worktree'}
             />
-          )}
-          <span className={rowStyles.title}>
-            <span className={styles.taskTitle}>{title}</span>
-            <TaskStatus
-              status={task.status}
-              unread={unread}
-              landed={landed}
-              landConflict={landConflict}
-            />
+          </button>
+          <span className={rowStyles.actions}>
+            {onRowPin && (
+              <button
+                type="button"
+                className={`${rowStyles.action} ${hovered ? rowStyles.actionVisible : ''}`}
+                aria-label={
+                  option
+                    ? dormant
+                      ? 'Restore task'
+                      : 'Sweep unavailable'
+                    : task.pinned_at != null
+                      ? 'Unpin task'
+                      : 'Pin task'
+                }
+                disabled={pinPending || (option && !dormant)}
+                onClick={(event) => {
+                  event.stopPropagation()
+                  if (event.altKey || option) {
+                    if (dormant) onRestore?.()
+                  } else onRowPin()
+                }}
+              >
+                <svg
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  {option ? (
+                    dormant ? (
+                      <>
+                        <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
+                        <path d="M21 3v5h-5" />
+                      </>
+                    ) : (
+                      <>
+                        <path d="m13 11 8.5-8.5" />
+                        <path d="M14.734 13.841a2 2 0 0 0-.314-2.42L12.58 9.58a2 2 0 0 0-2.421-.314l-7.657 4.461A1 1 0 0 0 2.3 15.3l6.403 6.403a1 1 0 0 0 1.571-.204z" />
+                        <path d="m5 18 2-2" />
+                        <path d="m7.699 10.7 5.602 5.601" />
+                      </>
+                    )
+                  ) : (
+                    <>
+                      <path d="M12 17v5" />
+                      <path
+                        fill={task.pinned_at != null ? 'currentColor' : 'none'}
+                        d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"
+                      />
+                    </>
+                  )}
+                </svg>
+              </button>
+            )}
+            {onRowArchive && (
+              <button
+                type="button"
+                className={`${rowStyles.action} ${hovered ? rowStyles.actionVisible : ''}`}
+                aria-label="Archive task"
+                onClick={(event) => {
+                  event.stopPropagation()
+                  onRowArchive()
+                }}
+              >
+                <svg
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <rect width="20" height="5" x="2" y="3" rx="1" />
+                  <path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8" />
+                  <path d="M10 12h4" />
+                </svg>
+              </button>
+            )}
           </span>
-          <TaskDetail
-            detail={detail}
-            model={model}
-            worktree={task.workspace?.kind === 'worktree'}
-          />
-        </button>
+        </div>
       </ContextMenu.Trigger>
       <ContextMenu.Popup className={styles.taskMenu}>
         <ContextMenu.Item
