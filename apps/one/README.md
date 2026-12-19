@@ -39,6 +39,17 @@ copies it next to the app executable, and signs both. It uses ad hoc signing by
 default; set `GODDARD_ONE_CODESIGN_IDENTITY` to use a local signing identity.
 This is a development build, not a release distribution or notarization flow.
 
+To build the bundle with a release-profile daemon, run:
+
+```sh
+bun run --filter @waku/one build:release
+```
+
+This writes to the same app path as the development build. The release-profile
+daemon uses the installed app's data directory unless
+`GODDARD_DEV_DATA_DIR` is set. The command builds and signs a local bundle.
+It does not create a release distribution or notarize the app.
+
 Onyxia's Panda styles are generated automatically for `dev`, `check`, and
 `build`, or manually with `bun run --filter @waku/one styles`. Generated files
 are ignored. The shell is being migrated to the recipes incrementally. The

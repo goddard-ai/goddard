@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process'
 import { chmodSync, copyFileSync, existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { daemonBuildProfile } from './daemon-build-profile'
 import { writeSshResource } from './ssh-resource'
 
 const appDirectory = fileURLToPath(new URL('../', import.meta.url))
@@ -14,8 +15,7 @@ function run(command: string, args: string[], cwd = repository) {
 }
 
 if (process.platform !== 'darwin') throw new Error('The One macOS build requires macOS.')
-if (process.argv.length > 2)
-  throw new Error('The One macOS development build does not accept release or output options yet.')
+const profile = daemonBuildProfile(process.argv.slice(2))
 
 // Cargo metadata honors CARGO_TARGET_DIR and workspace configuration.
 const metadata = spawnSync('cargo', ['metadata', '--format-version', '1', '--no-deps'], {
@@ -28,9 +28,9 @@ if (metadata.error || metadata.status !== 0)
   )
 const targetDirectory = (JSON.parse(metadata.stdout) as { target_directory: string })
   .target_directory
-const daemon = join(targetDirectory, 'debug', 'goddard-daemon')
+const daemon = join(targetDirectory, profile.directory, 'goddard-daemon')
 const cargo = Bun.which('mbx') ?? 'cargo'
-run(cargo, ['build', '--package', 'waku-daemon', '--bin', 'goddard-daemon'])
+run(cargo, ['build', '--package', 'waku-daemon', '--bin', 'goddard-daemon', ...profile.cargoArgs])
 if (!existsSync(daemon)) throw new Error(`Cargo did not produce the daemon at ${daemon}`)
 
 const identity = process.env.GODDARD_ONE_CODESIGN_IDENTITY || '-'

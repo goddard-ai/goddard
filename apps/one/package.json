@@ -7,7 +7,8 @@
     "terminal-assets": "bun scripts/build-terminal.ts",
     "dev": "bun run styles && bun run terminal-assets && bun scripts/one.ts dev --target macos",
     "check": "bun run styles && bun scripts/one.ts check --target macos",
-    "build": "bun run styles && bun run terminal-assets && bun scripts/build-macos.ts"
+    "build": "bun run styles && bun run terminal-assets && bun scripts/build-macos.ts",
+    "build:release": "bun run styles && bun run terminal-assets && bun scripts/build-macos.ts --release"
   },
   "dependencies": {
     "@ui-sdk/core": "0.1.0-beta.24",
