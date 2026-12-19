@@ -18,6 +18,33 @@ test('queued inline chips return their payloads to the composer', () => {
   expect(queuedFollowUpEditText(message)).toBe('review full pasted text')
 })
 
+test('an annotated follow-up remains queued when its structured draft cannot be restored', async () => {
+  const client = {
+    request: async () => ({
+      type: 'settings',
+      settings: { composer_drafts_experiment_enabled: false },
+    }),
+  } as unknown as WakuClient
+  const drafts = createComposerDraftStore(client)
+  await drafts.load()
+  const task = { id: 'task', incognito: false } as AgentSession
+  const message = {
+    content:
+      'Annotation 1:\n> quoted\n\nComment: note\n\nWhen responding, refer to the annotations above by their label (e.g. "Annotation 1") when appropriate.\n\nplease fix',
+    display_content: '> quoted\n\nnote\n\nplease fix',
+    attachments: [],
+  } as unknown as QueuedMessage
+  let removed = false
+  expect(canEditQueuedFollowUp(message)).toBe(false)
+  await expect(
+    restoreQueuedFollowUp(drafts, task, message, async () => {
+      removed = true
+    }),
+  ).rejects.toThrow('cannot be safely restored')
+  expect(removed).toBe(false)
+  expect(drafts.drafts.task).toBeUndefined()
+})
+
 test('a changed composer keeps the queued message during a delayed draft save', async () => {
   let release!: () => void
   let started!: () => void

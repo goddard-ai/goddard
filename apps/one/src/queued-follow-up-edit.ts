@@ -20,6 +20,13 @@ export function queuedFollowUpEditText(message: QueuedMessage): string {
 }
 
 function legacyAttachmentText(message: QueuedMessage): string | null {
+  // Annotation metadata is encoded in the provider prompt, but the visible
+  // text alone cannot reconstruct the original annotation draft.
+  if (
+    message.content.startsWith('Annotation 1:\n') &&
+    message.content.includes('When responding, refer to the annotations above by their label')
+  )
+    return null
   if (message.display_content != null) return message.display_content
   if (!message.attachments?.length) return message.content
   const suffix = message.attachments.map(attachmentPromptToken).join(' ')
