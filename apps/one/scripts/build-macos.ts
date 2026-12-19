@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process'
 import { chmodSync, copyFileSync, existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { writeSshResource } from './ssh-resource'
 
 const appDirectory = fileURLToPath(new URL('../', import.meta.url))
 const repository = fileURLToPath(new URL('../../../', import.meta.url))
@@ -39,6 +40,7 @@ run(
   appDirectory,
 )
 const bundle = join(appDirectory, '.one/native/macos/Goddard.app')
+writeSshResource(repository, join(bundle, 'Contents/Resources/ssh'))
 const terminalResources = join(bundle, 'Contents/Resources/terminal')
 mkdirSync(terminalResources, { recursive: true })
 copyFileSync(

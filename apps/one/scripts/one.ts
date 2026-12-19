@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { writeSshResource } from './ssh-resource'
 
 const appDirectory = fileURLToPath(new URL('../', import.meta.url))
 const appPackage = JSON.parse(readFileSync(join(appDirectory, 'package.json'), 'utf8')) as {
@@ -46,8 +47,14 @@ const runtimeEnv =
         GODDARD_ONE_TERMINAL_ASSETS: fileURLToPath(
           new URL('../../../temp/one-terminal', import.meta.url),
         ),
+        GODDARD_ONE_SSH_ASSETS: fileURLToPath(new URL('../../../temp/one-ssh', import.meta.url)),
       }
     : env
+if (command === 'dev')
+  writeSshResource(
+    fileURLToPath(new URL('../../../', import.meta.url)),
+    runtimeEnv.GODDARD_ONE_SSH_ASSETS!,
+  )
 const result = spawnSync('one', [command, ...args], { stdio: 'inherit', env: runtimeEnv })
 if (result.error) {
   console.error(result.error.message)
