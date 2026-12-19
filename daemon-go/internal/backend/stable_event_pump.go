@@ -87,13 +87,9 @@ func (b *StableRuntimeBackend) StartRuntimeEvents(ctx context.Context, taskID, r
 	go func() {
 		var exit RuntimePumpExit
 		defer func() {
-			cancel()
 			_ = waiter.Close()
-			route.mu.Lock()
-			if route.pump == pump {
-				route.pump = nil
-			}
-			route.mu.Unlock()
+			exit = finishRuntimePump(route, pump, pumpCtx, exit)
+			cancel()
 			result <- exit
 			close(result)
 		}()
@@ -121,4 +117,19 @@ func (b *StableRuntimeBackend) StartRuntimeEvents(ctx context.Context, taskID, r
 		}
 	}()
 	return result, nil
+}
+
+// Retirement owns the route gate until it cancels the pump. A stream can
+// close before that cancellation is visible; check again under the same gate
+// so a committed retirement does not look like a supervision failure.
+func finishRuntimePump(route *stableStopRoute, pump *runtimeEventPump, ctx context.Context, exit RuntimePumpExit) RuntimePumpExit {
+	route.mu.Lock()
+	defer route.mu.Unlock()
+	if ctx.Err() != nil {
+		exit.Err = nil
+	}
+	if route.pump == pump {
+		route.pump = nil
+	}
+	return exit
 }
