@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { WakuClient } from '@waku/client'
-import { landingReceipts } from './landing-receipt'
+import { landingAcknowledgementKey, landingReceipts } from './landing-receipt'
 
 const id = '00000000-1111-2222-3333-444444444444'
 const owner = {
@@ -11,6 +11,15 @@ const owner = {
   incognito: false,
 }
 const landed = { base: 'dev', commits: [], ahead: 1 }
+
+test('remote landing conflict acknowledgements are scoped to the transport', () => {
+  const legacy = 'goddard.one.landing-ack:' + JSON.stringify(['east', '/branch', id])
+  expect(landingAcknowledgementKey('east', '/branch', id)).toBe(legacy)
+  expect(landingAcknowledgementKey('east', '/branch', id, 'transport-a')).not.toBe(legacy)
+  expect(landingAcknowledgementKey('east', '/branch', id, 'transport-a')).not.toBe(
+    landingAcknowledgementKey('east', '/branch', id, 'transport-b'),
+  )
+})
 function fixture() {
   const data = new Map<string, string>()
   const storage = {

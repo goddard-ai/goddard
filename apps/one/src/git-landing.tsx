@@ -1,5 +1,5 @@
 import { submitQueuedLanding } from './landing-command'
-import { landingReceipts } from './landing-receipt'
+import { landingAcknowledgementKey, landingReceipts } from './landing-receipt'
 import {
   checkLandingQueue,
   legacyConflict,
@@ -16,6 +16,7 @@ type Props = {
   incognito: boolean
   cwd: string
   daemon: string
+  remoteScope?: string
   base: string | null
   target: string | null
   current: () => boolean
@@ -58,6 +59,7 @@ function QueuedLanding({
   incognito,
   cwd,
   daemon,
+  remoteScope,
   base,
   target,
   disabled,
@@ -80,7 +82,7 @@ function QueuedLanding({
   const abortInFlight = useRef(false)
   const jobId = view.job?.id ?? null
   const acknowledgementKey = jobId
-    ? `goddard.one.landing-ack:${JSON.stringify([daemon, cwd, jobId])}`
+    ? landingAcknowledgementKey(daemon, cwd, jobId, remoteScope)
     : null
   useEffect(() => {
     setAcknowledged(null)

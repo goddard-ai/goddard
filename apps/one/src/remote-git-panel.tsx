@@ -101,6 +101,7 @@ export function RemoteGitPanel({
       key={remoteGitPanelKey(target, task.id)}
       {...target}
       treeScope={scope}
+      remoteRecoveryScope={scope ?? undefined}
       treeOwner={treeOwner(git.identity)}
       client={client}
       checkoutCurrent={current}

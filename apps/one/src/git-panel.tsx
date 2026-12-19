@@ -43,6 +43,7 @@ type GitPanelProps = {
   daemon: string
   treeScope?: string | null
   treeOwner?: string
+  remoteRecoveryScope?: string
   task: AgentSession
   openFile?: { id: string; target: GitFileTarget } | null
   onFileOpenConsumed?: () => void
@@ -94,6 +95,7 @@ function ReadyGitPanel({
   daemon,
   treeScope = daemon === 'local' ? 'local' : null,
   treeOwner = treeScope ?? daemon,
+  remoteRecoveryScope,
   task,
   openFile,
   onFileOpenConsumed,
@@ -917,6 +919,7 @@ function ReadyGitPanel({
             incognito={!!task.incognito}
             cwd={cwd}
             daemon={daemon}
+            remoteScope={remoteRecoveryScope}
             base={base}
             target={snapshot?.land_target?.branch ?? null}
             disabled={

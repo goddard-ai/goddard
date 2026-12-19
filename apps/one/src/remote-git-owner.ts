@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { pendingGitOperation } from './git-operation'
 
-type StorageAccess = Pick<Storage, 'getItem' | 'setItem'>
+type StorageAccess = Pick<Storage, 'getItem' | 'setItem' | 'key' | 'length'>
 export type RemoteGitOwnerState =
   'loading' | 'ready' | 'legacy' | 'other' | 'switchable' | 'busy' | 'unavailable'
 
@@ -10,9 +10,29 @@ function ownerKey(checkout: string) {
 }
 
 function hasPending(storage: StorageAccess, checkout: string) {
-  return ['pending-commit', 'pending-sync', 'legacy-landing'].some(
-    (name) => storage.getItem(`goddard.one.${name}:${checkout}`) !== null,
+  if (
+    ['pending-commit', 'pending-sync', 'legacy-landing'].some(
+      (name) => storage.getItem(`goddard.one.${name}:${checkout}`) !== null,
+    )
   )
+    return true
+  const pair: unknown = JSON.parse(checkout)
+  if (!Array.isArray(pair) || pair.length !== 2 || !pair.every((item) => typeof item === 'string'))
+    throw new Error('Invalid remote Git checkout.')
+  const prefix = 'goddard.one.landing-receipt.v1:'
+  for (let i = 0; i < storage.length; i++) {
+    const key = storage.key(i)
+    if (!key?.startsWith(prefix)) continue
+    const parts: unknown = JSON.parse(key.slice(prefix.length))
+    if (
+      !Array.isArray(parts) ||
+      parts.length !== 3 ||
+      !parts.every((item) => typeof item === 'string')
+    )
+      throw new Error('Invalid landing receipt scope.')
+    if (parts[0] === pair[0] && parts[2] === pair[1] && storage.getItem(key) !== null) return true
+  }
+  return false
 }
 
 /** Keep existing journal keys; bind them before allowing a remote operation. */

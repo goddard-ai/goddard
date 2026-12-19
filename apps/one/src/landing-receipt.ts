@@ -11,6 +11,19 @@ type Owner = {
 
 const saving = new WeakMap<WakuClient, Map<string, Promise<void>>>()
 
+/** Local acknowledgements keep their existing key; remote ones follow the transport. */
+export function landingAcknowledgementKey(
+  daemon: string,
+  cwd: string,
+  jobId: string,
+  remoteScope?: string,
+) {
+  return (
+    'goddard.one.landing-ack:' +
+    JSON.stringify(remoteScope ? [daemon, cwd, jobId, remoteScope] : [daemon, cwd, jobId])
+  )
+}
+
 // Store only the lookup key. The daemon remains authoritative for the landing result.
 export function landingReceipts(owner: Owner, storage: Storage | null) {
   const { daemon, taskId, cwd, historyGeneration, incognito } = owner
