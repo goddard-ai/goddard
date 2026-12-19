@@ -1,6 +1,7 @@
+import { readSelectedFileReview, reviewTarget } from './workspace-review-data'
 import type { GitFileChange, GitPanelSnapshot, WakuClient } from '@waku/client'
 
-export type GitDiscardTarget = {
+type DiscardScope = {
   path: string
   branch: string
   staged: GitFileChange | null
@@ -9,10 +10,7 @@ export type GitDiscardTarget = {
 }
 
 /** Describe all changes the daemon will discard, including both index and worktree. */
-export function gitDiscardTarget(
-  snapshot: GitPanelSnapshot,
-  path: string,
-): GitDiscardTarget | null {
+export function gitDiscardTarget(snapshot: GitPanelSnapshot, path: string): DiscardScope | null {
   const staged = snapshot.staged.find((file) => file.path === path) ?? null
   const unstaged = snapshot.unstaged.find((file) => file.path === path) ?? null
   if (!staged && !unstaged) return null
@@ -25,6 +23,33 @@ export function gitDiscardTarget(
   }
 }
 
+async function readPatches(client: WakuClient, cwd: string, scope: DiscardScope) {
+  return Promise.all(
+    [scope.staged, scope.unstaged].map((file, index) =>
+      file ? readSelectedFileReview(client, cwd, reviewTarget(file.path, index === 0)) : null,
+    ),
+  )
+}
+
+export type GitDiscardTarget = {
+  scope: DiscardScope
+  patches: Awaited<ReturnType<typeof readPatches>>
+  client: WakuClient
+  cwd: string
+}
+
+export async function prepareDiscard(
+  client: WakuClient,
+  cwd: string,
+  snapshot: GitPanelSnapshot,
+  path: string,
+): Promise<GitDiscardTarget> {
+  const scope = gitDiscardTarget(snapshot, path)
+  if (!scope) throw new Error('The file changed. Review it before discarding.')
+  const patches = await readPatches(client, cwd, scope)
+  return { scope, patches, client, cwd }
+}
+
 /** Recheck the selected path before submitting the explicitly confirmed operation. */
 export async function discardGitFile(
   client: WakuClient,
@@ -33,6 +58,8 @@ export async function discardGitFile(
   target: GitDiscardTarget,
   isActive: () => boolean,
 ): Promise<void> {
+  const changed = 'The file or checkout changed. Review it before discarding.'
+  if (!isActive() || client !== target.client || cwd !== target.cwd) throw new Error(changed)
   const inspected = await client.request({
     type: 'workspace',
     operation: { type: 'inspectGitPanel', cwd, base },
@@ -43,13 +70,26 @@ export async function discardGitFile(
     !inspected.result.snapshot
   )
     throw new Error('Could not recheck the checkout. Nothing was discarded.')
-  const current = gitDiscardTarget(inspected.result.snapshot, target.path)
-  if (!isActive() || JSON.stringify(current) !== JSON.stringify(target))
-    throw new Error('The file or checkout changed. Review it before discarding.')
+  const current = gitDiscardTarget(inspected.result.snapshot, target.scope.path)
+  if (!current || !isActive() || JSON.stringify(current) !== JSON.stringify(target.scope))
+    throw new Error(changed)
+  const patches = await readPatches(client, cwd, current)
+  if (
+    !isActive() ||
+    patches.some((data, index) => {
+      const before = target.patches[index]
+      return (
+        data?.patch !== before?.patch ||
+        data?.numstat !== before?.numstat ||
+        data?.completeContext !== before?.completeContext
+      )
+    })
+  )
+    throw new Error(changed)
   try {
     const response = await client.request({
       type: 'workspace',
-      operation: { type: 'discardFile', cwd, path: target.path },
+      operation: { type: 'discardFile', cwd, path: target.scope.path },
     })
     if (response.type !== 'workspace' || response.result.type !== 'ack')
       throw new Error('The daemon did not confirm the discard.')

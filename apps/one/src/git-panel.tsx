@@ -17,7 +17,7 @@ import {
   readCommitHead,
   saveCommitIntent,
 } from './git-commit-journal'
-import { discardGitFile, gitDiscardTarget, type GitDiscardTarget } from './git-discard'
+import { discardGitFile, prepareDiscard, type GitDiscardTarget } from './git-discard'
 import { GitFilePreview } from './git-file-preview'
 import { GitFileHover } from './git-file-hover'
 import { gitRevealPath } from './git-reveal'
@@ -572,9 +572,37 @@ function ReadyGitPanel({
     }
   }
 
+  async function requestDiscard(path: string) {
+    if (
+      !snapshot ||
+      busy.current ||
+      landingBusy ||
+      loading ||
+      uncertain ||
+      syncState ||
+      !activeCheckout()
+    )
+      return
+    busy.current = true
+    setPending(true)
+    setActionError(null)
+    try {
+      const target = await prepareDiscard(client, cwd, snapshot, path)
+      if (activeCheckout()) setDiscardTarget(target)
+    } catch (cause) {
+      if (activeCheckout())
+        setActionError(cause instanceof Error ? cause.message : 'Could not review the file.')
+    } finally {
+      busy.current = false
+      setPending(false)
+    }
+  }
+
   async function confirmDiscard() {
     const target = discardTarget
     if (!target || busy.current || landingBusy || loading || uncertain || syncState) return
+    const finish = beginGitOperation(checkout)
+    if (!finish) return
     busy.current = true
     setPending(true)
     setActionError(null)
@@ -585,6 +613,7 @@ function ReadyGitPanel({
     } catch (cause) {
       setActionError(cause instanceof Error ? cause.message : 'Could not discard changes.')
     } finally {
+      finish()
       busy.current = false
       setPending(false)
       setRevision((value) => value + 1)
@@ -985,7 +1014,7 @@ function ReadyGitPanel({
                     <ContextMenu.Item
                       className={styles.fileMenuItem}
                       disabled={pending || landingBusy || loading || uncertain || !!syncState}
-                      onClick={() => setDiscardTarget(gitDiscardTarget(snapshot, file.path))}
+                      onClick={() => void requestDiscard(file.path)}
                     >
                       Discard changes
                     </ContextMenu.Item>
@@ -1202,19 +1231,19 @@ function ReadyGitPanel({
           <AlertDialog.Backdrop />
           <AlertDialog.Popup className={styles.discardDialog}>
             <AlertDialog.Title>
-              {discardTarget?.deletesFile ? 'Delete untracked changes?' : 'Discard changes?'}
+              {discardTarget?.scope.deletesFile ? 'Delete untracked changes?' : 'Discard changes?'}
             </AlertDialog.Title>
             <AlertDialog.Description>
-              {discardTarget?.deletesFile
-                ? `This permanently deletes ${discardTarget.path} and any contents, including staged and unstaged changes.`
-                : `This restores ${discardTarget?.path ?? 'the file'} to HEAD, discarding its staged and unstaged changes.`}
+              {discardTarget?.scope.deletesFile
+                ? `This permanently deletes ${discardTarget.scope.path} and any contents, including staged and unstaged changes.`
+                : `This restores ${discardTarget?.scope.path ?? 'the file'} to HEAD, discarding its staged and unstaged changes.`}
             </AlertDialog.Description>
             <button
               type="button"
               disabled={pending || landingBusy || loading || uncertain || !!syncState}
               onClick={() => void confirmDiscard()}
             >
-              {discardTarget?.deletesFile ? 'Delete changes' : 'Discard changes'}
+              {discardTarget?.scope.deletesFile ? 'Delete changes' : 'Discard changes'}
             </button>
             <AlertDialog.Close>Cancel</AlertDialog.Close>
           </AlertDialog.Popup>
