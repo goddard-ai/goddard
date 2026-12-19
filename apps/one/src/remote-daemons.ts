@@ -39,6 +39,17 @@ type Entry = {
   requestedInteractive?: Promise<void>
   blocked?: boolean
 }
+// Only locally defined diagnostics can cross into observable host state.
+export class RemoteCompatibilityError extends Error {
+  constructor(reason: 'platform' | 'protocol') {
+    super(
+      reason === 'platform'
+        ? 'The remote platform does not match this app. Install goddard-daemon there manually.'
+        : 'The remote daemon protocol does not match. Install a matching version of goddard-daemon.',
+    )
+  }
+}
+
 /** A transport may still own resources; do not start a replacement on its identity. */
 export class RemoteTransportCleanupError extends Error {}
 class RetiredLinkCleanupError extends RemoteTransportCleanupError {}
@@ -335,7 +346,10 @@ export function createRemoteDaemons(
           }
           fence(id, entry)
           state$.hosts[id]!.phase = 'error'
-          state$.hosts[id]!.error = 'Could not connect to the remote host.'
+          state$.hosts[id]!.error =
+            cause instanceof RemoteCompatibilityError
+              ? cause.message
+              : 'Could not connect to the remote host.'
           scheduleRetry(id, entry)
         }
       } finally {

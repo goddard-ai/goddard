@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
 import { PROTOCOL_VERSION, type WakuClient } from '@waku/client'
+import { createRemoteDaemons } from './remote-daemons'
 import type { RemoteHost } from './remote-hosts'
 import { createSshRemoteFactory, type SshMaster } from './ssh-transport'
 
@@ -94,13 +95,12 @@ test('protocol mismatch closes the master without leaking remote output', async 
     },
     async () => resource,
   )
-  try {
-    await factory(host, false, new AbortController().signal)
-    throw new Error('unexpected success')
-  } catch (error) {
-    expect(String(error)).toContain('Could not connect')
-    expect(String(error)).not.toContain('sensitive-token')
-  }
+  const store = createRemoteDaemons(factory)
+  store.setHosts([host])
+  await store.connect(host.id)
+  expect(store.state.hosts[host.id]?.error).toContain('protocol does not match')
+  expect(JSON.stringify(store.state)).not.toContain('sensitive-token')
+  store.stop()
   expect(closed).toBe(1)
 })
 

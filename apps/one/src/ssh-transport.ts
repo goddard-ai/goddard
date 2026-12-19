@@ -1,6 +1,7 @@
 import { PROTOCOL_VERSION } from '@waku/client'
 import {
   openDirectRemote,
+  RemoteCompatibilityError,
   RemoteTransportCleanupError,
   type RemoteLinkFactory,
 } from './remote-daemons'
@@ -42,7 +43,7 @@ function parseProvision(stdout: string): { token: string; port: number } {
     throw new Error('Invalid remote daemon response.')
   const protocol = rawProtocol?.trim() ?? ''
   if (/^\d+$/.test(protocol) && Number(protocol) !== PROTOCOL_VERSION)
-    throw new Error('Remote daemon protocol does not match.')
+    throw new RemoteCompatibilityError('protocol')
   return { token, port }
 }
 
@@ -128,7 +129,8 @@ export function createSshRemoteFactory(
       } catch {
         throw new RemoteTransportCleanupError('Could not close the SSH connection.')
       }
-      if (cause instanceof RemoteTransportCleanupError) throw cause
+      if (cause instanceof RemoteTransportCleanupError || cause instanceof RemoteCompatibilityError)
+        throw cause
       throw new Error('Could not connect to the remote host over SSH.')
     }
   }

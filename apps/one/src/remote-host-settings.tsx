@@ -60,6 +60,7 @@ export function RemoteHostSettings({
   catalogs: WorkspaceCatalogs
   add: boolean
 }) {
+  const [retryHost, setRetryHost] = useState('')
   const hosts = useSnapshot(catalogs.state).hosts
   const token = useRef('')
   const [records, setRecords] = useState<{ id: string; name: string; endpoint: string }[]>([])
@@ -109,6 +110,7 @@ export function RemoteHostSettings({
 
     setReveal(false)
     setError('')
+    setRetryHost('')
     setEditor({ id, fields })
   }
   function apply(id: string, host: RemoteHost | null) {
@@ -274,9 +276,9 @@ export function RemoteHostSettings({
               Add host
             </button>
           </div>
-          {error && (
+          {(error || hosts[retryHost]?.error) && (
             <div role="alert" className={styles.error}>
-              {error}
+              {error || hosts[retryHost]?.error}
             </div>
           )}
           {records.map((host) => {
@@ -287,7 +289,9 @@ export function RemoteHostSettings({
                 <div className={styles.info}>
                   <div className={styles.name}>
                     {host.name}{' '}
-                    <span className={styles.status}>{status[state?.phase ?? 'offline']}</span>
+                    <span className={styles.status} aria-label={state?.error ?? undefined}>
+                      {status[state?.phase ?? 'offline']}
+                    </span>
                   </div>
                   <div className={styles.address}>{host.endpoint}</div>
                 </div>
@@ -296,11 +300,13 @@ export function RemoteHostSettings({
                     type="button"
                     className={styles.icon}
                     aria-label={'Reconnect ' + host.name}
-                    onClick={() =>
+                    onClick={() => {
+                      setError('')
+                      setRetryHost(host.id)
                       void catalogs
                         .reconnectHost(host.id)
                         .catch(() => setError('Could not connect to the remote host.'))
-                    }
+                    }}
                   >
                     <Icon name="retry" />
                   </button>

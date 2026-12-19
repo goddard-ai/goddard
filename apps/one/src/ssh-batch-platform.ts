@@ -1,6 +1,6 @@
 import type { Askpass } from './ssh-askpass'
 import type { SshMaster, SshPlatform } from './ssh-transport'
-import { RemoteTransportCleanupError } from './remote-daemons'
+import { RemoteCompatibilityError, RemoteTransportCleanupError } from './remote-daemons'
 
 type Input = { text: string } | { file: string }
 export type SshSystem = {
@@ -117,7 +117,7 @@ export function createBatchSshPlatform(system: SshSystem, ask?: Askpass): SshPla
               !platform(local.stdout) ||
               platform(local.stdout) !== platform(remote.stdout)
             )
-              throw new Error('The remote platform does not match this app.')
+              throw new RemoteCompatibilityError('platform')
             const command = `mkdir -p "$HOME/.goddard/bin" && cat >"$HOME/.goddard/bin/goddard-daemon.new" && chmod 755 "$HOME/.goddard/bin/goddard-daemon.new" && mv "$HOME/.goddard/bin/goddard-daemon.new" "$HOME/.goddard/bin/goddard-daemon" && printf '%s' '${version}' >"$HOME/.goddard/bin/.version"`
             const uploaded = await run([destination, command], { file: system.daemonPath() }, abort)
             if (uploaded.status !== 0) throw new Error('Could not upload the daemon.')
