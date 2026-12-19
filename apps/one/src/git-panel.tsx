@@ -52,6 +52,7 @@ export function GitPanel({
   const [landingBusy, setLandingBusy] = useState(false)
   const updateLandingBusy = useCallback((value: boolean) => setLandingBusy(value), [])
   const busy = useRef(false)
+  const historySearch = useRef<HTMLInputElement>(null)
   const mounted = useRef(true)
   const incognito = useRef(Boolean(task.incognito))
   incognito.current = Boolean(task.incognito)
@@ -515,7 +516,24 @@ export function GitPanel({
     )
 
   return (
-    <aside aria-label="Git" className={styles.panel}>
+    <aside
+      aria-label="Git"
+      className={styles.panel}
+      onKeyDown={(event) => {
+        if (
+          event.key.toLowerCase() === 'f' &&
+          event.metaKey &&
+          !event.altKey &&
+          !event.ctrlKey &&
+          !event.shiftKey &&
+          historySearch.current
+        ) {
+          event.preventDefault()
+          event.stopPropagation()
+          historySearch.current.focus()
+        }
+      }}
+    >
       <div className={styles.header}>
         <strong>{snapshot?.branch ?? 'Git'}</strong>
         <button type="button" onClick={() => setReviewOpen({ target: null })}>
@@ -897,7 +915,27 @@ export function GitPanel({
           </AlertDialog.Popup>
         </AlertDialog.Viewport>
       </AlertDialog.Root>
-      <GitHistory client={client} cwd={cwd} revision={revision} />
+      <GitHistory
+        client={client}
+        cwd={cwd}
+        revision={revision}
+        searchRef={historySearch}
+        branch={snapshot?.branch ?? 'Current branch'}
+        baseBranch={
+          task.workspace?.kind === 'newWorktree' || task.workspace?.kind === 'worktree'
+            ? (task.workspace.baseBranch ?? null)
+            : null
+        }
+        searchBase={
+          task.workspace?.kind === 'newWorktree' ||
+          (task.workspace?.kind === 'worktree' &&
+            !task.workspace.borrowed &&
+            task.detail_loaded !== false &&
+            !task.turns.length &&
+            !task.messages.length &&
+            !task.provider_cursor)
+        }
+      />
     </aside>
   )
 }
