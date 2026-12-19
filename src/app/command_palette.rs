@@ -1027,6 +1027,28 @@ impl Waku {
         self.open_command_palette_save_prompt_view(cx);
     }
 
+    pub(super) fn open_focus_project_action(
+        &mut self,
+        _: &crate::OpenFocusProject,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_focus_project() {
+            return;
+        }
+        if !self.command_palette.open {
+            self.open_command_palette(window, cx);
+        }
+        self.open_command_palette_focus_project_view(cx);
+    }
+
+    fn can_focus_project(&self) -> bool {
+        self.state
+            .projects
+            .iter()
+            .any(|project| !project.is_projectless())
+    }
+
     pub(super) fn open_resume_picker_action(
         &mut self,
         _: &OpenResumePicker,
@@ -3606,13 +3628,8 @@ impl Waku {
             "view open drafts list page saved",
             next(),
         ));
-        if self.state.projects_page_enabled
-            && self
-                .state
-                .projects
-                .iter()
-                .any(|project| !project.is_projectless())
-        {
+        let can_focus_project = self.can_focus_project();
+        if self.state.projects_page_enabled && can_focus_project {
             commands.push(CommandPaletteItem::command(
                 PaletteSection::Commands,
                 tr!("command_palette.go_to_projects"),
@@ -3623,17 +3640,12 @@ impl Waku {
                 next(),
             ));
         }
-        if self
-            .state
-            .projects
-            .iter()
-            .any(|project| !project.is_projectless())
-        {
+        if can_focus_project {
             commands.push(CommandPaletteItem::command(
                 PaletteSection::Commands,
                 tr!("command_palette.focus_project"),
                 "icons/target.svg",
-                None,
+                Some(ShortcutHint::action(&crate::OpenFocusProject)),
                 PaletteAction::OpenFocusProject,
                 "focus project filter sidebar only tasks switch",
                 next(),

@@ -743,6 +743,7 @@ impl Render for Waku {
                 .on_action(cx.listener(Self::quit_action))
                 .on_action(cx.listener(Self::new_session_action))
                 .on_action(cx.listener(Self::new_task_in_action))
+                .on_action(cx.listener(Self::open_focus_project_action))
                 .on_action(cx.listener(Self::toggle_command_palette_action))
                 .on_action(cx.listener(Self::toggle_file_finder_action))
                 .when(
@@ -930,6 +931,7 @@ impl Render for Waku {
             .on_action(|_: &ToggleFullScreen, window, _| window.toggle_fullscreen())
             .on_action(cx.listener(Self::new_session_action))
             .on_action(cx.listener(Self::new_task_in_action))
+            .on_action(cx.listener(Self::open_focus_project_action))
             .on_action(cx.listener(Self::new_project_action))
             .on_action(cx.listener(Self::open_settings_action))
             .on_action(cx.listener(Self::toggle_sidebar_action))

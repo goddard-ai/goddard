@@ -1328,6 +1328,15 @@ pub static COMMANDS: &[CommandDescriptor] = &[
         builtin_label: None,
     },
     CommandDescriptor {
+        id: "app.focus_project",
+        action: || Box::new(crate::OpenFocusProject),
+        title_key: "command_palette.focus_project",
+        title_index: None,
+        category: C::Projects,
+        editability: EDITABLE,
+        builtin_label: None,
+    },
+    CommandDescriptor {
         id: "app.inbox_page",
         action: || Box::new(crate::ToggleInboxPage),
         title_key: "sidebar.inbox",
@@ -2894,6 +2903,7 @@ pub static ENTRIES: &[CatalogEntry] = &[
     e("sidebar.task.9", All, "secondary-9", ""),
     e("app.big_picture", All, "ctrl-`", ""),
     e("app.projects_page", All, "secondary-shift-p", ""),
+    e("app.focus_project", All, "secondary-alt-shift-p", ""),
     e("app.inbox_page", All, "secondary-shift-i", ""),
     e(
         "workspace.toggle_employee_attention",

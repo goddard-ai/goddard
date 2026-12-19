@@ -97,6 +97,7 @@ actions!(
         DoubleCheck,
         ToggleFileFinder,
         ToggleProjectsPage,
+        OpenFocusProject,
         SelectAllProjectsRows,
         FocusProjectsFilter,
         DismissProjectsLayer,
@@ -694,6 +695,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         // ⌘⇧P opens the Projects page; pressed while open, it starts
         // the recent-project cycle the modifier release commits.
         KeyBinding::new("secondary-shift-p", ToggleProjectsPage, None),
+        KeyBinding::new("secondary-alt-shift-p", OpenFocusProject, None),
         // ⌘⇧I opens the notification inbox — the same page contract the
         // Projects page has.
         KeyBinding::new("secondary-shift-i", ToggleInboxPage, None),
