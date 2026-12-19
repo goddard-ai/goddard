@@ -18,7 +18,7 @@ type queueBackend struct {
 
 func (b *queueBackend) Handle(_ context.Context, r Request, _ string) (json.RawMessage, error) {
 	b.started <- r
-	if r.RequestID == "hold" {
+	if r.RequestID == "hold" || r.RequestID == "hold-"+r.SessionID {
 		<-b.release
 	}
 	b.mu.Lock()
@@ -104,6 +104,9 @@ func TestRuntimeQueueCapacityAndControlReserve(t *testing.T) {
 	}
 }
 func TestRuntimeQueueByteBudgets(t *testing.T) {
+	if runtimeMailboxBytes != 48*1024*1024 || runtimeTotalQueuedBytes != 4*runtimeMailboxBytes {
+		t.Fatal("runtime queue budgets differ from waku-server")
+	}
 	hub, _ := NewHub()
 	backend := &queueBackend{started: make(chan Request, 16), release: make(chan struct{})}
 	q := NewRuntimeQueues(&Dispatcher{Hub: hub, Cache: &ResponseCache{}, Backend: backend})
@@ -111,8 +114,8 @@ func TestRuntimeQueueByteBudgets(t *testing.T) {
 		return Request{RequestID: id, SessionID: session, Command: json.RawMessage(`{"type":"prompt"}`)}
 	}
 	var holds []<-chan RuntimeResult
-	for _, s := range []string{"a", "b", "c", "d", "e"} {
-		result, err := q.Submit(context.Background(), req(s, "hold"), Admission{}, 1)
+	for _, s := range []string{"a", "b", "c", "d"} {
+		result, err := q.Submit(context.Background(), req(s, "hold-"+s), Admission{}, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -121,23 +124,31 @@ func TestRuntimeQueueByteBudgets(t *testing.T) {
 	}
 	var queued []<-chan RuntimeResult
 	for _, s := range []string{"a", "b", "c", "d"} {
-		result, err := q.Submit(context.Background(), req(s, nilRequestID), Admission{}, runtimeMailboxBytes)
+		result, err := q.Submit(context.Background(), req(s, "accepted-"+s), Admission{}, runtimeMailboxBytes)
 		if err != nil {
 			t.Fatal(err)
 		}
 		queued = append(queued, result)
-	}
-	if _, err := q.Submit(context.Background(), req("a", "extra"), Admission{}, 1); !errors.Is(err, ErrRuntimeQueueFull) {
-		t.Fatal("local byte budget not enforced")
+		if _, err := q.Submit(context.Background(), req(s, "extra-"+s), Admission{}, 1); !errors.Is(err, ErrRuntimeQueueFull) {
+			t.Fatalf("local byte budget not enforced for %s", s)
+		}
 	}
 	if _, err := q.Submit(context.Background(), req("e", "extra"), Admission{}, 1); !errors.Is(err, ErrRuntimeQueueFull) {
 		t.Fatal("global byte budget not enforced")
 	}
+	q.mu.Lock()
+	_, created := q.mailboxes["e"]
+	q.mu.Unlock()
+	if created {
+		t.Fatal("rejected request created a mailbox")
+	}
 	close(backend.release)
-	for _, ch := range holds {
-		<-ch
+	for _, ch := range append(holds, queued...) {
+		checkRuntimeReply(t, ch, "ok", true)
 	}
-	for _, ch := range queued {
-		<-ch
+	recovered, err := q.Submit(context.Background(), req("e", "recovered"), Admission{}, runtimeMailboxBytes)
+	if err != nil {
+		t.Fatal(err)
 	}
+	checkRuntimeReply(t, recovered, "ok", true)
 }

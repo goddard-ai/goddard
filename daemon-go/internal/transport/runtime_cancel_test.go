@@ -126,19 +126,28 @@ func TestRuntimeCancellationBeforeOptionsBinding(t *testing.T) {
 
 func TestRuntimeCancellationSerializesDeliveryAndStop(t *testing.T) {
 	c := &RuntimeCancellation{}
-	signalled := make(chan struct{}, 1)
-	if err := c.BindRuntime("r", func() { signalled <- struct{}{} }); err != nil {
+	wire := make(chan string, 3)
+	if err := c.BindRuntime("r", func() { wire <- "stop" }); err != nil {
 		t.Fatal(err)
 	}
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	delivered := make(chan error, 1)
-	go func() { delivered <- c.Deliver(func() error { close(entered); <-release; return nil }) }()
+	go func() {
+		delivered <- c.Deliver(func() error {
+			close(entered)
+			<-release
+			wire <- "prompt"
+			return nil
+		})
+	}()
 	<-entered
 	stopped := make(chan bool, 1)
-	go func() { stopped <- c.signal("r") }()
+	started := make(chan struct{})
+	go func() { close(started); stopped <- c.signal("r") }()
+	<-started
 	select {
-	case <-signalled:
+	case <-wire:
 		t.Fatal("stop passed active enqueue")
 	default:
 	}
@@ -149,8 +158,10 @@ func TestRuntimeCancellationSerializesDeliveryAndStop(t *testing.T) {
 	if !<-stopped {
 		t.Fatal("stop did not signal")
 	}
-	<-signalled
-	if err := c.Deliver(func() error { return nil }); !errors.Is(err, ErrRuntimeStopped) {
+	if len(wire) != 2 || <-wire != "prompt" || <-wire != "stop" {
+		t.Fatal("expected prompt followed by stop")
+	}
+	if err := c.Deliver(func() error { wire <- "late"; return nil }); !errors.Is(err, ErrRuntimeStopped) || len(wire) != 0 {
 		t.Fatalf("late enqueue: %v", err)
 	}
 }
