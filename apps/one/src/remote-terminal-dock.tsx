@@ -12,6 +12,7 @@ import { TerminalCardHeader } from './terminal-card-header'
 import { TerminalPaneMenu } from './terminal-pane-menu'
 import { activateRemoteCloseRecovery, finishRemoteTerminalClose } from './remote-terminal-close'
 import { createTerminalCloseQueue } from './terminal-close-queue'
+import { terminalHistory } from './terminal-history.macos'
 import { terminalCardLocation } from './terminal-card'
 import { paneFrames, paneGroup, paneIds, paneLimit, removePane } from './terminal-panes'
 import { applyTerminalShellEvent } from './terminal-shell-state'
@@ -216,8 +217,17 @@ export function RemoteTerminalDock({
             pane.error = 'Terminal process exited.'
           }
           function requestClose() {
-            if (pane.exited) dock.close(id)
-            else setClosing(id)
+            if (!git.current()) return
+            if (!pane.exited) return setClosing(id)
+            if (closeState) {
+              try {
+                terminalHistory(closeState.scope, pane.scrollbackId ?? pane.id).remove()
+              } catch {
+                pane.error = 'Could not remove terminal history.'
+                return
+              }
+            }
+            dock.close(id)
           }
           return (
             <section
@@ -293,8 +303,9 @@ export function RemoteTerminalDock({
                   owner={git.task.id}
                   cwd={item.cwd}
                   restoreRoot={git.target.cwd}
-                  historyScope={null}
-                  historyId={id}
+                  historyScope={closeState?.scope ?? null}
+                  historyAllowed={() => git.current() && !git.task.incognito}
+                  historyId={item.scrollbackId ?? id}
                   savedDirectory={item.shell.workingDirectory}
                   resume={item.started}
                   retain={() => !pane.closing}
@@ -380,6 +391,14 @@ export function RemoteTerminalDock({
                 setClosing('')
                 const pane = state.panes.find((item) => item.id === target.id)
                 if (!pane) return
+                if (closeState) {
+                  try {
+                    terminalHistory(closeState.scope, pane.scrollbackId ?? pane.id).remove()
+                  } catch {
+                    pane.error = 'Could not remove terminal history.'
+                    return
+                  }
+                }
                 if (closeState && !closeState.queue.stage(pane.id)) {
                   pane.error = 'Could not save terminal closure.'
                   return

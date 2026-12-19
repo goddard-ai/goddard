@@ -31,6 +31,7 @@ export function TerminalView({
   restoreRoot = cwd,
   legacyScrollbackId,
   historyScope,
+  historyAllowed,
   onStarted,
   historyId,
   retain,
@@ -58,6 +59,7 @@ export function TerminalView({
   savedDirectory: string
   restoreRoot?: string
   historyScope: string | null
+  historyAllowed?: () => boolean
   onStarted?: () => void
   historyId: string
   legacyScrollbackId?: string
@@ -105,6 +107,7 @@ export function TerminalView({
   const latestClient = useRef(client)
   latestClient.current = client
   const callbacks = useRef({
+    historyAllowed,
     onStarted,
     onTitle,
     onShellEvent,
@@ -117,6 +120,7 @@ export function TerminalView({
     onDisposed,
   })
   callbacks.current = {
+    historyAllowed,
     onStarted,
     onTitle,
     onShellEvent,
@@ -200,7 +204,11 @@ export function TerminalView({
       if (disposed) return
       const store = () => (historyScope === null ? null : terminalHistory(historyScope, historyId))
       history = scheduleHistory({
-        enabled: () => historyScope !== null && !disposed && retain(),
+        enabled: () =>
+          historyScope !== null &&
+          !disposed &&
+          retain() &&
+          (callbacks.current.historyAllowed?.() ?? true),
         read: () => webview.evaluateJavaScript('window.terminalSnapshot()'),
         save: (text) => store()?.save(text),
         failed: () => callbacks.current.onError('Could not save terminal history.'),
@@ -319,7 +327,7 @@ export function TerminalView({
                   // through the bridge's input or shell-integration parser.
                   try {
                     const history =
-                      store()?.read() ??
+                      ((callbacks.current.historyAllowed?.() ?? true) ? store()?.read() : null) ??
                       (legacyScrollbackId ? readMacLegacyScrollback(legacyScrollbackId) : '')
                     if (history)
                       await webview.evaluateJavaScript(

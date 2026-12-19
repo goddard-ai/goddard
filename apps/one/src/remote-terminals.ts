@@ -17,6 +17,7 @@ import type { TerminalShellState } from './terminal-shell-state'
 type Pane = {
   id: string
   cwd: string
+  scrollbackId?: string
   title: string
   closing: boolean
   started: boolean
@@ -47,6 +48,7 @@ function createDock(owner: string, cwd: string) {
       .map((item) => ({
         id: item.id,
         cwd: item.shell.workingDirectory,
+        scrollbackId: item.scrollbackId,
         title: 'Terminal',
         closing: false,
         started: true,
@@ -149,6 +151,7 @@ function createDock(owner: string, cwd: string) {
       ...pane,
       id: next,
       cwd: directory,
+      scrollbackId: replacement.scrollbackId,
       shell: replacement.shell,
       started: false,
       error: null,

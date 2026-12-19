@@ -63,7 +63,7 @@ test('missing remote shells get fresh IDs in the original split only while the t
   expect(next).not.toBe(old)
   expect(dock.state.zoom).toBe(next)
   expect(paneIds(dock.state.groups[0]!)).toEqual([first, next])
-  expect(dock.state.panes[1]).toMatchObject({ cwd: '/repo/sub', started: false })
+  expect(dock.state.panes[1]).toMatchObject({ cwd: '/repo/sub', started: false, scrollbackId: old })
   expect(dock.restore(old, '/repo/sub', owner, [])).toBe(false)
 })
 
@@ -160,6 +160,7 @@ test('a saved remote dock restores shell identities, directories and split layou
   restored.restoreLayout(storage, 'host-a')
   expect(restored.state.panes.map((pane) => pane.id)).toEqual([first, second])
   expect(restored.state.panes[0]?.cwd).toBe('/repo/sub')
+  expect(restored.state.panes[0]?.scrollbackId).toBe(first)
   expect(restored.state.panes.every((pane) => pane.started)).toBe(true)
   expect(paneIds(restored.state.groups[0]!)).toEqual([first, second])
   expect(restored.state.visible).toBe(false)
