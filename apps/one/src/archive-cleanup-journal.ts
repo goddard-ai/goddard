@@ -40,15 +40,22 @@ function identity({ receipt, projectPath }: CleanupEntry) {
 export function createArchiveCleanupJournal(storage: Storage | null, scope: string) {
   const prefix = 'goddard.one.archive-cleanup.v1:' + encodeURIComponent(scope) + ':'
   const pending = new Map<string, CleanupEntry>()
+  const staged = new Map<string, CleanupEntry>()
   const durable = new Set<string>()
-  function remember(entry: CleanupEntry, root: string | null) {
+  function stage(entry: CleanupEntry, root: string | null) {
     const { receipt, projectPath } = entry
     if (!eligible(receipt, projectPath, root)) return
     const id = receipt.id
-    pending.set(id, entry)
+    pending.delete(id)
+    staged.set(id, entry)
     if (!storage || receipt.incognito || receipt.metadata_revision == null) return
     storage.setItem(prefix + id, identity(entry))
     durable.add(id)
+  }
+
+  function finishBatch() {
+    for (const [id, entry] of staged) pending.set(id, entry)
+    staged.clear()
   }
 
   function recover(catalog: Catalog) {
@@ -96,10 +103,19 @@ export function createArchiveCleanupJournal(storage: Storage | null, scope: stri
     for (const id of ids) pending.delete(id)
   }
   function forget(id: string) {
-    const entry = pending.get(id)
+    const entry = staged.get(id) ?? pending.get(id)
+    staged.delete(id)
     pending.delete(id)
     if (storage && durable.delete(id) && entry && storage.getItem(prefix + id) === identity(entry))
       storage.removeItem(prefix + id)
   }
-  return { pending, remember, recover, consume, forget }
+  return {
+    pending,
+    stage,
+    finishBatch,
+    recover,
+    consume,
+    forget,
+    isStaged: (id: string) => staged.has(id),
+  }
 }

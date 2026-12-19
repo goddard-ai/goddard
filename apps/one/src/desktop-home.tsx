@@ -1962,10 +1962,10 @@ export default function Home() {
     connectedClient,
     sidebarClientId.current,
     () => ++sidebarGeneration.current,
+    queueArchiveCleanup,
     (saved, undo) => {
       refreshWorkspace.current?.()
       if (!saved.length) return
-      queueArchiveCleanup(saved, undo)
       const changed = new Map(saved.map((task) => [task.id, task]))
       setTaskState((state) =>
         state

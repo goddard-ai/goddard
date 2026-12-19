@@ -37,7 +37,7 @@ function setup(receipt = task) {
   const storage = memoryStorage()
   const open = (scope = 'dev') => createArchiveCleanupJournal(storage, scope)
   const journal = open()
-  journal.remember({ receipt, projectPath: '/repo' }, null)
+  journal.stage({ receipt, projectPath: '/repo' }, null)
   const recover = (sessions = [task], path = '/repo', scope = 'dev') => {
     const next = open(scope)
     next.recover({ sessions, projects: [{ id: 'p', path }] } as unknown as Extract<
@@ -84,10 +84,32 @@ test('private sessions and ordinary local checkouts leave no durable entry', () 
 test('consumption retires every sibling even if the daemon reply is lost', () => {
   const { journal, recover } = setup()
   const second = { ...task, id: 'b' }
-  journal.remember({ receipt: second, projectPath: '/repo' }, null)
+  journal.stage({ receipt: second, projectPath: '/repo' }, null)
   const stale = recover([task, second])
+  journal.finishBatch()
   journal.consume(['a', 'b'])
   expect(journal.pending.size).toBe(0)
   expect(recover([task, second]).pending.size).toBe(0)
   expect(() => stale.consume(['a', 'b'])).toThrow('changed elsewhere')
+})
+
+test('a confirmed task survives exit during the next warning without starting live cleanup early', () => {
+  const { journal, recover } = setup()
+  expect(journal.pending.size).toBe(0)
+  expect(recover().pending.get('a')?.recovered).toBe(true)
+  journal.finishBatch()
+  expect(journal.pending.get('a')?.receipt).toBe(task)
+  journal.finishBatch()
+  expect(journal.pending.size).toBe(1)
+})
+
+test('a sibling sharing the workspace stays held through confirmation and releases on undo', () => {
+  const { journal } = setup()
+  journal.finishBatch()
+  journal.stage({ receipt: { ...task, id: 'b' }, projectPath: '/repo' }, null)
+  expect(['a', 'b'].some(journal.isStaged)).toBe(true)
+  journal.forget('b')
+  expect(['a', 'b'].some(journal.isStaged)).toBe(false)
+  journal.finishBatch()
+  expect([...journal.pending.keys()]).toEqual(['a'])
 })

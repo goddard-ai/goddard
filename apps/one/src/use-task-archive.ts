@@ -6,6 +6,7 @@ export function useTaskArchive(
   client: WakuClient | null,
   clientId: string,
   generation: () => number,
+  cleanup: { record(task: AgentSession, undo: boolean): void; finishBatch(): void },
   finish: (saved: AgentSession[], undo: boolean) => void,
 ) {
   const owner = useRef(client)
@@ -61,7 +62,10 @@ export function useTaskArchive(
           const result = undo
             ? await undoTaskArchive(context, task)
             : await archiveTask(context, task)
-          if (result) saved.push(result)
+          if (result && context.current()) {
+            saved.push(result)
+            cleanup.record(result, undo)
+          }
         } catch (error) {
           failures.push(error instanceof Error ? error.message : 'Could not update the archive.')
         }
@@ -79,6 +83,7 @@ export function useTaskArchive(
         }
         setFailure([...new Set(failures)].join(' '))
         completed.current(saved, undo)
+        cleanup.finishBatch()
       }
     }
   }

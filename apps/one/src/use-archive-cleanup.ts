@@ -91,6 +91,7 @@ export function useArchiveCleanup(
           const held = (ids: readonly string[], path: string) => {
             const { selected, terminals } = state.current
             return (
+              ids.some(journal.isStaged) ||
               (!!selected && ids.includes(selected)) ||
               terminals.some(
                 (item) =>
@@ -140,24 +141,26 @@ export function useArchiveCleanup(
   useEffect(() => {
     wake.current()
   }, [selected, terminals])
-  return (tasks: readonly AgentSession[], undo: boolean) => {
-    const journal = journalRef.current
-    const snapshot = state.current.catalog
-    if (!journal || !snapshot) return
-    for (const task of tasks) {
+  return {
+    record(task: AgentSession, undo: boolean) {
+      const journal = journalRef.current
+      const snapshot = state.current.catalog
+      if (!journal || !snapshot) return
       try {
         if (undo) journal.forget(task.id)
         else {
           const projectPath = snapshot.projects.find(
             (project) => project.id === task.project_id,
           )?.path
-          if (projectPath)
-            journal.remember({ receipt: task, projectPath }, snapshot.projectlessRoot)
+          if (projectPath) journal.stage({ receipt: task, projectPath }, snapshot.projectlessRoot)
         }
       } catch {
         state.current.report('Could not save pending workspace cleanup.')
       }
-    }
-    wake.current()
+    },
+    finishBatch() {
+      journalRef.current?.finishBatch()
+      wake.current()
+    },
   }
 }
