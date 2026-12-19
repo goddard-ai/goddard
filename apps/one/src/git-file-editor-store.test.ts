@@ -146,3 +146,55 @@ test('a changed checkout cannot receive the draft and HEAD stays read-only', asy
   expect(head.getSnapshot().text).toBe('before')
   expect(f.written).toBe(0)
 })
+
+test('a late save acknowledgement after reconnect stays uncertain and retains edits', async () => {
+  const first = fixture()
+  const second = fixture()
+  const editor = createGitFileEditor(first.client, '/repo', { path: 'a.txt', source: 'worktree' })
+  await loaded(editor)
+  editor.edit('my edit')
+  first.delayWrite()
+  const saving = editor.save()
+  await first.started
+  editor.setClient(second.client)
+  first.release()
+  await saving
+  expect(editor.getSnapshot()).toMatchObject({
+    base: 'before', text: 'my edit', uncertain: true, submitted: 'my edit',
+  })
+  expect(second.written).toBe(0)
+  await editor.reconcile()
+  expect(editor.getSnapshot().observed).toBe('before')
+})
+
+test('a connection change during save preflight prevents the old client write', async () => {
+  let reads = 0
+  let writes = 0
+  let start!: () => void
+  let release!: () => void
+  const started = new Promise<void>((resolve) => { start = resolve })
+  const waiting = new Promise<void>((resolve) => { release = resolve })
+  const first = {
+    request: async ({ operation }: { operation: { type: string } }) => {
+      if (operation.type === 'inspectBranchMetadata')
+        return { type: 'workspace', result: { type: 'branchMetadata', snapshot: { repository: '/repo' } } }
+      if (operation.type === 'readTextFile') {
+        if (++reads === 2) { start(); await waiting }
+        return { type: 'workspace', result: { type: 'textFile', content: 'before' } }
+      }
+      if (operation.type === 'writeTextFile') writes++
+      return { type: 'workspace', result: { type: 'ack' } }
+    },
+  } as unknown as WakuClient
+  const editor = createGitFileEditor(first, '/repo', { path: 'a.txt', source: 'worktree' })
+  await loaded(editor)
+  editor.edit('my edit')
+  const saving = editor.save()
+  await started
+  editor.setClient(fixture().client)
+  release()
+  await saving
+  expect(writes).toBe(0)
+  expect(editor.getSnapshot()).toMatchObject({ text: 'my edit', uncertain: false })
+  expect(editor.getSnapshot().error).toContain('connection changed')
+})

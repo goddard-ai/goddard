@@ -80,12 +80,15 @@ export function createGitFileEditor(client: WakuClient, cwd: string, target: Git
         return
       const { base, root, text } = state
       if (text === base) return
+      const origin = currentClient
       let dispatched = false
       update({ saving: true, error: null })
       try {
-        await writeGitFile(currentClient, cwd, target, root, base, text, () => {
+        await writeGitFile(origin, cwd, target, root, base, text, () => {
+          if (currentClient !== origin) throw new Error('The daemon connection changed.')
           dispatched = true
         })
+        if (currentClient !== origin) throw new Error('The daemon connection changed.')
         update({ base: text, saving: false, submitted: null, observed: null })
       } catch (cause) {
         update({
@@ -100,9 +103,11 @@ export function createGitFileEditor(client: WakuClient, cwd: string, target: Git
     async reconcile() {
       if (!state.uncertain || state.saving || !state.root || state.submitted === null) return
       const { root, base, submitted } = state
+      const origin = currentClient
       update({ saving: true, error: null })
       try {
-        const current = await openGitFile(currentClient, cwd, target)
+        const current = await openGitFile(origin, cwd, target)
+        if (currentClient !== origin) throw new Error('The daemon connection changed.')
         if (current.root !== root)
           throw new Error('The checkout changed. Your edits have been kept.')
         if (current.content !== submitted && current.content !== base)
