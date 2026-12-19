@@ -5,6 +5,8 @@ import { remoteDraftStore } from './remote-composer'
 import { remoteCheckoutCurrent, remoteGitPanelKey, remoteGitTarget } from './remote-git'
 import type { RemoteWorkspace } from './remote-workspace'
 import { useRemoteTreeScope } from './workspace-tree-persistence'
+import { useRemoteGitOwner } from './remote-git-owner'
+import styles from './git-panel.style'
 
 const treeOwners = new WeakMap<object, string>()
 let nextTreeOwner = 0
@@ -62,8 +64,38 @@ export function RemoteGitPanel({
 }) {
   const git = useRemoteGit(workspace)
   const scope = useRemoteTreeScope(workspace.remotes, git?.hostId ?? null, git?.identity ?? null)
+  const checkout = git ? JSON.stringify([git.target.daemon, git.target.cwd]) : null
+  const owner = useRemoteGitOwner(checkout, scope)
   if (!git) return null
-  const { hostId, task, client, current, target } = git
+  const { hostId, task, client, target } = git
+  if (owner.state !== 'ready' || !owner.current())
+    return (
+      <aside aria-label="Git" className={styles.panel}>
+        <div className={styles.header}>
+          <strong>Git</strong>
+          <button type="button" onClick={onClose}>
+            Close
+          </button>
+        </div>
+        <p role="status">
+          {owner.state === 'legacy'
+            ? 'A pending Git operation was saved before remote identity was recorded. Confirm this is the original remote before reviewing it.'
+            : owner.state === 'other'
+              ? 'A pending Git operation belongs to a different remote. Reconnect that remote to review it.'
+              : owner.state === 'switchable'
+                ? 'This checkout was previously used with a different remote. Confirm this remote before using Git.'
+                : owner.state === 'unavailable'
+                  ? 'Remote Git recovery storage is unavailable.'
+                  : 'Preparing remote Git recovery…'}
+        </p>
+        {(owner.state === 'legacy' || owner.state === 'switchable') && (
+          <button type="button" onClick={owner.adoptLegacy}>
+            Use this remote for Git recovery
+          </button>
+        )}
+      </aside>
+    )
+  const current = () => git.current() && owner.current()
   return (
     <GitPanel
       key={remoteGitPanelKey(target, task.id)}

@@ -121,6 +121,8 @@ import type { CompactTarget } from './compact-context'
 import { dispatchComposerLand } from './landing-submission'
 import { ambientGitCheckout, paletteGit, paletteTaskCheckout, sameGitTaskPrivacy } from './palette-git'
 import { RemoteGitPanel } from './remote-git-panel'
+import { remoteGitTarget } from './remote-git'
+import { useRemoteGitOwner } from './remote-git-owner'
 import { GitPanelToggle } from './git-panel-toggle'
 import { RemoteTranscript, useRemoteSelection } from './remote-transcript'
 import { TranscriptView } from './transcript-view'
@@ -1473,6 +1475,17 @@ function DesktopWorkspace() {
       ? selectedTask
       : null
   const remoteRow = remoteSelected && !selectedTerminalId ? remoteDates.targets.get(remoteSelected) : undefined
+  const paletteRemoteScope = useRemoteTreeScope(
+    remoteWorkspace?.remotes ?? null, remoteRow?.target.hostId ?? null, remoteRow?.target.identity ?? null,
+  )
+  const paletteRemoteTarget = remoteRow && remoteWorkspace && !remoteRow.status
+    ? remoteGitTarget(remoteRow.target.hostId, remoteRow.task as AgentSession,
+      remoteWorkspace.catalogs.hosts[remoteRow.target.hostId]?.catalog?.projects ?? [])
+    : null
+  const paletteRemoteOwner = useRemoteGitOwner(
+    paletteRemoteTarget ? JSON.stringify([paletteRemoteTarget.daemon, paletteRemoteTarget.cwd]) : null,
+    paletteRemoteScope,
+  )
   const ambientGitRef = useRef<string | null>(null)
   async function changeModelSettings(
     client: WakuClient,
@@ -1599,7 +1612,7 @@ function DesktopWorkspace() {
           }))
         })
     }
-    if (!remoteWorkspace || !remoteRow || remoteRow.status) return null
+    if (!remoteWorkspace || !remoteRow || remoteRow.status || paletteRemoteOwner.state !== 'ready' || !paletteRemoteOwner.current()) return null
     const { hostId, projectId, sessionId, identity } = remoteRow.target
     const { catalogs, remotes } = remoteWorkspace
     const client = catalogs.clientFor(hostId)
@@ -1615,7 +1628,7 @@ function DesktopWorkspace() {
         const task = catalog && 'type' in catalog
           ? catalog.sessions.find((session) => session.id === sessionId && session.project_id === projectId)
           : undefined
-        return visiting() && catalogs.identityFor(hostId) === identity &&
+        return visiting() && catalogs.identityFor(hostId) === identity && paletteRemoteOwner.current() &&
           sameGitTaskPrivacy(initialTask, task) && checkout !== null &&
           checkout === paletteTaskCheckout(task as AgentSession | undefined,
             catalog?.projects.find((project) => project.id === projectId)?.path ?? null)
