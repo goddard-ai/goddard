@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from 'react'
 import { createGithubInboxStore, unreadNotificationSubjects } from './github-inbox-store'
+import { createGithubInboxAlerts } from './github-inbox-alerts'
 export { unreadNotificationSubjects } from './github-inbox-store'
 
 /** Match the desktop inbox's host-independent owner/repository and PR number key. */
@@ -73,17 +74,42 @@ export function startGithubInboxPolling(
 export function GithubInboxProvider({
   client,
   enabled,
+  deliverAlert,
   children,
 }: {
   client: WakuClient | null
   enabled: boolean
+  deliverAlert: (thread: NotificationThread, current: () => boolean) => Promise<void>
   children: ReactNode
 }) {
-  const store = useMemo(() => (client ? createGithubInboxStore(client) : null), [client])
+  const service = useMemo(() => {
+    if (!client) return null
+    let store: ReturnType<typeof createGithubInboxStore>
+    const alerts = createGithubInboxAlerts(deliverAlert, (thread) =>
+      store
+        .getSnapshot()
+        .threads.some(
+          (candidate) =>
+            candidate.id === thread.id &&
+            candidate.updatedAt === thread.updatedAt &&
+            candidate.unread,
+        ),
+    )
+    store = createGithubInboxStore(client, (threads) => alerts.observe(threads))
+    return { store, alerts }
+  }, [client, deliverAlert])
   useEffect(() => {
-    if (!store || !enabled) return
-    store.start()
-    return () => store.stop()
-  }, [store, enabled])
-  return <InboxStore.Provider value={enabled ? store : null}>{children}</InboxStore.Provider>
+    if (!service || !enabled) return
+    service.alerts.start()
+    service.store.start()
+    return () => {
+      service.alerts.stop()
+      service.store.stop()
+    }
+  }, [service, enabled])
+  return (
+    <InboxStore.Provider value={enabled ? (service?.store ?? null) : null}>
+      {children}
+    </InboxStore.Provider>
+  )
 }

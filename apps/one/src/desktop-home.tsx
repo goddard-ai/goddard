@@ -94,6 +94,7 @@ import { readMacDaemonSettings } from './managed-daemon-settings.macos'
 import { readMacDesktopPreferences } from './composer-preferences.macos'
 import { createTaskNotifications } from './task-notifications.macos'
 import { GithubInboxProvider } from './github-inbox'
+import { createMacGithubInboxDelivery } from './github-inbox-alerts.macos'
 import { GithubInboxPage, GithubInboxSidebar } from './github-inbox-page'
 import {
   applySidebarPins,
@@ -255,6 +256,10 @@ function DesktopWorkspace() {
     githubInbox: false,
     dormantAfterDays: 7 as number | null,
   })
+  const githubInboxDelivery = useMemo(
+    () => createMacGithubInboxDelivery(daemonIdentity),
+    [daemonIdentity],
+  )
   const imageViewerOpen = useImageViewerOpen()
   const [sidebarOrdering, setSidebarOrdering] = useState<'last_updated' | 'last_created'>(
     'last_updated',
@@ -530,6 +535,17 @@ function DesktopWorkspace() {
   useEffect(() => {
     const handle = (response: ReturnType<typeof One.Notifications.getPendingResponses>[number]) => {
       const request = response.notification.request
+      const threadId = request.content.data.githubThreadId
+      if (
+        typeof threadId === 'string' &&
+        threadId.length > 0 &&
+        threadId.length <= 512 &&
+        request.identifier === `github-notification-${threadId}` &&
+        request.content.data.daemonIdentity === daemonIdentity
+      ) {
+        One.Notifications.acknowledgeResponse(request.identifier)
+        return
+      }
       const taskId = request.content.data.taskId
       const identity = request.content.data.daemonIdentity
       if (
@@ -3247,7 +3263,11 @@ function DesktopWorkspace() {
   }, [desktopPreferences.githubInbox, inboxOpen])
 
   return (
-    <GithubInboxProvider client={connectedClient} enabled={desktopPreferences.githubInbox}>
+    <GithubInboxProvider
+      client={connectedClient}
+      enabled={desktopPreferences.githubInbox}
+      deliverAlert={githubInboxDelivery}
+    >
     <main className="workspace">
       <SidebarOptionProvider><aside className="sidebar" aria-label="Workspace">
         <header className="sidebar-heading">

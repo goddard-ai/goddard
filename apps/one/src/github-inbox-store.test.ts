@@ -165,3 +165,36 @@ test('repository read affects only that repository’s unread subjects', async (
   expect(await change).toBe(true)
   store.stop()
 })
+
+test('alert observers receive accepted polls, not optimistic or stale pages', async () => {
+  let finishPoll!: (value: unknown) => void
+  let finishWrite!: (value: unknown) => void
+  const pendingPoll = new Promise((resolve) => {
+    finishPoll = resolve
+  })
+  const pendingWrite = new Promise((resolve) => {
+    finishWrite = resolve
+  })
+  let polls = 0
+  const observed: string[] = []
+  const client = {
+    request: (command: any) => {
+      if (command.operation.type === 'markNotificationRead') return pendingWrite
+      polls++
+      return polls === 1 ? Promise.resolve(page([thread('initial')])) : pendingPoll
+    },
+  } as unknown as WakuClient
+  const store = createGithubInboxStore(client, (items) =>
+    observed.push(items.map((item) => item.id).join(',')),
+  )
+  store.start()
+  await tick()
+  store.refresh()
+  const mutation = store.markRead('initial')
+  finishPoll(page([thread('stale')]))
+  await tick()
+  expect(observed).toEqual(['initial'])
+  finishWrite(ack)
+  await mutation
+  store.stop()
+})

@@ -6,22 +6,8 @@ import { useGithubInbox } from './github-inbox'
 import styles from './github-inbox-page.style'
 import dialog from './archive-dialog.style'
 import { InboxIcon as Icon } from './github-inbox-icons'
+import { githubNotificationReasons as reasons } from './github-inbox-reasons'
 
-const reasons: Record<string, string> = {
-  assign: 'Assigned',
-  author: 'Author',
-  ciActivity: 'CI activity',
-  comment: 'Comment',
-  invitation: 'Invitation',
-  manual: 'Manual',
-  mention: 'Mention',
-  reviewRequested: 'Review requested',
-  securityAlert: 'Security alert',
-  stateChange: 'State change',
-  subscribed: 'Subscribed',
-  teamMention: 'Team mention',
-  other: 'Other',
-}
 function subjectIcon(type: NotificationThread['subjectType']) {
   switch (type) {
     case 'pullRequest':
@@ -58,7 +44,7 @@ export function inboxGroups(threads: readonly NotificationThread[], query: strin
   for (const thread of threads) {
     if (
       needle &&
-      ![thread.repo, thread.title, reasons[thread.reason] ?? 'Other'].some((value) =>
+      ![thread.repo, thread.title, reasons[thread.reason] ?? 'Activity'].some((value) =>
         value.toLowerCase().includes(needle),
       )
     )
@@ -230,7 +216,7 @@ export function GithubInboxPage({ close }: { close(): void }) {
                       }}
                       type="button"
                       className={styles.title}
-                      aria-label={`${thread.unread ? 'Unread, ' : ''}${thread.title}, ${reasons[thread.reason] ?? 'Other'}`}
+                      aria-label={`${thread.unread ? 'Unread, ' : ''}${thread.title}, ${reasons[thread.reason] ?? 'Activity'}`}
                       onClick={() => open(thread)}
                       onKeyDown={(event) => {
                         const index = ids.indexOf(thread.id)
@@ -253,7 +239,7 @@ export function GithubInboxPage({ close }: { close(): void }) {
                     >
                       {thread.title}
                     </button>
-                    <span className={styles.reason}>{reasons[thread.reason] ?? 'Other'}</span>
+                    <span className={styles.reason}>{reasons[thread.reason] ?? 'Activity'}</span>
                     <span className={styles.age}>{age(thread.updatedAt)}</span>
                     <span className={styles.actions}>
                       <button

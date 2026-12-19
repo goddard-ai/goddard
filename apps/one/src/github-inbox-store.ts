@@ -26,7 +26,10 @@ export function unreadNotificationSubjects(
 }
 
 /** Owns the local inbox and rejects poll results overtaken by a write. */
-export function createGithubInboxStore(client: WakuClient) {
+export function createGithubInboxStore(
+  client: WakuClient,
+  onChanged: (threads: readonly NotificationThread[]) => void = () => {},
+) {
   let snapshot: InboxSnapshot = {
     threads: [],
     subjects: new Set(),
@@ -102,6 +105,7 @@ export function createGithubInboxStore(client: WakuClient) {
           etag = result.etag ?? etag
           modified = result.last_modified ?? modified
           update({ threads: result.threads, availability: 'ready', loaded: true, error: null })
+          onChanged(result.threads)
         } else update({ availability: 'ready', loaded: true, error: null })
       }
     } catch {
