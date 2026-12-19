@@ -20,6 +20,26 @@ export function sameGitTaskPrivacy(
   )
 }
 
+/** Capture the task-owned checkout without retaining a mutable task object. */
+export function paletteTaskCheckout(
+  task: AgentSession | null | undefined,
+  projectPath: string | null,
+) {
+  if (!task || task.archived_at != null || task.workspace?.kind === 'newWorktree') return null
+  const workspace = eligibleWorktree(task, true)
+  const cwd = task.workspace?.kind === 'worktree' ? workspace?.path : projectPath
+  if (!cwd) return null
+  return JSON.stringify([
+    task.id,
+    task.project_id,
+    task.workspace?.kind ?? null,
+    projectPath,
+    cwd,
+    workspace?.baseBranch ?? null,
+    Boolean(task.incognito),
+  ])
+}
+
 export function paletteGit(
   task: AgentSession | null,
   client: WakuClient | null,

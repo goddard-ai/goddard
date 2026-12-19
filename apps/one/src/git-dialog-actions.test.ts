@@ -1,6 +1,6 @@
 import { test, expect } from 'bun:test'
 import type { AgentSession, GitPanelSnapshot, WakuClient } from '@waku/client'
-import { sameGitTaskPrivacy } from './palette-git'
+import { paletteTaskCheckout, sameGitTaskPrivacy } from './palette-git'
 import {
   commitShortcut as resolveShortcut,
   generationLabel,
@@ -125,6 +125,49 @@ test('a privacy change during preflight stops the commit before writing its mess
   expect(f.values.size).toBe(0)
   expect(sameGitTaskPrivacy(initial, undefined)).toBe(false)
   expect(sameGitTaskPrivacy(initial, { id: 'other', incognito: false })).toBe(false)
+})
+
+test('palette checkout snapshots fence workspace, project, ownership, and privacy changes', () => {
+  const task = {
+    id: 'task',
+    project_id: 'project',
+    incognito: false,
+    archived_at: null,
+    workspace: { kind: 'worktree', path: '/repo/worktree', baseBranch: 'main' },
+  } as AgentSession
+  const initial = paletteTaskCheckout(task, '/repo')
+  expect(initial).not.toBeNull()
+  expect(paletteTaskCheckout({ ...task }, '/repo')).toBe(initial)
+  expect(paletteTaskCheckout(task, '/moved')).not.toBe(initial)
+  expect(paletteTaskCheckout({ ...task, project_id: 'other' }, '/repo')).not.toBe(initial)
+  expect(paletteTaskCheckout({ ...task, incognito: true }, '/repo')).not.toBe(initial)
+  expect(paletteTaskCheckout({ ...task, archived_at: 1 }, '/repo')).toBeNull()
+  const workspace = task.workspace!
+  if (workspace.kind !== 'worktree') throw new Error('Expected worktree')
+  expect(
+    paletteTaskCheckout({ ...task, workspace: { ...workspace, path: '/different' } }, '/repo'),
+  ).not.toBe(initial)
+  expect(
+    paletteTaskCheckout({ ...task, workspace: { ...workspace, baseBranch: 'other' } }, '/repo'),
+  ).not.toBe(initial)
+  expect(
+    paletteTaskCheckout({ ...task, workspace: { ...workspace, adoptedBy: 'successor' } }, '/repo'),
+  ).toBeNull()
+  expect(paletteTaskCheckout({ ...task, workspace: { kind: 'local' } }, '/repo')).not.toBe(initial)
+})
+
+test('a moved task checkout during preflight does not dispatch a commit', async () => {
+  const f = fixture()
+  let task = { id: 'task', project_id: 'p', workspace: { kind: 'local' } } as AgentSession
+  const initial = paletteTaskCheckout(task, '/repo')
+  f.context.task = task
+  f.context.current = () => initial !== null && initial === paletteTaskCheckout(task, '/repo')
+  f.state.afterHead = () => {
+    task = { ...task, workspace: { kind: 'newWorktree' } }
+  }
+  await expect(f.run('commit')).rejects.toThrow('changed')
+  expect(f.calls.some((operation) => operation.type === 'commit')).toBe(false)
+  expect(f.values.size).toBe(0)
 })
 test('dismissing during provider lookup prevents generation on the old checkout', async () => {
   const f = fixture()
