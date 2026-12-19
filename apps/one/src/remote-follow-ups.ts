@@ -61,9 +61,11 @@ export function createRemoteFollowUps(
             },
           })
           if (!active()) return
+          if (result.type !== 'transcriptWindow' || result.window.sessionId !== task.id) {
+            retry = true
+            continue
+          }
           if (
-            result.type !== 'transcriptWindow' ||
-            result.window.sessionId !== task.id ||
             !result.window.queuedMessages.some(
               (item) =>
                 item.durable &&

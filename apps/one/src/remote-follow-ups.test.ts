@@ -160,44 +160,57 @@ test('startup discovers unopened durable queues one window at a time and ignores
   await remotes.stop()
 })
 
-test('a failed background queue read is retried on a later catalog refresh', async () => {
-  let reads = 0
-  const task = { id: 'retry', status: 'working', updated_at: 1, detail_loaded: false }
-  const catalog = () =>
-    ({ type: 'taskState', sessions: [task], projects: [] }) as unknown as Extract<
-      ResponsePayload,
-      { type: 'taskState' }
-    >
-  const remotes = createRemoteDaemons(async () => ({
-    client: {
-      connected: true,
-      transcriptWindowsAvailable: true,
-      async request(command: { type: string }) {
-        if (command.type === 'readTranscriptWindow') {
-          reads++
-          if (reads === 1) throw Error('temporary')
-          return { type: 'transcriptWindow', window: { sessionId: 'retry', queuedMessages: [] } }
-        }
-        if (command.type === 'hydrateSession')
-          return {
-            type: 'session',
-            session: { ...task, messages: [], turns: [], queued_messages: [] },
+test.each(['error', 'wrong-task', 'unexpected-reply'])(
+  'a %s background queue read is retried on a later catalog refresh',
+  async (failure) => {
+    let reads = 0
+    const task = { id: 'retry', status: 'working', updated_at: 1, detail_loaded: false }
+    const catalog = () =>
+      ({ type: 'taskState', sessions: [task], projects: [] }) as unknown as Extract<
+        ResponsePayload,
+        { type: 'taskState' }
+      >
+    const remotes = createRemoteDaemons(async () => ({
+      client: {
+        connected: true,
+        transcriptWindowsAvailable: true,
+        async request(command: { type: string }) {
+          if (command.type === 'readTranscriptWindow') {
+            reads++
+            if (reads === 1) {
+              if (failure === 'error') throw Error('temporary')
+              if (failure === 'wrong-task')
+                return {
+                  type: 'transcriptWindow',
+                  window: { sessionId: 'other', queuedMessages: [] },
+                }
+              return { type: 'ack' }
+            }
+            return { type: 'transcriptWindow', window: { sessionId: 'retry', queuedMessages: [] } }
           }
-        return { type: 'ack' }
-      },
-    } as unknown as WakuClient,
-    load: async () => catalog(),
-    close() {},
-    subscribe: () => () => {},
-  }))
-  const catalogs = createDesktopWorkspaceCatalogs(remotes, () => null)
-  remotes.setHosts([{ id: 'host', name: 'host', transport: { kind: 'ssh', destination: 'host' } }])
-  await remotes.connect('host')
-  await new Promise((resolve) => setTimeout(resolve, 0))
-  expect(reads).toBe(1)
-  await remotes.connect('host')
-  await new Promise((resolve) => setTimeout(resolve, 0))
-  expect(reads).toBe(2)
-  catalogs.dispose()
-  await remotes.stop()
-})
+          if (command.type === 'hydrateSession')
+            return {
+              type: 'session',
+              session: { ...task, messages: [], turns: [], queued_messages: [] },
+            }
+          return { type: 'ack' }
+        },
+      } as unknown as WakuClient,
+      load: async () => catalog(),
+      close() {},
+      subscribe: () => () => {},
+    }))
+    const catalogs = createDesktopWorkspaceCatalogs(remotes, () => null)
+    remotes.setHosts([
+      { id: 'host', name: 'host', transport: { kind: 'ssh', destination: 'host' } },
+    ])
+    await remotes.connect('host')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(reads).toBe(1)
+    await remotes.connect('host')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(reads).toBe(2)
+    catalogs.dispose()
+    await remotes.stop()
+  },
+)
