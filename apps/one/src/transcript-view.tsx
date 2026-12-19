@@ -419,6 +419,7 @@ export function TranscriptView({
       return (
         <div
           data-testid="transcript-message"
+          data-annotation-message={row.message.role === 'assistant' ? row.message.id : undefined}
           className={`transcript-row transcript-row-${row.message.role}`}
         >
           <div className="transcript-message">

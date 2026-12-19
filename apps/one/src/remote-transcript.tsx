@@ -9,6 +9,8 @@ import type { TranscriptPosition } from './transcript-position'
 import type { RemoteQueue } from './remote-follow-ups'
 import { FollowUpList } from './follow-up-list'
 import { restoreQueuedFollowUp } from './queued-follow-up-edit'
+import { AnnotationOffer } from './annotation-offer'
+import { pinPassage } from './transcript-annotation'
 import { Composer } from './composer'
 import { pickMacAttachments } from './attachment-picker.macos'
 import { remoteComposerActions, remoteDraftStore } from './remote-composer'
@@ -24,6 +26,9 @@ export function useRemoteSelection(workspace: RemoteWorkspace | null) {
 }
 
 export function RemoteTranscript({ workspace }: { workspace: RemoteWorkspace }) {
+  const body = useRef<HTMLDivElement>(null)
+  const [focus, setFocus] = useState<number>()
+  const [annotationError, setAnnotationError] = useState<string | null>(null)
   const { selection } = workspace.catalogs
   const { hostId, sessionId, offline } = useSnapshot(selection.state)
   const store = selection.transcript
@@ -122,7 +127,7 @@ export function RemoteTranscript({ workspace }: { workspace: RemoteWorkspace }) 
       <header className="task-header">
         {title && title !== 'New task' ? title : task.auto_title?.trim() || 'New Task'}
       </header>
-      <div className={styles.taskBody}>
+      <div ref={body} className={styles.taskBody}>
         {offline || !client ? (
           <button
             type="button"
@@ -214,7 +219,32 @@ export function RemoteTranscript({ workspace }: { workspace: RemoteWorkspace }) 
             retry={() => queue.retry(sessionId)}
           />
         )}
+        <AnnotationOffer
+          key={key + ':annotation'}
+          owner={body}
+          focus={() => setFocus((n) => (n ?? 0) + 1)}
+          commit={(passage, comment) => {
+            try {
+              const existing = (drafts.drafts[sessionId]?.draft.annotations ?? []).map((item) => ({
+                ...item,
+                spans: [...item.spans],
+              }))
+              const annotation = pinPassage(existing, passage, comment)
+              const target = task as AgentSession
+              drafts.setAnnotations(target, [...existing, annotation])
+              setAnnotationError(null)
+              void drafts.save(target).catch(() => {})
+            } catch (error) {
+              setAnnotationError(
+                error instanceof Error ? error.message : 'Could not add annotation.',
+              )
+            }
+          }}
+        />
+        {annotationError && <div role="alert">{annotationError}</div>}
         <Composer
+          focusRequest={focus}
+          onFocusHandled={() => setFocus(undefined)}
           key={key + ':composer'}
           task={task as AgentSession}
           store={drafts}

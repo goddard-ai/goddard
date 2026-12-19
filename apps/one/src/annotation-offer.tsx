@@ -1,0 +1,161 @@
+import { useEffect, useRef, useState, type RefObject } from 'react'
+import { createButton } from 'onyxia/pandacss'
+import { TextArea } from 'one/ui'
+import { selectedPassage, type TranscriptSelection } from './transcript-annotation'
+import styles from './annotation-offer.style'
+
+const Offer = createButton(() => styles.offer)
+type Passage = NonNullable<ReturnType<typeof selectedPassage>>
+type Anchor = { passage: Passage; left: number; top: number }
+function selection() {
+  return (
+    (window as unknown as { getSelection?: () => TranscriptSelection | null }).getSelection?.() ??
+    null
+  )
+}
+
+export function AnnotationOffer({
+  owner,
+  commit,
+  focus,
+}: {
+  owner: RefObject<HTMLDivElement | null>
+  commit: (passage: Passage, comment: string) => void
+  focus: () => void
+}) {
+  const [offer, setOffer] = useState<Anchor | null>(null)
+  const [editor, setEditor] = useState<Anchor | null>(null)
+  const [comment, setComment] = useState('')
+  const card = useRef<HTMLDivElement>(null)
+  function open(anchor: Anchor) {
+    setComment('')
+    setEditor(anchor)
+    setOffer(null)
+    selection()?.removeAllRanges()
+  }
+  useEffect(() => {
+    if (editor) return
+    function update(event: Event) {
+      const root = owner.current
+      if (!root) return
+      const passage = selectedPassage(selection(), root)
+      if (!passage) return setOffer(null)
+      const bounds = root.getBoundingClientRect()
+      const pointer = event as PointerEvent
+      const left = Math.max(
+        8,
+        Math.min(window.innerWidth - 160, (pointer.clientX ?? bounds.left + 100) - 70),
+      )
+      const top = Math.max(
+        8,
+        Math.min(window.innerHeight - 60, (pointer.clientY ?? bounds.top + 60) - 38),
+      )
+      const anchor = { passage, left, top }
+      if (event.type === 'keydown') {
+        event.preventDefault()
+        event.stopPropagation()
+        open(anchor)
+      } else setOffer(anchor)
+    }
+    function key(event: Event) {
+      const e = event as KeyboardEvent
+      if (e.metaKey && !e.altKey && !e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === 'l')
+        update(event)
+      if (e.key === 'Escape') setOffer(null)
+    }
+    const hide = () => setOffer(null)
+    document.addEventListener('pointerup', update)
+    document.addEventListener('keydown', key, true)
+    document.addEventListener('scroll', hide, true)
+    return () => {
+      document.removeEventListener('pointerup', update)
+      document.removeEventListener('keydown', key, true)
+      document.removeEventListener('scroll', hide, true)
+    }
+  }, [editor, owner])
+  useEffect(() => {
+    if (!editor) return
+    const outside = (event: Event) => {
+      if (card.current?.contains(event.target as Node)) return
+      commit(editor.passage, comment)
+      setEditor(null)
+    }
+    document.addEventListener('pointerdown', outside, true)
+    return () => document.removeEventListener('pointerdown', outside, true)
+  }, [editor, comment, commit])
+  if (editor)
+    return (
+      <div
+        ref={card}
+        className={styles.editor}
+        style={{
+          left: Math.max(8, Math.min(window.innerWidth - 288, editor.left)),
+          top: editor.top,
+        }}
+      >
+        <TextArea
+          autoFocus
+          aria-label="Annotation comment"
+          className={styles.input}
+          value={comment}
+          placeholder="Add an optional comment..."
+          onValueChange={setComment}
+          onKeyDown={(event) => {
+            if (
+              event.key !== 'Escape' &&
+              (event.key !== 'Enter' || event.shiftKey || event.isComposing)
+            )
+              return
+            event.preventDefault()
+            event.stopPropagation()
+            if (event.key === 'Enter') commit(editor.passage, comment)
+            setEditor(null)
+            focus()
+          }}
+        />
+        <button
+          type="button"
+          aria-label="Remove annotation"
+          onClick={() => {
+            setEditor(null)
+            focus()
+          }}
+        >
+          <svg
+            width="14"
+            height="14"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            aria-hidden="true"
+          >
+            <path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7" />
+          </svg>
+        </button>
+      </div>
+    )
+  if (!offer) return null
+  return (
+    <Offer
+      type="button"
+      style={{ left: offer.left, top: offer.top }}
+      onPointerDown={(event) => event.preventDefault()}
+      onPointerUp={(event) => event.stopPropagation()}
+      onClick={() => open(offer)}
+    >
+      <svg
+        width="12"
+        height="12"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        aria-hidden="true"
+      >
+        <path d="M12 4H4v16h16v-8M9 15l4-1 9-9-3-3-9 9z" />
+      </svg>
+      Add to chat <span className={styles.hint}>⌘L</span>
+    </Offer>
+  )
+}

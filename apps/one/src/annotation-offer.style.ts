@@ -1,0 +1,35 @@
+import { css } from '../styled-system/css/index.mjs'
+
+export default {
+  offer: css({
+    position: 'fixed',
+    zIndex: 90,
+    display: 'flex',
+    alignItems: 'center',
+    gap: '5px',
+    height: '26px',
+    paddingInline: '10px',
+    borderRadius: '9px',
+    border: '1px solid var(--hairline)',
+    background: 'var(--raised)',
+    color: 'var(--text)',
+    fontSize: '12.5px',
+    lineHeight: '14px',
+    boxShadow: '0 3px 10px rgba(0,0,0,0.18)',
+  }),
+  hint: css({ color: 'var(--text-tertiary)' }),
+  editor: css({
+    position: 'fixed',
+    zIndex: 90,
+    display: 'flex',
+    alignItems: 'flex-start',
+    gap: '6px',
+    width: '280px',
+    padding: '6px',
+    borderRadius: '11px',
+    background: 'var(--raised)',
+    border: '1px solid var(--hairline)',
+    boxShadow: '0 4px 16px rgba(0,0,0,0.2)',
+  }),
+  input: css({ flex: 1, minWidth: 0, fontSize: '13px', minHeight: '30px', color: 'var(--text)' }),
+}
