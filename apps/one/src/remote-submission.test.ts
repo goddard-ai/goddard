@@ -5,6 +5,8 @@ import { remoteSubmission } from './remote-submission'
 import { newTask, prepareNewTask } from './new-task'
 import { startRemoteTask } from './remote-new-task'
 import { readSaved, savedDraftKey } from './saved-drafts'
+import { composerDraftTarget } from './composer-drafts'
+import { remoteDraftState, saveRemoteDraftState } from './remote-draft-state'
 
 async function fixture(enabled = true) {
   const owner = JSON.stringify(['remote', crypto.randomUUID()])
@@ -66,6 +68,56 @@ async function fixture(enabled = true) {
     begin,
   }
 }
+
+test('private remote first-turn recovery stays in memory and keeps the draft when parked', async () => {
+  const f = await fixture()
+  const target = composerDraftTarget({ id: f.task.id, incognito: true }, 'p')
+  f.store.edit(target, 'private message')
+  const journal = () =>
+    remoteSubmission(f.storage, f.owner, 'p', '/repo', f.store, undefined, f.task.id)
+  const first = journal()
+  const pending = first.begin(f.ids, f.store.drafts[target.id]!.version)
+  first.recordWorktree(pending, '/repo-worktree')
+  first.release(pending)
+  expect(f.records.size).toBe(0)
+  expect(journal().read()).toEqual(pending)
+  expect(remoteSubmission(f.storage, f.owner, 'p', '/repo', f.store).read()).toBeNull()
+  const otherStore = createComposerDraftStore(f.client)
+  expect(
+    remoteSubmission(f.storage, f.owner, 'p', '/repo', otherStore, undefined, f.task.id).read(),
+  ).toBeNull()
+  await journal().finish(pending, 'park')
+  expect(f.store.drafts[target.id]?.draft.text).toBe('private message')
+  expect(journal().read()).toBeNull()
+  expect(f.records.size).toBe(0)
+})
+
+test('remote draft metadata survives a remount only for the same host identity and project', () => {
+  const identity = {}
+  const initial = remoteDraftState(identity, 'p', () => newTask('p'))
+  const changed = { ...initial, incognito: true, workspace: { kind: 'local' as const } }
+  saveRemoteDraftState(identity, 'p', changed)
+  expect(remoteDraftState(identity, 'p', () => newTask('p'))).toBe(changed)
+  expect(remoteDraftState({}, 'p', () => newTask('p')).id).not.toBe(initial.id)
+  expect(remoteDraftState(identity, 'other', () => newTask('other')).id).not.toBe(initial.id)
+})
+
+test('private remote delivery requires the matching private task and clears only its unchanged draft', async () => {
+  const f = await fixture()
+  const target = composerDraftTarget({ id: f.task.id, incognito: true }, 'p')
+  f.store.edit(target, 'private message')
+  const journal = remoteSubmission(f.storage, f.owner, 'p', '/repo', f.store, undefined, f.task.id)
+  const pending = journal.begin(f.ids, f.store.drafts[target.id]!.version)
+  journal.release(pending)
+  f.prepared.task.turns[0]!.provider_turn_started = true
+  expect(await journal.checkDelivery(pending, f.client, () => true)).toBe('unknown')
+  f.prepared.task.incognito = true
+  expect(await journal.checkDelivery(pending, f.client, () => true)).toBe('confirmed')
+  await journal.finish(pending, 'confirmed')
+  expect(f.store.drafts[target.id]?.draft.text).toBe('')
+  expect(f.store.drafts[f.target.id]?.draft.text).toBe('message')
+  expect(f.records.size).toBe(0)
+})
 test('reopening requires a matching provider-started turn, not just a persisted first message', async () => {
   const f = await fixture()
   const record = f.begin()

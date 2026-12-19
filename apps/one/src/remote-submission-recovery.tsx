@@ -14,6 +14,7 @@ export function useRemoteSubmission({
   client,
   current,
   sessionId,
+  privateTask = false,
   resolved,
 }: {
   store: Props['store']
@@ -24,6 +25,7 @@ export function useRemoteSubmission({
   client: Props['client']
   current: () => boolean
   sessionId?: string
+  privateTask?: boolean
   resolved?: (id: string | null) => Promise<void>
 }) {
   const [notice, setNotice] = useState('')
@@ -33,7 +35,16 @@ export function useRemoteSubmission({
   const [inFlight, setInFlight] = useState(false)
   const sending = !!state.sending[taskId] || inFlight
   const busy = sending || pending !== null || checking
-  const journal = () => remoteSubmission(localStorage, owner, projectId, path, store, sessionId)
+  const journal = () =>
+    remoteSubmission(
+      localStorage,
+      owner,
+      projectId,
+      path,
+      store,
+      sessionId,
+      privateTask ? taskId : undefined,
+    )
   function reload() {
     try {
       setInFlight(journal().sending())
@@ -50,7 +61,7 @@ export function useRemoteSubmission({
     } catch {
       setNotice('Could not watch remote submission recovery.')
     }
-  }, [store, owner, projectId, path, sessionId])
+  }, [store, owner, projectId, path, sessionId, privateTask, privateTask ? taskId : null])
   async function recover(park: boolean) {
     if (!pending || checking || sending || !client || !current()) return
     setChecking(true)
@@ -70,7 +81,13 @@ export function useRemoteSubmission({
       }
       if (!current()) return
       await recovery.finish(pending, park ? 'park' : 'confirmed')
-      setNotice(park ? 'Draft saved.' : 'Message delivery confirmed.')
+      setNotice(
+        park
+          ? privateTask
+            ? 'Draft kept in memory.'
+            : 'Draft saved.'
+          : 'Message delivery confirmed.',
+      )
       await resolved?.(park ? null : pending.taskId)
     } catch {
       setNotice('Could not finish recovery. Check the remote task and saved drafts.')

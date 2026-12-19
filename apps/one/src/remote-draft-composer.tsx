@@ -16,6 +16,7 @@ import { newTask } from './new-task'
 import { startRemoteTask } from './remote-new-task'
 import { remoteComposerActions, remoteDraftStore } from './remote-composer'
 import { composerDraftTarget } from './composer-drafts'
+import { remoteDraftState, saveRemoteDraftState } from './remote-draft-state'
 import { captureRemoteDraftFinder, type RemoteDraftFinder } from './remote-file-finder'
 import type { RemoteWorkspace } from './remote-workspace'
 import type { DraftDirectory } from './saved-drafts'
@@ -47,18 +48,29 @@ export function RemoteDraftComposer({
   const { selection } = workspace.catalogs
   const owner = JSON.stringify(['remote', hostId])
   const store = remoteDraftStore(identity)
-  const [draft, setDraft] = useState(() => {
-    const prefs = readComposerPreferences(browserComposerPreferenceStorage(), owner)
-    return {
-      ...newTask(projectId, prefs.lastProvider),
-      model: prefs.lastModel,
-      reasoning_effort: prefs.lastReasoningEffort,
-      service_tier: prefs.lastServiceTier,
-      context_window: prefs.lastContextWindow,
-    } as AgentSession
-  })
+  const [draft, setDraftValue] = useState(() =>
+    remoteDraftState(identity, projectId, () => {
+      const prefs = readComposerPreferences(browserComposerPreferenceStorage(), owner)
+      return {
+        ...newTask(projectId, prefs.lastProvider),
+        model: prefs.lastModel,
+        reasoning_effort: prefs.lastReasoningEffort,
+        service_tier: prefs.lastServiceTier,
+        context_window: prefs.lastContextWindow,
+      } as AgentSession
+    }),
+  )
   const latestDraft = useRef(draft)
   latestDraft.current = draft
+  function setDraft(change: AgentSession | ((previous: AgentSession) => AgentSession)) {
+    const next = typeof change === 'function' ? change(latestDraft.current) : change
+    latestDraft.current = next
+    const key = JSON.stringify([next.id, next.project_id, next.workspace, !!next.incognito])
+    if (scopeRevision.current.key !== key)
+      scopeRevision.current = { key, value: scopeRevision.current.value + 1 }
+    saveRemoteDraftState(identity, projectId, next)
+    setDraftValue(next)
+  }
   const scopeKey = JSON.stringify([draft.id, draft.project_id, draft.workspace, !!draft.incognito])
   const scopeRevision = useRef({ key: scopeKey, value: 0 })
   if (scopeRevision.current.key !== scopeKey)
@@ -92,14 +104,16 @@ export function RemoteDraftComposer({
     onFinderDraft,
   ])
   const visit = selection.captureDraft()
-  const current = () =>
+  const revision = scopeRevision.current.value
+  const currentOwner = () =>
     visit() &&
     workspace.remotes.identityFor(hostId) === identity &&
     workspace.remotes.clientFor(hostId) === client
+  const current = () => currentOwner() && scopeRevision.current.value === revision
   async function reveal(sessionId: string) {
-    if (!current()) return
+    if (!currentOwner()) return
     await workspace.remotes.connect(hostId)
-    if (current() && !(await selection.select({ hostId, identity, projectId, sessionId })))
+    if (currentOwner() && !(await selection.select({ hostId, identity, projectId, sessionId })))
       throw new Error('Refresh the remote project to open the task.')
   }
   const { controls, busy, pending, setPending, journal, reload, setNotice } = useRemoteSubmission({
@@ -108,9 +122,11 @@ export function RemoteDraftComposer({
     projectId,
     path,
     taskId: draft.id,
+    privateTask: !!draft.incognito,
     client,
     current,
     resolved: async (id) => {
+      if (!id && draft.incognito) return
       setDraft((previous) => ({ ...previous, id: crypto.randomUUID() }))
       if (id) await reveal(id)
     },
@@ -164,10 +180,6 @@ export function RemoteDraftComposer({
           )}
           send={async (task, text, attachments, _steer, annotations) => {
             if (!client || !current()) throw new Error('The remote connection changed.')
-            if (task.incognito)
-              throw new Error(
-                'Private remote task submission is not available yet. Your draft remains in memory.',
-              )
             const recovery = journal()
             const version = store.drafts[composerDraftTarget(task, projectId).id]?.version
             if (version === undefined || pending !== null)

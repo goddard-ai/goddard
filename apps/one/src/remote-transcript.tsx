@@ -38,7 +38,7 @@ import { pickMacAttachments } from './attachment-picker.macos'
 import { remoteComposerActions, remoteDraftStore } from './remote-composer'
 import { remoteQueueJournal } from './remote-queue-journal'
 import { TranscriptFind } from './transcript-find'
-import type { RemoteDraftFinder } from './remote-file-finder'
+import { remoteFinderEditorOwner, type RemoteDraftFinder } from './remote-file-finder'
 import { transcriptLanding } from './transcript-landing'
 import { createTranscriptStore } from './transcript-store'
 import { TranscriptView } from './transcript-view'
@@ -244,7 +244,7 @@ export function RemoteTranscript({
   if (draftProjectId && project)
     return (
       <RemoteDraftComposer
-        key={JSON.stringify([hostId, projectId])}
+        key={JSON.stringify([remoteFinderEditorOwner(identity), projectId])}
         workspace={workspace}
         hostId={hostId}
         identity={identity}

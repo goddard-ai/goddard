@@ -2,6 +2,7 @@ import type { ComposerDraft, WakuClient } from '@waku/client'
 import { validDraftPayload } from './legacy-saved-drafts'
 import { populated, recoverSavedDraft, savedDraftKey } from './saved-drafts'
 import type { createComposerDraftStore } from './composer-draft-store'
+import { composerDraftTarget } from './composer-drafts'
 
 type Store = ReturnType<typeof createComposerDraftStore>
 type IDs = { taskId: string; turnId: string; messageId: string }
@@ -14,6 +15,29 @@ export type PendingSubmission = IDs & {
 // The composer can remount while a send still owns this project.
 const active = new Map<string, PendingSubmission>()
 const watchers = new Map<string, Set<() => void>>()
+const privateStores = new WeakMap<Store, Storage>()
+function privateStorage(store: Store): Storage {
+  let storage = privateStores.get(store)
+  if (!storage) {
+    const values = new Map<string, string>()
+    storage = {
+      get length() {
+        return values.size
+      },
+      clear: () => values.clear(),
+      key: (index) => [...values.keys()][index] ?? null,
+      getItem: (key) => values.get(key) ?? null,
+      setItem: (key, value) => {
+        values.set(key, value)
+      },
+      removeItem: (key) => {
+        values.delete(key)
+      },
+    }
+    privateStores.set(store, storage)
+  }
+  return storage
+}
 const uuid = (value: unknown) =>
   typeof value === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(value)
 function samePayload(a: Store['drafts'][string]['draft'], b: ComposerDraft) {
@@ -31,11 +55,20 @@ export function remoteSubmission(
   path: string,
   store: Store,
   sessionId?: string,
+  privateTaskId?: string,
 ) {
-  const key = sessionId
-    ? 'goddard.remoteSubmission.v1.' + JSON.stringify([owner, project, sessionId])
-    : 'goddard.remoteFirstTurn.v1.' + JSON.stringify([owner, project])
-  const target = sessionId ? { id: sessionId } : { id: 'new:' + project, draftProjectId: project }
+  if (privateTaskId && sessionId) throw new Error('Invalid private submission target.')
+  if (privateTaskId) storage = privateStorage(store)
+  const key = privateTaskId
+    ? 'goddard.remotePrivateFirstTurn.v1.' + JSON.stringify([owner, project, privateTaskId])
+    : sessionId
+      ? 'goddard.remoteSubmission.v1.' + JSON.stringify([owner, project, sessionId])
+      : 'goddard.remoteFirstTurn.v1.' + JSON.stringify([owner, project])
+  const target = privateTaskId
+    ? composerDraftTarget({ id: privateTaskId, incognito: true }, project)
+    : sessionId
+      ? { id: sessionId }
+      : { id: 'new:' + project, draftProjectId: project }
   function notify() {
     for (const listener of watchers.get(key) ?? []) listener()
   }
@@ -64,6 +97,7 @@ export function remoteSubmission(
       !row ||
       !uuid(row.taskId) ||
       (sessionId !== undefined && row.taskId !== sessionId) ||
+      (privateTaskId !== undefined && row.taskId !== privateTaskId) ||
       !uuid(row.turnId) ||
       !uuid(row.messageId) ||
       !Number.isSafeInteger(row.created_at) ||
@@ -79,10 +113,19 @@ export function remoteSubmission(
     return row
   }
   function begin(ids: IDs, version: number) {
-    if (sessionId !== undefined && ids.taskId !== sessionId) throw new Error('The task changed.')
+    if (
+      (sessionId !== undefined && ids.taskId !== sessionId) ||
+      (privateTaskId !== undefined && ids.taskId !== privateTaskId)
+    )
+      throw new Error('The task changed.')
     if (read() || active.has(key)) throw new Error('Check the previous remote submission first.')
     const slot = store.drafts[target.id]
-    if (!slot || slot.incognito || slot.version !== version || !populated(slot.draft))
+    if (
+      !slot ||
+      slot.incognito !== Boolean(privateTaskId) ||
+      slot.version !== version ||
+      !populated(slot.draft)
+    )
       throw new Error('The remote draft changed.')
     const raw = JSON.stringify({
       ...ids,
@@ -133,7 +176,7 @@ export function remoteSubmission(
       !task ||
       task.id !== pending.taskId ||
       task.project_id !== project ||
-      task.incognito ||
+      Boolean(task.incognito) !== Boolean(privateTaskId) ||
       !task.messages.some(
         (m) => m.id === pending.messageId && m.turn_id === pending.turnId && m.role === 'user',
       )
@@ -154,7 +197,7 @@ export function remoteSubmission(
       throw new Error('The submission is still in progress.')
     if (!['ready', 'disabled'].includes(store.status))
       throw new Error('Wait for draft synchronization.')
-    if (mode === 'park')
+    if (mode === 'park' && !privateTaskId)
       recoverSavedDraft(storage, savedDraftKey(owner, project, target.id), {
         id: pending.messageId,
         draft: pending.draft,
@@ -163,13 +206,14 @@ export function remoteSubmission(
     const slot = store.drafts[target.id]
     if (
       slot &&
+      !(privateTaskId && mode === 'park') &&
       (version === undefined || slot.version === version) &&
       samePayload(slot.draft, pending.draft)
     ) {
       store.clearAnnotations(target, slot.version)
       store.clearSubmitted(target, store.drafts[target.id]!.version)
     }
-    if (store.status === 'ready') {
+    if (store.status === 'ready' && !privateTaskId) {
       await store.save(target)
       if (store.status !== 'ready' || store.drafts[target.id]?.dirty)
         throw new Error('The remote draft could not be synchronized.')
