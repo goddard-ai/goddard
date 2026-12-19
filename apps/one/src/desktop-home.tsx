@@ -1854,7 +1854,8 @@ function DesktopWorkspace() {
       current?.id !== selectedTask.id || !!current.incognito !== !!selectedTask.incognito
     )
       throw new Error('The task changed. Select the passage again.')
-    void appendPassageToDraft(drafts$, current, passage, comment).catch(() => {})
+    const draftProjectId = draftTask?.id === current.id ? draftTask.project_id : undefined
+    void appendPassageToDraft(drafts$, { ...current, draftProjectId }, passage, comment).catch(() => {})
   }
   useEffect(() => {
     const task = selectedTaskRef.current

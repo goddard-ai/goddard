@@ -122,8 +122,25 @@ test('file annotations for a new task save under the project draft target', asyn
   } as unknown as WakuClient
   const store = createComposerDraftStore(client)
   await store.load()
-  const task = { id: 'new:project', draftProjectId: 'project' }
+  const task = { id: 'temporary-task-id', draftProjectId: 'project' }
+  store.edit({ id: 'new:project', draftProjectId: 'project' }, 'existing text')
   await appendPassageToDraft(store, task, selectedFilePassage('a.ts', 'test', 0, 4)!, 'note')
   expect(writes[0].changes[0].target).toEqual({ type: 'newSession', projectId: 'project' })
   expect(writes[0].changes[0].draft.annotations[0].file.path).toBe('a.ts')
+  expect(store.drafts['new:project']?.draft.text).toBe('existing text')
+  expect(store.drafts[task.id]).toBeUndefined()
+  await appendPassageToDraft(store, task, selectedFilePassage('b.ts', 'next', 0, 4)!, 'second')
+  expect(store.drafts['new:project']?.draft.annotations?.map((item) => item.comment)).toEqual([
+    'note',
+    'second',
+  ])
+  const beforePrivate = writes.length
+  await appendPassageToDraft(
+    store,
+    { id: 'other-temporary-id', draftProjectId: 'private-project', incognito: true },
+    selectedFilePassage('private.ts', 'secret', 0, 6)!,
+    '',
+  )
+  expect(store.drafts['new:private-project']?.draft.annotations).toHaveLength(1)
+  expect(writes).toHaveLength(beforePrivate)
 })

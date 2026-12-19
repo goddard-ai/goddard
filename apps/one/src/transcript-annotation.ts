@@ -153,10 +153,11 @@ export function appendPassageToDraft(
   passage: AnnotationPassage,
   comment: string,
 ) {
-  const existing = (store.drafts[task.id]?.draft.annotations ?? []).map((item) => ({
+  const target = task.draftProjectId ? { ...task, id: `new:${task.draftProjectId}` } : task
+  const existing = (store.drafts[target.id]?.draft.annotations ?? []).map((item) => ({
     ...item,
     spans: [...item.spans],
   }))
-  store.setAnnotations(task, [...existing, pinPassage(existing, passage, comment)])
-  return store.save(task)
+  store.setAnnotations(target, [...existing, pinPassage(existing, passage, comment)])
+  return store.save(target)
 }
