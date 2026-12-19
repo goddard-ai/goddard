@@ -16,6 +16,7 @@ export function WorkspaceTree({
   repository,
   target,
   tree,
+  workspaceRevision,
   onOpen,
 }: {
   client: WakuClient
@@ -23,6 +24,7 @@ export function WorkspaceTree({
   repository: string | null
   target: GitFileTarget
   tree: WorkspaceTreeState
+  workspaceRevision: number
   onOpen: (target: GitFileTarget) => void
 }) {
   const { expanded } = useSyncExternalStore(tree.subscribe, tree.getSnapshot, tree.getSnapshot)
@@ -48,7 +50,7 @@ export function WorkspaceTree({
     return () => {
       active = false
     }
-  }, [client, root, expanded, revision])
+  }, [client, root, expanded, revision, workspaceRevision])
   const name =
     root
       .replace(/[\\/]+$/, '')

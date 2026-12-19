@@ -520,6 +520,7 @@ export function GitPanel({
           cwd={cwd}
           daemon={daemon}
           taskId={task.id}
+          workspaceRevision={revision}
           target={fileTarget}
           onOpen={setFileTarget}
           onClose={() => {

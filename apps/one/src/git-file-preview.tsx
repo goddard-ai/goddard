@@ -16,6 +16,7 @@ export function GitFilePreview({
   cwd,
   daemon,
   taskId,
+  workspaceRevision,
   target,
   onOpen,
   onClose,
@@ -24,6 +25,7 @@ export function GitFilePreview({
   cwd: string
   daemon: string
   taskId: string
+  workspaceRevision: number
   target: GitFileTarget
   onOpen: (target: GitFileTarget) => void
   onClose: () => void
@@ -204,6 +206,7 @@ export function GitFilePreview({
             repository={repository}
             target={target}
             tree={tree}
+            workspaceRevision={workspaceRevision}
             onOpen={onOpen}
           />
         )}
