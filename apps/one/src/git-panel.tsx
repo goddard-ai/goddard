@@ -8,6 +8,7 @@ import { GitLanding } from './git-landing'
 import { readCommitHead, readCommitIntent, saveCommitIntent } from './git-commit-journal'
 import { discardGitFile, gitDiscardTarget, type GitDiscardTarget } from './git-discard'
 import { GitFilePreview } from './git-file-preview'
+import { GitFileHover } from './git-file-hover'
 import type { GitFileTarget } from './git-file-content'
 import { subscribeWorkspaceInvalidation } from './workspace-invalidation'
 import { WorkspaceReview } from './workspace-review'
@@ -715,7 +716,16 @@ export function GitPanel({
               {label} ({files.length})
             </h3>
             {files.map((file) => (
-              <div className={styles.file} key={file.path}>
+              <GitFileHover
+                key={file.path}
+                client={client}
+                cwd={cwd}
+                path={file.path}
+                staged={staged}
+                additions={file.additions}
+                deletions={file.deletions}
+                revision={revision}
+              >
                 <ContextMenu.Root>
                   <ContextMenu.Trigger>
                     <button
@@ -791,7 +801,7 @@ export function GitPanel({
                 >
                   {staged ? 'Unstage' : 'Stage'}
                 </button>
-              </div>
+              </GitFileHover>
             ))}
           </section>
         ))}
