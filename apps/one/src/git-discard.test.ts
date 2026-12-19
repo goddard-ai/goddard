@@ -54,6 +54,39 @@ test('discard rechecks the checkout and identifies staged new files as deletions
   ])
 })
 
+test('discard refuses a changed HEAD on the same branch before dispatch', async () => {
+  const file = { path: 'file', status: 'M', additions: 1, deletions: 1, untracked: false }
+  const snapshot = {
+    branch: 'feature',
+    head: 'first',
+    staged: [],
+    unstaged: [file],
+  } as unknown as GitPanelSnapshot
+  let current = snapshot
+  let discarded = 0
+  const client = {
+    async request({ operation }: { operation: { type: string } }) {
+      if (operation.type === 'fileDiff') return diff(false)
+      if (operation.type === 'inspectGitPanel')
+        return { type: 'workspace', result: { type: 'gitPanel', snapshot: current } }
+      if (operation.type === 'discardFile') discarded++
+      return { type: 'workspace', result: { type: 'ack' } }
+    },
+  } as unknown as WakuClient
+  const target = await prepareDiscard(client, '/repo', snapshot, file.path)
+  current = { ...snapshot, head: 'second' }
+  await expect(discardGitFile(client, '/repo', null, target, () => true)).rejects.toThrow('changed')
+  expect(discarded).toBe(0)
+
+  const unborn = { ...snapshot, head: undefined }
+  const beforeFirstCommit = await prepareDiscard(client, '/repo', unborn, file.path)
+  current = snapshot
+  await expect(
+    discardGitFile(client, '/repo', null, beforeFirstCommit, () => true),
+  ).rejects.toThrow('changed')
+  expect(discarded).toBe(0)
+})
+
 test('discard describes tracked and untracked paths and never retries a lost reply', async () => {
   const tracked = { path: 'tracked', status: 'M', additions: 1, deletions: 1, untracked: false }
   const untracked = { path: 'folder/', status: '??', additions: 0, deletions: 0, untracked: true }

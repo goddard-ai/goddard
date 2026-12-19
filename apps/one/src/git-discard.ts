@@ -4,6 +4,7 @@ import type { GitFileChange, GitPanelSnapshot, WakuClient } from '@waku/client'
 type DiscardScope = {
   path: string
   branch: string
+  head: string | null
   staged: GitFileChange | null
   unstaged: GitFileChange | null
   deletesFile: boolean
@@ -17,6 +18,7 @@ export function gitDiscardTarget(snapshot: GitPanelSnapshot, path: string): Disc
   return {
     path,
     branch: snapshot.branch,
+    head: snapshot.head ?? null,
     staged,
     unstaged,
     deletesFile: Boolean(unstaged?.untracked || (staged && /^[ACR]/.test(staged.status))),
