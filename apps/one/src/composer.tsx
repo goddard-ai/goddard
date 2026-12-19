@@ -1,3 +1,4 @@
+import { registerSaveComposer } from './palette-save'
 import { GoalChip } from './goal-chip'
 import { GoalDialog } from './goal-dialog'
 import { submitGoal, type GoalEditor } from './goal-command'
@@ -84,6 +85,19 @@ export function Composer({
   const draftTarget = draftProjectId ? { id: `new:${draftProjectId}`, draftProjectId } : task
   const slot = state.drafts[draftTarget.id]
   const uncertain = state.uncertain[task.id]
+  useEffect(
+    () =>
+      registerSaveComposer({
+        focused: () => !!input.current && document.activeElement === input.current,
+        saveIfPopulated: () => {
+          const draft = store.drafts[draftTarget.id]?.draft
+          if (!draft?.text && !draft?.annotations?.length && !draft?.attachments?.length) return false
+          void store.save(draftTarget).catch(() => {})
+          return true
+        },
+      }),
+    [store, draftTarget.id],
+  )
   const rich = Boolean(slot?.draft.annotations?.length)
   const editable =
     (state.status === 'ready' || state.status === 'disabled' || state.status === 'offline') &&

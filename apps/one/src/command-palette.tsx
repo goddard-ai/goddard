@@ -33,6 +33,7 @@ type Entry = {
 
 /** The task and project commands of the desktop command palette. */
 export function CommandPalette({
+  startSync,
   sync,
   compact,
   git,
@@ -55,6 +56,7 @@ export function CommandPalette({
   onAddRemoteHost,
   onDaemonSettings,
 }: {
+  startSync: boolean
   sync: SyncPickerContext
   tasks: readonly AgentSession[]
   remoteTasks: ReadonlyMap<string, RemotePaletteTask>
@@ -77,7 +79,6 @@ export function CommandPalette({
   onAddRemoteHost?: () => void
   onDaemonSettings?: () => void
 }) {
-  const [syncPicker, setSyncPicker] = useState<SyncPickerContext | null>(null)
   const [openedAt] = useState(() => performance.now())
   const input = useRef<HTMLInputElement>(null)
   const rows = useRef<Array<HTMLButtonElement | null>>([])
@@ -176,6 +177,26 @@ export function CommandPalette({
     )
   }
   const titleTasks = [...tasks, ...Array.from(remoteTasks.values(), (row) => row.task)]
+  function syncContext() {
+    const recent = new Map<string, number>()
+    for (const task of titleTasks)
+      recent.set(
+        task.project_id,
+        Math.max(recent.get(task.project_id) ?? 0, sidebarTaskTimestamp(task)),
+      )
+    return {
+      ...sync,
+      scope: git?.syncScope,
+      projects: sync.projects.map((project) => ({
+        ...project,
+        selected: project.projectId === sync.selectedProject,
+        recent: recent.get(project.projectId),
+      })),
+    }
+  }
+  const [syncPicker, setSyncPicker] = useState<SyncPickerContext | null>(() =>
+    startSync ? syncContext() : null,
+  )
   const hasTitleMatches = titleTasks.some((task) => taskAllowed(task) && matchesTitle(task))
   const jobs = paletteSearchJobs(
     client,
@@ -290,23 +311,7 @@ export function CommandPalette({
           'Sync branch…',
           undefined,
           0,
-          () => {
-            const recent = new Map<string, number>()
-            for (const task of titleTasks)
-              recent.set(
-                task.project_id,
-                Math.max(recent.get(task.project_id) ?? 0, sidebarTaskTimestamp(task)),
-              )
-            setSyncPicker({
-              ...sync,
-              scope: git?.syncScope,
-              projects: sync.projects.map((project) => ({
-                ...project,
-                selected: project.projectId === sync.selectedProject,
-                recent: recent.get(project.projectId),
-              })),
-            })
-          },
+          () => setSyncPicker(syncContext()),
           'sync branch pull rebase merge upstream tracking checkout update git',
         )
       if (git)
@@ -607,7 +612,13 @@ export function CommandPalette({
     if (highlighted) rows.current[index]?.scrollIntoView({ block: 'nearest' })
   }, [index, highlighted])
   if (syncPicker)
-    return <SyncPicker context={syncPicker} close={onClose} back={() => setSyncPicker(null)} />
+    return (
+      <SyncPicker
+        context={syncPicker}
+        close={onClose}
+        back={startSync ? onClose : () => setSyncPicker(null)}
+      />
+    )
   if (commit) return <GitCommitDialog context={commit} onClose={onClose} />
   return (
     <div className={styles.overlay} onClick={onClose}>

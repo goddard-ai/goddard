@@ -1,3 +1,4 @@
+import { registerSavePreview } from './palette-save'
 import type { WakuClient } from '@waku/client'
 import { TextArea } from 'one/ui'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
@@ -112,6 +113,13 @@ export function GitFilePreview({
     field.setSelectionRange(offset, offset)
     appliedPosition.current = position.id
   }, [target.position?.id, state.base, editor])
+  useEffect(
+    () =>
+      registerSavePreview(() => {
+        if (target.source === 'worktree') void editor.save()
+      }),
+    [editor, target.source],
+  )
   const dirty = state.base !== null && state.text !== state.base
   return (
     <section className={styles.panel} aria-label="File preview">

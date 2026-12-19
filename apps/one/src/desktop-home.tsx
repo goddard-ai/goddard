@@ -1,3 +1,4 @@
+import { routeSaveShortcut } from './palette-save'
 import { syncProjects } from './palette-sync'
 import { desktopFonts, installFontShortcuts } from './desktop-font-store'
 import { CommitOverviewProvider, TaskOrCommit } from './git-commit-overview'
@@ -355,7 +356,9 @@ function DesktopWorkspace() {
   )
   const listener = useMemo(createMacManagedListener, [])
   const [daemonSettings, setDaemonSettings] = useState<'hosts' | 'add' | null>(null)
-  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false)
+  const [paletteMode, setCommandPaletteOpen] = useState<boolean | 'sync'>(false)
+  const commandPaletteOpen = Boolean(paletteMode)
+  const syncPreviousFocus = useRef<HTMLElement | null>(null)
   const [transcriptFindOpen, setTranscriptFindOpen] = useState(false)
   const [composerFocus, setComposerFocus] = useState<{ taskId: string; sequence: number } | null>(
     null,
@@ -2532,6 +2535,22 @@ function DesktopWorkspace() {
         terminalToClose
       )
         return
+      if (!event.shiftKey && event.key.toLowerCase() === 's') {
+        if (
+          daemonSettings ||
+          fileFinderOpen ||
+          document.querySelector('[role="dialog"], [role="menu"]')
+        )
+          return
+        event.preventDefault()
+        if (!event.repeat)
+          routeSaveShortcut(() => {
+            syncPreviousFocus.current = document.activeElement as HTMLElement | null
+            setPaletteTerminalId(focusedTerminalId)
+            setCommandPaletteOpen('sync')
+          })
+        return
+      }
       if (remoteSelected && !selectedTerminalId) {
         const key = event.key.toLowerCase()
         if (key === 't' || (key === 'j' && !event.shiftKey)) {
@@ -3908,6 +3927,7 @@ function DesktopWorkspace() {
       )}
       {commandPaletteOpen && (
         <CommandPalette
+          startSync={paletteMode === 'sync'}
           sync={{
             selectedProject: remoteRow
               ? JSON.stringify([remoteRow.target.hostId, remoteRow.target.projectId])
@@ -3940,7 +3960,11 @@ function DesktopWorkspace() {
           sidebarTaskIds={new Set(visibleSidebarIds(true))}
           client={connectedClient}
           focusedProject={focusedProject?.id ?? null}
-          onClose={() => setCommandPaletteOpen(false)}
+          onClose={() => {
+            setCommandPaletteOpen(false)
+            if (paletteMode === 'sync') syncPreviousFocus.current?.focus()
+            syncPreviousFocus.current = null
+          }}
           onSelectTask={(id, messageId) => {
             void openPaletteTask(id, messageId)
           }}
