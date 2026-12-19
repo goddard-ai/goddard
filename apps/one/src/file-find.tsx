@@ -1,9 +1,16 @@
 import { Input } from 'one/ui'
 import { createButton } from 'onyxia/pandacss'
-import { useEffect, useRef, useState, type RefObject } from 'react'
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type RefObject,
+} from 'react'
 import {
   scanFileMatches,
   replaceFileMatches,
+  replaceAllFileMatches,
   type FileMatch,
 } from './file-search'
 import { FileFindIcon } from './file-find-icons'
@@ -28,6 +35,7 @@ export function FileFind({
   focusRequest,
   replaceRequest,
   edit,
+  getSnapshot,
   close,
 }: {
   text: string
@@ -37,11 +45,28 @@ export function FileFind({
   focusRequest: number
   replaceRequest: number
   edit: (text: string) => void
+  getSnapshot: () => object
   close: () => void
 }) {
   const input = useRef<HTMLInputElement>(null)
   const [query, setQuery] = useState(seed)
   const [replacement, setReplacement] = useState('')
+  const [replacing, setReplacing] = useState(false)
+  const [replaceError, setReplaceError] = useState<string | null>(null)
+  const operation = useRef(0)
+  const alive = useRef(false)
+  function cancelReplacement() {
+    operation.current++
+    setReplacing(false)
+    setReplaceError(null)
+  }
+  useLayoutEffect(() => {
+    alive.current = true
+    return () => {
+      alive.current = false
+      operation.current++
+    }
+  }, [])
   const [replaceOpen, setReplaceOpen] = useState(false)
   const [matchCase, setMatchCase] = useState(false)
   const [wholeWord, setWholeWord] = useState(false)
@@ -63,7 +88,10 @@ export function FileFind({
   const selected = matches[Math.min(index, Math.max(0, matches.length - 1))]
 
   useEffect(() => {
-    if (seed) setQuery(seed)
+    if (seed) {
+      cancelReplacement()
+      setQuery(seed)
+    }
     input.current?.focus()
     input.current?.select()
   }, [focusRequest])
@@ -133,29 +161,65 @@ export function FileFind({
   }, [scan, index, text])
 
   function replaceOne() {
-    if (!editable || !selected || !valid || field.current?.value !== text)
-      return
-    edit(replaceFileMatches(text, [selected], replacement))
-  }
-  function replaceAll() {
     if (
       !editable ||
-      !matches.length ||
+      replacing ||
+      !selected ||
       !valid ||
-      scan.limited ||
       field.current?.value !== text
     )
       return
-    edit(replaceFileMatches(text, matches, replacement))
-    setIndex(0)
+    edit(replaceFileMatches(text, [selected], replacement))
   }
-  const count = !query
-    ? ''
-    : !valid
-      ? 'Searching…'
-      : !matches.length
-        ? 'No results'
-        : `${Math.min(index, matches.length - 1) + 1} of ${matches.length}${scan.limited ? '+' : ''}`
+  async function replaceAll() {
+    if (
+      !editable ||
+      replacing ||
+      !matches.length ||
+      !valid ||
+      field.current?.value !== text
+    )
+      return
+    const request = ++operation.current
+    const snapshot = getSnapshot()
+    const current = () =>
+      alive.current &&
+      operation.current === request &&
+      field.current?.value === text &&
+      getSnapshot() === snapshot
+    setReplacing(true)
+    setReplaceError(null)
+    try {
+      const result = await replaceAllFileMatches(
+        text,
+        query,
+        { matchCase, wholeWord },
+        replacement,
+        current,
+      )
+      if (result && current()) {
+        edit(result.text)
+        setIndex(0)
+      }
+    } catch (cause) {
+      if (current())
+        setReplaceError(
+          cause instanceof Error ? cause.message : 'Could not replace matches.',
+        )
+    } finally {
+      if (alive.current && operation.current === request) setReplacing(false)
+    }
+  }
+  const count = replacing
+    ? 'Replacing…'
+    : replaceError ||
+      (!query
+        ? ''
+        : !valid
+          ? 'Searching…'
+          : !matches.length
+            ? 'No results'
+            : `${Math.min(index, matches.length - 1) + 1} of ${matches.length}${scan.limited ? '+' : ''}`)
   return (
     <div
       className={styles.bar}
@@ -184,6 +248,7 @@ export function FileFind({
         ) {
           event.preventDefault()
           event.stopPropagation()
+          cancelReplacement()
           setMatchCase(!matchCase)
         } else if (
           event.metaKey &&
@@ -193,6 +258,7 @@ export function FileFind({
         ) {
           event.preventDefault()
           event.stopPropagation()
+          cancelReplacement()
           setWholeWord(!wholeWord)
         } else if (
           event.metaKey &&
@@ -202,7 +268,7 @@ export function FileFind({
         ) {
           event.preventDefault()
           event.stopPropagation()
-          replaceAll()
+          void replaceAll()
         } else if (event.key === 'Enter' && event.target === input.current) {
           event.preventDefault()
           event.stopPropagation()
@@ -239,6 +305,7 @@ export function FileFind({
               placeholder="Find"
               value={query}
               onValueChange={(value) => {
+                cancelReplacement()
                 setQuery(value)
                 setIndex(0)
               }}
@@ -248,6 +315,7 @@ export function FileFind({
               aria-label="Match case"
               aria-pressed={matchCase}
               onClick={() => {
+                cancelReplacement()
                 setMatchCase(!matchCase)
                 setIndex(0)
               }}
@@ -259,6 +327,7 @@ export function FileFind({
               aria-label="Match whole word"
               aria-pressed={wholeWord}
               onClick={() => {
+                cancelReplacement()
                 setWholeWord(!wholeWord)
                 setIndex(0)
               }}
@@ -305,7 +374,10 @@ export function FileFind({
                 aria-label="Replace"
                 placeholder="Replace"
                 value={replacement}
-                onValueChange={setReplacement}
+                onValueChange={(value) => {
+                  cancelReplacement()
+                  setReplacement(value)
+                }}
                 onKeyDown={(event) => {
                   if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
                     event.preventDefault()
@@ -318,7 +390,7 @@ export function FileFind({
             <Button
               type="button"
               aria-label="Replace match"
-              disabled={!selected}
+              disabled={!selected || replacing}
               onClick={replaceOne}
             >
               <FileFindIcon name="replace" />
@@ -326,8 +398,8 @@ export function FileFind({
             <Button
               type="button"
               aria-label="Replace all matches"
-              disabled={!matches.length || scan.limited}
-              onClick={replaceAll}
+              disabled={!matches.length || replacing}
+              onClick={() => void replaceAll()}
             >
               <FileFindIcon name="all" />
             </Button>

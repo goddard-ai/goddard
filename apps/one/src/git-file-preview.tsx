@@ -235,6 +235,7 @@ export function GitFilePreview({
               focusRequest={findFocus}
               replaceRequest={replaceRequest}
               edit={editor.edit}
+              getSnapshot={editor.getSnapshot}
               close={() => {
                 setFindOpen(false)
                 input.current?.focus()

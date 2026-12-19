@@ -1,0 +1,1 @@
+- In the One desktop preview, Replace All in an open file handles more matches than the displayed search count.

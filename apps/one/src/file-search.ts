@@ -101,3 +101,42 @@ export function replaceFileMatches(
   }
   return result + text.slice(offset)
 }
+
+/** Build the full replacement in bounded batches, without keeping every match. */
+export async function replaceAllFileMatches(
+  text: string,
+  query: string,
+  options: Options,
+  replacement: string,
+  current: () => boolean,
+  maxLength = 16 * 1024 * 1024,
+) {
+  let offset = 0
+  let length = 0
+  let visited = 0
+  let count = 0
+  const chunks: string[] = []
+  let batch: string[] = []
+  for (const match of candidates(text, query, options)) {
+    if (++visited % 2048 === 0) {
+      chunks.push(batch.join(''))
+      batch = []
+      await new Promise<void>((resolve) => setTimeout(resolve, 0))
+      if (!current()) return null
+    }
+    if (!match) continue
+    const prefix = text.slice(offset, match.start)
+    length += prefix.length + replacement.length
+    if (length > maxLength)
+      throw new Error('The replacement would make the file too large.')
+    batch.push(prefix, replacement)
+    offset = match.end
+    count++
+  }
+  const tail = text.slice(offset)
+  if (length + tail.length > maxLength)
+    throw new Error('The replacement would make the file too large.')
+  if (!current()) return null
+  chunks.push(batch.join(''), tail)
+  return { text: chunks.join(''), count }
+}

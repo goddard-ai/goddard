@@ -1,5 +1,10 @@
 import { expect, test } from 'bun:test'
-import { fileMatches, replaceFileMatches, scanFileMatches } from './file-search'
+import {
+  fileMatches,
+  replaceFileMatches,
+  scanFileMatches,
+  replaceAllFileMatches,
+} from './file-search'
 
 test('finds literal text case-insensitively with UTF-16 offsets and optional word boundaries', () => {
   const text = '😀 Cat catapult CAT écat caté cat'
@@ -47,4 +52,40 @@ test('large scans yield and discard a superseded query', async () => {
   expect(await scanFileMatches(text, 'cat', options, () => true)).toEqual(
     fileMatches(text, 'cat', options),
   )
+})
+
+test('replace all handles more than the displayed match cap with literal replacement', async () => {
+  const text = 'a '.repeat(30_001)
+  const result = await replaceAllFileMatches(
+    text,
+    'a',
+    { matchCase: false, wholeWord: false },
+    '$1',
+    () => true,
+  )
+  expect(result?.count).toBe(30_001)
+  expect(result?.text).toBe('$1 '.repeat(30_001))
+})
+
+test('large replacement is discarded when its owner changes or output is too large', async () => {
+  let current = true
+  const pending = replaceAllFileMatches(
+    'a '.repeat(5000),
+    'a',
+    { matchCase: false, wholeWord: false },
+    'b',
+    () => current,
+  )
+  current = false
+  expect(await pending).toBeNull()
+  await expect(
+    replaceAllFileMatches(
+      'aaaa',
+      'a',
+      { matchCase: false, wholeWord: false },
+      '123',
+      () => true,
+      10,
+    ),
+  ).rejects.toThrow('too large')
 })
