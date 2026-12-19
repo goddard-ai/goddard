@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import type { ResponsePayload, WakuClient } from '@waku/client'
 import { createDesktopWorkspaceCatalogs } from './desktop-workspace-catalogs'
-import { createRemoteDaemons } from './remote-daemons'
+import { createRemoteDaemons, type RemoteLinkFactory } from './remote-daemons'
 import type { RemoteHost } from './remote-hosts'
 
 test('catalog routing follows each host through disconnect, repoint and removal', async () => {
@@ -23,7 +23,7 @@ test('catalog routing follows each host through disconnect, repoint and removal'
       load: async () =>
         ({
           type: 'taskState',
-          projects: [{ id: 'shared-project' }],
+          projects: [{ id: 'shared-project', path: '/repo' }],
           sessions: [{ id: 'shared-task' }],
         }) as unknown as Extract<ResponsePayload, { type: 'taskState' }>,
       subscribe: (_change, onDisconnect) => {
@@ -48,6 +48,13 @@ test('catalog routing follows each host through disconnect, repoint and removal'
   expect(() => catalogs.routing.clientForSession(owner, 'shared-task')).toThrow(
     'remote daemon is disconnected',
   )
+  const reconnected = await catalogs.connectRemoteProject('host', 'shared-project', '/repo')
+  expect(reconnected.identity).toBe(identity)
+  expect(reconnected.client).toBe(clients.get('first'))
+  await expect(catalogs.connectRemoteProject('host', 'shared-project', '/other')).rejects.toThrow(
+    'Could not connect to this remote project',
+  )
+  disconnect()
   remotes.setHosts([host('second')])
   expect(remotes.identityFor('host')).not.toBe(identity)
   expect(() => catalogs.routing.clientForSession(owner, 'shared-task')).toThrow('owner is unknown')
@@ -58,6 +65,37 @@ test('catalog routing follows each host through disconnect, repoint and removal'
   expect(remotes.identityFor('host')).toBeNull()
   expect(() => catalogs.routing.clientForSession(owner, 'shared-task')).toThrow('owner is unknown')
   expect(catalogs.routing.clientForProject(local, 'shared-project')).toBe(localClient)
+  catalogs.dispose()
+  await remotes.stop()
+})
+
+test('a user-requested reconnect cannot select a repointed host', async () => {
+  let release!: (link: Awaited<ReturnType<RemoteLinkFactory>>) => void
+  const waiting = new Promise<Awaited<ReturnType<RemoteLinkFactory>>>((resolve) => {
+    release = resolve
+  })
+  const remotes = createRemoteDaemons(async () => waiting)
+  const catalogs = createDesktopWorkspaceCatalogs(remotes, () => null)
+  const host = (address: string): RemoteHost => ({
+    id: 'host',
+    name: 'Remote',
+    transport: { kind: 'direct', address, token: '' },
+  })
+  remotes.setHosts([host('old')])
+  const connecting = catalogs.connectRemoteProject('host', 'project', '/repo')
+  await Promise.resolve()
+  remotes.setHosts([host('new')])
+  release({
+    client: {} as WakuClient,
+    close() {},
+    load: async () =>
+      ({ type: 'taskState', projects: [], sessions: [] }) as unknown as Extract<
+        ResponsePayload,
+        { type: 'taskState' }
+      >,
+    subscribe: () => () => {},
+  })
+  await expect(connecting).rejects.toThrow('Could not connect to this remote project')
   catalogs.dispose()
   await remotes.stop()
 })

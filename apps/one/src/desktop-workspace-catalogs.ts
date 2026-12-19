@@ -38,6 +38,23 @@ export function createDesktopWorkspaceCatalogs(
     routing,
     hosts: remotes.state.hosts,
     identityFor: remotes.identityFor,
+    async connectRemoteProject(hostId: string, projectId: string, path: string) {
+      const identity = remotes.identityFor(hostId)
+      if (!identity) throw new Error('The remote host is unavailable.')
+      if (remotes.state.hosts[hostId]?.phase !== 'connected' || !remotes.clientFor(hostId))
+        await remotes.connect(hostId)
+      const host = remotes.state.hosts[hostId]
+      if (
+        remotes.identityFor(hostId) !== identity ||
+        host?.phase !== 'connected' ||
+        !host.catalog?.projects.some((project) => project.id === projectId && project.path === path)
+      )
+        throw new Error('Could not connect to this remote project.')
+      return {
+        identity,
+        client: routing.clientForProject({ kind: 'remote', hostId }, projectId),
+      }
+    },
     dispose: unsubscribe,
   }
 }
