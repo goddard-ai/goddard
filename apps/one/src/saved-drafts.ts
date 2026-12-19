@@ -51,16 +51,53 @@ function check(store: Store, target: Target) {
   )
     throw new Error('This draft is busy.')
 }
+type Undo = {
+  key: string
+  saved: SavedDraft
+  index: number
+  kind: 'park' | 'use'
+  version: number
+  previousVersion?: number
+}
+const histories = new WeakMap<Store, Undo[]>()
+function remember(store: Store, entry: Undo) {
+  const stack = histories.get(store) ?? []
+  stack.push(entry)
+  if (stack.length > 16) stack.shift()
+  histories.set(store, stack)
+}
+
+export function forgetSavedDraft(store: Store, key: string, id: string) {
+  const stack = histories.get(store)
+  if (stack)
+    histories.set(
+      store,
+      stack.filter((entry) => entry.key !== key || entry.saved.id !== id),
+    )
+}
+
 export function parkDraft(storage: Storage, key: string, store: Store, target: Target) {
   check(store, target)
   const slot = store.drafts[target.id]
   if (!slot || !populated(slot.draft)) return
   const rows = readSaved(storage, key)
-  write(storage, key, [
-    { id: crypto.randomUUID(), created_at: Math.floor(Date.now() / 1000), draft: slot.draft },
-    ...rows,
-  ])
+  const previousVersion = slot.version
+  // Snapshot before clearing the reactive slot. Undo must retain the original payload.
+  const saved: SavedDraft = {
+    id: crypto.randomUUID(),
+    created_at: Math.floor(Date.now() / 1000),
+    draft: JSON.parse(JSON.stringify(slot.draft)),
+  }
+  write(storage, key, [saved, ...rows])
   replace(store, target, {})
+  remember(store, {
+    kind: 'park',
+    key,
+    saved,
+    index: 0,
+    previousVersion,
+    version: store.drafts[target.id]!.version,
+  })
   return store.save(target)
 }
 
@@ -71,12 +108,16 @@ export async function useDraft(
   target: Target,
   id: string,
   expected?: SavedDraft,
+  recordUndo = true,
 ) {
   check(store, target)
   if (populated(store.drafts[target.id]?.draft)) throw new Error('Save the current draft first.')
-  const saved = readSaved(storage, key).find((row) => row.id === id)
+  const rows = readSaved(storage, key)
+  const index = rows.findIndex((row) => row.id === id)
+  const saved = rows[index]
   if (!saved || (expected && JSON.stringify(expected) !== JSON.stringify(saved)))
     throw new Error('Draft changed. Reopen drafts to refresh.')
+  const previousVersion = store.drafts[target.id]?.version
   replace(store, target, saved.draft)
   const version = store.drafts[target.id]!.version
   await store.save(target)
@@ -86,7 +127,57 @@ export async function useDraft(
   const current = readSaved(storage, key).find((row) => row.id === id)
   if (!current || JSON.stringify(current) !== JSON.stringify(saved)) return false
   changeSaved(storage, key, saved, { type: 'delete' })
+  if (recordUndo) remember(store, { kind: 'use', key, saved, index, previousVersion, version })
   return true
+}
+
+// Return synchronously so a key handler can leave ordinary text undo alone.
+export function undoSavedDraft(
+  storage: Storage,
+  key: string,
+  store: Store,
+  target: Target,
+  inField: boolean,
+) {
+  const stack = histories.get(store)
+  if (!stack) return
+  const index = stack.findLastIndex((item) => item.key === key)
+  const entry = stack[index]
+  if (!entry) return
+  // Replacing a slot increments its version even when returning to the exact
+  // previous payload. Only reconnect adjacent operations with no intervening edit.
+  const reconnect = () => {
+    const prior = stack.findLast((item) => item.key === key)
+    if (prior && prior.version === entry.previousVersion)
+      prior.version = store.drafts[target.id]!.version
+  }
+  const slot = store.drafts[target.id]
+  if (inField && slot?.version !== entry.version) return
+  check(store, target)
+  const rows = readSaved(storage, key)
+  const existing = rows.find((row) => row.id === entry.saved.id)
+  if (entry.kind === 'park') {
+    if (populated(slot?.draft)) return
+    if (!existing || JSON.stringify(existing) !== JSON.stringify(entry.saved)) {
+      stack.splice(index, 1)
+      return
+    }
+    stack.splice(index, 1)
+    const done = useDraft(storage, key, store, target, existing.id, existing, false)
+    reconnect()
+    return { kind: entry.kind, done }
+  }
+  if (existing) return
+  rows.splice(Math.min(entry.index, rows.length), 0, entry.saved)
+  // If the write fails the live slot and its undo entry remain untouched.
+  write(storage, key, rows)
+  stack.splice(index, 1)
+  if (slot?.version === entry.version) {
+    replace(store, target, {})
+    reconnect()
+    return { kind: entry.kind, done: store.save(target).then(() => true) }
+  }
+  return { kind: entry.kind, done: Promise.resolve(true) }
 }
 
 export type DraftChange =

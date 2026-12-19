@@ -4,9 +4,11 @@ import pane from './terminal-pane-menu.style'
 import { AlertDialog, Menu, Input, TextArea } from 'one/ui'
 import { createButton } from 'onyxia/pandacss'
 import { useSnapshot } from 'onyxia/valtio'
-import { registerSaveComposer } from './palette-save'
+import { draftCommands, registerSaveComposer } from './palette-save'
 import {
   changeSaved,
+  undoSavedDraft,
+  forgetSavedDraft,
   filterSaved,
   type DraftChange,
   populated,
@@ -54,6 +56,7 @@ export function SavedDraftControl({
   function apply(row: SavedDraft, change: DraftChange) {
     try {
       setRows(changeSaved(localStorage, storageKey, row, change))
+      if (change.type === 'delete') forgetSavedDraft(store, storageKey, row.id)
       setEditing(null)
       setError('')
     } catch (cause) {
@@ -102,6 +105,60 @@ export function SavedDraftControl({
       }),
     [store, storageKey, target.id, target.incognito, blocked],
   )
+  useEffect(() => {
+    if (blocked || open || target.incognito) return
+    function undo(raw: Event) {
+      const event = raw as KeyboardEvent
+      if (
+        event.defaultPrevented ||
+        event.repeat ||
+        event.isComposing ||
+        !event.metaKey ||
+        event.ctrlKey ||
+        event.shiftKey ||
+        event.altKey ||
+        event.key.toLowerCase() !== 'z'
+      )
+        return
+      const active = document.activeElement
+      const inField = !!input.current && active === input.current
+      if (
+        !inField &&
+        (!draftCommands() || (active && active !== document.body && active.tagName !== 'BUTTON'))
+      )
+        return
+      if (
+        document.querySelector(
+          '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]',
+        )
+      )
+        return
+      try {
+        const action = undoSavedDraft(localStorage, storageKey, store, target, inField)
+        if (!action) return
+        event.preventDefault()
+        event.stopPropagation()
+        if (action.kind === 'use') show()
+        else input.current?.focus()
+        void action.done
+          .then((confirmed) => {
+            if (!mounted.current) return
+            reload()
+            if (!confirmed)
+              report(
+                'Kept the saved copy because draft sync is unavailable or the message changed.',
+              )
+          })
+          .catch(() => {
+            if (mounted.current) report('Could not sync draft undo. Check the saved copy.')
+          })
+      } catch {
+        report('Could not undo the saved draft change.')
+      }
+    }
+    document.addEventListener('keydown', undo)
+    return () => document.removeEventListener('keydown', undo)
+  }, [blocked, open, store, storageKey, target.id, target.incognito])
   async function restore(row: SavedDraft) {
     if (blocked) return
     setOpen(false)

@@ -3,6 +3,8 @@ import type { WakuClient } from '@waku/client'
 import { createComposerDraftStore } from './composer-draft-store'
 import {
   changeSaved,
+  undoSavedDraft,
+  forgetSavedDraft,
   filterSaved,
   parkDraft,
   readSaved,
@@ -116,4 +118,84 @@ test('pending restore cannot consume a concurrently edited draft', async () => {
   changeSaved(storage, key, original, { type: 'edit', text: 'revised' })
   expect(await restoring).toBe(false)
   expect(readSaved(storage, key)[0]?.draft.text).toBe('revised')
+})
+
+test('undo use reinserts the draft at its previous position and undo park restores a rich draft', async () => {
+  const { storage, store } = await fixture()
+  store.setAnnotations(target, [{ id: 1, message_id: 'm', spans: [], comment: 'keep' }])
+  await parkDraft(storage, key, store, target)
+  store.edit(target, 'second')
+  await parkDraft(storage, key, store, target)
+  const rows = readSaved(storage, key)
+  await useDraft(storage, key, store, target, rows[1]!.id)
+  const undo = undoSavedDraft(storage, key, store, target, true)
+  expect(undo?.kind).toBe('use')
+  await undo!.done
+  expect(readSaved(storage, key)).toEqual(rows)
+  expect(store.drafts.task!.draft.text).toBe('')
+  expect(await undoSavedDraft(storage, key, store, target, true)?.done).toBe(true)
+  expect(store.drafts.task!.draft.text).toBe('second')
+  expect(readSaved(storage, key)).toEqual([rows[1]!])
+})
+test('text undo wins after editing and workspace undo preserves newer content', async () => {
+  const { storage, store } = await fixture()
+  await parkDraft(storage, key, store, target)
+  const saved = readSaved(storage, key)[0]!
+  await useDraft(storage, key, store, target, saved.id)
+  store.edit(target, 'later')
+  expect(undoSavedDraft(storage, key, store, target, true)).toBeUndefined()
+  expect(readSaved(storage, key)).toEqual([])
+  await undoSavedDraft(storage, key, store, target, false)?.done
+  expect(readSaved(storage, key)).toEqual([saved])
+  expect(store.drafts.task!.draft.text).toBe('later')
+  expect(undoSavedDraft(storage, key, store, target, false)).toBeUndefined()
+  expect(readSaved(storage, key)).toHaveLength(1)
+})
+test('failed undo write leaves the applied payload and stack intact', async () => {
+  const { storage, store } = await fixture()
+  await parkDraft(storage, key, store, target)
+  const saved = readSaved(storage, key)[0]!
+  await useDraft(storage, key, store, target, saved.id)
+  const write = storage.setItem
+  storage.setItem = () => {
+    throw new Error('quota')
+  }
+  expect(() => undoSavedDraft(storage, key, store, target, true)).toThrow('quota')
+  expect(store.drafts.task!.draft.text).toBe('first')
+  storage.setItem = write
+  await undoSavedDraft(storage, key, store, target, true)?.done
+  expect(readSaved(storage, key)).toEqual([saved])
+})
+test('undo never revives deleted drafts or consumes changes from a different slot', async () => {
+  const { storage, store } = await fixture()
+  await parkDraft(storage, key, store, target)
+  const saved = readSaved(storage, key)[0]!
+  expect(undoSavedDraft(storage, 'other', store, target, false)).toBeUndefined()
+  changeSaved(storage, key, saved, { type: 'delete' })
+  forgetSavedDraft(store, key, saved.id)
+  expect(undoSavedDraft(storage, key, store, target, false)).toBeUndefined()
+  expect(store.drafts.task!.draft.text).toBe('')
+})
+
+test('undo park restores annotations and keeps an offline fallback, without recursive undo', async () => {
+  const { storage, store } = await fixture(false)
+  const note = { id: 1, message_id: 'm', spans: [], comment: 'keep' }
+  store.setAnnotations(target, [note])
+  await parkDraft(storage, key, store, target)
+  expect(await undoSavedDraft(storage, key, store, target, true)?.done).toBe(false)
+  expect(store.drafts.task!.draft.annotations).toEqual([note])
+  expect(readSaved(storage, key)).toHaveLength(1)
+  expect(undoSavedDraft(storage, key, store, target, true)).toBeUndefined()
+})
+
+test('the seventeenth park evicts the oldest undo without evicting the saved draft', async () => {
+  const { storage, store } = await fixture()
+  for (let i = 0; i < 17; i++) {
+    const slot = { id: 'slot' + i }
+    store.edit(slot, 'draft' + i)
+    await parkDraft(storage, slot.id, store, slot)
+  }
+  expect(undoSavedDraft(storage, 'slot0', store, { id: 'slot0' }, true)).toBeUndefined()
+  expect(readSaved(storage, 'slot0')[0]?.draft.text).toBe('draft0')
+  expect(await undoSavedDraft(storage, 'slot1', store, { id: 'slot1' }, true)?.done).toBe(true)
 })
