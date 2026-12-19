@@ -10,6 +10,7 @@ import { TerminalView } from './terminal-view.macos'
 import { TerminalToggle } from './terminal-toggle'
 import { TerminalCardHeader } from './terminal-card-header'
 import { TerminalPaneMenu } from './terminal-pane-menu'
+import { createTerminalCloseQueue } from './terminal-close-queue'
 import { terminalCardLocation } from './terminal-card'
 import { paneFrames, paneGroup, paneIds, paneLimit, removePane } from './terminal-panes'
 import { applyTerminalShellEvent } from './terminal-shell-state'
@@ -53,10 +54,15 @@ export function PersistedRemoteTerminalDock({
   focusComposer: () => void
 }) {
   const [ready, setReady] = useState(false)
+  const [closeQueue, setCloseQueue] = useState<ReturnType<typeof createTerminalCloseQueue> | null>(
+    null,
+  )
   useEffect(() => {
     let cancelled = false
     let unsubscribe: (() => void) | undefined
+    let queue: ReturnType<typeof createTerminalCloseQueue> | undefined
     setReady(false)
+    setCloseQueue(null)
     async function setup() {
       if (git.task.incognito) privateDocks.add(dock)
       if (privateDocks.has(dock)) {
@@ -67,9 +73,15 @@ export function PersistedRemoteTerminalDock({
         const transport = await workspace.remotes.terminalScopeFor(hostId, identity)
         if (!transport || cancelled || !git.current()) return
         const scope = JSON.stringify([transport, git.task.id, git.target.cwd])
+        queue = createTerminalCloseQueue()
+        queue.restore(localStorage, scope)
         if (!restoredDocks.has(dock)) {
-          if (!dock.state.panes.length) dock.restoreLayout(localStorage, scope)
+          if (!dock.state.panes.length) dock.restoreLayout(localStorage, scope, queue.isPending)
           restoredDocks.add(dock)
+        } else {
+          for (const pane of [...dock.state.panes]) {
+            if (queue.isPending(pane.id) && pane.closing) dock.disposed(pane.id, true)
+          }
         }
         unsubscribe = subscribe(
           dock.state,
@@ -81,6 +93,8 @@ export function PersistedRemoteTerminalDock({
           },
           true,
         )
+        queue.setClient(git.client)
+        setCloseQueue(queue)
         setReady(true)
       } catch {
         if (!cancelled && git.current()) setReady(true)
@@ -90,9 +104,12 @@ export function PersistedRemoteTerminalDock({
     return () => {
       cancelled = true
       unsubscribe?.()
+      queue?.dispose()
     }
   }, [workspace, identity, hostId, dock, git.task.id, git.task.incognito, git.target.cwd])
-  return ready ? <RemoteTerminalDock dock={dock} git={git} {...props} /> : null
+  return ready ? (
+    <RemoteTerminalDock dock={dock} git={git} closeQueue={closeQueue} {...props} />
+  ) : null
 }
 
 export function RemoteTerminalDock({
@@ -104,10 +121,12 @@ export function RemoteTerminalDock({
   terminalActions,
   openPalette,
   focusComposer,
+  closeQueue,
 }: RemoteTerminalProps & {
   dock: RemoteDock
   git: NonNullable<ReturnType<typeof useRemoteGit>>
   focusComposer: () => void
+  closeQueue?: ReturnType<typeof createTerminalCloseQueue> | null
 }) {
   const { state } = dock
   const { panes, visible, selected, zoom, focus, groups } = useSnapshot(state)
@@ -303,7 +322,13 @@ export function RemoteTerminalDock({
                   onError={(error) => {
                     pane.error = error
                   }}
-                  onDisposed={(closed) => dock.disposed(id, closed)}
+                  onDisposed={(closed) => {
+                    if (closeQueue && pane.closing) {
+                      if (closed) closeQueue.confirm(id)
+                      else closeQueue.release(id)
+                      dock.disposed(id, true)
+                    } else dock.disposed(id, closed)
+                  }}
                   onShortcut={(shortcut) => {
                     if (!active || !git.current() || closing) return
                     if (shortcut === 'close') requestClose()
@@ -341,6 +366,10 @@ export function RemoteTerminalDock({
                 setClosing('')
                 const pane = state.panes.find((item) => item.id === target.id)
                 if (!pane) return
+                if (closeQueue && !closeQueue.stage(pane.id)) {
+                  pane.error = 'Could not save terminal closure.'
+                  return
+                }
                 // Let TerminalView finish any in-flight open before sending close.
                 pane.closing = true
               }}

@@ -168,3 +168,25 @@ test('a saved remote dock restores shell identities, directories and split layou
   moved.restoreLayout(storage, 'host-a')
   expect(moved.state.panes).toEqual([])
 })
+
+test('restoration excludes terminals with a durable close intent', () => {
+  const data = new Map<string, string>()
+  const storage = {
+    getItem: (key: string) => data.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      data.set(key, value)
+    },
+  } as Storage
+  const original = remoteDock({}, 'task', '/repo')
+  original.open()
+  const first = original.state.selected
+  original.state.panes[0]!.started = true
+  original.open(first)
+  const closing = original.state.selected
+  original.state.panes[1]!.started = true
+  original.saveLayout(storage, 'scope')
+  const restored = remoteDock({}, 'task', '/repo')
+  restored.restoreLayout(storage, 'scope', (id) => id === closing)
+  expect(restored.state.panes.map((pane) => pane.id)).toEqual([first])
+  expect(restored.state.groups).toEqual([])
+})

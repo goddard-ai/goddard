@@ -35,9 +35,13 @@ function createDock(owner: string, cwd: string) {
     focus: 0,
   })
   // Called once, before the dock is used, after the transport scope is verified.
-  function restoreLayout(storage: Storage, scope: string) {
+  function restoreLayout(
+    storage: Storage,
+    scope: string,
+    closing: (id: string) => boolean = () => false,
+  ) {
     if (state.panes.length) throw new Error('The terminal dock is already in use.')
-    const layout = readTerminalLayout(storage, scope, [{ id: owner }], () => false)
+    const layout = readTerminalLayout(storage, scope, [{ id: owner }], closing)
     state.panes = layout.terminals
       .filter((item) => item.owner === owner && item.cwd === cwd)
       .map((item) => ({
