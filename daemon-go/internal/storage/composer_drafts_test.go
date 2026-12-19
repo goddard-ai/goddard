@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"testing"
 )
@@ -101,5 +102,46 @@ func TestComposerDraftUUIDKeysUseLastEquivalentEntry(t *testing.T) {
 	got, err := store.Load()
 	if err != nil || string(got) != `{"sessions":{"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa":{"text":"second"}}}` {
 		t.Fatalf("equivalent UUID keys: %s %v", got, err)
+	}
+}
+
+func TestComposerDraftAnnotationSourcesRoundTrip(t *testing.T) {
+	// Older drafts omit plan_session and history. Re-saving must preserve
+	// that absence as well as the provenance of newer annotations.
+	const snapshot = `{"sessions":{"00000000-0000-4000-8000-000000000001":{"annotations":[
+		{"id":1,"message_id":"00000000-0000-0000-0000-000000000000","spans":[]},
+		{"id":2,"message_id":"00000000-0000-0000-0000-000000000000","spans":[],
+		 "file":{"path":"src/main.rs","start":0,"end":4,"start_line":1,"end_line":1}},
+		{"id":3,"message_id":"00000000-0000-0000-0000-000000000000","spans":[],
+		 "file":{"path":"plans/demo.md","start":10,"end":20,"start_line":2,"end_line":3,
+		         "plan_session":"00000000-0000-0000-0000-00000000002a"}},
+		{"id":4,"message_id":"00000000-0000-0000-0000-000000000000","spans":[],
+		 "history":{"session_id":"00000000-0000-0000-0000-00000000002a","turn":3,"author":"Boss","created_at":1760000000}}
+	]}}}`
+	root := t.TempDir()
+	store := NewComposerDraftStore(root)
+	if err := store.Save(json.RawMessage(snapshot), 1); err != nil {
+		t.Fatal(err)
+	}
+	disk, err := os.ReadFile(store.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := NewComposerDraftStore(root).Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want any
+	if err := json.Unmarshal([]byte(snapshot), &want); err != nil {
+		t.Fatal(err)
+	}
+	for stage, raw := range map[string][]byte{"saved": disk, "reloaded": loaded} {
+		var got any
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s annotations changed: %s", stage, raw)
+		}
 	}
 }
