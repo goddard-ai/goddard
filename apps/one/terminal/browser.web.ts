@@ -135,8 +135,27 @@ document.addEventListener(
       !['Alt', 'Control', 'Shift', 'CapsLock', 'Meta'].includes(event.key)
     )
       clearOutputSelection()
+    if (
+      event.metaKey &&
+      event.altKey &&
+      !event.ctrlKey &&
+      !event.shiftKey &&
+      !event.isComposing &&
+      event.code === 'KeyD'
+    ) {
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      if (!event.repeat) send({ type: 'shortcut', shortcut: 'split' })
+      return
+    }
     if (!event.metaKey || event.ctrlKey || event.altKey || event.isComposing) return
     const key = event.key.toLowerCase()
+    if (!event.shiftKey && key === 't') {
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      if (!event.repeat) send({ type: 'shortcut', shortcut: 'new' })
+      return
+    }
     if (!event.shiftKey && key === 'f') {
       event.preventDefault()
       event.stopImmediatePropagation()

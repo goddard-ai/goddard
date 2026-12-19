@@ -1,3 +1,5 @@
+import { TerminalPaneMenu } from './terminal-pane-menu'
+import { paneFrames, paneGroup, paneIds, paneLimit, removePane, splitPane, type PaneTree } from './terminal-panes'
 import { TerminalCardHeader } from './terminal-card-header'
 import { terminalCardHeight, terminalCardLocation } from './terminal-card'
 import {
@@ -505,6 +507,7 @@ export default function Home() {
       exited: boolean
       shell: TerminalShellState
       owner?: string
+      launchDirectory?: string
       detached?: DetachedTerminalReason
     }>
   >([])
@@ -518,6 +521,9 @@ export default function Home() {
     window.addEventListener('resize', resize)
     return () => window.removeEventListener('resize', resize)
   }, [])
+  const [paneGroups, setPaneGroups] = useState<PaneTree[]>([])
+  const [paneZoom, setPaneZoom] = useState<string | null>(null)
+  const [paneFocus, setPaneFocus] = useState<string | null>(null)
   const [standaloneDock, setStandaloneDock] = useState<string | null>(null)
   const [terminalPanelVisible, setTerminalPanelVisible] = useState(false)
   const [focusedTerminalId, setFocusedTerminalId] = useState<string | null>(null)
@@ -2234,7 +2240,7 @@ export default function Home() {
     }
   }
 
-  function createTerminal(cwd: string, owner?: string) {
+  function createTerminal(cwd: string, owner?: string, dock = false) {
     setStandaloneDock(null)
     terminalHomeGeneration.current++
     const terminal = {
@@ -2252,10 +2258,17 @@ export default function Home() {
       setTerminalByTask((current) => ({ ...current, [owner]: terminal.id }))
       setTerminalPanelVisible(true)
       setSelectedTerminalId(null)
+    } else if (dock) {
+      setTerminalPanelVisible(false)
+      setSelectedTerminalId(null)
+      setStandaloneDock(terminal.id)
     } else setSelectedTerminalId(terminal.id)
   }
 
   function selectTerminal(terminal: (typeof terminals)[number]) {
+    setPaneZoom(null)
+    setPaneFocus(terminal.id)
+    setTerminalFocusRequest((current) => current + 1)
     setStandaloneDock(null)
     terminalHomeGeneration.current++
     if (terminal.owner && !terminal.detached) {
@@ -2269,7 +2282,7 @@ export default function Home() {
     if (selectedTerminalId) return
     if (standaloneDock) {
       const docked = terminals.find((item) => item.id === standaloneDock)
-      if (docked && focusedTerminalId === standaloneDock) hideDockedTerminal(docked)
+      if (docked && focusedTerminalId && frames.has(focusedTerminalId)) hideDockedTerminal(docked)
       else setTerminalFocusRequest((current) => current + 1)
       return
     }
@@ -2289,7 +2302,7 @@ export default function Home() {
         terminal.cwd === gitCwd,
     )
     if (terminalPanelVisible && activePanel) {
-      if (focusedTerminalId === terminalByTask[selectedTask.id]) {
+      if (focusedTerminalId && frames.has(focusedTerminalId)) {
         setTerminalPanelVisible(false)
         setComposerFocus((current) => ({
           taskId: selectedTask.id,
@@ -2354,8 +2367,16 @@ export default function Home() {
     const terminal = terminals.find((item) => item.id === id)
     const remaining = terminals.filter((terminal) => terminal.id !== id)
     setTerminals(remaining)
-    if (standaloneDock === id) setStandaloneDock(null)
-    if (selectedTerminalId === id && terminal?.owner && !terminal.detached)
+    const survivor = paneIds(paneGroup(paneGroups, id)).find((item) => item !== id)
+    setPaneGroups((groups) => removePane(groups, id))
+    if (paneZoom === id || (survivor && visibleIds.length === 2 && visibleIds.includes(id))) setPaneZoom(null)
+    if (survivor && terminal && terminalIsVisible(terminal)) {
+      setPaneFocus(survivor)
+      setTerminalFocusRequest((current) => current + 1)
+    }
+    if (standaloneDock === id) setStandaloneDock(survivor ?? null)
+    if (selectedTerminalId === id && survivor) setSelectedTerminalId(survivor)
+    else if (selectedTerminalId === id && terminal?.owner && !terminal.detached)
       setSelectedTerminalId(null)
     else if (selectedTerminalId === id)
       setSelectedTerminalId(
@@ -2363,7 +2384,8 @@ export default function Home() {
       )
     if (terminal?.owner && !terminal.detached && terminalByTask[terminal.owner] === id) {
       const owner = terminal.owner
-      const replacement = remaining.findLast((item) => item.owner === owner && !item.detached)
+      const replacement = remaining.find((item) => item.id === survivor) ??
+        remaining.findLast((item) => item.owner === owner && !item.detached)
       setTerminalByTask((current) => {
         const next = { ...current }
         if (replacement) next[owner] = replacement.id
@@ -2410,11 +2432,64 @@ export default function Home() {
     createTerminal(cwd)
   }
 
+  const surfaceId = selectedTerminalId ?? standaloneDock ??
+    (terminalPanelVisible && selectedTaskId ? terminalByTask[selectedTaskId] : null)
+  const surface = terminals.find((item) => item.id === surfaceId)
+  const visibleGroup = surface && (selectedTerminalId || standaloneDock ||
+    (!surface.detached && surface.owner === selectedTaskId && surface.cwd === gitCwd))
+    ? paneGroup(paneGroups, surface.id) : null
+  const visibleIds = visibleGroup ? paneIds(visibleGroup) : []
+  const zoomed = selectedTerminalId && paneZoom && visibleIds.includes(paneZoom) ? paneZoom : null
+  const frames = visibleGroup ? paneFrames(zoomed ?? visibleGroup) : new Map<string, never>()
+  const split = frames.size > 1
+
+  function splitTerminal(terminal: (typeof terminals)[number], down: boolean) {
+    if (!terminalIsVisible(terminal) || terminalToClose || !surface || !connectedClient?.connected) return
+    const id = crypto.randomUUID()
+    const groups = splitPane(paneGroups, terminal.id, id, down)
+    if (groups === paneGroups) {
+      setWorkspaceError('A terminal group can have up to nine panes.')
+      return
+    }
+    const directory = surface.shell.workingDirectory || surface.cwd
+    setTerminals((items) => [...items, {
+      id, owner: surface.owner, detached: surface.detached, cwd: surface.cwd,
+      launchDirectory: directory, title: 'Terminal', error: null, exited: false,
+      shell: { workingDirectory: directory, running: false, lastExit: null },
+    }])
+    setPaneGroups(groups)
+    setPaneZoom(null)
+    setPaneFocus(id)
+    setTerminalEscapeArm(null)
+  }
+
+  function paneMenu(terminal: (typeof terminals)[number]) {
+    return <TerminalPaneMenu
+      grouped={visibleIds.length > 1}
+      full={visibleIds.length >= paneLimit}
+      maximized={zoomed === terminal.id}
+      standalone={!!selectedTerminalId}
+      split={(down) => splitTerminal(terminal, down)}
+      toggle={() => toggleTerminalMaximize(terminal)}
+      moveOut={() => {
+        setPaneGroups((groups) => removePane(groups, terminal.id))
+        selectTerminal(terminal)
+      }}
+      unsplit={() => {
+        setPaneGroups((groups) => groups.filter((group) => group !== visibleGroup))
+        selectTerminal(terminal)
+      }}
+    />
+  }
+
   function toggleTerminalMaximize(terminal: (typeof terminals)[number]) {
     if (!terminalIsVisible(terminal) || terminalToClose) return
     terminalHomeGeneration.current++
     setTerminalEscapeArm(null)
-    if (selectedTerminalId === terminal.id) {
+    setPaneFocus(terminal.id)
+    if (selectedTerminalId && visibleIds.length > 1) {
+      setPaneZoom(zoomed === terminal.id ? null : terminal.id)
+    } else if (selectedTerminalId === terminal.id) {
       setSelectedTerminalId(null)
       if (terminal.owner && !terminal.detached) {
         setTerminalByTask((current) => ({ ...current, [terminal.owner!]: terminal.id }))
@@ -2431,24 +2506,12 @@ export default function Home() {
   }
 
   function terminalIsVisible(terminal: (typeof terminals)[number]) {
-    if (!selectedTerminalId && standaloneDock) return standaloneDock === terminal.id
-    return (
-      selectedTerminalId === terminal.id ||
-      Boolean(
-        !selectedTerminalId &&
-        terminalPanelVisible &&
-        terminal.owner &&
-        !terminal.detached &&
-        terminal.owner === selectedTaskId &&
-        terminal.cwd === gitCwd &&
-        terminalByTask[terminal.owner] === terminal.id,
-      )
-    )
+    return frames.has(terminal.id)
   }
 
   function hideDockedTerminal(terminal: (typeof terminals)[number]) {
     setTerminalEscapeArm(null)
-    const standalone = standaloneDock === terminal.id
+    const standalone = !!standaloneDock && terminalIsVisible(terminal)
     if (standalone) setStandaloneDock(null)
     else setTerminalPanelVisible(false)
     const taskId = standalone ? selectedTaskId : terminal.owner
@@ -2474,7 +2537,14 @@ export default function Home() {
         terminalToClose
       )
         return
-      if (event.shiftKey && event.key.toLowerCase() === 't') {
+      if (!event.shiftKey && event.key.toLowerCase() === 't' && connectedClient?.connected) {
+        event.preventDefault()
+        if (event.repeat) return
+        const zoom = terminals.find((item) => item.id === zoomed)
+        if (zoom) splitTerminal(zoom, false)
+        else if (gitCwd && selectedTaskId && !selectedTerminalId) createTerminal(gitCwd, selectedTaskId)
+        else createAnotherTerminal()
+      } else if (event.shiftKey && event.key.toLowerCase() === 't') {
         event.preventDefault()
         openTerminals()
       } else if (!event.shiftKey && event.key.toLowerCase() === 'w' && selectedTerminalId) {
@@ -2952,22 +3022,24 @@ export default function Home() {
             </button>
           )}
         </header>
+        <div
+          className={!frames.size ? styles.hiddenTerminalSurface : selectedTerminalId ? styles.paneGroup : styles.paneDock}
+          style={!selectedTerminalId && split ? { height: cardHeight } : undefined}
+        >
         {terminalClient.current &&
           terminals.map((terminal) => (
             <section
               key={terminal.id}
               aria-label="Terminal"
-              style={!selectedTerminalId ? { height: cardHeight } : undefined}
+              style={split ? frames.get(terminal.id) : !selectedTerminalId ? { height: cardHeight } : undefined}
               className={
                 terminalIsVisible(terminal)
-                  ? !selectedTerminalId
-                    ? styles.terminalPanel
-                    : 'main-panel'
+                  ? split ? styles.splitPane : !selectedTerminalId ? styles.terminalPanel : styles.paneGroup
                   : styles.hiddenTerminalSurface
               }
             >
               <header
-                className={selectedTerminalId ? 'task-header' : styles.terminalCardHeader}
+                className={selectedTerminalId && !split ? 'task-header' : styles.terminalCardHeader}
                 onKeyDown={(event) => {
                   if (
                     event.key !== 'Escape' ||
@@ -2993,13 +3065,14 @@ export default function Home() {
                   else setTerminalEscapeArm({ id: terminal.id, deadline: now + 3000 })
                 }}
               >
-                {!terminalIsVisible(terminal) ? null : !selectedTerminalId ? (
+                {!terminalIsVisible(terminal) ? null : !selectedTerminalId || split ? (
                   <TerminalCardHeader
+                    actions={paneMenu(terminal)}
                     title={terminal.title}
                     location={terminalCardLocation(terminal.shell.workingDirectory, projects)}
                     armed={terminalEscapeArm?.id === terminal.id}
                     expand={() => toggleTerminalMaximize(terminal)}
-                    dismiss={() => hideDockedTerminal(terminal)}
+                    dismiss={() => selectedTerminalId ? requestCloseTerminal(terminal.id) : hideDockedTerminal(terminal)}
                   />
                 ) : terminal.owner && !terminal.detached ? (
                   <div className={styles.terminalTabs}>
@@ -3060,6 +3133,7 @@ export default function Home() {
                   terminal.shell.workingDirectory.split('/').filter(Boolean).at(-1) ||
                   terminal.shell.workingDirectory
                 )}
+                {selectedTerminalId && !split && terminalIsVisible(terminal) && paneMenu(terminal)}
               </header>
               {terminal.detached && (
                 <div role="status" className="error-message">
@@ -3078,7 +3152,8 @@ export default function Home() {
                   client={terminalClient.current!}
                   id={terminal.id}
                   owner={terminal.owner}
-                  cwd={terminal.cwd}
+                  cwd={terminal.launchDirectory ?? terminal.cwd}
+                  focusPane={terminal.id === (zoomed ?? (paneFocus && frames.has(paneFocus) ? paneFocus : surfaceId))}
                   active={terminalIsVisible(terminal)}
                   docked={!selectedTerminalId && terminalIsVisible(terminal)}
                   running={terminal.shell.running}
@@ -3147,6 +3222,9 @@ export default function Home() {
                   onShortcut={(shortcut) => {
                     if (!terminalIsVisible(terminal) || terminalToClose) return
                     if (shortcut === 'close') requestCloseTerminal(terminal.id)
+                    else if (shortcut === 'new' && selectedTerminalId && !zoomed)
+                      createTerminal(terminal.shell.workingDirectory || terminal.cwd, undefined, true)
+                    else if (shortcut === 'split' || shortcut === 'new') splitTerminal(terminal, false)
                     else if (shortcut === 'maximize') toggleTerminalMaximize(terminal)
                     else if (shortcut === 'palette') {
                       setPaletteTerminalId(terminal.id)
@@ -3158,6 +3236,7 @@ export default function Home() {
               </div>
             </section>
           ))}
+        </div>
         <div className={selectedTerminalId ? styles.hiddenTerminalSurface : styles.taskBody}>
         {transcriptFindOpen && selectedTask && connectedClient && (
           <TranscriptFind

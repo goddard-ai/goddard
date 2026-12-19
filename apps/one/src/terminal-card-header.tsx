@@ -3,12 +3,14 @@ import styles from './terminal-card-header.style'
 const Button = createButton(styles.button)
 export function TerminalCardHeader({
   title,
+  actions,
   location,
   armed,
   expand,
   dismiss,
 }: {
   title: string
+  actions: React.ReactNode
   location: string
   armed: boolean
   expand: () => void
@@ -44,6 +46,7 @@ export function TerminalCardHeader({
         <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2z" />
       </svg>
       <span className={styles.location}>{location}</span>
+      {actions}
       <Button type="button" aria-label="Expand terminal" onClick={expand}>
         <svg
           width="13"

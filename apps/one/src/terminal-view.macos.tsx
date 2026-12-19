@@ -19,6 +19,7 @@ export function TerminalView({
   owner,
   cwd,
   active,
+  focusPane,
   docked,
   running,
   escapeDeadline,
@@ -38,6 +39,7 @@ export function TerminalView({
   owner?: string
   cwd: string
   active: boolean
+  focusPane: boolean
   docked: boolean
   running: boolean
   escapeDeadline: number
@@ -47,7 +49,9 @@ export function TerminalView({
   onShellEvent: (event: Exclude<TerminalTitleEvent, { type: 'title' }>) => void
   onExit: () => void
   onError: (message: string) => void
-  onShortcut: (shortcut: 'close' | 'cycle' | 'focus' | 'palette' | 'maximize') => void
+  onShortcut: (
+    shortcut: 'close' | 'cycle' | 'focus' | 'palette' | 'maximize' | 'split' | 'new',
+  ) => void
   onFocusChange: (focused: boolean) => void
   onEscape: (action: 'arm' | 'clear' | 'hide', deadline?: number) => void
   onDisposed: (closed: boolean) => void
@@ -120,7 +124,7 @@ export function TerminalView({
   }, [view, rendererReady, docked, active, running, escapeDeadline])
 
   useEffect(() => {
-    if (!view || !active || finding) return
+    if (!view || !active || !focusPane || finding) return
     let cancelled = false
     void NSApplication.shared
       .then(async (app) => {
@@ -134,7 +138,7 @@ export function TerminalView({
     return () => {
       cancelled = true
     }
-  }, [view, active, focusRequest, finding])
+  }, [view, active, focusPane, focusRequest, finding])
 
   useEffect(() => {
     setView(null)

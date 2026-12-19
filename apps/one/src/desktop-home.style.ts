@@ -3,6 +3,26 @@ import { css } from '../styled-system/css/index.mjs'
 export default {
   mainPanel: css({ position: 'relative' }),
   hiddenTerminalSurface: css({ display: 'none' }),
+  paneGroup: css({
+    display: 'flex',
+    flexDirection: 'column',
+    position: 'relative',
+    minHeight: 0,
+    minWidth: 0,
+    flex: 1,
+  }),
+  paneDock: css({ position: 'relative', minWidth: 0, flexShrink: 0 }),
+  splitPane: css({
+    position: 'absolute',
+    display: 'flex',
+    flexDirection: 'column',
+    minWidth: 0,
+    minHeight: 0,
+    overflow: 'hidden',
+    background: 'var(--raised)',
+    border: '1px solid var(--hairline)',
+    borderRadius: '12px',
+  }),
   terminalPanel: css({
     display: 'flex',
     flexDirection: 'column',
