@@ -328,13 +328,8 @@ export function RemoteTerminalDock({
                   }}
                   onExit={exited}
                   onMissing={(directory) => {
-                    if (
-                      !git.current() ||
-                      closing === id ||
-                      !git.client.connected ||
-                      !dock.restore(id, directory, git.task, git.projects)
-                    )
-                      exited()
+                    if (!git.current() || closing === id || !git.client.connected) return
+                    if (!dock.restore(id, directory, git.task, git.projects)) exited()
                   }}
                   onError={(error) => {
                     pane.error = error
