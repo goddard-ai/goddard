@@ -6,12 +6,20 @@ import type { VirtualListHandle } from 'one'
 import { createButton } from 'onyxia/pandacss'
 import { FileTypeIcon } from './file-type-icon-view'
 import { DiffRow } from './git-file-diff'
-import { diffStack, type DiffFile } from './git-diff-stack'
+import {
+  diffFilePage,
+  diffStack,
+  expandDiffFile,
+  preparePagedDiffFile,
+  type DiffFile,
+} from './git-diff-stack'
+import type { ExpansionDirection } from './git-review-context'
 import type { CommitView, commitView } from './git-commit-overview-state'
 import diff from './git-file-diff.style'
 import styles from './git-commit-files.style'
 
 const Header = createButton(() => styles.header)
+const PageButton = createButton(() => diff.pageButton)
 export function CommitFiles({
   view,
   files,
@@ -20,6 +28,121 @@ export function CommitFiles({
   view: CommitView
   files: DiffFile[]
   dispatch: (action: Parameters<typeof commitView>[1]) => void
+}) {
+  const selectedFile = files[view.selected]
+  const [prepared, setPrepared] = useState<{
+    request: CommitView['request']
+    file: DiffFile
+    completeContext: boolean
+    result: NonNullable<Awaited<ReturnType<typeof preparePagedDiffFile>>>
+  } | null>(null)
+  useEffect(() => {
+    if (!selectedFile?.truncated) return
+    let active = true
+    void preparePagedDiffFile(selectedFile, view.completeContext, () => active).then((result) => {
+      if (active && result)
+        setPrepared({
+          request: view.request,
+          file: selectedFile,
+          completeContext: view.completeContext,
+          result,
+        })
+    })
+    return () => {
+      active = false
+    }
+  }, [selectedFile, view.completeContext, view.request])
+  if (selectedFile?.truncated) {
+    if (
+      !prepared ||
+      prepared.file !== selectedFile ||
+      prepared.request !== view.request ||
+      prepared.completeContext !== view.completeContext
+    )
+      return <p role="status">Loading diff…</p>
+    return (
+      <PagedCommitFiles
+        key={view.selected}
+        prepared={prepared.result}
+        view={view}
+        dispatch={dispatch}
+      />
+    )
+  }
+  return <CommitStack view={view} files={files} dispatch={dispatch} />
+}
+
+function PagedCommitFiles({
+  prepared,
+  view,
+  dispatch,
+}: {
+  prepared: NonNullable<Awaited<ReturnType<typeof preparePagedDiffFile>>>
+  view: CommitView
+  dispatch: (action: Parameters<typeof commitView>[1]) => void
+}) {
+  const [page, setPage] = useState(0)
+  const [expanded, setExpanded] = useState<{ page: number; file: DiffFile } | null>(null)
+  const file = expanded?.page === page ? expanded.file : diffFilePage(prepared, page)
+  const originalIndex = view.selected
+  const pagedView = {
+    ...view,
+    selected: 0,
+    collapsed: view.collapsed.has(originalIndex) ? new Set([0]) : new Set<number>(),
+  }
+  return (
+    <div className={diff.list}>
+      {prepared.pages > 1 && (
+        <div className={diff.pages} aria-label="Diff pages">
+          <PageButton type="button" disabled={page === 0} onClick={() => setPage(page - 1)}>
+            Previous
+          </PageButton>
+          <span>
+            Page {page + 1} of {prepared.pages}
+          </span>
+          <PageButton
+            type="button"
+            disabled={page + 1 === prepared.pages}
+            onClick={() => setPage(page + 1)}
+          >
+            Next
+          </PageButton>
+        </div>
+      )}
+      <CommitStack
+        key={page}
+        view={pagedView}
+        files={[file]}
+        dispatch={dispatch}
+        onToggle={() => dispatch({ type: 'toggle', request: view.request, index: originalIndex })}
+        onExpand={(key, direction) =>
+          setExpanded((previous) => ({
+            page,
+            file: expandDiffFile(
+              [previous?.page === page ? previous.file : diffFilePage(prepared, page)],
+              0,
+              key,
+              direction,
+            )[0]!,
+          }))
+        }
+      />
+    </div>
+  )
+}
+
+function CommitStack({
+  view,
+  files,
+  dispatch,
+  onToggle,
+  onExpand,
+}: {
+  view: CommitView
+  files: DiffFile[]
+  dispatch: (action: Parameters<typeof commitView>[1]) => void
+  onToggle?: () => void
+  onExpand?: (key: string, direction: ExpansionDirection) => void
 }) {
   const list = useRef<VirtualListHandle>(null)
   const { collapsed, request, jump, selected } = view
@@ -77,7 +200,9 @@ export function CommitFiles({
                 row={row}
                 openLine={path && line ? () => void open(path, line) : undefined}
                 expand={(gap, direction) =>
-                  dispatch({ type: 'expand', request, index, key: gap.key, direction })
+                  onExpand
+                    ? onExpand(gap.key, direction)
+                    : dispatch({ type: 'expand', request, index, key: gap.key, direction })
                 }
               />
             )
@@ -88,7 +213,9 @@ export function CommitFiles({
                 type="button"
                 aria-expanded={!closed}
                 aria-label={file.label}
-                onClick={() => dispatch({ type: 'toggle', request, index })}
+                onClick={() =>
+                  onToggle ? onToggle() : dispatch({ type: 'toggle', request, index })
+                }
               >
                 <FileTypeIcon name={file.label.split('/').at(-1) ?? file.label} />
                 <svg

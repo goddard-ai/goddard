@@ -66,6 +66,30 @@ test('file selection stays within the active commit and resets on switch', () =>
     commitView(closed, { type: 'loaded', request: owner, files, completeContext: true }),
   ).toBeNull()
 })
+
+test('files omitted from the bounded stack remain selectable by the commit tree', async () => {
+  const owner = request()
+  const patch = '@@ -0,0 +1,50000 @@\n' + '+line\n'.repeat(50_000)
+  const prepared = (await prepareDiffFiles(
+    [
+      { label: 'big', patch },
+      { label: 'later', patch: 'Binary files differ' },
+    ],
+    true,
+    () => true,
+  ))!
+  expect(prepared[1]!.omitted).toBeTrue()
+  const loaded = commitView(commitView(null, { type: 'open', request: owner }), {
+    type: 'loaded',
+    request: owner,
+    files: prepared,
+    completeContext: true,
+  })
+  const selected = commitView(loaded, { type: 'select', request: owner, index: 1 })!
+  expect(selected.selected).toBe(1)
+  expect(selected.files![1]!.patch).toBe('Binary files differ')
+  expect(commitView(selected, { type: 'select', request: request(), index: 0 })).toBe(selected)
+})
 test('commit body folds wrapped lines and retains paragraphs', () => {
   expect(commitBody('first\r\nline\r\n\r\nnext\n')).toBe('first line\n\nnext')
 })
