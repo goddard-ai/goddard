@@ -5,6 +5,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -70,13 +72,20 @@ func TestCatalogUpstreamsCoverEveryVisibleVariant(t *testing.T) {
 	if len(catalogUpstreams) != len(snapshots) {
 		t.Fatal("catalog upstream count differs")
 	}
+	validID := regexp.MustCompile("^[a-z0-9-]+$")
+	seen := make(map[string]bool)
 	for _, snapshot := range snapshots {
+		if seen[snapshot.ID] || !validID.MatchString(snapshot.ID) {
+			t.Fatalf("duplicate or invalid id %q", snapshot.ID)
+		}
+		seen[snapshot.ID] = true
 		variants := catalogUpstreams[snapshot.ID]
-		if len(variants) != len(snapshot.Variants) {
+		if len(variants) == 0 || len(variants) != len(snapshot.Variants) {
 			t.Fatal("catalog variants differ")
 		}
 		for i, variant := range snapshot.Variants {
-			if variants[i].ID != variant.ID || !strings.HasPrefix(variants[i].URL, "https://") {
+			endpoint, err := url.Parse(variants[i].URL)
+			if variants[i].ID != variant.ID || err != nil || endpoint.Scheme != "https" || endpoint.Hostname() == "" {
 				t.Fatal("catalog upstream variant differs")
 			}
 		}

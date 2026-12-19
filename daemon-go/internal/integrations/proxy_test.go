@@ -32,7 +32,7 @@ func TestProxyUnreachableUpstreamReturnsFramedJSON(t *testing.T) {
 	}
 	server := httptest.NewServer(proxy)
 	defer server.Close()
-	req, err := http.NewRequest("POST", server.URL+"/mcp/fixture", strings.NewReader("{}"))
+	req, err := http.NewRequest("POST", server.URL+"/mcp/fixture", strings.NewReader(`{"jsonrpc":"2.0","id":1}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +54,8 @@ func TestProxyUnreachableUpstreamReturnsFramedJSON(t *testing.T) {
 }
 
 func TestProxyStreamsChunkedSSEOnReusedConnection(t *testing.T) {
-	const event = "data: first\n\n"
+	const event = "data: " + `{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}` + "\n\n"
+	const requestBody = `{"jsonrpc":"2.0","id":1}`
 	var calls atomic.Int32
 	release := make(chan struct{})
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -84,7 +85,7 @@ func TestProxyStreamsChunkedSSEOnReusedConnection(t *testing.T) {
 	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
 	reader := bufio.NewReader(conn)
 	for i := 0; i < 2; i++ {
-		if _, err := fmt.Fprintf(conn, "POST /mcp/fixture HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer fixture-token\r\nContent-Length: 2\r\n\r\n{}"); err != nil {
+		if _, err := fmt.Fprintf(conn, "POST /mcp/fixture HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer fixture-token\r\nContent-Length: %d\r\n\r\n%s", len(requestBody), requestBody); err != nil {
 			t.Fatal(err)
 		}
 		var head strings.Builder

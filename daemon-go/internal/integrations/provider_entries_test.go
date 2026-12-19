@@ -38,3 +38,44 @@ func TestProviderEntriesRespectGatesAndCollision(t *testing.T) {
 		t.Fatal("TOML provider claimed JSON target")
 	}
 }
+
+func TestProviderFileEntriesForUserServers(t *testing.T) {
+	snapshot := []byte(`{"integrations_enabled":true,"mcp_servers":[
+ {"id":"notes","transport":"stdio","command":"/bin/custom","args":["--serve"],"env":{"TOKEN":"v"},"providers":["claude","cursor"]},
+ {"id":"remote","transport":"http","url":"https://mcp.example.com/mcp","headers":{},"providers":["claude","cursor"]}]}`)
+	for _, provider := range []string{"claude", "cursor", "amp"} {
+		t.Run(provider, func(t *testing.T) {
+			entries, err := ProviderFileEntries(snapshot, provider, "127.0.0.1:9999", "fixture", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if provider == "amp" {
+				if len(entries) != 0 {
+					t.Fatal("unselected provider received servers")
+				}
+				return
+			}
+			var remote struct {
+				URL     string
+				Headers map[string]string
+			}
+			if json.Unmarshal(entries["goddard_remote"], &remote) != nil || remote.URL != "http://127.0.0.1:9999/mcp/remote" || remote.Headers["Authorization"] != "Bearer fixture" {
+				t.Fatal("wrong proxy URL or authorization")
+			}
+			if provider == "cursor" {
+				if len(entries) != 1 {
+					t.Fatal("ACP file should only contain the remote server")
+				}
+				return
+			}
+			var notes struct {
+				Command string
+				Args    []string
+				Env     map[string]string
+			}
+			if len(entries) != 2 || json.Unmarshal(entries["goddard_notes"], &notes) != nil || notes.Command != "/bin/custom" || len(notes.Args) != 1 || notes.Args[0] != "--serve" || notes.Env["TOKEN"] != "v" {
+				t.Fatal("stdio server did not retain its launch settings")
+			}
+		})
+	}
+}

@@ -43,3 +43,45 @@ func TestStableRuntimeLaunchFencesEnabledProviderIntegrations(t *testing.T) {
 		}
 	}
 }
+
+func TestSettingsResolverUserEndpoints(t *testing.T) {
+	resolve := SettingsResolver(func() []byte {
+		return []byte(`{"integrations_enabled":true,"mcp_servers":[
+ {"id":"notes","transport":"stdio","command":"/bin/custom","args":["--serve"],"env":{"TOKEN":"v"}},
+ {"id":"remote","transport":"http","url":"https://mcp.example.com/mcp","headers":{"Authorization":"Bearer user-key"}}]}`)
+	}, nil)
+	remote, err := resolve(t.Context(), "remote")
+	if err != nil || remote == nil || remote.URL != "https://mcp.example.com/mcp" || len(remote.Headers) != 1 || len(remote.Headers.Values("Authorization")) != 1 || remote.Headers.Get("Authorization") != "Bearer user-key" {
+		t.Fatal("remote endpoint or headers differ")
+	}
+	for _, id := range []string{"notes", "missing"} {
+		if upstream, err := resolve(t.Context(), id); err != nil || upstream != nil {
+			t.Errorf("%s unexpectedly resolved or failed", id)
+		}
+	}
+}
+
+func TestTaskProxyGrantsAndRevocation(t *testing.T) {
+	proxy, err := NewProxy("fixture-master", SettingsResolver(nil, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := proxy.Scope("task", []string{"linear"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !proxy.permits(token, "linear") || proxy.permits(token, "github") || proxy.permits("unknown", "linear") || !proxy.permits("fixture-master", "github") {
+		t.Fatal("incorrect endpoint permissions")
+	}
+	proxy.RevokeTask("task")
+	if proxy.permits(token, "linear") {
+		t.Fatal("revoked grant retained")
+	}
+	disabled, err := proxy.Scope("task", []string{"linear"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if proxy.permits(disabled, "linear") {
+		t.Fatal("disabled grant retained")
+	}
+}

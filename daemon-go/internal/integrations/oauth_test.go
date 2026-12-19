@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -151,5 +152,86 @@ func TestOAuthRejectsAmbiguousDiscoveryAndRegistration(t *testing.T) {
 	}
 	if _, _, err := authorizer.register(context.Background(), server.URL); err == nil {
 		t.Fatal("ambiguous client registration accepted")
+	}
+}
+
+func TestOAuthDiscoveryCatalogEndpoints(t *testing.T) {
+	for server, want := range map[string][]string{
+		"https://mcp.atlassian.com/v2/mcp": {"https://mcp.atlassian.com/.well-known/oauth-protected-resource/v2/mcp", "https://mcp.atlassian.com/.well-known/oauth-protected-resource"},
+		"https://mcp.stripe.com":           {"https://mcp.stripe.com/.well-known/oauth-protected-resource"},
+	} {
+		u, err := url.Parse(server)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := protectedResourceURLs(u); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got %v want %v", server, got, want)
+		}
+	}
+	want := []string{
+		"https://auth.monday.com/.well-known/oauth-authorization-server/mcp",
+		"https://auth.monday.com/mcp/.well-known/oauth-authorization-server",
+		"https://auth.monday.com/.well-known/openid-configuration/mcp",
+		"https://auth.monday.com/mcp/.well-known/openid-configuration",
+	}
+	if got := authorizationMetadataURLs("https://auth.monday.com/mcp"); !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v want %v", got, want)
+	}
+}
+
+func TestOAuthHTTPResponseSelection(t *testing.T) {
+	const final = `{"ok":true}`
+	for _, tc := range []struct{ name, body string }{
+		{"redirect", final},
+		{"interim", "body"},
+		{"body separator", "part\r\n\r\nnot HTTP 404 here"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.name == "redirect" && r.URL.Path != "/next" {
+					w.Header().Set("Location", "/next")
+					w.WriteHeader(http.StatusFound)
+					return
+				}
+				if tc.name == "interim" {
+					w.WriteHeader(http.StatusContinue)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer server.Close()
+			// Observe the HTTP body before OAuth rejects the two non-JSON parser fixtures.
+			client := server.Client()
+			transport := client.Transport
+			var observed, finalPath string
+			client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				resp, err := transport.RoundTrip(req)
+				if err != nil || resp.StatusCode != http.StatusOK {
+					return resp, err
+				}
+				raw, err := io.ReadAll(resp.Body)
+				_ = resp.Body.Close()
+				if err != nil {
+					return nil, err
+				}
+				observed = string(raw)
+				finalPath = req.URL.Path
+				resp.Body = io.NopCloser(strings.NewReader(observed))
+				return resp, nil
+			})
+			auth := OAuthAuthorizer{Client: client}
+			var decoded map[string]bool
+			err := auth.jsonRequest(t.Context(), http.MethodGet, server.URL, "", nil, true, &decoded, "ok")
+			if observed != tc.body {
+				t.Fatalf("final HTTP 200 body %q, want %q", observed, tc.body)
+			}
+			if tc.body == final {
+				if err != nil || !decoded["ok"] || finalPath != "/next" {
+					t.Fatalf("redirect did not deliver the final JSON: %v", err)
+				}
+			} else if err == nil {
+				t.Fatal("non-JSON body accepted as metadata")
+			}
+		})
 	}
 }
