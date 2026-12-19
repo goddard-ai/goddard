@@ -6,8 +6,7 @@ export function createCheckpointCoordinator(onError?: (message: string) => void)
   const state = proxy({ errors: {} as Record<string, string | undefined> })
   let client: WakuClient | null = null
   let generation = 0
-  const observed = new Map<string, number>()
-  let observation = 0
+  const observed = new Map<string, { turn?: string; cwd?: string }>()
   const pending = new Map<string, Promise<void>>()
   const statuses = new Map<string, string>()
 
@@ -31,7 +30,7 @@ export function createCheckpointCoordinator(onError?: (message: string) => void)
       ) {
         delete state.errors[task.id]
         pending.delete(task.id)
-        observed.set(task.id, ++observation)
+        observed.set(task.id, {})
       }
       statuses.set(task.id, task.status)
       if (!busy && observed.has(task.id) && previous !== task.status) {
@@ -57,12 +56,12 @@ export function createCheckpointCoordinator(onError?: (message: string) => void)
   }
 
   function ensure(taskId: string): Promise<void> {
-    if (!observed.has(taskId)) return Promise.resolve()
+    const observedTurn = observed.get(taskId)
+    if (!observedTurn) return Promise.resolve()
     const active = pending.get(taskId)
     if (active) return active
     const current = client
     const request = generation
-    const observedTurn = observed.get(taskId)
     if (!current) return Promise.reject(new Error('The daemon is disconnected.'))
     const operation = (async () => {
       const response = await current.request({ type: 'hydrateSession', sessionId: taskId })
@@ -74,6 +73,23 @@ export function createCheckpointCoordinator(onError?: (message: string) => void)
         throw new Error('The task is still running.')
       const turn = task.turns.at(-1)
       if (!turn || turn.status === 'running') throw new Error('The turn has not settled yet.')
+      // A second client can advance or rewind between attempts without this
+      // connection ever observing a busy status. Never retarget a failed capture.
+      const identity = JSON.stringify([
+        task.project_id,
+        task.history_generation ?? 0,
+        turn.id,
+        turn.turn_count,
+        task.workspace?.kind === 'worktree' ? task.workspace.path : null,
+      ])
+      if (observedTurn.turn !== undefined && observedTurn.turn !== identity) {
+        if (observed.get(taskId) === observedTurn) {
+          observed.delete(taskId)
+          delete state.errors[taskId]
+        }
+        throw new Error('The original turn or checkout changed before checkpoint recovery.')
+      }
+      observedTurn.turn = identity
       if (!turn.checkpoint) {
         const catalog = await current.request({ type: 'loadTaskState' })
         if (generation !== request) throw new Error('The daemon connection changed.')
@@ -87,6 +103,7 @@ export function createCheckpointCoordinator(onError?: (message: string) => void)
         if (
           !listed ||
           !cwd ||
+          (observedTurn.cwd !== undefined && observedTurn.cwd !== cwd) ||
           task.archived_at != null ||
           listed.archived_at != null ||
           listed.project_id !== task.project_id ||
@@ -103,6 +120,7 @@ export function createCheckpointCoordinator(onError?: (message: string) => void)
             : listed.workspace?.kind === 'worktree')
         )
           throw new Error('The task or workspace changed before the checkpoint could be captured.')
+        observedTurn.cwd = cwd
         const untouched =
           turn.status === 'interrupted' &&
           !task.transcript_blocks.some(

@@ -155,3 +155,36 @@ test('a failed automatic checkpoint can retry without a queued prompt and stays 
   coordinator.retry(task.id)
   expect(calls).toEqual([])
 })
+
+test('retry never captures a different turn, history generation or checkout after an unseen change', async () => {
+  for (const change of [
+    { turns: [{ ...task.turns[0], id: 'replacement' }] },
+    { history_generation: 4 },
+    { workspace: { ...linked, path: '/other' } },
+  ]) {
+    let session = { ...task }
+    let writes = 0
+    const coordinator = createCheckpointCoordinator()
+    coordinator.setClient({
+      async request(command: { type: string }) {
+        if (command.type === 'hydrateSession') return { type: 'session', session }
+        if (command.type === 'loadTaskState')
+          return {
+            type: 'taskState',
+            projects: [{ id: 'project', path: '/primary' }],
+            sessions: [session],
+          }
+        writes++
+        throw new Error('Lost acknowledgement')
+      },
+    } as unknown as WakuClient)
+    coordinator.observe([{ ...task, status: 'working' } as unknown as AgentSession])
+    coordinator.observe([task as unknown as AgentSession])
+    await expect(coordinator.ensure(task.id)).rejects.toThrow('Lost acknowledgement')
+    session = { ...task, ...change }
+    coordinator.retry(task.id)
+    await expect(coordinator.ensure(task.id)).rejects.toThrow('original turn or checkout changed')
+    expect(writes).toBe(1)
+    expect(coordinator.state.errors.task).toBeUndefined()
+  }
+})
