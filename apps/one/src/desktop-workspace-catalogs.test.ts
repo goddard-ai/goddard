@@ -242,3 +242,63 @@ test('remote selection fences late reconnects and reopens only the selected host
   catalogs.dispose()
   await remotes.stop()
 })
+
+test('sidebar rename and directory copy stay with the original host even when task IDs match', async () => {
+  const calls: unknown[] = []
+  const remotes = createRemoteDaemons(async (host) => {
+    const session = {
+      id: 'same',
+      project_id: 'project',
+      detail_loaded: false,
+      workspace: { kind: 'worktree', path: '/' + host.id + '/linked' },
+    }
+    return {
+      client: {
+        connected: true,
+        async request(command: unknown) {
+          calls.push([host.id, command])
+          return { type: 'taskStateSaved', sessions: [session] }
+        },
+      } as unknown as WakuClient,
+      load: async () =>
+        ({
+          type: 'taskState',
+          projects: [{ id: 'project', path: '/primary' }],
+          sessions: [session],
+        }) as unknown as Extract<ResponsePayload, { type: 'taskState' }>,
+      close() {},
+      subscribe: () => () => {},
+    }
+  })
+  const catalogs = createDesktopWorkspaceCatalogs(remotes, () => null)
+  const hosts = ['a', 'b'].map((id) => ({
+    id,
+    name: id,
+    transport: { kind: 'ssh' as const, destination: id },
+  }))
+  remotes.setHosts(hosts)
+  await remotes.connect('a')
+  await remotes.connect('b')
+  const target = catalogs.remoteSidebarTasks().find((row) => row.target.hostId === 'b')!.target
+  expect(catalogs.remoteTaskDirectory(target)).toBe('/b/linked')
+  await catalogs.renameRemoteTask(target, 'Fix tests')
+  expect(calls).toEqual([
+    [
+      'b',
+      {
+        type: 'updateTaskMetadata',
+        updates: [{ session_id: 'same', edit: { type: 'rename', title: 'Fix tests' } }],
+      },
+    ],
+  ])
+  remotes.setHosts([
+    hosts[0]!,
+    { ...hosts[1]!, transport: { kind: 'ssh', destination: 'replacement' } },
+  ])
+  await remotes.connect('b')
+  expect(catalogs.remoteTaskDirectory(target)).toBeNull()
+  await expect(catalogs.renameRemoteTask(target, 'stale')).rejects.toThrow('unavailable')
+  expect(calls).toHaveLength(1)
+  catalogs.dispose()
+  await remotes.stop()
+})

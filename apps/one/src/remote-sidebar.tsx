@@ -2,7 +2,9 @@ import { subscribe, useSnapshot } from 'onyxia/valtio'
 import { useEffect, useState } from 'react'
 import type { WorkspaceCatalogs } from './remote-host-settings'
 import type { remoteProjectGroups } from './remote-sidebar-groups'
-import { TaskStatus, taskStatusLabel } from './task-status'
+import { One } from 'one'
+import type { AgentSession } from '@waku/client'
+import { TaskRow } from './task-row'
 import styles from './desktop-home.style'
 
 export function RemoteProjectSidebar({
@@ -42,7 +44,8 @@ export function RemoteProjectSidebar({
               {rows.map(({ task, target }) => {
                 return (
                   <RemoteTaskRow
-                    key={task.id}
+                    key={catalogs.forks.key(target.identity, task.id)}
+                    catalogs={catalogs}
                     {...{ task, target, status, name, selected, onSelect }}
                   />
                 )
@@ -82,11 +85,20 @@ export function RemoteDateRow({
 }) {
   const selected = useSnapshot(catalogs.selection.state)
   return (
-    <RemoteTaskRow {...row} name={row.hostName} selected={selected} onSelect={onSelect} showHost />
+    <RemoteTaskRow
+      key={catalogs.forks.key(row.target.identity, row.task.id)}
+      catalogs={catalogs}
+      {...row}
+      name={row.hostName}
+      selected={selected}
+      onSelect={onSelect}
+      showHost
+    />
   )
 }
 
 function RemoteTaskRow({
+  catalogs,
   task,
   target,
   status,
@@ -95,34 +107,38 @@ function RemoteTaskRow({
   onSelect,
   showHost,
 }: Pick<Row, 'task' | 'target' | 'status'> & {
+  catalogs: WorkspaceCatalogs
   name: string
   selected: { hostId: string | null; sessionId: string | null }
   onSelect: (target: Row['target']) => void
   showHost?: boolean
 }) {
-  const title =
-    task.title.trim() && task.title.trim() !== 'New task'
-      ? task.title.trim()
-      : task.auto_title?.trim() || 'New Task'
-  const landed = task.work_activity?.landed ?? false
-  const conflict = task.work_activity?.land_conflict != null
-  const label = status ?? taskStatusLabel(task.status, false, landed, conflict)
+  const [error, setError] = useState<string | null>(null)
+  async function copyDirectory() {
+    setError(null)
+    const path = catalogs.remoteTaskDirectory(target)
+    if (!path) return setError('The task working directory is unavailable.')
+    try {
+      if (await One.Clipboard.setString(path)) return
+    } catch {}
+    setError('Could not copy the task working directory.')
+  }
   return (
-    <button
-      key={task.id}
-      type="button"
-      className={`task-row ${styles.taskRow}`}
-      aria-current={
-        selected.hostId === target.hostId && selected.sessionId === task.id ? 'true' : undefined
-      }
-      aria-label={[title, name, label].filter(Boolean).join(', ')}
-      onClick={() => onSelect(target)}
-    >
-      <span className={styles.taskTitle}>
-        {title}
-        {showHost ? ' · ' + name + (status ? ' · ' + status : '') : ''}
-      </span>
-      <TaskStatus status={task.status} unread={false} landed={landed} landConflict={conflict} />
-    </button>
+    <>
+      <TaskRow
+        task={task as AgentSession}
+        remote={{ name, status, showHost }}
+        selected={selected.hostId === target.hostId && selected.sessionId === task.id}
+        unread={false}
+        onSelect={() => onSelect(target)}
+        onRename={(title) => catalogs.renameRemoteTask(target, title)}
+        onCopyDirectory={() => void copyDirectory()}
+      />
+      {error && (
+        <div className="error-message" role="alert">
+          {error}
+        </div>
+      )}
+    </>
   )
 }

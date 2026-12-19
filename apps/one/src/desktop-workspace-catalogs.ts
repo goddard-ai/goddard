@@ -113,6 +113,36 @@ export function createDesktopWorkspaceCatalogs(
           }))
       })
     },
+    remoteTaskDirectory(target: RemoteTaskTarget) {
+      const row = currentTask(target)
+      if (!row) return null
+      const workspace = row.task.workspace
+      if (workspace?.kind === 'worktree') return workspace.path
+      return (
+        remotes.state.hosts[target.hostId]?.catalog?.projects.find(
+          (project) => project.id === target.projectId,
+        )?.path ?? null
+      )
+    },
+    async renameRemoteTask(target: RemoteTaskTarget, title: string) {
+      const row = currentTask(target)
+      if (!row?.client?.connected || row.task.boss_managed)
+        throw new Error('The remote task is unavailable.')
+      const response = await row.client.request({
+        type: 'updateTaskMetadata',
+        updates: [{ session_id: target.sessionId, edit: { type: 'rename', title } }],
+      })
+      if (currentTask(target)?.client !== row.client)
+        throw new Error('The remote connection changed.')
+      if (
+        response.type !== 'taskStateSaved' ||
+        !response.sessions.some(
+          (item) => item.id === target.sessionId && item.project_id === target.projectId,
+        )
+      )
+        throw new Error('The daemon did not save the task title.')
+      await remotes.connect(target.hostId)
+    },
     connectRemoteTask,
     selection,
     async connectRemoteProject(hostId: string, projectId: string, path: string) {
