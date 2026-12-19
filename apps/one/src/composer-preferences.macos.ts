@@ -3,6 +3,7 @@ import { terminalFont } from './terminal-font'
 
 /** Read existing desktop preferences without changing their settings file. */
 export function readMacDesktopPreferences(): {
+  syncWithMerge: boolean
   enterSteers: boolean
   taskReadDelaySeconds: number
   themeMode: 'system' | 'light' | 'dark'
@@ -27,6 +28,7 @@ export function readMacDesktopPreferences(): {
   dormantAfterDays: number | null
 } {
   const defaults = {
+    syncWithMerge: false,
     enterSteers: false,
     taskReadDelaySeconds: 4,
     themeMode: 'system' as const,
@@ -66,6 +68,7 @@ export function readMacDesktopPreferences(): {
     const settings: unknown = JSON.parse(new TextDecoder().decode(bytes))
     if (!settings || typeof settings !== 'object') return defaults
     const value = settings as {
+      sync_with_merge?: unknown
       composer_enter_steers?: unknown
       task_read_delay_seconds?: unknown
       theme?: unknown
@@ -106,6 +109,7 @@ export function readMacDesktopPreferences(): {
         ? (theme as { light?: unknown; dark?: unknown })
         : {}
     return {
+      syncWithMerge: value.sync_with_merge === true,
       enterSteers: value.composer_enter_steers === true,
       themeMode,
       uiFontSize: fontSize(value.ui_font_size, 14),

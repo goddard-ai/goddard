@@ -81,7 +81,7 @@ export function replaceSyncRecord(
 
 type Action =
   | { kind: 'base'; target: BaseTarget }
-  | { kind: 'sync'; reviewed: GitPanelSnapshot }
+  | { kind: 'sync'; reviewed: GitPanelSnapshot; strategy?: 'merge' | 'rebase' }
   | { kind: 'abort' | 'merge' | 'save'; record: string }
 
 export async function runGitSync(
@@ -216,7 +216,12 @@ export async function runGitSync(
   const attempt = crypto.randomUUID()
   update(JSON.stringify({ attempt, target }))
   requireCurrent()
-  const strategy = action.kind === 'merge' ? 'merge' : 'rebase'
+  const strategy =
+    action.kind === 'sync'
+      ? (action.strategy ?? 'rebase')
+      : action.kind === 'merge'
+        ? 'merge'
+        : 'rebase'
   const reply = await client.request({
     type: 'workspace',
     operation: change

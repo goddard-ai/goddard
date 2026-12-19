@@ -1,3 +1,4 @@
+import { syncProjects } from './palette-sync'
 import { desktopFonts, installFontShortcuts } from './desktop-font-store'
 import { CommitOverviewProvider, TaskOrCommit } from './git-commit-overview'
 import { composerGoal } from './goal-command'
@@ -179,6 +180,7 @@ function DesktopWorkspace() {
     plannedBase?: string | null
   } | null>(null)
   const [desktopPreferences, setDesktopPreferences] = useState({
+    syncWithMerge: false,
     enterSteers: false,
     taskReadDelaySeconds: 4,
     themeMode: 'system' as 'system' | 'light' | 'dark',
@@ -3906,6 +3908,22 @@ function DesktopWorkspace() {
       )}
       {commandPaletteOpen && (
         <CommandPalette
+          sync={{
+            selectedProject: remoteRow
+              ? JSON.stringify([remoteRow.target.hostId, remoteRow.target.projectId])
+              : viewedTask?.project_id,
+            projects: syncProjects(
+              allOrdinaryProjects,
+              daemonIdentity,
+              connectedClient,
+              () => connectedClientRef.current,
+              remoteWorkspace?.catalogs,
+            ),
+            merge: desktopPreferences.syncWithMerge,
+            notify: (message) =>
+              setTaskToast(({ version }) => ({ message, version: version + 1, archive: false })),
+            refresh: () => refreshWorkspace.current?.(),
+          }}
           compact={compactTarget()}
           git={paletteGitCommands()}
           onAddRemoteHost={remoteWorkspace ? () => setDaemonSettings('add') : undefined}

@@ -1,3 +1,4 @@
+import { SyncPicker, type SyncPickerContext } from './palette-sync-picker'
 import { paletteKey } from './palette-navigation'
 import {
   compactContext,
@@ -32,6 +33,7 @@ type Entry = {
 
 /** The task and project commands of the desktop command palette. */
 export function CommandPalette({
+  sync,
   compact,
   git,
   tasks,
@@ -53,6 +55,7 @@ export function CommandPalette({
   onAddRemoteHost,
   onDaemonSettings,
 }: {
+  sync: SyncPickerContext
   tasks: readonly AgentSession[]
   remoteTasks: ReadonlyMap<string, RemotePaletteTask>
   onSelectRemote: (target: RemotePaletteTask['target'], messageId?: string) => void
@@ -74,6 +77,7 @@ export function CommandPalette({
   onAddRemoteHost?: () => void
   onDaemonSettings?: () => void
 }) {
+  const [syncPicker, setSyncPicker] = useState<SyncPickerContext | null>(null)
   const [openedAt] = useState(() => performance.now())
   const input = useRef<HTMLInputElement>(null)
   const rows = useRef<Array<HTMLButtonElement | null>>([])
@@ -175,7 +179,7 @@ export function CommandPalette({
   const hasTitleMatches = titleTasks.some((task) => taskAllowed(task) && matchesTitle(task))
   const jobs = paletteSearchJobs(
     client,
-    mode === 'main' && normalizedNeedle && !hasTitleMatches && parsed.limit !== 0
+    !syncPicker && mode === 'main' && normalizedNeedle && !hasTitleMatches && parsed.limit !== 0
       ? titleTasks.filter(taskAllowed)
       : [],
     remoteTasks,
@@ -279,6 +283,31 @@ export function CommandPalette({
             setCommit(git.commit)
           },
           'git commit changes message staged',
+        )
+      if (git || sync.projects.length)
+        add(
+          'sync-branch',
+          'Sync branch…',
+          undefined,
+          0,
+          () => {
+            const recent = new Map<string, number>()
+            for (const task of titleTasks)
+              recent.set(
+                task.project_id,
+                Math.max(recent.get(task.project_id) ?? 0, sidebarTaskTimestamp(task)),
+              )
+            setSyncPicker({
+              ...sync,
+              scope: git?.syncScope,
+              projects: sync.projects.map((project) => ({
+                ...project,
+                selected: project.projectId === sync.selectedProject,
+                recent: recent.get(project.projectId),
+              })),
+            })
+          },
+          'sync branch pull rebase merge upstream tracking checkout update git',
         )
       if (git)
         for (const [action, label, keywords] of git.commands) {
@@ -525,6 +554,7 @@ export function CommandPalette({
     compactScope,
     advertised,
     git,
+    sync,
     picker,
     mode,
     matches,
@@ -571,11 +601,13 @@ export function CommandPalette({
         : Math.min(selected, Math.max(0, results.length - 1))
   useEffect(() => {
     input.current?.focus()
-  }, [mode])
+  }, [mode, syncPicker])
   const highlighted = results[index]?.id
   useEffect(() => {
     if (highlighted) rows.current[index]?.scrollIntoView({ block: 'nearest' })
   }, [index, highlighted])
+  if (syncPicker)
+    return <SyncPicker context={syncPicker} close={onClose} back={() => setSyncPicker(null)} />
   if (commit) return <GitCommitDialog context={commit} onClose={onClose} />
   return (
     <div className={styles.overlay} onClick={onClose}>

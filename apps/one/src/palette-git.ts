@@ -155,6 +155,7 @@ export function paletteGit(
     }
   }
   return {
+    syncScope: { client, daemon, cwd, current },
     base,
     client,
     canChange,
