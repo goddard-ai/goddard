@@ -44,6 +44,7 @@ import { createDaemonConnection } from './daemon-connection'
 import { createIncognitoContinuity } from './incognito-continuity'
 import { stopTaskRecovery } from './recovery-stop'
 import { createLostRuntimeRecovery } from './lost-runtime-recovery'
+import { stopRecoveringTask } from './stop-recovering-task'
 import { daemonTreeScope, externalDaemonConfig } from './daemon-config'
 import { useRemoteTreeScope } from './workspace-tree-persistence'
 import { useForkRecovery } from './use-fork-recovery'
@@ -4542,6 +4543,11 @@ function DesktopWorkspace() {
               const stoppingRecovery = stopTaskRecovery(connectedClient, task.id)
               const attached = await connectedClient.request({ type: 'attachSession' }, task.id)
               if (attached.type === 'sessionRuntime' && !attached.runtimeId && stoppingRecovery) {
+                await stopRecoveringTask(
+                  connectedClient,
+                  task.id,
+                  () => connectedClientRef.current === connectedClient,
+                )
                 refreshWorkspace.current?.()
                 return
               }

@@ -3164,6 +3164,7 @@ impl RequestDispatcher {
         let reserved_control = matches!(
             &request.command,
             Command::Cancel
+                | Command::CancelRecoveryTurn { .. }
                 | Command::CancelComputerUse
                 | Command::CloseSession
                 | Command::CloseTerminal
@@ -3204,6 +3205,8 @@ impl RequestDispatcher {
                 // this under the active gate prevents a late callback from
                 // crossing into the next request. The Cancel itself remains
                 // ordered, including persistence, terminal events and reply.
+                // A recovery cancel stays ordered until its turn identity has
+                // been checked; signalling it here could stop a newer turn.
                 if matches!(dispatched.request.command, Command::Cancel)
                     && dispatched.agent.is_none()
                     && (dispatched.request.request_id.is_nil()
@@ -4329,6 +4332,8 @@ fn command_targets_runtime(command: &Command) -> bool {
             | Command::Start { .. }
             | Command::StartIfAbsent { .. }
             | Command::SettleLostTurn { .. }
+            | Command::StopLostTurn { .. }
+            | Command::CancelRecoveryTurn { .. }
             | Command::ResumeLostTurnPrompt { .. }
             | Command::PromptWithConfiguration { .. }
             | Command::RewindReplacementPrompt { .. }
@@ -4810,6 +4815,8 @@ fn command_kind(command: &Command) -> &'static str {
         Command::StartIfAbsent { .. } => "startIfAbsent",
         Command::CheckLostTurnRecovery => "checkLostTurnRecovery",
         Command::SettleLostTurn { .. } => "settleLostTurn",
+        Command::StopLostTurn { .. } => "stopLostTurn",
+        Command::CancelRecoveryTurn { .. } => "cancelRecoveryTurn",
         Command::ResumeLostTurnPrompt { .. } => "resumeLostTurnPrompt",
         Command::PromptWithConfiguration { .. } => "promptWithConfiguration",
         Command::RewindReplacementPrompt { .. } => "rewindReplacementPrompt",
@@ -5141,6 +5148,7 @@ fn task_catalog_action(command: &Command) -> TaskCatalogAction {
         | Command::ApplySidebarIntent { .. }
         | Command::UpdateTaskMetadata { .. }
         | Command::SettleLostTurn { .. }
+        | Command::StopLostTurn { .. }
         | Command::SwitchSessionProvider { .. }
         | Command::RemoveSession
         | Command::ForkSessionFromResponse { .. }

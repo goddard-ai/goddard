@@ -141,6 +141,8 @@ pub(super) fn handle_driver_command(
         | Command::StartIfAbsent { .. }
         | Command::CheckLostTurnRecovery
         | Command::SettleLostTurn { .. }
+        | Command::StopLostTurn { .. }
+        | Command::CancelRecoveryTurn { .. }
         | Command::ResumeLostTurnPrompt { .. }
         | Command::GetSettings
         | Command::UpdateSettings { .. }

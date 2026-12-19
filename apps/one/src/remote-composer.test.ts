@@ -251,6 +251,7 @@ test('remote Stop cancels an automatic recovery even before a runtime attaches',
   const commands: string[] = []
   const client = {
     connected: true,
+    subscribeConnectionState: () => () => {},
     request(command: any) {
       commands.push(command.type)
       switch (command.type) {
@@ -269,6 +270,15 @@ test('remote Stop cancels an automatic recovery even before a runtime attaches',
           })
         case 'attachSession':
           return Promise.resolve({ type: 'sessionRuntime', runtimeId: null })
+        case 'stopLostTurn':
+          return Promise.resolve({
+            type: 'session',
+            session: {
+              ...privateTask,
+              status: 'idle',
+              turns: [{ ...privateTask.turns[0], status: 'interrupted', interruption: 'you' }],
+            },
+          })
         case 'settleLostTurn':
           return Promise.resolve({
             type: 'session',

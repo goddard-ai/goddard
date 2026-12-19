@@ -25744,3 +25744,285 @@ fn lost_turn_settlement_records_resuming_notice_only_for_confirmed_provider_turn
     assert_eq!(session.messages.len(), count);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn stop_lost_turn_fences_recovery_and_preserves_user_attribution() {
+    for settled_first in [false, true] {
+        let root = std::env::temp_dir().join(format!("waku-stop-lost-{}", Uuid::new_v4()));
+        let (backend, session_id) = surface_test_backend(&root);
+        let (turn_id, history, revision) = {
+            let mut state = backend.task_state.lock();
+            let task = state.session_mut(session_id).unwrap();
+            backend.task_store.hydrate(task).unwrap();
+            task.begin_turn("in progress");
+            task.status = crate::model::SessionStatus::Working;
+            let identity = (
+                task.turns.last().unwrap().id,
+                task.history_generation,
+                task.metadata_revision,
+            );
+            state.mark_session_dirty(session_id);
+            backend.task_store.save(&mut state).unwrap();
+            identity
+        };
+        let command = || Command::StopLostTurn {
+            turn_id,
+            history_generation: history,
+            metadata_revision: revision,
+        };
+        let call = |command| {
+            backend.handle(
+                Request {
+                    request_id: Uuid::new_v4(),
+                    session_id,
+                    runtime_id: Uuid::nil(),
+                    command,
+                },
+                EventSink::detached(),
+                None,
+            )
+        };
+        if settled_first {
+            call(Command::SettleLostTurn {
+                turn_id,
+                history_generation: history,
+                metadata_revision: revision,
+                resume_planned: false,
+            })
+            .unwrap();
+        }
+        let reservation = Backend::reserve_runtime_start_if_absent(&backend, session_id).unwrap();
+        assert!(call(command()).is_err());
+        assert!(!backend.agent.user_stopped(session_id));
+        drop(reservation);
+        let runtime = Uuid::new_v4();
+        let capture = Arc::new(CaptureDriver::default());
+        backend.sessions.lock().insert(
+            session_id,
+            runtime_generation_entry(runtime, capture, &root),
+        );
+        assert!(call(command()).is_err());
+        assert!(!backend.agent.user_stopped(session_id));
+        backend.sessions.lock().remove(&session_id);
+        assert!(
+            call(Command::StopLostTurn {
+                turn_id: Uuid::new_v4(),
+                history_generation: history,
+                metadata_revision: revision
+            })
+            .is_err()
+        );
+        let ResponsePayload::Session {
+            session: Some(session),
+        } = call(command()).unwrap()
+        else {
+            panic!("expected stopped task")
+        };
+        assert_eq!(
+            session.turns.last().unwrap().interruption,
+            Some(crate::model::TurnInterruption::You)
+        );
+        assert!(backend.agent.user_stopped(session_id));
+        assert!(Backend::reserve_runtime_start_if_absent(&backend, session_id).is_err());
+        assert!(call(command()).is_ok(), "a repeated Stop is idempotent");
+        let mut stored = backend.task_store.load().unwrap();
+        let saved = stored.session_mut(session_id).unwrap();
+        backend.task_store.hydrate(saved).unwrap();
+        assert_eq!(
+            saved.turns.last().unwrap().interruption,
+            Some(crate::model::TurnInterruption::You)
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+#[test]
+fn recovery_cancel_targets_only_the_observed_turn_and_runtime() {
+    let root = std::env::temp_dir().join(format!("waku-recovery-cancel-{}", Uuid::new_v4()));
+    let (backend, session_id) = surface_test_backend(&root);
+    let (turn_id, history, revision) = {
+        let mut state = backend.task_state.lock();
+        let task = state.session_mut(session_id).unwrap();
+        backend.task_store.hydrate(task).unwrap();
+        task.begin_turn("in progress");
+        task.status = crate::model::SessionStatus::Working;
+        let identity = (
+            task.turns.last().unwrap().id,
+            task.history_generation,
+            task.metadata_revision,
+        );
+        state.mark_session_dirty(session_id);
+        backend.task_store.save(&mut state).unwrap();
+        identity
+    };
+    let runtime = Uuid::new_v4();
+    let capture = Arc::new(CaptureDriver::default());
+    backend.sessions.lock().insert(
+        session_id,
+        runtime_generation_entry(runtime, capture.clone(), &root),
+    );
+    let cancel = |target, turn, generation| {
+        backend.handle(
+            Request {
+                request_id: Uuid::new_v4(),
+                session_id,
+                runtime_id: target,
+                command: Command::CancelRecoveryTurn {
+                    turn_id: turn,
+                    history_generation: generation,
+                    metadata_revision: revision,
+                },
+            },
+            EventSink::detached(),
+            None,
+        )
+    };
+    assert!(cancel(runtime, Uuid::new_v4(), history).is_err());
+    assert!(cancel(runtime, turn_id, history + 1).is_err());
+    assert!(cancel(Uuid::new_v4(), turn_id, history).is_err());
+    assert_eq!(*capture.cancels.lock(), 0);
+    assert!(!backend.agent.user_stopped(session_id));
+    assert!(matches!(
+        cancel(runtime, turn_id, history).unwrap(),
+        ResponsePayload::Ack
+    ));
+    assert_eq!(*capture.cancels.lock(), 1);
+    assert!(backend.agent.user_stopped(session_id));
+    assert_eq!(
+        backend.task_state.lock().sessions[0]
+            .turns
+            .last()
+            .unwrap()
+            .interruption,
+        Some(crate::model::TurnInterruption::You)
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn stop_lost_turn_and_guarded_start_cannot_both_win() {
+    let root = std::env::temp_dir().join(format!("waku-stop-start-race-{}", Uuid::new_v4()));
+    let (backend, session_id) = surface_test_backend(&root);
+    let (turn_id, history, revision) = {
+        let mut state = backend.task_state.lock();
+        let task = state.session_mut(session_id).unwrap();
+        backend.task_store.hydrate(task).unwrap();
+        task.begin_turn("in progress");
+        task.status = crate::model::SessionStatus::Working;
+        let identity = (
+            task.turns.last().unwrap().id,
+            task.history_generation,
+            task.metadata_revision,
+        );
+        state.mark_session_dirty(session_id);
+        backend.task_store.save(&mut state).unwrap();
+        identity
+    };
+    let gate = std::sync::Barrier::new(3);
+    let (results, received) = crossbeam_channel::bounded(2);
+    let (release, released) = crossbeam_channel::bounded::<()>(1);
+    std::thread::scope(|scope| {
+        let results_start = results.clone();
+        let backend_ref = &backend;
+        let gate_ref = &gate;
+        scope.spawn(move || {
+            gate_ref.wait();
+            let reservation = Backend::reserve_runtime_start_if_absent(backend_ref, session_id);
+            results_start.send(("start", reservation.is_ok())).unwrap();
+            if reservation.is_ok() {
+                released.recv().unwrap();
+            }
+        });
+        let backend_ref = &backend;
+        let gate_ref = &gate;
+        scope.spawn(move || {
+            gate_ref.wait();
+            let result = backend_ref.handle(
+                Request {
+                    request_id: Uuid::new_v4(),
+                    session_id,
+                    runtime_id: Uuid::nil(),
+                    command: Command::StopLostTurn {
+                        turn_id,
+                        history_generation: history,
+                        metadata_revision: revision,
+                    },
+                },
+                EventSink::detached(),
+                None,
+            );
+            results.send(("stop", result.is_ok())).unwrap();
+        });
+        gate.wait();
+        let first = received
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        let second = received
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        assert_ne!(
+            first.1, second.1,
+            "exactly one competing operation succeeds"
+        );
+        if first == ("start", true) || second == ("start", true) {
+            release.send(()).unwrap();
+        }
+    });
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn recovery_cancel_attributes_a_previously_settled_turn_to_the_user() {
+    let root =
+        std::env::temp_dir().join(format!("waku-recovery-cancel-settled-{}", Uuid::new_v4()));
+    let (backend, session_id) = surface_test_backend(&root);
+    let (turn_id, history, revision) = {
+        let mut state = backend.task_state.lock();
+        let task = state.session_mut(session_id).unwrap();
+        backend.task_store.hydrate(task).unwrap();
+        task.begin_turn("in progress");
+        task.interrupt_active_turn(crate::model::TurnInterruption::Daemon);
+        task.status = crate::model::SessionStatus::Idle;
+        let identity = (
+            task.turns.last().unwrap().id,
+            task.history_generation,
+            task.metadata_revision,
+        );
+        state.mark_session_dirty(session_id);
+        backend.task_store.save(&mut state).unwrap();
+        identity
+    };
+    let runtime = Uuid::new_v4();
+    let capture = Arc::new(CaptureDriver::default());
+    backend.sessions.lock().insert(
+        session_id,
+        runtime_generation_entry(runtime, capture.clone(), &root),
+    );
+    let response = backend
+        .handle(
+            Request {
+                request_id: Uuid::new_v4(),
+                session_id,
+                runtime_id: runtime,
+                command: Command::CancelRecoveryTurn {
+                    turn_id,
+                    history_generation: history,
+                    metadata_revision: revision,
+                },
+            },
+            EventSink::detached(),
+            None,
+        )
+        .unwrap();
+    assert!(matches!(response, ResponsePayload::Ack));
+    assert_eq!(*capture.cancels.lock(), 1);
+    assert_eq!(
+        backend.task_state.lock().sessions[0]
+            .turns
+            .last()
+            .unwrap()
+            .interruption,
+        Some(crate::model::TurnInterruption::You)
+    );
+    let _ = std::fs::remove_dir_all(root);
+}

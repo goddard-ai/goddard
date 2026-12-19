@@ -8,6 +8,7 @@ import { commandPresentation, resolveAnnotatedCommand } from './command-submissi
 import { sendRemotePrompt } from './send-prompt'
 import { remoteQueueJournal } from './remote-queue-journal'
 import { stopTaskRecovery } from './recovery-stop'
+import { stopRecoveringTask } from './stop-recovering-task'
 
 const stores = new WeakMap<object, ReturnType<typeof createComposerDraftStore>>()
 
@@ -44,6 +45,7 @@ export function remoteComposerActions(
       const stoppingRecovery = stopTaskRecovery(active(), task.id)
       const attached = await active().request({ type: 'attachSession' }, task.id)
       if (attached.type === 'sessionRuntime' && !attached.runtimeId && stoppingRecovery) {
+        await stopRecoveringTask(active(), task.id, current)
         if (current()) refresh()
         return
       }

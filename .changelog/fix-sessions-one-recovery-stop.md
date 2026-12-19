@@ -1,0 +1,1 @@
+- In the One desktop preview, Stop during task recovery is confirmed against the interrupted turn before it reports success.

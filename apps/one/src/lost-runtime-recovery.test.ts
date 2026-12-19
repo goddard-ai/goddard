@@ -47,6 +47,7 @@ function setup() {
   let finishAttach!: (response: unknown) => void
   const client = {
     connected: true,
+    subscribeConnectionState: () => () => {},
     async request(command: any, sessionId?: string, runtimeId?: string) {
       calls.push({ command, sessionId, runtimeId })
       switch (command.type) {
@@ -72,6 +73,12 @@ function setup() {
           if (state.failSettle) throw new Error('changed')
           state.session = settled
           return { type: 'session', session: settled }
+        case 'stopLostTurn':
+          state.session = {
+            ...settled,
+            turns: [{ ...settled.turns[0]!, interruption: 'you' }],
+          }
+          return { type: 'session', session: state.session }
         case 'loadTaskState':
           return catalog(state.session)
         case 'getSettings':
@@ -243,10 +250,7 @@ test('remote composer Stop fences ordinary recovery before a runtime attaches', 
   f.finish({ type: 'sessionRuntime', runtimeId: null })
   await tick()
   expect(refreshes).toBe(1)
-  expect(
-    f.calls.find((call) => call.command.type === 'settleLostTurn').command
-      .resumePlanned,
-  ).toBeUndefined()
+  expect(f.calls.some((call) => call.command.type === 'stopLostTurn')).toBe(true)
   expect(
     f.calls.some((call) => call.command.type === 'resumeLostTurnPrompt'),
   ).toBe(false)

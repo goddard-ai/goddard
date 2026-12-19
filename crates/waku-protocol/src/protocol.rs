@@ -241,6 +241,18 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "crate::model::is_false")]
         resume_planned: bool,
     },
+    /// Record a user's Stop for an orphaned turn before a new runtime can start.
+    StopLostTurn {
+        turn_id: Uuid,
+        history_generation: u64,
+        metadata_revision: u64,
+    },
+    /// Cancel an attached runtime only while the observed turn still matches.
+    CancelRecoveryTurn {
+        turn_id: Uuid,
+        history_generation: u64,
+        metadata_revision: u64,
+    },
     /// A hidden continuation admitted only against the recovered task state.
     ResumeLostTurnPrompt {
         configuration: PromptConfiguration,

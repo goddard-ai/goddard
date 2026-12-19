@@ -592,3 +592,28 @@ fn stop_and_final_prompt_enqueue_have_one_order() {
     );
     assert!(received.try_recv().is_err());
 }
+
+#[test]
+fn checked_recovery_cancel_does_not_preempt_before_turn_validation() {
+    let fixture = Fixture::new();
+    fixture.send(Command::Rollback { turns: 1 });
+    fixture
+        .started
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap();
+    let checked = fixture.send(Command::CancelRecoveryTurn {
+        turn_id: Uuid::new_v4(),
+        history_generation: 0,
+        metadata_revision: 0,
+    });
+    assert!(
+        fixture
+            .signals
+            .recv_timeout(Duration::from_millis(250))
+            .is_err()
+    );
+    fixture.release.send(()).unwrap();
+    let replies = fixture.replies(2);
+    assert!(matches!(replies[&checked], ResponseOutcome::Ok { .. }));
+    assert!(fixture.signals.try_recv().is_err());
+}

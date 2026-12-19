@@ -2,6 +2,99 @@ use super::*;
 use waku_base::request_timing::phase;
 
 impl WakuBackend {
+    fn stop_lost_turn(
+        &self,
+        session_id: Uuid,
+        turn_id: Uuid,
+        history_generation: u64,
+        metadata_revision: u64,
+    ) -> anyhow::Result<ResponsePayload> {
+        let lifecycle = self.runtime_lifecycles.session(session_id);
+        let _owner = lifecycle.lock();
+        anyhow::ensure!(
+            !self.sessions.lock().contains_key(&session_id),
+            "the task has a runtime"
+        );
+        anyhow::ensure!(
+            !self
+                .runtime_lifecycles
+                .starting_tasks
+                .lock()
+                .contains(&session_id),
+            "the task runtime is starting"
+        );
+        let mut state = self.task_state.lock();
+        anyhow::ensure!(
+            !self
+                .runtime_lifecycles
+                .rewinding
+                .lock()
+                .contains(&session_id)
+                && !self
+                    .runtime_lifecycles
+                    .prompt_drains
+                    .lock()
+                    .contains_key(&session_id),
+            "the task is changing"
+        );
+        let session = state
+            .session_mut(session_id)
+            .ok_or_else(|| anyhow!("task {session_id} is unavailable"))?;
+        self.task_store.hydrate(session)?;
+        anyhow::ensure!(
+            session.archived_at.is_none()
+                && session.history_generation == history_generation
+                && session.metadata_revision == metadata_revision
+                && session.turns.last().is_some_and(|turn| {
+                    turn.id == turn_id
+                        && ((turn.status == crate::model::TurnStatus::Running
+                            && session.status.is_busy())
+                            || (turn.status == crate::model::TurnStatus::Interrupted
+                                && !session.status.is_busy()
+                                && matches!(
+                                    turn.interruption,
+                                    Some(
+                                        crate::model::TurnInterruption::Daemon
+                                            | crate::model::TurnInterruption::You
+                                    )
+                                )))
+                }),
+            "the task changed before Stop"
+        );
+        let previous = session.clone();
+        if session
+            .interrupt_active_turn(crate::model::TurnInterruption::You)
+            .is_none()
+        {
+            if let Some(turn) = session.turns.last_mut() {
+                turn.interruption = Some(crate::model::TurnInterruption::You);
+            }
+        }
+        session.status = crate::model::SessionStatus::Idle;
+        for message in &mut session.messages {
+            message.streaming = false;
+        }
+        for block in &mut session.transcript_blocks {
+            for activity in &mut block.activities {
+                activity.complete = true;
+            }
+        }
+        session.updated_at = crate::model::unix_time();
+        let stopped = session.clone();
+        state.mark_session_dirty(session_id);
+        if let Err(error) = self.task_store.save(&mut state) {
+            if let Some(session) = state.session_mut(session_id) {
+                *session = previous;
+            }
+            return Err(error.into());
+        }
+        drop(state);
+        self.agent.note_user_stop(session_id);
+        Ok(ResponsePayload::Session {
+            session: Some(stopped),
+        })
+    }
+
     fn settle_lost_turn(
         &self,
         session_id: Uuid,
@@ -299,6 +392,10 @@ impl Backend for WakuBackend {
     fn reserve_runtime_start_if_absent(&self, session_id: Uuid) -> anyhow::Result<Box<dyn Send>> {
         let lifecycle = self.runtime_lifecycles.session(session_id);
         let _owner = lifecycle.lock();
+        anyhow::ensure!(
+            !self.agent.user_stopped(session_id),
+            "the task was stopped by the user"
+        );
         anyhow::ensure!(
             !self.sessions.lock().contains_key(&session_id),
             "task already has a runtime"
@@ -649,8 +746,23 @@ impl Backend for WakuBackend {
             command,
         } = request;
         let recovery_prompt = matches!(&command, Command::ResumeLostTurnPrompt { .. });
+        let recovery_cancel = match &command {
+            Command::CancelRecoveryTurn {
+                turn_id,
+                history_generation,
+                metadata_revision,
+            } => {
+                Some((*turn_id, *history_generation, *metadata_revision))
+            }
+            _ => None,
+        };
+        anyhow::ensure!(
+            recovery_cancel.is_none() || agent.is_none(),
+            "task Stop requires user authority"
+        );
         let (command, prompt_configuration, prompt_presentation, rewind_prompt_guard) =
             match command {
+                Command::CancelRecoveryTurn { .. } => (Command::Cancel, None, None, None),
                 Command::PromptWithConfiguration {
                     configuration,
                     prompt,
@@ -2444,6 +2556,14 @@ impl Backend for WakuBackend {
                 })
             }
             Command::CheckLostTurnRecovery => Ok(ResponsePayload::Ack),
+            Command::StopLostTurn {
+                turn_id,
+                history_generation,
+                metadata_revision,
+            } => {
+                anyhow::ensure!(agent.is_none(), "task Stop requires user authority");
+                self.stop_lost_turn(session_id, turn_id, history_generation, metadata_revision)
+            }
             Command::SettleLostTurn {
                 turn_id,
                 history_generation,
@@ -3756,6 +3876,26 @@ impl Backend for WakuBackend {
                 // automations) out until the user trusts the transfer.
                 let lifecycle = self.runtime_lifecycles.session(session_id);
                 let _cancel_owner = matches!(command, Command::Cancel).then(|| lifecycle.lock());
+                if let Some((turn_id, history_generation, metadata_revision)) = recovery_cancel {
+                    let mut state = self.task_state.lock();
+                    let task = state
+                        .session_mut(session_id)
+                        .ok_or_else(|| anyhow!("the task is unavailable"))?;
+                    self.task_store.hydrate(task)?;
+                    anyhow::ensure!(
+                        task.archived_at.is_none()
+                            && task.history_generation == history_generation
+                            && task.metadata_revision == metadata_revision
+                            && task.turns.last().is_some_and(|turn| {
+                                turn.id == turn_id
+                                    && (turn.status == crate::model::TurnStatus::Running
+                                        || (turn.status == crate::model::TurnStatus::Interrupted
+                                            && turn.interruption
+                                                == Some(crate::model::TurnInterruption::Daemon)))
+                            }),
+                        "the task changed before Stop"
+                    );
+                }
                 if matches!(command, Command::Cancel) && cancellation.signalled_operation_settled()
                 {
                     // This Stop already signalled and reconciled its exact
@@ -3896,7 +4036,28 @@ impl Backend for WakuBackend {
                         &self.task_store,
                         session_id,
                         &cancelled,
-                    );
+                    )
+                    .and_then(|()| {
+                        let Some((turn_id, _, _)) = recovery_cancel else {
+                            return Ok(());
+                        };
+                        let mut state = self.task_state.lock();
+                        let Some(task) = state.session_mut(session_id) else {
+                            return Ok(());
+                        };
+                        let Some(turn) = task.turns.last_mut().filter(|turn| {
+                            turn.id == turn_id
+                                && turn.status == crate::model::TurnStatus::Interrupted
+                                && turn.interruption
+                                    == Some(crate::model::TurnInterruption::Daemon)
+                        }) else {
+                            return Ok(());
+                        };
+                        turn.interruption = Some(crate::model::TurnInterruption::You);
+                        state.mark_session_dirty(session_id);
+                        self.task_store.save(&mut state)?;
+                        Ok(())
+                    });
                     events.send(event_to_wire(cancelled)?)?;
                     recorded?;
                     return Ok(ResponsePayload::Ack);
