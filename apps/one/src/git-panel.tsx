@@ -2,6 +2,7 @@ import type { AgentSession, WakuClient } from '@waku/client'
 import { AlertDialog, ContextMenu, TextArea } from 'one/ui'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import styles from './git-panel.style'
+import { matchesCommitScope } from './git-commit-scope'
 import { GitHistory } from './git-history'
 import { GitBranchPicker } from './git-branch-picker'
 import { GitLanding } from './git-landing'
@@ -49,15 +50,15 @@ export function GitPanel({
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
-  const revealScope = useRef({ client, cwd, daemon })
-  revealScope.current = { client, cwd, daemon }
+  const panelScope = useRef({ client, cwd, daemon })
+  panelScope.current = { client, cwd, daemon }
   async function revealFile(path: string) {
     setActionError(null)
     const current = () =>
       mounted.current &&
-      revealScope.current.client === client &&
-      revealScope.current.cwd === cwd &&
-      revealScope.current.daemon === 'local'
+      panelScope.current.client === client &&
+      panelScope.current.cwd === cwd &&
+      panelScope.current.daemon === 'local'
     try {
       const absolute = await gitRevealPath(client, cwd, path)
       if (current()) revealWorkspacePath(absolute)
@@ -103,7 +104,7 @@ export function GitPanel({
     }
   })
   const [message, setMessage] = useState(() => (commitIntent ? commitIntent.message : ''))
-  const [confirmAll, setConfirmAll] = useState(false)
+  const [confirmAll, setConfirmAll] = useState<GitSnapshot>(null)
   const [discardTarget, setDiscardTarget] = useState<GitDiscardTarget | null>(null)
   const [files, setFiles] = useState<{ root: string; target: GitFileTarget } | null>(null)
   const revealRequest = useRef(0)
@@ -112,8 +113,8 @@ export function GitPanel({
     const current = () =>
       mounted.current &&
       request === revealRequest.current &&
-      revealScope.current.client === client &&
-      revealScope.current.cwd === cwd
+      panelScope.current.client === client &&
+      panelScope.current.cwd === cwd
     setActionError(null)
     try {
       const root = await gitRoot(client, cwd)
@@ -346,19 +347,31 @@ export function GitPanel({
       !mounted.current
     )
       return
-    if (
-      includeUnstaged
-        ? snapshot.staged.length || !snapshot.unstaged.length
-        : !snapshot.staged.length
-    )
-      return
-    setConfirmAll(false)
+    const reviewed = includeUnstaged ? confirmAll : snapshot
+    if (!reviewed) return
+    setConfirmAll(null)
     busy.current = true
     setPending(true)
     setActionError(null)
     let attempted = false
     try {
       const headBefore = await readCommitHead(client, cwd)
+      const status = await client.request({
+        type: 'workspace',
+        operation: { type: 'inspectGitPanel', cwd, base },
+      })
+      if (
+        status.type !== 'workspace' ||
+        status.result.type !== 'gitPanel' ||
+        !matchesCommitScope(reviewed, status.result.snapshot, includeUnstaged)
+      ) {
+        setRevision((value) => value + 1)
+        throw new Error(
+          'Could not confirm the same branch and changes. Review them before committing.',
+        )
+      }
+      if (panelScope.current.client !== client || !client.connected)
+        throw new Error('The daemon connection changed. Review the changes before committing.')
       if (!mounted.current) return
       if (incognito.current !== Boolean(task.incognito))
         throw new Error('Task privacy changed. Review the commit and try again.')
@@ -403,7 +416,11 @@ export function GitPanel({
   }
 
   async function commitWithMessage(includeUnstaged: boolean) {
-    setConfirmAll(false)
+    setConfirmAll(null)
+    if (includeUnstaged && (!confirmAll || !matchesCommitScope(confirmAll, snapshot, true))) {
+      setActionError('The branch or file list changed. Review them before committing.')
+      return
+    }
     const commitMessage = message.trim() || (await generateMessage())
     if (commitMessage && mounted.current) await commit(includeUnstaged, commitMessage)
   }
@@ -412,7 +429,7 @@ export function GitPanel({
     if (pending || landingBusy || loading || uncertain || syncState || confirmAll || !snapshot)
       return
     if (snapshot.staged.length) void commitWithMessage(false)
-    else if (snapshot.unstaged.length) setConfirmAll(true)
+    else if (snapshot.unstaged.length) setConfirmAll(snapshot)
   }
 
   useEffect(() => {
@@ -980,7 +997,7 @@ export function GitPanel({
               role="dialog"
               aria-label="Commit all changes"
               onKeyDown={(event) => {
-                if (event.key === 'Escape') setConfirmAll(false)
+                if (event.key === 'Escape') setConfirmAll(null)
               }}
             >
               <p>Nothing is staged. Commit all changes, including untracked files?</p>
@@ -991,7 +1008,7 @@ export function GitPanel({
               >
                 Commit all changes
               </button>
-              <button type="button" onClick={() => setConfirmAll(false)}>
+              <button type="button" onClick={() => setConfirmAll(null)}>
                 Cancel
               </button>
             </div>
