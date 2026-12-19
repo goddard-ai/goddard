@@ -12,16 +12,47 @@ type Preferences = {
 export function createAttentionNavigation() {
   const visited = new Set<string>()
   let lastPress = 0
+  const parked = new Set<string>()
+  let landing: string | null = null
+  let current: string | null = null
+  let reply = 0
+  let busy = false
+  let preserveUnread = false
+
+  // Capture arrival before the delayed read receipt clears the sidebar dot.
+  function observe(task: AgentSession | null, unread: boolean) {
+    const id = task?.id ?? null
+    const latest = task?.last_reply_at ?? 0
+    const running = !!task && !['idle', 'failed'].includes(task.status)
+    if (current !== id) {
+      if (id !== landing || !id) parked.clear()
+      landing = null
+      current = id
+      preserveUnread = unread
+    } else if (latest > reply || (busy && !running)) {
+      preserveUnread = true
+      if (id) visited.delete(id)
+    }
+    reply = latest
+    busy = running
+  }
+
+  function reset() {
+    visited.clear()
+    parked.clear()
+    landing = null
+  }
+
   function next(
     tasks: readonly AgentSession[],
     projects: readonly Project[],
     watermarks: Readonly<Record<string, number>>,
     selected: string | null,
     preferences: Preferences,
-    preview = false,
+    mode: 'next' | 'preview' | 'park' = 'next',
   ): string | null {
     const now = Date.now()
-    if (!preview) {
+    if (mode === 'next') {
       if (now - lastPress >= 600_000) visited.clear()
       lastPress = now
       if (selected) visited.add(selected)
@@ -78,7 +109,14 @@ export function createAttentionNavigation() {
       }
       return null
     }
-    if (preview) return find(new Set())
+    if (mode === 'preview') return find(new Set())
+    if (mode === 'park') {
+      if (selected) parked.add(selected)
+      landing = find(parked)
+      return landing
+    }
+    parked.clear()
+    landing = null
     let target = find(visited)
     if (!target && visited.size) {
       visited.clear()
@@ -87,5 +125,11 @@ export function createAttentionNavigation() {
     if (target) visited.add(target)
     return target
   }
-  return { next, reset: () => visited.clear(), forget: (id: string) => visited.delete(id) }
+  return {
+    next,
+    observe,
+    reset,
+    shouldMarkOnDeparture: (id: string) => id === current && !busy && preserveUnread,
+    forget: (id: string) => visited.delete(id),
+  }
 }

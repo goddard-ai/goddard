@@ -69,6 +69,7 @@ import { createMacDaemonHost } from './managed-daemon-host.macos'
 import { readMacDaemonSettings } from './managed-daemon-settings.macos'
 import { readMacDesktopPreferences } from './composer-preferences.macos'
 import { createTaskNotifications } from './task-notifications.macos'
+import { UnreadToast } from './unread-toast'
 import { createAttentionNavigation } from './attention-navigation'
 import { ModelOptions } from './model-options'
 import { TranscriptView } from './transcript-view'
@@ -406,6 +407,7 @@ export default function Home() {
   >({})
   const [sidebarNow, setSidebarNow] = useState(() => Date.now())
   const attentionNavigation = useMemo(createAttentionNavigation, [])
+  const [unreadToast, setUnreadToast] = useState(0)
   const notificationPreferences = useRef(desktopPreferences)
   notificationPreferences.current = desktopPreferences
   const taskNotifications = useMemo(
@@ -1265,6 +1267,17 @@ export default function Home() {
     draftTask?.id === selectedTaskId
       ? draftTask
       : taskState?.sessions.find((task) => task.id === selectedTaskId)
+  const viewedTask =
+    !selectedTerminalId && !draftTask && selectedTask && sidebarTaskVisible(selectedTask)
+      ? selectedTask
+      : null
+  useEffect(() => {
+    attentionNavigation.observe(
+      viewedTask,
+      !!viewedTask && hasUnseenReply(viewedTask, unseen$.watermarks),
+    )
+  }, [attentionNavigation, viewedTask?.id, viewedTask?.status, viewedTask?.last_reply_at, unseen$])
+
   const gitCwd =
     selectedTask?.workspace?.kind === 'worktree'
       ? selectedTask.workspace.adoptedBy
@@ -1909,7 +1922,7 @@ export default function Home() {
     else void startProjectless(true)
   }
 
-  function attentionTarget(preview: boolean) {
+  function attentionTarget(mode: 'preview' | 'next' | 'park') {
     const tasks = [
       ...(collapsedGroups.has('pinned') ? [] : pinnedTasks),
       ...(sidebarGrouping === 'date'
@@ -1931,12 +1944,21 @@ export default function Home() {
       unseen.watermarks,
       selectedTaskId,
       desktopPreferences,
-      preview,
+      mode,
     )
   }
 
-  function goToNextUnread() {
-    const target = attentionTarget(false)
+  function markViewedUnread() {
+    if (!viewedTask) return
+    attentionNavigation.forget(viewedTask.id)
+    unseen$.markUnread(viewedTask)
+    setUnreadToast((value) => value + 1)
+  }
+
+  function goToNextUnread(park = false) {
+    if (park && viewedTask && attentionNavigation.shouldMarkOnDeparture(viewedTask.id))
+      markViewedUnread()
+    const target = attentionTarget(park ? 'park' : 'next')
     if (!target) return newTaskFromSelection()
     navigationVersion.current++
     setSelectedTaskId(target)
@@ -1949,8 +1971,6 @@ export default function Home() {
         event.defaultPrevented ||
         !event.metaKey ||
         event.ctrlKey ||
-        event.altKey ||
-        event.shiftKey ||
         event.isComposing ||
         phase !== 'connected' ||
         !connectedClient ||
@@ -1961,11 +1981,19 @@ export default function Home() {
       )
         return
       const key = event.key.toLowerCase()
-      if (key === 'd') {
-        event.preventDefault()
-        goToNextUnread()
+      if (event.altKey) {
+        if (!event.shiftKey && (key === 'u' || event.code === 'KeyU') && viewedTask) {
+          event.preventDefault()
+          markViewedUnread()
+        }
         return
       }
+      if (key === 'd') {
+        event.preventDefault()
+        goToNextUnread(event.shiftKey)
+        return
+      }
+      if (event.shiftKey) return
       if (key === 'l' && selectedTask) {
         event.preventDefault()
         setComposerFocus((current) => ({
@@ -3623,6 +3651,9 @@ export default function Home() {
           }}
         />
       )}
+      {unreadToast > 0 && (
+        <UnreadToast key={unreadToast} onDismiss={() => setUnreadToast(0)} />
+      )}
       {commandPaletteOpen && (
         <CommandPalette
           terminalActions={
@@ -3662,7 +3693,9 @@ export default function Home() {
             void openPaletteTask(id, messageId)
           }}
           onFocusProject={setFocusedProjectId}
-          onNextUnread={connectedClient && attentionTarget(true) ? goToNextUnread : undefined}
+          onNextUnread={
+            connectedClient && attentionTarget('preview') ? goToNextUnread : undefined
+          }
           onMarkAllRead={
             connectedClient && taskState?.sessions.some((task) => hasUnseenReply(task, unseen.watermarks))
               ? () => {

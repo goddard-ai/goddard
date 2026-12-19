@@ -1,0 +1,42 @@
+import { css } from '../styled-system/css/index.mjs'
+
+export default {
+  layer: css({
+    position: 'absolute',
+    top: '56px',
+    left: '0',
+    width: '100%',
+    paddingInline: '20px',
+    display: 'flex',
+    justifyContent: 'center',
+    pointerEvents: 'none',
+    zIndex: 20,
+  }),
+  toast: css({
+    pointerEvents: 'auto',
+    display: 'flex',
+    alignItems: 'center',
+    gap: '8px',
+    maxWidth: '560px',
+    padding: '7px 10px',
+    border: '1px solid var(--hairline)',
+    borderRadius: '12px',
+    background: 'var(--raised)',
+    boxShadow: '0 10px 15px rgba(0,0,0,0.1)',
+    fontSize: 'calc(12.5px * var(--ui-font-scale, 1))',
+    lineHeight: '16px',
+    color: 'var(--text)',
+  }),
+  check: css({ color: 'var(--diff-add)' }),
+  dismiss: css({
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    width: '26px',
+    height: '26px',
+    borderRadius: '8px',
+    color: 'var(--text-tertiary)',
+    _hover: { background: 'var(--selected)' },
+    _focusVisible: { outline: '2px solid var(--accent)' },
+  }),
+}
