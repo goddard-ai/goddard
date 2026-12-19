@@ -11,6 +11,7 @@
   --text-tertiary: #858585;
   --text-ghost: #a4a4a4;
   --accent: #369bdc;
+  --sidebar-accent-rgb: 54, 155, 220;
   --hairline: rgba(28, 31, 35, 0.1);
   --selected: rgba(28, 31, 35, 0.06);
   --raised: #ececec;
@@ -33,6 +34,7 @@
     --text-tertiary: #7d7d7d;
     --text-ghost: #575757;
     --accent: #e2795b;
+    --sidebar-accent-rgb: 226, 121, 91;
     --hairline: rgba(220, 220, 220, 0.12);
     --selected: rgba(220, 220, 220, 0.07);
     --raised: #232323;
@@ -56,6 +58,7 @@
   --text-tertiary: #7d7d7d;
   --text-ghost: #575757;
   --accent: #e2795b;
+  --sidebar-accent-rgb: 226, 121, 91;
   --hairline: rgba(220, 220, 220, 0.12);
   --selected: rgba(220, 220, 220, 0.07);
   --raised: #232323;
@@ -192,6 +195,18 @@ pre {
   to {
     transform: rotate(360deg);
   }
+}
+
+.task-row[aria-pressed='true'] {
+  background: rgba(var(--sidebar-accent-rgb), 0.14);
+}
+
+.task-row[aria-pressed='true']:hover {
+  background: rgba(var(--sidebar-accent-rgb), 0.2);
+}
+
+.task-row[aria-pressed='true']:active {
+  background: rgba(var(--sidebar-accent-rgb), 0.26);
 }
 
 .task-row:focus-visible,

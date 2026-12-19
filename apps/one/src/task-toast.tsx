@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import styles from './unread-toast.style'
+import styles from './task-toast.style'
 
-export function UnreadToast({ onDismiss }: { onDismiss: () => void }) {
+export function TaskToast({ message, onDismiss }: { message: string; onDismiss: () => void }) {
   const remaining = useRef(5000)
   const dismiss = useRef(onDismiss)
   dismiss.current = onDismiss
@@ -37,7 +37,7 @@ export function UnreadToast({ onDismiss }: { onDismiss: () => void }) {
         >
           <path d="M20 6 9 17l-5-5" />
         </svg>
-        <span role="status">Task marked as unread.</span>
+        <span role="status">{message}</span>
         <button
           type="button"
           aria-label="Dismiss notification"

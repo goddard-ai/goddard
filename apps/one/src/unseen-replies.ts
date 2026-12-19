@@ -9,6 +9,7 @@ type State = {
   seed(sessions: readonly AgentSession[]): void
   markAllSeen(sessions: readonly AgentSession[]): void
   markSeen(session: AgentSession): void
+  markManyUnread(sessions: readonly AgentSession[]): void
   markUnread(session: AgentSession): void
 }
 
@@ -37,6 +38,7 @@ export function createUnseenReplies() {
     seed,
     markAllSeen,
     markSeen,
+    markManyUnread,
     markUnread,
   })
   function persist() {
@@ -90,9 +92,14 @@ export function createUnseenReplies() {
     persist()
   }
   function markUnread(session: AgentSession) {
-    if (!address) return
-    state$.watermarks[session.id] = -1
-    state$.manualVersions[session.id] = (state$.manualVersions[session.id] ?? 0) + 1
+    markManyUnread([session])
+  }
+  function markManyUnread(sessions: readonly AgentSession[]) {
+    if (!address || !sessions.length) return
+    for (const session of sessions) {
+      state$.watermarks[session.id] = -1
+      state$.manualVersions[session.id] = (state$.manualVersions[session.id] ?? 0) + 1
+    }
     all[address] = { ...state$.watermarks }
     persist()
   }

@@ -69,7 +69,13 @@ import { createMacDaemonHost } from './managed-daemon-host.macos'
 import { readMacDaemonSettings } from './managed-daemon-settings.macos'
 import { readMacDesktopPreferences } from './composer-preferences.macos'
 import { createTaskNotifications } from './task-notifications.macos'
-import { UnreadToast } from './unread-toast'
+import {
+  applySidebarPins,
+  emptySelection,
+  selectSidebarRow,
+  selectedSidebarTasks,
+} from './sidebar-selection'
+import { TaskToast } from './task-toast'
 import { createAttentionNavigation } from './attention-navigation'
 import { ModelOptions } from './model-options'
 import { TranscriptView } from './transcript-view'
@@ -116,6 +122,11 @@ async function readTaskState(client: WakuClient): Promise<TaskState> {
 function TaskRow({
   task,
   selected,
+  batchSelected,
+  targetCount,
+  allPinned,
+  onBatchSelect,
+  onShiftPin,
   unread,
   onSelect,
   onRename,
@@ -130,6 +141,11 @@ function TaskRow({
 }: {
   task: AgentSession
   selected: boolean
+  batchSelected: boolean
+  targetCount: number
+  allPinned: boolean
+  onBatchSelect: (range: boolean) => void
+  onShiftPin: () => void
   unread: boolean
   onSelect: () => void
   onRename: (title: string) => Promise<void>
@@ -217,14 +233,20 @@ function TaskRow({
           type="button"
           className={`task-row ${styles.taskRow}`}
           data-testid="task-row"
+          aria-pressed={batchSelected}
           aria-current={selected ? 'true' : undefined}
           aria-label={status ? `${title}, ${status}` : title}
           onClick={(event) => {
+            if (event.metaKey) return onBatchSelect(event.shiftKey)
+            if (event.shiftKey) return onShiftPin()
             onSelect()
             if (event.detail === 2) beginRename()
           }}
           onKeyDown={(event) => {
-            if (event.key === 'F2') {
+            if (event.metaKey && (event.key === 'Enter' || event.key === ' ')) {
+              event.preventDefault()
+              onBatchSelect(event.shiftKey)
+            } else if (event.key === 'F2') {
               event.preventDefault()
               beginRename()
             }
@@ -285,7 +307,7 @@ function TaskRow({
             aria-hidden="true"
           >
             <path d="M12 17v5" />
-            {task.pinned_at != null ? (
+            {allPinned ? (
               <>
                 <path d="M15 9.34V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H7.89" />
                 <path d="m2 2 20 20" />
@@ -295,7 +317,8 @@ function TaskRow({
               <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" />
             )}
           </svg>
-          {task.pinned_at != null ? 'Unpin' : 'Pin'}
+          {allPinned ? 'Unpin' : 'Pin'}
+          {targetCount > 1 ? ` ${targetCount} tasks` : ''}
         </ContextMenu.Item>
         {dormant && (
           <ContextMenu.Item
@@ -337,7 +360,7 @@ function TaskRow({
             <path d="M10.73 5.08A9.72 9.72 0 0 1 12 5c4.08 0 7.77 2.61 9.5 7a11.2 11.2 0 0 1-1.8 3.06" />
             <path d="M14.12 14.12a3 3 0 1 1-4.24-4.24" />
           </svg>
-          Mark as unread
+          {targetCount > 1 ? `Mark ${targetCount} tasks as unread` : 'Mark as unread'}
         </ContextMenu.Item>
         <ContextMenu.Item className={styles.taskMenuItem} onClick={onCopyDirectory}>
           <svg
@@ -407,7 +430,8 @@ export default function Home() {
   >({})
   const [sidebarNow, setSidebarNow] = useState(() => Date.now())
   const attentionNavigation = useMemo(createAttentionNavigation, [])
-  const [unreadToast, setUnreadToast] = useState(0)
+  const [taskToast, setTaskToast] = useState({ message: '', version: 0 })
+  const [batch, setBatch] = useState(emptySelection)
   const notificationPreferences = useRef(desktopPreferences)
   notificationPreferences.current = desktopPreferences
   const taskNotifications = useMemo(
@@ -1184,7 +1208,7 @@ export default function Home() {
     desktopPreferences.dormantAfterDays,
   ])
 
-  useEffect(() => {
+  function visibleSidebarIds() {
     const visibleIds =
       sidebarGrouping === 'date'
         ? [
@@ -1219,6 +1243,43 @@ export default function Home() {
       visibleIds.push(...projectlessDrafts.map((draft) => draft.id))
       visibleIds.push(...projectlessGroup.tasks.map((task) => task.id))
     }
+    return visibleIds
+  }
+
+  const batchTasks = batch.ids.size
+    ? selectedSidebarTasks(batch.ids, visibleSidebarIds(), taskState?.sessions ?? [])
+    : []
+  const batchPinned = batchTasks.every((task) => task.pinned_at != null)
+  const batchPending = batchTasks.some((task) => pendingPins.has(task.id))
+
+  useEffect(() => {
+    if (!batch.ids.size) return
+    const clear = (event: Event) => {
+      if ((event.target as Element | null)?.closest?.('[role="menu"]')) return
+      if (event.type === 'keydown') {
+        const key = event as KeyboardEvent
+        if (key.key !== 'Escape' || key.metaKey || key.shiftKey || key.altKey || key.ctrlKey) return
+        event.preventDefault()
+        event.stopPropagation()
+      } else {
+        const click = event as PointerEvent
+        if (click.button === 2) {
+          const row = (click.target as Element | null)?.closest?.('[data-testid="task-row"]')
+          if (!row || row.getAttribute('aria-pressed') === 'true') return
+        } else if (click.button !== 0 || click.metaKey) return
+      }
+      setBatch(emptySelection)
+    }
+    document.addEventListener('pointerdown', clear, true)
+    document.addEventListener('keydown', clear, true)
+    return () => {
+      document.removeEventListener('pointerdown', clear, true)
+      document.removeEventListener('keydown', clear, true)
+    }
+  }, [batch.ids.size])
+
+  useEffect(() => {
+    const visibleIds = visibleSidebarIds()
     const onKeyDown = (raw: Event) => {
       const event = raw as unknown as KeyboardEvent
       if (
@@ -1531,7 +1592,7 @@ export default function Home() {
     refreshWorkspace.current?.()
   }
 
-  async function toggleTaskPin(task: AgentSession) {
+  async function toggleTaskPin(task: AgentSession, refresh = true) {
     const client = connectedClientRef.current
     if (!client?.connected || pinRequests.current.has(task.id)) return
     pinRequests.current.add(task.id)
@@ -1567,7 +1628,8 @@ export default function Home() {
             ? response.result.reason
             : 'Could not update the task pin.',
         )
-      if (connectedClientRef.current === client) refreshWorkspace.current?.()
+      if (refresh && connectedClientRef.current === client) refreshWorkspace.current?.()
+      return true
     } catch (cause) {
       if (connectedClientRef.current === client) {
         setWorkspaceError(cause instanceof Error ? cause.message : 'Could not update the task pin.')
@@ -1948,16 +2010,35 @@ export default function Home() {
     )
   }
 
-  function markViewedUnread() {
-    if (!viewedTask) return
-    attentionNavigation.forget(viewedTask.id)
-    unseen$.markUnread(viewedTask)
-    setUnreadToast((value) => value + 1)
+  function markUnread(tasks: readonly AgentSession[], notify = true) {
+    if (!tasks.length) return
+    for (const task of tasks) attentionNavigation.forget(task.id)
+    unseen$.markManyUnread(tasks)
+    if (notify) showTaskToast(tasks.length, 'marked as unread')
+  }
+
+  function showTaskToast(count: number, action: string) {
+    const message = count === 1 ? `Task ${action}.` : `${count} tasks ${action}.`
+    setTaskToast(({ version }) => ({ message, version: version + 1 }))
+  }
+
+  async function toggleBatchPins(tasks: readonly AgentSession[], notify = false) {
+    const client = connectedClientRef.current
+    if (!client?.connected || tasks.some((task) => pinRequests.current.has(task.id))) return
+    const { pin, changed } = await applySidebarPins(tasks, async (task) => {
+      if (client !== connectedClientRef.current || !client.connected) return
+      return toggleTaskPin(task, false)
+    })
+    if (changed && client === connectedClientRef.current) {
+      refreshWorkspace.current?.()
+      if (notify) showTaskToast(changed, pin ? 'pinned' : 'unpinned')
+    }
   }
 
   function goToNextUnread(park = false) {
+    if (park && batchTasks.length) return
     if (park && viewedTask && attentionNavigation.shouldMarkOnDeparture(viewedTask.id))
-      markViewedUnread()
+      markUnread([viewedTask])
     const target = attentionTarget(park ? 'park' : 'next')
     if (!target) return newTaskFromSelection()
     navigationVersion.current++
@@ -1982,9 +2063,14 @@ export default function Home() {
         return
       const key = event.key.toLowerCase()
       if (event.altKey) {
-        if (!event.shiftKey && (key === 'u' || event.code === 'KeyU') && viewedTask) {
+        const targets = batchTasks.length ? batchTasks : viewedTask ? [viewedTask] : []
+        if (event.shiftKey || !targets.length) return
+        if (key === 'u' || event.code === 'KeyU') {
           event.preventDefault()
-          markViewedUnread()
+          markUnread(targets)
+        } else if ((key === 'p' || event.code === 'KeyP') && !focusedTerminalId) {
+          event.preventDefault()
+          void toggleBatchPins(targets, true)
         }
         return
       }
@@ -2065,6 +2151,8 @@ export default function Home() {
   }
 
   function renderSidebarTask(task: AgentSession, index: number, tasks: readonly AgentSession[]) {
+    const batchSelected = batch.ids.has(task.id)
+    const targets = batchSelected ? batchTasks : [task]
     const root = task.spawn_group_root ?? task.id
     const connected = (neighbor: AgentSession | undefined) =>
       desktopPreferences.sidebarGroupRelatedTasks &&
@@ -2075,20 +2163,26 @@ export default function Home() {
         key={task.id}
         task={task}
         selected={!selectedTerminalId && selectedTaskId === task.id}
+        batchSelected={batchSelected}
+        targetCount={targets.length}
+        allPinned={batchSelected ? batchPinned : task.pinned_at != null}
+        onBatchSelect={(range) => {
+          const rows = range ? visibleSidebarIds().filter((id) => !draftTasks[id]) : undefined
+          setBatch((current) => selectSidebarRow(current, task.id, selectedTaskId, rows))
+        }}
+        onShiftPin={() => void toggleTaskPin(task)}
         unread={hasUnseenReply(task, unseen.watermarks)}
         relatedAbove={connected(tasks[index - 1])}
         relatedBelow={connected(tasks[index + 1])}
         onRename={(title) => renameTask(task, title)}
         onCopyDirectory={() => copyTaskDirectory(task)}
-        onMarkUnread={() => {
-          attentionNavigation.forget(task.id)
-          unseen$.markUnread(task)
-        }}
-        onTogglePin={() => void toggleTaskPin(task)}
-        pinPending={pendingPins.has(task.id)}
+        onMarkUnread={() => markUnread(targets, false)}
+        onTogglePin={() => void toggleBatchPins(targets)}
+        pinPending={batchSelected ? batchPending : pendingPins.has(task.id)}
         dormant={isDormant(task)}
         onRestore={() => void restoreDormantTask(task)}
         onSelect={() => {
+          setBatch(emptySelection)
           navigationVersion.current++
           setSelectedTaskId(task.id)
         }}
@@ -3651,8 +3745,12 @@ export default function Home() {
           }}
         />
       )}
-      {unreadToast > 0 && (
-        <UnreadToast key={unreadToast} onDismiss={() => setUnreadToast(0)} />
+      {taskToast.message && (
+        <TaskToast
+          key={taskToast.version}
+          message={taskToast.message}
+          onDismiss={() => setTaskToast({ message: '', version: taskToast.version })}
+        />
       )}
       {commandPaletteOpen && (
         <CommandPalette

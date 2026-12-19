@@ -85,3 +85,13 @@ test('mark all read persists once, including manually unread tasks without repli
     else Reflect.deleteProperty(globalThis, 'localStorage')
   }
 })
+
+test('batch unread cancels pending read timers for each member only', () => {
+  const state = createUnseenReplies()
+  const tasks = ['viewed', 'a', 'b'].map((id) => ({ id, last_reply_at: 2 }) as AgentSession)
+  state.setDaemon('batch')
+  state.seed(tasks)
+  state.markManyUnread(tasks.slice(1))
+  expect(tasks.map((task) => hasUnseenReply(task, state.watermarks))).toEqual([false, true, true])
+  expect(tasks.map((task) => state.manualVersions[task.id] ?? 0)).toEqual([0, 1, 1])
+})
