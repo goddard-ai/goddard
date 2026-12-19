@@ -1,3 +1,4 @@
+import type { OfflineCatalog, RemoteCatalogCache } from './remote-catalog-cache'
 import { WakuClient, type ResponsePayload } from '@waku/client'
 import { proxy, readonly } from 'onyxia/valtio'
 import type { RemoteHost } from './remote-hosts'
@@ -17,10 +18,12 @@ export type RemoteLinkFactory = (
 type View = {
   name: string
   phase: 'offline' | 'connecting' | 'connected' | 'error'
-  catalog: Catalog | null
+  catalog: Catalog | OfflineCatalog | null
   error: string | null
 }
 type Entry = {
+  saveCatalog?: RemoteCatalogCache['save']
+  verified?: boolean
   host: RemoteHost
   identity: object
   generation: number
@@ -129,6 +132,7 @@ export function createRemoteDaemons(
     entry.abort = undefined
     entry.unsubscribe?.()
     entry.unsubscribe = undefined
+    entry.verified = false
     entry.link = undefined
     entry.connecting = undefined
     entry.pending = false
@@ -144,7 +148,7 @@ export function createRemoteDaemons(
     void barrier.catch(() => {})
   }
 
-  function setHosts(hosts: readonly RemoteHost[]) {
+  function setHosts(hosts: readonly (RemoteHost & { cache?: RemoteCatalogCache })[]) {
     if (stopped) return
     const ids = new Set(hosts.map((host) => host.id))
     for (const [id, entry] of entries)
@@ -153,7 +157,7 @@ export function createRemoteDaemons(
         entries.delete(id)
         delete state$.hosts[id]
       }
-    for (const host of hosts) {
+    for (const { cache, ...host } of hosts) {
       const saved = { ...host, transport: { ...host.transport } } as RemoteHost
       const existing = entries.get(host.id)
       if (existing && JSON.stringify(existing.host.transport) === JSON.stringify(host.transport)) {
@@ -163,13 +167,20 @@ export function createRemoteDaemons(
         if (existing) fence(host.id, existing)
         entries.set(host.id, {
           host: saved,
+          saveCatalog: cache?.save,
           identity: {},
           generation: (existing?.generation ?? 0) + 1,
           refreshing: false,
           pending: false,
           failures: 0,
         })
-        state$.hosts[host.id] = { name: host.name, phase: 'offline', catalog: null, error: null }
+        let catalog: OfflineCatalog | null = null
+        if (!existing && !started && cache) {
+          try {
+            catalog = cache.load()
+          } catch {}
+        }
+        state$.hosts[host.id] = { name: host.name, phase: 'offline', catalog, error: null }
         if (started) connectBackground(host.id)
       }
     }
@@ -187,7 +198,12 @@ export function createRemoteDaemons(
         const catalog = await entry.link!.load()
         if (stopped || entries.get(id) !== entry || entry.generation !== generation || !entry.link)
           return
+        entry.verified = true
         state$.hosts[id]!.catalog = catalog
+        // Cache failures must never take a live workspace offline.
+        try {
+          entry.saveCatalog?.(catalog)
+        } catch {}
         state$.hosts[id]!.phase = 'connected'
         state$.hosts[id]!.error = null
         entry.failures = 0
@@ -239,6 +255,7 @@ export function createRemoteDaemons(
     if (stopped || !entry) return Promise.reject(new Error('The remote host is unavailable.'))
     entry.retryCancel?.()
     entry.retryCancel = undefined
+    if (entry.link && entry.connecting) return entry.connecting
     if (entry.link) return refresh(id, entry, entry.generation)
     const wantsInteractive = interactive && entry.host.transport.kind === 'ssh'
     if (entry.connecting) {
@@ -342,7 +359,10 @@ export function createRemoteDaemons(
       for (const id of entries.keys()) connectBackground(id)
     },
     connect,
-    clientFor: (id: string) => entries.get(id)?.link?.client ?? null,
+    clientFor: (id: string) => {
+      const entry = entries.get(id)
+      return entry?.verified ? (entry.link?.client ?? null) : null
+    },
     identityFor: (id: string) => entries.get(id)?.identity ?? null,
     stop,
   }

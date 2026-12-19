@@ -1,16 +1,10 @@
-import { FileManager, NSURL, ProcessInfo } from 'one/macos/Foundation'
+import { FileManager } from 'one/macos/Foundation'
+import { desktopDirectory } from './desktop-directory.macos'
 import type { ResponsePayload } from '@waku/client'
 import { importLegacyTerminals } from './legacy-terminal-layout'
 import { legacyScrollbackPath, scrollbackOutput } from './terminal-scrollback-snapshot'
-import { readMacRemoteHosts } from './remote-hosts.macos'
+import { readMacRemoteHostSettings } from './remote-hosts.macos'
 
-export function desktopDirectory() {
-  const home = NSURL.initString(FileManager.default.homeDirectoryForCurrentUser)?.path
-  return (
-    ProcessInfo.processInfo.environment.GODDARD_DEV_DATA_DIR?.trim() ||
-    (home ? `${home}/Library/Application Support/Goddard` : null)
-  )
-}
 export function readMacLegacyScrollback(id: string) {
   const directory = desktopDirectory()
   const path = directory && legacyScrollbackPath(directory, id)
@@ -30,6 +24,6 @@ export function readMacLegacyTerminals(catalog: Extract<ResponsePayload, { type:
   return importLegacyTerminals(
     JSON.parse(new TextDecoder().decode(bytes)),
     catalog,
-    readMacRemoteHosts().length > 0,
+    readMacRemoteHostSettings().length > 0,
   )
 }

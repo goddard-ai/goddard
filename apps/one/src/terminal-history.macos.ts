@@ -1,5 +1,5 @@
 import { FileAttributeKey, FileManager, NSURL } from 'one/macos/Foundation'
-import { desktopDirectory } from './legacy-terminal-state.macos'
+import { desktopDirectory } from './desktop-directory.macos'
 import { historyNamespace, historyPath } from './terminal-history'
 import { boundedText, scrollbackOutput } from './terminal-scrollback-snapshot'
 
