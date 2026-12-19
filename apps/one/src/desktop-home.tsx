@@ -104,7 +104,7 @@ import { remotePaletteTasks } from './remote-palette'
 import { remoteAttention } from './remote-attention'
 import { remoteDateGroups } from './remote-date-groups'
 import { RemoteDateRow, RemoteProjectSidebar, useRemoteRows } from './remote-sidebar'
-import { baseCommand } from './palette-base'
+import { paletteGit } from './palette-git'
 import { RemoteGitPanel } from './remote-git-panel'
 import { GitPanelToggle } from './git-panel-toggle'
 import { RemoteTranscript, useRemoteSelection } from './remote-transcript'
@@ -1225,12 +1225,13 @@ export default function Home() {
       ? selectedTask
       : null
   const remoteRow = remoteSelected && !selectedTerminalId ? remoteDates.targets.get(remoteSelected) : undefined
-  function paletteBaseCommand() {
+  function paletteGitCommands() {
     const notify = (message: string) =>
       setTaskToast(({ version }) => ({ message, version: version + 1, archive: false }))
     const navigation = navigationVersion.current
     if (!remoteSelected)
-      return baseCommand(viewedTask, connectedClient, daemonIdentity,
+      return paletteGit(viewedTask, connectedClient, daemonIdentity,
+        allOrdinaryProjects.find((project) => project.id === viewedTask?.project_id)?.path ?? null,
         () => navigation === navigationVersion.current && connectedClientRef.current === connectedClient &&
           selectedTaskRef.current?.id === viewedTask?.id,
         notify, (conflict) => {
@@ -1243,7 +1244,8 @@ export default function Home() {
     const client = catalogs.clientFor(hostId)
     if (!client || catalogs.identityFor(hostId) !== identity) return null
     const visiting = catalogs.selection.captureVisit(hostId, sessionId, client)
-    return baseCommand(remoteRow.task as AgentSession, client, JSON.stringify(['remote', hostId, projectId]),
+    return paletteGit(remoteRow.task as AgentSession, client, JSON.stringify(['remote', hostId, projectId]),
+      catalogs.hosts[hostId]?.catalog?.projects.find((project) => project.id === projectId)?.path ?? null,
       () => visiting() && catalogs.identityFor(hostId) === identity,
       notify, (conflict) => {
         if (conflict) setGitPanelOpen(true)
@@ -3766,7 +3768,7 @@ export default function Home() {
       )}
       {commandPaletteOpen && (
         <CommandPalette
-          changeBase={paletteBaseCommand()}
+          git={paletteGitCommands()}
           onAddRemoteHost={remoteWorkspace ? () => setDaemonSettings('add') : undefined}
           onDaemonSettings={remoteWorkspace ? () => setDaemonSettings('hosts') : undefined}
           onUndoArchive={archive.undo}

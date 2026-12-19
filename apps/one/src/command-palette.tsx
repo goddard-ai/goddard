@@ -1,4 +1,4 @@
-import type { BaseCommand } from './palette-base'
+import { gitCommands, type PaletteGit } from './palette-git'
 import { unarchiveResults } from './palette-unarchive'
 import { paletteSearchJobs, searchPaletteMessages } from './palette-message-search'
 import type { RemotePaletteTask } from './remote-palette'
@@ -24,7 +24,7 @@ type Entry = {
 
 /** The task and project commands of the desktop command palette. */
 export function CommandPalette({
-  changeBase,
+  git,
   tasks,
   remoteTasks,
   onSelectRemote,
@@ -47,7 +47,7 @@ export function CommandPalette({
   tasks: readonly AgentSession[]
   remoteTasks: ReadonlyMap<string, RemotePaletteTask>
   onSelectRemote: (target: RemotePaletteTask['target'], messageId?: string) => void
-  changeBase?: BaseCommand | null
+  git?: PaletteGit | null
   projects: readonly Project[]
   allProjects: readonly Project[]
   sidebarTaskIds: ReadonlySet<string>
@@ -69,18 +69,14 @@ export function CommandPalette({
   const [query, setQuery] = useState('')
   const [mode, setMode] = useState<'main' | 'focus' | 'unarchive' | 'base'>('main')
   const [picker, setPicker] = useState<{
-    command: BaseCommand
-    choices?: Awaited<ReturnType<BaseCommand['load']>>
+    command: PaletteGit
+    choices?: Awaited<ReturnType<PaletteGit['load']>>
     error?: string
   } | null>(null)
   useEffect(() => {
     if (mode !== 'base' || !picker) return
     const command = picker.command
-    if (
-      !changeBase?.canChange ||
-      command.id !== changeBase.id ||
-      command.client !== changeBase.client
-    ) {
+    if (!git?.canChange || command.id !== git.id || command.client !== git.client) {
       setMode('main')
       setQuery('')
       return
@@ -101,7 +97,7 @@ export function CommandPalette({
     return () => {
       active = false
     }
-  }, [mode, picker?.command, changeBase?.canChange, changeBase?.id, changeBase?.client])
+  }, [mode, picker?.command, git?.canChange, git?.id, git?.client])
   const [selected, setSelected] = useState(0)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [matches, setMatches] = useState<SessionMessageMatch[]>([])
@@ -208,22 +204,12 @@ export function CommandPalette({
     }
     if (mode === 'base') {
       const choices = picker?.choices
-      if (
-        choices &&
-        picker.command.id === changeBase?.id &&
-        picker.command.client === changeBase.client
-      )
+      if (choices && picker.command.id === git?.id && picker.command.client === git.client)
         choices.names.forEach((name, index) =>
-          add(
-            'base:' + name,
-            name,
-            name === changeBase.base ? 'current base' : undefined,
-            -index,
-            () => {
-              onClose()
-              void picker.command.choose(choices.branch, name)
-            },
-          ),
+          add('base:' + name, name, name === git.base ? 'current base' : undefined, -index, () => {
+            onClose()
+            void picker.command.choose(choices.branch, name)
+          }),
         )
     } else if (mode === 'focus') {
       for (const project of projects)
@@ -232,27 +218,41 @@ export function CommandPalette({
           onClose()
         })
     } else {
-      if (changeBase?.base)
+      if (git)
+        for (const [action, label, keywords] of gitCommands) {
+          add(
+            'git-' + action,
+            label,
+            git.cwd,
+            0,
+            () => {
+              onClose()
+              void git.run(action)
+            },
+            keywords,
+          )
+        }
+      if (git?.base)
         add(
           'rebase-worktree',
           'Rebase worktree',
-          'based on ' + changeBase.base,
+          'based on ' + git.base,
           0,
           () => {
             onClose()
-            void changeBase.rebaseCurrent()
+            void git.rebaseCurrent()
           },
           'rebase worktree onto base branch replay commits git',
         )
-      if (changeBase?.canChange)
+      if (git?.canChange)
         add(
           'change-base',
           'Change base branch…',
-          changeBase.base ? 'based on ' + changeBase.base : undefined,
+          git.base ? 'based on ' + git.base : undefined,
           0,
           () => {
             setMode('base')
-            setPicker({ command: changeBase })
+            setPicker({ command: git })
             setQuery('')
             setSelected(0)
             setSelectedId(null)
@@ -447,7 +447,7 @@ export function CommandPalette({
       .slice(0, 60)
   }, [
     query,
-    changeBase,
+    git,
     picker,
     mode,
     matches,
@@ -476,8 +476,8 @@ export function CommandPalette({
   ])
   const prompt =
     mode === 'base'
-      ? changeBase?.base
-        ? 'Rebase off ' + changeBase.base + ' onto'
+      ? git?.base
+        ? 'Rebase off ' + git.base + ' onto'
         : 'Rebase onto'
       : mode === 'unarchive'
         ? 'Search archived chats to restore'
