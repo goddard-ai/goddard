@@ -10,6 +10,7 @@ import { TerminalView } from './terminal-view.macos'
 import { TerminalToggle } from './terminal-toggle'
 import { TerminalCardHeader } from './terminal-card-header'
 import { TerminalPaneMenu } from './terminal-pane-menu'
+import { finishRemoteTerminalClose } from './remote-terminal-close'
 import { createTerminalCloseQueue } from './terminal-close-queue'
 import { terminalCardLocation } from './terminal-card'
 import { paneFrames, paneGroup, paneIds, paneLimit, removePane } from './terminal-panes'
@@ -54,15 +55,16 @@ export function PersistedRemoteTerminalDock({
   focusComposer: () => void
 }) {
   const [ready, setReady] = useState(false)
-  const [closeQueue, setCloseQueue] = useState<ReturnType<typeof createTerminalCloseQueue> | null>(
-    null,
-  )
+  const [closeState, setCloseState] = useState<{
+    queue: ReturnType<typeof createTerminalCloseQueue>
+    scope: string
+  } | null>(null)
   useEffect(() => {
     let cancelled = false
     let unsubscribe: (() => void) | undefined
     let queue: ReturnType<typeof createTerminalCloseQueue> | undefined
     setReady(false)
-    setCloseQueue(null)
+    setCloseState(null)
     async function setup() {
       if (git.task.incognito) privateDocks.add(dock)
       if (privateDocks.has(dock)) {
@@ -94,7 +96,7 @@ export function PersistedRemoteTerminalDock({
           true,
         )
         queue.setClient(git.client)
-        setCloseQueue(queue)
+        setCloseState({ queue, scope })
         setReady(true)
       } catch {
         if (!cancelled && git.current()) setReady(true)
@@ -108,7 +110,7 @@ export function PersistedRemoteTerminalDock({
     }
   }, [workspace, identity, hostId, dock, git.task.id, git.task.incognito, git.target.cwd])
   return ready ? (
-    <RemoteTerminalDock dock={dock} git={git} closeQueue={closeQueue} {...props} />
+    <RemoteTerminalDock dock={dock} git={git} closeState={closeState} {...props} />
   ) : null
 }
 
@@ -121,12 +123,12 @@ export function RemoteTerminalDock({
   terminalActions,
   openPalette,
   focusComposer,
-  closeQueue,
+  closeState,
 }: RemoteTerminalProps & {
   dock: RemoteDock
   git: NonNullable<ReturnType<typeof useRemoteGit>>
   focusComposer: () => void
-  closeQueue?: ReturnType<typeof createTerminalCloseQueue> | null
+  closeState?: { queue: ReturnType<typeof createTerminalCloseQueue>; scope: string } | null
 }) {
   const { state } = dock
   const { panes, visible, selected, zoom, focus, groups } = useSnapshot(state)
@@ -323,10 +325,12 @@ export function RemoteTerminalDock({
                     pane.error = error
                   }}
                   onDisposed={(closed) => {
-                    if (closeQueue && pane.closing) {
-                      if (closed) closeQueue.confirm(id)
-                      else closeQueue.release(id)
+                    if (closeState && pane.closing) {
                       dock.disposed(id, true)
+                      if (!git.current()) return
+                      finishRemoteTerminalClose(id, closed, closeState.queue, () =>
+                        dock.saveLayout(localStorage, closeState.scope),
+                      )
                     } else dock.disposed(id, closed)
                   }}
                   onShortcut={(shortcut) => {
@@ -366,7 +370,7 @@ export function RemoteTerminalDock({
                 setClosing('')
                 const pane = state.panes.find((item) => item.id === target.id)
                 if (!pane) return
-                if (closeQueue && !closeQueue.stage(pane.id)) {
+                if (closeState && !closeState.queue.stage(pane.id)) {
                   pane.error = 'Could not save terminal closure.'
                   return
                 }
