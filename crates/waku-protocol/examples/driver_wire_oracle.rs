@@ -68,6 +68,22 @@ fn client_fixtures() -> anyhow::Result<()> {
 
 fn main() -> anyhow::Result<()> {
     let events: Vec<WireDriverEvent> = match std::env::args().nth(1).as_deref() {
+        Some("exchanges") => {
+            let pairs: Vec<(waku_protocol::ClientMessage, ServerMessage)> =
+                serde_json::from_reader(io::stdin().lock())?;
+            for (request, response) in &pairs {
+                let (
+                    waku_protocol::ClientMessage::Request(request),
+                    ServerMessage::Response { request_id, .. },
+                ) = (request, response)
+                else {
+                    anyhow::bail!("expected request and response");
+                };
+                anyhow::ensure!(request.request_id == *request_id, "mismatched request IDs");
+            }
+            serde_json::to_writer(io::stdout().lock(), &pairs)?;
+            return Ok(());
+        }
         Some("client") => return client_fixtures(),
         Some("targeted") => {
             let mut session = AgentSession::new(Uuid::from_u128(9), ProviderKind::Codex);
@@ -96,7 +112,7 @@ fn main() -> anyhow::Result<()> {
                 .collect::<anyhow::Result<_>>()?
         }
         Some("events") => serde_json::from_reader(io::stdin().lock())?,
-        _ => anyhow::bail!("expected client, events, messages or targeted"),
+        _ => anyhow::bail!("expected client, exchanges, events, messages or targeted"),
     };
     let restored = events
         .into_iter()
