@@ -3,7 +3,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::io;
 use uuid::Uuid;
-use waku_protocol::model::{AgentSession, ProviderKind, ReportTrigger};
+use waku_protocol::model::{ActivityItem, ActivityKind, AgentSession, ProviderKind, ReportTrigger};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -27,7 +27,41 @@ struct Submission {
     report_trigger: Option<ReportTrigger>,
 }
 
+// Compare activity metadata before the surrounding provider event is persisted.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActivityCase {
+    tool: String,
+    title: String,
+    id: Option<String>,
+    complete: bool,
+    arguments: Option<Value>,
+    source: Option<Value>,
+    output: Option<String>,
+}
+
+fn activity(input: ActivityCase) -> ActivityItem {
+    let mut item = ActivityItem::new(
+        input.id,
+        ActivityKind::from_tool_name(&input.tool),
+        input.title,
+        None,
+        input.complete,
+    )
+    .with_tool_name(Some(&input.tool));
+    item.arguments = input.arguments.map(|args| args.to_string());
+    item.output = input.output;
+    item.refresh_activity_metadata();
+    item.with_activity_source(input.source.as_ref())
+}
+
 fn main() -> anyhow::Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("activity") {
+        let inputs: Vec<ActivityCase> = serde_json::from_reader(io::stdin().lock())?;
+        let items: Vec<_> = inputs.into_iter().map(activity).collect();
+        serde_json::to_writer(io::stdout().lock(), &items)?;
+        return Ok(());
+    }
     let input: Case = serde_json::from_reader(io::stdin().lock())?;
     let mut value =
         serde_json::to_value(AgentSession::new(Uuid::from_u128(9), ProviderKind::Codex))?;
