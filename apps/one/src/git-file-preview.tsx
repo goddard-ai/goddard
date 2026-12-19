@@ -10,7 +10,11 @@ import { fileTreeParents } from './workspace-tree-data'
 import { workspaceTreeState } from './workspace-tree-state'
 import { useWorkspaceTreePersistence } from './workspace-tree-persistence'
 import { AnnotationOffer } from './annotation-offer'
-import { selectedFilePassage, type AnnotationPassage } from './transcript-annotation'
+import {
+  annotationWorkspacePath,
+  selectedFilePassage,
+  type AnnotationPassage,
+} from './transcript-annotation'
 import styles from './git-file-preview.style'
 
 const editors = new Map<string, ReturnType<typeof createGitFileEditor>>()
@@ -135,6 +139,7 @@ export function GitFilePreview({
     [editor, target.source],
   )
   const dirty = state.base !== null && state.text !== state.base
+  const annotationPath = state.root ? annotationWorkspacePath(cwd, state.root, target.path) : null
   return (
     <section className={styles.panel} aria-label="File preview">
       <div ref={body} className={styles.body}>
@@ -191,54 +196,51 @@ export function GitFilePreview({
               )}
             </div>
           )}
-          {onAnnotate &&
-            target.source === 'worktree' &&
-            state.root === cwd &&
-            state.base !== null && (
-              <AnnotationOffer
-                key={JSON.stringify([daemon, cwd, taskId, target.path, privateTask])}
-                owner={body}
-                read={(event) => {
-                  const field = input.current
-                  if (
-                    !field ||
-                    document.activeElement !== field ||
-                    (event.type === 'pointerup' &&
-                      event.target !== field &&
-                      !field.contains(event.target as Node))
+          {onAnnotate && target.source === 'worktree' && annotationPath && state.base !== null && (
+            <AnnotationOffer
+              key={JSON.stringify([daemon, cwd, taskId, target.path, privateTask])}
+              owner={body}
+              read={(event) => {
+                const field = input.current
+                if (
+                  !field ||
+                  document.activeElement !== field ||
+                  (event.type === 'pointerup' &&
+                    event.target !== field &&
+                    !field.contains(event.target as Node))
+                )
+                  return null
+                const text = editor.getSnapshot().text
+                if (
+                  field.value !== text ||
+                  field.selectionStart == null ||
+                  field.selectionEnd == null
+                )
+                  return null
+                return selectedFilePassage(
+                  annotationPath,
+                  text,
+                  field.selectionStart,
+                  field.selectionEnd,
+                )
+              }}
+              clear={() => {
+                const field = input.current
+                if (field) field.setSelectionRange(field.selectionEnd, field.selectionEnd)
+              }}
+              focus={() => input.current?.focus()}
+              commit={(passage, comment) => {
+                try {
+                  onAnnotate(passage, comment)
+                  setAnnotationError(null)
+                } catch (cause) {
+                  setAnnotationError(
+                    cause instanceof Error ? cause.message : 'Could not add annotation.',
                   )
-                    return null
-                  const text = editor.getSnapshot().text
-                  if (
-                    field.value !== text ||
-                    field.selectionStart == null ||
-                    field.selectionEnd == null
-                  )
-                    return null
-                  return selectedFilePassage(
-                    target.path,
-                    text,
-                    field.selectionStart,
-                    field.selectionEnd,
-                  )
-                }}
-                clear={() => {
-                  const field = input.current
-                  if (field) field.setSelectionRange(field.selectionEnd, field.selectionEnd)
-                }}
-                focus={() => input.current?.focus()}
-                commit={(passage, comment) => {
-                  try {
-                    onAnnotate(passage, comment)
-                    setAnnotationError(null)
-                  } catch (cause) {
-                    setAnnotationError(
-                      cause instanceof Error ? cause.message : 'Could not add annotation.',
-                    )
-                  }
-                }}
-              />
-            )}
+                }
+              }}
+            />
+          )}
           {annotationError && <p role="alert">{annotationError}</p>}
           {state.loading ? (
             <p role="status">Loading file…</p>

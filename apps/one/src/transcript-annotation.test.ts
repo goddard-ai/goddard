@@ -4,6 +4,7 @@ import {
   pinPassage,
   appendPassageToDraft,
   selectedFilePassage,
+  annotationWorkspacePath,
   type TranscriptSelection,
 } from './transcript-annotation'
 import { annotationQuote, prepareAnnotationSubmission } from './annotation-submission'
@@ -37,6 +38,19 @@ test('pins only one assistant row and retains the exact selected UTF-8 bytes acr
       ),
     ).toBeNull()
   }
+})
+
+test('file annotation paths stay relative to the selected workspace', () => {
+  expect(annotationWorkspacePath('/repo/sub', '/repo', 'sub/src/a.ts')).toBe('src/a.ts')
+  expect(annotationWorkspacePath('/repo/sub/', '/repo/', 'sub/a.ts')).toBe('a.ts')
+  expect(annotationWorkspacePath('/repo/sub', '/repo', 'sibling/a.ts')).toBeNull()
+  expect(annotationWorkspacePath('/repo/sub', '/repo-other', 'sub/a.ts')).toBeNull()
+  expect(annotationWorkspacePath('/repo', '/repo', '../secret')).toBeNull()
+  expect(annotationWorkspacePath('/repo', '/repo', '/absolute')).toBeNull()
+  expect(annotationWorkspacePath('C:\\Repo\\Sub', 'c:\\repo', 'sub/src/a.ts')).toBe('src/a.ts')
+  expect(annotationWorkspacePath('C:\\Repo', 'C:\\', 'Repo/a.ts')).toBe('a.ts')
+  expect(annotationWorkspacePath('C:\\repo', 'C:\\repo', 'D:/outside')).toBeNull()
+  expect(annotationWorkspacePath('/repo/dir\\name', '/repo', 'dir\\name/a.ts')).toBe('a.ts')
 })
 
 test('file selections retain UTF-8 offsets, lines and prompt provenance', () => {

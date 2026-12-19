@@ -11,6 +11,49 @@ export type AnnotationPassage = {
   text: string
   file?: ComposerDraftFileAnnotation
 }
+
+/** Convert a repository-relative file into a path inside the task workspace. */
+export function annotationWorkspacePath(
+  workspace: string,
+  root: string,
+  path: string,
+): string | null {
+  const windows = /^[a-z]:[\\/]/i.test(workspace) || workspace.startsWith('\\\\')
+  const clean = (value: string) => {
+    const normalized = (windows ? value.replace(/\\/g, '/') : value).replace(/\/+$/, '') || '/'
+    return windows && /^[a-z]:$/i.test(normalized) ? normalized + '/' : normalized
+  }
+  const work = clean(workspace)
+  const repo = clean(root)
+  if (
+    work.includes('\0') ||
+    repo.includes('\0') ||
+    !path ||
+    path.includes('\0') ||
+    path.startsWith('/') ||
+    (windows && (path.includes('\\') || /^[a-z]:/i.test(path))) ||
+    path.split('/').some((part) => !part || part === '.' || part === '..')
+  )
+    return null
+  const validRoot = (value: string) =>
+    value.startsWith('/') || (windows && /^[a-z]:\//i.test(value))
+  if (
+    !validRoot(work) ||
+    !validRoot(repo) ||
+    work.split('/').some((part) => part === '.' || part === '..') ||
+    repo.split('/').some((part) => part === '.' || part === '..')
+  )
+    return null
+  const compare = (value: string) => (windows ? value.toLowerCase() : value)
+  if (compare(work) === compare(repo)) return path
+  const prefix = repo.endsWith('/') ? repo : repo + '/'
+  if (!compare(work).startsWith(compare(prefix))) return null
+  const subdir = work.slice(prefix.length)
+  const filePrefix = subdir + '/'
+  return compare(path).startsWith(compare(filePrefix))
+    ? path.slice(filePrefix.length) || null
+    : null
+}
 export type TranscriptSelection = {
   anchorNode: Endpoint | null
   focusNode: Endpoint | null
