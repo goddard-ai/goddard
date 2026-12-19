@@ -92,7 +92,7 @@ export function SidebarGroupHeading({
         <span className={styles.slot}>
           <button
             type="button"
-            className={`${styles.eye} ${hovered || active ? styles.eyeVisible : ''} ${active ? styles.eyeActive : ''}`}
+            className={`${styles.eye} ${hovered || active ? styles.eyeVisible : ''} ${active ? styles.eyeActive : styles.eyeInactive}`}
             aria-label="Hold Option for this group"
             aria-pressed={active}
             onClick={(event) => {

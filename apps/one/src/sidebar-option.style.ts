@@ -21,7 +21,6 @@ export default {
     border: 0,
     borderRadius: '4px',
     background: 'transparent',
-    color: 'var(--text-secondary)',
     opacity: 0,
     cursor: 'default',
     _hover: { background: 'var(--selected)' },
@@ -29,4 +28,5 @@ export default {
   }),
   eyeVisible: css({ width: '20px', opacity: 1 }),
   eyeActive: css({ color: 'var(--accent)' }),
+  eyeInactive: css({ color: 'var(--text-secondary)' }),
 }
