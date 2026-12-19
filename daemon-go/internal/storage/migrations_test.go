@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"testing/fstest"
@@ -49,14 +50,25 @@ func TestMigrationsApplyOnceAndRollback(t *testing.T) {
 	_, conn := sqliteConn(t, filepath.Join(t.TempDir(), "test.db"))
 	ctx := context.Background()
 	m := repositoryMigrations(t)
-	count, err := ApplyMigrations(ctx, conn, m)
-	if err != nil || count != len(m) {
-		t.Fatalf("first apply %d/%d: %v", count, len(m), err)
+	requireMigrationCount(t, conn, m, len(m))
+	rows, err := conn.QueryContext(ctx, "SELECT tag FROM migrations ORDER BY tag")
+	if err != nil {
+		t.Fatal(err)
 	}
-	count, err = ApplyMigrations(ctx, conn, m)
-	if err != nil || count != 0 {
-		t.Fatalf("second apply %d: %v", count, err)
+	defer rows.Close()
+	for _, migration := range m {
+		if !rows.Next() {
+			t.Fatalf("missing migration %q: %v", migration.Tag, rows.Err())
+		}
+		var tag string
+		if err := rows.Scan(&tag); err != nil || tag != migration.Tag {
+			t.Fatalf("recorded %q, want %q: %v", tag, migration.Tag, err)
+		}
 	}
+	if rows.Next() || rows.Err() != nil {
+		t.Fatalf("unexpected migration or read error: %v", rows.Err())
+	}
+	requireMigrationCount(t, conn, m, 0)
 	broken := []Migration{{Tag: "test_broken", SQL: "CREATE TABLE migration_should_rollback (id INTEGER); INVALID SQL;"}}
 	if _, err = ApplyMigrations(ctx, conn, broken); err == nil {
 		t.Fatal("broken migration succeeded")
@@ -83,7 +95,40 @@ func TestConcurrentMigrations(t *testing.T) {
 	if errA != nil || errB != nil || first+second != len(m) {
 		t.Fatalf("applied %d+%d, errors %v %v", first, second, errA, errB)
 	}
+	requireMigrationCount(t, a, m, 0)
 }
+
+func TestRecordedMigrationsSkipMissingSchema(t *testing.T) {
+	_, conn := sqliteConn(t, filepath.Join(t.TempDir(), "test.db"))
+	ctx := context.Background()
+	m := repositoryMigrations(t)
+	requireMigrationCount(t, conn, nil, 0)
+	for _, migration := range m {
+		if _, err := conn.ExecContext(ctx, "INSERT INTO migrations(tag, applied_at) VALUES (?, 0)", migration.Tag); err != nil {
+			t.Fatal(err)
+		}
+	}
+	requireMigrationCount(t, conn, m, 0)
+	var tables int
+	if err := conn.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master WHERE name='sessions'").Scan(&tables); err != nil || tables != 0 {
+		t.Fatalf("sessions table count %d: %v", tables, err)
+	}
+}
+
+func TestMissingInitialMigrationRecordNamesFailedReplay(t *testing.T) {
+	_, conn := sqliteConn(t, filepath.Join(t.TempDir(), "test.db"))
+	ctx := context.Background()
+	m := repositoryMigrations(t)
+	requireMigrationCount(t, conn, m, len(m))
+	// The initial CREATE TABLE statements cannot replay over the existing schema.
+	if _, err := conn.ExecContext(ctx, "DELETE FROM migrations WHERE tag=?", m[0].Tag); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ApplyMigrations(ctx, conn, m); err == nil || !strings.Contains(err.Error(), m[0].Tag) {
+		t.Fatalf("expected replay failure naming %q, got %v", m[0].Tag, err)
+	}
+}
+
 func TestGoMigratedDatabaseOpensInRustDaemon(t *testing.T) {
 	binary := os.Getenv("GODDARD_COMPAT_DAEMON")
 	if binary == "" {
