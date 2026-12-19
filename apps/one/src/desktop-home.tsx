@@ -84,6 +84,8 @@ import {
   selectSidebarRow,
   selectedSidebarTasks,
 } from './sidebar-selection'
+import type { RemoteWorkspace } from './remote-workspace'
+import { mountMacRemoteWorkspace } from './remote-workspace.macos'
 import { RemoteHostSettings, type WorkspaceCatalogs } from './remote-host-settings'
 import { SshPrompt } from './ssh-prompt'
 import { ArchiveDialog } from './archive-dialog'
@@ -588,6 +590,19 @@ export default function Home() {
   const terminalActions = useRef(new Map<string, TerminalActions>())
   const [paletteTerminalId, setPaletteTerminalId] = useState<string | null>(null)
   const workspaceCatalogs = useRef<WorkspaceCatalogs | null>(null)
+  const [remoteWorkspace, setRemoteWorkspace] = useState<RemoteWorkspace | null>(null)
+  useEffect(
+    () =>
+      mountMacRemoteWorkspace(
+        () => connectedClientRef.current,
+        (workspace) => {
+          workspaceCatalogs.current = workspace?.catalogs ?? null
+          setRemoteWorkspace(workspace)
+        },
+        () => setWorkspaceError('Could not start the remote host connections.'),
+      ),
+    [],
+  )
   const [remoteSettingsOpen, setRemoteSettingsOpen] = useState(false)
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false)
   const [transcriptFindOpen, setTranscriptFindOpen] = useState(false)
@@ -3984,7 +3999,7 @@ export default function Home() {
       )}
       {commandPaletteOpen && (
         <CommandPalette
-          onAddRemoteHost={workspaceCatalogs.current ? () => setRemoteSettingsOpen(true) : undefined}
+          onAddRemoteHost={remoteWorkspace ? () => setRemoteSettingsOpen(true) : undefined}
           onUndoArchive={archive.undo}
           terminalActions={
             paletteTerminalId ? terminalActions.current.get(paletteTerminalId) : undefined
