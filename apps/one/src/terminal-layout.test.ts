@@ -1,5 +1,10 @@
 import { expect, test } from 'bun:test'
-import { readTerminalLayout, writeTerminalLayout, type DesktopTerminal } from './terminal-layout'
+import {
+  readTerminalLayout,
+  savedTerminalLayoutUses,
+  writeTerminalLayout,
+  type DesktopTerminal,
+} from './terminal-layout'
 import { createTerminalCloseQueue } from './terminal-close-queue'
 import type { WakuClient } from '@waku/client'
 import { TerminalSession } from './terminal-session'
@@ -54,6 +59,27 @@ function fixture() {
     readTerminalLayout(storage, 'local', owners, closing)
   return { storage, a, b, c, pair, group, layout, save, read }
 }
+
+test('saved terminals hold their owner and working directories before layout restoration', () => {
+  const { storage, layout, save } = fixture()
+  layout.terminals = [
+    {
+      ...layout.terminals[0]!,
+      cwd: '/elsewhere',
+      shell: { workingDirectory: '/worktree/sub', running: true, lastExit: null },
+      deferred: true,
+    },
+  ]
+  save()
+  expect(savedTerminalLayoutUses(storage, 'local', ['task'], '/unrelated')).toBe(true)
+  expect(savedTerminalLayoutUses(storage, 'local', ['other'], '/worktree')).toBe(true)
+  expect(savedTerminalLayoutUses(storage, 'local', ['other'], '/worktree-other')).toBe(false)
+  expect(savedTerminalLayoutUses(storage, 'other', ['task'], '/worktree')).toBe(false)
+  storage.setItem(storage.key(0)!, JSON.stringify({ terminals: [{ cwd: '/other/../worktree' }] }))
+  expect(() => savedTerminalLayoutUses(storage, 'local', ['task'], '/worktree')).toThrow()
+  storage.setItem(storage.key(0)!, '{')
+  expect(() => savedTerminalLayoutUses(storage, 'local', ['task'], '/worktree')).toThrow()
+})
 test('restores scoped terminal identities and nested geometry without saving output or private sessions', () => {
   const { storage, a, b, c, group, layout, save, read } = fixture()
   const hidden = terminal('private')

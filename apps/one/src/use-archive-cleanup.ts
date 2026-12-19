@@ -3,6 +3,7 @@ import { useEffect, useRef } from 'react'
 import type { AgentSession, ResponsePayload, WakuClient } from '@waku/client'
 import { cleanupArchivedWorkspace, cleanupSweptWorkspace, insideWorkspace } from './archive-cleanup'
 import { isProjectlessPath } from './projectless'
+import { savedTerminalLayoutUses } from './terminal-layout'
 
 type Terminal = {
   deferred?: boolean
@@ -18,13 +19,22 @@ export function useArchiveCleanup(
   catalog: Extract<ResponsePayload, { type: 'taskState' }> | null,
   selected: string | null,
   terminals: readonly Terminal[],
+  terminalStorage: Storage | null | undefined,
   checkpoint: (id: string) => Promise<void>,
   report: (message: string) => void,
 ) {
   const journalRef = useRef<ReturnType<typeof createArchiveCleanupJournal> | null>(null)
   const catalogReady = catalog !== null
-  const state = useRef({ client, catalog, selected, terminals, checkpoint, report })
-  state.current = { client, catalog, selected, terminals, checkpoint, report }
+  const state = useRef({
+    client,
+    catalog,
+    selected,
+    terminals,
+    terminalStorage,
+    checkpoint,
+    report,
+  })
+  state.current = { client, catalog, selected, terminals, terminalStorage, checkpoint, report }
   const wake = useRef<() => void>(() => {})
   const recover = useRef<() => void>(() => {})
   useEffect(() => {
@@ -96,7 +106,14 @@ export function useArchiveCleanup(
             continue
           }
           const held = (ids: readonly string[], path: string) => {
-            const { selected, terminals } = state.current
+            const { selected, terminals, terminalStorage } = state.current
+            if (!terminalStorage) return true
+            try {
+              if (savedTerminalLayoutUses(terminalStorage, scope, ids, path)) return true
+            } catch {
+              // Do not remove a workspace when its saved terminals cannot be checked.
+              return true
+            }
             return (
               ids.some(journal.isStaged) ||
               (!!selected && ids.includes(selected)) ||
@@ -165,7 +182,7 @@ export function useArchiveCleanup(
   }, [catalog])
   useEffect(() => {
     wake.current()
-  }, [selected, terminals])
+  }, [selected, terminals, terminalStorage])
   return {
     recordSweep(task: AgentSession) {
       const journal = journalRef.current

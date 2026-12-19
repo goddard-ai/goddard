@@ -1,6 +1,7 @@
 import { paneLimit, type PaneTree } from './terminal-panes'
 import type { DetachedTerminalReason } from './terminal-ownership'
 import type { TerminalShellState } from './terminal-shell-state'
+import { insideWorkspace } from './archive-cleanup'
 
 export type DesktopTerminal = {
   id: string
@@ -32,6 +33,36 @@ const validId = (id: unknown): id is string =>
 const directory = (path: unknown): path is string =>
   typeof path === 'string' && path.startsWith('/') && !path.includes('\0')
 const key = (scope: string) => 'goddard.one.terminal-layout.v1:' + encodeURIComponent(scope)
+
+/** Saved panes may still own a daemon terminal before the UI restores them. */
+export function savedTerminalLayoutUses(
+  storage: Storage,
+  scope: string,
+  owners: readonly string[],
+  workspace: string,
+) {
+  const raw = storage.getItem(key(scope))
+  if (raw === null) return false
+  const data = JSON.parse(raw)
+  if (!Array.isArray(data?.terminals)) throw new Error('Invalid terminal layout')
+  const checkPath = (value: unknown) =>
+    directory(value) && !value.split('/').some((segment) => segment === '.' || segment === '..')
+  return data.terminals.some((item: unknown) => {
+    if (!item || typeof item !== 'object') throw new Error('Invalid saved terminal')
+    const terminal = item as { owner?: unknown; cwd?: unknown; directory?: unknown }
+    if (
+      !checkPath(terminal.cwd) ||
+      (terminal.directory != null && !checkPath(terminal.directory)) ||
+      (terminal.owner != null && typeof terminal.owner !== 'string')
+    )
+      throw new Error('Invalid saved terminal')
+    return (
+      (typeof terminal.owner === 'string' && owners.includes(terminal.owner)) ||
+      insideWorkspace(terminal.cwd as string, workspace) ||
+      (typeof terminal.directory === 'string' && insideWorkspace(terminal.directory, workspace))
+    )
+  })
+}
 
 function repair(groups: unknown, items: DesktopTerminal[]) {
   const records = new Map(items.map((item) => [item.id, item]))

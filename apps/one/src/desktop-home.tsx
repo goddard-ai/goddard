@@ -2204,6 +2204,7 @@ function DesktopWorkspace() {
     taskState,
     selectedTaskId,
     terminals,
+    terminalStorage,
     checkpoints.ensure,
     setWorkspaceError,
   )
