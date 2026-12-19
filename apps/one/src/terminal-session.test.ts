@@ -320,3 +320,100 @@ test('terminal dimensions are valid wire integers on open and resize', async () 
     { type: 'resizeTerminal', cols: 123, rows: 1 },
   ])
 })
+
+test('a second reconnect retires stale writes and claims the latest offline dimensions', async () => {
+  let connection!: (state: 'connected' | 'disconnected') => void
+  let rejectFirst!: (cause: Error) => void
+  const claims: unknown[] = []
+  const writes: string[] = []
+  const errors: string[] = []
+  const client = {
+    subscribe: () => () => {},
+    subscribeConnectionState: (listener: typeof connection) => {
+      connection = listener
+      return () => {}
+    },
+    request: async (command: { type: string }) => {
+      if (command.type === 'resizeTerminal') {
+        claims.push(command)
+        if (claims.length === 1)
+          return new Promise((_, reject) => {
+            rejectFirst = reject
+          })
+      }
+      return { type: 'ack' }
+    },
+    notify: async ({ data }: { data: string }) => {
+      writes.push(atob(data))
+    },
+  } as unknown as WakuClient
+  const terminal = new TerminalSession(client, 'terminal', undefined, '/work', {
+    output() {},
+    exit() {},
+    error: (message) => errors.push(message),
+  })
+  await terminal.open(80, 24)
+  connection('disconnected')
+  connection('connected')
+  const oldWrite = terminal.write(new Uint8Array([97]))
+  connection('disconnected')
+  await terminal.resize(123, 45)
+  await terminal.write(new Uint8Array([98]))
+  connection('connected')
+  rejectFirst(new Error('old connection lost'))
+  await oldWrite
+  await terminal.write(new Uint8Array([99]))
+  expect(claims).toEqual([
+    { type: 'resizeTerminal', cols: 80, rows: 24 },
+    { type: 'resizeTerminal', cols: 123, rows: 45 },
+  ])
+  expect(writes).toEqual(['c'])
+  expect(errors).toEqual([])
+  await terminal.close()
+})
+
+test('a daemon restart ends a missing PTY once without opening a replacement', async () => {
+  const { WakuRpcError } = await import('@waku/client')
+  for (const resume of [true, false]) {
+    let connection!: (state: 'connected' | 'disconnected') => void
+    const calls: string[] = []
+    const client = {
+      subscribe: () => () => {},
+      subscribeConnectionState: (listener: typeof connection) => {
+        connection = listener
+        return () => {}
+      },
+      request: async ({ type }: { type: string }) => {
+        calls.push(type)
+        if (type === 'resizeTerminal')
+          throw new WakuRpcError('daemon terminal terminal is not running')
+        return { type: 'ack' }
+      },
+      notify: async () => {
+        calls.push('write')
+      },
+    } as unknown as WakuClient
+    const terminal = new TerminalSession(
+      client,
+      'terminal',
+      undefined,
+      '/work',
+      {
+        output() {},
+        exit() {
+          calls.push('exit')
+        },
+        error: (message) => calls.push(message),
+      },
+      resume,
+    )
+    await terminal.open(80, 24)
+    connection('disconnected')
+    connection('connected')
+    await terminal.write(new Uint8Array([97]))
+    connection('disconnected')
+    connection('connected')
+    expect(calls).toEqual([...(resume ? [] : ['openTerminal']), 'resizeTerminal', 'exit'])
+    await terminal.close()
+  }
+})

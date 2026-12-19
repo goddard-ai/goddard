@@ -218,3 +218,57 @@ test('a slow checkout lookup allows typing and never cancels the new input', asy
   expect(writes).toEqual(['pwd'])
   await bridge.close()
 })
+
+test('queued keys and pending checkout changes cannot cross a disconnect', async () => {
+  let connection!: (state: 'connected' | 'disconnected') => void
+  let resolveMetadata!: (value: unknown) => void
+  const errors: string[] = []
+  const writes: string[] = []
+  const client = {
+    subscribe: () => () => {},
+    subscribeConnectionState: (listener: typeof connection) => {
+      connection = listener
+      return () => {}
+    },
+    request: async ({ operation }: { operation?: { type: string } }) => {
+      if (!operation) return { type: 'ack' }
+      if (operation.type === 'inspectBranchMetadata')
+        return new Promise((resolve) => {
+          resolveMetadata = resolve
+        })
+      return {
+        type: 'workspace',
+        result: { type: 'repoWorktrees', entries: [{ isMain: true, path: '/main' }] },
+      }
+    },
+    notify: async ({ data }: { data: string }) => {
+      writes.push(atob(data))
+    },
+  } as unknown as WakuClient
+  const bridge = new TerminalBridge(client, 'terminal', 'task', '/work', {
+    write: async () => {},
+    title() {},
+    exit() {},
+    error: (message) => errors.push(message),
+  })
+  bridge.receive({ type: 'ready', cols: 80, rows: 24 })
+  await Bun.sleep(0)
+  bridge.receive({ type: 'input', data: 'old' })
+  connection('disconnected')
+  bridge.receive({ type: 'input', data: 'offline' })
+  connection('connected')
+  await Bun.sleep(0)
+  bridge.navigate('primary', async () => 'plain')
+  connection('disconnected')
+  connection('connected')
+  resolveMetadata({
+    type: 'workspace',
+    result: { type: 'branchMetadata', snapshot: { repository: '/work' } },
+  })
+  await Bun.sleep(0)
+  bridge.receive({ type: 'input', data: 'fresh' })
+  await Bun.sleep(0)
+  expect(writes).toEqual(['fresh'])
+  expect(errors).toEqual([])
+  await bridge.close()
+})

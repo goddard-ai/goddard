@@ -87,6 +87,7 @@ export class TerminalBridge {
         error: (message) => {
           if (!this.disposed) this.events.error(message)
         },
+        disconnected: () => this.checkout.invalidate(),
         reset: () => {
           this.checkout.invalidate()
           titles.reset()
@@ -102,8 +103,10 @@ export class TerminalBridge {
 
   navigate(target: CheckoutTarget, mode: () => Promise<unknown>) {
     if (this.disposed || !this.ready || this.exited) return
+    const epoch = this.session.inputEpoch
+    if (epoch === null) return
     const report = (cause: unknown) => {
-      if (!this.disposed)
+      if (!this.disposed && !this.exited && this.session.inputEpoch === epoch)
         this.events.error(
           'Could not switch terminal checkout: ' +
             (cause instanceof Error ? cause.message : String(cause)),
@@ -116,13 +119,13 @@ export class TerminalBridge {
         target,
         async () => {
           await this.output
-          if (this.disposed || this.exited) return null
+          if (this.disposed || this.exited || this.session.inputEpoch !== epoch) return null
           const value = await mode()
           if (inputRevision !== this.inputRevision)
             throw new Error('terminal input changed; try again')
           return value
         },
-        (data) => this.session.write(encodeUtf8(data)),
+        (data) => this.session.write(encodeUtf8(data), epoch),
       )
       .then((apply) => this.enqueue(() => apply().catch(report)), report)
   }
@@ -174,7 +177,8 @@ export class TerminalBridge {
     } else if (this.ready && message.type === 'input' && typeof message.data === 'string') {
       this.inputRevision++
       const data = encodeUtf8(message.data)
-      this.enqueue(() => this.session.write(data))
+      const epoch = this.session.inputEpoch
+      this.enqueue(() => this.session.write(data, epoch))
     } else if (this.ready && message.type === 'resize' && this.validSize(message)) {
       this.enqueue(() => this.session.resize(message.cols as number, message.rows as number))
     }

@@ -1,4 +1,4 @@
-import type { WakuClient } from '@waku/client'
+import { WakuRpcError, type WakuClient } from '@waku/client'
 
 function terminalSize(value: number): number {
   if (!Number.isFinite(value)) throw new Error('Terminal dimensions must be finite.')
@@ -27,6 +27,7 @@ export class TerminalSession {
       output: (bytes: Uint8Array) => void
       exit: () => void
       error: (message: string) => void
+      disconnected?: () => void
       reset?: () => Promise<void>
     },
     private readonly resume = false,
@@ -56,7 +57,7 @@ export class TerminalSession {
         } catch {
           this.events.error('Could not decode terminal output.')
         }
-      } else if (event.event.kind === 'terminalExited') {
+      } else if (event.event.kind === 'terminalExited' && !this.exited) {
         this.exited = true
         this.events.exit()
       } else if (event.event.kind === 'terminalError') {
@@ -71,14 +72,19 @@ export class TerminalSession {
         if (state === 'disconnected') {
           this.disconnected = true
           this.connectionEpoch++
+          this.events.disconnected?.()
         }
         if (state === 'connected' && this.disconnected) {
           this.disconnected = false
+          const epoch = this.connectionEpoch
           this.opening = this.reattach().catch((cause) => {
-            if (!this.disposed)
-              this.events.error(
-                cause instanceof Error ? cause.message : 'Terminal reconnect failed.',
-              )
+            if (
+              this.disposed ||
+              this.connectionEpoch !== epoch ||
+              this.handleMissingTerminal(cause)
+            )
+              return
+            this.events.error(cause instanceof Error ? cause.message : 'Terminal reconnect failed.')
             throw cause
           })
           void this.opening.catch(() => {})
@@ -105,6 +111,7 @@ export class TerminalSession {
       .catch((cause) => {
         if (this.disposed) throw cause
         if (this.client.connected === false || this.connectionEpoch !== openingEpoch) throw cause
+        if (this.resume && this.handleMissingTerminal(cause)) return
         this.unsubscribe?.()
         this.unsubscribe = undefined
         // The daemon may have opened the PTY before its reply was lost.
@@ -114,10 +121,17 @@ export class TerminalSession {
     return this.opening
   }
 
-  async write(bytes: Uint8Array): Promise<void> {
+  // Capture at keypress time, before the bridge queues the write. A new
+  // connection must never inherit input intended for the old screen.
+  get inputEpoch(): number | null {
+    return this.disconnected ? null : this.connectionEpoch
+  }
+
+  async write(bytes: Uint8Array, epoch = this.inputEpoch): Promise<void> {
     if (this.disposed || this.exited || !this.opening) return
+    if (epoch === null || epoch !== this.inputEpoch) return
     await this.opening
-    if (this.disposed || this.exited) return
+    if (this.disposed || this.exited || epoch !== this.inputEpoch) return
     let raw = ''
     for (let i = 0; i < bytes.length; i += 32768)
       raw += String.fromCharCode(...bytes.subarray(i, i + 32768))
@@ -126,9 +140,11 @@ export class TerminalSession {
 
   async resize(cols: number, rows: number): Promise<void> {
     if (this.disposed || this.exited || !this.opening) return
-    await this.opening
-    if (this.disposed || this.exited) return
     this.size = { cols: terminalSize(cols), rows: terminalSize(rows) }
+    const epoch = this.inputEpoch
+    if (epoch === null) return
+    await this.opening
+    if (this.disposed || this.exited || epoch !== this.inputEpoch) return
     await this.client.notify(
       {
         type: 'resizeTerminal',
@@ -172,6 +188,20 @@ export class TerminalSession {
     this.unsubscribeConnection = undefined
     this.unsubscribe?.()
     this.unsubscribe = undefined
+  }
+
+  private handleMissingTerminal(cause: unknown): boolean {
+    // The daemon currently has no typed error code for a vanished PTY.
+    if (
+      !(cause instanceof WakuRpcError) ||
+      cause.message !== `daemon terminal ${this.id} is not running`
+    )
+      return false
+    if (!this.exited) {
+      this.exited = true
+      this.events.exit()
+    }
+    return true
   }
 
   private async reattach(): Promise<void> {
