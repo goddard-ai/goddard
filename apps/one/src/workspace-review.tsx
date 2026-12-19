@@ -1,3 +1,4 @@
+import { ReviewToolbar } from './workspace-review-toolbar'
 import { ReviewLinks } from './git-review-links'
 import type { ReviewedPatch } from './git-reviewed-patch'
 import type { WakuClient } from '@waku/client'
@@ -50,24 +51,26 @@ export function WorkspaceReview({
   const [loading, setLoading] = useState(true)
   const [lastTurn, setLastTurn] = useState<LastTurnReviewSource | null>(null)
   const [turnError, setTurnError] = useState<string | null>(null)
+  const [refresh, setRefresh] = useState(0)
   const [turnRetry, setTurnRetry] = useState(0)
   useEffect(() => {
     let active = true
-    setLastTurn(null)
     setTurnError(null)
     void readLatestReviewTurn(client, taskId).then(
       (turn) => {
         if (active) setLastTurn(turn)
       },
       (cause) => {
-        if (active)
+        if (active) {
+          setLastTurn(null)
           setTurnError(cause instanceof Error ? cause.message : 'Could not load task checkpoints.')
+        }
       },
     )
     return () => {
       active = false
     }
-  }, [client, taskId, revision, turnRetry])
+  }, [client, taskId, revision, refresh, turnRetry])
   useEffect(() => {
     let active = true
     setLoading(true)
@@ -77,14 +80,21 @@ export function WorkspaceReview({
         const response = await readWorkspaceReview(client, cwd, source)
         const files = await splitReviewPatch(response.patch, () => active)
         if (active && files) {
-          setData({
+          setData((previous) => ({
             client,
             cwd,
             source,
-            files,
+            files:
+              previous?.client === client &&
+              previous.cwd === cwd &&
+              sameReviewSource(previous.source, source) &&
+              !previous.reviewed.file &&
+              previous.reviewed.data.patch === response.patch
+                ? previous.files
+                : files,
             reviewed: { data: response },
             completeContext: response.completeContext,
-          })
+          }))
         }
       } catch (cause) {
         if (!active) return
@@ -119,7 +129,7 @@ export function WorkspaceReview({
     return () => {
       active = false
     }
-  }, [client, cwd, source, revision, routeTarget])
+  }, [client, cwd, source, revision, refresh, routeTarget])
   const current =
     data && data.client === client && data.cwd === cwd && sameReviewSource(data.source, source)
       ? data
@@ -127,41 +137,27 @@ export function WorkspaceReview({
   useEffect(() => {
     if (current) onReviewed(current.reviewed)
   }, [current, onReviewed])
-  const pinned = typeof source !== 'string' && (!lastTurn || !sameReviewSource(source, lastTurn))
-  const sourceValue = typeof source === 'string' ? source : pinned ? 'pinnedTurn' : 'lastTurn'
   return (
     <section className={styles.panel} aria-label="Review changes">
-      <div className={styles.toolbar}>
-        <label>
-          Review{' '}
-          <select
-            aria-label="Review source"
-            value={sourceValue}
-            onChange={(event) => {
-              const value = event.target.value
-              if (value !== routeTarget?.source) setRouteTarget(null)
-              if (value === 'lastTurn') {
-                if (lastTurn) setSource(lastTurn)
-              } else if (value !== 'pinnedTurn') setSource(value as WorkspaceReviewSource)
-            }}
-          >
-            {pinned && typeof source !== 'string' && (
-              <option value="pinnedTurn">Turn {source.lastTurn.turn_count}</option>
-            )}
-            <option value="lastTurn" disabled={!lastTurn}>
-              Last turn
-            </option>
-            <option value="uncommitted">Uncommitted</option>
-            <option value="unstaged">Unstaged</option>
-            <option value="staged">Staged</option>
-            <option value="committed">Committed</option>
-            <option value="branch">Branch</option>
-          </select>
-        </label>
-        <button type="button" onClick={onClose}>
-          Close
-        </button>
-      </div>
+      <ReviewToolbar
+        source={source}
+        latest={lastTurn}
+        numstat={current?.reviewed.data.numstat ?? ''}
+        loading={loading}
+        close={onClose}
+        refresh={() => setRefresh((value) => value + 1)}
+        choose={(next) => {
+          if (sameReviewSource(next, source)) {
+            setRefresh((value) => value + 1)
+            return
+          }
+          setRouteTarget(null)
+          setError(null)
+          setLoading(true)
+          setData(null)
+          setSource(next)
+        }}
+      />
       {turnError && (
         <p role="alert">
           {turnError}{' '}
@@ -170,8 +166,13 @@ export function WorkspaceReview({
           </button>
         </p>
       )}
-      {error && <p role="alert">{error}</p>}
-      {loading && <p role="status">{current ? 'Refreshing changes…' : 'Loading changes…'}</p>}
+      {error && current && <p role="alert">Could not refresh changes: {error}</p>}
+      {!current && (
+        <div className={styles.empty} role={error ? 'alert' : 'status'}>
+          <strong>{error ? 'Changes unavailable' : 'Loading changes…'}</strong>
+          <span>{error ?? 'Capturing a consistent Git snapshot for review'}</span>
+        </div>
+      )}
       {current && !current.completeContext && (
         <p className={styles.notice}>Some unchanged context is unavailable.</p>
       )}

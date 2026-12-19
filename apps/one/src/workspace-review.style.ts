@@ -6,9 +6,16 @@ export default {
     minHeight: 0,
     display: 'flex',
     flexDirection: 'column',
-    gap: '8px',
     minWidth: 0,
   }),
-  toolbar: css({ display: 'flex', alignItems: 'center', gap: '8px' }),
+  empty: css({
+    display: 'flex',
+    flex: 1,
+    flexDirection: 'column',
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: '6px',
+    color: 'var(--text-secondary)',
+  }),
   notice: css({ color: 'var(--text-secondary)' }),
 }

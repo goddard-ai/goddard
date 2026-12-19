@@ -64,7 +64,6 @@ export default {
     background: 'var(--raised)',
     color: 'var(--text)',
     overflowY: 'auto',
-    padding: '12px',
     fontSize: '12px',
   }),
   header: css({
