@@ -16,6 +16,7 @@ export type RemoteLinkFactory = (
   signal: AbortSignal,
 ) => Promise<Link>
 type View = {
+  needsAuth?: boolean
   name: string
   phase: 'offline' | 'connecting' | 'connected' | 'error'
   catalog: Catalog | OfflineCatalog | null
@@ -39,6 +40,8 @@ type Entry = {
   requestedInteractive?: Promise<void>
   blocked?: boolean
 }
+export class RemoteAuthCancelled extends Error {}
+
 // Only locally defined diagnostics can cross into observable host state.
 export class RemoteCompatibilityError extends Error {
   constructor(reason: 'platform' | 'protocol') {
@@ -225,6 +228,7 @@ export function createRemoteDaemons(
         try {
           entry.saveCatalog?.(catalog)
         } catch {}
+        state$.hosts[id]!.needsAuth = false
         state$.hosts[id]!.phase = 'connected'
         state$.hosts[id]!.error = null
         entry.failures = 0
@@ -296,6 +300,7 @@ export function createRemoteDaemons(
     const abort = new AbortController()
     entry.abort = abort
     entry.interactive = wantsInteractive
+    if (wantsInteractive) state$.hosts[id]!.needsAuth = false
     state$.hosts[id]!.phase = 'connecting'
     state$.hosts[id]!.error = null
     const operation = (async () => {
@@ -345,9 +350,12 @@ export function createRemoteDaemons(
             barriers.set(id, failed)
           }
           fence(id, entry)
-          state$.hosts[id]!.phase = 'error'
-          state$.hosts[id]!.error =
-            cause instanceof RemoteCompatibilityError
+          const host = state$.hosts[id]!
+          if (cause instanceof RemoteAuthCancelled) host.needsAuth = true
+          host.phase = host.needsAuth ? 'offline' : 'error'
+          host.error = host.needsAuth
+            ? null
+            : cause instanceof RemoteCompatibilityError
               ? cause.message
               : 'Could not connect to the remote host.'
           scheduleRetry(id, entry)

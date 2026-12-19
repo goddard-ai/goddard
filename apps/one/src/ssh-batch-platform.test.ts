@@ -247,3 +247,40 @@ test('only explicit master creation can prompt or trust a new host key', async (
     expect(args).not.toContain('StrictHostKeyChecking=accept-new')
   }
 })
+
+test('cancelled authentication stays host-specific through silent retries until explicit use', async () => {
+  const { system } = fixture()
+  const run = system.run
+  let prompts = 0
+  system.run = async (executable, args, input, signal, auth) => {
+    if (!args.includes('ControlMaster=yes')) return run(executable, args, input, signal)
+    if (auth) await auth.ask('Password:', signal)
+    return { status: 255, stdout: '' }
+  }
+  const platform = createBatchSshPlatform(system, async () => (++prompts === 1 ? null : 'wrong'))
+  const store = createRemoteDaemons(
+    createSshRemoteFactory(platform, async () => ({
+      version: '0.18.0',
+      script: 'version=%VERSION% protocol=%PROTOCOL%',
+    })),
+  )
+  store.setHosts(
+    ['first', 'second'].map((id) => ({
+      id,
+      name: id,
+      transport: { kind: 'ssh' as const, destination: id },
+    })),
+  )
+  await store.connect('first', true)
+  await store.connect('first')
+  await store.connect('second')
+  expect(prompts).toBe(1)
+  expect(store.state.hosts.first?.needsAuth).toBe(true)
+  expect(store.state.hosts.first?.error).toBeNull()
+  expect(store.state.hosts.second?.phase).toBe('error')
+  await store.connect('first', true)
+  expect(prompts).toBe(2)
+  expect(store.state.hosts.first?.needsAuth).toBe(false)
+  expect(store.state.hosts.first?.phase).toBe('error')
+  await store.stop()
+})

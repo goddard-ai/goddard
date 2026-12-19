@@ -1,6 +1,7 @@
 import { PROTOCOL_VERSION } from '@waku/client'
 import {
   openDirectRemote,
+  RemoteAuthCancelled,
   RemoteCompatibilityError,
   RemoteTransportCleanupError,
   type RemoteLinkFactory,
@@ -129,7 +130,11 @@ export function createSshRemoteFactory(
       } catch {
         throw new RemoteTransportCleanupError('Could not close the SSH connection.')
       }
-      if (cause instanceof RemoteTransportCleanupError || cause instanceof RemoteCompatibilityError)
+      if (
+        cause instanceof RemoteAuthCancelled ||
+        cause instanceof RemoteTransportCleanupError ||
+        cause instanceof RemoteCompatibilityError
+      )
         throw cause
       throw new Error('Could not connect to the remote host over SSH.')
     }

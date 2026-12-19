@@ -290,7 +290,7 @@ export function RemoteHostSettings({
                   <div className={styles.name}>
                     {host.name}{' '}
                     <span className={styles.status} aria-label={state?.error ?? undefined}>
-                      {status[state?.phase ?? 'offline']}
+                      {state?.needsAuth ? 'Password required' : status[state?.phase ?? 'offline']}
                     </span>
                   </div>
                   <div className={styles.address}>{host.endpoint}</div>

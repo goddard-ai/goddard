@@ -1,6 +1,10 @@
 import type { Askpass } from './ssh-askpass'
 import type { SshMaster, SshPlatform } from './ssh-transport'
-import { RemoteCompatibilityError, RemoteTransportCleanupError } from './remote-daemons'
+import {
+  RemoteAuthCancelled,
+  RemoteCompatibilityError,
+  RemoteTransportCleanupError,
+} from './remote-daemons'
 
 type Input = { text: string } | { file: string }
 export type SshSystem = {
@@ -80,6 +84,7 @@ export function createBatchSshPlatform(system: SshSystem, ask?: Askpass): SshPla
           if (failed) throw new Error('Could not close the SSH control connection.')
         })())
       }
+      let cancelled = false
       try {
         if (signal.aborted) throw new Error('Connection cancelled.')
         const start = ['-o', 'ControlMaster=yes', '-Nf', destination]
@@ -99,7 +104,14 @@ export function createBatchSshPlatform(system: SshSystem, ask?: Askpass): SshPla
                 ],
                 null,
                 signal,
-                { directory, ask },
+                {
+                  directory,
+                  async ask(prompt, abort) {
+                    const answer = await ask(prompt, abort)
+                    if (answer === null && !abort.aborted) cancelled = true
+                    return answer
+                  },
+                },
               )
             : await run(start, null, signal)
         if (started.status !== 0 || signal.aborted) throw new Error('SSH connection failed.')
@@ -165,6 +177,7 @@ export function createBatchSshPlatform(system: SshSystem, ask?: Askpass): SshPla
         } catch {
           throw new RemoteTransportCleanupError('Could not close the SSH control connection.')
         }
+        if (cancelled && !signal.aborted) throw new RemoteAuthCancelled()
         throw new Error('Could not establish the SSH connection.')
       }
     },
