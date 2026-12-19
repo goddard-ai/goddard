@@ -44,6 +44,20 @@ func TestRustCommandExchangesThroughWebSocket(t *testing.T) {
 	if binary == "" {
 		t.Skip("set GODDARD_DRIVER_WIRE_ORACLE to the Rust driver wire oracle")
 	}
+	// Fork and rewind require protocol 20 or newer. Negotiate with the
+	// version advertised by the same Rust build that decodes the exchanges.
+	fixtures, err := exec.CommandContext(t.Context(), binary, "client").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var client struct{ Hello struct{ ProtocolVersion int } }
+	if err := json.Unmarshal(fixtures, &client); err != nil {
+		t.Fatal(err)
+	}
+	version := client.Hello.ProtocolVersion
+	if version < 20 {
+		t.Fatalf("Rust protocol %d predates fork and rewind", version)
+	}
 	const ack = `{"type":"ack"}`
 	cases := []struct{ command, payload string }{
 		{`{"type":"forkSessionFromResponse","turnCount":7}`, ack},
@@ -129,7 +143,7 @@ func TestRustCommandExchangesThroughWebSocket(t *testing.T) {
 		if err := c.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
 			t.Fatal(err)
 		}
-		if err := c.WriteJSON(map[string]any{"type": "hello", "protocolVersion": 21, "token": token, "clientId": id}); err != nil {
+		if err := c.WriteJSON(map[string]any{"type": "hello", "protocolVersion": version, "token": token, "clientId": id}); err != nil {
 			t.Fatal(err)
 		}
 		var hello struct{ Type string }
@@ -162,6 +176,21 @@ func TestRustCommandExchangesThroughWebSocket(t *testing.T) {
 		case r := <-backend.received:
 			got := exchange{request(r), reply}
 			check(i, pair, got)
+			// Check byte recovery as well as the literal base64 wire strings.
+			switch command.Type {
+			case "writeTerminal":
+				var write struct{ Data []byte }
+				if err := json.Unmarshal(r.Command, &write); err != nil || !bytes.Equal(write.Data, []byte{0, 1, 2, 255}) {
+					t.Fatalf("terminal data %v: %v", write.Data, err)
+				}
+			case "readBlob":
+				var response struct {
+					Outcome struct{ Payload struct{ Bytes []byte } }
+				}
+				if err := json.Unmarshal(reply, &response); err != nil || !bytes.Equal(response.Outcome.Payload.Bytes, []byte{0, 1, 2, 255}) {
+					t.Fatalf("blob bytes %v: %v", response.Outcome.Payload.Bytes, err)
+				}
+			}
 			actual = append(actual, got)
 		default:
 			t.Fatalf("case %d did not reach backend: %s", i, reply)
