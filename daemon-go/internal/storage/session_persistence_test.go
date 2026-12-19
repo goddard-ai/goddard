@@ -358,3 +358,77 @@ func TestPersistedDeletionKeepsOtherSession(t *testing.T) {
 		t.Fatalf("missing survivor: %v", err)
 	}
 }
+
+func TestPersistedCreatorSurvivesStaleSave(t *testing.T) {
+	ctx := context.Background()
+	parent, child := taskColumns(persistedTask), taskColumns(persistedPeer)
+	child.SpawnGroupRoot = &parent.ID
+	db, _, live := persistedRows(t, child)
+	checkCreator := func(live *LiveSessions, title string) (sessionFields, SessionColumns) {
+		t.Helper()
+		row, err := live.Get(child.ID)
+		if err != nil || sessionDetailLoaded(row) || metadataString(row, "spawn_group_root") != parent.ID || metadataString(row, "title") != title {
+			t.Fatalf("list creator %s, title %s: %v", row["spawn_group_root"], row["title"], err)
+		}
+		before, cols, err := live.BeginSessionUpdate(ctx, child.ID)
+		if err != nil || !sessionDetailLoaded(before) || metadataString(before, "spawn_group_root") != parent.ID {
+			t.Fatalf("detail creator %s: %v", before["spawn_group_root"], err)
+		}
+		return before, cols
+	}
+	before, cols := checkCreator(live, child.Title)
+	after := cloneSession(before)
+	delete(after, "spawn_group_root")
+	cols.SpawnGroupRoot = nil
+	// Include an observable edit to prove the stale save reached disk.
+	cols.Title = "Updated child"
+	after["title"], _ = json.Marshal(cols.Title)
+	if err := live.ApplySessionUpdates(ctx, []LiveSessionChange{{Expected: before, Candidate: after, Columns: cols}}); err != nil {
+		t.Fatal(err)
+	}
+	checkCreator(persistedCatalog(t, db), cols.Title)
+}
+
+func TestPersistedProviderTitleReplacesPromptOnlyOnce(t *testing.T) {
+	ctx := context.Background()
+	db, _, live := persistedTasks(t, persistedTask)
+	original, cols, err := live.BeginSessionUpdate(ctx, persistedTask)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompt := "Fix image attachment paths"
+	cols.AutoTitle = &prompt
+	placeholder := cloneSession(original)
+	placeholder["auto_title"], _ = json.Marshal(prompt)
+	placeholder["auto_title_is_prompt"] = json.RawMessage("true")
+	if err := live.ApplySessionUpdates(ctx, []LiveSessionChange{{Expected: original, Candidate: placeholder, Columns: cols}}); err != nil {
+		t.Fatal(err)
+	}
+	const generated = "Repair image attachments"
+	for i, name := range []string{generated, "Proceed With Current Task"} {
+		live = persistedCatalog(t, db)
+		before, cols, err := live.BeginSessionUpdate(ctx, persistedTask)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (string(before["auto_title_is_prompt"]) == "true") != (i == 0) {
+			t.Fatalf("before event %d: prompt flag %s", i, before["auto_title_is_prompt"])
+		}
+		if metadataString(before, "auto_title") != []string{prompt, generated}[i] {
+			t.Fatalf("reloaded title %s", before["auto_title"])
+		}
+		thread := "thread"
+		state := StableProjectionState{CodexThread: &thread}
+		event := json.RawMessage(fmt.Sprintf(`{"event":{"kind":"turnDelta","delta":{"method":"thread/name/updated","params":{"threadId":"thread","threadName":%q}}}}`, name))
+		var emitted []StableDriverEvent
+		updated, candidate, err := projectStablePage(cols, before, []json.RawMessage{event}, 9, 9000, func() (string, error) { return "", nil }, &state, &emitted, nil)
+		if err != nil || updated.AutoTitle == nil || *updated.AutoTitle != generated || metadataString(candidate, "auto_title") != generated {
+			t.Fatalf("event %d: title %s: %v", i, candidate["auto_title"], err)
+		}
+		if i == 0 {
+			if err := live.ApplySessionUpdates(ctx, []LiveSessionChange{{Expected: before, Candidate: candidate, Columns: updated}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
