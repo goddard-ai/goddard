@@ -100,7 +100,7 @@ export function CommitOverviewProvider({ children }: { children: ReactNode }) {
   return <Context.Provider value={{ view, dispatch }}>{children}</Context.Provider>
 }
 
-export function TaskOrCommit({ children }: { children: ReactNode }) {
+export function TaskOrCommit({ children, hidden = false }: { children: ReactNode; hidden?: boolean }) {
   const { view, dispatch } = useCommitOverview()
   const pane = useRef<HTMLElement>(null)
   useEffect(() => {
@@ -117,11 +117,11 @@ export function TaskOrCommit({ children }: { children: ReactNode }) {
     <>
       <section
         aria-label="Task"
-        className={view ? home.hiddenTerminalSurface : 'main-panel ' + home.mainPanel}
+        className={view || hidden ? home.hiddenTerminalSurface : 'main-panel ' + home.mainPanel}
       >
         {children}
       </section>
-      {view && commit && (
+      {!hidden && view && commit && (
         <section
           ref={pane}
           tabIndex={-1}

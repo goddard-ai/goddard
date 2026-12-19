@@ -1,8 +1,14 @@
 import type { NotificationThread, WakuClient } from '@waku/client'
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
-
-const emptySubjects: ReadonlySet<string> = new Set()
-const InboxSubjects = createContext<ReadonlySet<string>>(emptySubjects)
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react'
+import { createGithubInboxStore, unreadNotificationSubjects } from './github-inbox-store'
+export { unreadNotificationSubjects } from './github-inbox-store'
 
 /** Match the desktop inbox's host-independent owner/repository and PR number key. */
 export function pullRequestNotificationKey(url: string): string | null {
@@ -13,19 +19,9 @@ export function pullRequestNotificationKey(url: string): string | null {
   return `${match[1]!.toLowerCase()}/${match[2]!.toLowerCase()}#${number}`
 }
 
-export function unreadNotificationSubjects(
-  threads: readonly NotificationThread[],
-): ReadonlySet<string> {
-  const subjects = new Set<string>()
-  for (const thread of threads) {
-    if (thread.unread && thread.number != null)
-      subjects.add(`${thread.repo.toLowerCase()}#${thread.number}`)
-  }
-  return subjects
-}
-
 export function usePullRequestUnread(urls: readonly string[] | undefined): boolean {
-  const subjects = useContext(InboxSubjects)
+  const { snapshot } = useGithubInbox()
+  const subjects = snapshot.subjects
   return (
     urls?.some((url) => {
       const key = pullRequestNotificationKey(url)
@@ -34,50 +30,43 @@ export function usePullRequestUnread(urls: readonly string[] | undefined): boole
   )
 }
 
-/** One local-daemon poll for the entire sidebar, respecting GitHub's cadence. */
+const InboxStore = createContext<ReturnType<typeof createGithubInboxStore> | null>(null)
+
+export function useGithubInbox() {
+  const store = useContext(InboxStore)
+  const snapshot = useSyncExternalStore(
+    store?.subscribe ?? emptySubscribe,
+    store?.getSnapshot ?? emptySnapshot,
+  )
+  return { store, snapshot }
+}
+
+const emptySubscribe = () => () => {}
+const emptyInbox = {
+  threads: [],
+  subjects: new Set<string>(),
+  availability: null,
+  loaded: false,
+  showRead: false,
+  mutating: false,
+  error: null,
+} as const
+const emptySnapshot = () => emptyInbox
+
+/** Compatibility adapter for consumers that only need unread subjects. */
 export function startGithubInboxPolling(
   client: WakuClient,
   publish: (subjects: ReadonlySet<string>) => void,
 ) {
-  let active = true
-  let timer: ReturnType<typeof setTimeout> | undefined
-  let etag: string | null = null
-  let modified: string | null = null
-  let interval = 60_000
-  async function poll() {
-    try {
-      const response = await client.request(
-        {
-          type: 'workspace',
-          operation: { type: 'listNotifications', all: false, etag, if_modified_since: modified },
-        },
-        undefined,
-        undefined,
-        { timeoutMs: 15000 },
-      )
-      if (!active) return
-      if (response.type === 'workspace' && response.result.type === 'notifications') {
-        const result = response.result.poll
-        if (result.status !== 'unavailable') {
-          const seconds = result.poll_interval_seconds
-          interval = Math.min(600, Math.max(30, seconds ?? 60)) * 1000
-          if (result.status === 'changed') {
-            etag = result.etag ?? etag
-            modified = result.last_modified ?? modified
-            publish(unreadNotificationSubjects(result.threads))
-          }
-        }
-      }
-    } catch {
-      // Keep the last successful page and retry on the established cadence.
-    } finally {
-      if (active) timer = setTimeout(poll, interval)
-    }
-  }
-  void poll()
+  const store = createGithubInboxStore(client)
+  const unsubscribe = store.subscribe(() => {
+    const snapshot = store.getSnapshot()
+    if (snapshot.loaded) publish(unreadNotificationSubjects(snapshot.threads))
+  })
+  store.start()
   return () => {
-    active = false
-    if (timer) clearTimeout(timer)
+    unsubscribe()
+    store.stop()
   }
 }
 
@@ -90,17 +79,11 @@ export function GithubInboxProvider({
   enabled: boolean
   children: ReactNode
 }) {
-  const [snapshot, setSnapshot] = useState<{
-    client: WakuClient
-    subjects: ReadonlySet<string>
-  } | null>(null)
+  const store = useMemo(() => (client ? createGithubInboxStore(client) : null), [client])
   useEffect(() => {
-    if (!client || !enabled) {
-      setSnapshot(null)
-      return
-    }
-    return startGithubInboxPolling(client, (subjects) => setSnapshot({ client, subjects }))
-  }, [client, enabled])
-  const subjects = enabled && snapshot?.client === client ? snapshot.subjects : emptySubjects
-  return <InboxSubjects.Provider value={subjects}>{children}</InboxSubjects.Provider>
+    if (!store || !enabled) return
+    store.start()
+    return () => store.stop()
+  }, [store, enabled])
+  return <InboxStore.Provider value={enabled ? store : null}>{children}</InboxStore.Provider>
 }

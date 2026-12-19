@@ -1,0 +1,332 @@
+import type { NotificationThread } from '@waku/client'
+import { NSWorkspace } from 'one/macos/AppKit'
+import { AlertDialog, Input } from 'one/ui'
+import { useMemo, useRef, useState } from 'react'
+import { useGithubInbox } from './github-inbox'
+import styles from './github-inbox-page.style'
+import dialog from './archive-dialog.style'
+import { InboxIcon as Icon } from './github-inbox-icons'
+
+const reasons: Record<string, string> = {
+  assign: 'Assigned',
+  author: 'Author',
+  ciActivity: 'CI activity',
+  comment: 'Comment',
+  invitation: 'Invitation',
+  manual: 'Manual',
+  mention: 'Mention',
+  reviewRequested: 'Review requested',
+  securityAlert: 'Security alert',
+  stateChange: 'State change',
+  subscribed: 'Subscribed',
+  teamMention: 'Team mention',
+  other: 'Other',
+}
+function subjectIcon(type: NotificationThread['subjectType']) {
+  switch (type) {
+    case 'pullRequest':
+      return 'pull'
+    case 'issue':
+      return 'issue'
+    case 'discussion':
+      return 'discussion'
+    case 'release':
+      return 'release'
+    case 'commit':
+      return 'commit'
+    case 'checkSuite':
+    case 'workflowRun':
+      return 'workflow'
+    case 'repositoryInvitation':
+      return 'invitation'
+    case 'repositoryVulnerabilityAlert':
+      return 'security'
+    default:
+      return 'bell'
+  }
+}
+function age(updated: number) {
+  const seconds = Math.max(0, Math.floor(Date.now() / 1000 - updated))
+  if (seconds < 60) return 'now'
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m`
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h`
+  return `${Math.floor(seconds / 86400)}d`
+}
+export function inboxGroups(threads: readonly NotificationThread[], query: string) {
+  const needle = query.trim().toLowerCase()
+  const groups = new Map<string, NotificationThread[]>()
+  for (const thread of threads) {
+    if (
+      needle &&
+      ![thread.repo, thread.title, reasons[thread.reason] ?? 'Other'].some((value) =>
+        value.toLowerCase().includes(needle),
+      )
+    )
+      continue
+    const group = groups.get(thread.repo) ?? []
+    group.push(thread)
+    groups.set(thread.repo, group)
+  }
+  return [...groups].sort(
+    (a, b) =>
+      b[1].reduce((max, t) => Math.max(max, t.updatedAt), 0) -
+      a[1].reduce((max, t) => Math.max(max, t.updatedAt), 0),
+  )
+}
+
+export function GithubInboxSidebar({ open, toggle }: { open: boolean; toggle(): void }) {
+  const { snapshot } = useGithubInbox()
+  const unread = snapshot.threads.filter((thread) => thread.unread).length
+  return (
+    <button
+      type="button"
+      className={`${styles.sidebar} ${open ? styles.selected : ''}`}
+      onClick={toggle}
+      aria-current={open ? 'page' : undefined}
+    >
+      <Icon name="inbox" /> Inbox <span className={styles.spacer} />
+      {unread > 0 && (
+        <span className={styles.sidebarCount} aria-label={`${unread} unread notifications`}>
+          {unread}
+        </span>
+      )}
+    </button>
+  )
+}
+
+export function GithubInboxPage({ close }: { close(): void }) {
+  const { store, snapshot } = useGithubInbox()
+  const [query, setQuery] = useState('')
+  const [confirmDone, setConfirmDone] = useState<NotificationThread | null>(null)
+  const rows = useRef(new Map<string, HTMLButtonElement>())
+  const groups = useMemo(() => inboxGroups(snapshot.threads, query), [snapshot.threads, query])
+  const ids = groups.flatMap(([, threads]) => threads.map((thread) => thread.id))
+  const unread = snapshot.threads.filter((thread) => thread.unread).length
+  const open = (thread: NotificationThread) => {
+    if (thread.unread) void store?.markRead(thread.id)
+    const url = thread.url ?? thread.repoUrl
+    if (url) NSWorkspace.shared.open(url)
+  }
+  return (
+    <section
+      className={styles.page}
+      aria-label="GitHub inbox"
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' && !confirmDone) {
+          event.stopPropagation()
+          close()
+        }
+      }}
+    >
+      <header className={styles.header}>
+        Inbox {unread > 0 && <span className={styles.count}>{unread}</span>}
+        <span className={styles.spacer} />
+        {unread > 0 && (
+          <button
+            type="button"
+            className={styles.action}
+            disabled={snapshot.mutating}
+            onClick={() => void store?.markAllRead()}
+          >
+            <Icon name="check" /> Mark all read
+          </button>
+        )}
+      </header>
+      <div className={styles.content}>
+        <div className={styles.toolbar}>
+          <Input
+            className={styles.filter}
+            autoFocus
+            aria-label="Filter notifications"
+            placeholder="Filter notifications"
+            value={query}
+            onValueChange={setQuery}
+          />
+          <span className={styles.spacer} />
+          <button
+            type="button"
+            className={`${styles.action} ${snapshot.showRead ? styles.selected : ''}`}
+            aria-pressed={snapshot.showRead}
+            onClick={() => store?.setShowRead(!snapshot.showRead)}
+          >
+            <Icon name="eye" /> Show read
+          </button>
+          <button
+            type="button"
+            className={styles.action}
+            aria-label="Refresh notifications"
+            onClick={() => store?.refresh()}
+          >
+            <Icon name="refresh" />
+          </button>
+        </div>
+        {snapshot.error && (
+          <div role="alert" className={styles.error}>
+            {snapshot.error}
+          </div>
+        )}
+        {groups.length === 0 ? (
+          <div className={styles.empty}>
+            {snapshot.availability === 'missingCli'
+              ? 'Install GitHub CLI to view notifications.'
+              : snapshot.availability === 'unauthenticated'
+                ? 'Sign in to GitHub CLI to view notifications.'
+                : snapshot.availability === 'unavailable'
+                  ? 'GitHub notifications are unavailable.'
+                  : !snapshot.loaded
+                    ? 'Loading notifications…'
+                    : query.trim()
+                      ? 'No matching notifications.'
+                      : 'No notifications.'}
+          </div>
+        ) : (
+          <div className={styles.list}>
+            {groups.map(([repo, threads]) => (
+              <div key={repo}>
+                <div className={`group ${styles.group}`}>
+                  <span>{repo}</span>
+                  {snapshot.threads.some((thread) => thread.repo === repo && thread.unread) && (
+                    <span className={styles.count}>
+                      {
+                        snapshot.threads.filter((thread) => thread.repo === repo && thread.unread)
+                          .length
+                      }
+                    </span>
+                  )}
+                  <span className={styles.spacer} />
+                  <span className={styles.groupActions}>
+                    {snapshot.threads.some((thread) => thread.repo === repo && thread.unread) && (
+                      <button
+                        type="button"
+                        className={styles.action}
+                        disabled={snapshot.mutating}
+                        onClick={() => void store?.markRepoRead(repo)}
+                      >
+                        <Icon name="check" /> Mark read
+                      </button>
+                    )}
+                  </span>
+                </div>
+                {threads.map((thread) => (
+                  <div
+                    key={thread.id}
+                    className={`group ${styles.row} ${thread.unread ? '' : styles.read}`}
+                    onClick={(event) => {
+                      if (!(event.target as HTMLElement).closest('button')) open(thread)
+                    }}
+                  >
+                    <span
+                      className={thread.unread ? styles.dot : styles.dotEmpty}
+                      aria-hidden="true"
+                    />
+                    <Icon name={subjectIcon(thread.subjectType)} />
+                    {thread.number != null && (
+                      <span className={styles.number}>#{thread.number}</span>
+                    )}
+                    <button
+                      ref={(node) => {
+                        if (node) rows.current.set(thread.id, node)
+                        else rows.current.delete(thread.id)
+                      }}
+                      type="button"
+                      className={styles.title}
+                      aria-label={`${thread.unread ? 'Unread, ' : ''}${thread.title}, ${reasons[thread.reason] ?? 'Other'}`}
+                      onClick={() => open(thread)}
+                      onKeyDown={(event) => {
+                        const index = ids.indexOf(thread.id)
+                        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                          event.preventDefault()
+                          event.stopPropagation()
+                          rows.current
+                            .get(ids[index + (event.key === 'ArrowDown' ? 1 : -1)] ?? '')
+                            ?.focus()
+                        } else if (event.key === 'r' && thread.unread) {
+                          event.preventDefault()
+                          event.stopPropagation()
+                          void store?.markRead(thread.id)
+                        } else if (event.key === 'x') {
+                          event.preventDefault()
+                          event.stopPropagation()
+                          setConfirmDone(thread)
+                        }
+                      }}
+                    >
+                      {thread.title}
+                    </button>
+                    <span className={styles.reason}>{reasons[thread.reason] ?? 'Other'}</span>
+                    <span className={styles.age}>{age(thread.updatedAt)}</span>
+                    <span className={styles.actions}>
+                      <button
+                        type="button"
+                        className={styles.action}
+                        aria-label={`Open ${thread.title} in browser`}
+                        onClick={() => NSWorkspace.shared.open(thread.url ?? thread.repoUrl)}
+                      >
+                        <Icon name="external" />
+                      </button>
+                      {thread.unread && (
+                        <button
+                          type="button"
+                          className={styles.action}
+                          disabled={snapshot.mutating}
+                          aria-label={`Mark ${thread.title} read`}
+                          onClick={() => void store?.markRead(thread.id)}
+                        >
+                          <Icon name="check" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className={styles.action}
+                        disabled={snapshot.mutating}
+                        aria-label={`Mark ${thread.title} done`}
+                        onClick={() => setConfirmDone(thread)}
+                      >
+                        <Icon name="close" />
+                      </button>
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+      {confirmDone && (
+        <AlertDialog.Root
+          open
+          onOpenChange={(open) => {
+            if (!open) setConfirmDone(null)
+          }}
+        >
+          <AlertDialog.Viewport>
+            <AlertDialog.Backdrop />
+            <AlertDialog.Popup className={dialog.dialog}>
+              <div className={dialog.header}>
+                <AlertDialog.Title className={dialog.title}>
+                  Mark “{confirmDone.title}” done?
+                </AlertDialog.Title>
+                <AlertDialog.Description className={dialog.description}>
+                  This removes the notification from your GitHub inbox.
+                </AlertDialog.Description>
+              </div>
+              <div className={dialog.buttons}>
+                <button
+                  type="button"
+                  className={dialog.row}
+                  onClick={() => {
+                    void store?.markDone(confirmDone.id)
+                    setConfirmDone(null)
+                  }}
+                >
+                  Mark done
+                </button>
+                <AlertDialog.Close className={dialog.row}>Cancel</AlertDialog.Close>
+              </div>
+            </AlertDialog.Popup>
+          </AlertDialog.Viewport>
+        </AlertDialog.Root>
+      )}
+    </section>
+  )
+}

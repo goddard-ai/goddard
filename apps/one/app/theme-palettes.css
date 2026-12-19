@@ -11,6 +11,7 @@
   --text-ghost: #928374;
   --accent: #fe8019;
   --info: #83a598;
+  --on-inverse: #282828;
   --warning: #fabd2f;
   --diff-add: #b8bb26;
   --diff-remove: #fb4934;
@@ -32,6 +33,7 @@
     --text-ghost: #928374;
     --accent: #fe8019;
     --info: #83a598;
+    --on-inverse: #282828;
     --warning: #fabd2f;
     --diff-add: #b8bb26;
     --diff-remove: #fb4934;
@@ -54,6 +56,7 @@
   --text-ghost: #928374;
   --accent: #d65d0e;
   --info: #076678;
+  --on-inverse: #f9f5d7;
   --warning: #b57614;
   --diff-add: #79740e;
   --diff-remove: #9d0006;
@@ -75,6 +78,7 @@
     --text-ghost: #928374;
     --accent: #d65d0e;
     --info: #076678;
+    --on-inverse: #f9f5d7;
     --warning: #b57614;
     --diff-add: #79740e;
     --diff-remove: #9d0006;
@@ -97,6 +101,7 @@
   --text-ghost: #7a8478;
   --accent: #a7c080;
   --info: #7fbbb3;
+  --on-inverse: #2d353b;
   --warning: #dbbc7f;
   --diff-add: #a7c080;
   --diff-remove: #e67e80;
@@ -118,6 +123,7 @@
     --text-ghost: #7a8478;
     --accent: #a7c080;
     --info: #7fbbb3;
+    --on-inverse: #2d353b;
     --warning: #dbbc7f;
     --diff-add: #a7c080;
     --diff-remove: #e67e80;
@@ -140,6 +146,7 @@
   --text-ghost: #a6b0a0;
   --accent: #8da101;
   --info: #3a94c5;
+  --on-inverse: #fdf6e3;
   --warning: #dfa000;
   --diff-add: #8da101;
   --diff-remove: #f85552;
@@ -161,6 +168,7 @@
     --text-ghost: #a6b0a0;
     --accent: #8da101;
     --info: #3a94c5;
+    --on-inverse: #fdf6e3;
     --warning: #dfa000;
     --diff-add: #8da101;
     --diff-remove: #f85552;
@@ -183,6 +191,7 @@
   --text-ghost: #a09cac;
   --accent: #4d699b;
   --info: #5a7785;
+  --on-inverse: #f2ecbc;
   --warning: #e98a00;
   --diff-add: #6f894e;
   --diff-remove: #c84053;
@@ -204,6 +213,7 @@
     --text-ghost: #a09cac;
     --accent: #4d699b;
     --info: #5a7785;
+    --on-inverse: #f2ecbc;
     --warning: #e98a00;
     --diff-add: #6f894e;
     --diff-remove: #c84053;
@@ -226,6 +236,7 @@
   --text-ghost: #656555;
   --accent: #f0dfaf;
   --info: #8cd0d3;
+  --on-inverse: #3f3f3f;
   --warning: #dfaf8f;
   --diff-add: #7f9f7f;
   --diff-remove: #cc9393;
@@ -247,6 +258,7 @@
     --text-ghost: #656555;
     --accent: #f0dfaf;
     --info: #8cd0d3;
+    --on-inverse: #3f3f3f;
     --warning: #dfaf8f;
     --diff-add: #7f9f7f;
     --diff-remove: #cc9393;
@@ -269,6 +281,7 @@
   --text-ghost: #506477;
   --accent: #5de4c7;
   --info: #add7ff;
+  --on-inverse: #1b1e28;
   --warning: #fffac2;
   --diff-add: #5de4c7;
   --diff-remove: #d0679d;
@@ -290,6 +303,7 @@
     --text-ghost: #506477;
     --accent: #5de4c7;
     --info: #add7ff;
+    --on-inverse: #1b1e28;
     --warning: #fffac2;
     --diff-add: #5de4c7;
     --diff-remove: #d0679d;
@@ -312,6 +326,7 @@
   --text-ghost: #afb8c1;
   --accent: #0969da;
   --info: #0969da;
+  --on-inverse: #ffffff;
   --warning: #9a6700;
   --diff-add: #1a7f37;
   --diff-remove: #cf222e;
@@ -333,6 +348,7 @@
     --text-ghost: #afb8c1;
     --accent: #0969da;
     --info: #0969da;
+    --on-inverse: #ffffff;
     --warning: #9a6700;
     --diff-add: #1a7f37;
     --diff-remove: #cf222e;
@@ -355,6 +371,7 @@
   --text-ghost: #484f58;
   --accent: #2f81f7;
   --info: #2f81f7;
+  --on-inverse: #0d1117;
   --warning: #d29922;
   --diff-add: #3fb950;
   --diff-remove: #f85149;
@@ -376,6 +393,7 @@
     --text-ghost: #484f58;
     --accent: #2f81f7;
     --info: #2f81f7;
+    --on-inverse: #0d1117;
     --warning: #d29922;
     --diff-add: #3fb950;
     --diff-remove: #f85149;
@@ -398,6 +416,7 @@
   --text-ghost: #6272a4;
   --accent: #bd93f9;
   --info: #8be9fd;
+  --on-inverse: #282a36;
   --warning: #ffb86c;
   --diff-add: #50fa7b;
   --diff-remove: #ff5555;
@@ -419,6 +438,7 @@
     --text-ghost: #6272a4;
     --accent: #bd93f9;
     --info: #8be9fd;
+    --on-inverse: #282a36;
     --warning: #ffb86c;
     --diff-add: #50fa7b;
     --diff-remove: #ff5555;
@@ -441,6 +461,7 @@
   --text-ghost: #cecacd;
   --accent: #907aa9;
   --info: #56949f;
+  --on-inverse: #faf4ed;
   --warning: #ea9d34;
   --diff-add: #286983;
   --diff-remove: #b4637a;
@@ -462,6 +483,7 @@
     --text-ghost: #cecacd;
     --accent: #907aa9;
     --info: #56949f;
+    --on-inverse: #faf4ed;
     --warning: #ea9d34;
     --diff-add: #286983;
     --diff-remove: #b4637a;
@@ -484,6 +506,7 @@
   --text-ghost: #56526e;
   --accent: #c4a7e7;
   --info: #9ccfd8;
+  --on-inverse: #232136;
   --warning: #f6c177;
   --diff-add: #3e8fb0;
   --diff-remove: #eb6f92;
@@ -505,6 +528,7 @@
     --text-ghost: #56526e;
     --accent: #c4a7e7;
     --info: #9ccfd8;
+    --on-inverse: #232136;
     --warning: #f6c177;
     --diff-add: #3e8fb0;
     --diff-remove: #eb6f92;
@@ -527,6 +551,7 @@
   --text-ghost: #5c6066;
   --accent: #7fb4ca;
   --info: #658594;
+  --on-inverse: #090e13;
   --warning: #dca561;
   --diff-add: #98bb6c;
   --diff-remove: #c34043;
@@ -548,6 +573,7 @@
     --text-ghost: #5c6066;
     --accent: #7fb4ca;
     --info: #658594;
+    --on-inverse: #090e13;
     --warning: #dca561;
     --diff-add: #98bb6c;
     --diff-remove: #c34043;
@@ -570,6 +596,7 @@
   --text-ghost: #9f9f99;
   --accent: #4d699b;
   --info: #5a7785;
+  --on-inverse: #f2f1ef;
   --warning: #e98a00;
   --diff-add: #6e915f;
   --diff-remove: #d7474b;
@@ -591,6 +618,7 @@
     --text-ghost: #9f9f99;
     --accent: #4d699b;
     --info: #5a7785;
+    --on-inverse: #f2f1ef;
     --warning: #e98a00;
     --diff-add: #6e915f;
     --diff-remove: #d7474b;
@@ -613,6 +641,7 @@
   --text-ghost: #746e67;
   --accent: #b8522e;
   --info: #90aec0;
+  --on-inverse: #1a1510;
   --warning: #ffb454;
   --diff-add: #70bf56;
   --diff-remove: #f49090;
@@ -634,6 +663,7 @@
     --text-ghost: #746e67;
     --accent: #b8522e;
     --info: #90aec0;
+    --on-inverse: #1a1510;
     --warning: #ffb454;
     --diff-add: #70bf56;
     --diff-remove: #f49090;
@@ -656,6 +686,7 @@
   --text-ghost: #a09888;
   --accent: #b8522e;
   --info: #285464;
+  --on-inverse: #f5ede0;
   --warning: #855700;
   --diff-add: #226414;
   --diff-remove: #b03434;
@@ -677,6 +708,7 @@
     --text-ghost: #a09888;
     --accent: #b8522e;
     --info: #285464;
+    --on-inverse: #f5ede0;
     --warning: #855700;
     --diff-add: #226414;
     --diff-remove: #b03434;

@@ -94,6 +94,7 @@ import { readMacDaemonSettings } from './managed-daemon-settings.macos'
 import { readMacDesktopPreferences } from './composer-preferences.macos'
 import { createTaskNotifications } from './task-notifications.macos'
 import { GithubInboxProvider } from './github-inbox'
+import { GithubInboxPage, GithubInboxSidebar } from './github-inbox-page'
 import {
   applySidebarPins,
   emptySelection,
@@ -196,6 +197,7 @@ function DesktopWorkspace() {
   const remoteTerminalFocused = useRef('')
   const remoteTerminal = useRef<((action: RemoteTerminalCommand) => void) | null>(null)
   const remoteFocus = useRef<(() => void) | null>(null)
+  const [inboxOpen, setInboxOpen] = useState(false)
   const [gitPanelOpen, setGitPanelOpen] = useState(false)
   const [fileFinderOpen, setFileFinderOpen] = useState(false)
   const [finderProjectPickerOpen, setFinderProjectPickerOpen] = useState(false)
@@ -412,6 +414,7 @@ function DesktopWorkspace() {
     }
   }, [])
   function setSelectedTaskId(id: string | null) {
+    setInboxOpen(false)
     workspaceCatalogs.current?.selection.clear()
     terminalHomeGeneration.current++
     finderProjectRequest.current++
@@ -1198,6 +1201,7 @@ function DesktopWorkspace() {
     void selection.select(target, messageId).then((opened) => {
       if (!opened || selection.state.hostId !== target.hostId ||
         selection.state.sessionId !== target.sessionId) return
+      setInboxOpen(false)
       setBatch(emptySelection)
       setSelectedTerminalId(null)
       setSelectedTask(null)
@@ -2827,6 +2831,7 @@ function DesktopWorkspace() {
   }
 
   function selectTerminal(terminal: (typeof terminals)[number]) {
+    setInboxOpen(false)
     workspaceCatalogs.current?.selection.clear()
     setPaneZoom(null)
     setPaneFocus(terminal.id)
@@ -3214,12 +3219,36 @@ function DesktopWorkspace() {
     return () => document.removeEventListener('keydown', onKeyDown)
   })
 
+  const inboxReturnFocus = useRef<HTMLElement | null>(null)
+  function closeInbox() {
+    setInboxOpen(false)
+    const previous = inboxReturnFocus.current
+    inboxReturnFocus.current = null
+    if (previous) queueMicrotask(() => previous.focus())
+  }
+  function toggleInbox() {
+    if (inboxOpen) closeInbox()
+    else {
+      inboxReturnFocus.current = document.activeElement as HTMLElement | null
+      setInboxOpen(true)
+    }
+  }
+  useEffect(() => {
+    if (!desktopPreferences.githubInbox) return
+    const onKeyDown = (raw: Event) => {
+      const event = raw as unknown as KeyboardEvent
+      if (!event.metaKey || !event.shiftKey || event.ctrlKey || event.altKey || event.key.toLowerCase() !== 'i' || event.isComposing || event.repeat) return
+      event.preventDefault()
+      event.stopPropagation()
+      toggleInbox()
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [desktopPreferences.githubInbox, inboxOpen])
+
   return (
+    <GithubInboxProvider client={connectedClient} enabled={desktopPreferences.githubInbox}>
     <main className="workspace">
-      <GithubInboxProvider
-        client={connectedClient}
-        enabled={desktopPreferences.githubInbox && desktopPreferences.sidebarPullRequests}
-      >
       <SidebarOptionProvider><aside className="sidebar" aria-label="Workspace">
         <header className="sidebar-heading">
           <span>Goddard</span>
@@ -3242,6 +3271,7 @@ function DesktopWorkspace() {
             </svg>
             Search
           </button>
+          {desktopPreferences.githubInbox && <GithubInboxSidebar open={inboxOpen} toggle={toggleInbox} />}
           {phase === 'connected' && (
             <section className="project-group">
               <div className={styles.terminalGroupHeader}>
@@ -3634,9 +3664,9 @@ function DesktopWorkspace() {
           )}
         </div>
       </aside></SidebarOptionProvider>
-      </GithubInboxProvider>
 
-      <TaskOrCommit>
+      {inboxOpen && desktopPreferences.githubInbox && <GithubInboxPage close={closeInbox} />}
+      <TaskOrCommit hidden={inboxOpen && desktopPreferences.githubInbox}>
         {remoteSelected && remoteWorkspace && !selectedTerminalId && (
           <RemoteTranscript
             compact={compactTarget()}
@@ -4444,7 +4474,7 @@ function DesktopWorkspace() {
         )}
         </div>
       </TaskOrCommit>
-      {remoteSelected && remoteWorkspace && !selectedTerminalId && gitPanelOpen && (
+      {!inboxOpen && remoteSelected && remoteWorkspace && !selectedTerminalId && gitPanelOpen && (
         <RemoteGitPanel
           workspace={remoteWorkspace}
           onFocus={() => remoteFocus.current?.()}
@@ -4482,7 +4512,7 @@ function DesktopWorkspace() {
           </AlertDialog.Popup>
         </AlertDialog.Viewport>
       </AlertDialog.Root>
-      {!projectFile && !selectedTerminalId && gitPanelOpen && gitCwd && connectedClient && selectedTask && (
+      {!inboxOpen && !projectFile && !selectedTerminalId && gitPanelOpen && gitCwd && connectedClient && selectedTask && (
         <GitPanel
           key={JSON.stringify([daemonIdentity, selectedTask.id, gitCwd])}
           client={connectedClient}
@@ -4522,7 +4552,7 @@ function DesktopWorkspace() {
           onClose={() => setGitPanelOpen(false)}
         />
       )}
-      {!projectFile && !selectedTerminalId &&
+      {!inboxOpen && !projectFile && !selectedTerminalId &&
         gitPanelOpen &&
         finderBase !== undefined &&
         finderCwd &&
@@ -4611,7 +4641,7 @@ function DesktopWorkspace() {
           }}
         />
       )}
-      {projectFile && finderProject && projectFile.projectId === finderProject.id &&
+      {!inboxOpen && projectFile && finderProject && projectFile.projectId === finderProject.id &&
         projectFile.cwd === finderProject.path && (
           <aside aria-label="Files" className={gitPanelStyles.panel}>
             <GitFilePreview
@@ -4785,5 +4815,6 @@ function DesktopWorkspace() {
         />
       )}
     </main>
+    </GithubInboxProvider>
   )
 }
