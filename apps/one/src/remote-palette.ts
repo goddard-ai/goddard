@@ -23,7 +23,10 @@ export function remotePaletteTasks(
   for (const [hostId, host] of Object.entries(catalogs.hosts))
     for (const project of host.catalog?.projects ?? [])
       names.set(JSON.stringify([hostId, project.id]), project.name)
-  for (const [id, row] of targets) {
+  const rows = new Map(targets)
+  for (const row of catalogs.remoteSidebarTasks('archived'))
+    rows.set(JSON.stringify([row.target.hostId, row.task.id]), row)
+  for (const [id, row] of rows) {
     const { hostId, projectId, identity } = row.target
     if (catalogs.identityFor(hostId) !== identity) continue
     const scopedProject = JSON.stringify([hostId, projectId])
@@ -31,7 +34,13 @@ export function remotePaletteTasks(
     result.set(id, {
       task: { ...row.task, id, project_id: scopedProject } as AgentSession,
       client: row.status ? null : catalogs.clientFor(hostId),
-      target: row.target,
+      target:
+        row.task.archived_at == null
+          ? row.target
+          : {
+              ...row.target,
+              archive: { at: row.task.archived_at, revision: row.task.metadata_revision ?? 0 },
+            },
       project,
       detail: [project, row.hostName, row.status].filter(Boolean).join(' · '),
     })

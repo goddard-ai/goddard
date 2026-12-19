@@ -1,6 +1,7 @@
 import { createUnseenReplies } from './unseen-replies'
 import type { AgentSession } from '@waku/client'
 import { restoreDormantWorkspace } from './restore-dormant-workspace'
+import { undoTaskArchive } from './task-archive'
 import { applyTaskPin } from './task-pin'
 import type { WakuClient } from '@waku/client'
 import { subscribe } from 'onyxia/valtio'
@@ -16,6 +17,7 @@ export type RemoteTaskTarget = {
   identity: object
   projectId: string
   sessionId: string
+  archive?: { at: number; revision: number }
 }
 
 /** Maintain owner-scoped routing from the catalogs the shell has actually observed. */
@@ -65,7 +67,10 @@ export function createDesktopWorkspaceCatalogs(
       )
     }
   }
-  function currentTask({ hostId, identity, projectId, sessionId }: RemoteTaskTarget) {
+  function currentTask(
+    { hostId, identity, projectId, sessionId }: RemoteTaskTarget,
+    archived = false,
+  ) {
     if (remotes.identityFor(hostId) !== identity) return null
     const host = remotes.state.hosts[hostId]
     const catalog = host?.catalog
@@ -75,7 +80,7 @@ export function createDesktopWorkspaceCatalogs(
     )
     if (
       !task ||
-      !sidebarTaskVisible(task) ||
+      !sidebarTaskVisible(archived ? { ...task, archived_at: null } : task) ||
       catalog.projects.some((p) => p.id === projectId && p.kind === 'friends')
     )
       return null
@@ -86,9 +91,34 @@ export function createDesktopWorkspaceCatalogs(
   async function connectRemoteTask(target: RemoteTaskTarget) {
     const { hostId, identity, sessionId } = target
     if (remotes.identityFor(hostId) !== identity) throw new Error('The remote host has changed.')
-    if (!currentTask(target)) throw new Error('Could not connect to this remote task.')
+    if (!currentTask(target, !!target.archive))
+      throw new Error('Could not connect to this remote task.')
     if (remotes.state.hosts[hostId]?.phase !== 'connected' || !remotes.clientFor(hostId))
       await remotes.connect(hostId, true)
+    if (target.archive) {
+      const row = currentTask(target, true)
+      if (
+        !row?.client?.connected ||
+        row.task.archived_at !== target.archive.at ||
+        (row.task.metadata_revision ?? 0) !== target.archive.revision
+      )
+        throw new Error('The archived task changed. Search again.')
+      const client = row.client
+      const current = () => currentTask(target, true)?.client === client
+      try {
+        await undoTaskArchive(
+          {
+            client,
+            clientId: sidebarClientId,
+            generation: () => ++generation,
+            current,
+          },
+          row.task as AgentSession,
+        )
+      } finally {
+        if (current()) await remotes.connect(hostId)
+      }
+    }
     const result = currentTask(target)
     if (!result?.client) throw new Error('Could not connect to this remote task.')
     return {
@@ -114,7 +144,7 @@ export function createDesktopWorkspaceCatalogs(
     reconnectHost: (id: string) => remotes.connect(id, true),
     // Only a taskState received this run can populate task rows. Keep that
     // snapshot through disconnects, without treating disk metadata as tasks.
-    remoteSidebarTasks() {
+    remoteSidebarTasks(scope: 'active' | 'archived' = 'active') {
       return Object.entries(remotes.state.hosts).flatMap(([hostId, host]) => {
         const identity = remotes.identityFor(hostId)
         const catalog = host.catalog
@@ -128,7 +158,13 @@ export function createDesktopWorkspaceCatalogs(
             ? null
             : 'Offline'
         return catalog.sessions
-          .filter((task) => !friends.has(task.project_id) && sidebarTaskVisible(task))
+          .filter(
+            (task) =>
+              !friends.has(task.project_id) &&
+              (scope === 'archived'
+                ? task.archived_at != null && sidebarTaskVisible({ ...task, archived_at: null })
+                : sidebarTaskVisible(task)),
+          )
           .map((task) => ({
             target: { hostId, identity, projectId: task.project_id, sessionId: task.id },
             hostName: host.name,

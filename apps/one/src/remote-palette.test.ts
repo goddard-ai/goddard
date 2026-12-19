@@ -23,6 +23,7 @@ test('palette results distinguish matching remote titles and route by original h
     hosts: Object.fromEntries(
       rows.map((row) => [row.hostName, { catalog: { projects: [{ id: 'p', name: 'Repo' }] } }]),
     ),
+    remoteSidebarTasks: () => [],
     clientFor: () => null,
     identityFor: (host: string) => identities.get(host),
   } as unknown as WorkspaceCatalogs

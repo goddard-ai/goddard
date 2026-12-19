@@ -276,11 +276,9 @@ export function CommandPalette({
           entries.push({
             id: `task:${task.id}`,
             label: title,
-            detail:
-              remote?.detail ??
-              [task.archived_at != null ? 'Archived' : null, project?.name]
-                .filter(Boolean)
-                .join(' · '),
+            detail: [task.archived_at != null ? 'Archived' : null, remote?.detail ?? project?.name]
+              .filter(Boolean)
+              .join(' · '),
             rank,
             exact: title.trim().toLowerCase() === normalizedNeedle,
             inSidebar: sidebarTaskIds.has(task.id),

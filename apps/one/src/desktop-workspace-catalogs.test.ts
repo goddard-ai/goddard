@@ -1,3 +1,4 @@
+import { remotePaletteTasks } from './remote-palette'
 import { remoteProjectGroups, visibleRemoteProjects } from './remote-sidebar-groups'
 import { expect, test } from 'bun:test'
 import type { ResponsePayload, WakuClient } from '@waku/client'
@@ -484,6 +485,61 @@ test('remote reply watermarks follow host identity across refreshes without leak
   expect(store('a')).not.toBe(first)
   expect(store('a').watermarks.same).toBe(15)
   expect(store('b').watermarks.same).toBe(12)
+  catalogs.dispose()
+  await remotes.stop()
+})
+
+test('archived palette selection restores on the original host only after revision validation', async () => {
+  let task = {
+    id: 'same',
+    project_id: 'repo',
+    archived_at: 123 as number | null,
+    metadata_revision: 3,
+    detail_loaded: false,
+  }
+  const load = async () =>
+    ({
+      type: 'taskState',
+      projects: [{ id: 'repo', path: '/repo' }],
+      sessions: [task],
+    }) as unknown as Extract<ResponsePayload, { type: 'taskState' }>
+  const calls: string[] = []
+  const client = {
+    connected: true,
+    async request(command: any) {
+      calls.push(command.type)
+      if (command.type === 'loadTaskState') return load()
+      expect(command.intent.edit).toEqual({
+        type: 'task',
+        id: 'same',
+        edit: { type: 'archive', archived_at: null },
+      })
+      expect(command.intent.expected_revision).toBe(4)
+      task = { ...task, archived_at: null, metadata_revision: 5 }
+      return { type: 'sidebarIntent', result: { type: 'task', session: task } }
+    },
+  } as unknown as WakuClient
+  const remotes = createRemoteDaemons(async () => ({
+    client,
+    load,
+    close() {},
+    subscribe: () => () => {},
+  }))
+  const catalogs = createDesktopWorkspaceCatalogs(remotes, () => null)
+  remotes.setHosts([{ id: 'east', name: 'East', transport: { kind: 'ssh', destination: 'east' } }])
+  await remotes.connect('east')
+  const result = () => [...remotePaletteTasks(catalogs, new Map()).values()][0]!
+  const stale = result()
+  expect(stale.task.archived_at).toBe(123)
+  expect(catalogs.remoteSidebarTasks()).toEqual([])
+  expect(calls).toEqual([])
+  task = { ...task, metadata_revision: 4 }
+  await expect(catalogs.connectRemoteTask(stale.target)).rejects.toThrow('changed elsewhere')
+  expect(calls).toEqual(['loadTaskState'])
+  expect((await catalogs.connectRemoteTask(result().target)).client).toBe(client)
+  expect(calls).toEqual(['loadTaskState', 'loadTaskState', 'applySidebarIntent'])
+  expect(catalogs.remoteSidebarTasks()[0]?.task.id).toBe('same')
+  expect(result()).toBeUndefined()
   catalogs.dispose()
   await remotes.stop()
 })
