@@ -14,4 +14,5 @@ export function writeSshResource(repository: string, output: string) {
     throw new Error('The SSH bootstrap resource is invalid.')
   mkdirSync(output, { recursive: true })
   writeFileSync(join(output, 'bootstrap.json'), JSON.stringify({ version, script }))
+  return version
 }

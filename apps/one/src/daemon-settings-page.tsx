@@ -1,3 +1,6 @@
+import { ProcessInfo } from 'one/macos/Foundation'
+import { BuildCard } from './build-card'
+import { buildLabel, debugBuildRows } from './daemon-settings'
 import { ListenerSettings } from './listener-settings'
 import type { ManagedListener } from './managed-listener'
 import type { WakuClient } from '@waku/client'
@@ -6,6 +9,11 @@ import { useEffect, useRef, useState } from 'react'
 import { RemoteHostSettings, type WorkspaceCatalogs } from './remote-host-settings'
 import { daemonSections, keepAwake } from './daemon-settings'
 import styles from './daemon-settings-page.style'
+
+const appBuild = buildLabel(
+  ProcessInfo.processInfo.environment.GODDARD_ONE_DEBUG_VERSION ?? null,
+  ProcessInfo.processInfo.environment.GODDARD_ONE_DEBUG_COMMIT,
+)
 
 function KeepAwake({ client }: { client: WakuClient | null }) {
   const [enabled, setEnabled] = useState<boolean | null>(null)
@@ -93,6 +101,12 @@ export function DaemonSettingsPage({
 }) {
   const [query, setQuery] = useState('')
   const sections = daemonSections(query, external)
+  const builds = debugBuildRows(
+    query,
+    appBuild,
+    buildLabel(client?.version ?? null, client?.commit),
+  )
+  const visible = builds.length > 0 || Object.values(sections).some(Boolean)
   return (
     <AlertDialog.Root
       open
@@ -124,7 +138,7 @@ export function DaemonSettingsPage({
               value={query}
               onValueChange={setQuery}
             />
-            {Object.values(sections).some(Boolean) && (
+            {visible && (
               <button
                 type="button"
                 aria-current="page"
@@ -180,7 +194,8 @@ export function DaemonSettingsPage({
                 </section>
               )}
               {sections.awake && <KeepAwake client={client} />}
-              {!Object.values(sections).some(Boolean) && <div>No settings match your search.</div>}
+              {builds.length > 0 && <BuildCard rows={builds} />}
+              {!visible && <div>No settings match your search.</div>}
             </div>
           </div>
         </AlertDialog.Popup>

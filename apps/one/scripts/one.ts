@@ -50,11 +50,20 @@ const runtimeEnv =
         GODDARD_ONE_SSH_ASSETS: fileURLToPath(new URL('../../../temp/one-ssh', import.meta.url)),
       }
     : env
-if (command === 'dev')
-  writeSshResource(
+if (command === 'dev') {
+  const version = writeSshResource(
     fileURLToPath(new URL('../../../', import.meta.url)),
     runtimeEnv.GODDARD_ONE_SSH_ASSETS!,
   )
+  const commit = spawnSync('git', ['rev-parse', 'HEAD'], {
+    cwd: appDirectory,
+    encoding: 'utf8',
+  }).stdout?.trim()
+  Object.assign(runtimeEnv, {
+    GODDARD_ONE_DEBUG_VERSION: version,
+    GODDARD_ONE_DEBUG_COMMIT: commit ?? '',
+  })
+}
 const result = spawnSync('one', [command, ...args], { stdio: 'inherit', env: runtimeEnv })
 if (result.error) {
   console.error(result.error.message)

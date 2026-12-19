@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { WakuClient } from '@waku/client'
-import { daemonSections, keepAwake } from './daemon-settings'
+import { buildLabel, debugBuildRows, daemonSections, keepAwake } from './daemon-settings'
 
 test('daemon search filters the available cards and respects external ownership', () => {
   expect(daemonSections('daemon', true)).toEqual({
@@ -50,4 +50,15 @@ test('a retired settings page never writes and a missing acknowledgement is not 
   await expect(keepAwake(client, true, () => false)).rejects.toThrow()
   expect(writes).toEqual(['getSettings'])
   await expect(keepAwake(client, true)).rejects.toThrow('Could not update')
+})
+
+test('debug build rows distinguish app and daemon revisions and disappear in release', () => {
+  const app = buildLabel('1.2.3', 'abc')
+  expect(app).toBe('1.2.3 · abc')
+  expect(debugBuildRows('', null, '2.0')).toEqual([])
+  expect(debugBuildRows('daemon', app, buildLabel('2.0', null))).toEqual([
+    { name: 'Daemon', value: '2.0' },
+  ])
+  expect(debugBuildRows('build', app, null)[1]?.value).toBe('Disconnected')
+  expect(debugBuildRows('unrelated', app, null)).toEqual([])
 })

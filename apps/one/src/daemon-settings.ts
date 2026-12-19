@@ -35,3 +35,20 @@ export function daemonSections(query: string, external: boolean) {
     awake: matches('keep awake sleep mobile web apps ac power lid closed'),
   }
 }
+
+export function buildLabel(version: string | null, commit?: string | null) {
+  if (!version) return null
+  return commit ? version + ' · ' + commit : version
+}
+
+export function debugBuildRows(query: string, app: string | null, daemon: string | null) {
+  if (!app) return []
+  const terms = query.trim().toLowerCase().split(/\s+/)
+  const rows = [
+    { name: 'App', value: app },
+    { name: 'Daemon', value: daemon ?? 'Disconnected' },
+  ]
+  return rows.filter((row) =>
+    terms.every((term) => ('build commits settings ' + row.name.toLowerCase()).includes(term)),
+  )
+}
