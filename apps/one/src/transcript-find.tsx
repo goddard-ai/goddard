@@ -2,17 +2,20 @@ import type { TranscriptFindCursor, TranscriptFindMatch, WakuClient } from '@wak
 import { Input } from 'one/ui'
 import { useEffect, useRef, useState } from 'react'
 import { findLegacyTranscript } from './legacy-transcript-find'
+import { createTranscriptFindRefresh, retainedTranscriptMatch } from './transcript-find-refresh'
 import styles from './transcript-find.style'
 
 /** Search the daemon's retained transcript without loading its full history. */
 export function TranscriptFind({
   client,
   taskId,
+  liveChange,
   onFind,
   onClose,
 }: {
   client: WakuClient
   taskId: string
+  liveChange?: unknown
   onFind: (match: Pick<TranscriptFindMatch, 'entryId'>) => void
   onClose: () => void
 }) {
@@ -24,8 +27,14 @@ export function TranscriptFind({
   const [error, setError] = useState<string | null>(null)
   const find = useRef(onFind)
   find.current = onFind
+  const currentMatches = useRef<Pick<TranscriptFindMatch, 'entryId'>[]>([])
+  const currentSelected = useRef(0)
+  const refresh = useRef<ReturnType<typeof createTranscriptFindRefresh> | null>(null)
   useEffect(() => {
     let active = true
+    let initial = true
+    currentMatches.current = []
+    currentSelected.current = 0
     setMatches([])
     setSelected(0)
     setError(null)
@@ -35,8 +44,12 @@ export function TranscriptFind({
       return
     }
     setLoading(true)
-    const timer = setTimeout(() => {
-      void (async () => {
+    const coordinator = createTranscriptFindRefresh(async () => {
+      const firstScan = initial
+      let found: Pick<TranscriptFindMatch, 'entryId'>[] = []
+      let scanComplete = false
+      try {
+        setError(null)
         if (!client.transcriptWindowsAvailable) {
           const response = await client.request({ type: 'hydrateSession', sessionId: taskId })
           if (!active) return
@@ -44,63 +57,84 @@ export function TranscriptFind({
             throw new Error('Could not search this transcript.')
           const result = await findLegacyTranscript(response.session, query, () => active)
           if (!active || !result) return
-          setMatches(result.matches)
-          setComplete(result.complete)
-          if (result.matches.length) find.current(result.matches[0]!)
-          return
-        }
-        let cursor: TranscriptFindCursor | null = null
-        let revision: number | undefined
-        let found: TranscriptFindMatch[] = []
-        let previousCursor = ''
-        while (active) {
-          const response = await client.request({
-            type: 'findTranscript',
-            request: {
-              sessionId: taskId,
-              query,
-              cursor,
-              ...(revision == null ? {} : { knownRevision: revision }),
-            },
-          })
-          if (!active) return
-          if (response.type !== 'transcriptFind' || response.result.sessionId !== taskId)
-            throw new Error('Could not search this transcript.')
-          const result = response.result
-          if (revision != null && result.revision !== revision)
-            throw new Error('The transcript changed. Search again.')
-          revision = result.revision
-          const first = found.length === 0
-          found = [...found, ...result.matches].slice(0, 500)
-          setMatches(found)
-          if (first && found.length) find.current(found[0]!)
-          if (result.complete || found.length >= 500 || !result.cursor) {
-            setComplete(result.complete && result.indexComplete)
-            break
+          found = result.matches
+          scanComplete = result.complete
+        } else {
+          let cursor: TranscriptFindCursor | null = null
+          let revision: number | undefined
+          let previousCursor = ''
+          while (active) {
+            const response = await client.request({
+              type: 'findTranscript',
+              request: {
+                sessionId: taskId,
+                query,
+                cursor,
+                ...(revision == null ? {} : { knownRevision: revision }),
+              },
+            })
+            if (!active) return
+            if (response.type !== 'transcriptFind' || response.result.sessionId !== taskId)
+              throw new Error('Could not search this transcript.')
+            const result = response.result
+            if (revision != null && result.revision !== revision)
+              throw new Error('The transcript changed. Search again.')
+            revision = result.revision
+            const first = found.length === 0
+            found = [...found, ...result.matches].slice(0, 500)
+            if (firstScan) {
+              currentMatches.current = found
+              setMatches(found)
+              if (first && found.length) find.current(found[0]!)
+            }
+            if (result.complete || found.length >= 500 || !result.cursor) {
+              scanComplete = result.complete && result.indexComplete
+              break
+            }
+            const nextCursor = JSON.stringify(result.cursor)
+            if (nextCursor === previousCursor)
+              throw new Error('The transcript search could not continue.')
+            previousCursor = nextCursor
+            cursor = result.cursor
           }
-          const nextCursor = JSON.stringify(result.cursor)
-          if (nextCursor === previousCursor)
-            throw new Error('The transcript search could not continue.')
-          previousCursor = nextCursor
-          cursor = result.cursor
         }
-      })()
-        .catch((cause) => {
-          if (active)
-            setError(cause instanceof Error ? cause.message : 'Could not search this transcript.')
-        })
-        .finally(() => {
-          if (active) setLoading(false)
-        })
-    }, 90)
+        if (!active) return
+        const index = retainedTranscriptMatch(
+          currentMatches.current,
+          currentSelected.current,
+          found,
+        )
+        if (firstScan && !client.transcriptWindowsAvailable && found.length) find.current(found[0]!)
+        currentMatches.current = found
+        currentSelected.current = index
+        setMatches(found)
+        setSelected(index)
+        setComplete(scanComplete)
+        initial = false
+      } catch (cause) {
+        if (active) {
+          if (currentMatches.current.length) initial = false
+          setError(cause instanceof Error ? cause.message : 'Could not search this transcript.')
+        }
+      } finally {
+        if (active) setLoading(false)
+      }
+    })
+    refresh.current = coordinator
+    coordinator.schedule(90)
     return () => {
       active = false
-      clearTimeout(timer)
+      coordinator.stop()
+      if (refresh.current === coordinator) refresh.current = null
     }
   }, [client, taskId, query])
+  useEffect(() => {
+    refresh.current?.schedule()
+  }, [liveChange])
   function move(delta: number) {
     if (!matches.length) return
     const index = (selected + delta + matches.length) % matches.length
+    currentSelected.current = index
     setSelected(index)
     onFind(matches[index]!)
   }

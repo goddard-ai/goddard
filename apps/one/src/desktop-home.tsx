@@ -4009,6 +4009,7 @@ function DesktopWorkspace() {
             key={selectedTask.id}
             client={connectedClient}
             taskId={selectedTask.id}
+            liveChange={activeLive}
             onClose={() => setTranscriptFindOpen(false)}
             onFind={(match) =>
               setSearchLanding({

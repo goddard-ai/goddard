@@ -352,6 +352,7 @@ export function RemoteTranscript({
             key={key + ':find'}
             client={client}
             taskId={sessionId}
+            liveChange={activeLive}
             onClose={closeFind}
             onFind={({ entryId }) => {
               setVisit((n) => n + 1)
