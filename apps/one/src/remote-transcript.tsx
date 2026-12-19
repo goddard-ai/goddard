@@ -7,7 +7,7 @@ import { watchTaskRead } from './task-read.macos'
 import { CheckpointAlert } from './checkpoint-alert'
 import { missingTranscriptMessage } from './transcript-position'
 import {
-  RemoteTerminalDock,
+  PersistedRemoteTerminalDock,
   RemoteTerminalToggle,
   type RemoteTerminalProps,
 } from './remote-terminal-dock'
@@ -301,7 +301,10 @@ export function RemoteTranscript({
         )}
       </header>
       {git && dock && (
-        <RemoteTerminalDock
+        <PersistedRemoteTerminalDock
+          workspace={workspace}
+          identity={identity}
+          hostId={hostId}
           key={dock.key}
           dock={dock}
           git={git}

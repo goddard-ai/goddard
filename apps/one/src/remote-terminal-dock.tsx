@@ -1,8 +1,9 @@
 import dockStyles from './remote-terminal-dock.style'
 import { AlertDialog } from 'one/ui'
-import { useSnapshot } from 'onyxia/valtio'
+import { subscribe, useSnapshot } from 'onyxia/valtio'
 import { useEffect, useState } from 'react'
 import type { useRemoteGit } from './remote-git-panel'
+import type { RemoteWorkspace } from './remote-workspace'
 import type { RemoteDock, RemoteTerminalCommand } from './remote-terminals'
 import type { TerminalActions } from './terminal-checkout'
 import { TerminalView } from './terminal-view.macos'
@@ -31,6 +32,67 @@ export function RemoteTerminalToggle({
 }) {
   const { visible } = useSnapshot(dock.state)
   return <TerminalToggle open={visible} toggle={() => command.current?.('toggle')} />
+}
+
+const restoredDocks = new WeakSet<RemoteDock>()
+const privateDocks = new WeakSet<RemoteDock>()
+
+export function PersistedRemoteTerminalDock({
+  workspace,
+  identity,
+  hostId,
+  dock,
+  git,
+  ...props
+}: RemoteTerminalProps & {
+  workspace: RemoteWorkspace
+  identity: object
+  hostId: string
+  dock: RemoteDock
+  git: NonNullable<ReturnType<typeof useRemoteGit>>
+  focusComposer: () => void
+}) {
+  const [ready, setReady] = useState(false)
+  useEffect(() => {
+    let cancelled = false
+    let unsubscribe: (() => void) | undefined
+    setReady(false)
+    async function setup() {
+      if (git.task.incognito) privateDocks.add(dock)
+      if (privateDocks.has(dock)) {
+        if (!cancelled && git.current()) setReady(true)
+        return
+      }
+      try {
+        const transport = await workspace.remotes.terminalScopeFor(hostId, identity)
+        if (!transport || cancelled || !git.current()) return
+        const scope = JSON.stringify([transport, git.task.id, git.target.cwd])
+        if (!restoredDocks.has(dock)) {
+          if (!dock.state.panes.length) dock.restoreLayout(localStorage, scope)
+          restoredDocks.add(dock)
+        }
+        unsubscribe = subscribe(
+          dock.state,
+          () => {
+            if (!git.current()) return
+            try {
+              dock.saveLayout(localStorage, scope)
+            } catch {}
+          },
+          true,
+        )
+        setReady(true)
+      } catch {
+        if (!cancelled && git.current()) setReady(true)
+      }
+    }
+    void setup()
+    return () => {
+      cancelled = true
+      unsubscribe?.()
+    }
+  }, [workspace, identity, hostId, dock, git.task.id, git.task.incognito, git.target.cwd])
+  return ready ? <RemoteTerminalDock dock={dock} git={git} {...props} /> : null
 }
 
 export function RemoteTerminalDock({
