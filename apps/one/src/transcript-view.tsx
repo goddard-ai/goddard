@@ -134,7 +134,7 @@ export function TranscriptView({
   task: AgentSession
   forking: boolean
   forkNotice?: string
-  onFork: (turnCount: number, turnId: string, historyGeneration: number) => void
+  onFork?: (turnCount: number, turnId: string, historyGeneration: number) => void
 }) {
   const [previewError, setPreviewError] = useState<string | null>(null)
   const rows = useMemo(() => {
@@ -468,7 +468,7 @@ export function TranscriptView({
           {row.message.role === 'assistant' &&
             row.message.turn_id &&
             responseCopies.has(row.message.id) &&
-            responseForks.has(row.message.turn_id) && (
+            onFork && responseForks.has(row.message.turn_id) && (
               <CopyButton
                 type="button"
                 aria-label="Fork from response"

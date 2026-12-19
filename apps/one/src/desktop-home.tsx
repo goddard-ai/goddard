@@ -97,6 +97,8 @@ import { useTaskArchive } from './use-task-archive'
 import { TaskToast } from './task-toast'
 import { createAttentionNavigation } from './attention-navigation'
 import { ModelOptions } from './model-options'
+import { RemoteProjectSidebar } from './remote-sidebar'
+import { RemoteTranscript, useRemoteSelection } from './remote-transcript'
 import { TranscriptView } from './transcript-view'
 import type { TerminalActions } from './terminal-checkout'
 import { TerminalView } from './terminal-view.macos'
@@ -594,6 +596,7 @@ export default function Home() {
   const [paletteTerminalId, setPaletteTerminalId] = useState<string | null>(null)
   const workspaceCatalogs = useRef<WorkspaceCatalogs | null>(null)
   const [remoteWorkspace, setRemoteWorkspace] = useState<RemoteWorkspace | null>(null)
+  const remoteSelected = useRemoteSelection(remoteWorkspace)
   useEffect(
     () =>
       mountMacRemoteWorkspace(
@@ -2988,6 +2991,29 @@ export default function Home() {
                 </section>
               )
             })}
+          {remoteWorkspace && sidebarGrouping === 'project' && !focusedProject && (
+            <RemoteProjectSidebar
+              catalogs={remoteWorkspace.catalogs}
+              ordering={sidebarOrdering}
+              collapsed={collapsedGroups}
+              heading={(key, name) => renderGroupToggle(key, name, false)}
+              onReconnect={(id) => {
+                void remoteWorkspace.catalogs.reconnectHost(id).catch(() => setWorkspaceError('Could not reconnect.'))
+              }}
+              onSelect={(target) => {
+                const { selection } = remoteWorkspace.catalogs
+                navigationVersion.current++
+                void selection.select(target).then((opened) => {
+                  if (!opened || selection.state.hostId !== target.hostId ||
+                    selection.state.sessionId !== target.sessionId) return
+                  setBatch(emptySelection)
+                  setSelectedTerminalId(null)
+                  setSelectedTask(null)
+                  setWorkspaceError(null)
+                }).catch(() => setWorkspaceError('Could not connect to this remote task.'))
+              }}
+            />
+          )}
           {phase === 'connected' && sidebarGrouping === 'project' && !focusedProject && (
             <section className="project-group">
               <div className={`project-name ${styles.projectHeading}`}>
@@ -3052,7 +3078,10 @@ export default function Home() {
         aria-label="Task"
         className={`main-panel ${styles.mainPanel}`}
       >
-        <header className={selectedTerminalId ? styles.hiddenTerminalSurface : 'task-header'}>
+        {remoteSelected && remoteWorkspace && !selectedTerminalId && (
+          <RemoteTranscript workspace={remoteWorkspace} />
+        )}
+        <header className={selectedTerminalId || remoteSelected ? styles.hiddenTerminalSurface : 'task-header'}>
           {selectedTask ? taskTitle(selectedTask.title, selectedTask.auto_title) : ''}
           {gitCwd &&
             connectedClient &&
@@ -3352,7 +3381,7 @@ export default function Home() {
             </section>
           ))}
         </div>
-        <div className={selectedTerminalId ? styles.hiddenTerminalSurface : styles.taskBody}>
+        <div className={selectedTerminalId || remoteSelected ? styles.hiddenTerminalSurface : styles.taskBody}>
         {transcriptFindOpen && selectedTask && connectedClient && (
           <TranscriptFind
             key={selectedTask.id}
