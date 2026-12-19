@@ -100,6 +100,7 @@ import { TaskToast } from './task-toast'
 import { createAttentionNavigation } from './attention-navigation'
 import { ModelOptions } from './model-options'
 import { remoteProjectGroups, visibleRemoteProjects } from './remote-sidebar-groups'
+import { remoteAttention } from './remote-attention'
 import { remoteDateGroups } from './remote-date-groups'
 import { RemoteDateRow, RemoteProjectSidebar, useRemoteRows } from './remote-sidebar'
 import { RemoteGitPanel } from './remote-git-panel'
@@ -1218,12 +1219,23 @@ export default function Home() {
     !selectedTerminalId && !draftTask && selectedTask && sidebarTaskVisible(selectedTask)
       ? selectedTask
       : null
+  const remoteRow = remoteSelected && !selectedTerminalId ? remoteDates.targets.get(remoteSelected) : undefined
+  const remoteReplies = remoteRow && remoteWorkspace?.catalogs.repliesFor(remoteRow.target.identity)
   useEffect(() => {
-    attentionNavigation.observe(
-      viewedTask,
-      !!viewedTask && hasUnseenReply(viewedTask, unseen$.watermarks),
-    )
-  }, [attentionNavigation, viewedTask?.id, viewedTask?.status, viewedTask?.last_reply_at, unseen$])
+    if (remoteSelected && remoteRow && remoteReplies) {
+      const task = remoteRow.task as AgentSession
+      attentionNavigation.observe(
+        { ...task, id: remoteSelected },
+        hasUnseenReply(task, remoteReplies.watermarks),
+      )
+    } else {
+      attentionNavigation.observe(
+        viewedTask,
+        !!viewedTask && hasUnseenReply(viewedTask, unseen$.watermarks),
+      )
+    }
+  }, [attentionNavigation, viewedTask?.id, viewedTask?.status, viewedTask?.last_reply_at, unseen$,
+    remoteSelected, remoteRow, remoteReplies])
 
   const gitCwd =
     selectedTask?.workspace?.kind === 'worktree'
@@ -1628,30 +1640,32 @@ export default function Home() {
     else void startProjectless(true)
   }
 
+  const paletteAttention = commandPaletteOpen
+    ? remoteAttention(remoteWorkspace?.catalogs, remoteDates.targets)
+    : undefined
   function attentionTarget(mode: 'preview' | 'next' | 'park') {
-    const tasks = [
-      ...(collapsedGroups.has('pinned') ? [] : pinnedTasks),
-      ...(sidebarGrouping === 'date'
-        ? dateGroups.flatMap((group, index) =>
-            collapsedGroups.has(`date:${index}`) ? [] : group.tasks,
-          )
-        : [
-            ...ordinaryProjects.flatMap((project) =>
-              collapsedGroups.has(`project:${project.id}`)
-                ? []
-                : projectRows(project.id, tasksByProject.get(project.id) ?? []).tasks,
-            ),
-            ...(focusedProject || collapsedGroups.has('projectless') ? [] : projectlessGroup.tasks),
-          ]),
-    ].filter((task) => !draftTasks[task.id])
+    const remote = paletteAttention ?? remoteAttention(remoteWorkspace?.catalogs, remoteDates.targets)
+    const local = new Map(taskState?.sessions.map((task) => [task.id, task]))
+    const tasks = visibleSidebarIds(true).flatMap((id) => {
+      const task = remote.tasks.get(id) ?? local.get(id)
+      return task && !draftTasks[id] ? [task] : []
+    })
     return attentionNavigation.next(
       tasks,
-      projects,
-      unseen.watermarks,
-      selectedTaskId,
+      [...projects, ...remote.projects],
+      { ...unseen.watermarks, ...remote.watermarks },
+      remoteSelected ?? selectedTaskId,
       desktopPreferences,
       mode,
     )
+  }
+
+  function markRemoteUnread() {
+    if (!remoteRow || !remoteSelected || !remoteReplies ||
+      remoteWorkspace?.catalogs.identityFor(remoteRow.target.hostId) !== remoteRow.target.identity) return
+    attentionNavigation.forget(remoteSelected)
+    remoteReplies.markUnread(remoteRow.task as AgentSession)
+    showTaskToast(1, 'marked as unread')
   }
 
   function markUnread(tasks: readonly AgentSession[], notify = true) {
@@ -1721,8 +1735,12 @@ export default function Home() {
     if (park && batchTasks.length) return
     if (park && viewedTask && attentionNavigation.shouldMarkOnDeparture(viewedTask.id))
       markUnread([viewedTask])
+    if (park && remoteSelected && attentionNavigation.shouldMarkOnDeparture(remoteSelected))
+      markRemoteUnread()
     const target = attentionTarget(park ? 'park' : 'next')
     if (!target) return newTaskFromSelection()
+    const remote = remoteDates.targets.get(target)
+    if (remote) return selectRemoteTask(remote.target)
     navigationVersion.current++
     setSelectedTaskId(target)
   }
@@ -1745,6 +1763,11 @@ export default function Home() {
         return
       const key = event.key.toLowerCase()
       if (event.altKey) {
+        if (!event.shiftKey && remoteRow && (key === 'u' || event.code === 'KeyU')) {
+          event.preventDefault()
+          markRemoteUnread()
+          return
+        }
         const targets = batchTasks.length ? batchTasks : viewedTask ? [viewedTask] : []
         if (event.shiftKey || !targets.length) return
         if (key === 'u' || event.code === 'KeyU') {
@@ -3708,9 +3731,10 @@ export default function Home() {
             connectedClient && attentionTarget('preview') ? goToNextUnread : undefined
           }
           onMarkAllRead={
-            connectedClient && taskState?.sessions.some((task) => hasUnseenReply(task, unseen.watermarks))
+            connectedClient && (paletteAttention?.unread || taskState?.sessions.some((task) => hasUnseenReply(task, unseen.watermarks)))
               ? () => {
-                  unseen$.markAllSeen(taskState.sessions)
+                  if (taskState) unseen$.markAllSeen(taskState.sessions)
+                  paletteAttention?.markAllRead()
                   attentionNavigation.reset()
                 }
               : undefined
