@@ -1,0 +1,47 @@
+import { css } from '../styled-system/css/index.mjs'
+export default {
+  card: css({
+    width: '400px',
+    maxWidth: 'calc(100% - 48px)',
+    overflow: 'hidden',
+    borderRadius: '21px',
+    background: 'var(--composer)',
+    color: 'var(--text)',
+  }),
+  title: css({
+    display: 'flex',
+    alignItems: 'center',
+    gap: '9px',
+    padding: '14px 16px 0',
+    fontSize: '14px',
+    fontWeight: 500,
+  }),
+  description: css({
+    padding: '8px 16px 0',
+    fontSize: '12.5px',
+    lineHeight: '16px',
+    color: 'var(--text-secondary)',
+    overflowWrap: 'anywhere',
+  }),
+  field: css({ padding: '10px 16px 0' }),
+  input: css({
+    width: '100%',
+    border: '1px solid var(--hairline)',
+    borderRadius: '9px',
+    height: '30px',
+    paddingInline: '10px',
+    fontSize: '13px',
+    _focusVisible: { outline: '2px solid var(--accent)' },
+  }),
+  buttons: css({ display: 'flex', justifyContent: 'flex-end', gap: '8px', padding: '12px' }),
+  button: css({
+    height: '28px',
+    paddingInline: '12px',
+    borderRadius: '9px',
+    border: '1px solid var(--hairline)',
+    fontSize: '13px',
+    color: 'var(--text-secondary)',
+    _hover: { background: 'var(--selected)' },
+    _focusVisible: { outline: '2px solid var(--accent)' },
+  }),
+}

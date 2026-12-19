@@ -84,6 +84,7 @@ import {
   selectSidebarRow,
   selectedSidebarTasks,
 } from './sidebar-selection'
+import { SshPrompt } from './ssh-prompt'
 import { ArchiveDialog } from './archive-dialog'
 import { archivableTask, undoTaskArchive } from './task-archive'
 import { useArchiveCleanup } from './use-archive-cleanup'
@@ -3950,6 +3951,7 @@ export default function Home() {
           }}
         />
       )}
+      <SshPrompt />
       {archive.warning && (
         <ArchiveDialog
           key={archive.warning.task.id}

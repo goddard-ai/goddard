@@ -222,3 +222,28 @@ test('a master that exits during forward cancellation releases its directory', a
   await master.close()
   expect(calls.at(-1)?.executable).toBe('remove')
 })
+
+test('only explicit master creation can prompt or trust a new host key', async () => {
+  const { system, calls } = fixture()
+  const run = system.run
+  const interactive: string[][] = []
+  system.run = async (executable, args, input, signal, auth) => {
+    if (auth) interactive.push(args)
+    return run(executable, args, input, signal)
+  }
+  const platform = createBatchSshPlatform(system, async () => null)
+  const signal = new AbortController().signal
+  const background = await platform.start('host', false, signal)
+  await background.close()
+  const master = await platform.start('host', true, signal)
+  await master.run('bootstrap', signal)
+  await master.close()
+  expect(interactive).toHaveLength(1)
+  expect(interactive[0]).toContain('NumberOfPasswordPrompts=1')
+  expect(interactive[0]).toContain('StrictHostKeyChecking=accept-new')
+  for (const { executable, args } of calls) {
+    if (executable !== '/usr/bin/ssh' || args === interactive[0]) continue
+    expect(args).toContain('BatchMode=yes')
+    expect(args).not.toContain('StrictHostKeyChecking=accept-new')
+  }
+})

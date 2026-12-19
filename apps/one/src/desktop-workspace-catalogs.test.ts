@@ -99,3 +99,19 @@ test('a user-requested reconnect cannot select a repointed host', async () => {
   catalogs.dispose()
   await remotes.stop()
 })
+
+test('selecting an offline SSH project requests interactive authentication', async () => {
+  const modes: boolean[] = []
+  const remotes = createRemoteDaemons(async (_host, interactive) => {
+    modes.push(interactive)
+    throw new Error('cancelled')
+  })
+  const catalogs = createDesktopWorkspaceCatalogs(remotes, () => null)
+  remotes.setHosts([{ id: 'host', name: 'Host', transport: { kind: 'ssh', destination: 'host' } }])
+  await expect(catalogs.connectRemoteProject('host', 'project', '/repo')).rejects.toThrow(
+    'Could not connect',
+  )
+  expect(modes).toEqual([true])
+  catalogs.dispose()
+  await remotes.stop()
+})

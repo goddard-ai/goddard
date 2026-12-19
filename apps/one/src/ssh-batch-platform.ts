@@ -1,3 +1,4 @@
+import type { Askpass } from './ssh-askpass'
 import type { SshMaster, SshPlatform } from './ssh-transport'
 import { RemoteTransportCleanupError } from './remote-daemons'
 
@@ -13,6 +14,7 @@ export type SshSystem = {
     args: string[],
     input: Input | null,
     signal: AbortSignal,
+    auth?: { directory: string; ask: Askpass },
   ): Promise<{ status: number; stdout: string }>
 }
 
@@ -27,11 +29,12 @@ function platform(value: string): string | null {
   return (os === 'Darwin' || os === 'Linux') && arch ? `${os}/${arch}` : null
 }
 
-/** Own one batch-mode OpenSSH control master and all forwards created on it. */
-export function createBatchSshPlatform(system: SshSystem): SshPlatform {
+/** Own one OpenSSH control master and all forwards created on it. */
+export function createBatchSshPlatform(system: SshSystem, ask?: Askpass): SshPlatform {
   return {
     async start(destination, interactive, signal): Promise<SshMaster> {
-      if (interactive) throw new Error('Interactive SSH authentication is not available yet.')
+      if (interactive && !ask)
+        throw new Error('Interactive SSH authentication is not available yet.')
       if (
         !destination ||
         destination.startsWith('-') ||
@@ -51,11 +54,9 @@ export function createBatchSshPlatform(system: SshSystem): SshPlatform {
         'ServerAliveInterval=15',
         '-o',
         'ServerAliveCountMax=3',
-        '-o',
-        'BatchMode=yes',
       ]
       const run = (args: string[], input: Input | null, abort: AbortSignal) =>
-        system.run('/usr/bin/ssh', [...options, ...args], input, abort)
+        system.run('/usr/bin/ssh', [...options, '-o', 'BatchMode=yes', ...args], input, abort)
       const cleanupSignal = () => new AbortController().signal
       let closing: Promise<void> | undefined
       function close() {
@@ -81,7 +82,26 @@ export function createBatchSshPlatform(system: SshSystem): SshPlatform {
       }
       try {
         if (signal.aborted) throw new Error('Connection cancelled.')
-        const started = await run(['-o', 'ControlMaster=yes', '-Nf', destination], null, signal)
+        const start = ['-o', 'ControlMaster=yes', '-Nf', destination]
+        const started =
+          interactive && ask
+            ? await system.run(
+                '/usr/bin/ssh',
+                [
+                  ...options,
+                  '-o',
+                  'BatchMode=no',
+                  '-o',
+                  'NumberOfPasswordPrompts=1',
+                  '-o',
+                  'StrictHostKeyChecking=accept-new',
+                  ...start,
+                ],
+                null,
+                signal,
+                { directory, ask },
+              )
+            : await run(start, null, signal)
         if (started.status !== 0 || signal.aborted) throw new Error('SSH connection failed.')
         return {
           run: (script, abort) => run([destination, 'sh -s'], { text: script }, abort),

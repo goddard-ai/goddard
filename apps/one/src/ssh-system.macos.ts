@@ -1,3 +1,4 @@
+import { askpassRelay, createAskpassReader } from './ssh-askpass'
 import { DispatchQueue } from 'one/macos/Dispatch'
 import {
   Bundle,
@@ -12,7 +13,7 @@ import { NWListener, NWParameters } from 'one/macos/Network'
 import type { SshSystem } from './ssh-batch-platform'
 import { RemoteTransportCleanupError } from './remote-daemons'
 
-/** Native process and ephemeral-port operations used by the batch SSH transport. */
+/** Native process and ephemeral-port operations used by the SSH transport. */
 export function createMacSshSystem(): SshSystem {
   const files = FileManager.default
   return {
@@ -59,13 +60,13 @@ export function createMacSshSystem(): SshSystem {
         listener.cancel()
       }
     },
-    async run(executable, args, input, signal) {
+    async run(executable, args, input, signal, auth) {
       if (signal.aborted) throw new Error('SSH command was cancelled.')
       const process = Process.init()
       const output = Pipe.init()
       const reader = output.fileHandleForReading
       const decoder = new TextDecoder()
-      const stdin = input && 'text' in input ? Pipe.init() : null
+      const stdin = auth || (input && 'text' in input) ? Pipe.init() : null
       const file = input && 'file' in input ? FileHandle.initForReadingAtPath(input.file) : null
       if (input && 'file' in input && !file) throw new Error('The bundled daemon is unavailable.')
       const bytes = input && 'text' in input ? new TextEncoder().encode(input.text) : null
@@ -85,14 +86,34 @@ export function createMacSshSystem(): SshSystem {
       delete env.SSH_ASKPASS
       delete env.DISPLAY
       delete env.GODDARD_DAEMON_TOKEN
-      process.launchPath = executable
-      process.arguments = args
+      delete env.BASH_ENV
+      delete env.ENV
+      delete env.SHELLOPTS
+      delete env.BASHOPTS
+      if (auth) {
+        delete env.SSH_ASKPASS_REQUIRE
+        for (const key of Object.keys(env)) if (key.startsWith('BASH_FUNC_')) delete env[key]
+      }
+      process.launchPath = auth ? '/bin/bash' : executable
+      process.arguments = auth
+        ? ['-c', askpassRelay, 'goddard-ssh', auth.directory, executable, ...args]
+        : args
       process.environment = env
       process.standardInput = stdin ?? file ?? FileHandle.nullDevice
       process.standardOutput = output
       process.standardError = FileHandle.nullDevice
       return await new Promise((resolve, reject) => {
+        const prompt = new AbortController()
+        const readPrompt =
+          auth && stdin
+            ? createAskpassReader(auth.ask, prompt.signal, (line) => {
+                stdin.fileHandleForWriting.write(
+                  new TextEncoder().encode(line).buffer as ArrayBuffer,
+                )
+              })
+            : null
         const cleanup = () => {
+          prompt.abort()
           signal.removeEventListener('abort', cancel)
           if (timeout !== undefined) clearTimeout(timeout)
           if (hardTimeout !== undefined) clearTimeout(hardTimeout)
@@ -116,6 +137,7 @@ export function createMacSshSystem(): SshSystem {
         }
         const cancel = () => {
           if (settled || failure) return
+          prompt.abort()
           failure = new Error('The SSH command was cancelled or timed out.')
           try {
             if (process.isRunning) process.terminate()
@@ -140,7 +162,9 @@ export function createMacSshSystem(): SshSystem {
               cancel()
               return
             }
-            stdout += decoder.decode(data, { stream: true })
+            const chunk = decoder.decode(data, { stream: true })
+            if (readPrompt) void readPrompt(chunk).catch(cancel)
+            else stdout += chunk
           } catch {
             eof = true
             cancel()
@@ -156,8 +180,8 @@ export function createMacSshSystem(): SshSystem {
         try {
           process.run()
           output.fileHandleForWriting.close()
+          stdin?.fileHandleForReading.close()
           if (stdin && bytes) {
-            stdin.fileHandleForReading.close()
             stdin.fileHandleForWriting.write(bytes.buffer as ArrayBuffer)
             stdin.fileHandleForWriting.close()
           }

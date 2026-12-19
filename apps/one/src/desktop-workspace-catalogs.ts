@@ -42,7 +42,7 @@ export function createDesktopWorkspaceCatalogs(
       const identity = remotes.identityFor(hostId)
       if (!identity) throw new Error('The remote host is unavailable.')
       if (remotes.state.hosts[hostId]?.phase !== 'connected' || !remotes.clientFor(hostId))
-        await remotes.connect(hostId)
+        await remotes.connect(hostId, true)
       const host = remotes.state.hosts[hostId]
       if (
         remotes.identityFor(hostId) !== identity ||
