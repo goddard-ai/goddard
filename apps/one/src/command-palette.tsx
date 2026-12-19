@@ -1,10 +1,11 @@
+import { unarchiveResults } from './palette-unarchive'
 import { paletteSearchJobs, searchPaletteMessages } from './palette-message-search'
 import type { RemotePaletteTask } from './remote-palette'
 import type { AgentSession, Project, SessionMessageMatch, WakuClient } from '@waku/client'
 import { fuzzyScore } from '@waku/client/fuzzy-search'
 import { parseSessionMessageSearch, resolveNamedSearchProject } from '@waku/client/session-search'
 import { Input } from 'one/ui'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { sidebarTaskTimestamp, sidebarTaskVisible } from './sidebar-tasks'
 import { checkoutCommands, type TerminalActions } from './terminal-checkout'
 import styles from './command-palette.style'
@@ -60,8 +61,10 @@ export function CommandPalette({
   onAddRemoteHost?: () => void
   onDaemonSettings?: () => void
 }) {
+  const input = useRef<HTMLInputElement>(null)
+  const rows = useRef<Array<HTMLButtonElement | null>>([])
   const [query, setQuery] = useState('')
-  const [mode, setMode] = useState<'main' | 'focus'>('main')
+  const [mode, setMode] = useState<'main' | 'focus' | 'unarchive'>('main')
   const [selected, setSelected] = useState(0)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [matches, setMatches] = useState<SessionMessageMatch[]>([])
@@ -155,6 +158,16 @@ export function CommandPalette({
     ) => {
       const rank = fuzzyScore(query, label) ?? (keywords ? fuzzyScore(query, keywords) : null)
       if (rank != null) entries.push({ id, label, detail, rank, recency, run })
+    }
+    if (mode === 'unarchive') {
+      return unarchiveResults(query, titleTasks, allProjects, remoteTasks).map((row) => ({
+        ...row,
+        run: () => {
+          if (row.remote) onSelectRemote(row.remote.target)
+          else onSelectTask(row.id)
+          onClose()
+        },
+      }))
     }
     if (mode === 'focus') {
       for (const project of projects)
@@ -252,6 +265,19 @@ export function CommandPalette({
             keywords,
           )
       }
+      add(
+        'unarchive',
+        'Unarchive...',
+        undefined,
+        0,
+        () => {
+          setMode('unarchive')
+          setQuery('')
+          setSelected(0)
+          setSelectedId(null)
+        },
+        'unarchive restore archived chats tasks sessions conversations',
+      )
       add('focus-project', 'Focus project…', undefined, 0, () => {
         setMode('focus')
         setQuery('')
@@ -363,6 +389,12 @@ export function CommandPalette({
     onAddRemoteHost,
     onDaemonSettings,
   ])
+  const prompt =
+    mode === 'unarchive'
+      ? 'Search archived chats to restore'
+      : mode === 'focus'
+        ? 'Select a project to focus'
+        : 'Search tasks or run a command'
   const matchedIndex =
     selectedId == null ? -1 : results.findIndex((entry) => entry.id === selectedId)
   const index =
@@ -371,6 +403,13 @@ export function CommandPalette({
       : selectedId
         ? 0
         : Math.min(selected, Math.max(0, results.length - 1))
+  useEffect(() => {
+    input.current?.focus()
+  }, [mode])
+  const highlighted = results[index]?.id
+  useEffect(() => {
+    if (highlighted) rows.current[index]?.scrollIntoView({ block: 'nearest' })
+  }, [index, highlighted])
   return (
     <div className={styles.overlay} onClick={onClose}>
       <section
@@ -383,7 +422,7 @@ export function CommandPalette({
           if (event.key === 'Escape') {
             event.preventDefault()
             event.stopPropagation()
-            if (mode === 'focus') {
+            if (mode !== 'main') {
               setMode('main')
               setQuery('')
               setSelected(0)
@@ -404,14 +443,11 @@ export function CommandPalette({
         }}
       >
         <Input
+          ref={input}
           autoFocus
           className={styles.input}
-          aria-label={
-            mode === 'focus' ? 'Select a project to focus' : 'Search tasks or run a command'
-          }
-          placeholder={
-            mode === 'focus' ? 'Select a project to focus…' : 'Search tasks or run a command…'
-          }
+          aria-label={prompt}
+          placeholder={prompt + '…'}
           value={query}
           onValueChange={(value) => {
             setQuery(value)
@@ -427,6 +463,9 @@ export function CommandPalette({
               aria-selected={index === position}
               className={styles.row}
               key={entry.id}
+              ref={(element) => {
+                rows.current[position] = element
+              }}
               onMouseEnter={() => {
                 setSelected(position)
                 setSelectedId(entry.id)

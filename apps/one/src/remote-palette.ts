@@ -8,6 +8,7 @@ export type RemotePaletteTask = {
   task: AgentSession
   target: RemoteTaskTarget
   project?: string
+  projectPath?: string
   detail: string
 }
 
@@ -19,10 +20,10 @@ export function remotePaletteTasks(
 ) {
   const result = new Map<string, RemotePaletteTask>()
   if (!catalogs) return result
-  const names = new Map<string, string>()
+  const projects = new Map<string, { name: string; path: string }>()
   for (const [hostId, host] of Object.entries(catalogs.hosts))
     for (const project of host.catalog?.projects ?? [])
-      names.set(JSON.stringify([hostId, project.id]), project.name)
+      projects.set(JSON.stringify([hostId, project.id]), project)
   const rows = new Map(targets)
   for (const row of catalogs.remoteSidebarTasks('archived'))
     rows.set(JSON.stringify([row.target.hostId, row.task.id]), row)
@@ -30,7 +31,8 @@ export function remotePaletteTasks(
     const { hostId, projectId, identity } = row.target
     if (catalogs.identityFor(hostId) !== identity) continue
     const scopedProject = JSON.stringify([hostId, projectId])
-    const project = names.get(scopedProject)
+    const metadata = projects.get(scopedProject)
+    const project = metadata?.name
     result.set(id, {
       task: { ...row.task, id, project_id: scopedProject } as AgentSession,
       client: row.status ? null : catalogs.clientFor(hostId),
@@ -42,6 +44,7 @@ export function remotePaletteTasks(
               archive: { at: row.task.archived_at, revision: row.task.metadata_revision ?? 0 },
             },
       project,
+      projectPath: metadata?.path,
       detail: [project, row.hostName, row.status].filter(Boolean).join(' · '),
     })
   }
