@@ -50,6 +50,8 @@ export default {
     fontSize: '12.5px',
     fontWeight: '600',
   }),
+  modified: css({ color: 'var(--warning)' }),
+  binary: css({ color: 'var(--text-tertiary)' }),
   added: css({ color: 'var(--diff-add)' }),
   deleted: css({ color: 'var(--diff-remove)' }),
 }

@@ -171,7 +171,7 @@ export function ReviewFiles({
                 {row.kind === 'file' && files[row.index]?.change && (
                   <span
                     aria-hidden="true"
-                    className={`${styles.status} ${files[row.index]!.change!.status === 'added' ? styles.added : files[row.index]!.change!.status === 'deleted' ? styles.deleted : ''}`}
+                    className={`${styles.status} ${styles[files[row.index]!.change!.status]}`}
                   >
                     {
                       { added: 'A', deleted: 'D', modified: 'M', binary: 'B' }[
