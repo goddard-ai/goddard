@@ -145,6 +145,7 @@ export function RemoteTranscript({
     pickMacAttachments,
     queue,
   )
+  const checkpoints = workspace.catalogs.followUps.checkpointsFor(hostId, identity)
   const messages = (queue?.queues[sessionId] ?? []) as readonly QueuedMessage[]
   const previews = (queue?.previews[sessionId] ?? []) as readonly QueuedMessage[]
   const visibleIds = new Set(
@@ -311,6 +312,13 @@ export function RemoteTranscript({
               />
             )
           ))}
+        {client && checkpoints && (
+          <RemoteCheckpointAlert
+            checkpoints={checkpoints}
+            taskId={sessionId}
+            queueError={queue?.errors[sessionId]}
+          />
+        )}
         {queue && client && (
           <FollowUpList
             key={key + ':queue'}
@@ -367,5 +375,26 @@ export function RemoteTranscript({
         />
       </div>
     </>
+  )
+}
+
+function RemoteCheckpointAlert({
+  checkpoints,
+  taskId,
+  queueError,
+}: {
+  checkpoints: NonNullable<ReturnType<RemoteWorkspace['catalogs']['followUps']['checkpointsFor']>>
+  taskId: string
+  queueError?: string
+}) {
+  const error = useSnapshot(checkpoints.state).errors[taskId]
+  if (!error || error === queueError) return null
+  return (
+    <div className="error-message" role="alert">
+      <div>{error}</div>
+      <button type="button" className="retry-button" onClick={() => checkpoints.retry(taskId)}>
+        Retry checkpoint
+      </button>
+    </div>
   )
 }

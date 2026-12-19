@@ -15,7 +15,7 @@ export function createRemoteFollowUps(
 ) {
   function bind(hostId: string, identity: object) {
     const tracked = new Set<string>()
-    const checkpoints = createCheckpointCoordinator(() => {})
+    const checkpoints = createCheckpointCoordinator()
     const current = () =>
       remotes.identityFor(hostId) === identity ? remotes.clientFor(hostId) : null
     const queue = createFollowUpStore(
@@ -98,6 +98,7 @@ export function createRemoteFollowUps(
     }
     return {
       identity,
+      checkpoints,
       queue,
       sync,
       watch(id: string) {
@@ -129,6 +130,10 @@ export function createRemoteFollowUps(
   const unsubscribe = subscribe(remotes.state, syncHosts, true)
   syncHosts()
   return {
+    checkpointsFor(hostId: string, identity: object) {
+      const binding = bindings.get(hostId)
+      return binding?.identity === identity ? binding.checkpoints : null
+    },
     watch(hostId: string, identity: object, taskId: string) {
       if (remotes.identityFor(hostId) !== identity) return null
       const binding = bindings.get(hostId) ?? bind(hostId, identity)

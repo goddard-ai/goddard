@@ -111,3 +111,47 @@ test('a second completed turn does not inherit an older pending checkpoint', asy
   expect(captured).toEqual(['next'])
   expect(errors).toEqual([])
 })
+
+test('a failed automatic checkpoint can retry without a queued prompt and stays scoped to the original task and connection', async () => {
+  const coordinator = createCheckpointCoordinator()
+  const calls: string[] = []
+  let fail = true
+  const client = {
+    async request(command: { type: string }) {
+      calls.push(command.type)
+      if (command.type === 'hydrateSession') return { type: 'session', session: task }
+      if (command.type === 'loadTaskState')
+        return {
+          type: 'taskState',
+          projects: [{ id: 'project', path: '/primary' }],
+          sessions: [task],
+        }
+      if (fail) throw new Error('Checkpoint unavailable')
+      return { type: 'workspace', result: { type: 'checkpoint' } }
+    },
+  } as unknown as WakuClient
+  coordinator.setClient(client)
+  function finish() {
+    coordinator.observe([{ ...task, status: 'working' } as unknown as AgentSession])
+    coordinator.observe([task as unknown as AgentSession])
+    return coordinator.ensure(task.id)
+  }
+  await expect(finish()).rejects.toThrow('Checkpoint unavailable')
+  expect(coordinator.state.errors.task).toBe('Checkpoint unavailable')
+  calls.length = 0
+  coordinator.retry('other')
+  expect(calls).toEqual([])
+  fail = false
+  coordinator.retry(task.id)
+  coordinator.retry(task.id)
+  await coordinator.ensure(task.id)
+  expect(calls).toEqual(['hydrateSession', 'loadTaskState', 'workspace'])
+  expect(coordinator.state.errors.task).toBeUndefined()
+  fail = true
+  await expect(finish()).rejects.toThrow()
+  coordinator.setClient(null)
+  expect(coordinator.state.errors.task).toBeUndefined()
+  calls.length = 0
+  coordinator.retry(task.id)
+  expect(calls).toEqual([])
+})

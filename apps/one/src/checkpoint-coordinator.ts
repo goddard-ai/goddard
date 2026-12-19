@@ -1,7 +1,9 @@
+import { proxy, readonly } from 'onyxia/valtio'
 import type { AgentSession, WakuClient } from '@waku/client'
 
 /** Capture endings observed by this connection before a queued turn starts. */
-export function createCheckpointCoordinator(onError: (message: string) => void) {
+export function createCheckpointCoordinator(onError?: (message: string) => void) {
+  const state = proxy({ errors: {} as Record<string, string | undefined> })
   let client: WakuClient | null = null
   let generation = 0
   const observed = new Map<string, number>()
@@ -13,6 +15,7 @@ export function createCheckpointCoordinator(onError: (message: string) => void) 
     if (client === next) return
     client = next
     generation++
+    state.errors = {}
     observed.clear()
     pending.clear()
     statuses.clear()
@@ -26,18 +29,31 @@ export function createCheckpointCoordinator(onError: (message: string) => void) 
         busy &&
         (!previous || !['connecting', 'working', 'waiting', 'background'].includes(previous))
       ) {
+        delete state.errors[task.id]
         pending.delete(task.id)
         observed.set(task.id, ++observation)
       }
       statuses.set(task.id, task.status)
       if (!busy && observed.has(task.id) && previous !== task.status) {
-        const turn = observed.get(task.id)
-        void ensure(task.id).catch((cause) => {
-          if (observed.get(task.id) !== turn) return
-          onError(cause instanceof Error ? cause.message : 'Could not capture the turn checkpoint.')
-        })
+        capture(task.id)
       }
     }
+  }
+
+  function capture(taskId: string) {
+    const turn = observed.get(taskId)
+    if (turn === undefined || pending.has(taskId)) return
+    void ensure(taskId).catch((cause) => {
+      if (observed.get(taskId) !== turn) return
+      const message =
+        cause instanceof Error ? cause.message : 'Could not capture the turn checkpoint.'
+      state.errors[taskId] = message
+      onError?.(message)
+    })
+  }
+
+  function retry(taskId: string) {
+    if (state.errors[taskId]) capture(taskId)
   }
 
   function ensure(taskId: string): Promise<void> {
@@ -115,6 +131,7 @@ export function createCheckpointCoordinator(onError: (message: string) => void) 
           throw new Error('The daemon did not return the turn checkpoint.')
       }
       if (observed.get(taskId) !== observedTurn) throw new Error('The task started another turn.')
+      delete state.errors[taskId]
       observed.delete(taskId)
     })()
     pending.set(taskId, operation)
@@ -126,5 +143,5 @@ export function createCheckpointCoordinator(onError: (message: string) => void) 
     return operation
   }
 
-  return { setClient, observe, ensure }
+  return { setClient, observe, ensure, retry, state: readonly(state) }
 }
