@@ -1,7 +1,7 @@
 import { writePrivateFile } from './private-file.macos'
 import { FileManager } from 'one/macos/Foundation'
 import { desktopDirectory } from './desktop-directory.macos'
-import { historyNamespace, historyPath } from './terminal-history'
+import { historyNamespace, historyPath } from './terminal-history-store'
 import { boundedText, scrollbackOutput } from './terminal-scrollback-snapshot'
 
 export function terminalHistory(scope: string, id: string) {

@@ -1,4 +1,4 @@
-import { scheduleHistory } from './terminal-history'
+import { scheduleHistory } from './terminal-history-store'
 import { boundedText } from './terminal-scrollback-snapshot'
 
 type HistoryStore = { read(): string | null; save(text: string): void }

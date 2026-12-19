@@ -1,7 +1,7 @@
 import type { OfflineCatalog, RemoteCatalogCache } from './remote-catalog-cache'
 import { WakuClient, type AgentSession, type ResponsePayload } from '@waku/client'
 import { proxy, readonly } from 'onyxia/valtio'
-import type { RemoteHost } from './remote-hosts'
+import type { RemoteHost } from './remote-host-records'
 import { createIncognitoContinuity } from './incognito-continuity'
 import { createLostRuntimeRecovery } from './lost-runtime-recovery'
 import { createRecoveryDispatchJournal } from './recovery-dispatch-journal'

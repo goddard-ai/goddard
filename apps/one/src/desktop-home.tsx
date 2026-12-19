@@ -14,7 +14,7 @@ import { readTerminalLayout, writeTerminalLayout, type DesktopTerminal } from '.
 import { TerminalPaneMenu } from './terminal-pane-menu'
 import { paneFrames, paneGroup, paneIds, paneLimit, removePane, splitPane, type PaneTree } from './terminal-panes'
 import { TerminalCardHeader } from './terminal-card-header'
-import { terminalHistoryAllowed } from './terminal-history'
+import { terminalHistoryAllowed } from './terminal-history-store'
 import { terminalCardHeight } from './terminal-card'
 import {
   WakuClient,
@@ -111,7 +111,7 @@ import {
   selectSidebarRow,
   selectedSidebarTasks,
 } from './sidebar-selection'
-import type { RemoteWorkspace } from './remote-workspace'
+import type { RemoteWorkspace } from './remote-workspace-mount'
 import { mountMacRemoteWorkspace } from './remote-workspace.macos'
 import { createMacManagedListener } from './managed-listener.macos'
 import { DaemonSettingsPage } from './daemon-settings-page'

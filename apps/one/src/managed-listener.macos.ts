@@ -1,7 +1,7 @@
 import { One } from 'one'
 import { FileManager } from 'one/macos/Foundation'
 import { desktopDirectory } from './desktop-directory.macos'
-import { createManagedListener } from './managed-listener'
+import { createManagedListener } from './managed-listener-core'
 import { writePrivateFile } from './private-file.macos'
 
 function location() {

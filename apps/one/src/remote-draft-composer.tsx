@@ -18,7 +18,7 @@ import { remoteComposerActions, remoteDraftStore } from './remote-composer'
 import { composerDraftTarget } from './composer-drafts'
 import { remoteDraftState, saveRemoteDraftState } from './remote-draft-state'
 import { captureRemoteDraftFinder, type RemoteDraftFinder } from './remote-file-finder'
-import type { RemoteWorkspace } from './remote-workspace'
+import type { RemoteWorkspace } from './remote-workspace-mount'
 import type { DraftDirectory } from './saved-drafts'
 import styles from './desktop-home.style'
 

@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { PROTOCOL_VERSION, type WakuClient } from '@waku/client'
 import { createRemoteDaemons } from './remote-daemons'
-import type { RemoteHost } from './remote-hosts'
+import type { RemoteHost } from './remote-host-records'
 import { createSshRemoteFactory, type SshMaster } from './ssh-transport'
 
 const host: RemoteHost = {

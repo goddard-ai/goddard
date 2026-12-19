@@ -2,7 +2,7 @@ import { Input } from 'one/ui'
 import { useSnapshot } from 'onyxia/valtio'
 import { useEffect, useRef, useState } from 'react'
 import type { createDesktopWorkspaceCatalogs } from './desktop-workspace-catalogs'
-import type { RemoteHost } from './remote-hosts'
+import type { RemoteHost } from './remote-host-records'
 import { editedHost, hostFields, type HostFields } from './remote-host-editor'
 import {
   readMacRemoteHostSettings,

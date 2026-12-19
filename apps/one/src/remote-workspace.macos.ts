@@ -1,7 +1,7 @@
 import type { AgentSession, WakuClient } from '@waku/client'
-import type { RemoteHost } from './remote-hosts'
+import type { RemoteHost } from './remote-host-records'
 import { readMacRemoteHosts } from './remote-hosts.macos'
-import { createRemoteWorkspaceMount, type RemoteWorkspace } from './remote-workspace'
+import { createRemoteWorkspaceMount, type RemoteWorkspace } from './remote-workspace-mount'
 import { createMacRemoteFactory } from './ssh-remote.macos'
 
 const mount = createRemoteWorkspaceMount()

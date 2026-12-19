@@ -4,7 +4,7 @@ import { expect, test } from 'bun:test'
 import type { ResponsePayload, WakuClient } from '@waku/client'
 import { createDesktopWorkspaceCatalogs } from './desktop-workspace-catalogs'
 import { createRemoteDaemons, type RemoteLinkFactory } from './remote-daemons'
-import type { RemoteHost } from './remote-hosts'
+import type { RemoteHost } from './remote-host-records'
 
 test('catalog routing follows each host through disconnect, repoint and removal', async () => {
   const host = (address: string): RemoteHost => ({

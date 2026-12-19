@@ -5,7 +5,7 @@ import { pairingCode, pairingAddress } from './listener-qr'
 import { pairingEndpoint } from './listener-route.macos'
 import { ProcessInfo } from 'one/macos/Foundation'
 import { useEffect, useRef, useState } from 'react'
-import type { ManagedListener } from './managed-listener'
+import type { ManagedListener } from './managed-listener-core'
 import shared from './daemon-settings-page.style'
 import styles from './listener-details.style'
 

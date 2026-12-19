@@ -7,11 +7,11 @@ import {
   mergeHosts,
   sshAliases,
 } from './remote-host-editor'
-import type { RemoteHost } from './remote-hosts'
+import type { RemoteHost } from './remote-host-records'
 import { desktopDirectory } from './desktop-directory.macos'
 import { forgetRemoteCatalog, remoteCatalogCache } from './remote-catalog-cache'
 import { FileManager, NSURL, ProcessInfo } from 'one/macos/Foundation'
-import { readRemoteHosts } from './remote-hosts'
+import { readRemoteHosts } from './remote-host-records'
 
 /** Read the GPUI desktop's host records without changing its settings file. */
 function legacyHosts() {

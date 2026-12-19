@@ -8,7 +8,7 @@ import {
   type ReactNode,
 } from 'react'
 import { createGithubInboxStore, unreadNotificationSubjects } from './github-inbox-store'
-import { createGithubInboxAlerts } from './github-inbox-alerts'
+import { createGithubInboxAlerts } from './github-inbox-alerts-core'
 export { unreadNotificationSubjects } from './github-inbox-store'
 
 /** Match the desktop inbox's host-independent owner/repository and PR number key. */

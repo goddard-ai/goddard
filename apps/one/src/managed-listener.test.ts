@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { WakuClient } from '@waku/client'
-import { createManagedListener, listenerFields } from './managed-listener'
+import { createManagedListener, listenerFields } from './managed-listener-core'
 
 const defaults = {
   token: 'fixture-only',

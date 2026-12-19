@@ -1,4 +1,4 @@
-import type { RemoteHost } from './remote-hosts'
+import type { RemoteHost } from './remote-host-records'
 import type { AgentSession, ComposerDraft, Project } from '@waku/client'
 import {
   notifyDraftsChanged,

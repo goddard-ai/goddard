@@ -4,7 +4,7 @@ import type { WakuClient } from '@waku/client'
 import { Input } from 'one/ui'
 import { useSnapshot } from 'onyxia/valtio'
 import { useEffect, useState } from 'react'
-import type { ManagedListener } from './managed-listener'
+import type { ManagedListener } from './managed-listener-core'
 import shared from './daemon-settings-page.style'
 import styles from './listener-settings.style'
 

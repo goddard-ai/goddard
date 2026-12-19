@@ -1,0 +1,1 @@
+- Fixed the One macOS preview build failing to resolve several desktop services.

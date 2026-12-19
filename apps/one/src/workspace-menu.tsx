@@ -2,7 +2,7 @@ import type { WakuClient, WorkingTreeEntry } from '@waku/client'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactElement } from 'react'
 import { One } from 'one'
 import { ContextMenu } from 'one/ui'
-import { readWorkspaceFileForCopy } from './workspace-tree-actions'
+import { readWorkspaceFileForCopy } from './workspace-tree-actions-core'
 import { revealWorkspacePath, saveWorkspacePathAs } from './workspace-tree-actions.macos'
 import {
   detectWorkspaceOpenApps,

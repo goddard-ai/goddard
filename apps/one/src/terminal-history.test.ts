@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test'
-import { historyNamespace, historyPath, scheduleHistory, terminalHistoryAllowed } from './terminal-history'
+import { historyNamespace, historyPath, scheduleHistory, terminalHistoryAllowed } from './terminal-history-store'
 import { boundedText } from './terminal-scrollback-snapshot'
 import { relaunchTerminal } from './terminal-relaunch'
 

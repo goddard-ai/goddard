@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import type { WakuClient, ResponsePayload } from '@waku/client'
-import { createRemoteWorkspaceMount, type RemoteWorkspace } from './remote-workspace'
-import type { RemoteHost } from './remote-hosts'
+import { createRemoteWorkspaceMount, type RemoteWorkspace } from './remote-workspace-mount'
+import type { RemoteHost } from './remote-host-records'
 
 const host: RemoteHost = {
   id: 'remote',

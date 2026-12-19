@@ -1,5 +1,5 @@
 import type { AgentSession, Project } from '@waku/client'
-import type { RemoteHost } from './remote-hosts'
+import type { RemoteHost } from './remote-host-records'
 
 // Keep only the fields used for offline discovery and routing. Never persist
 // daemon credentials, bookmarks, prompts, or full session records here.

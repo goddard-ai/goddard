@@ -3,7 +3,7 @@ import type { ResponsePayload, WakuClient } from '@waku/client'
 import { remoteCatalogCache } from './remote-catalog-cache'
 import { createRemoteDaemons } from './remote-daemons'
 import { createDesktopWorkspaceCatalogs } from './desktop-workspace-catalogs'
-import type { RemoteHost } from './remote-hosts'
+import type { RemoteHost } from './remote-host-records'
 
 const host: RemoteHost = {
   id: '00000000-0000-0000-0000-000000000001',

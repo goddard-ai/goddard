@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import type { AgentSession, WakuClient } from '@waku/client'
 import { createDaemonServiceRegistry } from './daemon-services'
 import { createRemoteDaemons } from './remote-daemons'
-import type { RemoteHost } from './remote-hosts'
+import type { RemoteHost } from './remote-host-records'
 import { bindRemoteDaemonServices, remoteServiceIdentity } from './remote-service-bindings'
 import { remoteDraftStore } from './remote-composer'
 

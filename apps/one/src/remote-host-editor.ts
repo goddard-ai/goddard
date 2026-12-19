@@ -1,4 +1,4 @@
-import { readRemoteHosts, type RemoteHost } from './remote-hosts'
+import { readRemoteHosts, type RemoteHost } from './remote-host-records'
 
 export type HostFields = {
   name: string

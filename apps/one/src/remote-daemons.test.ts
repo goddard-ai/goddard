@@ -6,7 +6,7 @@ import {
   RemoteTransportCleanupError,
   type RemoteLinkFactory,
 } from './remote-daemons'
-import { readRemoteHosts, type RemoteHost } from './remote-hosts'
+import { readRemoteHosts, type RemoteHost } from './remote-host-records'
 
 const id = '00000000-0000-0000-0000-000000000001'
 const host = (address: string): RemoteHost => ({

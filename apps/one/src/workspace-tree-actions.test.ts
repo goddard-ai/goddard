@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { WakuClient } from '@waku/client'
-import { readWorkspaceFileForCopy } from './workspace-tree-actions'
+import { readWorkspaceFileForCopy } from './workspace-tree-actions-core'
 
 test('copies the selected workspace file from the daemon, not an editor buffer', async () => {
   const calls: unknown[] = []

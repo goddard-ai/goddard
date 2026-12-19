@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { NotificationReason, NotificationThread } from '@waku/client'
-import { createGithubInboxAlerts } from './github-inbox-alerts'
+import { createGithubInboxAlerts } from './github-inbox-alerts-core'
 
 function thread(
   id: string,

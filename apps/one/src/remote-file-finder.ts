@@ -1,6 +1,6 @@
 import type { AgentSession, WakuClient } from '@waku/client'
 import type { GitFileTarget } from './git-file-content'
-import type { RemoteWorkspace } from './remote-workspace'
+import type { RemoteWorkspace } from './remote-workspace-mount'
 
 /** The finder follows the selected task's actual workspace or its planned base. */
 export function remoteFileScope(
