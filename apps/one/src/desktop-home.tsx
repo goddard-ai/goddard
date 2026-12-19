@@ -3581,6 +3581,7 @@ function DesktopWorkspace() {
         )}
         {selectedTask && (
           <Composer
+            draftOwner={daemonIdentity}
             goalState={composerGoal(selectedTask, followUps.goals[selectedTask.id], activeLive?.session)}
             compact={compactTarget()}
             onLand={landFromComposer}

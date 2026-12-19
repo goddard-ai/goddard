@@ -1,4 +1,5 @@
-import { registerSaveComposer } from './palette-save'
+import { SavedDraftControl } from './saved-draft-control'
+import { savedDraftKey } from './saved-drafts'
 import { GoalChip } from './goal-chip'
 import { GoalDialog } from './goal-dialog'
 import { submitGoal, type GoalEditor } from './goal-command'
@@ -25,6 +26,7 @@ type Store = ReturnType<typeof createComposerDraftStore>
 const SendButton = createButton(styles.sendButton)
 
 export function Composer({
+  draftOwner,
   task,
   store,
   compact,
@@ -43,6 +45,7 @@ export function Composer({
   escapeBlocked = false,
 }: {
   task: AgentSession
+  draftOwner: string
   store: Store
   allowAnnotations?: boolean
   compact: CompactTarget | null
@@ -85,19 +88,7 @@ export function Composer({
   const draftTarget = draftProjectId ? { id: `new:${draftProjectId}`, draftProjectId } : task
   const slot = state.drafts[draftTarget.id]
   const uncertain = state.uncertain[task.id]
-  useEffect(
-    () =>
-      registerSaveComposer({
-        focused: () => !!input.current && document.activeElement === input.current,
-        saveIfPopulated: () => {
-          const draft = store.drafts[draftTarget.id]?.draft
-          if (!draft?.text && !draft?.annotations?.length && !draft?.attachments?.length) return false
-          void store.save(draftTarget).catch(() => {})
-          return true
-        },
-      }),
-    [store, draftTarget.id],
-  )
+  const storageKey = savedDraftKey(draftOwner, task.project_id, draftTarget.id)
   const rich = Boolean(slot?.draft.annotations?.length)
   const editable =
     (state.status === 'ready' || state.status === 'disabled' || state.status === 'offline') &&
@@ -520,6 +511,15 @@ export function Composer({
           </div>
         )}
         <div className={styles.actions}>
+          <SavedDraftControl
+            key={storageKey}
+            storageKey={storageKey}
+            store={store}
+            target={draftTarget}
+            input={input}
+            blocked={sending || !!uncertain || !!task.incognito}
+            report={setSendError}
+          />
           {goalState && compact && compact.client === client && compact.task.id === task.id && (
             <GoalChip
               goal={goalState}

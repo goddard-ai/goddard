@@ -397,6 +397,7 @@ export function RemoteTranscript({
         />
         {annotationError && <div role="alert">{annotationError}</div>}
         <Composer
+          draftOwner={JSON.stringify(['remote', hostId])}
           goalState={composerGoal(task as AgentSession, queue?.goals[sessionId], activeLive?.session)}
           compact={compact && { ...compact, goalChanged: queue?.observeGoal }}
           onLand={onLand}
