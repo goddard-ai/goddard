@@ -34,8 +34,8 @@ export function createRemoteFollowUps(
     let probing: WakuClient | null = null
     let scanning = false
     let newTasksWaiting = false
-    const probed = new Set<string>()
-    let scanIds = new Set<string>()
+    const probed = new Map<string, AgentSession['status']>()
+    let scanIds = new Map<string, AgentSession['status']>()
     let stopped = false
     async function recover(client: WakuClient, tasks: readonly AgentSession[]) {
       const active = () => !stopped && current() === client && probing === client
@@ -43,7 +43,7 @@ export function createRemoteFollowUps(
       for (const task of tasks) {
         if (!active()) return
         if (
-          probed.has(task.id) ||
+          probed.get(task.id) === task.status ||
           tracked.has(task.id) ||
           task.archived_at != null ||
           task.incognito ||
@@ -84,7 +84,7 @@ export function createRemoteFollowUps(
             retry = true
             continue
           }
-          probed.add(task.id)
+          probed.set(task.id, task.status)
           if (
             !result.window.queuedMessages.some(
               (item) =>
@@ -126,7 +126,7 @@ export function createRemoteFollowUps(
       if (client.transcriptWindowsAvailable) {
         const candidates = (catalog.sessions as readonly AgentSession[]).filter(
           (task) =>
-            !probed.has(task.id) &&
+            probed.get(task.id) !== task.status &&
             !tracked.has(task.id) &&
             task.archived_at == null &&
             !task.incognito &&
@@ -137,13 +137,13 @@ export function createRemoteFollowUps(
         if (probing !== client) {
           probing = client
           scanning = true
-          scanIds = new Set(candidates.map((task) => task.id))
+          scanIds = new Map(candidates.map((task) => [task.id, task.status]))
           void recover(client, candidates)
         } else if (!scanning && candidates.length) {
           scanning = true
-          scanIds = new Set(candidates.map((task) => task.id))
+          scanIds = new Map(candidates.map((task) => [task.id, task.status]))
           void recover(client, candidates)
-        } else if (scanning && candidates.some((task) => !scanIds.has(task.id))) {
+        } else if (scanning && candidates.some((task) => scanIds.get(task.id) !== task.status)) {
           newTasksWaiting = true
         }
       }

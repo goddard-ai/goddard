@@ -305,3 +305,45 @@ test('a background queue read is discarded if the task becomes private before it
   catalogs.dispose()
   await remotes.stop()
 })
+
+test('a previously empty task is rescanned when its runtime status changes', async () => {
+  const reads: string[] = []
+  let status = 'working'
+  const remotes = createRemoteDaemons(async () => ({
+    client: {
+      connected: true,
+      transcriptWindowsAvailable: true,
+      async request(command: { type: string; request: { sessionId: string } }) {
+        if (command.type === 'readTranscriptWindow') {
+          reads.push(command.request.sessionId)
+          return {
+            type: 'transcriptWindow',
+            window: { sessionId: command.request.sessionId, queuedMessages: [] },
+          }
+        }
+        return { type: 'ack' }
+      },
+    } as unknown as WakuClient,
+    load: async () =>
+      ({
+        type: 'taskState',
+        sessions: [{ id: 'task', status, updated_at: 1 }],
+        projects: [],
+      }) as unknown as Extract<ResponsePayload, { type: 'taskState' }>,
+    close() {},
+    subscribe: () => () => {},
+  }))
+  const catalogs = createDesktopWorkspaceCatalogs(remotes, () => null)
+  remotes.setHosts([{ id: 'host', name: 'host', transport: { kind: 'ssh', destination: 'host' } }])
+  await remotes.connect('host')
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  await remotes.connect('host')
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(reads).toEqual(['task'])
+  status = 'idle'
+  await remotes.connect('host')
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(reads).toEqual(['task', 'task'])
+  catalogs.dispose()
+  await remotes.stop()
+})
