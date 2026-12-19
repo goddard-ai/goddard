@@ -97,7 +97,8 @@ import { useTaskArchive } from './use-task-archive'
 import { TaskToast } from './task-toast'
 import { createAttentionNavigation } from './attention-navigation'
 import { ModelOptions } from './model-options'
-import { RemoteProjectSidebar } from './remote-sidebar'
+import { remoteDateGroups } from './remote-date-groups'
+import { RemoteDateRow, RemoteProjectSidebar, useRemoteRows } from './remote-sidebar'
 import { RemoteTranscript, useRemoteSelection } from './remote-transcript'
 import { TranscriptView } from './transcript-view'
 import type { TerminalActions } from './terminal-checkout'
@@ -1177,6 +1178,43 @@ export default function Home() {
       ),
     ),
   }))
+
+  const remoteRows = useRemoteRows(
+    sidebarGrouping === 'date' && !focusedProject ? remoteWorkspace?.catalogs : undefined,
+  )
+  const remoteDates = useMemo(
+    () => remoteDateGroups(remoteRows, sidebarNow, desktopPreferences.sidebarDayStartHour,
+      desktopPreferences.dormantAfterDays, desktopPreferences.sidebarGroupRelatedTasks),
+    [remoteRows, sidebarNow, desktopPreferences.sidebarDayStartHour,
+      desktopPreferences.dormantAfterDays, desktopPreferences.sidebarGroupRelatedTasks],
+  )
+  const mergeDateRows = (key: string, tasks: AgentSession[]) =>
+    sidebarGrouping === 'date' && !focusedProject && remoteWorkspace
+      ? remoteDates.merge(key, tasks, sidebarOrdering)
+      : tasks
+  const displayedPins = mergeDateRows('pinned', pinnedTasks)
+  const displayedDormant = mergeDateRows('dormant', dormantTasks)
+
+  function selectRemoteTask(target: Parameters<WorkspaceCatalogs['selection']['select']>[0]) {
+    if (!remoteWorkspace) return
+    const { selection } = remoteWorkspace.catalogs
+    navigationVersion.current++
+    void selection.select(target).then((opened) => {
+      if (!opened || selection.state.hostId !== target.hostId ||
+        selection.state.sessionId !== target.sessionId) return
+      setBatch(emptySelection)
+      setSelectedTerminalId(null)
+      setSelectedTask(null)
+      setWorkspaceError(null)
+    }).catch(() => setWorkspaceError('Could not connect to this remote task.'))
+  }
+
+  function renderDateRow(task: AgentSession, index: number, tasks: AgentSession[]) {
+    const row = remoteDates.targets.get(task.id)
+    return row && remoteWorkspace ? (
+      <RemoteDateRow key={task.id} catalogs={remoteWorkspace.catalogs} row={row} onSelect={selectRemoteTask} />
+    ) : renderSidebarTask(task, index, tasks)
+  }
 
   function setGroupCollapsed(group: string, collapsed: boolean) {
     setCollapsedGroups((current) => {
@@ -2777,12 +2815,12 @@ export default function Home() {
               )}
             </section>
           )}
-          {pinnedTasks.length > 0 && (
+          {displayedPins.length > 0 && (
             <section className="project-group">
               {renderGroupToggle('pinned', 'Pinned')}
               {!collapsedGroups.has('pinned') && (
                 <div className="task-list">
-                  {pinnedTasks.map(renderSidebarTask)}
+                  {displayedPins.map(renderDateRow)}
                   {renderOlderButton('pinned', pinnedFold.hidden)}
                 </div>
               )}
@@ -2912,6 +2950,7 @@ export default function Home() {
                 </button>
               ))}
               {dateGroups
+                .map((group, index) => ({ ...group, tasks: mergeDateRows('date:' + index, group.tasks) }))
                 .filter((group) => group.tasks.length > 0)
                 .map((group) => (
                   <section className="project-group" key={group.label}>
@@ -2920,16 +2959,16 @@ export default function Home() {
                       group.label,
                     )}
                     {!collapsedGroups.has(`date:${sidebarDateLabels.indexOf(group.label)}`) && (
-                      <div className="task-list">{group.tasks.map(renderSidebarTask)}</div>
+                      <div className="task-list">{group.tasks.map(renderDateRow)}</div>
                     )}
                   </section>
                 ))}
-              {dormantTasks.length > 0 && (
+              {displayedDormant.length > 0 && (
                 <section className="project-group">
                   {renderGroupToggle('dormant', 'Dormant')}
                   {!dormantCollapsed && (
                     <div className="task-list">
-                      {dormantTasks.map(renderSidebarTask)}
+                      {displayedDormant.map(renderDateRow)}
                       {renderOlderButton('dormant', dormantFold.hidden)}
                     </div>
                   )}
@@ -3000,18 +3039,7 @@ export default function Home() {
               onReconnect={(id) => {
                 void remoteWorkspace.catalogs.reconnectHost(id).catch(() => setWorkspaceError('Could not reconnect.'))
               }}
-              onSelect={(target) => {
-                const { selection } = remoteWorkspace.catalogs
-                navigationVersion.current++
-                void selection.select(target).then((opened) => {
-                  if (!opened || selection.state.hostId !== target.hostId ||
-                    selection.state.sessionId !== target.sessionId) return
-                  setBatch(emptySelection)
-                  setSelectedTerminalId(null)
-                  setSelectedTask(null)
-                  setWorkspaceError(null)
-                }).catch(() => setWorkspaceError('Could not connect to this remote task.'))
-              }}
+              onSelect={selectRemoteTask}
             />
           )}
           {phase === 'connected' && sidebarGrouping === 'project' && !focusedProject && (
