@@ -1,3 +1,4 @@
+import { RemoteSessionComposer } from './remote-submission-recovery'
 import { RemoteDraftComposer } from './remote-draft-composer'
 import type { DraftDirectory } from './saved-drafts'
 import { composerGoal } from './goal-command'
@@ -221,12 +222,13 @@ export function RemoteTranscript({
     )
   if (!sessionId || !task) return null
   const currentVisit = client && selection.captureVisit(hostId, sessionId, client)
+  const current = () =>
+    !!currentVisit?.() &&
+    workspace.remotes.identityFor(hostId) === identity &&
+    workspace.remotes.clientFor(hostId) === client
   const actions = remoteComposerActions(
     client,
-    () =>
-      !!currentVisit?.() &&
-      workspace.remotes.identityFor(hostId) === identity &&
-      workspace.remotes.clientFor(hostId) === client,
+    current,
     async (session) => {
       if (client) await selection.live.open(client, session)
     },
@@ -237,6 +239,7 @@ export function RemoteTranscript({
     pickMacAttachments,
     queue,
   )
+  const TaskComposer = task.incognito ? Composer : RemoteSessionComposer
   const checkpoints = workspace.catalogs.followUps.checkpointsFor(hostId, identity)
   const messages = (queue?.queues[sessionId] ?? []) as readonly QueuedMessage[]
   const previews = (queue?.previews[sessionId] ?? []) as readonly QueuedMessage[]
@@ -455,7 +458,9 @@ export function RemoteTranscript({
           }}
         />
         {annotationError && <div role="alert">{annotationError}</div>}
-        <Composer
+        <TaskComposer
+          current={current}
+          path={project?.path ?? ''}
           draftOwner={JSON.stringify(['remote', hostId])}
           draftDirectory={directory}
           goalState={composerGoal(

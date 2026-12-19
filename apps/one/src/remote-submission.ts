@@ -5,9 +5,9 @@ import type { createComposerDraftStore } from './composer-draft-store'
 
 type Store = ReturnType<typeof createComposerDraftStore>
 type IDs = { taskId: string; turnId: string; messageId: string }
-export type PendingFirstTurn = IDs & { draft: ComposerDraft; created_at: number; path: string }
+export type PendingSubmission = IDs & { draft: ComposerDraft; created_at: number; path: string }
 // The composer can remount while a send still owns this project.
-const active = new Map<string, PendingFirstTurn>()
+const active = new Map<string, PendingSubmission>()
 const watchers = new Map<string, Set<() => void>>()
 const uuid = (value: unknown) =>
   typeof value === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(value)
@@ -19,15 +19,18 @@ function samePayload(a: Store['drafts'][string]['draft'], b: ComposerDraft) {
   )
 }
 
-export function remoteFirstTurn(
+export function remoteSubmission(
   storage: Storage,
   owner: string,
   project: string,
   path: string,
   store: Store,
+  sessionId?: string,
 ) {
-  const key = 'goddard.remoteFirstTurn.v1.' + JSON.stringify([owner, project])
-  const target = { id: 'new:' + project, draftProjectId: project }
+  const key = sessionId
+    ? 'goddard.remoteSubmission.v1.' + JSON.stringify([owner, project, sessionId])
+    : 'goddard.remoteFirstTurn.v1.' + JSON.stringify([owner, project])
+  const target = sessionId ? { id: sessionId } : { id: 'new:' + project, draftProjectId: project }
   function notify() {
     for (const listener of watchers.get(key) ?? []) listener()
   }
@@ -40,12 +43,12 @@ export function remoteFirstTurn(
       if (!set.size) watchers.delete(key)
     }
   }
-  function release(pending: PendingFirstTurn) {
+  function release(pending: PendingSubmission) {
     if (active.get(key) !== pending) return
     active.delete(key)
     notify()
   }
-  function read(): PendingFirstTurn | null {
+  function read(): PendingSubmission | null {
     const raw = storage.getItem(key)
     if (raw === null) return null
     let row
@@ -55,6 +58,7 @@ export function remoteFirstTurn(
     if (
       !row ||
       !uuid(row.taskId) ||
+      (sessionId !== undefined && row.taskId !== sessionId) ||
       !uuid(row.turnId) ||
       !uuid(row.messageId) ||
       !Number.isSafeInteger(row.created_at) ||
@@ -66,6 +70,7 @@ export function remoteFirstTurn(
     return row
   }
   function begin(ids: IDs, version: number) {
+    if (sessionId !== undefined && ids.taskId !== sessionId) throw new Error('The task changed.')
     if (read() || active.has(key)) throw new Error('Check the previous remote submission first.')
     const slot = store.drafts[target.id]
     if (!slot || slot.incognito || slot.version !== version || !populated(slot.draft))
@@ -84,11 +89,11 @@ export function remoteFirstTurn(
     notify()
     return pending
   }
-  function verify(pending: PendingFirstTurn) {
+  function verify(pending: PendingSubmission) {
     if (JSON.stringify(read()) !== JSON.stringify(pending))
       throw new Error('The remote submission changed.')
   }
-  async function started(pending: PendingFirstTurn, client: WakuClient, current: () => boolean) {
+  async function started(pending: PendingSubmission, client: WakuClient, current: () => boolean) {
     verify(pending)
     if (!current() || !client.connected) throw new Error('The remote connection changed.')
     const reply = await client.request({ type: 'hydrateSession', sessionId: pending.taskId })
@@ -106,7 +111,7 @@ export function remoteFirstTurn(
       task.turns.some((t) => t.id === pending.turnId && t.provider_turn_started === true)
     )
   }
-  async function finish(pending: PendingFirstTurn, mode: 'confirmed' | 'park', version?: number) {
+  async function finish(pending: PendingSubmission, mode: 'confirmed' | 'park', version?: number) {
     verify(pending)
     if (active.has(key) && (version === undefined || active.get(key) !== pending))
       throw new Error('The submission is still in progress.')

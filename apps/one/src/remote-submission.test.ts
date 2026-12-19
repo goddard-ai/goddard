@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import type { WakuClient } from '@waku/client'
 import { createComposerDraftStore } from './composer-draft-store'
-import { remoteFirstTurn } from './remote-first-turn'
+import { remoteSubmission } from './remote-submission'
 import { newTask, prepareNewTask } from './new-task'
 import { startRemoteTask } from './remote-new-task'
 import { readSaved, savedDraftKey } from './saved-drafts'
@@ -43,7 +43,7 @@ async function fixture(enabled = true) {
   await store.load()
   store.edit(target, 'message')
   const version = store.drafts[target.id]!.version
-  const journal = () => remoteFirstTurn(storage, owner, 'p', '/repo', store)
+  const journal = () => remoteSubmission(storage, owner, 'p', '/repo', store)
   const begin = () => {
     const recovery = journal()
     const pending = recovery.begin(ids, version)
@@ -92,7 +92,7 @@ test('offline review restores the checkpoint with rich content when no synced sl
   first.release(pending)
   const fresh = createComposerDraftStore(f.client)
   await fresh.load()
-  const recovery = remoteFirstTurn(f.storage, f.owner, 'p', '/repo', fresh)
+  const recovery = remoteSubmission(f.storage, f.owner, 'p', '/repo', fresh)
   await recovery.finish(pending, 'park')
   expect(readSaved(f.storage, savedDraftKey(f.owner, 'p', f.target.id))[0]?.draft).toEqual(
     pending.draft,
@@ -140,8 +140,8 @@ test('failed checkpoint blocks activation, corrupt records block overwrite and h
   const checking = f.journal().started(record, f.client, () => current)
   current = false
   await expect(checking).rejects.toThrow()
-  expect(remoteFirstTurn(f.storage, 'other', 'p', '/repo', f.store).read()).toBeNull()
-  expect(() => remoteFirstTurn(f.storage, f.owner, 'p', '/moved', f.store).read()).toThrow()
+  expect(remoteSubmission(f.storage, 'other', 'p', '/repo', f.store).read()).toBeNull()
+  expect(() => remoteSubmission(f.storage, f.owner, 'p', '/moved', f.store).read()).toThrow()
   f.records.set([...f.records.keys()][0]!, 'bad')
   expect(() => f.journal().begin(f.ids, f.version)).toThrow()
 })
@@ -177,4 +177,115 @@ test('a remounted draft follows the original send until its owner releases it', 
     initial.release(record)
     stop()
   }
+})
+
+async function existingTask() {
+  const { remoteComposerActions } = await import('./remote-composer')
+  const f = await fixture()
+  const { task, storage, store, owner } = f
+  store.edit(task, 'existing session')
+  const version = store.drafts[task.id]!.version
+  const journal = () => remoteSubmission(storage, owner, 'p', '/repo', store, task.id)
+  const calls: string[] = []
+  let fail = false
+  let queued = 0
+  const client = {
+    connected: true,
+    async request(
+      command: { type: string; messageId?: string; turnId?: string },
+      session?: string,
+    ) {
+      calls.push(command.type)
+      switch (command.type) {
+        case 'hydrateSession':
+          return { type: 'session', session: task }
+        case 'attachSession':
+          return { type: 'sessionRuntime', runtimeId: 'runtime' }
+        case 'loadTaskState':
+          return { type: 'taskState', projects: [{ id: 'p', path: '/repo' }] }
+        case 'workspace':
+          return { type: 'workspace', result: { type: 'ack' } }
+        case 'promptWithConfiguration': {
+          const record = journal().read()
+          expect(record).toMatchObject({
+            taskId: session,
+            messageId: command.messageId,
+            turnId: command.turnId,
+            draft: { text: 'existing session' },
+          })
+          if (fail) throw new Error('lost response')
+          return { type: 'ack' }
+        }
+        default:
+          throw new Error(command.type)
+      }
+    },
+  } as unknown as WakuClient
+  const queue = {
+    enqueue: async () => {
+      queued++
+    },
+  } as unknown as Parameters<typeof remoteComposerActions>[5]
+  const actions = remoteComposerActions(
+    client,
+    () => true,
+    async () => {},
+    () => {},
+    async () => [],
+    queue,
+  )
+  const send = () =>
+    actions.send(task, 'existing session', [], false, undefined, { journal: journal(), version })
+  return {
+    ...f,
+    client,
+    send,
+    journal,
+    calls,
+    loseAck: () => {
+      fail = true
+    },
+    queued: () => queued,
+  }
+}
+test('existing task checkpoints the actual outgoing IDs and retires its copy after acknowledged sync', async () => {
+  const f = await existingTask()
+  await f.send()
+  expect(f.calls.at(-1)).toBe('promptWithConfiguration')
+  expect(f.journal().read()).toBeNull()
+  expect(f.store.drafts[f.task.id]?.draft.text).toBe('')
+  expect(f.store.drafts[f.target.id]?.draft.text).toBe('message')
+})
+test('lost reply on an existing task is recovered only in its own slot, with no replay', async () => {
+  const f = await existingTask()
+  f.loseAck()
+  await expect(f.send()).rejects.toThrow('Check the remote task')
+  const pending = f.journal().read()!
+  expect(pending.taskId).toBe(f.task.id)
+  expect(remoteSubmission(f.storage, f.owner, 'p', '/repo', f.store).read()).toBeNull()
+  expect(
+    remoteSubmission(f.storage, f.owner, 'p', '/repo', f.store, crypto.randomUUID()).read(),
+  ).toBeNull()
+  await expect(f.send()).rejects.toThrow()
+  expect(f.calls.filter((c) => c === 'promptWithConfiguration')).toHaveLength(1)
+  f.store.edit(f.task, 'newer')
+  await f.journal().finish(pending, 'park')
+  expect(readSaved(f.storage, savedDraftKey(f.owner, 'p', f.task.id))[0]?.draft.text).toBe(
+    'existing session',
+  )
+  expect(f.store.drafts[f.task.id]?.draft.text).toBe('newer')
+})
+test('existing task recovery excludes queued sends and refuses stale or private payloads before dispatch', async () => {
+  const f = await existingTask()
+  f.task.status = 'working'
+  await f.send()
+  expect(f.queued()).toBe(1)
+  f.task.status = 'idle'
+  f.task.incognito = true
+  await expect(f.send()).rejects.toThrow()
+  f.task.incognito = false
+  f.store.edit(f.task, 'different')
+  await expect(f.send()).rejects.toThrow()
+  expect(f.calls).not.toContain('promptWithConfiguration')
+  expect(f.records.size).toBe(0)
 })

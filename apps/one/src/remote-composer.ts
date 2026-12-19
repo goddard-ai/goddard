@@ -1,3 +1,4 @@
+import type { PendingSubmission, remoteSubmission } from './remote-submission'
 import { sameSessionRuntimeOptions } from '@waku/client'
 import type { AgentSession, MessageAttachment, QueuedMessage, WakuClient } from '@waku/client'
 import { createComposerDraftStore } from './composer-draft-store'
@@ -50,7 +51,10 @@ export function remoteComposerActions(
       attachments: MessageAttachment[],
       steer: boolean,
       annotations?: AnnotationSubmission,
+      recovery?: { journal: ReturnType<typeof remoteSubmission>; version: number },
     ) {
+      if (recovery && (recovery.journal.read() || recovery.journal.sending()))
+        throw new Error('Check the previous remote submission first.')
       const response = await active().request({ type: 'hydrateSession', sessionId: task.id })
       active()
       if (
@@ -58,6 +62,7 @@ export function remoteComposerActions(
         !response.session ||
         response.session.id !== task.id ||
         response.session.project_id !== task.project_id ||
+        !!response.session.incognito !== !!task.incognito ||
         response.session.archived_at != null
       )
         throw new Error('The remote task is unavailable.')
@@ -92,19 +97,38 @@ export function remoteComposerActions(
         else await queue.enqueue(response.session, text, attachments, annotations)
         return
       }
-      await sendRemotePrompt(
-        active(),
-        task,
-        text,
-        async () => {
-          active()
-          await observe(task)
-          active()
-        },
-        attachments,
-        annotations,
-        active,
-      )
+      if (recovery && task.incognito) throw new Error('Incognito drafts cannot be persisted.')
+      let pending: PendingSubmission | undefined
+      try {
+        await sendRemotePrompt(
+          active(),
+          task,
+          text,
+          async () => {
+            active()
+            await observe(task)
+            active()
+          },
+          attachments,
+          annotations,
+          active,
+          undefined,
+          recovery
+            ? (ids) => {
+                pending = recovery.journal.begin(ids, recovery.version)
+              }
+            : undefined,
+        )
+
+        if (pending && recovery)
+          await recovery.journal.finish(pending, 'confirmed', recovery.version)
+      } catch (error) {
+        if (!pending) throw error
+        // The durable checkpoint owns recovery; do not also offer the in-memory retry.
+        throw new Error('Check the remote task before sending again.', { cause: error })
+      } finally {
+        if (pending) recovery?.journal.release(pending)
+      }
       if (current()) refresh()
     },
     async retryQueuedSave(taskId: string, message: QueuedMessage, steerTurnId?: string | null) {

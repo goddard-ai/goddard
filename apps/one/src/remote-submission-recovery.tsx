@@ -1,0 +1,147 @@
+import { remoteSubmission, type PendingSubmission } from './remote-submission'
+import { useEffect, useState, type ComponentProps } from 'react'
+import { useSnapshot } from 'onyxia/valtio'
+import { Composer } from './composer'
+import type { remoteComposerActions } from './remote-composer'
+
+type Props = ComponentProps<typeof Composer>
+export function useRemoteSubmission({
+  store,
+  owner,
+  projectId,
+  path,
+  taskId,
+  client,
+  current,
+  sessionId,
+  resolved,
+}: {
+  store: Props['store']
+  owner: string
+  projectId: string
+  path: string
+  taskId: string
+  client: Props['client']
+  current: () => boolean
+  sessionId?: string
+  resolved?: (id: string | null) => Promise<void>
+}) {
+  const [notice, setNotice] = useState('')
+  const [pending, setPending] = useState<PendingSubmission | null | undefined>(undefined)
+  const [checking, setChecking] = useState(false)
+  const state = useSnapshot(store)
+  const [inFlight, setInFlight] = useState(false)
+  const sending = !!state.sending[taskId] || inFlight
+  const busy = sending || pending !== null || checking
+  const journal = () => remoteSubmission(localStorage, owner, projectId, path, store, sessionId)
+  function reload() {
+    try {
+      setInFlight(journal().sending())
+      setPending(journal().read())
+    } catch {
+      setPending(undefined)
+      setNotice('Could not read remote submission recovery.')
+    }
+  }
+  useEffect(() => {
+    reload()
+    try {
+      return journal().observe(reload)
+    } catch {
+      setNotice('Could not watch remote submission recovery.')
+    }
+  }, [store, owner, projectId, path, sessionId])
+  async function recover(park: boolean) {
+    if (!pending || checking || sending || !client || !current()) return
+    setChecking(true)
+    try {
+      const recovery = journal()
+      if (!park && !(await recovery.started(pending, client, current))) {
+        setNotice('Provider start is unconfirmed. Check the task before sending again.')
+        return
+      }
+      if (!current()) return
+      await recovery.finish(pending, park ? 'park' : 'confirmed')
+      setNotice(park ? 'Draft saved.' : 'Message delivery confirmed.')
+      await resolved?.(park ? null : pending.taskId)
+    } catch {
+      setNotice('Could not finish recovery. Check the remote task and saved drafts.')
+    } finally {
+      reload()
+      setChecking(false)
+    }
+  }
+
+  const controls = (
+    <>
+      {notice && <div role="alert">{notice}</div>}
+      {pending && !sending && (
+        <div role="status">
+          A message may have been sent before the connection closed.
+          <button
+            type="button"
+            className="retry-button"
+            disabled={checking || !client}
+            onClick={() => void recover(false)}
+          >
+            Check task
+          </button>
+          <button
+            type="button"
+            className="retry-button"
+            disabled={checking || !client}
+            onClick={() => void recover(true)}
+          >
+            Keep as draft
+          </button>
+        </div>
+      )}
+    </>
+  )
+  return { controls, busy, pending, setPending, journal, reload, setNotice }
+}
+
+export function RemoteSessionComposer({
+  path,
+  current,
+  send,
+  ...props
+}: Omit<Props, 'send'> & {
+  path: string
+  current: () => boolean
+  send: ReturnType<typeof remoteComposerActions>['send']
+}) {
+  const { task, store, client, draftOwner } = props
+  const recovery = useRemoteSubmission({
+    store,
+    owner: draftOwner,
+    projectId: task.project_id,
+    path,
+    taskId: task.id,
+    sessionId: task.id,
+    client,
+    current,
+  })
+  return (
+    <>
+      {recovery.controls}
+      <Composer
+        {...props}
+        sendBlocked={recovery.busy}
+        send={async (selected, text, files, steer, annotations) => {
+          const version = store.drafts[task.id]?.version
+          if (version === undefined || recovery.pending !== null)
+            throw new Error('Check the remote draft before sending.')
+          try {
+            return await send(selected, text, files, steer, annotations, {
+              journal: recovery.journal(),
+              version,
+            })
+          } finally {
+            recovery.reload()
+          }
+        }}
+      />
+    </>
+  )
+}

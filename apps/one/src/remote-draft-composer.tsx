@@ -1,6 +1,6 @@
-import { remoteFirstTurn, type PendingFirstTurn } from './remote-first-turn'
-import { useState, useEffect } from 'react'
-import { useSnapshot } from 'onyxia/valtio'
+import type { PendingSubmission } from './remote-submission'
+import { useState } from 'react'
+import { useRemoteSubmission } from './remote-submission-recovery'
 import {
   browserComposerPreferenceStorage,
   readComposerPreferences,
@@ -53,31 +53,6 @@ export function RemoteDraftComposer({
       context_window: prefs.lastContextWindow,
     } as AgentSession
   })
-  const [notice, setNotice] = useState('')
-  const [pending, setPending] = useState<PendingFirstTurn | null | undefined>(undefined)
-  const [checking, setChecking] = useState(false)
-  const state = useSnapshot(store)
-  const [inFlight, setInFlight] = useState(false)
-  const sending = !!state.sending[draft.id] || inFlight
-  const busy = sending || pending !== null || checking
-  const journal = () => remoteFirstTurn(localStorage, owner, projectId, path, store)
-  function reload() {
-    try {
-      setInFlight(journal().sending())
-      setPending(journal().read())
-    } catch {
-      setPending(undefined)
-      setNotice('Could not read remote submission recovery.')
-    }
-  }
-  useEffect(() => {
-    reload()
-    try {
-      return journal().observe(reload)
-    } catch {
-      setNotice('Could not watch remote submission recovery.')
-    }
-  }, [store, owner, projectId, path])
   const visit = selection.captureDraft()
   const current = () =>
     visit() &&
@@ -89,54 +64,25 @@ export function RemoteDraftComposer({
     if (current() && !(await selection.select({ hostId, identity, projectId, sessionId })))
       throw new Error('Refresh the remote project to open the task.')
   }
-  async function recover(park: boolean) {
-    if (!pending || checking || sending || !client || !current()) return
-    setChecking(true)
-    try {
-      const recovery = journal()
-      if (!park && !(await recovery.started(pending, client, current))) {
-        setNotice('Provider start is unconfirmed. Check the task before sending again.')
-        return
-      }
-      if (!current()) return
-      await recovery.finish(pending, park ? 'park' : 'confirmed')
-      setNotice(park ? 'Draft saved.' : 'Message delivery confirmed.')
+  const { controls, busy, pending, setPending, journal, reload, setNotice } = useRemoteSubmission({
+    store,
+    owner,
+    projectId,
+    path,
+    taskId: draft.id,
+    client,
+    current,
+    resolved: async (id) => {
       setDraft((previous) => ({ ...previous, id: crypto.randomUUID() }))
-      if (!park) await reveal(pending.taskId)
-    } catch {
-      setNotice('Could not finish recovery. Check the remote task and saved drafts.')
-    } finally {
-      reload()
-      setChecking(false)
-    }
-  }
+      if (id) await reveal(id)
+    },
+  })
   return (
     <>
       <header className="task-header">{draft.title}</header>
       <div className={styles.taskBody}>
         <div className={styles.taskBody} />
-        {notice && <div role="alert">{notice}</div>}
-        {pending && !sending && (
-          <div role="status">
-            A message may have been sent before the connection closed.
-            <button
-              type="button"
-              className="retry-button"
-              disabled={checking || !client}
-              onClick={() => void recover(false)}
-            >
-              Check task
-            </button>
-            <button
-              type="button"
-              className="retry-button"
-              disabled={checking || !client}
-              onClick={() => void recover(true)}
-            >
-              Keep as draft
-            </button>
-          </div>
-        )}
+        {controls}
         <NewTaskOptions
           draftTask={draft}
           connectedClient={client}
@@ -184,7 +130,7 @@ export function RemoteDraftComposer({
             const version = store.drafts['new:' + projectId]?.version
             if (version === undefined || pending !== null)
               throw new Error('Check the remote draft before sending.')
-            let record: PendingFirstTurn | undefined
+            let record: PendingSubmission | undefined
             let acknowledged = false
             try {
               await startRemoteTask(

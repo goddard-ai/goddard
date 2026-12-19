@@ -28,6 +28,12 @@ export function sendPrompt(...args: Parameters<typeof submitPrompt>) {
   return withWorkspaceUse(args[1].id, () => submitPrompt(...args))
 }
 
+export type BeforeRemotePrompt = (ids: {
+  taskId: string
+  turnId: string
+  messageId: string
+}) => void
+
 export function sendRemotePrompt(
   client: WakuClient,
   task: AgentSession,
@@ -37,6 +43,7 @@ export function sendRemotePrompt(
   annotations: AnnotationSubmission | undefined,
   assertConnection: () => void,
   prepared?: { turnId: string; messageId: string },
+  beforePrompt?: BeforeRemotePrompt,
 ) {
   return sendPrompt(
     client,
@@ -48,6 +55,7 @@ export function sendRemotePrompt(
     attachments,
     annotations,
     assertConnection,
+    beforePrompt,
   )
 }
 
@@ -61,6 +69,7 @@ async function submitPrompt(
   attachments: MessageAttachment[] = [],
   annotations?: AnnotationSubmission,
   assertConnection?: () => void,
+  beforePrompt?: BeforeRemotePrompt,
 ) {
   const body = queued
     ? text.trim()
@@ -160,13 +169,17 @@ async function submitPrompt(
   assertConnection?.()
   let response
   const messageId = prepared?.messageId ?? queued?.id ?? crypto.randomUUID()
+  const turnId = prepared?.turnId ?? crypto.randomUUID()
+  if (beforePrompt && (task.incognito || task.project_id !== selected.project_id))
+    throw new Error('The remote task changed before submission.')
+  beforePrompt?.({ taskId: task.id, turnId, messageId })
   try {
     response = await client.request(
       {
         type: 'promptWithConfiguration',
         configuration: queued?.configuration ?? promptConfigurationForSession(task),
         prompt,
-        turnId: prepared?.turnId ?? crypto.randomUUID(),
+        turnId,
         messageId,
         hidden: false,
         attachments: queued?.attachments ?? attachments,
