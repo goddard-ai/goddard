@@ -1,3 +1,4 @@
+import { TreeResize } from './tree-resize'
 import type { WakuClient, WorkingTreeEntry } from '@waku/client'
 import { createButton } from 'onyxia/pandacss'
 import type { VirtualListHandle } from 'one'
@@ -47,7 +48,6 @@ export function WorkspaceTree({
     tree.getSnapshot,
   )
   const displayedWidth = fittedTreeWidth(panelWidth, width)
-  const drag = useRef<{ pointerId: number; x: number; width: number } | null>(null)
   const [entries, setEntries] = useState<WorkingTreeEntry[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -139,52 +139,12 @@ export function WorkspaceTree({
       aria-label="Project files"
     >
       {!standalone && (
-        <div
-          className={styles.resize}
-          role="separator"
-          tabIndex={0}
-          aria-label="Resize file tree"
-          aria-orientation="vertical"
-          aria-valuemin={TREE_MIN_WIDTH}
-          aria-valuemax={treeWidthLimit(panelWidth)}
-          aria-valuenow={displayedWidth}
-          onPointerDown={(event) => {
-            if (event.button !== 0) return
-            event.preventDefault()
-            drag.current = {
-              pointerId: event.pointerId,
-              x: event.clientX,
-              width: displayedWidth,
-            }
-            event.currentTarget.setPointerCapture(event.pointerId)
-          }}
-          onPointerMove={(event) => {
-            const current = drag.current
-            if (current?.pointerId === event.pointerId)
-              tree.setWidth(
-                fittedTreeWidth(panelWidth, current.width - (event.clientX - current.x)),
-              )
-          }}
-          onPointerUp={(event) => {
-            if (drag.current?.pointerId === event.pointerId) drag.current = null
-          }}
-          onPointerCancel={(event) => {
-            if (drag.current?.pointerId === event.pointerId) drag.current = null
-          }}
-          onLostPointerCapture={() => {
-            drag.current = null
-          }}
-          onKeyDown={(event) => {
-            let next: number
-            if (event.key === 'ArrowLeft') next = displayedWidth + 10
-            else if (event.key === 'ArrowRight') next = displayedWidth - 10
-            else if (event.key === 'Home') next = TREE_MIN_WIDTH
-            else if (event.key === 'End') next = treeWidthLimit(panelWidth)
-            else return
-            event.preventDefault()
-            event.stopPropagation()
-            tree.setWidth(fittedTreeWidth(panelWidth, next))
-          }}
+        <TreeResize
+          label="Resize file tree"
+          minimum={TREE_MIN_WIDTH}
+          maximum={treeWidthLimit(panelWidth)}
+          displayedWidth={displayedWidth}
+          setWidth={tree.setWidth}
         />
       )}
       <div className={styles.header}>

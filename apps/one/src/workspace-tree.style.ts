@@ -10,17 +10,6 @@ export default {
     flexDirection: 'column',
     borderLeft: '1px solid var(--hairline)',
   }),
-  resize: css({
-    position: 'absolute',
-    top: 0,
-    left: '-5px',
-    width: '10px',
-    height: '100%',
-    cursor: 'col-resize',
-    touchAction: 'none',
-    zIndex: 1,
-    _focusVisible: { outline: '2px solid var(--accent)' },
-  }),
   header: css({
     height: '42px',
     flexShrink: 0,

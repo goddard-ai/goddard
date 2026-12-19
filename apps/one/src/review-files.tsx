@@ -1,7 +1,18 @@
+import { TreeResize } from './tree-resize'
+import type { WorkspaceTreeState } from './workspace-tree-state'
+import { reviewTreeBounds } from './workspace-tree-width'
 import type { VirtualListHandle } from 'one'
 import { createButton } from 'onyxia/pandacss'
 import { Input, VirtualList } from 'one/ui'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  type ReactNode,
+  type RefObject,
+  useSyncExternalStore,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import { FileTypeIcon } from './file-type-icon-view'
 import { WorkspaceDiff } from './git-file-diff'
 import {
@@ -21,18 +32,21 @@ import styles from './review-files.style'
 const ReviewTreeButton = createButton(() => styles.row)
 
 export function ReviewFiles({
+  treeState,
   files,
   initialPath,
   completeContext,
   onSelectFile,
   onTruncated,
 }: {
+  treeState?: WorkspaceTreeState
   files: readonly ReviewFile[]
   initialPath?: string | null
   completeContext: boolean
   onTruncated?: () => void
   onSelectFile?: (index: number) => void
 }) {
+  const panel = useRef<HTMLDivElement>(null)
   const directories = useMemo(() => reviewDirectories(files), [files])
   const previousDirectories = useRef(directories)
   const [expanded, setExpanded] = useState(() => new Set(directories))
@@ -106,7 +120,7 @@ export function ReviewFiles({
   }
   if (!files.length) return <p>No changes.</p>
   return (
-    <div className={styles.content}>
+    <div className={styles.content} ref={panel}>
       {!onSelectFile && (
         <div className={styles.diff}>
           <WorkspaceDiff
@@ -118,7 +132,7 @@ export function ReviewFiles({
           />
         </div>
       )}
-      <div className={onSelectFile ? styles.commitTree : styles.tree}>
+      <TreePane state={treeState} panel={panel}>
         {initialPath && !files.some((item) => item.label === initialPath) && (
           <p role="status">The selected file is no longer in this review.</p>
         )}
@@ -262,7 +276,59 @@ export function ReviewFiles({
           />
         </div>
         {filter && !rows.length && <p>No matching files.</p>}
-      </div>
+      </TreePane>
+    </div>
+  )
+}
+
+function TreePane({
+  state,
+  panel,
+  children,
+}: {
+  state?: WorkspaceTreeState
+  panel: RefObject<HTMLDivElement | null>
+  children: ReactNode
+}) {
+  if (!state) return <div className={styles.commitTree}>{children}</div>
+  return (
+    <ReviewTreePane state={state} panel={panel}>
+      {children}
+    </ReviewTreePane>
+  )
+}
+
+function ReviewTreePane({
+  state,
+  panel,
+  children,
+}: {
+  state: WorkspaceTreeState
+  panel: RefObject<HTMLDivElement | null>
+  children: ReactNode
+}) {
+  const [panelWidth, setPanelWidth] = useState(0)
+  const { width } = useSyncExternalStore(state.subscribe, state.getSnapshot, state.getSnapshot)
+  useEffect(() => {
+    const element = panel.current
+    if (!element) return
+    const measure = () => setPanelWidth(element.getBoundingClientRect().width)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [panel])
+  const bounds = reviewTreeBounds(panelWidth, width)
+  return (
+    <div className={styles.tree} style={{ width: bounds.width }}>
+      <TreeResize
+        label="Resize diff file tree"
+        minimum={bounds.minimum}
+        maximum={bounds.maximum}
+        displayedWidth={bounds.width}
+        setWidth={state.setWidth}
+      />
+      {children}
     </div>
   )
 }

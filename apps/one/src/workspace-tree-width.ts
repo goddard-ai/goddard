@@ -13,3 +13,28 @@ export function fittedTreeWidth(panelWidth: number, width: number): number {
   const requested = Number.isFinite(width) ? width : TREE_DEFAULT_WIDTH
   return Math.max(TREE_MIN_WIDTH, Math.min(maximum, requested))
 }
+
+/** Review shares the Files preference but reserves a wider column when space permits. */
+export function reviewTreeBounds(panelWidth: number, width: number) {
+  const minimum = fittedTreeWidth(panelWidth, 220)
+  return {
+    minimum,
+    maximum: treeWidthLimit(panelWidth),
+    width: Math.max(minimum, fittedTreeWidth(panelWidth, width)),
+  }
+}
+
+export function treeResizeKey(key: string, width: number, minimum: number, maximum: number) {
+  switch (key) {
+    case 'ArrowLeft':
+      return Math.min(maximum, width + 10)
+    case 'ArrowRight':
+      return Math.max(minimum, width - 10)
+    case 'Home':
+      return minimum
+    case 'End':
+      return maximum
+    default:
+      return null
+  }
+}

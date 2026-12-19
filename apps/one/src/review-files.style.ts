@@ -6,10 +6,9 @@ export default {
   diff: css({ display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0, minHeight: 0 }),
   commitTree: css({ minWidth: 0, width: '100%', display: 'flex', flexDirection: 'column' }),
   tree: css({
-    width: '220px',
+    position: 'relative',
     minWidth: '140px',
-    maxWidth: '50%',
-    flexShrink: 1,
+    flexShrink: 0,
     display: 'flex',
     flexDirection: 'column',
     borderLeft: '1px solid var(--hairline)',

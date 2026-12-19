@@ -1,3 +1,4 @@
+import type { WorkspaceTreeState } from './workspace-tree-state'
 import { ReviewToolbar } from './workspace-review-toolbar'
 import { ReviewLinks } from './git-review-links'
 import type { ReviewedPatch } from './git-reviewed-patch'
@@ -18,6 +19,7 @@ import {
 import styles from './workspace-review.style'
 
 export function WorkspaceReview({
+  tree,
   local,
   client,
   cwd,
@@ -27,6 +29,7 @@ export function WorkspaceReview({
   onReviewed,
   onClose,
 }: {
+  tree: WorkspaceTreeState
   local: boolean
   client: WakuClient
   cwd: string
@@ -182,6 +185,7 @@ export function WorkspaceReview({
       {current && (
         <ReviewLinks key={JSON.stringify(source)} client={client} cwd={cwd} local={local}>
           <ReviewFiles
+            treeState={tree}
             files={current.files}
             onTruncated={
               current.truncated
