@@ -10,6 +10,8 @@ import {
   type WakuClient,
 } from '@waku/client'
 
+import type { AnnotationSubmission } from './annotation-submission'
+
 export class PromptDeliveryUncertainError extends Error {
   constructor(
     message: string,
@@ -24,6 +26,28 @@ export function sendPrompt(...args: Parameters<typeof submitPrompt>) {
   return withWorkspaceUse(args[1].id, () => submitPrompt(...args))
 }
 
+export function sendRemotePrompt(
+  client: WakuClient,
+  task: AgentSession,
+  text: string,
+  observe: () => Promise<void>,
+  attachments: MessageAttachment[],
+  annotations: AnnotationSubmission | undefined,
+  assertConnection: () => void,
+) {
+  return sendPrompt(
+    client,
+    task,
+    text,
+    observe,
+    undefined,
+    undefined,
+    attachments,
+    annotations,
+    assertConnection,
+  )
+}
+
 async function submitPrompt(
   client: WakuClient,
   selected: AgentSession,
@@ -32,10 +56,15 @@ async function submitPrompt(
   queued?: QueuedMessage,
   prepared?: { turnId: string; messageId: string },
   attachments: MessageAttachment[] = [],
+  annotations?: AnnotationSubmission,
+  assertConnection?: () => void,
 ) {
-  const prompt = queued
+  const body = queued
     ? text.trim()
     : [text.trim(), attachments.map(attachmentPromptToken).join(' ')].filter(Boolean).join(' ')
+  const prompt = annotations
+    ? `${annotations.providerPrefix}${annotations.providerBody ?? body}`.trimEnd()
+    : body
   if (!prompt) throw new Error('Enter a message first.')
   const hydrated = await client.request({ type: 'hydrateSession', sessionId: selected.id })
   if (hydrated.type !== 'session' || !hydrated.session) throw new Error('Could not load the task.')
@@ -183,6 +212,7 @@ async function submitPrompt(
   // The daemon owns the durable prompt projection; the matching IDs let all
   // clients recognize the same message and turn when its event is delivered.
   await observe()
+  assertConnection?.()
   let response
   const messageId = prepared?.messageId ?? queued?.id ?? crypto.randomUUID()
   try {
@@ -202,8 +232,13 @@ async function submitPrompt(
               atoms: queued.atoms ?? [],
               fromDurableQueue: true,
             }
-          : attachments.length
-            ? { content: prompt, displayContent: text.trim(), atoms: [], fromDurableQueue: false }
+          : attachments.length || annotations
+            ? {
+                content: prompt,
+                displayContent: annotations?.bubble ?? text.trim(),
+                atoms: [],
+                fromDurableQueue: false,
+              }
             : null,
       },
       task.id,

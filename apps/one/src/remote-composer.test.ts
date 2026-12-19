@@ -1,3 +1,5 @@
+import { prepareAnnotationSubmission } from './annotation-submission'
+import { createFollowUpStore } from './follow-up-store'
 import { expect, test } from 'bun:test'
 import type { AgentSession, WakuClient } from '@waku/client'
 import { remoteComposerActions, remoteDraftStore } from './remote-composer'
@@ -67,4 +69,60 @@ test('prompt and cancellation use the selected runtime and stop after a host swi
   current = true
   await expect(actions.send(task, 'hello', [], false)).rejects.toThrow('connection changed')
   expect(calls).not.toContain('promptWithConfiguration')
+})
+
+test('remote direct and queued annotation delivery preserves separate provider and visible text', async () => {
+  const annotations = prepareAnnotationSubmission(
+    [
+      {
+        id: 1,
+        message_id: 'm',
+        spans: [{ row: 'r', index: 0, start: 0, end: 5, text: 'quote', block_break: false }],
+        comment: 'note',
+      },
+    ],
+    'fix',
+  )
+  const calls: any[] = []
+  let working = false
+  const client = {
+    connected: true,
+    async request(command: any) {
+      calls.push(command)
+      if (command.type === 'hydrateSession')
+        return { type: 'session', session: working ? { ...task, status: 'working' } : task }
+      if (command.type === 'loadTaskState')
+        return { type: 'taskState', projects: [{ id: 'project', path: '/repo' }] }
+      if (command.type === 'attachSession') return { type: 'sessionRuntime', runtimeId: 'runtime' }
+      return { type: 'ack' }
+    },
+  } as unknown as WakuClient
+  const queue = createFollowUpStore(
+    () => {},
+    async () => {},
+    async () => {},
+    'remote',
+  )
+  queue.setClient(client)
+  const actions = remoteComposerActions(
+    client,
+    () => true,
+    async () => {},
+    () => {},
+    async () => [],
+    queue,
+  )
+  await actions.send(task, 'fix', [], false, annotations)
+  const prompt = annotations.providerPrefix + 'fix'
+  expect(calls.find((c) => c.type === 'promptWithConfiguration')).toMatchObject({
+    prompt,
+    presentation: { displayContent: annotations.bubble },
+  })
+  working = true
+  await actions.send(task, 'fix', [], false, annotations)
+  expect(calls.find((c) => c.type === 'setDesktopQueuedPrompt').message).toMatchObject({
+    content: prompt,
+    display_content: annotations.bubble,
+  })
+  queue.setClient(null)
 })

@@ -1,7 +1,9 @@
 import type { AgentSession, MessageAttachment, QueuedMessage, WakuClient } from '@waku/client'
 import { createComposerDraftStore } from './composer-draft-store'
 import type { RemoteQueue } from './remote-follow-ups'
-import { sendPrompt } from './send-prompt'
+import type { AnnotationSubmission } from './annotation-submission'
+import { resolveAnnotatedCommand } from './command-submission'
+import { sendRemotePrompt } from './send-prompt'
 
 const stores = new WeakMap<object, ReturnType<typeof createComposerDraftStore>>()
 
@@ -27,6 +29,7 @@ export function remoteComposerActions(
     return client
   }
   return {
+    allowAnnotations: true,
     async pick() {
       const files = await pick(active())
       active()
@@ -45,9 +48,8 @@ export function remoteComposerActions(
       text: string,
       attachments: MessageAttachment[],
       steer: boolean,
-      annotations?: unknown,
+      annotations?: AnnotationSubmission,
     ) {
-      if (annotations) throw new Error('Remote annotations are not supported yet.')
       const response = await active().request({ type: 'hydrateSession', sessionId: task.id })
       active()
       if (
@@ -58,13 +60,32 @@ export function remoteComposerActions(
         response.session.archived_at != null
       )
         throw new Error('The remote task is unavailable.')
+      if (annotations) {
+        const session = response.session
+        let root = session.workspace?.kind === 'worktree' ? session.workspace.path : undefined
+        if (!root) {
+          const catalog = await active().request({ type: 'loadTaskState' })
+          if (catalog.type === 'taskState')
+            root = catalog.projects.find((project) => project.id === session.project_id)?.path
+        }
+        if (!root) throw new Error('The remote project is unavailable.')
+        annotations = await resolveAnnotatedCommand(
+          active(),
+          session,
+          root,
+          text,
+          attachments,
+          annotations,
+        )
+        active()
+      }
       if (['connecting', 'working', 'waiting', 'background'].includes(response.session.status)) {
         if (!queue) throw new Error('The remote queue is unavailable.')
-        if (steer) await queue.enqueueSteer(response.session, text, attachments)
-        else await queue.enqueue(response.session, text, attachments)
+        if (steer) await queue.enqueueSteer(response.session, text, attachments, annotations)
+        else await queue.enqueue(response.session, text, attachments, annotations)
         return
       }
-      await sendPrompt(
+      await sendRemotePrompt(
         active(),
         task,
         text,
@@ -73,9 +94,9 @@ export function remoteComposerActions(
           await observe(task)
           active()
         },
-        undefined,
-        undefined,
         attachments,
+        annotations,
+        active,
       )
       if (current()) refresh()
     },

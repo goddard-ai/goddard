@@ -1,3 +1,4 @@
+import type { AnnotationSubmission } from './annotation-submission'
 import {
   promptConfigurationForSession,
   attachmentPromptToken,
@@ -25,8 +26,18 @@ type State = {
   scan(tasks: readonly AgentSession[]): void
   observeLive(task: AgentSession): void
   refresh(taskId: string): Promise<void>
-  enqueue(task: AgentSession, text: string, attachments?: MessageAttachment[]): Promise<string>
-  enqueueSteer(task: AgentSession, text: string, attachments?: MessageAttachment[]): Promise<void>
+  enqueue(
+    task: AgentSession,
+    text: string,
+    attachments?: MessageAttachment[],
+    annotations?: AnnotationSubmission,
+  ): Promise<string>
+  enqueueSteer(
+    task: AgentSession,
+    text: string,
+    attachments?: MessageAttachment[],
+    annotations?: AnnotationSubmission,
+  ): Promise<void>
   remove(taskId: string, id: string): Promise<void>
   steer(taskId: string, id: string): Promise<void>
   retry(taskId: string): void
@@ -60,7 +71,8 @@ export function createFollowUpStore(
     scan,
     observeLive,
     refresh,
-    enqueue,
+    enqueue: (task, text, attachments, annotations) =>
+      enqueue(task, text, attachments, false, annotations),
     enqueueSteer,
     remove,
     steer,
@@ -236,6 +248,7 @@ export function createFollowUpStore(
     text: string,
     attachments: MessageAttachment[] = [],
     asSteer = false,
+    annotations?: AnnotationSubmission,
   ) {
     const current = client
     if (!current) throw new Error('The daemon is disconnected.')
@@ -243,10 +256,9 @@ export function createFollowUpStore(
       throw new Error('Follow-ups for this task are not available yet.')
     const message: QueuedMessage = {
       id: crypto.randomUUID(),
-      content: [text.trim(), attachments.map(attachmentPromptToken).join(' ')]
-        .filter(Boolean)
-        .join(' '),
-      display_content: attachments.length ? text.trim() : null,
+      content:
+        `${annotations?.providerPrefix ?? ''}${annotations?.providerBody ?? [text.trim(), attachments.map(attachmentPromptToken).join(' ')].filter(Boolean).join(' ')}`.trimEnd(),
+      display_content: annotations?.bubble ?? (attachments.length ? text.trim() : null),
       attachments,
       configuration: promptConfigurationForSession(task),
       source: 'user',
@@ -283,9 +295,10 @@ export function createFollowUpStore(
     task: AgentSession,
     text: string,
     attachments: MessageAttachment[] = [],
+    annotations?: AnnotationSubmission,
   ) {
     const current = client
-    const id = await enqueue(task, text, attachments, true)
+    const id = await enqueue(task, text, attachments, true, annotations)
     if (client !== current) return
     delete state$.steering[id]
     steeringTasks.delete(id)

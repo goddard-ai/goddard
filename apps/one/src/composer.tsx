@@ -1,3 +1,4 @@
+import { prepareAnnotationSubmission, type AnnotationSubmission } from './annotation-submission'
 import styles from './composer.style'
 import type { AgentSession, MessageAttachment, WakuClient } from '@waku/client'
 import { TextArea } from 'one/ui'
@@ -18,6 +19,7 @@ export function Composer({
   task,
   store,
   send,
+  allowAnnotations = false,
   stop,
   draftProjectId,
   pick,
@@ -29,11 +31,13 @@ export function Composer({
 }: {
   task: AgentSession
   store: Store
+  allowAnnotations?: boolean
   send: (
     task: AgentSession,
     text: string,
     attachments: MessageAttachment[],
     steer: boolean,
+    annotations?: AnnotationSubmission,
   ) => Promise<void>
   stop: (task: AgentSession) => Promise<void>
   pick: () => Promise<MessageAttachment[]>
@@ -66,7 +70,8 @@ export function Composer({
   const uncertain = state.uncertain[task.id]
   const rich = Boolean(slot?.draft.annotations?.length)
   const editable =
-    (state.status === 'ready' || state.status === 'disabled' || state.status === 'offline') && !rich
+    (state.status === 'ready' || state.status === 'disabled' || state.status === 'offline') &&
+    (!rich || allowAnnotations)
   const busy =
     task.status === 'connecting' ||
     task.status === 'working' ||
@@ -136,21 +141,22 @@ export function Composer({
     },
     [store, task.id],
   )
-  const message = rich
-    ? 'This draft contains annotations that are not available here yet.'
-    : state.status === 'offline'
-      ? 'Offline. Draft changes are kept in this window until reconnecting.'
-      : state.status === 'error'
-        ? state.error
-        : slot?.error
-          ? `Could not save draft: ${slot.error}`
-          : state.status === 'disabled'
-            ? 'Draft synchronization is disabled.'
-            : null
+  const message =
+    rich && !allowAnnotations
+      ? 'This draft contains annotations that are not available here yet.'
+      : state.status === 'offline'
+        ? 'Offline. Draft changes are kept in this window until reconnecting.'
+        : state.status === 'error'
+          ? state.error
+          : slot?.error
+            ? `Could not save draft: ${slot.error}`
+            : state.status === 'disabled'
+              ? 'Draft synchronization is disabled.'
+              : null
   async function submit(steer = false) {
     if (
       !slot ||
-      (!slot.draft.text?.trim() && !slot.draft.attachments?.length) ||
+      (!slot.draft.text?.trim() && !slot.draft.attachments?.length && !rich) ||
       !editable ||
       !client?.connected ||
       uncertain ||
@@ -164,7 +170,16 @@ export function Composer({
     if (!store.beginSend(task.id)) return
     setSendError(null)
     try {
-      await send(task, text, attachments, steer)
+      const annotations = slot.draft.annotations?.length
+        ? prepareAnnotationSubmission(
+            slot.draft.annotations.map((annotation) => ({
+              ...annotation,
+              spans: [...annotation.spans],
+            })),
+            text,
+          )
+        : undefined
+      await send(task, text, attachments, steer, annotations)
       store.clearSubmitted(draftTarget, version)
     } catch (cause) {
       if (cause instanceof PromptDeliveryUncertainError && !draftProjectId)
@@ -415,7 +430,7 @@ export function Composer({
               !!uncertain ||
               sending ||
               picking ||
-              (!slot?.draft.text?.trim() && !slot?.draft.attachments?.length)
+              (!slot?.draft.text?.trim() && !slot?.draft.attachments?.length && !rich)
             }
             onClick={() => {
               void submit()
