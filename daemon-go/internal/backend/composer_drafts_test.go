@@ -80,9 +80,9 @@ func TestComposerDraftWireMatchesRust(t *testing.T) {
 	}
 	rust := openFixtureClient(t, address)
 	defer rust.Close()
-	send := func(c *websocket.Conn, id string, command any) map[string]any {
+	sendAs := func(c *websocket.Conn, id, session string, command any) map[string]any {
 		t.Helper()
-		if err := c.WriteJSON(map[string]any{"type": "request", "requestId": id, "sessionId": fixtureID, "runtimeId": fixtureID, "command": command}); err != nil {
+		if err := c.WriteJSON(map[string]any{"type": "request", "requestId": id, "sessionId": session, "runtimeId": session, "command": command}); err != nil {
 			t.Fatal(err)
 		}
 		for {
@@ -94,6 +94,10 @@ func TestComposerDraftWireMatchesRust(t *testing.T) {
 				return response["outcome"].(map[string]any)
 			}
 		}
+	}
+	send := func(c *websocket.Conn, id string, command any) map[string]any {
+		t.Helper()
+		return sendAs(c, id, fixtureID, command)
 	}
 	const sess = "00000000-0000-4000-8000-000000000011"
 	const project = "00000000-0000-4000-8000-000000000012"
@@ -112,6 +116,30 @@ func TestComposerDraftWireMatchesRust(t *testing.T) {
 		want, got := send(rust, id, command), send(candidate, id, command)
 		if !reflect.DeepEqual(want, got) {
 			t.Fatalf("command %d Rust=%+v Go=%+v", i, want, got)
+		}
+	}
+	// A relaunched blank task has a new runtime identity. The desktop keys
+	// its draft by project, while follow-ups belong to individual sessions.
+	const other = "00000000-0000-4000-8000-000000000013"
+	const relaunched = "00000000-0000-4000-8000-000000000014"
+	for _, c := range []*websocket.Conn{rust, candidate} {
+		update := map[string]any{"type": "applyComposerDraftChanges", "changes": []any{
+			map[string]any{"target": map[string]any{"type": "session", "sessionId": other}, "draft": map[string]any{"text": "other follow-up"}},
+		}}
+		if response := sendAs(c, "00000000-0000-4000-8000-000000000091", other, update); response["status"] != "ok" {
+			t.Fatalf("second session update: %+v", response)
+		}
+		response := sendAs(c, "00000000-0000-4000-8000-000000000092", relaunched, map[string]any{"type": "loadComposerDrafts"})
+		payload, _ := response["payload"].(map[string]any)
+		drafts, _ := payload["drafts"].(map[string]any)
+		for _, want := range []struct{ group, key, text string }{
+			{"new_sessions", project, "new task"}, {"sessions", sess, "rich"}, {"sessions", other, "other follow-up"},
+		} {
+			group, _ := drafts[want.group].(map[string]any)
+			draft, _ := group[want.key].(map[string]any)
+			if draft["text"] != want.text {
+				t.Fatalf("draft %s/%s after relaunch: %+v", want.group, want.key, response)
+			}
 		}
 	}
 	rustFile, err := os.ReadFile(filepath.Join(rustRoot, "composer-drafts.json"))

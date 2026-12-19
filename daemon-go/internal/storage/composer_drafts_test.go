@@ -53,6 +53,11 @@ func TestComposerDraftsPreserveConcurrentTargetsAndSnapshotGeneration(t *testing
 	if len(drafts["sessions"]) != 1 || len(drafts["new_sessions"]) != 1 || len(drafts["deliverables"]) != 1 {
 		t.Fatalf("drafts lost after concurrent changes: %s", loaded)
 	}
+	if string(drafts["new_sessions"][project]) != `{"text":"new task"}` ||
+		string(drafts["deliverables"][deliverable]) != `{"text":"deliverable"}` ||
+		drafts["sessions"][deliverable] != nil {
+		t.Fatalf("client draft routed to the wrong target: %s", loaded)
+	}
 	var draft map[string]json.RawMessage
 	if json.Unmarshal(drafts["sessions"][session], &draft) != nil || string(draft["text"]) != `"hello"` || len(draft["attachments"]) == 0 || len(draft["annotations"]) == 0 {
 		t.Fatalf("rich draft lost: %s", loaded)
@@ -73,6 +78,57 @@ func TestComposerDraftsPreserveConcurrentTargetsAndSnapshotGeneration(t *testing
 	}
 	if _, err = os.Stat(filepath.Join(root, "composer-drafts.json")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestComposerDraftProjectAttachmentRoundTrip(t *testing.T) {
+	root := t.TempDir()
+	const snapshot = `{"new_sessions":{"00000000-0000-4000-8000-000000000002":{
+		"text":"compare these",
+		"attachments":[{"path":"/tmp/reference image.png","mention":"/tmp/reference image.png",
+			"name":"reference image.png","is_dir":false,"is_image":true}]
+	}}}`
+	if err := NewComposerDraftStore(root).Save(json.RawMessage(snapshot), 1); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := NewComposerDraftStore(root).Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got, want any
+	if err := json.Unmarshal([]byte(snapshot), &want); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &got); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("reloaded project draft %s: %v", raw, err)
+	}
+}
+
+func TestComposerDraftStaleSnapshotAfterRemoval(t *testing.T) {
+	root := t.TempDir()
+	store := NewComposerDraftStore(root)
+	latest := json.RawMessage(`{"sessions":{"00000000-0000-4000-8000-000000000001":{"text":"latest"}}}`)
+	stale := json.RawMessage(`{"sessions":{"00000000-0000-4000-8000-000000000001":{"text":"stale"}}}`)
+	if err := store.Save(latest, 2); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(stale, 1); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.Load(); err != nil || string(got) != string(latest) {
+		t.Fatalf("stale snapshot replaced latest: %s %v", got, err)
+	}
+	remove := json.RawMessage(`[{"target":{"type":"session","sessionId":"00000000-0000-4000-8000-000000000001"},"draft":{}}]`)
+	for range 2 {
+		if err := store.Apply(remove); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.Save(latest, 2); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := NewComposerDraftStore(root).Load(); err != nil || string(got) != "{}" {
+		t.Fatalf("deleted draft resurfaced: %s %v", got, err)
 	}
 }
 
