@@ -5,6 +5,7 @@ export async function startTaskRuntime(
   task: AgentSession,
   cwd: string,
   assertConnection?: () => void,
+  startMode: 'replace' | 'ifAbsent' = 'replace',
 ) {
   const settings = await client.request({ type: 'getSettings' })
   if (settings.type !== 'settings') throw new Error('Could not load provider settings.')
@@ -21,7 +22,7 @@ export async function startTaskRuntime(
   assertConnection?.()
   const started = await client.request(
     {
-      type: 'start',
+      type: startMode === 'ifAbsent' ? 'startIfAbsent' : 'start',
       options: {
         provider: task.provider,
         binary: probe.probe.path,

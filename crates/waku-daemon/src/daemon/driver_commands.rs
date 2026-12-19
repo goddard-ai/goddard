@@ -138,6 +138,7 @@ pub(super) fn handle_driver_command(
         | Command::AttachSession
         | Command::ClaimManagedGoalTurn { .. }
         | Command::Start { .. }
+        | Command::StartIfAbsent { .. }
         | Command::GetSettings
         | Command::UpdateSettings { .. }
         | Command::SetDaemonExposure { .. }

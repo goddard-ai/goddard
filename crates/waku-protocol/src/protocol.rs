@@ -225,6 +225,11 @@ pub enum Command {
     Start {
         options: WireDriverStartOptions,
     },
+    /// Start only when no runtime exists. Older daemons reject this command
+    /// rather than silently replacing an active provider during recovery.
+    StartIfAbsent {
+        options: WireDriverStartOptions,
+    },
     /// A prompt bound to the settings selected when the user submitted it.
     /// Kept separate from legacy Prompt so older daemons reject the request
     /// instead of ignoring settings they cannot enforce.

@@ -5418,6 +5418,71 @@ fn closing_a_session_begins_driver_shutdown_while_a_handle_is_held() {
 }
 
 #[test]
+fn guarded_start_preserves_existing_runtime_and_fences_internal_starts() {
+    let root = std::env::temp_dir().join(format!("waku-guarded-start-{}", Uuid::new_v4()));
+    let (backend, session_id) = surface_test_backend(&root);
+    let runtime_id = Uuid::new_v4();
+    let capture = Arc::new(CaptureDriver::default());
+    backend.sessions.lock().insert(
+        session_id,
+        runtime_generation_entry(runtime_id, capture.clone(), &root),
+    );
+    assert!(Backend::reserve_runtime_start_if_absent(&backend, session_id).is_err());
+    assert_eq!(backend.sessions.lock()[&session_id].runtime_id, runtime_id);
+    assert_eq!(*capture.shutdowns.lock(), 0);
+    backend.sessions.lock().remove(&session_id);
+    let reservation = Backend::reserve_runtime_start_if_absent(&backend, session_id).unwrap();
+    let error = backend
+        .ensure_agent_runtime(session_id, &EventSink::detached())
+        .err()
+        .expect("a reserved start must fence internal starts");
+    assert!(error.to_string().contains("already starting"));
+    assert!(Backend::reserve_runtime_start(&backend, session_id).is_err());
+    drop(reservation);
+    assert!(Backend::reserve_runtime_start_if_absent(&backend, session_id).is_ok());
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn guarded_start_does_not_clear_memory_pressure_pause() {
+    let root = std::env::temp_dir().join(format!("waku-guarded-pause-{}", Uuid::new_v4()));
+    let (backend, session_id) = surface_test_backend(&root);
+    backend.memory_guard.pause_for_test(session_id);
+    let result = backend.handle(
+        Request {
+            request_id: Uuid::new_v4(),
+            session_id,
+            runtime_id: Uuid::new_v4(),
+            command: Command::StartIfAbsent {
+                options: waku_protocol::WireDriverStartOptions {
+                    provider: "codex".into(),
+                    binary: PathBuf::from("unused-controlled-driver"),
+                    cwd: root.clone(),
+                    mode: serde_json::to_value(crate::model::RuntimeMode::default())
+                        .unwrap()
+                        .as_str()
+                        .unwrap()
+                        .into(),
+                    model: None,
+                    reasoning_effort: None,
+                    service_tier: None,
+                    context_window: None,
+                    agent_preset: None,
+                    computer_use_enabled: false,
+                    read_own_transcript: false,
+                    provider_cursor: None,
+                },
+            },
+        },
+        EventSink::detached(),
+        None,
+    );
+    assert!(result.is_err());
+    assert!(backend.memory_guard.paused(session_id));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn closing_a_session_during_prompt_handoff_preserves_the_runtime() {
     let root = std::env::temp_dir().join(format!("waku-close-handoff-{}", Uuid::new_v4()));
     let (backend, session_id) = surface_test_backend(&root);

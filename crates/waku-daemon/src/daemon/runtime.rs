@@ -54,6 +54,7 @@ impl WakuBackend {
         provider: ProviderKind,
         mut options: DriverStartOptions,
         events: EventSink,
+        only_if_absent: bool,
     ) -> anyhow::Result<(DriverHandle, bool)> {
         let _admission = self.idle_shutdown.enter()?;
         let lifecycle = self.runtime_lifecycles.session(session_id);
@@ -70,6 +71,10 @@ impl WakuBackend {
             anyhow::ensure!(
                 !self.removed_session_ids.lock().contains(&session_id),
                 "task {session_id} was removed"
+            );
+            anyhow::ensure!(
+                !only_if_absent || !self.sessions.lock().contains_key(&session_id),
+                "task already has a runtime"
             );
             // Older saves could pair a new provider with the outgoing
             // provider's cursor. Open a fresh thread with transcript access.
@@ -766,6 +771,14 @@ impl WakuBackend {
         anyhow::ensure!(
             !self
                 .runtime_lifecycles
+                .starting_tasks
+                .lock()
+                .contains(&session_id),
+            "task runtime is already starting"
+        );
+        anyhow::ensure!(
+            !self
+                .runtime_lifecycles
                 .shutting_down
                 .load(std::sync::atomic::Ordering::Acquire),
             "daemon is shutting down"
@@ -832,14 +845,20 @@ impl WakuBackend {
         };
         let runtime_id = Uuid::new_v4();
         let sink = events.begin_session_runtime(session_id, runtime_id);
-        let (handle, _) =
-            match self.spawn_runtime(session_id, runtime_id, provider, options, sink.clone()) {
-                Ok(launch) => launch,
-                Err(error) => {
-                    sink.end_session_runtime();
-                    return Err(error);
-                }
-            };
+        let (handle, _) = match self.spawn_runtime(
+            session_id,
+            runtime_id,
+            provider,
+            options,
+            sink.clone(),
+            false,
+        ) {
+            Ok(launch) => launch,
+            Err(error) => {
+                sink.end_session_runtime();
+                return Err(error);
+            }
+        };
         Ok((runtime_id, handle))
     }
 }

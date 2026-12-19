@@ -1079,6 +1079,11 @@ pub trait Backend: Send + Sync + 'static {
         Ok(Box::new(()))
     }
 
+    /// Guarded starts require explicit backend support; the default fails closed.
+    fn reserve_runtime_start_if_absent(&self, _session_id: Uuid) -> anyhow::Result<Box<dyn Send>> {
+        anyhow::bail!("guarded runtime starts are not supported")
+    }
+
     /// Prepare a worktree claim on the checkpoint admission thread before
     /// handing the capture to a worker.
     fn prepare_checkpoint(
@@ -4322,6 +4327,7 @@ fn command_targets_runtime(command: &Command) -> bool {
         command,
         Command::AttachSession
             | Command::Start { .. }
+            | Command::StartIfAbsent { .. }
             | Command::PromptWithConfiguration { .. }
             | Command::RewindReplacementPrompt { .. }
             | Command::Prompt { .. }
@@ -4471,9 +4477,11 @@ fn run_runtime_mailbox(
         let starts_runtime = matches!(
             &dispatched.request.command,
             Command::Start { .. }
+                | Command::StartIfAbsent { .. }
                 | Command::OpenTerminal { .. }
                 | Command::OpenCommandTerminal { .. }
         );
+        let guarded_start = matches!(&dispatched.request.command, Command::StartIfAbsent { .. });
         let closes_runtime = matches!(
             &dispatched.request.command,
             Command::CloseSession
@@ -4503,9 +4511,11 @@ fn run_runtime_mailbox(
         active.lock().take();
 
         if handled.executed {
-            if starts_runtime {
+            if starts_runtime && matches!(&handled.outcome, ResponseOutcome::Ok { .. }) {
                 active_runtime_id =
                     matches!(&handled.outcome, ResponseOutcome::Ok { .. }).then_some(runtime_id);
+            } else if starts_runtime && !guarded_start {
+                active_runtime_id = None;
             } else if let ResponseOutcome::Ok {
                 payload:
                     ResponsePayload::SessionRuntime {
@@ -4665,7 +4675,10 @@ fn handle_request_inner(
     let command_kind = notification.then(|| command_kind(&request.command));
     let starts_runtime = matches!(
         &request.command,
-        Command::Start { .. } | Command::OpenTerminal { .. } | Command::OpenCommandTerminal { .. }
+        Command::Start { .. }
+            | Command::StartIfAbsent { .. }
+            | Command::OpenTerminal { .. }
+            | Command::OpenCommandTerminal { .. }
     );
     let routing_started = std::cell::Cell::new(false);
     let (outcome, executed) = if agent.is_some() && !is_agent_command(&request.command) {
@@ -4682,10 +4695,10 @@ fn handle_request_inner(
     } else if !notification && let Some(cached) = hub.cached_response(request_id) {
         (cached, false)
     } else {
-        let reservation = if matches!(&request.command, Command::Start { .. }) {
-            backend.reserve_runtime_start(session_id)
-        } else {
-            Ok(Box::new(()) as Box<dyn Send>)
+        let reservation = match &request.command {
+            Command::Start { .. } => backend.reserve_runtime_start(session_id),
+            Command::StartIfAbsent { .. } => backend.reserve_runtime_start_if_absent(session_id),
+            _ => Ok(Box::new(()) as Box<dyn Send>),
         };
         use waku_base::subprocess::{InteractiveOperation, with_interactive_permits};
         let interactive = match &request.command {
@@ -4792,6 +4805,7 @@ fn command_kind(command: &Command) -> &'static str {
         Command::SetTaskView { .. } => "setTaskView",
         Command::AttachSession => "attachSession",
         Command::Start { .. } => "start",
+        Command::StartIfAbsent { .. } => "startIfAbsent",
         Command::PromptWithConfiguration { .. } => "promptWithConfiguration",
         Command::RewindReplacementPrompt { .. } => "rewindReplacementPrompt",
         Command::Prompt { .. } => "prompt",
@@ -6923,6 +6937,9 @@ mod tests {
             fn reserve_runtime_start(&self, _: Uuid) -> anyhow::Result<Box<dyn Send>> {
                 anyhow::bail!("handoff busy")
             }
+            fn reserve_runtime_start_if_absent(&self, _: Uuid) -> anyhow::Result<Box<dyn Send>> {
+                anyhow::bail!("runtime exists")
+            }
             fn handle(
                 &self,
                 _: Request,
@@ -6932,7 +6949,7 @@ mod tests {
                 panic!("rejected start must not reach the backend")
             }
         }
-        for reuse_id in [false, true] {
+        for (reuse_id, guarded) in [(false, false), (true, false), (false, true), (true, true)] {
             let hub = Arc::new(Hub::default());
             let session = Uuid::new_v4();
             let old = Uuid::new_v4();
@@ -6947,8 +6964,14 @@ mod tests {
                     request_id: Uuid::new_v4(),
                     session_id: session,
                     runtime_id: replacement,
-                    command: Command::Start {
-                        options: test_start_options(),
+                    command: if guarded {
+                        Command::StartIfAbsent {
+                            options: test_start_options(),
+                        }
+                    } else {
+                        Command::Start {
+                            options: test_start_options(),
+                        }
                     },
                 },
                 RequestReplies::detached(replies),

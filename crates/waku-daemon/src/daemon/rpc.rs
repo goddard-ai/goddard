@@ -192,7 +192,47 @@ impl Backend for WakuBackend {
             "task is rewinding; retry starting the task"
         );
         anyhow::ensure!(
-            self.runtime_lifecycles.starting_tasks.lock().insert(session_id),
+            self.runtime_lifecycles
+                .starting_tasks
+                .lock()
+                .insert(session_id),
+            "task runtime is already starting"
+        );
+        Ok(Box::new(RuntimeStartReservation {
+            lifecycles: self.runtime_lifecycles.clone(),
+            session_id,
+        }))
+    }
+
+    fn reserve_runtime_start_if_absent(&self, session_id: Uuid) -> anyhow::Result<Box<dyn Send>> {
+        let lifecycle = self.runtime_lifecycles.session(session_id);
+        let _owner = lifecycle.lock();
+        anyhow::ensure!(
+            !self.sessions.lock().contains_key(&session_id),
+            "task already has a runtime"
+        );
+        let _state = self.task_state.lock();
+        anyhow::ensure!(
+            !self
+                .runtime_lifecycles
+                .prompt_drains
+                .lock()
+                .contains_key(&session_id),
+            "a prompt is being delivered; retry starting the task"
+        );
+        anyhow::ensure!(
+            !self
+                .runtime_lifecycles
+                .rewinding
+                .lock()
+                .contains(&session_id),
+            "task is rewinding; retry starting the task"
+        );
+        anyhow::ensure!(
+            self.runtime_lifecycles
+                .starting_tasks
+                .lock()
+                .insert(session_id),
             "task runtime is already starting"
         );
         Ok(Box::new(RuntimeStartReservation {
@@ -749,7 +789,10 @@ impl Backend for WakuBackend {
         let boss_steer_command = matches!(&request.command, Command::Steer { hidden: false, .. });
         let boss_chat_command = matches!(
             &request.command,
-            Command::Start { .. } | Command::Prompt { .. } | Command::Steer { hidden: false, .. }
+            Command::Start { .. }
+                | Command::StartIfAbsent { .. }
+                | Command::Prompt { .. }
+                | Command::Steer { hidden: false, .. }
         ) && {
             let identity = self.boss.identity_and_session().0.id;
             self.task_state.lock().sessions.iter().any(|session| {
@@ -784,6 +827,7 @@ impl Backend for WakuBackend {
                 );
             }
         }
+        let only_if_absent = matches!(&request.command, Command::StartIfAbsent { .. });
         match request.command {
             Command::Boss { operation } => Ok(ResponsePayload::Boss {
                 result: self.submit_boss_operation(agent, operation, &events)?,
@@ -3047,8 +3091,10 @@ impl Backend for WakuBackend {
                 drop_detached(removed.map(|entry| entry.terminal));
                 Ok(ResponsePayload::Ack)
             }
-            Command::Start { options } => {
-                if agent.is_none() {
+            Command::Start { options } | Command::StartIfAbsent { options } => {
+                // A guarded start is automatic recovery, not a human
+                // acknowledgement of a memory-pressure pause.
+                if agent.is_none() && !only_if_absent {
                     self.memory_guard.user_resume(session_id)?;
                 }
                 let provider = decode_enum(&options.provider)?;
@@ -3080,8 +3126,14 @@ impl Backend for WakuBackend {
                     allow_model_fallback: false,
                     ephemeral: false,
                 };
-                let (handle, _) =
-                    self.spawn_runtime(session_id, runtime_id, provider, options, events)?;
+                let (handle, _) = self.spawn_runtime(
+                    session_id,
+                    runtime_id,
+                    provider,
+                    options,
+                    events,
+                    only_if_absent,
+                )?;
                 let supports_steer = handle.supports_steer();
                 let supports_user_input_actions = handle.supports_user_input_actions();
                 Ok(ResponsePayload::Started {
