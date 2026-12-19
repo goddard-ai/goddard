@@ -341,6 +341,8 @@ export function RemoteTranscript({
             revealActivityId={landingActivityId}
             revealActivityRow={landingActivityId ? landingRowKey : undefined}
             {...rewindDisabled}
+            landingPath={git?.target.cwd ?? null}
+            landingCurrent={git?.current}
             client={client}
             task={task as AgentSession}
             data={data}

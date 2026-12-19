@@ -6,16 +6,20 @@ export function LandedPush({
   client,
   cwd,
   base,
+  current,
 }: {
   client: WakuClient
   cwd: string
   base: string
+  current?: () => boolean
 }) {
   const [upstream, setUpstream] = useState<{ name: string; ahead: number | null } | null>(null)
   const [pushing, setPushing] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [revision, setRevision] = useState(0)
   const busy = useRef(false)
+  const currentRef = useRef(current)
+  currentRef.current = current
   const mounted = useRef(false)
   const scope = useRef({ client, cwd, base })
   scope.current = { client, cwd, base }
@@ -60,7 +64,8 @@ export function LandedPush({
           mounted.current &&
           scope.current.client === client &&
           scope.current.cwd === cwd &&
-          scope.current.base === base,
+          scope.current.base === base &&
+          (currentRef.current?.() ?? true),
       )
     } catch (cause) {
       setError(
