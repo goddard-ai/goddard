@@ -10,6 +10,78 @@ import (
 	"testing"
 )
 
+func saveMessageSession(t *testing.T, root string, live *LiveSessions, fields sessionFields) {
+	t.Helper()
+	ctx := context.Background()
+	input := &SessionSaveInput{
+		Projects: []Project{{ID: metadataString(fields, "project_id"), Name: "project", Path: "/p", CreatedAt: 1}},
+		Sessions: []map[string]json.RawMessage{fields},
+	}
+	plan, err := live.prepareTaskStateSave(ctx, input, nil, NewProjectlessStore(filepath.Join(root, "projects")), 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := live.commitTaskStateSave(ctx, plan); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMessageEditsSurviveReload(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	path := filepath.Join(root, "app.db")
+	db, conn := sqliteConn(t, path)
+	if _, err := ApplyMigrations(ctx, conn, repositoryMigrations(t)); err != nil {
+		t.Fatal(err)
+	}
+	const task = "00000000-0000-4000-8000-000000000002"
+	session := sessionSaveFields(`{"id":"` + task + `","project_id":"00000000-0000-4000-8000-000000000001","title":"task","provider":"codex","runtime_mode":"ask","status":"idle","created_at":1,"updated_at":4,"transcript_blocks":[],"turns":[]}`)
+	type message struct {
+		ID        string `json:"id"`
+		Role      string `json:"role"`
+		Content   string `json:"content"`
+		CreatedAt int    `json:"created_at"`
+		Streaming bool   `json:"streaming"`
+	}
+	user := message{"00000000-0000-4000-8000-000000000003", "user", "question", 1, false}
+	first := message{"00000000-0000-4000-8000-000000000004", "assistant", "first", 2, false}
+	second := message{"00000000-0000-4000-8000-000000000005", "assistant", "second", 3, false}
+	saveAndCheck := func(writer *LiveSessions, messages ...message) {
+		t.Helper()
+		data, err := json.Marshal(messages)
+		if err != nil {
+			t.Fatal(err)
+		}
+		session["messages"] = data
+		saveMessageSession(t, root, writer, session)
+		reader, check := sqliteConn(t, path)
+		defer reader.Close()
+		defer check.Close()
+		var n int
+		if err := check.QueryRowContext(ctx, "SELECT count(*) FROM messages").Scan(&n); err != nil || n != len(messages) {
+			t.Fatalf("stored %d messages, want %d: %v", n, len(messages), err)
+		}
+		live, err := LoadLiveSessions(ctx, reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		restored, err := live.Hydrate(ctx, task)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []message
+		if err := json.Unmarshal(restored["messages"], &got); err != nil || !reflect.DeepEqual(got, messages) {
+			t.Fatalf("reloaded %+v, want %+v: %v", got, messages, err)
+		}
+	}
+	writer := NewLiveSessions(db)
+	saveAndCheck(writer, user, first, second)
+	saveAndCheck(writer, user, second, first)
+	user.Content = "revision"
+	saveAndCheck(writer, user, second, first)
+	saveAndCheck(writer, user)
+}
+
 func TestMessageTableRoundTripAndMetadataOnlySave(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
@@ -39,20 +111,6 @@ func TestMessageTableRoundTripAndMetadataOnlySave(t *testing.T) {
 			{"id":"00000000-0000-4000-8000-000000000007","turn_id":"00000000-0000-4000-8000-000000000004","role":"user","content":"Continue","created_at":5,"streaming":false,"hidden":true},
 			{"id":"00000000-0000-4000-8000-000000000008","turn_id":"00000000-0000-4000-8000-000000000004","role":"assistant","content":"kept going","created_at":7,"streaming":false}
 		]}`)
-	save := func(live *LiveSessions, fields sessionFields) {
-		t.Helper()
-		input := &SessionSaveInput{
-			Projects: []Project{{ID: project, Name: "project", Path: "/p", CreatedAt: 1}},
-			Sessions: []map[string]json.RawMessage{fields},
-		}
-		plan, err := live.prepareTaskStateSave(ctx, input, nil, NewProjectlessStore(filepath.Join(root, "projects")), 100)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := live.commitTaskStateSave(ctx, plan); err != nil {
-			t.Fatal(err)
-		}
-	}
 	type message struct {
 		ID, Role, Content  string
 		DisplayContent     string `json:"display_content"`
@@ -66,7 +124,7 @@ func TestMessageTableRoundTripAndMetadataOnlySave(t *testing.T) {
 	if err := json.Unmarshal(session["messages"], &want); err != nil {
 		t.Fatal(err)
 	}
-	save(NewLiveSessions(db), session)
+	saveMessageSession(t, root, NewLiveSessions(db), session)
 	var detail string
 	if err := conn.QueryRowContext(ctx, "SELECT data FROM session_details WHERE session_id=?", task).Scan(&detail); err != nil {
 		t.Fatal(err)
@@ -110,7 +168,7 @@ func TestMessageTableRoundTripAndMetadataOnlySave(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	save(live, restored)
+	saveMessageSession(t, root, live, restored)
 	delete(want[0].Reference, "worktree")
 	reload()
 }

@@ -185,6 +185,13 @@ func TestSessionRemovalAtomicTreeAndMembershipFence(t *testing.T) {
 		if err = conn.QueryRowContext(ctx, `SELECT count(*) FROM sessions WHERE id=?`, id).Scan(&n); err != nil || (n == 1) != (i == 3) {
 			t.Fatalf("row %s: %d %v", id, n, err)
 		}
+		wantMessages := 0
+		if i == 3 {
+			wantMessages = 1
+		}
+		if err = conn.QueryRowContext(ctx, `SELECT count(*) FROM messages WHERE session_id=?`, id).Scan(&n); err != nil || n != wantMessages {
+			t.Fatalf("messages for %s: got %d, want %d: %v", id, n, wantMessages, err)
+		}
 		row, err := live.Get(id)
 		if err != nil || (row != nil) != (i == 3) {
 			t.Fatalf("live row %s: %v", id, err)
