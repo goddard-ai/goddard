@@ -109,6 +109,7 @@ import { createTerminalCloseQueue } from './terminal-close-queue'
 import { terminalHome } from './terminal-home'
 import { forkResponse } from './response-fork'
 import type { SavedTranscript } from './transcript-data'
+import { transcriptLanding } from './transcript-landing'
 import type { TranscriptPosition } from './transcript-position'
 import styles from './desktop-home.style'
 import '../styled-system/styles.css'
@@ -1611,37 +1612,10 @@ export default function Home() {
   }, [activeLive, followUps$])
   const savedTranscript = transcript.taskId === selectedTaskId ? transcript.data : null
   const visibleLive = activeLanding ? null : activeLive
-  const landingEntry =
-    activeLanding && savedTranscript?.kind === 'window'
-      ? savedTranscript.window.entries.find((entry) =>
-          entry.data.kind === 'message'
-            ? entry.data.message.id === activeLanding.messageId
-            : entry.data.activity.id === activeLanding.messageId,
-        )
-      : undefined
-  const legacyLandingBlock =
-    activeLanding && savedTranscript?.kind === 'legacy'
-      ? savedTranscript.session.transcript_blocks.findIndex(
-          (block) =>
-            block.content.kind === 'activities' &&
-            block.content.data.some((activity) => activity.id === activeLanding.messageId),
-        )
-      : -1
-  const landingActivityId =
-    landingEntry?.data.kind === 'activity'
-      ? landingEntry.data.activity.id
-      : legacyLandingBlock >= 0
-        ? activeLanding?.messageId
-        : undefined
-  const landingRowKey = activeLanding
-    ? landingActivityId
-      ? legacyLandingBlock >= 0
-        ? `block-${legacyLandingBlock}`
-        : landingEntry?.blockIndex == null
-          ? `activity-${landingActivityId}`
-          : `block-${landingEntry.blockIndex}`
-      : `message-${activeLanding.messageId}`
-    : undefined
+  const { landingActivityId, landingRowKey } = transcriptLanding(
+    savedTranscript as SavedTranscript | null,
+    activeLanding?.messageId,
+  )
 
   const steerPreviews = (
     selectedTaskId ? (followUps.previews[selectedTaskId] ?? []) : []
@@ -1941,7 +1915,7 @@ export default function Home() {
 
   useEffect(() => {
     setTranscriptFindOpen(false)
-  }, [selectedTaskId])
+  }, [selectedTaskId, remoteSelected])
 
   useEffect(() => {
     const onKeyDown = (raw: Event) => {
@@ -1953,8 +1927,7 @@ export default function Home() {
         !event.shiftKey &&
         event.key.toLowerCase() === 'f' &&
         !event.isComposing &&
-        selectedTaskId &&
-        connectedClient &&
+        ((selectedTaskId && connectedClient) || (remoteSelected && !selectedTerminalId)) &&
         !commandPaletteOpen &&
         !fileFinderOpen &&
         !projectPickerOpen &&
@@ -1967,6 +1940,8 @@ export default function Home() {
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [
+    remoteSelected,
+    selectedTerminalId,
     selectedTaskId,
     connectedClient,
     commandPaletteOpen,
@@ -3133,7 +3108,11 @@ export default function Home() {
         className={`main-panel ${styles.mainPanel}`}
       >
         {remoteSelected && remoteWorkspace && !selectedTerminalId && (
-          <RemoteTranscript workspace={remoteWorkspace} />
+          <RemoteTranscript
+            workspace={remoteWorkspace}
+            findOpen={transcriptFindOpen}
+            closeFind={() => setTranscriptFindOpen(false)}
+          />
         )}
         <header className={selectedTerminalId || remoteSelected ? styles.hiddenTerminalSurface : 'task-header'}>
           {selectedTask ? taskTitle(selectedTask.title, selectedTask.auto_title) : ''}

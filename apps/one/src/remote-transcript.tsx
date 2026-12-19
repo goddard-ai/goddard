@@ -1,6 +1,6 @@
 import type { AgentSession, PendingPermission, PendingUserInput, QueuedMessage } from '@waku/client'
 import { subscribe, useSnapshot } from 'onyxia/valtio'
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { PermissionCard, UserInputCard } from './attention-card'
 import type { LiveTranscript } from './live-transcript'
 import type { RemoteWorkspace } from './remote-workspace'
@@ -14,6 +14,9 @@ import { pinPassage } from './transcript-annotation'
 import { Composer } from './composer'
 import { pickMacAttachments } from './attachment-picker.macos'
 import { remoteComposerActions, remoteDraftStore } from './remote-composer'
+import { TranscriptFind } from './transcript-find'
+import { transcriptLanding } from './transcript-landing'
+import { createTranscriptStore } from './transcript-store'
 import { TranscriptView } from './transcript-view'
 import styles from './desktop-home.style'
 
@@ -21,20 +24,35 @@ export function useRemoteSelection(workspace: RemoteWorkspace | null) {
   const state = workspace?.catalogs.selection.state
   return useSyncExternalStore(
     (change) => (state ? subscribe(state, change) : () => {}),
-    () => !!state?.sessionId,
+    () => (state?.sessionId ? JSON.stringify([state.hostId, state.sessionId]) : null),
   )
 }
 
-export function RemoteTranscript({ workspace }: { workspace: RemoteWorkspace }) {
+export function RemoteTranscript({
+  workspace,
+  findOpen,
+  closeFind,
+}: {
+  workspace: RemoteWorkspace
+  findOpen: boolean
+  closeFind: () => void
+}) {
   const body = useRef<HTMLDivElement>(null)
   const [focus, setFocus] = useState<number>()
   const [annotationError, setAnnotationError] = useState<string | null>(null)
   const { selection } = workspace.catalogs
   const { hostId, sessionId, offline } = useSnapshot(selection.state)
-  const store = selection.transcript
+  const client = hostId ? workspace.remotes.clientFor(hostId) : null
+  // Keep the live view subscribed while the user reads an older match.
+  const search = useMemo(() => createTranscriptStore(), [hostId, sessionId, client])
+  const result = useSnapshot(search)
+  const [visit, setVisit] = useState(0)
+  const searching = !!result.targetMessage
+  const store = searching ? search : selection.transcript
   const transcript = useSnapshot(store)
   const runtime = useSnapshot(selection.live)
-  const live = runtime.taskId === sessionId ? (runtime.live as LiveTranscript | null) : null
+  const activeLive = runtime.taskId === sessionId ? (runtime.live as LiveTranscript | null) : null
+  const live = searching ? null : activeLive
   const paging = live ? selection.live : store
   const data: SavedTranscript | null = live
     ? { kind: 'window', window: live.window }
@@ -44,7 +62,6 @@ export function RemoteTranscript({ workspace }: { workspace: RemoteWorkspace }) 
   const hosts = useSnapshot(workspace.remotes.state).hosts
   const positions = useRef(new WeakMap<object, Map<string, TranscriptPosition>>())
   const identity = hostId && workspace.remotes.identityFor(hostId)
-  const client = hostId ? workspace.remotes.clientFor(hostId) : null
   const drafts = identity ? remoteDraftStore(identity) : null
   useEffect(() => {
     if (!drafts) return
@@ -63,8 +80,8 @@ export function RemoteTranscript({ workspace }: { workspace: RemoteWorkspace }) 
     return subscribe(queue, () => changed((n) => n + 1))
   }, [workspace, hostId, identity, sessionId])
   useEffect(() => {
-    if (live) queue?.observeLive(live.session)
-  }, [queue, live])
+    if (activeLive) queue?.observeLive(activeLive.session)
+  }, [queue, activeLive])
   if (!hostId || !sessionId || !drafts) return null
   const host = hosts[hostId]
   const catalog = host?.catalog
@@ -82,7 +99,7 @@ export function RemoteTranscript({ workspace }: { workspace: RemoteWorkspace }) 
       if (client) await selection.live.open(client, session)
     },
     () => {
-      if (client) void store.retry(client)
+      if (client) void selection.transcript.retry(client)
       void workspace.remotes.connect(hostId).catch(() => {})
     },
     pickMacAttachments,
@@ -112,6 +129,10 @@ export function RemoteTranscript({ workspace }: { workspace: RemoteWorkspace }) 
     runtime.runtimeId,
     input?.requestId ?? permission?.requestId,
   ])
+  const { landingActivityId, landingRowKey } = transcriptLanding(
+    data,
+    result.targetMessage ?? undefined,
+  )
   const title = task.title.trim()
   const rewindDisabled = {
     rewindReplacementRecorded: false,
@@ -126,8 +147,32 @@ export function RemoteTranscript({ workspace }: { workspace: RemoteWorkspace }) 
     <>
       <header className="task-header">
         {title && title !== 'New task' ? title : task.auto_title?.trim() || 'New Task'}
+        {searching && (
+          <button
+            type="button"
+            className="retry-button"
+            onClick={() => {
+              positions.current.get(identity)?.set(sessionId, { kind: 'tail' })
+              search.clear()
+            }}
+          >
+            Return to latest
+          </button>
+        )}
       </header>
       <div ref={body} className={styles.taskBody}>
+        {findOpen && client && !offline && (
+          <TranscriptFind
+            key={key + ':find'}
+            client={client}
+            taskId={sessionId}
+            onClose={closeFind}
+            onFind={({ entryId }) => {
+              setVisit((n) => n + 1)
+              void search.open(client, sessionId, entryId)
+            }}
+          />
+        )}
         {offline || !client ? (
           <button
             type="button"
@@ -138,7 +183,9 @@ export function RemoteTranscript({ workspace }: { workspace: RemoteWorkspace }) 
           </button>
         ) : data ? (
           <TranscriptView
-            key={key}
+            key={searching ? key + ':match:' + visit : key}
+            revealActivityId={landingActivityId}
+            revealActivityRow={landingActivityId ? landingRowKey : undefined}
             {...rewindDisabled}
             client={client}
             task={task as AgentSession}
@@ -151,17 +198,27 @@ export function RemoteTranscript({ workspace }: { workspace: RemoteWorkspace }) 
             refreshing={transcript.loading}
             loadingEarlier={live ? runtime.loadingEarlier : transcript.loadingEarlier}
             loadingPayload={live ? runtime.loadingPayload : transcript.loadingPayload}
-            error={runtime.error ?? transcript.error}
+            error={searching ? transcript.error : (runtime.error ?? transcript.error)}
             onRetry={() =>
-              runtime.error
+              !searching && runtime.error
                 ? void selection.live.open(client, task as AgentSession)
                 : void store.retry(client)
             }
             onEarlier={() => void paging.earlier(client)}
             onMoreMessage={(id) => void paging.moreMessage(client, id)}
             onMoreActivity={(id, field) => void paging.moreActivity(client, id, field)}
-            initialPosition={positions.current.get(identity)?.get(sessionId)}
+            initialPosition={
+              landingRowKey
+                ? {
+                    kind: 'row',
+                    key: landingRowKey,
+                    viewOffset: 0,
+                    revision: data.kind === 'window' ? data.window.revision : undefined,
+                  }
+                : positions.current.get(identity)?.get(sessionId)
+            }
             onSavePosition={(position) => {
+              if (searching) return
               const saved = positions.current.get(identity) ?? new Map<string, TranscriptPosition>()
               saved.set(sessionId, position)
               if (saved.size > 8) saved.delete(saved.keys().next().value!)
@@ -246,6 +303,7 @@ export function RemoteTranscript({ workspace }: { workspace: RemoteWorkspace }) 
           focusRequest={focus}
           onFocusHandled={() => setFocus(undefined)}
           key={key + ':composer'}
+          escapeBlocked={findOpen}
           task={task as AgentSession}
           store={drafts}
           client={client}
