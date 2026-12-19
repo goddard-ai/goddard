@@ -239,3 +239,45 @@ export function remoteTerminalUses(identity: object, ids: readonly string[], pat
   }
   return false
 }
+
+/** Saved docks can own a remote checkout before they have been reopened. */
+export function remoteSavedTerminalUses(
+  storage: Storage,
+  transport: string,
+  ids: readonly string[],
+  path: string,
+) {
+  const prefix = 'goddard.one.terminal-layout.v1:'
+  for (let index = 0; index < storage.length; index++) {
+    const key = storage.key(index)
+    if (!key?.startsWith(prefix)) continue
+    let scope: string
+    let parts: unknown
+    try {
+      scope = decodeURIComponent(key.slice(prefix.length))
+      parts = JSON.parse(scope)
+    } catch {
+      continue
+    }
+    if (
+      !Array.isArray(parts) ||
+      parts.length !== 3 ||
+      parts[0] !== transport ||
+      typeof parts[1] !== 'string' ||
+      typeof parts[2] !== 'string'
+    )
+      continue
+    const owner = parts[1]
+    const layout = readTerminalLayout(storage, scope, [{ id: owner }], () => false)
+    if (
+      layout.terminals.some(
+        (pane) =>
+          ids.includes(owner) ||
+          insideWorkspace(pane.cwd, path) ||
+          insideWorkspace(pane.shell.workingDirectory, path),
+      )
+    )
+      return true
+  }
+  return false
+}

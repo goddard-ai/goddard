@@ -1,8 +1,29 @@
-import { expect, test } from 'bun:test'
+import { afterEach, beforeEach, expect, test } from 'bun:test'
 import type { AgentSession, ResponsePayload, WakuClient } from '@waku/client'
 import { createDesktopWorkspaceCatalogs } from './desktop-workspace-catalogs'
 import { createRemoteDaemons } from './remote-daemons'
 import { remoteDock } from './remote-terminals'
+
+const priorStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+beforeEach(() => {
+  const values = new Map<string, string>()
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      get length() {
+        return values.size
+      },
+      key: (index: number) => [...values.keys()][index] ?? null,
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => values.set(key, value),
+      removeItem: (key: string) => values.delete(key),
+    },
+  })
+})
+afterEach(() => {
+  if (priorStorage) Object.defineProperty(globalThis, 'localStorage', priorStorage)
+  else Reflect.deleteProperty(globalThis, 'localStorage')
+})
 
 async function fixture(worktree = true) {
   const calls: string[] = []
@@ -84,6 +105,7 @@ async function fixture(worktree = true) {
   const run = catalogs.archives.forTask(target)
   return {
     refresh,
+    remotes,
     restoreElsewhere() {
       task = { ...task, metadata_revision: task.metadata_revision! + 1, archived_at: null }
     },
@@ -231,6 +253,28 @@ test('a newer external restore supersedes an archive awaiting catalog refresh', 
     expect(f.catalogs.remoteSidebarTasks()[0]?.task.metadata_revision).toBe(6)
     expect(f.calls).not.toContain('captureRef')
     expect(f.calls).not.toContain('removeWorktree')
+  } finally {
+    await f.stop()
+  }
+})
+
+test('a saved remote terminal holds its worktree after an app restart', async () => {
+  const f = await fixture()
+  try {
+    const transport = await f.remotes.terminalScopeFor('host', f.target.identity)
+    expect(transport).not.toBeNull()
+    const scope = JSON.stringify([transport, 'other', '/branch/subdir'])
+    const saved = remoteDock({}, 'other', '/branch/subdir')
+    saved.open()
+    saved.state.panes[0]!.started = true
+    saved.saveLayout(localStorage, scope)
+    await f.archive()
+    await f.catalogs.archives.drain()
+    expect(f.calls).not.toContain('removeWorktree')
+    saved.close(saved.state.selected)
+    saved.saveLayout(localStorage, scope)
+    await f.catalogs.archives.drain()
+    expect(f.calls.filter((op) => op === 'removeWorktree')).toHaveLength(1)
   } finally {
     await f.stop()
   }

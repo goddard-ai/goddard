@@ -3,7 +3,7 @@ import type { RemoteTaskTarget } from './desktop-workspace-catalogs'
 import type { createRemoteDaemons } from './remote-daemons'
 import type { createRemoteTaskSelection } from './remote-task-selection'
 import type { createRemoteFollowUps } from './remote-follow-ups'
-import { remoteTerminalUses } from './remote-terminals'
+import { remoteSavedTerminalUses, remoteTerminalUses } from './remote-terminals'
 import { cleanupArchivedWorkspace } from './archive-cleanup'
 import { createArchiveCleanupJournal } from './archive-cleanup-journal'
 import { archiveTask, undoTaskArchive, type ArchiveContext } from './task-archive'
@@ -84,11 +84,14 @@ export function createRemoteArchives(
             journal.forget(id)
             continue
           }
+          const transport = await remotes.terminalScopeFor(hostId, identity).catch(() => null)
+          if (!transport || !current()) continue
           const held = (ids: readonly string[], path: string) =>
             (selection.state.hostId === hostId &&
               !!selection.state.sessionId &&
               ids.includes(selection.state.sessionId)) ||
-            remoteTerminalUses(identity, ids, path)
+            remoteTerminalUses(identity, ids, path) ||
+            remoteSavedTerminalUses(localStorage, transport, ids, path)
           try {
             await cleanupArchivedWorkspace(client, entry.receipt, {
               projectPath: entry.projectPath,
