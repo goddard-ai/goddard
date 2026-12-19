@@ -78,7 +78,7 @@ function annotation(value: unknown) {
       typeof span.block_break === 'boolean',
   )
 }
-function payload(value: unknown): value is ComposerDraft {
+export function validDraftPayload(value: unknown): value is ComposerDraft {
   return (
     object(value) &&
     (value.text === undefined || typeof value.text === 'string') &&
@@ -193,7 +193,7 @@ export function importLegacySavedDrafts(
       !object(row.target) ||
       !number(row.created_at) ||
       (row.hidden !== undefined && typeof row.hidden !== 'boolean') ||
-      !payload(row.draft) ||
+      !validDraftPayload(row.draft) ||
       !populated(row.draft)
     ) {
       skipped++

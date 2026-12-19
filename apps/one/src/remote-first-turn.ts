@@ -1,0 +1,141 @@
+import type { ComposerDraft, WakuClient } from '@waku/client'
+import { validDraftPayload } from './legacy-saved-drafts'
+import { populated, recoverSavedDraft, savedDraftKey } from './saved-drafts'
+import type { createComposerDraftStore } from './composer-draft-store'
+
+type Store = ReturnType<typeof createComposerDraftStore>
+type IDs = { taskId: string; turnId: string; messageId: string }
+export type PendingFirstTurn = IDs & { draft: ComposerDraft; created_at: number; path: string }
+// The composer can remount while a send still owns this project.
+const active = new Map<string, PendingFirstTurn>()
+const watchers = new Map<string, Set<() => void>>()
+const uuid = (value: unknown) =>
+  typeof value === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(value)
+function samePayload(a: Store['drafts'][string]['draft'], b: ComposerDraft) {
+  return (
+    (a.text ?? '') === (b.text ?? '') &&
+    JSON.stringify(a.attachments ?? []) === JSON.stringify(b.attachments ?? []) &&
+    JSON.stringify(a.annotations ?? []) === JSON.stringify(b.annotations ?? [])
+  )
+}
+
+export function remoteFirstTurn(
+  storage: Storage,
+  owner: string,
+  project: string,
+  path: string,
+  store: Store,
+) {
+  const key = 'goddard.remoteFirstTurn.v1.' + JSON.stringify([owner, project])
+  const target = { id: 'new:' + project, draftProjectId: project }
+  function notify() {
+    for (const listener of watchers.get(key) ?? []) listener()
+  }
+  function observe(listener: () => void) {
+    const set = watchers.get(key) ?? new Set()
+    set.add(listener)
+    watchers.set(key, set)
+    return () => {
+      set.delete(listener)
+      if (!set.size) watchers.delete(key)
+    }
+  }
+  function release(pending: PendingFirstTurn) {
+    if (active.get(key) !== pending) return
+    active.delete(key)
+    notify()
+  }
+  function read(): PendingFirstTurn | null {
+    const raw = storage.getItem(key)
+    if (raw === null) return null
+    let row
+    try {
+      row = JSON.parse(raw)
+    } catch {}
+    if (
+      !row ||
+      !uuid(row.taskId) ||
+      !uuid(row.turnId) ||
+      !uuid(row.messageId) ||
+      !Number.isSafeInteger(row.created_at) ||
+      !validDraftPayload(row.draft) ||
+      !populated(row.draft) ||
+      row.path !== path
+    )
+      throw new Error('Cannot verify the remote submission record.')
+    return row
+  }
+  function begin(ids: IDs, version: number) {
+    if (read() || active.has(key)) throw new Error('Check the previous remote submission first.')
+    const slot = store.drafts[target.id]
+    if (!slot || slot.incognito || slot.version !== version || !populated(slot.draft))
+      throw new Error('The remote draft changed.')
+    const raw = JSON.stringify({
+      ...ids,
+      path,
+      draft: slot.draft,
+      created_at: Math.floor(Date.now() / 1000),
+    })
+    storage.setItem(key, raw)
+    if (storage.getItem(key) !== raw)
+      throw new Error('Could not verify the remote submission record.')
+    const pending = read()!
+    active.set(key, pending)
+    notify()
+    return pending
+  }
+  function verify(pending: PendingFirstTurn) {
+    if (JSON.stringify(read()) !== JSON.stringify(pending))
+      throw new Error('The remote submission changed.')
+  }
+  async function started(pending: PendingFirstTurn, client: WakuClient, current: () => boolean) {
+    verify(pending)
+    if (!current() || !client.connected) throw new Error('The remote connection changed.')
+    const reply = await client.request({ type: 'hydrateSession', sessionId: pending.taskId })
+    verify(pending)
+    if (!current() || !client.connected) throw new Error('The remote connection changed.')
+    const task = reply.type === 'session' ? reply.session : null
+    return (
+      !!task &&
+      task.id === pending.taskId &&
+      task.project_id === project &&
+      !task.incognito &&
+      task.messages.some(
+        (m) => m.id === pending.messageId && m.turn_id === pending.turnId && m.role === 'user',
+      ) &&
+      task.turns.some((t) => t.id === pending.turnId && t.provider_turn_started === true)
+    )
+  }
+  async function finish(pending: PendingFirstTurn, mode: 'confirmed' | 'park', version?: number) {
+    verify(pending)
+    if (active.has(key) && (version === undefined || active.get(key) !== pending))
+      throw new Error('The submission is still in progress.')
+    if (!['ready', 'disabled'].includes(store.status))
+      throw new Error('Wait for draft synchronization.')
+    if (mode === 'park')
+      recoverSavedDraft(storage, savedDraftKey(owner, project, target.id), {
+        id: pending.messageId,
+        draft: pending.draft,
+        created_at: pending.created_at,
+      })
+    const slot = store.drafts[target.id]
+    if (
+      slot &&
+      (version === undefined || slot.version === version) &&
+      samePayload(slot.draft, pending.draft)
+    ) {
+      store.clearAnnotations(target, slot.version)
+      store.clearSubmitted(target, store.drafts[target.id]!.version)
+    }
+    if (store.status === 'ready') {
+      await store.save(target)
+      if (store.status !== 'ready' || store.drafts[target.id]?.dirty)
+        throw new Error('The remote draft could not be synchronized.')
+    }
+    verify(pending)
+    storage.removeItem(key)
+    if (storage.getItem(key) !== null) throw new Error('Could not finish remote draft recovery.')
+    if (!active.has(key)) notify()
+  }
+  return { read, begin, started, finish, release, observe, sending: () => active.has(key) }
+}

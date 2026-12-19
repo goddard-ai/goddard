@@ -160,6 +160,17 @@ export function mergeLegacyDrafts(storage: Storage, key: string, candidates: Sav
   return incoming.length
 }
 
+export function recoverSavedDraft(storage: Storage, key: string, saved: SavedDraft) {
+  const rows = readSaved(storage, key)
+  const existing = rows.find((row) => row.id === saved.id)
+  if (existing) {
+    if (JSON.stringify(existing.draft) !== JSON.stringify(saved.draft))
+      throw new Error('The recovery draft was edited.')
+    return
+  }
+  write(storage, key, [saved, ...rows])
+}
+
 function replace(store: Store, target: Target, draft: ComposerDraft) {
   store.edit(target, draft.text ?? '')
   store.setAttachments(target, draft.attachments ?? [])

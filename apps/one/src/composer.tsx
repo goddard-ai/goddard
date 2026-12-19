@@ -26,6 +26,7 @@ type Store = ReturnType<typeof createComposerDraftStore>
 const SendButton = createButton(styles.sendButton)
 
 export function Composer({
+  sendBlocked = false,
   draftOwner,
   draftDirectory,
   task,
@@ -46,6 +47,7 @@ export function Composer({
   escapeBlocked = false,
 }: {
   task: AgentSession
+  sendBlocked?: boolean
   draftOwner: string
   draftDirectory: DraftDirectory
   store: Store
@@ -238,6 +240,7 @@ export function Composer({
               : null
   async function submit(steer = false) {
     if (
+      sendBlocked ||
       !slot ||
       (!slot.draft.text?.trim() && !slot.draft.attachments?.length && !rich) ||
       !editable ||
@@ -597,6 +600,7 @@ export function Composer({
               !editable ||
               !client?.connected ||
               !!uncertain ||
+              sendBlocked ||
               sending ||
               picking ||
               (!slot?.draft.text?.trim() && !slot?.draft.attachments?.length && !rich)

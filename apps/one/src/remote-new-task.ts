@@ -14,7 +14,7 @@ export async function startRemoteTask(
   text: string,
   attachments: MessageAttachment[],
   annotations: AnnotationSubmission | undefined,
-  claimed: (id: string) => void,
+  claimed: (ids: { taskId: string; messageId: string; turnId: string }) => void,
 ) {
   function check() {
     if (!client.connected || !current()) throw new Error('The remote draft changed.')
@@ -35,7 +35,7 @@ export async function startRemoteTask(
     annotations = await resolveAnnotatedCommand(client, draft, path, text, attachments, annotations)
   check()
   const prepared = prepareNewTask(draft, text, attachments, annotations)
-  claimed(draft.id)
+  claimed({ taskId: draft.id, messageId: prepared.messageId, turnId: prepared.turnId })
   await activateNewTask(client, prepared)
   check()
   await sendRemotePrompt(
