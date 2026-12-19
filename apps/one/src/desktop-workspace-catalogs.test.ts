@@ -1,3 +1,4 @@
+import { remoteProjectGroups } from './remote-sidebar-groups'
 import { expect, test } from 'bun:test'
 import type { ResponsePayload, WakuClient } from '@waku/client'
 import { createDesktopWorkspaceCatalogs } from './desktop-workspace-catalogs'
@@ -194,7 +195,7 @@ test('remote selection fences late reconnects and reopens only the selected host
       load: async () =>
         ({
           type: 'taskState',
-          projects: [{ id: 'project' }],
+          projects: [{ id: 'project', name: 'Repo' }],
           sessions: [{ id: 'same', project_id: 'project', detail_loaded: false }],
         }) as unknown as Extract<ResponsePayload, { type: 'taskState' }>,
     }
@@ -211,6 +212,12 @@ test('remote selection fences late reconnects and reopens only the selected host
   await remotes.connect('b')
   const [a, b] = catalogs.remoteSidebarTasks()
   drops.get('a')!()
+  const groups = remoteProjectGroups(catalogs.remoteSidebarTasks(), catalogs.hosts, 'last_updated')
+  expect(groups.map(({ name, status }) => [name, status])).toEqual([
+    ['Repo · a', 'Offline'],
+    ['Repo · b', null],
+  ])
+  expect(groups[0]!.key).not.toBe(groups[1]!.key)
   const pending = selection.select(a!.target)
   expect(await selection.select(b!.target)).toBe(true)
   resume()
