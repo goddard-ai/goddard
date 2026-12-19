@@ -4,6 +4,13 @@ const instruction =
   'When responding, refer to the annotations above by their label (e.g. "Annotation 1") when appropriate.\n\n'
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
+export type AnnotationSubmission = {
+  providerPrefix: string
+  bubble: string
+  human: string
+  providerBody?: string
+}
+
 function spanText(span: ComposerDraftAnnotationSpan): string {
   const bytes = new TextEncoder().encode(span.text)
   if (new TextDecoder('utf-8', { fatal: true }).decode(bytes) !== span.text)
@@ -88,7 +95,7 @@ function provenance(annotation: ComposerDraftAnnotation): string {
 export function prepareAnnotationSubmission(
   annotations: readonly ComposerDraftAnnotation[],
   typed: string,
-): { providerPrefix: string; bubble: string; human: string } {
+): AnnotationSubmission {
   const ordered = [...annotations]
   if (ordered.some((item) => !Number.isSafeInteger(item.id) || item.id < 0))
     throw new Error('An annotation has an invalid identity. Review the draft before sending.')
