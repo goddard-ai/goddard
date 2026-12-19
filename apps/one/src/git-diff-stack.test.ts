@@ -59,6 +59,10 @@ test('exact limit includes the file header, and excess files remain available fo
   expect(over.map((file) => file.patch)).toEqual([longer.patch, next.patch])
   expect(diffStack(over).items).toHaveLength(REVIEW_LINE_LIMIT)
   expect(diffStack(over, new Set([0])).items).toHaveLength(1)
+  const selected = (await prepareDiffFiles([next], true, () => true))!
+  expect(selected[0]!.omitted).toBeUndefined()
+  expect(selected[0]!.rawLines).toEqual(['still present'])
+  expect(diffStack(selected).items).toHaveLength(2)
 })
 
 test('expanding a leading gap keeps the closest context, the residual gap and later headers', async () => {

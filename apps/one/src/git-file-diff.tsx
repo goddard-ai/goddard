@@ -56,6 +56,12 @@ export function WorkspaceDiff({
     completeContext: boolean
     files: DiffFile[]
   } | null>(null)
+  const [selectedFile, setSelectedFile] = useState<{
+    source: readonly ReviewFile[]
+    completeContext: boolean
+    index: number
+    files: DiffFile[]
+  } | null>(null)
   useEffect(() => {
     let active = true
     void prepareDiffFiles(files, completeContext, () => active).then((parsed) => {
@@ -65,10 +71,40 @@ export function WorkspaceDiff({
       active = false
     }
   }, [files, completeContext])
+  useEffect(() => {
+    if (result?.source !== files || !result.files[selected]?.omitted) return
+    let active = true
+    void prepareDiffFiles([files[selected]!], completeContext, () => active).then((parsed) => {
+      if (active && parsed)
+        setSelectedFile({ source: files, completeContext, index: selected, files: parsed })
+    })
+    return () => {
+      active = false
+    }
+  }, [files, completeContext, result, selected])
   if (!result || result.source !== files || result.completeContext !== completeContext)
     return <p role="status">Loading diff…</p>
+  if (result.files[selected]?.omitted) {
+    if (
+      !selectedFile ||
+      selectedFile.source !== files ||
+      selectedFile.completeContext !== completeContext ||
+      selectedFile.index !== selected
+    )
+      return <p role="status">Loading diff…</p>
+    return (
+      <WorkspaceRows
+        key={`file:${selected}`}
+        onTruncated={onTruncated}
+        initial={selectedFile.files}
+        selected={0}
+        jump={jump}
+      />
+    )
+  }
   return (
     <WorkspaceRows
+      key="stack"
       onTruncated={onTruncated}
       initial={result.files}
       selected={selected}

@@ -189,7 +189,7 @@ export function TaskOrCommit({ children }: { children: ReactNode }) {
             <>
               {view.files.some((file) => file.truncated) && (
                 <p role="status" className={styles.status}>
-                  Large diff · showing first 50,000 lines
+                  Large diff · some lines omitted
                 </p>
               )}
               {!view.completeContext && (

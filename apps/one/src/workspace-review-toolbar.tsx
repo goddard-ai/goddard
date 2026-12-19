@@ -100,7 +100,7 @@ export function ReviewToolbar({
       </span>
       {truncated && (
         <span role="status" className={styles.warning}>
-          Large diff · showing first 50,000 lines
+          Large diff · some lines omitted
         </span>
       )}
       <div className={styles.spacer} />
