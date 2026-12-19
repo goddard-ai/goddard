@@ -80,6 +80,7 @@ export default {
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
   }),
+  cardAvatar: css({ width: '14px', height: '14px', flexShrink: 0, borderRadius: '4px' }),
   additions: css({ flexShrink: 0, color: 'var(--diff-add)' }),
   deletions: css({ flexShrink: 0, color: 'var(--diff-remove)' }),
 }

@@ -16,6 +16,7 @@
     "@waku/client": "workspace:*",
     "@wterm/dom": "0.3.3",
     "@wterm/ghostty": "0.3.3",
+    "js-md5": "0.9.2",
     "mdast-util-from-markdown": "^2.0.3",
     "mdast-util-gfm": "^3.1.0",
     "micromark-extension-gfm": "^3.0.0",

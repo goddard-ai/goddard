@@ -1,6 +1,7 @@
 import type { CommitEntry } from '@waku/client'
 import { createButton } from 'onyxia/pandacss'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { commitAuthorAvatar } from './commit-author-avatar'
 import styles from './git-history-row.style'
 
 export type CommitLane = 'head' | 'worktree' | 'baseHead' | 'firstBase' | 'base'
@@ -83,6 +84,7 @@ export function GitHistoryRow({
     .split('\n\n')
     .map((paragraph) => paragraph.split('\n').join(' '))
     .join('\n\n')
+  const avatar = open ? commitAuthorAvatar(commit.author_email) : null
   return (
     <div
       className={styles.wrapper}
@@ -158,6 +160,7 @@ export function GitHistoryRow({
           <div className={styles.cardSubject}>{commit.subject}</div>
           {body && <div className={styles.cardBody}>{body}</div>}
           <div className={styles.cardMeta}>
+            {avatar && <img className={styles.cardAvatar} src={avatar} alt="" />}
             <span className={styles.cardByline}>
               {commit.author ? `${commit.author} · ` : ''}
               {age(commit.authored_at)}
