@@ -217,6 +217,15 @@ export function createDesktopWorkspaceCatalogs(
           placementRequests.delete(key)
         }
       }
+      if (action.kind === 'pin') {
+        const saved = currentTask(target)
+        if (
+          saved?.client !== row.client ||
+          (saved.task.pinned_at == null) === (row.task.pinned_at == null)
+        )
+          throw new Error('Could not confirm the remote task pin.')
+        return saved.task.pinned_at == null ? ('unpinned' as const) : ('pinned' as const)
+      }
     },
     async renameRemoteTask(target: RemoteTaskTarget, title: string) {
       const row = currentTask(target)

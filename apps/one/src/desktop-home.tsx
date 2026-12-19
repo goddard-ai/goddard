@@ -109,6 +109,7 @@ import { GitPanelToggle } from './git-panel-toggle'
 import { RemoteTranscript, useRemoteSelection } from './remote-transcript'
 import { TranscriptView } from './transcript-view'
 import type { TerminalActions } from './terminal-checkout'
+import { remoteTaskShortcut } from './remote-task-shortcut'
 import type { RemoteTerminalCommand } from './remote-terminals'
 import { TerminalToggle } from './terminal-toggle'
 import { TerminalView } from './terminal-view.macos'
@@ -146,6 +147,7 @@ async function readTaskState(client: WakuClient): Promise<TaskState> {
 }
 
 export default function Home() {
+  const remoteTerminalFocused = useRef('')
   const remoteTerminal = useRef<((action: RemoteTerminalCommand) => void) | null>(null)
   const remoteFocus = useRef<(() => void) | null>(null)
   const [gitPanelOpen, setGitPanelOpen] = useState(false)
@@ -1763,12 +1765,28 @@ export default function Home() {
       )
         return
       const key = event.key.toLowerCase()
-      if (event.altKey) {
-        if (!event.shiftKey && remoteRow && (key === 'u' || event.code === 'KeyU')) {
+      if (remoteSelected && !selectedTerminalId) {
+        const action = remoteTaskShortcut(event, !!remoteTerminalFocused.current)
+        if (action) {
           event.preventDefault()
-          markRemoteUnread()
+          if (action === 'composer') remoteFocus.current?.()
+          else if (action === 'unread') markRemoteUnread()
+          else if (remoteRow && remoteWorkspace) {
+            const { target, task } = remoteRow
+            void remoteWorkspace.catalogs
+              .changeRemotePlacement(target, task.metadata_revision ?? 0, { kind: 'pin' })
+              .then((result) => {
+                if (result) showTaskToast(1, result)
+              })
+              .catch((error) => {
+                setWorkspaceError(error instanceof Error ? error.message : 'Could not update the task pin.')
+              })
+          }
           return
         }
+        if (event.altKey || key === 'l' || (event.shiftKey && key === 'a')) return
+      }
+      if (event.altKey) {
         const targets = batchTasks.length ? batchTasks : viewedTask ? [viewedTask] : []
         if (event.shiftKey || !targets.length) return
         if (key === 'u' || event.code === 'KeyU') {
@@ -2760,6 +2778,7 @@ export default function Home() {
               setPaletteTerminalId(id)
               setCommandPaletteOpen(true)
             }}
+            terminalFocused={remoteTerminalFocused}
             terminalCommand={remoteTerminal}
             cardHeight={cardHeight}
             focusComposer={remoteFocus}

@@ -1,7 +1,7 @@
 import dockStyles from './remote-terminal-dock.style'
 import { AlertDialog } from 'one/ui'
 import { useSnapshot } from 'onyxia/valtio'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { useRemoteGit } from './remote-git-panel'
 import type { RemoteDock, RemoteTerminalCommand } from './remote-terminals'
 import type { TerminalActions } from './terminal-checkout'
@@ -15,6 +15,7 @@ import { applyTerminalShellEvent } from './terminal-shell-state'
 import styles from './desktop-home.style'
 
 export type RemoteTerminalProps = {
+  terminalFocused: React.RefObject<string>
   terminalCommand: React.RefObject<((action: RemoteTerminalCommand) => void) | null>
   cardHeight: number
   terminalActions: Map<string, TerminalActions>
@@ -36,6 +37,7 @@ export function RemoteTerminalDock({
   dock,
   git,
   terminalCommand,
+  terminalFocused: focused,
   cardHeight,
   terminalActions,
   openPalette,
@@ -47,7 +49,6 @@ export function RemoteTerminalDock({
 }) {
   const { state } = dock
   const { panes, visible, selected, zoom, focus, groups } = useSnapshot(state)
-  const focused = useRef('')
   const [closing, setClosing] = useState('')
   const [armed, setArmed] = useState({ id: '', deadline: 0 })
   const group = paneGroup([...groups], selected)
@@ -60,6 +61,12 @@ export function RemoteTerminalDock({
     setArmed({ id: '', deadline: 0 })
     focusComposer()
   }
+  useEffect(
+    () => () => {
+      focused.current = ''
+    },
+    [focused],
+  )
   function command(action: RemoteTerminalCommand) {
     if (!git.current() || closing) return
     if (action === 'new') dock.open()

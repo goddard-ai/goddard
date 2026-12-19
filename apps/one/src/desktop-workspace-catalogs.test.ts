@@ -350,10 +350,11 @@ test('remote pins preserve placement, move out of project rows and reject stale 
       new Set(),
     )
   expect(projects()).toHaveLength(1)
-  await Promise.all([
+  const outcomes = await Promise.all([
     catalogs.changeRemotePlacement(target, 4, { kind: 'pin' }),
     catalogs.changeRemotePlacement(target, 4, { kind: 'pin' }),
   ])
+  expect(outcomes).toEqual(['pinned', undefined])
   expect(calls).toHaveLength(1)
   expect(calls[0]).toMatchObject({
     type: 'applySidebarIntent',
@@ -367,7 +368,7 @@ test('remote pins preserve placement, move out of project rows and reject stale 
   await expect(catalogs.changeRemotePlacement(target, 4, { kind: 'pin' })).rejects.toThrow(
     'changed',
   )
-  await catalogs.changeRemotePlacement(target, 5, { kind: 'pin' })
+  expect(await catalogs.changeRemotePlacement(target, 5, { kind: 'pin' })).toBe('unpinned')
   expect(calls).toHaveLength(2)
   expect(projects()).toHaveLength(1)
   catalogs.dispose()
