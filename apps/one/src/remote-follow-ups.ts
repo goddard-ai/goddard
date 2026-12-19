@@ -32,6 +32,10 @@ export function createRemoteFollowUps(
       JSON.stringify(['remote', hostId]),
     )
     let probing: WakuClient | null = null
+    let scanning = false
+    let newTasksWaiting = false
+    const probed = new Set<string>()
+    let scanIds = new Set<string>()
     let stopped = false
     async function recover(client: WakuClient, tasks: readonly AgentSession[]) {
       const active = () => !stopped && current() === client && probing === client
@@ -39,6 +43,7 @@ export function createRemoteFollowUps(
       for (const task of tasks) {
         if (!active()) return
         if (
+          probed.has(task.id) ||
           tracked.has(task.id) ||
           task.archived_at != null ||
           task.incognito ||
@@ -65,6 +70,7 @@ export function createRemoteFollowUps(
             retry = true
             continue
           }
+          probed.add(task.id)
           if (
             !result.window.queuedMessages.some(
               (item) =>
@@ -82,7 +88,13 @@ export function createRemoteFollowUps(
           retry = true
         }
       }
-      if (retry && active()) probing = null
+      if (!active()) return
+      scanning = false
+      if (retry || newTasksWaiting) probing = null
+      if (newTasksWaiting) {
+        newTasksWaiting = false
+        sync()
+      }
     }
     function sync() {
       const client = current()
@@ -91,11 +103,35 @@ export function createRemoteFollowUps(
       const catalog = remotes.state.hosts[hostId]?.catalog
       if (!client || !catalog || !('type' in catalog)) {
         probing = null
+        scanning = false
+        newTasksWaiting = false
+        probed.clear()
         return
       }
-      if (client.transcriptWindowsAvailable && probing !== client) {
-        probing = client
-        void recover(client, catalog.sessions as readonly AgentSession[])
+      if (probing && probing !== client) probed.clear()
+      if (client.transcriptWindowsAvailable) {
+        const candidates = (catalog.sessions as readonly AgentSession[]).filter(
+          (task) =>
+            !probed.has(task.id) &&
+            !tracked.has(task.id) &&
+            task.archived_at == null &&
+            !task.incognito &&
+            !task.boss_managed &&
+            !task.side_chat_of &&
+            task.planning?.finalizedAt == null,
+        )
+        if (probing !== client) {
+          probing = client
+          scanning = true
+          scanIds = new Set(candidates.map((task) => task.id))
+          void recover(client, candidates)
+        } else if (!scanning && candidates.length) {
+          scanning = true
+          scanIds = new Set(candidates.map((task) => task.id))
+          void recover(client, candidates)
+        } else if (scanning && candidates.some((task) => !scanIds.has(task.id))) {
+          newTasksWaiting = true
+        }
       }
       const tasks = catalog.sessions.filter(
         (task) => tracked.has(task.id) || !!task.thread_goal?.managedId,

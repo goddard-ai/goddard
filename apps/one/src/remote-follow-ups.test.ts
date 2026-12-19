@@ -214,3 +214,50 @@ test.each(['error', 'wrong-task', 'unexpected-reply'])(
     await remotes.stop()
   },
 )
+
+test('new remote tasks are scanned after the initial discovery without rescanning known tasks', async () => {
+  const reads: string[] = []
+  let release!: () => void
+  const blocked = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const sessions = [{ id: 'first', status: 'working', updated_at: 1, detail_loaded: false }]
+  const remotes = createRemoteDaemons(async () => ({
+    client: {
+      connected: true,
+      transcriptWindowsAvailable: true,
+      async request(command: { type: string; request: { sessionId: string } }) {
+        if (command.type === 'readTranscriptWindow') {
+          reads.push(command.request.sessionId)
+          if (command.request.sessionId === 'first') await blocked
+          return {
+            type: 'transcriptWindow',
+            window: { sessionId: command.request.sessionId, queuedMessages: [] },
+          }
+        }
+        return { type: 'ack' }
+      },
+    } as unknown as WakuClient,
+    load: async () =>
+      ({ type: 'taskState', sessions: [...sessions], projects: [] }) as unknown as Extract<
+        ResponsePayload,
+        { type: 'taskState' }
+      >,
+    close() {},
+    subscribe: () => () => {},
+  }))
+  const catalogs = createDesktopWorkspaceCatalogs(remotes, () => null)
+  remotes.setHosts([{ id: 'host', name: 'host', transport: { kind: 'ssh', destination: 'host' } }])
+  await remotes.connect('host')
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(reads).toEqual(['first'])
+  sessions.push({ id: 'second', status: 'working', updated_at: 1, detail_loaded: false })
+  await remotes.connect('host')
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(reads).toEqual(['first'])
+  release()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(reads).toEqual(['first', 'second'])
+  catalogs.dispose()
+  await remotes.stop()
+})
