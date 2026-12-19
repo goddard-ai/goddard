@@ -93,10 +93,15 @@ type backlogRequests map[string]time.Time
 
 func (c *backlogClient) send(pending backlogRequests, command string) string {
 	c.t.Helper()
+	return c.sendForSession(pending, backlogID(c.n+1001), command)
+}
+
+func (c *backlogClient) sendForSession(pending backlogRequests, session, command string) string {
+	c.t.Helper()
 	c.n++
 	id := backlogID(c.n)
 	pending[id] = time.Now()
-	if err := c.conn.WriteJSON(map[string]any{"type": "request", "requestId": id, "sessionId": backlogID(c.n + 1000), "runtimeId": nilRequestID, "command": json.RawMessage(command)}); err != nil {
+	if err := c.conn.WriteJSON(map[string]any{"type": "request", "requestId": id, "sessionId": session, "runtimeId": nilRequestID, "command": json.RawMessage(command)}); err != nil {
 		c.t.Fatal(err)
 	}
 	return id
@@ -341,4 +346,28 @@ func TestRuntimeOrderingAcrossClients(t *testing.T) {
 	closes := send(other, 13, 101, `{"type":"closeSession"}`)
 	maps.Copy(closes, send(other, 14, 102, `{"type":"closeSession"}`))
 	other.replies(closes, time.Time{})
+}
+
+func TestNavigationDuringBlockedRequests(t *testing.T) {
+	check := func(t *testing.T, count int, blockedCommand, navigation string, limit time.Duration) {
+		t.Helper()
+		c := newBacklogClient(t)
+		blocked := backlogRequests{}
+		for i := 0; i < count; i++ {
+			c.sendForSession(blocked, nilRequestID, blockedCommand)
+		}
+		c.waitStarted(blocked, 1, limit)
+		pending := backlogRequests{}
+		c.sendForSession(pending, nilRequestID, navigation)
+		c.replies(pending, time.Now().Add(limit))
+		c.release()
+		c.replies(blocked, time.Now().Add(limit))
+	}
+	t.Run("hydrate", func(t *testing.T) {
+		check(t, 1, `{"type":"probeProvider","provider":"codex","discoverModels":false,"probeVersion":false}`, `{"type":"hydrateSession","sessionId":"80000000-0000-4000-8000-000000000001"}`, time.Second)
+	})
+	t.Run("catalog", func(t *testing.T) {
+		// One more save than Rust's three control workers.
+		check(t, 4, `{"type":"saveTaskState","projects":[],"liveSessionIds":[],"sessions":[],"sessionTails":[]}`, `{"type":"loadTaskState"}`, 2*time.Second)
+	})
 }
