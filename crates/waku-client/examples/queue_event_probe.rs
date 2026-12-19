@@ -9,6 +9,9 @@ use waku_client::{
     model::{DriverEvent, QueuedMessageSource},
 };
 
+#[path = "queue_event_probe/runtime.rs"]
+mod runtime;
+
 fn main() -> anyhow::Result<()> {
     let mut args = std::env::args().skip(1);
     let address = args
@@ -16,6 +19,9 @@ fn main() -> anyhow::Result<()> {
         .ok_or_else(|| anyhow::anyhow!("missing address"))?;
     let id = Uuid::parse_str("00000000-0000-4000-8000-000000000001")?;
     let mode = args.next();
+    if let Some(scenario @ ("runtime" | "late" | "late-close" | "reconnect")) = mode.as_deref() {
+        return runtime::run(&address, scenario);
+    }
     let (resume_from, expected_sequence) = if mode.as_deref() == Some("terminal") {
         (Vec::new(), 3)
     } else if let Some(epoch) = mode.as_deref() {
