@@ -168,3 +168,68 @@ test('remote sidebar keeps disconnected tasks and revalidates their owner and vi
   catalogs.dispose()
   await remotes.stop()
 })
+
+test('remote selection fences late reconnects and reopens only the selected host transcript', async () => {
+  const reads: string[] = []
+  const drops = new Map<string, () => void>()
+  let resume!: () => void
+  const waiting = new Promise<void>((resolve) => {
+    resume = resolve
+  })
+  const remotes = createRemoteDaemons(async ({ id }, interactive) => {
+    if (id === 'a' && interactive) await waiting
+    return {
+      client: {
+        transcriptWindowsAvailable: false,
+        request: async () => {
+          reads.push(id)
+          return { type: 'session', session: { id: 'same' } }
+        },
+      } as unknown as WakuClient,
+      close() {},
+      subscribe: (_, closed) => {
+        drops.set(id, closed)
+        return () => {}
+      },
+      load: async () =>
+        ({
+          type: 'taskState',
+          projects: [{ id: 'project' }],
+          sessions: [{ id: 'same', project_id: 'project', detail_loaded: false }],
+        }) as unknown as Extract<ResponsePayload, { type: 'taskState' }>,
+    }
+  })
+  const catalogs = createDesktopWorkspaceCatalogs(remotes, () => null)
+  const { selection } = catalogs
+  const hosts = ['a', 'b'].map((id) => ({
+    id,
+    name: id,
+    transport: { kind: 'ssh' as const, destination: id },
+  }))
+  remotes.setHosts(hosts)
+  await remotes.connect('a')
+  await remotes.connect('b')
+  const [a, b] = catalogs.remoteSidebarTasks()
+  drops.get('a')!()
+  const pending = selection.select(a!.target)
+  expect(await selection.select(b!.target)).toBe(true)
+  resume()
+  expect(await pending).toBe(false)
+  expect(selection.state.hostId).toBe('b')
+  expect(reads).toEqual(['b'])
+  drops.get('b')!()
+  expect(selection.state.offline).toBe(true)
+  expect(selection.transcript.taskId).toBeNull()
+  await remotes.connect('b')
+  expect(selection.transcript.taskId).toBe('same')
+  expect(reads).toEqual(['b', 'b'])
+  remotes.setHosts([hosts[0]!])
+  expect(selection.state.sessionId).toBeNull()
+  expect(selection.transcript.taskId).toBeNull()
+  const late = selection.select(a!.target)
+  selection.clear()
+  expect(await late).toBe(false)
+  expect(reads).toEqual(['b', 'b'])
+  catalogs.dispose()
+  await remotes.stop()
+})

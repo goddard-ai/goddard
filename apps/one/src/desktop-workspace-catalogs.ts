@@ -1,10 +1,11 @@
 import type { WakuClient } from '@waku/client'
 import { subscribe } from 'onyxia/valtio'
+import { createRemoteTaskSelection } from './remote-task-selection'
 import { sidebarTaskVisible } from './sidebar-tasks'
 import { createDaemonRouting } from './daemon-routing'
 import type { createRemoteDaemons } from './remote-daemons'
 
-type RemoteTaskTarget = {
+export type RemoteTaskTarget = {
   hostId: string
   identity: object
   projectId: string
@@ -40,8 +41,41 @@ export function createDesktopWorkspaceCatalogs(
       )
     }
   }
+  function currentTask({ hostId, identity, projectId, sessionId }: RemoteTaskTarget) {
+    if (remotes.identityFor(hostId) !== identity) return null
+    const host = remotes.state.hosts[hostId]
+    const catalog = host?.catalog
+    if (!catalog || !('type' in catalog) || catalog.type !== 'taskState') return null
+    const task = catalog.sessions.find(
+      (item) => item.id === sessionId && item.project_id === projectId,
+    )
+    if (
+      !task ||
+      !sidebarTaskVisible(task) ||
+      catalog.projects.some((p) => p.id === projectId && p.kind === 'friends')
+    )
+      return null
+    const client = host.phase === 'connected' ? remotes.clientFor(hostId) : null
+    return { task, client }
+  }
+
+  async function connectRemoteTask(target: RemoteTaskTarget) {
+    const { hostId, identity, sessionId } = target
+    if (remotes.identityFor(hostId) !== identity) throw new Error('The remote host has changed.')
+    if (!currentTask(target)) throw new Error('Could not connect to this remote task.')
+    if (remotes.state.hosts[hostId]?.phase !== 'connected' || !remotes.clientFor(hostId))
+      await remotes.connect(hostId, true)
+    const result = currentTask(target)
+    if (!result?.client) throw new Error('Could not connect to this remote task.')
+    return {
+      task: result.task,
+      client: routing.clientForSession({ kind: 'remote', hostId }, sessionId),
+    }
+  }
+
   const unsubscribe = subscribe(remotes.state, sync, true)
   sync()
+  const selection = createRemoteTaskSelection(remotes.state, connectRemoteTask, currentTask)
   return {
     routing,
     hosts: remotes.state.hosts,
@@ -74,26 +108,8 @@ export function createDesktopWorkspaceCatalogs(
           }))
       })
     },
-    async connectRemoteTask({ hostId, identity, projectId, sessionId }: RemoteTaskTarget) {
-      if (remotes.identityFor(hostId) !== identity) throw new Error('The remote host has changed.')
-      if (remotes.state.hosts[hostId]?.phase !== 'connected' || !remotes.clientFor(hostId))
-        await remotes.connect(hostId, true)
-      const host = remotes.state.hosts[hostId]
-      const catalog = host?.catalog
-      const task =
-        catalog && 'type' in catalog
-          ? catalog.sessions.find((item) => item.id === sessionId && item.project_id === projectId)
-          : undefined
-      if (
-        remotes.identityFor(hostId) !== identity ||
-        host?.phase !== 'connected' ||
-        !task ||
-        !sidebarTaskVisible(task) ||
-        catalog?.projects.some((p) => p.id === projectId && p.kind === 'friends')
-      )
-        throw new Error('Could not connect to this remote task.')
-      return { task, client: routing.clientForSession({ kind: 'remote', hostId }, sessionId) }
-    },
+    connectRemoteTask,
+    selection,
     async connectRemoteProject(hostId: string, projectId: string, path: string) {
       const identity = remotes.identityFor(hostId)
       if (!identity) throw new Error('The remote host is unavailable.')
@@ -111,6 +127,9 @@ export function createDesktopWorkspaceCatalogs(
         client: routing.clientForProject({ kind: 'remote', hostId }, projectId),
       }
     },
-    dispose: unsubscribe,
+    dispose() {
+      selection.dispose()
+      unsubscribe()
+    },
   }
 }

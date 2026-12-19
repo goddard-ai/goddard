@@ -558,6 +558,7 @@ export default function Home() {
     }
   }, [])
   function setSelectedTaskId(id: string | null) {
+    workspaceCatalogs.current?.selection.clear()
     terminalHomeGeneration.current++
     setSelectedTerminalId(null)
     setSelectedTask(id)
@@ -2315,6 +2316,7 @@ export default function Home() {
   }
 
   function selectTerminal(terminal: (typeof terminals)[number]) {
+    workspaceCatalogs.current?.selection.clear()
     setPaneZoom(null)
     setPaneFocus(terminal.id)
     setTerminalFocusRequest((current) => current + 1)
