@@ -42,6 +42,10 @@ async function fixture() {
   const child = { ...source, id: 'child' }
   const remotes = createRemoteDaemons(async () => ({
     client: {
+      subscribeConnectionState(listener: (state: string) => void) {
+        listener('connected')
+        return () => {}
+      },
       async request(command: { type: string }) {
         if (command.type === 'hydrateSession') return { type: 'session', session: source }
         if (command.type === 'forkSessionFromResponse') {

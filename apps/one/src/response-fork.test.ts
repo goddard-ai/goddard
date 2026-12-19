@@ -32,6 +32,10 @@ test('fork requests the daemon operation and rejects an invalid result', async (
   }
   const target = { turnId: 'turn', turnCount: 2, historyGeneration: 3 }
   const client = {
+    subscribeConnectionState: (listener: (state: string) => void) => {
+      listener('connected')
+      return () => {}
+    },
     request: async (...args: unknown[]) => {
       calls.push(args)
       if ((args[0] as { type: string }).type === 'hydrateSession')
@@ -47,6 +51,10 @@ test('fork requests the daemon operation and rejects an invalid result', async (
     { timeoutMs: null },
   ])
   const invalid = {
+    subscribeConnectionState: (listener: (state: string) => void) => {
+      listener('connected')
+      return () => {}
+    },
     request: async (command: { type: string }) =>
       command.type === 'hydrateSession'
         ? { type: 'session', session: source }
@@ -58,4 +66,55 @@ test('fork requests the daemon operation and rejects an invalid result', async (
     'changed',
   )
   expect(calls).toHaveLength(1)
+})
+
+test('leaving the task while its history loads prevents a fork request', async () => {
+  let release!: (value: unknown) => void
+  let current = true
+  const commands: string[] = []
+  const client = {
+    subscribeConnectionState: (listener: (state: string) => void) => {
+      listener('connected')
+      return () => {}
+    },
+    request: (command: { type: string }) => {
+      commands.push(command.type)
+      return new Promise((resolve) => { release = resolve })
+    },
+  } as unknown as WakuClient
+  const pending = forkResponse(
+    client,
+    'source',
+    { turnId: 'turn', turnCount: 1, historyGeneration: 0 },
+    () => current,
+  )
+  current = false
+  release({ type: 'session', session: { id: 'source', history_generation: 0 } })
+  await expect(pending).rejects.toThrow('changed')
+  expect(commands).toEqual(['hydrateSession'])
+})
+
+test('a reconnect during preflight prevents sending to the replacement connection', async () => {
+  let notify!: (state: string) => void
+  let release!: (value: unknown) => void
+  let unsubscribed = false
+  const commands: string[] = []
+  const client = {
+    subscribeConnectionState: (listener: (state: string) => void) => {
+      notify = listener
+      listener('connected')
+      return () => { unsubscribed = true }
+    },
+    request: (command: { type: string }) => {
+      commands.push(command.type)
+      return new Promise((resolve) => { release = resolve })
+    },
+  } as unknown as WakuClient
+  const pending = forkResponse(client, 'source', { turnId: 'turn', turnCount: 1, historyGeneration: 0 })
+  notify('disconnected')
+  notify('connected')
+  release({ type: 'session', session: { id: 'source', history_generation: 0 } })
+  await expect(pending).rejects.toThrow('changed')
+  expect(commands).toEqual(['hydrateSession'])
+  expect(unsubscribed).toBe(true)
 })

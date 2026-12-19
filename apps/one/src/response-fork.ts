@@ -55,30 +55,39 @@ export async function forkResponse(
   target: { turnId: string; turnCount: number; historyGeneration: number },
   current: () => boolean = () => true,
 ) {
-  const loaded = await client.request({ type: 'hydrateSession', sessionId: taskId })
-  if (
-    !current() ||
-    loaded.type !== 'session' ||
-    !loaded.session ||
-    loaded.session.id !== taskId ||
-    (loaded.session.history_generation ?? 0) !== target.historyGeneration ||
-    forkableTurns(loaded.session, loaded.session, loaded.session.turns).get(target.turnId) !==
-      target.turnCount
-  )
-    throw new Error('The task or response changed. Refresh before forking.')
-  const response = await client.request(
-    { type: 'forkSessionFromResponse', turnCount: target.turnCount },
-    taskId,
-    undefined,
-    { timeoutMs: null },
-  )
-  if (
-    response.type !== 'sessionForked' ||
-    !response.session ||
-    typeof response.session.id !== 'string' ||
-    !response.session.id ||
-    response.session.id === taskId
-  )
-    throw new Error('The daemon did not confirm the forked task.')
-  return { session: response.session, warning: response.checkpointWarning }
+  let connectionChanged = false
+  const unsubscribe = client.subscribeConnectionState((state) => {
+    if (state !== 'connected') connectionChanged = true
+  })
+  try {
+    const loaded = await client.request({ type: 'hydrateSession', sessionId: taskId })
+    if (
+      !current() ||
+      connectionChanged ||
+      loaded.type !== 'session' ||
+      !loaded.session ||
+      loaded.session.id !== taskId ||
+      (loaded.session.history_generation ?? 0) !== target.historyGeneration ||
+      forkableTurns(loaded.session, loaded.session, loaded.session.turns).get(target.turnId) !==
+        target.turnCount
+    )
+      throw new Error('The task or response changed. Refresh before forking.')
+    const response = await client.request(
+      { type: 'forkSessionFromResponse', turnCount: target.turnCount },
+      taskId,
+      undefined,
+      { timeoutMs: null },
+    )
+    if (
+      response.type !== 'sessionForked' ||
+      !response.session ||
+      typeof response.session.id !== 'string' ||
+      !response.session.id ||
+      response.session.id === taskId
+    )
+      throw new Error('The daemon did not confirm the forked task.')
+    return { session: response.session, warning: response.checkpointWarning }
+  } finally {
+    unsubscribe()
+  }
 }

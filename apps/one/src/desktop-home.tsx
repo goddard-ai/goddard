@@ -2458,7 +2458,17 @@ function DesktopWorkspace() {
     })
     const navigation = navigationVersion.current
     try {
-      const result = await forkResponse(client, task.id, { turnId, turnCount, historyGeneration })
+      const result = await forkResponse(
+        client,
+        task.id,
+        { turnId, turnCount, historyGeneration },
+        () =>
+          connectedClientRef.current === client &&
+          client.connected &&
+          navigationVersion.current === navigation &&
+          selectedTaskRef.current?.id === task.id &&
+          !selectedTerminalRef.current,
+      )
       if (connectedClientRef.current !== client) return
       setTaskState((current) =>
         current && current.sessions.some((item) => item.id === result.session.id)
