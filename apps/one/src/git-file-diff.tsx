@@ -15,7 +15,12 @@ import {
   stickyFile,
   type DiffFile,
 } from './git-diff-stack'
-import { anchorFileIndex, anchorRowIndex, type ReviewScrollAnchor } from './review-scroll'
+import {
+  anchorFileIndex,
+  anchorRowIndex,
+  pageStartAnchor,
+  type ReviewScrollAnchor,
+} from './review-scroll'
 import type { ReviewFile } from './workspace-review-data'
 import { FileTypeIcon } from './file-type-icon-view'
 import styles from './git-file-diff.style'
@@ -59,7 +64,7 @@ export function WorkspaceDiff({
   jump: number
   onTruncated?: () => void
   initialAnchor?: ReviewScrollAnchor | null
-  onAnchorChange?: (anchor: ReviewScrollAnchor) => void
+  onAnchorChange?: (anchor: ReviewScrollAnchor | null) => void
 }) {
   const [result, setResult] = useState<{
     source: readonly ReviewFile[]
@@ -143,7 +148,7 @@ function PagedWorkspaceRows({
   onTruncated?: () => void
   fileIndex: number
   initialAnchor?: ReviewScrollAnchor | null
-  onAnchorChange?: (anchor: ReviewScrollAnchor) => void
+  onAnchorChange?: (anchor: ReviewScrollAnchor | null) => void
 }) {
   const [page, setPage] = useState(() => {
     if (
@@ -161,11 +166,16 @@ function PagedWorkspaceRows({
     return row === null ? 0 : Math.floor(row / (REVIEW_LINE_LIMIT - 1))
   })
   const initial = useMemo(() => [diffFilePage(prepared, page)], [prepared, page])
+  function changePage(next: number) {
+    const anchor = pageStartAnchor(prepared.file, fileIndex, next, REVIEW_LINE_LIMIT - 1)
+    onAnchorChange?.(anchor)
+    setPage(next)
+  }
   return (
     <div className={styles.list}>
       {prepared.pages > 1 && (
         <div className={styles.pages} aria-label="Diff pages">
-          <PageButton type="button" disabled={page === 0} onClick={() => setPage(page - 1)}>
+          <PageButton type="button" disabled={page === 0} onClick={() => changePage(page - 1)}>
             Previous
           </PageButton>
           <span>
@@ -174,7 +184,7 @@ function PagedWorkspaceRows({
           <PageButton
             type="button"
             disabled={page + 1 === prepared.pages}
-            onClick={() => setPage(page + 1)}
+            onClick={() => changePage(page + 1)}
           >
             Next
           </PageButton>
@@ -212,7 +222,7 @@ function WorkspaceRows({
   fileIndex?: number
   rawOffset?: number
   initialAnchor?: ReviewScrollAnchor | null
-  onAnchorChange?: (anchor: ReviewScrollAnchor) => void
+  onAnchorChange?: (anchor: ReviewScrollAnchor | null) => void
 }) {
   const [files, setFiles] = useState(initial)
   const stack = useMemo(() => diffStack(files), [files])

@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { anchorFileIndex, anchorRowIndex } from './review-scroll'
+import { anchorFileIndex, anchorRowIndex, pageStartAnchor } from './review-scroll'
 import {
   diffFilePage,
   prepareDiffFiles,
@@ -53,4 +53,19 @@ test('a saved line resolves inside its large diff page', async () => {
   expect(page).toBe(1)
   expect(anchorRowIndex(diffFilePage(prepared, page), anchor)).toBe(row % (REVIEW_LINE_LIMIT - 1))
   expect(anchorRowIndex(diffFilePage(prepared, 0), anchor)).toBeNull()
+  const pageStart = pageStartAnchor(prepared.file, 0, page, REVIEW_LINE_LIMIT - 1)!
+  expect(anchorRowIndex(prepared.file, pageStart)).toBe(REVIEW_LINE_LIMIT - 1)
+})
+
+test('an explicit page change remembers unparsed text without scrolling', async () => {
+  const patch = Array.from({ length: REVIEW_LINE_LIMIT + 1 }, (_, i) => `raw ${i}`).join('\n')
+  const prepared = (await preparePagedDiffFile({ label: 'raw', patch }, true, () => true))!
+  const anchor = pageStartAnchor(prepared.file, 3, 1, REVIEW_LINE_LIMIT - 1)!
+  expect(anchor).toEqual({
+    label: 'raw',
+    index: 3,
+    line: null,
+    raw: { index: REVIEW_LINE_LIMIT - 1, text: `raw ${REVIEW_LINE_LIMIT - 1}` },
+  })
+  expect(pageStartAnchor(prepared.file, 3, 2, REVIEW_LINE_LIMIT - 1)).toBeNull()
 })
