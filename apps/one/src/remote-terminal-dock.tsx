@@ -10,7 +10,7 @@ import { TerminalView } from './terminal-view.macos'
 import { TerminalToggle } from './terminal-toggle'
 import { TerminalCardHeader } from './terminal-card-header'
 import { TerminalPaneMenu } from './terminal-pane-menu'
-import { finishRemoteTerminalClose } from './remote-terminal-close'
+import { activateRemoteCloseRecovery, finishRemoteTerminalClose } from './remote-terminal-close'
 import { createTerminalCloseQueue } from './terminal-close-queue'
 import { terminalCardLocation } from './terminal-card'
 import { paneFrames, paneGroup, paneIds, paneLimit, removePane } from './terminal-panes'
@@ -95,7 +95,10 @@ export function PersistedRemoteTerminalDock({
           },
           true,
         )
-        queue.setClient(git.client)
+        activateRemoteCloseRecovery(
+          () => dock.saveLayout(localStorage, scope),
+          () => queue!.setClient(git.client),
+        )
         setCloseState({ queue, scope })
         setReady(true)
       } catch {

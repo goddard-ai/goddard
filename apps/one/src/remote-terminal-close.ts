@@ -16,3 +16,10 @@ export function finishRemoteTerminalClose(
     return false
   }
 }
+
+export function activateRemoteCloseRecovery(save: () => void, connect: () => void) {
+  // A fast close acknowledgement may remove the intent immediately.
+  // Replace the old layout before permitting that acknowledgement.
+  save()
+  connect()
+}
