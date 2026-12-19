@@ -1,22 +1,26 @@
 import { expect, test } from 'bun:test'
 import type { WakuClient } from '@waku/client'
-import { buildLabel, debugBuildRows, daemonSections, keepAwake } from './daemon-settings'
+import {
+  buildLabel,
+  debugBuildRows,
+  daemonSections,
+  keepAwake,
+  listenerRows,
+} from './daemon-settings'
 
 test('daemon search filters the available cards and respects external ownership', () => {
   expect(daemonSections('daemon', true)).toEqual({
-    listener: false,
     hosts: true,
     external: true,
     awake: true,
   })
   expect(daemonSections('browser origins', false).external).toBe(false)
   expect(daemonSections('SSH', true)).toEqual({
-    listener: false,
     hosts: true,
     external: false,
     awake: false,
   })
-  expect(daemonSections('browser origins', false).listener).toBe(true)
+  expect(listenerRows('browser origins', true, true).origins).toBe(true)
   expect(daemonSections('keep awake', false).awake).toBe(true)
 })
 
@@ -61,4 +65,18 @@ test('debug build rows distinguish app and daemon revisions and disappear in rel
   ])
   expect(debugBuildRows('build', app, null)[1]?.value).toBe('Disconnected')
   expect(debugBuildRows('unrelated', app, null)).toEqual([])
+})
+
+test('listener search counts only rendered rows and inherits daemon keywords', () => {
+  const hits = (query: string, enabled = true, confirmed = true) =>
+    Object.entries(listenerRows(query, enabled, confirmed))
+      .filter(([, show]) => show)
+      .map(([key]) => key)
+  expect(hits('QR code')).toEqual(['qr'])
+  expect(hits('daemon QR')).toEqual(['qr'])
+  expect(hits('QR', false)).toEqual([])
+  expect(hits('QR', true, false)).toEqual([])
+  expect(hits('interfaces')).toEqual(['port'])
+  expect(hits('local hostname')).toEqual(['details'])
+  expect(hits('port')).toEqual(hits(''))
 })

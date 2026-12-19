@@ -1,3 +1,4 @@
+import { subscribe } from 'onyxia/valtio'
 import { ProcessInfo } from 'one/macos/Foundation'
 import { BuildCard } from './build-card'
 import { buildLabel, debugBuildRows } from './daemon-settings'
@@ -5,9 +6,9 @@ import { ListenerSettings } from './listener-settings'
 import type { ManagedListener } from './managed-listener'
 import type { WakuClient } from '@waku/client'
 import { AlertDialog, Input } from 'one/ui'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { RemoteHostSettings, type WorkspaceCatalogs } from './remote-host-settings'
-import { daemonSections, keepAwake } from './daemon-settings'
+import { daemonSections, keepAwake, listenerRows } from './daemon-settings'
 import styles from './daemon-settings-page.style'
 
 const appBuild = buildLabel(
@@ -106,7 +107,20 @@ export function DaemonSettingsPage({
     appBuild,
     buildLabel(client?.version ?? null, client?.commit),
   )
-  const visible = builds.length > 0 || Object.values(sections).some(Boolean)
+  const listenerMode = useSyncExternalStore(
+    (notify) => (listener ? subscribe(listener.state, notify) : () => {}),
+    () =>
+      !listener?.state.settings?.enabled
+        ? 'off'
+        : !client || listener.state.pending || listener.state.uncertain
+          ? 'unconfirmed'
+          : 'active',
+  )
+  const rows = listenerRows(query, listenerMode !== 'off', listenerMode === 'active')
+  const visible =
+    builds.length > 0 ||
+    Object.values(sections).some(Boolean) ||
+    (!!listener && Object.values(rows).some(Boolean))
   return (
     <AlertDialog.Root
       open
@@ -165,8 +179,13 @@ export function DaemonSettingsPage({
           <div className={styles.content}>
             <div className={styles.inner}>
               <AlertDialog.Title className={styles.title}>Daemon</AlertDialog.Title>
-              {sections.listener && listener && (
-                <ListenerSettings listener={listener} client={client} searching={!!query.trim()} />
+              {listener && (
+                <ListenerSettings
+                  rows={rows}
+                  listener={listener}
+                  client={client}
+                  searching={!!query.trim()}
+                />
               )}
               <div hidden={!sections.hosts}>
                 <RemoteHostSettings catalogs={catalogs} add={add} />

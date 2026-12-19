@@ -1,3 +1,4 @@
+import type { ListenerRows } from './daemon-settings'
 import type { WakuClient } from '@waku/client'
 import { One } from 'one'
 import { pairingCode, pairingAddress } from './listener-qr'
@@ -49,12 +50,14 @@ export function ListenerDetails({
   client,
   port,
   regenerate,
+  rows,
   searching,
 }: {
   listener: ManagedListener
   client: WakuClient
   port: string
   regenerate(): void
+  rows: ListenerRows
   searching: boolean
 }) {
   const [code, setCode] = useState<ReturnType<typeof pairingCode> | null>(null)
@@ -129,84 +132,94 @@ export function ListenerDetails({
   }
   return (
     <section className={styles.card}>
-      <h2 className={shared.label}>Connection details</h2>
-      <div className={shared.description}>
-        Enter these in Goddard Web. The URL uses this machine’s local network hostname.
-      </div>
-      <div className={styles.rows}>
-        <div className={styles.row}>
-          <Icon name="link" />
-          <span className={styles.label}>WebSocket URL</span>
-          <span className={styles.value}>{url}</span>
-          {copyButton('url')}
-        </div>
-        <div className={styles.row}>
-          <Icon name="key" />
-          <span className={styles.label}>Token</span>
-          <span className={styles.value}>
-            {revealed ? listener.credential(client) : '•'.repeat(32)}
-          </span>
-          <button
-            type="button"
-            className={styles.toggle}
-            aria-label={revealed ? 'Hide token' : 'Reveal token'}
-            onClick={() => setRevealed(!revealed)}
-          >
-            <Icon name={revealed ? 'hide' : 'eye'} />
-          </button>
-          {copyButton('token')}
-          <button
-            type="button"
-            className={styles.button}
-            onClick={() => {
-              setRevealed(false)
-              setCode(null)
-              regenerate()
-            }}
-          >
-            Regenerate
-          </button>
-        </div>
-        <div className={styles.row}>
-          <svg
-            width="16"
-            height="16"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            aria-hidden="true"
-          >
-            <path d="M3 3h6v6H3zM15 3h6v6h-6zM3 15h6v6H3zM15 15h3v3h3M15 20v2M21 13v2" />
-          </svg>
-          <span className={styles.label}>QR code</span>
-          <div className={styles.qrColumn}>
-            {code && (
-              <div className={styles.qr}>
-                <svg
-                  role="img"
-                  aria-label="Goddard pairing code"
-                  width="120"
-                  height="120"
-                  viewBox={'0 0 ' + code.size + ' ' + code.size}
-                >
-                  <path fill="black" d={code.path} />
-                </svg>
-              </div>
-            )}
-            <span>Scan with the Goddard mobile app to connect.</span>
-            {qrError && <span role="alert">Could not create the QR code.</span>}
+      {rows.details && (
+        <>
+          <h2 className={shared.label}>Connection details</h2>
+          <div className={shared.description}>
+            Enter these in Goddard Web. The URL uses this machine’s local network hostname.
           </div>
-          <button
-            type="button"
-            className={styles.button}
-            aria-expanded={!!code}
-            disabled={!hostname || lookingUp}
-            onClick={toggleCode}
-          >
-            {code ? 'Hide' : 'Show QR code'}
-          </button>
-        </div>
+        </>
+      )}
+      <div className={styles.rows}>
+        {rows.url && (
+          <div className={styles.row}>
+            <Icon name="link" />
+            <span className={styles.label}>WebSocket URL</span>
+            <span className={styles.value}>{url}</span>
+            {copyButton('url')}
+          </div>
+        )}
+        {rows.token && (
+          <div className={styles.row}>
+            <Icon name="key" />
+            <span className={styles.label}>Token</span>
+            <span className={styles.value}>
+              {revealed ? listener.credential(client) : '•'.repeat(32)}
+            </span>
+            <button
+              type="button"
+              className={styles.toggle}
+              aria-label={revealed ? 'Hide token' : 'Reveal token'}
+              onClick={() => setRevealed(!revealed)}
+            >
+              <Icon name={revealed ? 'hide' : 'eye'} />
+            </button>
+            {copyButton('token')}
+            <button
+              type="button"
+              className={styles.button}
+              onClick={() => {
+                setRevealed(false)
+                setCode(null)
+                regenerate()
+              }}
+            >
+              Regenerate
+            </button>
+          </div>
+        )}
+        {rows.qr && (
+          <div className={styles.row}>
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              aria-hidden="true"
+            >
+              <path d="M3 3h6v6H3zM15 3h6v6h-6zM3 15h6v6H3zM15 15h3v3h3M15 20v2M21 13v2" />
+            </svg>
+            <span className={styles.label}>QR code</span>
+            <div className={styles.qrColumn}>
+              {code && (
+                <div className={styles.qr}>
+                  <svg
+                    role="img"
+                    aria-label="Goddard pairing code"
+                    width="120"
+                    height="120"
+                    viewBox={'0 0 ' + code.size + ' ' + code.size}
+                  >
+                    <path fill="black" d={code.path} />
+                  </svg>
+                </div>
+              )}
+              <span>Scan with the Goddard mobile app to connect.</span>
+              {qrError && <span role="alert">Could not create the QR code.</span>}
+            </div>
+            <button
+              type="button"
+              className={styles.button}
+              aria-expanded={!!code}
+              disabled={!hostname || lookingUp}
+              onClick={toggleCode}
+            >
+              {code ? 'Hide' : 'Show QR code'}
+            </button>
+          </div>
+        )}
       </div>
       {copied === 'failed' && (
         <div role="alert" className={shared.retry}>
