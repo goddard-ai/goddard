@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestAttachmentImportSizeBoundary(t *testing.T) {
@@ -103,6 +104,26 @@ func TestAttachmentSnapshotsPreserveOriginalAndLegacyReads(t *testing.T) {
 	if _, err = store.Read(file.Reference, legacy); err == nil {
 		t.Fatal("cross-reference read allowed")
 	}
+	if _, err = store.Read("waku-attachment:"+legacyID, working); err == nil {
+		t.Fatal("legacy reference accepted another directory")
+	}
+	cutoff := time.Now().Add(-time.Minute)
+	old := cutoff.Add(-time.Hour)
+	for _, path := range []string{filepath.Dir(legacy), filepath.Dir(filepath.Dir(dir.Path))} {
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	live := map[string]struct{}{dir.Reference: {}, "waku-attachment:" + legacyID: {}}
+	if err := sweepAttachments(filepath.Join(root, "attachments"), live, cutoff); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := store.Read("waku-attachment:"+legacyID, legacy); err != nil || string(data) != "legacy" {
+		t.Fatalf("legacy after sweep: %q %v", data, err)
+	}
+	if data, err := store.Read(dir.Reference, working); err != nil || string(data) != "first" {
+		t.Fatalf("directory after sweep: %q %v", data, err)
+	}
 	if _, err = store.Read(dir.Reference, dir.Path+string(filepath.Separator)+".."+string(filepath.Separator)+"archive"+string(filepath.Separator)+"a.txt"); err == nil {
 		t.Fatal("parent traversal allowed")
 	}
@@ -139,8 +160,11 @@ func TestAttachmentImportValidatesAndFollowsTopLevelSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 	stored, err := store.ImportPath(link)
-	if err != nil || stored.Name != "source.txt" {
+	if err != nil || stored.Name != "source.txt" || stored.IsDir {
 		t.Fatalf("top-level link: %+v %v", stored, err)
+	}
+	if data, err := os.ReadFile(stored.Path); err != nil || string(data) != "before" {
+		t.Fatalf("working copy: %q %v", data, err)
 	}
 	if err = os.WriteFile(source, []byte("after"), 0600); err != nil {
 		t.Fatal(err)
@@ -148,5 +172,48 @@ func TestAttachmentImportValidatesAndFollowsTopLevelSymlink(t *testing.T) {
 	data, err := store.Read(stored.Reference, stored.Path)
 	if err != nil || string(data) != "before" {
 		t.Fatalf("source edit changed archive: %q %v", data, err)
+	}
+}
+
+func TestAttachmentSweepRetainsLiveAndRecentCopies(t *testing.T) {
+	root := t.TempDir()
+	store := NewAttachmentStore(root)
+	cutoff := time.Now().Add(-time.Minute)
+	old := cutoff.Add(-time.Hour)
+	live := make(map[string]struct{})
+	paths := make(map[string]string)
+	checkCopies := func(path, name string) {
+		t.Helper()
+		for _, copyDir := range []string{"archive", "working"} {
+			data, err := os.ReadFile(filepath.Join(path, copyDir, name+".txt"))
+			if err != nil || string(data) != name {
+				t.Fatalf("%s %s: %q %v", name, copyDir, data, err)
+			}
+		}
+	}
+	for _, name := range []string{"keep", "remove", "recent"} {
+		file, err := store.Import(name+".txt", false, []AttachmentEntry{{Data: []byte(name)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Dir(filepath.Dir(file.Path))
+		paths[name] = path
+		checkCopies(path, name)
+		if name == "keep" {
+			live[file.Reference] = struct{}{}
+		}
+		if name != "recent" {
+			if err := os.Chtimes(path, old, old); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := sweepAttachments(filepath.Join(root, "attachments"), live, cutoff); err != nil {
+		t.Fatal(err)
+	}
+	checkCopies(paths["keep"], "keep")
+	checkCopies(paths["recent"], "recent")
+	if _, err := os.Stat(paths["remove"]); !os.IsNotExist(err) {
+		t.Fatalf("expired attachment directory: %v", err)
 	}
 }
