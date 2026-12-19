@@ -11,6 +11,8 @@ type Target = {
 }
 export type CleanupGuard = {
   projectPath: string
+  beforeRemoval?: (ids: readonly string[]) => void
+  recovered?: (id: string) => boolean
   current: () => boolean
   held: (ids: readonly string[], path: string) => boolean
   checkpoint: (id: string) => Promise<void>
@@ -130,6 +132,20 @@ export async function cleanupArchivedWorkspace(
   for (const id of ids) {
     if (!available()) return false
     await guard.checkpoint(id)
+    if (!available()) return false
+    if (guard.recovered?.(id)) {
+      // A new coordinator did not observe the previous process's turn.
+      // Never invent a missing historical checkpoint from today's files.
+      const detail = await client.request({ type: 'hydrateSession', sessionId: id })
+      if (
+        detail.type !== 'session' ||
+        detail.session?.id !== id ||
+        detail.session.detail_loaded === false
+      )
+        throw new Error('Could not verify the archived task history.')
+      const turn = detail.session.turns.at(-1)
+      if (turn && (turn.status === 'running' || !turn.checkpoint)) return false
+    }
   }
   if (!(await quiet())) return false
   if (target.kind === 'worktree') {
@@ -167,6 +183,7 @@ export async function cleanupArchivedWorkspace(
   if (!available()) return false
   return retireWorkspace(ids, async () => {
     if (!current() || guard.held(ids, path)) throw new Error('The workspace is in use.')
+    guard.beforeRemoval?.(ids)
     const response = await client.request({
       type: 'workspace',
       operation:

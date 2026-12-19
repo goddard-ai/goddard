@@ -1,3 +1,4 @@
+import { createArchiveCleanupJournal } from './archive-cleanup-journal'
 import { useEffect, useRef } from 'react'
 import type { AgentSession, ResponsePayload, WakuClient } from '@waku/client'
 import { cleanupArchivedWorkspace, insideWorkspace } from './archive-cleanup'
@@ -11,6 +12,7 @@ type Terminal = {
 }
 
 export function useArchiveCleanup(
+  scope: string,
   client: WakuClient | null,
   catalog: Extract<ResponsePayload, { type: 'taskState' }> | null,
   selected: string | null,
@@ -18,17 +20,37 @@ export function useArchiveCleanup(
   checkpoint: (id: string) => Promise<void>,
   report: (message: string) => void,
 ) {
-  const queue = useRef(new Map<string, { receipt: AgentSession; projectPath: string }>())
+  const journalRef = useRef<ReturnType<typeof createArchiveCleanupJournal> | null>(null)
+  const catalogReady = catalog !== null
   const state = useRef({ client, catalog, selected, terminals, checkpoint, report })
   state.current = { client, catalog, selected, terminals, checkpoint, report }
   const wake = useRef<() => void>(() => {})
   useEffect(() => {
-    if (!client) return
+    const snapshotAtMount = state.current.catalog
+    if (!client || !snapshotAtMount) return
+    let storage: Storage | null = null
+    try {
+      storage = globalThis.localStorage ?? null
+    } catch {}
+    const journal = createArchiveCleanupJournal(storage, scope)
+    journalRef.current = journal
+    try {
+      journal.recover(snapshotAtMount)
+    } catch {
+      state.current.report('Could not read the archive cleanup journal.')
+    }
+    function forget(id: string) {
+      try {
+        journal.forget(id)
+      } catch {
+        state.current.report('Could not update the archive cleanup journal.')
+      }
+    }
     const owner = client
     let stopped = false
     let running = false
     let timer: ReturnType<typeof setTimeout> | undefined
-    const pending = queue.current
+    const pending = journal.pending
     function schedule(delay: number) {
       if (stopped || running || !pending.size) return
       if (timer !== undefined) clearTimeout(timer)
@@ -51,7 +73,7 @@ export function useArchiveCleanup(
             row.archived_at !== receipt.archived_at ||
             row.metadata_revision !== receipt.metadata_revision
           ) {
-            pending.delete(id)
+            forget(id)
             continue
           }
           const project = snapshot.projects.find((item) => item.id === row.project_id)
@@ -63,7 +85,7 @@ export function useArchiveCleanup(
             worktree?.borrowed ||
             (!worktree && !isProjectlessPath(project.path, snapshot.projectlessRoot))
           ) {
-            pending.delete(id)
+            forget(id)
             continue
           }
           const held = (ids: readonly string[], path: string) => {
@@ -80,26 +102,22 @@ export function useArchiveCleanup(
             )
           }
           if (held([id], worktree?.path ?? project.path)) continue
+          let dispatched = false
           try {
-            const done = await cleanupArchivedWorkspace(owner, receipt, {
+            await cleanupArchivedWorkspace(owner, receipt, {
               projectPath,
+              recovered: (id) => !!entry.recovered || !!pending.get(id)?.recovered,
+              beforeRemoval: (ids) => {
+                journal.consume(ids)
+                dispatched = true
+              },
               current,
               held,
               checkpoint: state.current.checkpoint,
             })
-            if (done && current()) {
-              for (const [otherId, { receipt: other }] of pending) {
-                if (
-                  worktree
-                    ? other.workspace?.kind === 'worktree' && other.workspace.path === worktree.path
-                    : other.project_id === row.project_id
-                )
-                  pending.delete(otherId)
-              }
-            }
           } catch (cause) {
-            if (!current()) continue
-            pending.delete(id)
+            if (stopped || state.current.client !== owner || (!dispatched && !current())) continue
+            if (!dispatched && owner.connected) forget(id)
             state.current.report(
               cause instanceof Error ? cause.message : 'Could not archive the workspace.',
             )
@@ -111,23 +129,33 @@ export function useArchiveCleanup(
       }
     }
     wake.current = () => schedule(100)
+    wake.current()
     return () => {
       stopped = true
       if (timer !== undefined) clearTimeout(timer)
+      journalRef.current = null
       pending.clear()
     }
-  }, [client])
+  }, [client, scope, catalogReady])
   useEffect(() => {
     wake.current()
   }, [selected, terminals])
   return (tasks: readonly AgentSession[], undo: boolean) => {
+    const journal = journalRef.current
+    const snapshot = state.current.catalog
+    if (!journal || !snapshot) return
     for (const task of tasks) {
-      if (undo) queue.current.delete(task.id)
-      else {
-        const projectPath = state.current.catalog?.projects.find(
-          (project) => project.id === task.project_id,
-        )?.path
-        if (projectPath) queue.current.set(task.id, { receipt: task, projectPath })
+      try {
+        if (undo) journal.forget(task.id)
+        else {
+          const projectPath = snapshot.projects.find(
+            (project) => project.id === task.project_id,
+          )?.path
+          if (projectPath)
+            journal.remember({ receipt: task, projectPath }, snapshot.projectlessRoot)
+        }
+      } catch {
+        state.current.report('Could not save pending workspace cleanup.')
       }
     }
     wake.current()

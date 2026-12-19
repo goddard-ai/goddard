@@ -16,6 +16,9 @@ function fixture(chat = false) {
   } as AgentSession
   const state = {
     checkpointFailed: false,
+    recovered: false,
+    hasCheckpoint: false,
+    beforeRemoval: undefined as ((ids: readonly string[]) => void) | undefined,
     sessions: [task],
     runtime: null as string | null,
     verified: true,
@@ -41,6 +44,15 @@ function fixture(chat = false) {
         calls.push('runtime:' + id)
         return { type: 'sessionRuntime', runtimeId: state.runtime }
       }
+      if (command.type === 'hydrateSession')
+        return {
+          type: 'session',
+          session: {
+            ...task,
+            id: command.sessionId,
+            turns: [{ status: 'completed', checkpoint: state.hasCheckpoint ? {} : null }],
+          },
+        }
       const op = command.operation
       calls.push(op.type)
       function reply(result: unknown) {
@@ -71,6 +83,8 @@ function fixture(chat = false) {
   const cleanup = () =>
     cleanupArchivedWorkspace(client, task, {
       projectPath,
+      recovered: () => state.recovered,
+      beforeRemoval: state.beforeRemoval,
       current: () => state.current,
       held: () => state.held,
       checkpoint: async (id) => {
@@ -191,4 +205,20 @@ test('an ending checkpoint failure leaves the original workspace untouched', asy
   state.checkpointFailed = true
   await expect(cleanup()).rejects.toThrow('Checkpoint failed')
   expect(calls).toEqual(['checkpoint:task'])
+})
+
+test('restart requires a completed checkpoint and consumed journal before removal', async () => {
+  const { state, calls, cleanup } = fixture()
+  state.recovered = true
+  expect(await cleanup()).toBe(false)
+  expect(calls).not.toContain('captureRef')
+  state.hasCheckpoint = true
+  state.beforeRemoval = () => {
+    throw new Error('journal unavailable')
+  }
+  await expect(cleanup()).rejects.toThrow('journal unavailable')
+  expect(calls).not.toContain('removeWorktree')
+  state.beforeRemoval = (ids) => calls.push('consume:' + ids.join(','))
+  expect(await cleanup()).toBe(true)
+  expect(calls.slice(-2)).toEqual(['consume:task', 'removeWorktree'])
 })

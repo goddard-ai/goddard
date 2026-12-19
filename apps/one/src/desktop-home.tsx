@@ -1950,6 +1950,7 @@ export default function Home() {
   }
 
   const queueArchiveCleanup = useArchiveCleanup(
+    terminalCloseScope,
     connectedClient,
     taskState,
     selectedTaskId,
