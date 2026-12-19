@@ -29,6 +29,11 @@ type Entry = {
   abort?: AbortController
   refreshing: boolean
   pending: boolean
+  retryCancel?: () => void
+  failures: number
+  interactive?: boolean
+  requestedInteractive?: Promise<void>
+  blocked?: boolean
 }
 /** A transport may still own resources; do not start a replacement on its identity. */
 export class RemoteTransportCleanupError extends Error {}
@@ -86,16 +91,38 @@ export const openDirectRemote: RemoteLinkFactory = async (host, _interactive, si
 }
 
 /** Own independent remote clients and their last confirmed catalog by stable host ID. */
-export function createRemoteDaemons(open: RemoteLinkFactory = openDirectRemote) {
+type RetryClock = { schedule(callback: () => void, delayMs: number): () => void; random(): number }
+const defaultClock: RetryClock = {
+  schedule(callback, delayMs) {
+    const timer = setTimeout(callback, delayMs)
+    return () => clearTimeout(timer)
+  },
+  random: () => Math.random(),
+}
+
+export function remoteRetryDelay(failures: number, random: number): number {
+  const ceiling = Math.min(300_000, 5000 * 2 ** Math.min(Math.max(0, failures - 1), 6))
+  const floor = Math.floor(ceiling / 2)
+  return floor + Math.floor(Math.max(0, Math.min(0.999999, random)) * (ceiling - floor))
+}
+
+export function createRemoteDaemons(
+  open: RemoteLinkFactory = openDirectRemote,
+  clock: RetryClock = defaultClock,
+) {
   const state$ = proxy<{ hosts: Record<string, View> }>({ hosts: {} })
   const entries = new Map<string, Entry>()
   const barriers = new Map<string, Promise<void>>()
   let stopped = false
+  let started = false
+  let interactiveTail = Promise.resolve()
 
   function retire(entry: Entry): Promise<void> {
     const pending = entry.connecting
     const link = entry.link
     entry.generation++
+    entry.retryCancel?.()
+    entry.retryCancel = undefined
     entry.abort?.abort()
     entry.abort = undefined
     entry.unsubscribe?.()
@@ -137,8 +164,10 @@ export function createRemoteDaemons(open: RemoteLinkFactory = openDirectRemote) 
           generation: (existing?.generation ?? 0) + 1,
           refreshing: false,
           pending: false,
+          failures: 0,
         })
         state$.hosts[host.id] = { name: host.name, phase: 'offline', catalog: null, error: null }
+        if (started) connectBackground(host.id)
       }
     }
   }
@@ -158,32 +187,83 @@ export function createRemoteDaemons(open: RemoteLinkFactory = openDirectRemote) 
         state$.hosts[id]!.catalog = catalog
         state$.hosts[id]!.phase = 'connected'
         state$.hosts[id]!.error = null
+        entry.failures = 0
+        entry.retryCancel?.()
+        entry.retryCancel = undefined
       } while (entry.pending)
     } catch {
       if (!stopped && entries.get(id) === entry && entry.generation === generation) {
         state$.hosts[id]!.phase = 'error'
         state$.hosts[id]!.error = 'Could not load the remote workspace.'
+        scheduleRetry(id, entry)
       }
     } finally {
       if (entries.get(id) === entry && entry.generation === generation) entry.refreshing = false
     }
   }
 
+  function scheduleRetry(id: string, entry: Entry) {
+    if (!started || stopped || entry.blocked || entry.retryCancel || entries.get(id) !== entry)
+      return
+    const delay = remoteRetryDelay(++entry.failures, clock.random())
+    entry.retryCancel = clock.schedule(() => {
+      entry.retryCancel = undefined
+      if (!stopped && entries.get(id) === entry) connectBackground(id)
+    }, delay)
+  }
+
+  function connectBackground(id: string) {
+    void connect(id).catch(() => {})
+  }
+
+  async function openInteractive(entry: Entry, signal: AbortSignal): Promise<Link> {
+    const previous = interactiveTail
+    let release!: () => void
+    interactiveTail = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    try {
+      await previous
+      if (signal.aborted) throw new Error('Connection cancelled.')
+      return await open(entry.host, true, signal)
+    } finally {
+      release()
+    }
+  }
+
   function connect(id: string, interactive = false): Promise<void> {
     const entry = entries.get(id)
     if (stopped || !entry) return Promise.reject(new Error('The remote host is unavailable.'))
+    entry.retryCancel?.()
+    entry.retryCancel = undefined
     if (entry.link) return refresh(id, entry, entry.generation)
-    if (entry.connecting) return entry.connecting
+    const wantsInteractive = interactive && entry.host.transport.kind === 'ssh'
+    if (entry.connecting) {
+      if (!wantsInteractive || entry.interactive) return entry.connecting
+      if (entry.requestedInteractive) return entry.requestedInteractive
+      const pending = entry.connecting
+        .then(() => {
+          if (!stopped && entries.get(id) === entry && !entry.link) return connect(id, true)
+        })
+        .finally(() => {
+          entry.requestedInteractive = undefined
+        })
+      entry.requestedInteractive = pending
+      return pending
+    }
     const generation = ++entry.generation
     const abort = new AbortController()
     entry.abort = abort
+    entry.interactive = wantsInteractive
     state$.hosts[id]!.phase = 'connecting'
     state$.hosts[id]!.error = null
     const operation = (async () => {
       try {
         await barriers.get(id)
         if (stopped || entries.get(id) !== entry || entry.generation !== generation) return
-        const link = await open(entry.host, interactive, abort.signal)
+        const link = wantsInteractive
+          ? await openInteractive(entry, abort.signal)
+          : await open(entry.host, false, abort.signal)
         if (stopped || entries.get(id) !== entry || entry.generation !== generation) {
           try {
             await link.close()
@@ -201,6 +281,7 @@ export function createRemoteDaemons(open: RemoteLinkFactory = openDirectRemote) 
             if (entries.get(id) !== entry || entry.generation !== generation) return
             fence(id, entry)
             state$.hosts[id]!.phase = 'offline'
+            scheduleRetry(id, entry)
           },
         )
         if (stopped || entries.get(id) !== entry || entry.generation !== generation) {
@@ -217,6 +298,7 @@ export function createRemoteDaemons(open: RemoteLinkFactory = openDirectRemote) 
           throw cause
         if (!stopped && entries.get(id) === entry && entry.generation === generation) {
           if (cause instanceof RemoteTransportCleanupError) {
+            entry.blocked = true
             const failed = Promise.reject(cause)
             void failed.catch(() => {})
             barriers.set(id, failed)
@@ -224,6 +306,7 @@ export function createRemoteDaemons(open: RemoteLinkFactory = openDirectRemote) 
           fence(id, entry)
           state$.hosts[id]!.phase = 'error'
           state$.hosts[id]!.error = 'Could not connect to the remote host.'
+          scheduleRetry(id, entry)
         }
       } finally {
         if (entries.get(id) === entry && entry.generation === generation)
@@ -250,6 +333,11 @@ export function createRemoteDaemons(open: RemoteLinkFactory = openDirectRemote) 
   return {
     state: readonly(state$),
     setHosts,
+    start() {
+      if (started || stopped) return
+      started = true
+      for (const id of entries.keys()) connectBackground(id)
+    },
     connect,
     clientFor: (id: string) => entries.get(id)?.link?.client ?? null,
     stop,

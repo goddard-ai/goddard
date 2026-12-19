@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import type { ResponsePayload, WakuClient } from '@waku/client'
 import {
   createRemoteDaemons,
+  remoteRetryDelay,
   RemoteTransportCleanupError,
   type RemoteLinkFactory,
 } from './remote-daemons'
@@ -238,4 +239,107 @@ test('a disconnect observed during subscription retires the link and listener', 
   expect(loaded).toBe(0)
   expect(store.state.hosts[id]?.phase).toBe('offline')
   store.stop()
+})
+
+test('background reconnects use bounded jittered backoff and stop cancels retries', async () => {
+  const timers: Array<{ run: () => void; delay: number; cancelled: boolean }> = []
+  const clock = {
+    random: () => 0,
+    schedule: (run: () => void, delay: number) => {
+      const item = { run, delay, cancelled: false }
+      timers.push(item)
+      return () => {
+        item.cancelled = true
+      }
+    },
+  }
+  let attempts = 0
+  let disconnected!: () => void
+  const modes: boolean[] = []
+  const store = createRemoteDaemons(async (_host, interactive) => {
+    modes.push(interactive)
+    if (++attempts < 3) throw new Error('offline')
+    return {
+      client: {} as WakuClient,
+      close: () => {},
+      load: async () => catalog('ready'),
+      subscribe: (_change, callback) => {
+        disconnected = callback
+        return () => {}
+      },
+    }
+  }, clock)
+  store.setHosts([host('remote')])
+  store.start()
+  await store.connect(id)
+  expect(timers[0]?.delay).toBe(2500)
+  timers[0]!.run()
+  await store.connect(id)
+  expect(timers[1]?.delay).toBe(5000)
+  timers[1]!.run()
+  await store.connect(id)
+  expect(store.state.hosts[id]?.phase).toBe('connected')
+  disconnected()
+  expect(timers[2]?.delay).toBe(2500)
+  await store.stop()
+  expect(timers[2]?.cancelled).toBe(true)
+  expect(modes).toEqual([false, false, false])
+  expect(remoteRetryDelay(20, 0.999999)).toBeLessThan(300_000)
+})
+
+test('a user-requested interactive SSH attempt waits for an in-flight background attempt', async () => {
+  const release = deferred<void>()
+  const modes: boolean[] = []
+  const store = createRemoteDaemons(async (_host, interactive) => {
+    modes.push(interactive)
+    if (!interactive) {
+      await release.promise
+      throw new Error('authentication required')
+    }
+    return {
+      client: {} as WakuClient,
+      close: () => {},
+      load: async () => catalog('ready'),
+      subscribe: () => () => {},
+    }
+  })
+  store.setHosts([{ id, name: 'SSH', transport: { kind: 'ssh', destination: 'host' } }])
+  const background = store.connect(id)
+  await Promise.resolve()
+  const interactive = store.connect(id, true)
+  release.resolve()
+  await background
+  await interactive
+  expect(modes).toEqual([false, true])
+  expect(store.state.hosts[id]?.phase).toBe('connected')
+  await store.stop()
+})
+
+test('interactive SSH attempts are serialized across hosts', async () => {
+  const first = deferred<Awaited<ReturnType<RemoteLinkFactory>>>()
+  const secondId = '00000000-0000-0000-0000-000000000002'
+  const opened: string[] = []
+  const link = {
+    client: {} as WakuClient,
+    close: () => {},
+    load: async () => catalog('ready'),
+    subscribe: () => () => {},
+  }
+  const store = createRemoteDaemons(async (record, interactive) => {
+    expect(interactive).toBe(true)
+    opened.push(record.id)
+    return record.id === id ? first.promise : link
+  })
+  store.setHosts([
+    { id, name: 'First', transport: { kind: 'ssh', destination: 'first' } },
+    { id: secondId, name: 'Second', transport: { kind: 'ssh', destination: 'second' } },
+  ])
+  const a = store.connect(id, true)
+  const b = store.connect(secondId, true)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(opened).toEqual([id])
+  first.resolve(link)
+  await Promise.all([a, b])
+  expect(opened).toEqual([id, secondId])
+  await store.stop()
 })
