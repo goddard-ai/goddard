@@ -10977,6 +10977,29 @@ mod live_employee_approvals {
             assert!(Instant::now() < deadline, "search results did not appear");
             std::thread::sleep(Duration::from_millis(10));
         }
+        let row = vcx.debug_bounds("git-search-result-1").unwrap();
+        vcx.simulate_mouse_move(row.center(), None, gpui::Modifiers::none());
+        vcx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(400));
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.simulate_next_frame(cx));
+        let preview = vcx.debug_bounds("git-panel-commit-preview").unwrap();
+        assert!((preview.right() - row.left()).abs() <= px(1.0));
+        let copy = vcx.debug_bounds("git-panel-copy-commit-hash").unwrap();
+        vcx.simulate_mouse_move(copy.center(), None, gpui::Modifiers::none());
+        vcx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(200));
+        click(vcx, "git-panel-copy-commit-hash");
+        vcx.update(|_, cx| {
+            assert_eq!(
+                cx.read_from_clipboard().unwrap().text(),
+                Some("2".repeat(40))
+            );
+        });
+        read_app(vcx, &view, |waku| {
+            assert!(waku.git_panel_commit_diff.is_none());
+        });
+
         vcx.simulate_keystrokes("down enter");
         vcx.update(|window, cx| window.simulate_next_frame(cx));
         read_app(vcx, &view, |waku| {

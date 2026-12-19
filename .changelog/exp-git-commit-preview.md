@@ -1,0 +1,1 @@
+- Hover over a commit in the Git panel to preview it beside the history list. Click the short hash or press ⌘C on a focused commit row to copy the full hash.

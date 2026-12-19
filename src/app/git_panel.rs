@@ -38,6 +38,7 @@ actions!(
 const PANEL_CONTEXT: &str = "GitPanel";
 const PANEL_INPUT_CONTEXT: &str = "GitPanel > TextInput";
 const COMMIT_SEARCH_CONTEXT: &str = "GitCommitSearch";
+const COMMIT_ROW_CONTEXT: &str = "GitCommitRow";
 const COMMIT_SEARCH_INPUT_CONTEXT: &str = "GitCommitSearch > TextInput";
 const COMMIT_OVERVIEW_CONTEXT: &str = "GitCommitOverview";
 const MODAL_CONTEXT: &str = "GitPanelModal";
@@ -61,6 +62,7 @@ pub fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("secondary-f", FocusCommitSearch, Some(PANEL_CONTEXT)),
         KeyBinding::new("escape", ClearCommitSearch, Some(COMMIT_SEARCH_CONTEXT)),
+        KeyBinding::new("secondary-c", crate::input::Copy, Some(COMMIT_ROW_CONTEXT)),
         KeyBinding::new(
             "enter",
             ConfirmCommitSearch,
@@ -391,6 +393,8 @@ impl GitPanelDiffHover {
 /// list, so hover only schedules the card.
 pub(super) struct GitPanelCommitHover {
     pub sha: String,
+    row_hovered: bool,
+    card_hovered: bool,
     pub open: bool,
 }
 
@@ -3123,45 +3127,61 @@ impl Waku {
         .detach();
     }
 
-    /// The commit tooltip dwells before it opens but closes the moment the
-    /// row loses the pointer — it sits under the row, so there is no card to
-    /// keep alive for.
     fn git_panel_commit_row_hovered(&mut self, sha: String, hovered: bool, cx: &mut Context<Self>) {
-        if !hovered {
-            let leaving = self
-                .git_panel_commit_hover
-                .as_ref()
-                .is_some_and(|hover| hover.sha == sha);
-            if !leaving {
-                return;
-            }
-            self.git_panel_commit_hover = None;
-            self.git_panel_commit_hover_generation =
-                self.git_panel_commit_hover_generation.wrapping_add(1);
+        if let Some(hover) = self
+            .git_panel_commit_hover
+            .as_mut()
+            .filter(|hover| hover.sha == sha)
+        {
+            hover.row_hovered = hovered;
+        } else if hovered {
+            self.git_panel_commit_hover = Some(GitPanelCommitHover {
+                sha,
+                row_hovered: true,
+                card_hovered: false,
+                open: false,
+            });
             cx.notify();
+        } else {
             return;
         }
+        self.update_git_commit_hover(cx);
+    }
 
-        self.git_panel_commit_hover = Some(GitPanelCommitHover { sha, open: false });
+    // Allow the pointer to cross between the row and its deferred card in either order.
+    fn update_git_commit_hover(&mut self, cx: &mut Context<Self>) {
         self.git_panel_commit_hover_generation =
             self.git_panel_commit_hover_generation.wrapping_add(1);
         let generation = self.git_panel_commit_hover_generation;
-        cx.notify();
+        let Some(hover) = &self.git_panel_commit_hover else {
+            return;
+        };
+        let show = hover.row_hovered || hover.card_hovered;
+        if !show && !hover.open {
+            self.git_panel_commit_hover = None;
+            return;
+        }
+        if show == hover.open {
+            return;
+        }
+        let delay = if show {
+            GIT_PANEL_HOVER_OPEN_DELAY
+        } else {
+            GIT_PANEL_HOVER_CLOSE_DELAY
+        };
         cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(GIT_PANEL_HOVER_OPEN_DELAY)
-                .await;
+            cx.background_executor().timer(delay).await;
             let _ = this.update(cx, |this, cx| {
                 if this.git_panel_commit_hover_generation != generation {
                     return;
                 }
-                let Some(hover) = this.git_panel_commit_hover.as_mut() else {
-                    return;
-                };
-                if hover.open {
-                    return;
+                if show {
+                    if let Some(hover) = this.git_panel_commit_hover.as_mut() {
+                        hover.open = true;
+                    }
+                } else {
+                    this.git_panel_commit_hover = None;
                 }
-                hover.open = true;
                 cx.notify();
             });
         })
@@ -3756,7 +3776,9 @@ impl Waku {
         let theme = Theme::current(cx);
         let detail = self.transcript_commit_details.get(&hover.sha);
         let card = match detail {
-            Some(TranscriptCommitDetail::Ready(entry, _)) => git_panel_commit_card(entry, &theme),
+            Some(TranscriptCommitDetail::Ready(entry, _)) => {
+                git_panel_commit_card(entry, &theme, None)
+            }
             Some(TranscriptCommitDetail::Failed(error)) => div()
                 .overflow_hidden()
                 .rounded(px(10.0))
@@ -5754,8 +5776,7 @@ impl Waku {
             .git_panel_commit_hover
             .as_ref()
             .is_some_and(|hover| hover.sha == entry.sha && hover.open)
-            .then(|| self.render_git_panel_commit_popover(width, cx))
-            .flatten();
+            .then(|| self.render_git_panel_commit_popover(entry, width, focus.clone(), cx));
         let sha = entry.sha.clone();
         let entry_for_click = entry.clone();
         div()
@@ -5807,6 +5828,14 @@ impl Waku {
                         unix_time().saturating_sub(entry.authored_at),
                     )),
             )
+            .key_context(COMMIT_ROW_CONTEXT)
+            .on_action({
+                let hash = entry.sha.clone();
+                move |_: &crate::input::Copy, _, cx| {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(hash.clone()));
+                    cx.stop_propagation();
+                }
+            })
             .on_hover(cx.listener(move |this, hovered, _, cx| {
                 this.git_panel_commit_row_hovered(sha.clone(), *hovered, cx);
             }))
@@ -5816,44 +5845,71 @@ impl Waku {
             .children(popover)
     }
 
-    /// A commit row's tooltip, parked directly under the row: the full
-    /// subject, a clamped body preview, then who authored it and its `+/-`
-    /// totals.
     fn render_git_panel_commit_popover(
         &self,
+        entry: &CommitEntry,
         panel_width: f32,
+        row_focus: FocusHandle,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let hover = self.git_panel_commit_hover.as_ref()?;
-        if !hover.open {
-            return None;
-        }
+    ) -> AnyElement {
         let theme = Theme::current(cx);
-        let entry = self
-            .git_panel
-            .as_ref()
-            .and_then(|panel| {
-                panel
-                    .commits
-                    .iter()
-                    .chain(panel.upstream_commits.iter())
-                    .find(|entry| entry.sha == hover.sha)
-            })
-            .cloned()?;
-        let card = git_panel_commit_card(&entry, &theme);
-        Some(
-            deferred(FloatingSurface::anchored_to_parent(
-                div()
-                    .w(px(panel_width))
-                    .px(px(8.0))
-                    .child(card)
-                    .into_any_element(),
-                MenuAlign::BelowLeft,
-                px(4.0),
-                px(8.0),
-            ))
-            .into_any_element(),
-        )
+        let hash = entry.sha.clone();
+        let copy = div()
+            .id("git-panel-copy-commit-hash")
+            .debug_selector(|| "git-panel-copy-commit-hash".into())
+            .track_focus(&self.transcript_control_focus("git-panel-copy-commit-hash", cx))
+            .tab_index(0)
+            .flex_none()
+            .px(px(6.0))
+            .py(px(3.0))
+            .rounded(px(4.0))
+            .bg(theme.overlay)
+            .text_color(theme.text)
+            .font_family(crate::fonts::current(cx).code)
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.overlay_strong))
+            .focus_visible(|style| style.bg(theme.focus_highlight()))
+            .tooltip(Tooltip::text(tr!("git_panel.copy_commit_hash")))
+            .child(entry.short_sha.clone())
+            .on_activation(cx, move |this, window, cx| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(hash.clone()));
+                if this
+                    .git_panel
+                    .as_ref()
+                    .is_some_and(|panel| panel.commit_search.active())
+                {
+                    this.focus_git_commit_search(window, cx);
+                } else {
+                    window.focus(&row_focus, cx);
+                }
+            });
+        let sha = entry.sha.clone();
+        let card = div()
+            .id("git-panel-commit-preview")
+            .debug_selector(|| "git-panel-commit-preview".into())
+            .w(px(panel_width.clamp(280.0, 400.0)))
+            .occlude()
+            .on_hover(cx.listener(move |this, hovered, _, cx| {
+                if let Some(hover) = this
+                    .git_panel_commit_hover
+                    .as_mut()
+                    .filter(|hover| hover.sha == sha)
+                {
+                    hover.card_hovered = *hovered;
+                    this.update_git_commit_hover(cx);
+                }
+            }))
+            .child(git_panel_commit_card(
+                entry,
+                &theme,
+                Some(copy.into_any_element()),
+            ));
+        deferred(FloatingSurface::anchored_beside_parent(
+            card.into_any_element(),
+            px(0.0),
+            px(8.0),
+        ))
+        .into_any_element()
     }
 
     /// The panel's modals, drawn above the workspace.
@@ -6902,7 +6958,11 @@ pub(super) fn transcript_commit_candidate_at(
 
 /// The commit card shared by the Git panel row tooltip and transcript SHA
 /// popover: full subject, clamped body, author/time, and `+/-` totals.
-fn git_panel_commit_card(entry: &CommitEntry, theme: &Theme) -> AnyElement {
+fn git_panel_commit_card(
+    entry: &CommitEntry,
+    theme: &Theme,
+    copy_button: Option<AnyElement>,
+) -> AnyElement {
     let body = commit_body_text(&entry.body);
     let ago = format_time_ago(unix_time().saturating_sub(entry.authored_at));
     let byline = if entry.author.is_empty() {
@@ -6985,7 +7045,7 @@ fn git_panel_commit_card(entry: &CommitEntry, theme: &Theme) -> AnyElement {
                     .child(body),
             )
         })
-        .child(meta)
+        .child(meta.children(copy_button))
         .into_any_element()
 }
 
