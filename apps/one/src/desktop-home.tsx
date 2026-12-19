@@ -455,7 +455,20 @@ export default function Home() {
   const [terminalToClose, setTerminalToClose] = useState<string | null>(null)
   const [terminalPanelVisible, setTerminalPanelVisible] = useState(false)
   const [focusedTerminalId, setFocusedTerminalId] = useState<string | null>(null)
-  const [terminalEscapeArmedId, setTerminalEscapeArmedId] = useState<string | null>(null)
+  const [terminalEscapeArm, setTerminalEscapeArm] = useState<{
+    id: string
+    deadline: number
+  } | null>(null)
+  useEffect(() => {
+    if (!terminalEscapeArm) return
+    const timer = setTimeout(
+      () => {
+        setTerminalEscapeArm((current) => (current === terminalEscapeArm ? null : current))
+      },
+      Math.max(0, terminalEscapeArm.deadline - Date.now()),
+    )
+    return () => clearTimeout(timer)
+  }, [terminalEscapeArm])
   const [terminalFocusRequest, setTerminalFocusRequest] = useState(0)
   const [terminalByTask, setTerminalByTask] = useState<Record<string, string>>({})
   const terminalHomeGeneration = useRef(0)
@@ -2255,6 +2268,16 @@ export default function Home() {
     )
   }
 
+  function hideDockedTerminal(terminal: (typeof terminals)[number]) {
+    if (!terminal.owner) return
+    setTerminalEscapeArm(null)
+    setTerminalPanelVisible(false)
+    setComposerFocus((current) => ({
+      taskId: terminal.owner!,
+      sequence: (current?.sequence ?? 0) + 1,
+    }))
+  }
+
   useEffect(() => {
     const onKeyDown = (raw: Event) => {
       const event = raw as unknown as KeyboardEvent
@@ -3244,7 +3267,34 @@ export default function Home() {
                 : styles.hiddenTerminalSurface
             }
           >
-            <header className="task-header">
+            <header
+              className="task-header"
+              onKeyDown={(event) => {
+                if (
+                  event.key !== 'Escape' ||
+                  event.repeat ||
+                  event.defaultPrevented ||
+                  event.nativeEvent.isComposing ||
+                  event.metaKey ||
+                  event.ctrlKey ||
+                  event.altKey ||
+                  event.shiftKey ||
+                  selectedTerminalId ||
+                  !terminal.owner ||
+                  !terminalIsVisible(terminal)
+                )
+                  return
+                event.preventDefault()
+                event.stopPropagation()
+                const now = Date.now()
+                if (
+                  !terminal.shell.running ||
+                  (terminalEscapeArm?.id === terminal.id && now < terminalEscapeArm.deadline)
+                )
+                  hideDockedTerminal(terminal)
+                else setTerminalEscapeArm({ id: terminal.id, deadline: now + 3000 })
+              }}
+            >
               {terminal.owner && !terminal.detached ? (
                 <div className={styles.terminalTabs}>
                   {terminals
@@ -3278,11 +3328,11 @@ export default function Home() {
                     type="button"
                     aria-label="Close terminal"
                     className={
-                      terminalEscapeArmedId === terminal.id ? styles.terminalEscapeArmed : undefined
+                      terminalEscapeArm?.id === terminal.id ? styles.terminalEscapeArmed : undefined
                     }
                     onClick={() => requestCloseTerminal(terminal.id)}
                   >
-                    {terminalEscapeArmedId === terminal.id ? (
+                    {terminalEscapeArm?.id === terminal.id ? (
                       'Esc'
                     ) : (
                       <svg
@@ -3330,27 +3380,26 @@ export default function Home() {
                 terminalIsVisible(terminal),
               )}
               running={terminal.shell.running}
+              escapeDeadline={
+                terminalEscapeArm?.id === terminal.id ? terminalEscapeArm.deadline : 0
+              }
               focusRequest={terminalFocusRequest}
               onFocusChange={(focused) =>
                 setFocusedTerminalId((current) =>
                   focused ? terminal.id : current === terminal.id ? null : current,
                 )
               }
-              onEscape={(action) => {
+              onEscape={(action, deadline) => {
                 if (action === 'clear') {
-                  setTerminalEscapeArmedId((current) => (current === terminal.id ? null : current))
+                  setTerminalEscapeArm((current) =>
+                    current?.id === terminal.id && current.deadline === deadline ? null : current,
+                  )
                   return
                 }
                 if (selectedTerminalId || !terminal.owner || !terminalIsVisible(terminal)) return
-                if (action === 'arm') setTerminalEscapeArmedId(terminal.id)
-                else {
-                  setTerminalEscapeArmedId(null)
-                  setTerminalPanelVisible(false)
-                  setComposerFocus((current) => ({
-                    taskId: terminal.owner!,
-                    sequence: (current?.sequence ?? 0) + 1,
-                  }))
-                }
+                if (action === 'arm' && deadline !== undefined)
+                  setTerminalEscapeArm({ id: terminal.id, deadline })
+                else if (action === 'hide') hideDockedTerminal(terminal)
               }}
               onDisposed={(closed) => {
                 if (!terminalCloseIntents.current.delete(terminal.id)) return

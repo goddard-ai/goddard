@@ -18,6 +18,7 @@ export function TerminalView({
   active,
   docked,
   running,
+  escapeDeadline,
   focusRequest,
   onTitle,
   onShellEvent,
@@ -35,6 +36,7 @@ export function TerminalView({
   active: boolean
   docked: boolean
   running: boolean
+  escapeDeadline: number
   focusRequest: number
   onTitle: (title: string) => void
   onShellEvent: (event: Exclude<TerminalTitleEvent, { type: 'title' }>) => void
@@ -42,7 +44,7 @@ export function TerminalView({
   onError: (message: string) => void
   onShortcut: (shortcut: 'close' | 'cycle' | 'focus') => void
   onFocusChange: (focused: boolean) => void
-  onEscape: (action: 'arm' | 'clear' | 'hide') => void
+  onEscape: (action: 'arm' | 'clear' | 'hide', deadline?: number) => void
   onDisposed: (closed: boolean) => void
 }) {
   const [view, setView] = useState<WKWebView | null>(null)
@@ -74,9 +76,11 @@ export function TerminalView({
   useEffect(() => {
     if (!view || !rendererReady) return
     void view
-      .evaluateJavaScript(`window.terminalConfigureEscape?.(${docked && active}, ${running})`)
+      .evaluateJavaScript(
+        `window.terminalConfigureEscape?.(${docked && active}, ${running}, ${escapeDeadline})`,
+      )
       .catch(() => {})
-  }, [view, rendererReady, docked, active, running])
+  }, [view, rendererReady, docked, active, running, escapeDeadline])
 
   useEffect(() => {
     if (!view || !active) return
@@ -130,7 +134,7 @@ export function TerminalView({
           error: (message) => callbacks.current.onError(message),
           shortcut: (shortcut) => callbacks.current.onShortcut(shortcut),
           focus: (focused) => callbacks.current.onFocusChange(focused),
-          escape: (action) => callbacks.current.onEscape(action),
+          escape: (action, deadline) => callbacks.current.onEscape(action, deadline),
           reset: async () => {
             await webview.evaluateJavaScript('window.terminalReset?.()')
           },

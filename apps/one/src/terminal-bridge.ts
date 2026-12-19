@@ -44,7 +44,7 @@ export class TerminalBridge {
       error: (message: string) => void
       shortcut?: (shortcut: 'close' | 'cycle' | 'focus') => void
       focus?: (focused: boolean) => void
-      escape?: (action: 'arm' | 'clear' | 'hide') => void
+      escape?: (action: 'arm' | 'clear' | 'hide', deadline?: number) => void
       reset?: () => Promise<void>
       started?: () => void
     },
@@ -94,7 +94,15 @@ export class TerminalBridge {
       message.type === 'escape' &&
       (message.action === 'arm' || message.action === 'clear' || message.action === 'hide')
     ) {
-      this.events.escape?.(message.action)
+      if (
+        message.action !== 'hide' &&
+        (typeof message.deadline !== 'number' || !Number.isFinite(message.deadline))
+      )
+        return
+      this.events.escape?.(
+        message.action,
+        message.action !== 'hide' ? (message.deadline as number) : undefined,
+      )
       return
     }
     if (message.type === 'focus' && typeof message.focused === 'boolean') {

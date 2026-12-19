@@ -15,7 +15,7 @@ declare global {
     webkit: { messageHandlers: { terminal: { postMessage(value: unknown): void } } }
     terminalWrite?: (base64: string) => void
     terminalFocus?: () => void
-    terminalConfigureEscape?: (docked: boolean, running: boolean) => void
+    terminalConfigureEscape?: (docked: boolean, running: boolean, deadline: number) => void
     terminalReset?: () => void
     terminalWasm: string
     terminalFont?: { family: string | null; size: number }
@@ -27,13 +27,22 @@ declare global {
 const send = (value: unknown) => window.webkit.messageHandlers.terminal.postMessage(value)
 const escape = createTerminalEscape()
 let escapeTimer: ReturnType<typeof setTimeout> | undefined
-window.terminalConfigureEscape = (docked, running) => {
-  escape.configure(docked, running)
-  if (!docked || !running) {
-    if (escapeTimer !== undefined) clearTimeout(escapeTimer)
-    escapeTimer = undefined
-    send({ type: 'escape', action: 'clear' })
-  }
+function scheduleEscapeExpiry(deadline: number) {
+  if (escapeTimer !== undefined) clearTimeout(escapeTimer)
+  escapeTimer = undefined
+  if (!deadline) return
+  escapeTimer = setTimeout(
+    () => {
+      if (escape.expire(Date.now())) send({ type: 'escape', action: 'clear', deadline })
+      escapeTimer = undefined
+    },
+    Math.max(0, deadline - Date.now()),
+  )
+}
+window.terminalConfigureEscape = (docked, running, deadline) => {
+  escape.configure(docked, running, deadline)
+  scheduleEscapeExpiry(escape.deadline())
+  if (deadline && (!docked || !running)) send({ type: 'escape', action: 'clear', deadline })
 }
 const container = document.querySelector<HTMLElement>('#terminal')!
 document.addEventListener('focusin', () => send({ type: 'focus', focused: true }))
@@ -60,12 +69,9 @@ document.addEventListener(
         return
       }
       if (action === 'arm') {
-        send({ type: 'escape', action: 'arm' })
-        if (escapeTimer !== undefined) clearTimeout(escapeTimer)
-        escapeTimer = setTimeout(() => {
-          if (escape.expire(Date.now())) send({ type: 'escape', action: 'clear' })
-          escapeTimer = undefined
-        }, 3000)
+        const deadline = escape.deadline()
+        send({ type: 'escape', action: 'arm', deadline })
+        scheduleEscapeExpiry(deadline)
       }
     }
     const control = shellControlKey(event)

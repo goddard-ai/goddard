@@ -4,10 +4,11 @@ export function createTerminalEscape() {
   let running = false
   let armedUntil = 0
   return {
-    configure(nextDocked: boolean, nextRunning: boolean) {
+    configure(nextDocked: boolean, nextRunning: boolean, deadline?: number) {
       docked = nextDocked
       running = nextRunning
       if (!docked || !running) armedUntil = 0
+      else if (deadline !== undefined) armedUntil = deadline
     },
     press(now: number): 'ignore' | 'arm' | 'hide' {
       if (!docked) return 'ignore'
@@ -17,6 +18,9 @@ export function createTerminalEscape() {
       }
       armedUntil = now + 3000
       return 'arm'
+    },
+    deadline() {
+      return armedUntil
     },
     expire(now: number): boolean {
       if (!armedUntil || now < armedUntil) return false

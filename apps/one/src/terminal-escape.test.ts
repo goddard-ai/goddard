@@ -17,4 +17,7 @@ test('docked Escape hides idle shells and passes the first press to a running sh
   expect(escape.press(7002)).toBe('ignore')
   escape.configure(true, true)
   expect(escape.press(7003)).toBe('arm')
+  escape.configure(true, true, 9000)
+  expect(escape.deadline()).toBe(9000)
+  expect(escape.press(8999)).toBe('hide')
 })
