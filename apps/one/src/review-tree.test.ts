@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import {
   reconcileReviewDirectories,
   reviewDirectories,
+  reviewCursorIndex,
   reviewTreeRows,
   selectReviewFile,
 } from './review-tree'
@@ -50,4 +51,16 @@ test('refresh keeps existing collapses and expands new directories', () => {
       new Set(['src', 'src/app', 'src/new']),
     ),
   ]).toEqual(['src', 'src/new'])
+})
+
+test('cursor survives reordered diffs and falls back to the selected file or first visible row', () => {
+  const dirs = reviewDirectories(files)
+  const rows = reviewTreeRows(files, dirs, '')
+  const key = rows.find((row) => row.name === 'view.ts')!.key
+  const changed = reviewTreeRows(files.slice(1), dirs, '')
+  expect(changed[reviewCursorIndex(changed, key, 0)]?.name).toBe('view.ts')
+  const folded = reviewTreeRows(files, new Set(), '')
+  expect(reviewCursorIndex(folded, key, 0)).toBe(0)
+  expect(reviewCursorIndex(folded, key, 2)).toBe(0)
+  expect(reviewCursorIndex([], key, 2)).toBe(-1)
 })

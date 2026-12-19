@@ -7,6 +7,7 @@ import { GitFileDiff } from './git-file-diff'
 import {
   reconcileReviewDirectories,
   reviewDirectories,
+  reviewCursorIndex,
   reviewTreeRows,
   selectReviewFile,
   type ReviewTreeRow,
@@ -33,7 +34,10 @@ export function ReviewFiles({
   )
   const [filter, setFilter] = useState('')
   const list = useRef<VirtualListHandle>(null)
-  const pendingFocus = useRef<string | null>(null)
+  const clicking = useRef(false)
+  const tree = useRef<HTMLDivElement>(null)
+  const [cursor, setCursor] = useState<string | null>(null)
+  const [focused, setFocused] = useState(false)
   useEffect(() => {
     const previous = previousDirectories.current
     setExpanded((current) => reconcileReviewDirectories(previous, current, directories))
@@ -52,18 +56,23 @@ export function ReviewFiles({
       return next
     })
   }
+  const cursorIndex = useMemo(
+    () => reviewCursorIndex(rows, cursor, selectedIndex),
+    [rows, cursor, selectedIndex],
+  )
+  const current = rows[cursorIndex]
+  useEffect(() => {
+    setCursor(current?.key ?? null)
+  }, [current?.key])
   function focusRow(index: number) {
     const row = rows[index]
     if (!row) return
-    pendingFocus.current = row.key
+    setCursor(row.key)
     list.current?.scrollToIndex({ index, animated: false })
-    requestAnimationFrame(() => {
-      const element = document.getElementById(`review-tree-${row.key}`)
-      if (element && pendingFocus.current === row.key) {
-        element.focus()
-        pendingFocus.current = null
-      }
-    })
+  }
+  function activate(row: ReviewTreeRow) {
+    if (row.kind === 'directory') toggle(row.path)
+    else setSelected(files[row.index]!.label)
   }
   function handleKey(
     event: { key: string; preventDefault(): void; stopPropagation(): void },
@@ -71,7 +80,8 @@ export function ReviewFiles({
     index: number,
   ) {
     let target: number | undefined
-    if (event.key === 'ArrowUp') target = Math.max(0, index - 1)
+    if (event.key === 'Enter' || event.key === ' ') activate(row)
+    else if (event.key === 'ArrowUp') target = Math.max(0, index - 1)
     else if (event.key === 'ArrowDown') target = Math.min(rows.length - 1, index + 1)
     else if (event.key === 'Home') target = 0
     else if (event.key === 'End') target = rows.length - 1
@@ -116,7 +126,25 @@ export function ReviewFiles({
           value={filter}
           onValueChange={setFilter}
         />
-        <div className={styles.files} role="tree" aria-label="Changed files">
+        <div
+          className={styles.files}
+          role="tree"
+          aria-label="Changed files"
+          ref={tree}
+          tabIndex={0}
+          aria-activedescendant={
+            current ? `review-tree-${encodeURIComponent(current.key)}` : undefined
+          }
+          onFocus={(event) => {
+            if (event.target !== event.currentTarget) return
+            setFocused(true)
+            if (!clicking.current) focusRow(cursorIndex)
+          }}
+          onBlur={() => setFocused(false)}
+          onKeyDown={(event) => {
+            if (current) handleKey(event, current, cursorIndex)
+          }}
+        >
           <VirtualList
             ref={list}
             items={rows}
@@ -125,13 +153,9 @@ export function ReviewFiles({
             style={styles.virtualList}
             renderItem={(row, index) => (
               <ReviewTreeButton
-                id={`review-tree-${row.key}`}
-                ref={(element) => {
-                  if (element && pendingFocus.current === row.key) {
-                    element.focus()
-                    pendingFocus.current = null
-                  }
-                }}
+                id={`review-tree-${encodeURIComponent(row.key)}`}
+                tabIndex={-1}
+                data-cursor={focused && index === cursorIndex ? 'true' : undefined}
                 type="button"
                 role="treeitem"
                 aria-level={row.depth + 1}
@@ -145,10 +169,14 @@ export function ReviewFiles({
                     : undefined
                 }
                 style={{ paddingLeft: `${8 + row.depth * 14}px` }}
-                onKeyDown={(event) => handleKey(event, row, index)}
-                onClick={() =>
-                  row.kind === 'directory' ? toggle(row.path) : setSelected(files[row.index]!.label)
-                }
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => {
+                  clicking.current = true
+                  tree.current?.focus()
+                  clicking.current = false
+                  setCursor(row.key)
+                  activate(row)
+                }}
               >
                 {row.kind === 'directory' ? (
                   <svg

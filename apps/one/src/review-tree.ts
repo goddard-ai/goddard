@@ -35,6 +35,7 @@ export function reviewTreeRows(
     return left < right ? -1 : left > right ? 1 : 0
   })
   const rows: ReviewTreeRow[] = []
+  const occurrences = new Map<string, number>()
   const seen = new Set<string>()
   for (const { file, index } of indexes) {
     const parts = file.label.split('/')
@@ -58,14 +59,17 @@ export function reviewTreeRows(
         break
       }
     }
-    if (visible)
+    if (visible) {
+      const occurrence = occurrences.get(file.label) ?? 0
+      occurrences.set(file.label, occurrence + 1)
       rows.push({
         kind: 'file',
-        key: `file:${index}:${file.label}`,
+        key: `file:${occurrence}:${file.label}`,
         index,
         name: parts.at(-1) ?? file.label,
         depth: parts.length - 1,
       })
+    }
   }
   return rows
 }
@@ -76,4 +80,15 @@ export function reconcileReviewDirectories(
   next: ReadonlySet<string>,
 ): Set<string> {
   return new Set([...next].filter((path) => expanded.has(path) || !previous.has(path)))
+}
+
+export function reviewCursorIndex(
+  rows: readonly ReviewTreeRow[],
+  cursor: string | null,
+  selected: number,
+) {
+  const previous = rows.findIndex((row) => row.key === cursor)
+  if (previous >= 0) return previous
+  const file = rows.findIndex((row) => row.kind === 'file' && row.index === selected)
+  return file >= 0 ? file : rows.length ? 0 : -1
 }

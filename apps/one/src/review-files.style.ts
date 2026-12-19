@@ -28,6 +28,7 @@ export default {
     color: 'var(--text-secondary)',
     textAlign: 'left',
     _hover: { background: 'var(--selected)' },
+    '&[data-cursor=true]': { outline: '2px solid var(--accent)', outlineOffset: '-2px' },
     _focusVisible: { outline: '2px solid var(--accent)' },
     '&[aria-selected=true]': { background: 'var(--selected)' },
   }),
