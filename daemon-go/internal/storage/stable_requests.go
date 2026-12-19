@@ -26,6 +26,39 @@ type StablePendingRequests struct {
 	Openings   map[string]json.RawMessage
 }
 
+// The host attributes request openings in the envelope, not the event body.
+// An absent attribution remains visible: the host deliberately does not guess
+// when it cannot identify a single owning turn.
+func ignoredStableRequest(opening json.RawMessage, ignored map[string]bool) (bool, error) {
+	if len(ignored) == 0 {
+		return false, nil
+	}
+	env, err := strictFields(opening, "turnId", "event")
+	if err != nil {
+		return false, err
+	}
+	event, err := strictFields(env["event"], "kind")
+	if err != nil {
+		return false, err
+	}
+	if jsonString(event["kind"]) != "requestOpened" {
+		return false, nil
+	}
+	value := bytes.TrimSpace(env["turnId"])
+	if len(value) == 0 || bytes.Equal(value, []byte("null")) {
+		return false, nil
+	}
+	var turn string
+	if json.Unmarshal(value, &turn) != nil {
+		return false, errors.New("invalid runtime request turn")
+	}
+	turn, err = wireuuid.Normalize(turn)
+	if err != nil {
+		return false, errors.New("invalid runtime request turn")
+	}
+	return ignored[turn], nil
+}
+
 // ReconcileStablePendingRequests fetches original openings, never answers them.
 // The caller must use a validated inventory from the same epoch and retain its
 // attachment gate while consuming the result. This does not publish UI events.

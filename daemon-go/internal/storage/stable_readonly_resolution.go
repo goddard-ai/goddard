@@ -86,6 +86,13 @@ func (a *ManagedStableAttachment) resolveReadonlyApprovals(ctx context.Context, 
 	candidates := make(map[string]readonlyOpening)
 	var order []string
 	for _, raw := range openings {
+		ignored, err := ignoredStableRequest(raw, a.localHoldTurns)
+		if err != nil {
+			return nil, err
+		}
+		if ignored {
+			continue
+		}
 		id, resolution, ok := stableReadonlyResolution(provider, raw)
 		if !ok {
 			continue

@@ -159,6 +159,33 @@ func TestStableProviderFailureAndExit(t *testing.T) {
 	}
 }
 
+func TestStableRequestAttributionDuringHeldSuccessor(t *testing.T) {
+	const oldTurn = "00000000-0000-4000-8000-000000000010"
+	const newTurn = "00000000-0000-4000-8000-000000000011"
+	session := map[string]json.RawMessage{
+		"turns":    json.RawMessage(`[{"id":"` + newTurn + `","turn_count":1,"status":"running","started_at":1}]`),
+		"messages": json.RawMessage(`[]`), "transcript_blocks": json.RawMessage(`[]`),
+	}
+	for _, tc := range []struct {
+		name, attribution, wantStatus string
+		wantEvents                    int
+	}{
+		{"old turn", `"turnId":"` + oldTurn + `",`, "working", 0},
+		{"new turn", `"turnId":"` + newTurn + `",`, "waiting", 1},
+		{"unattributed", ``, "waiting", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opening := json.RawMessage(`{` + tc.attribution + `"event":{"kind":"requestOpened","requestId":"r","class":"approval","subject":{"title":"Continue?"}}}`)
+			state := StableProjectionState{IgnoredRuntimeTurns: map[string]bool{oldTurn: true}}
+			var emitted []StableDriverEvent
+			columns, _, err := projectStablePage(SessionColumns{Provider: "devin", Status: "working"}, session, []json.RawMessage{opening}, 5, 5000, func() (string, error) { return "00000000-0000-4000-8000-000000000012", nil }, &state, &emitted, nil)
+			if err != nil || columns.Status != tc.wantStatus || len(emitted) != tc.wantEvents {
+				t.Fatalf("status=%s events=%+v err=%v", columns.Status, emitted, err)
+			}
+		})
+	}
+}
+
 func TestStableSettlementSnapshotsCaptureEachEventBoundary(t *testing.T) {
 	turn := "00000000-0000-4000-8000-000000000001"
 	session := map[string]json.RawMessage{

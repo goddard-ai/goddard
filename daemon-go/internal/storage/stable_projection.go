@@ -306,6 +306,15 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 			}
 			emit("configActivated", map[string]any{"generation": *generation, "revision": *revision, "boundary": boundary, "provider": provider, "model": model, "reasoningEffort": effort}, true)
 		case "requestOpened":
+			if projection != nil {
+				ignored, err := ignoredStableRequest(raw, projection.IgnoredRuntimeTurns)
+				if err != nil {
+					return columns, nil, err
+				}
+				if ignored {
+					continue
+				}
+			}
 			var seq uint64
 			if len(fields["sequence"]) > 0 && json.Unmarshal(fields["sequence"], &seq) != nil {
 				return columns, nil, errors.New("invalid runtime request sequence")

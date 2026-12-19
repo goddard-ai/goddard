@@ -40,6 +40,14 @@ func (a *ManagedStableAttachment) TakeRestoredRequests(ctx context.Context, nowS
 	filtered := make([]StableRequestEvent, 0, len(events))
 	var projectedOpenings []json.RawMessage
 	for i, event := range events {
+		ignored, err := ignoredStableRequest(openings[i], a.localHoldTurns)
+		if err != nil {
+			a.attachment.stopped = true
+			return nil, err
+		}
+		if ignored {
+			continue
+		}
 		var envelope struct {
 			Event struct {
 				RequestID string `json:"requestId"`
@@ -186,6 +194,13 @@ func (a *ManagedStableAttachment) ResolvePendingRequest(ctx context.Context, req
 	opening, ok := pending.Openings[requestID]
 	if !ok {
 		return errors.New("runtime request is no longer pending")
+	}
+	ignored, err := ignoredStableRequest(opening, a.localHoldTurns)
+	if err != nil {
+		return err
+	}
+	if ignored {
+		return errors.New("runtime request belongs to a cancelled predecessor turn")
 	}
 	presentation, err := ProjectStableRequest(provider, opening)
 	if err != nil {

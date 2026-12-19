@@ -253,7 +253,7 @@ func TestStoppedRecoveryRequiresTerminatedInventory(t *testing.T) {
 }
 
 func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
-	for _, mode := range []string{"saved", "product", "stop_after_restart", "stop_write_failure", "receipt_write_failure", "settled_before_restart", "legacy_stopped", "legacy_untracked", "legacy_receipt_failure", "stale_epoch", "provider_terminated"} {
+	for _, mode := range []string{"saved", "product", "stop_after_restart", "stop_write_failure", "receipt_write_failure", "settled_before_restart", "old_request", "legacy_stopped", "legacy_untracked", "legacy_receipt_failure", "stale_epoch", "provider_terminated"} {
 		t.Run(mode, func(t *testing.T) { testStableAttachmentInventoryAgainstRustFixture(t, mode) })
 	}
 }
@@ -872,6 +872,74 @@ func testStableAttachmentInventoryAgainstRustFixture(t *testing.T, mode string) 
 	}
 	if err != nil || !strings.Contains(string(held.Disposition), wantHold) {
 		t.Fatalf("held submit: %s %v", held.Disposition, err)
+	}
+	if mode == "old_request" {
+		inject(`{"sessionId":"` + runtimeSession + `","event":{"kind":"requestOpened","requestId":"old-read","class":"approval","subject":{"toolCall":{"toolCallId":"old-tool","title":"Read task","kind":"execute","rawInput":{"command":"goddard-agent read task"}},"options":[{"optionId":"once","name":"Allow","kind":"allow_once"}]},"deadlineMs":null}}`)
+		ref := runtimeipc.SessionRef{SessionID: runtimeSession, Generation: 1}
+		check, err := owner.OpenStream(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer check.Close()
+		var openingSequence uint64
+		for {
+			pending, err := check.PendingRequest(ctx, owner.Grant().Epoch, ref, "old-read")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if pending != nil {
+				if !strings.Contains(string(pending.Opened), `"turnId":"`+hostTurn+`"`) {
+					t.Fatalf("host did not attribute request to old turn: %s", pending.Opened)
+				}
+				var opening struct {
+					Sequence uint64 `json:"sequence"`
+				}
+				if err := json.Unmarshal(pending.Opened, &opening); err != nil || opening.Sequence == 0 {
+					t.Fatalf("invalid opening sequence: %s %v", pending.Opened, err)
+				}
+				openingSequence = opening.Sequence
+				break
+			}
+			if ctx.Err() != nil {
+				t.Fatal("host did not record old request")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		var emitted []StableDriverEvent
+		page, err := second.PollAndNotify(ctx, 100, 2, 2000, func() (string, error) { return "20000000-0000-4000-8000-000000000080", nil }, func(events []StableDriverEvent) { emitted = append(emitted, events...) }, nil)
+		if err != nil || page.AckErr != nil || page.Sequence < openingSequence {
+			t.Fatalf("old request was not checkpointed: %+v %v", page, err)
+		}
+		for _, event := range emitted {
+			if event.Kind == "permission" || event.Kind == "userInputRequested" {
+				t.Fatalf("old request reached successor: %+v", event)
+			}
+		}
+		if err = second.ResolvePendingRequest(ctx, "old-read", "20000000-0000-4000-8000-000000000081", "respond", "once", nil); err == nil || !strings.Contains(err.Error(), "cancelled predecessor") {
+			t.Fatalf("old request was answerable: %v", err)
+		}
+		if err = second.Close(); err != nil {
+			t.Fatal(err)
+		}
+		second, err = manager.Reattach(ctx, columns.ID, root, identity.Controller, runtimeipc.CurrentHello())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(second.attachment.restoredOpenings) != 1 {
+			t.Fatalf("old request did not require restoration: %d", len(second.attachment.restoredOpenings))
+		}
+		restored, err := second.TakeRestoredRequests(ctx, 2, 2000, func() (string, error) { return "20000000-0000-4000-8000-000000000082", nil })
+		if err != nil || len(restored) != 0 {
+			t.Fatalf("old request restored for successor: %+v %v", restored, err)
+		}
+		if err = second.ResolvePendingRequest(ctx, "old-read", "20000000-0000-4000-8000-000000000083", "respond", "once", nil); err == nil || !strings.Contains(err.Error(), "cancelled predecessor") {
+			t.Fatalf("old request became answerable after restart: %v", err)
+		}
+		pending, err := check.PendingRequest(ctx, owner.Grant().Epoch, ref, "old-read")
+		if err != nil || pending == nil || !strings.Contains(string(pending.Answer), `"state":"pending"`) {
+			t.Fatalf("old request was automatically answered: %+v %v", pending, err)
+		}
+		return
 	}
 	if mode == "stale_epoch" {
 		replacement := &runtimeipc.ControllerRegistry{}
