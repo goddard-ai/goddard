@@ -1,3 +1,5 @@
+import { GitPanelToggle } from './git-panel-toggle'
+import { useRemoteGit } from './remote-git-panel'
 import type { AgentSession, PendingPermission, PendingUserInput, QueuedMessage } from '@waku/client'
 import { subscribe, useSnapshot } from 'onyxia/valtio'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
@@ -30,15 +32,28 @@ export function useRemoteSelection(workspace: RemoteWorkspace | null) {
 
 export function RemoteTranscript({
   workspace,
+  gitOpen,
+  toggleGit,
+  focusComposer,
   findOpen,
   closeFind,
 }: {
   workspace: RemoteWorkspace
+  gitOpen: boolean
+  toggleGit: () => void
+  focusComposer: React.RefObject<(() => void) | null>
   findOpen: boolean
   closeFind: () => void
 }) {
   const body = useRef<HTMLDivElement>(null)
   const [focus, setFocus] = useState<number>()
+  const git = useRemoteGit(workspace)
+  useEffect(() => {
+    focusComposer.current = () => setFocus((n) => (n ?? 0) + 1)
+    return () => {
+      focusComposer.current = null
+    }
+  }, [focusComposer])
   const [annotationError, setAnnotationError] = useState<string | null>(null)
   const { selection, forks } = workspace.catalogs
   const forkState = useSnapshot(forks.state)
@@ -149,6 +164,7 @@ export function RemoteTranscript({
     <>
       <header className="task-header">
         {title && title !== 'New task' ? title : task.auto_title?.trim() || 'New Task'}
+        {git && <GitPanelToggle open={gitOpen} toggle={toggleGit} />}
         {searching && (
           <button
             type="button"
