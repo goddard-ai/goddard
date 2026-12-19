@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 
@@ -19,10 +20,39 @@ type providerStopFixture struct {
 	after                       func()
 	before                      func(string)
 	pendingBefore, pendingAfter bool
+	held                        uint64
 }
 
-func (f *providerStopFixture) Reconcile(context.Context, uint64) (json.RawMessage, error) {
-	return nil, nil
+func (f *providerStopFixture) Reconcile(_ context.Context, epoch uint64) (json.RawMessage, error) {
+	return json.RawMessage(fmt.Sprintf(`{"runtimeInstance":"00000000-0000-4000-8000-000000000003","epoch":%d,"sessions":[{"session":{"sessionId":"00000000-0000-4000-8000-000000000002","generation":1},"status":{"state":"live"},"heldCommands":%d}]}`, epoch, f.held)), nil
+}
+
+func TestStopProviderRejectsUntrackedHostQueue(t *testing.T) {
+	ctx := context.Background()
+	db, conn := sqliteConn(t, filepath.Join(t.TempDir(), "app.db"))
+	if _, err := ApplyMigrations(ctx, conn, repositoryMigrations(t)); err != nil {
+		t.Fatal(err)
+	}
+	row := StableLink{SessionID: "00000000-0000-4000-8000-000000000001", RuntimeSessionID: "00000000-0000-4000-8000-000000000002", RuntimeInstance: "00000000-0000-4000-8000-000000000003", Namespace: "test", Generation: 1, Status: "live"}
+	if err := SaveStableLink(ctx, conn, row); err != nil {
+		t.Fatal(err)
+	}
+	fixture := &providerStopFixture{held: 1, disposition: `{"state":"terminal","outcome":{"kind":"completed"}}`}
+	live := NewLiveSessions(db)
+	manager := NewStableRuntimeManager(live, nil)
+	attachment := &StableAttachment{live: live, row: row, host: fixture}
+	owner := &ManagedStableAttachment{manager: manager, taskID: row.SessionID, attachment: attachment, owner: fixture}
+	manager.attachments[row.SessionID] = owner
+	if _, err := owner.StopProviderSessionForSwitch(ctx, "00000000-0000-4000-8000-000000000004"); err == nil {
+		t.Fatal("untracked host work was retired")
+	}
+	if fixture.calls != 0 {
+		t.Fatal("untracked host work reached stopSession")
+	}
+	stored, err := LoadStableLink(ctx, conn, row.SessionID)
+	if err != nil || stored == nil || *stored != row {
+		t.Fatalf("runtime link changed: %+v %v", stored, err)
+	}
 }
 func (f *providerStopFixture) Acknowledge(context.Context, uint64, runtimeipc.EventCursor) error {
 	return nil

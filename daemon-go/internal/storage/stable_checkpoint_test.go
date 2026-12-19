@@ -299,3 +299,65 @@ func TestStableRetiredProofBeforeSwitch(t *testing.T) {
 		t.Fatalf("matching retired checkpoint: %v", err)
 	}
 }
+
+func TestRetireStoppedHostHoldIsAtomic(t *testing.T) {
+	ctx := context.Background()
+	_, conn := sqliteConn(t, filepath.Join(t.TempDir(), "app.db"))
+	if _, err := ApplyMigrations(ctx, conn, repositoryMigrations(t)); err != nil {
+		t.Fatal(err)
+	}
+	row := StableLink{SessionID: "00000000-0000-4000-8000-000000000001", RuntimeSessionID: "00000000-0000-4000-8000-000000000002", RuntimeInstance: "00000000-0000-4000-8000-000000000003", Namespace: "test", Generation: 1, Status: "live"}
+	if err := SaveStableLink(ctx, conn, row); err != nil {
+		t.Fatal(err)
+	}
+	submission := StableSubmission{MessageID: "00000000-0000-4000-8000-000000000005", SubmitCommandID: "00000000-0000-4000-8000-000000000006", PermitCommandID: "00000000-0000-4000-8000-000000000007"}
+	if err := insertStableSubmissionIntent(ctx, conn, row, submission); err != nil {
+		t.Fatal(err)
+	}
+	receipt := runtimeipc.CommandReceipt{CommandID: submission.SubmitCommandID, Disposition: json.RawMessage(`{"state":"terminal","outcome":{"kind":"refused"}}`)}
+	if err := recordStableSubmissionReceipt(ctx, conn, row.SessionID, submission.SubmitCommandID, receipt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, stableStoppedHostHoldSchema); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, `INSERT INTO go_stable_stopped_host_holds VALUES(?,?,?,?,?)`, submission.SubmitCommandID, row.SessionID, row.RuntimeInstance, row.RuntimeSessionID, row.Generation); err != nil {
+		t.Fatal(err)
+	}
+	const stop = "00000000-0000-4000-8000-000000000008"
+	if err := insertSwitchStop(ctx, conn, row, stop); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, `CREATE TRIGGER reject_hold_clear BEFORE DELETE ON go_stable_stopped_host_holds BEGIN SELECT RAISE(ABORT,'injected'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := retireStableCheckpoint(ctx, conn, row, stop); err == nil {
+		t.Fatal("retirement survived failed hold-fence removal")
+	}
+	link, err := LoadStableLink(ctx, conn, row.SessionID)
+	if err != nil || link == nil || *link != row {
+		t.Fatalf("failed retirement changed runtime link: %+v %v", link, err)
+	}
+	if err := ensureNoPendingSwitchStop(ctx, conn, row.SessionID); err == nil {
+		t.Fatal("failed retirement lost stop intent")
+	}
+	if held, err := hasStoppedHostHolds(ctx, conn, row.SessionID); err != nil || !held {
+		t.Fatalf("failed retirement lost hold fence: %v %v", held, err)
+	}
+	if _, err := conn.ExecContext(ctx, `DROP TRIGGER reject_hold_clear`); err != nil {
+		t.Fatal(err)
+	}
+	if err := retireStableCheckpoint(ctx, conn, row, stop); err != nil {
+		t.Fatal(err)
+	}
+	if link, err := LoadStableLink(ctx, conn, row.SessionID); err != nil || link != nil {
+		t.Fatalf("successful retirement retained link: %+v %v", link, err)
+	}
+	if held, err := hasStoppedHostHolds(ctx, conn, row.SessionID); err != nil || held {
+		t.Fatalf("successful retirement retained fence: %v %v", held, err)
+	}
+	intent, err := LoadStableSubmissionIntent(ctx, conn, row.SessionID, submission.SubmitCommandID)
+	if err != nil || intent == nil || intent.Receipt == nil || string(intent.Receipt.Disposition) != string(receipt.Disposition) {
+		t.Fatalf("retirement changed original receipt: %+v %v", intent, err)
+	}
+}

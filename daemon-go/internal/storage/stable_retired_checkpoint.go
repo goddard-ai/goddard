@@ -18,6 +18,9 @@ func retireStableCheckpoint(ctx context.Context, conn *sql.Conn, row StableLink,
 		return err
 	}
 	defer conn.ExecContext(context.Background(), "ROLLBACK")
+	if err := ensureSwitchCanRetireIntents(ctx, conn, row.SessionID, &row); err != nil {
+		return err
+	}
 	if _, err := conn.ExecContext(ctx, stableRetiredCheckpointSchema); err != nil {
 		return err
 	}
@@ -47,6 +50,9 @@ func retireStableCheckpoint(ctx context.Context, conn *sql.Conn, row StableLink,
 		return ErrSessionWriteConflict
 	}
 	if err = deleteSwitchStop(ctx, conn, row, command); err != nil {
+		return err
+	}
+	if err = clearStoppedHostHoldsAfterRetirement(ctx, conn, row); err != nil {
 		return err
 	}
 	_, err = conn.ExecContext(ctx, "COMMIT")

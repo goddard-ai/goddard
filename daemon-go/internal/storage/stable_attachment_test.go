@@ -253,7 +253,7 @@ func TestStoppedRecoveryRequiresTerminatedInventory(t *testing.T) {
 }
 
 func TestStableAttachmentInventoryAgainstRustFixture(t *testing.T) {
-	for _, mode := range []string{"saved", "product", "stop_after_restart", "stop_write_failure", "receipt_write_failure", "settled_before_restart", "legacy_stopped", "stale_epoch", "provider_terminated"} {
+	for _, mode := range []string{"saved", "product", "stop_after_restart", "stop_write_failure", "receipt_write_failure", "settled_before_restart", "legacy_stopped", "legacy_untracked", "legacy_receipt_failure", "stale_epoch", "provider_terminated"} {
 		t.Run(mode, func(t *testing.T) { testStableAttachmentInventoryAgainstRustFixture(t, mode) })
 	}
 }
@@ -841,7 +841,7 @@ func testStableAttachmentInventoryAgainstRustFixture(t *testing.T, mode string) 
 	}
 	heldSubmission := StableSubmission{MessageID: "10000000-0000-4000-8000-000000000034", ProductTurnID: "10000000-0000-4000-8000-000000000015", DeliveryID: "10000000-0000-4000-8000-000000000029", RuntimeTurnID: "10000000-0000-4000-8000-000000000030", PermitCommandID: "10000000-0000-4000-8000-000000000036", SubmitCommandID: heldCommand, Input: "held"}
 	var held runtimeipc.CommandReceipt
-	if mode == "legacy_stopped" {
+	if mode == "legacy_stopped" || mode == "legacy_untracked" || mode == "legacy_receipt_failure" {
 		heldSubmission.MessageID = "20000000-0000-4000-8000-000000000051"
 		heldSubmission.ProductTurnID = "20000000-0000-4000-8000-000000000052"
 		if err := live.RecordPromptSubmitted(ctx, columns.ID, SubmittedPrompt{Message: "held", MessageID: heldSubmission.MessageID, TurnID: heldSubmission.ProductTurnID}, 2, 2000); err != nil {
@@ -867,7 +867,7 @@ func testStableAttachmentInventoryAgainstRustFixture(t *testing.T, mode string) 
 		held, err = second.SubmitPromptAndNotify(ctx, prompt, heldSubmission, "ask", 2, 2000, func() {})
 	}
 	wantHold := `"state":"locallyHeld"`
-	if mode == "legacy_stopped" {
+	if mode == "legacy_stopped" || mode == "legacy_untracked" || mode == "legacy_receipt_failure" {
 		wantHold = `"state":"dispatchPending"`
 	}
 	if err != nil || !strings.Contains(string(held.Disposition), wantHold) {
@@ -972,7 +972,15 @@ func testStableAttachmentInventoryAgainstRustFixture(t *testing.T, mode string) 
 		}
 		return
 	}
-	if mode == "legacy_stopped" {
+	if mode == "legacy_stopped" || mode == "legacy_untracked" || mode == "legacy_receipt_failure" {
+		const unknownCommand = "20000000-0000-4000-8000-000000000070"
+		if mode == "legacy_untracked" {
+			ref := &runtimeipc.SessionRef{SessionID: runtimeSession, Generation: 1}
+			unknown, err := owner.Execute(ctx, unknownCommand, ref, json.RawMessage(`{"op":"submit","deliveryId":"20000000-0000-4000-8000-000000000071","turnId":"20000000-0000-4000-8000-000000000072","input":"unknown"}`))
+			if err != nil || !strings.Contains(string(unknown.Disposition), `"state":"dispatchPending"`) {
+				t.Fatalf("untracked host delivery: %s %v", unknown.Disposition, err)
+			}
+		}
 		if err := second.Close(); err != nil {
 			t.Fatal(err)
 		}
@@ -997,11 +1005,14 @@ func testStableAttachmentInventoryAgainstRustFixture(t *testing.T, mode string) 
 		}
 		inject(`{"sessionId":"` + runtimeSession + `","event":{"kind":"turnCancelled","turnId":"` + hostTurn + `"}}`)
 		for {
-			_, err := second.Poll(ctx, 100, 2, 2000, func() (string, error) { return "10000000-0000-4000-8000-000000000031", nil })
-			if err != nil {
-				if !strings.Contains(err.Error(), "stopped host-held submission requires reconciliation") {
-					t.Fatal(err)
-				}
+			page, err := second.Poll(ctx, 100, 2, 2000, func() (string, error) { return "10000000-0000-4000-8000-000000000031", nil })
+			if err != nil || page.AckErr != nil {
+				t.Fatalf("legacy held replay: %+v %v", page, err)
+			}
+			second.attachment.mu.Lock()
+			settled := len(second.attachment.gate.inherited) == 0 && len(second.attachment.gate.cancelling) == 0
+			second.attachment.mu.Unlock()
+			if settled {
 				break
 			}
 			if ctx.Err() != nil {
@@ -1016,6 +1027,76 @@ func testStableAttachmentInventoryAgainstRustFixture(t *testing.T, mode string) 
 		_ = check.Close()
 		if err != nil || receipt == nil || !strings.Contains(string(receipt.Disposition), `"state":"dispatchPending"`) {
 			t.Fatalf("legacy stopped delivery was released: %+v %v", receipt, err)
+		}
+		if mode == "legacy_receipt_failure" {
+			if _, err := conn.ExecContext(ctx, `CREATE TRIGGER fail_legacy_receipt BEFORE UPDATE ON go_stable_submission_intents WHEN json_extract(NEW.receipt_json,'$.disposition.outcome.kind')='refused' BEGIN SELECT RAISE(ABORT,'injected receipt failure'); END`); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_, err = second.StopProviderSessionForSwitch(ctx, "20000000-0000-4000-8000-000000000060")
+		if mode == "legacy_untracked" {
+			if err == nil || !strings.Contains(err.Error(), "untracked or unstopped") {
+				t.Fatalf("untracked host work did not block retirement: %v", err)
+			}
+			check, err := owner.OpenStream(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			unknown, err := check.Command(ctx, unknownCommand)
+			_ = check.Close()
+			if err != nil || unknown == nil || !strings.Contains(string(unknown.Disposition), `"state":"dispatchPending"`) {
+				t.Fatalf("untracked work was altered: %+v %v", unknown, err)
+			}
+			return
+		}
+		if mode == "legacy_receipt_failure" {
+			if err == nil || !strings.Contains(err.Error(), "injected receipt failure") {
+				t.Fatalf("receipt write failure not reported: %v", err)
+			}
+			blocked, e := hasStoppedHostHolds(ctx, conn, columns.ID)
+			if e != nil || !blocked {
+				t.Fatalf("failed receipt cleared stopped fence: %v %v", blocked, e)
+			}
+			if _, e = conn.ExecContext(ctx, `DROP TRIGGER fail_legacy_receipt`); e != nil {
+				t.Fatal(e)
+			}
+			if e = second.Close(); e != nil {
+				t.Fatal(e)
+			}
+			second, e = manager.Reattach(ctx, columns.ID, root, identity.Controller, runtimeipc.CurrentHello())
+			if e != nil || !second.SwitchRecoveryPending() {
+				t.Fatalf("reattach confirmed stop: %v", e)
+			}
+			err = second.ReplayStoppedProviderSwitch(ctx, 2, 2000, func() (string, error) { return "20000000-0000-4000-8000-000000000061", nil }, func([]StableDriverEvent) {})
+			if errors.Is(err, ErrSwitchReplayChanged) {
+				err = nil
+			}
+		}
+		if errors.Is(err, ErrSwitchReplayPending) {
+			err = second.ReplayStoppedProviderSwitch(ctx, 2, 2000, func() (string, error) { return "20000000-0000-4000-8000-000000000061", nil }, func([]StableDriverEvent) {})
+			if errors.Is(err, ErrSwitchReplayChanged) {
+				err = nil
+			}
+		}
+		if err != nil {
+			t.Fatalf("explicit provider retirement: %v", err)
+		}
+		check, err = owner.OpenStream(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		receipt, err = check.Command(ctx, heldCommand)
+		_ = check.Close()
+		if err != nil || receipt == nil || !strings.Contains(string(receipt.Disposition), `"kind":"refused"`) {
+			t.Fatalf("stopped delivery not refused by host: %+v %v", receipt, err)
+		}
+		retired, err := LoadStableLink(ctx, conn, columns.ID)
+		if err != nil || retired != nil {
+			t.Fatalf("runtime link not retired: %+v %v", retired, err)
+		}
+		blocked, err := hasStoppedHostHolds(ctx, conn, columns.ID)
+		if err != nil || blocked {
+			t.Fatalf("retired stopped-hold fence remains: %v %v", blocked, err)
 		}
 		return
 	}

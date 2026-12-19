@@ -20,7 +20,9 @@ func (h *lateSwitchHost) Execute(_ context.Context, id string, _ *runtimeipc.Ses
 	h.stopped = true
 	return runtimeipc.CommandReceipt{CommandID: id, Disposition: json.RawMessage(`{"state":"terminal","outcome":{"kind":"completed"}}`)}, nil
 }
-func (h *lateSwitchHost) Reconcile(context.Context, uint64) (json.RawMessage, error) { return nil, nil }
+func (h *lateSwitchHost) Reconcile(ctx context.Context, epoch uint64) (json.RawMessage, error) {
+	return (&replayHost{}).Reconcile(ctx, epoch)
+}
 func (h *lateSwitchHost) Acknowledge(_ context.Context, _ uint64, cursor runtimeipc.EventCursor) error {
 	if h.failAck {
 		return errors.New("ack failed")

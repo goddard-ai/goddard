@@ -62,6 +62,7 @@ type ManagedStableAttachment struct {
 	freshAdmission           bool
 	localHold                bool // guarded by the managed task gate
 	localHoldTurns           map[string]bool
+	hostHoldReported         bool
 }
 
 // RuntimeManager returns the immutable manager that owns this attachment.
@@ -390,11 +391,23 @@ func (a *ManagedStableAttachment) PollAndNotify(ctx context.Context, waitMS, now
 		return result, err
 	}
 	if result.caughtUp {
+		blocked := false
 		if err = a.releaseHeld(ctx, newID); err != nil {
-			return result, err
+			if errors.Is(err, ErrHostHeldReconciliation) {
+				if notify != nil && !a.hostHoldReported {
+					payload, _ := json.Marshal("A queued provider submission needs reconciliation before this task can continue.")
+					notify([]StableDriverEvent{{Kind: "error", Payload: payload, Replayable: true}})
+					a.hostHoldReported = true
+				}
+				blocked = true
+			} else {
+				return result, err
+			}
 		}
-		if err = a.resumeLocalHold(ctx); err != nil {
-			return result, err
+		if !blocked {
+			if err = a.resumeLocalHold(ctx); err != nil {
+				return result, err
+			}
 		}
 	}
 	if result.Committed {
@@ -585,12 +598,10 @@ func (a *ManagedStableAttachment) releaseHeld(ctx context.Context, newID func() 
 		return errors.New("stable runtime attachment owner changed")
 	}
 	if stoppedHostHold {
-		attachment.stopped = true
-		return errors.New("stopped host-held submission requires reconciliation")
+		return ErrHostHeldReconciliation
 	}
 	if legacyHostHold {
-		attachment.stopped = true
-		return errors.New("legacy host-held submission requires reconciliation")
+		return ErrHostHeldReconciliation
 	}
 	if attachment.host != nil {
 		inventory, err := attachment.host.Reconcile(ctx, attachment.epoch)
@@ -604,8 +615,7 @@ func (a *ManagedStableAttachment) releaseHeld(ctx context.Context, newID func() 
 			return err
 		}
 		if count != 0 {
-			attachment.stopped = true
-			return errors.New("untracked host-held submission requires reconciliation")
+			return ErrHostHeldReconciliation
 		}
 	}
 	session := &runtimeipc.SessionRef{SessionID: attachment.row.RuntimeSessionID, Generation: attachment.row.Generation}

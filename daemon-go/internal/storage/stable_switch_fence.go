@@ -11,6 +11,12 @@ import (
 // The Rust rollback fence needs an owner-specific durable cursor to prove that
 // terminal delivery events were applied. Never rewrite the original receipts.
 func ensureSwitchCanRetireIntents(ctx context.Context, conn *sql.Conn, task string, current *StableLink) error {
+	return ensureSwitchCanStopIntents(ctx, conn, task, current, nil)
+}
+
+// The only pre-termination exception is an individually verified, stopped
+// host-held command; retirement still requires its eventual terminal receipt.
+func ensureSwitchCanStopIntents(ctx context.Context, conn *sql.Conn, task string, current *StableLink, stopped map[string]bool) error {
 	unsettled := errors.New("runtime work requires reconciliation before switching providers")
 	intents, err := ListStableSubmissionIntents(ctx, conn, task)
 	if err != nil {
@@ -28,6 +34,10 @@ func ensureSwitchCanRetireIntents(ctx context.Context, conn *sql.Conn, task stri
 			return unsettled
 		}
 		switch jsonString(fields["state"]) {
+		case "dispatchPending":
+			if current == nil || !stopped[intent.Submission.SubmitCommandID] || intent.RuntimeInstance != current.RuntimeInstance || intent.RuntimeSessionID != current.RuntimeSessionID || intent.Generation != current.Generation {
+				return unsettled
+			}
 		case "rejected":
 			var code, detail string
 			if json.Unmarshal(fields["code"], &code) != nil || code == "" || !saveNonNull(fields["detail"]) || json.Unmarshal(fields["detail"], &detail) != nil {

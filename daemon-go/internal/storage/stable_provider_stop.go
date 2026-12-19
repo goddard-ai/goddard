@@ -73,7 +73,15 @@ func (a *ManagedStableAttachment) StopProviderSessionForSwitch(ctx context.Conte
 	}
 	// Rust rollback and a future provider generation must not lose the only
 	// evidence needed to reconcile an earlier Go command after link removal.
-	if err := ensureSwitchCanRetireIntents(ctx, conn, a.taskID, row); err != nil {
+	var receiptReader stableReceiptReader
+	if a.stream != nil {
+		receiptReader = a.stream
+	}
+	stoppedHolds, err := qualifyStoppedHostHolds(ctx, conn, *row, attachment.epoch, attachment.host, receiptReader)
+	if err != nil {
+		return empty, err
+	}
+	if err := ensureSwitchCanStopIntents(ctx, conn, a.taskID, row, stoppedHolds); err != nil {
 		return empty, err
 	}
 	if attachment.host == nil {
@@ -139,6 +147,9 @@ func (a *ManagedStableAttachment) StopProviderSessionForSwitch(ctx context.Conte
 		}
 		attachment.agentEvidence = nil
 	}
+	// Any later read or persistence failure must retain the confirmed stop
+	// for replay and reconciliation under the original command identity.
+	a.switchStopConfirmed = true
 	// A confirmed stop drains the provider's intake before recording its final
 	// requested-termination event. Retire the link only if that is the sole
 	// event produced since the durable cursor; any other event still needs replay.
@@ -206,6 +217,14 @@ func (a *ManagedStableAttachment) StopProviderSessionForSwitch(ctx context.Conte
 		if e = cleanupStableResourceCandidates(cleanupCtx, conn, *row, "", true, a.resourceCandidateCleanup); e != nil {
 			return receipt, e
 		}
+	}
+	if a.stream != nil {
+		if err = refreshSwitchSubmissionReceipts(context.WithoutCancel(ctx), conn, a.stream, *row); err != nil {
+			return receipt, err
+		}
+	}
+	if err = ensureSwitchCanRetireIntents(context.WithoutCancel(ctx), conn, a.taskID, row); err != nil {
+		return receipt, err
 	}
 	if err = retireStableCheckpoint(context.WithoutCancel(ctx), conn, *row, commandID); err != nil {
 		return receipt, err

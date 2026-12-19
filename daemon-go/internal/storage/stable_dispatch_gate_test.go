@@ -168,14 +168,22 @@ func TestManagedReplayReleasesHeldCommandOnlyAfterCheckpoint(t *testing.T) {
 			manager.attachments[row.SessionID] = managed
 			newID := func() (string, error) { return "00000000-0000-4000-8000-000000000008", nil }
 			var result StablePageResult
+			var notified []StableDriverEvent
 			if mode == "switch catchup" {
 				result, err = managed.PollBeforeProviderSwitch(ctx, 2, 2000, newID)
+			} else if mode == "untracked host hold" {
+				result, err = managed.PollAndNotify(ctx, 0, 2, 2000, newID, func(events []StableDriverEvent) { notified = append(notified, events...) }, nil)
 			} else {
 				result, err = managed.Poll(ctx, 0, 2, 2000, newID)
 			}
 			if mode == "untracked host hold" {
-				if err == nil || !strings.Contains(err.Error(), "untracked host-held submission") || !result.Committed || commander.calls != 0 {
+				if err != nil || !result.Committed || commander.calls != 0 || attachment.stopped || len(notified) == 0 || notified[len(notified)-1].Kind != "error" {
 					t.Fatalf("untracked hold released: %+v %v calls %d", result, err, commander.calls)
+				}
+				host.page.Events = nil
+				notified = nil
+				if _, err := managed.PollAndNotify(ctx, 0, 2, 2000, newID, func(events []StableDriverEvent) { notified = append(notified, events...) }, nil); err != nil || len(notified) != 0 || commander.calls != 0 {
+					t.Fatalf("untracked hold did not remain supervised: %v %+v", err, notified)
 				}
 				return
 			}

@@ -10,6 +10,10 @@ import (
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
+// ErrHostHeldReconciliation keeps the event pump alive while a user-visible
+// provider switch can explicitly retire a legacy host-owned queue.
+var ErrHostHeldReconciliation = errors.New("host-held submission requires reconciliation")
+
 // This marker distinguishes an intentionally deferred submission from an
 // ordinary prepared intent whose enqueue may have been interrupted. Both stay
 // phase=prepared until a transaction claims the exact command for dispatch.
@@ -305,4 +309,120 @@ func runtimeHeldCount(raw json.RawMessage, epoch uint64, row StableLink) (uint64
 		return 0, errors.New("runtime session is unavailable")
 	}
 	return count, nil
+}
+
+// qualifyStoppedHostHolds proves that a user-requested provider retirement
+// will discard only known submissions already stopped by that user. Count
+// equality also rejects an untracked or still-wanted host-held delivery.
+func qualifyStoppedHostHolds(ctx context.Context, conn *sql.Conn, row StableLink, epoch uint64, host StableRuntimeReader, reader stableReceiptReader) (map[string]bool, error) {
+	present, err := hasStoppedHostHolds(ctx, conn, row.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	if host == nil || (present && reader == nil) {
+		return nil, errors.New("host-held submission recovery is unavailable")
+	}
+	if !present {
+		inventory, err := host.Reconcile(ctx, epoch)
+		if err != nil {
+			return nil, err
+		}
+		held, err := runtimeHeldCount(inventory, epoch, row)
+		if err != nil {
+			return nil, err
+		}
+		if held != 0 {
+			return nil, errors.New("host has untracked or unstopped queued submissions")
+		}
+		return nil, nil
+	}
+	rows, err := conn.QueryContext(ctx, `SELECT submit_command_id,runtime_instance,runtime_session_id,generation FROM go_stable_stopped_host_holds WHERE task_id=?`, row.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	ids := map[string]bool{}
+	for rows.Next() {
+		var id, instance, session string
+		var generation uint64
+		if err = rows.Scan(&id, &instance, &session, &generation); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		canonical, e := wireuuid.Normalize(id)
+		if e != nil || canonical != id || ids[id] || instance != row.RuntimeInstance || session != row.RuntimeSessionID || generation != row.Generation {
+			_ = rows.Close()
+			return nil, errors.New("stopped host-held submission owner changed")
+		}
+		ids[id] = true
+	}
+	err = rows.Err()
+	_ = rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	intents, err := ListStableSubmissionIntents(ctx, conn, row.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	known := map[string]StableSubmissionIntent{}
+	for _, intent := range intents {
+		known[intent.Submission.SubmitCommandID] = intent
+	}
+	pending := uint64(0)
+	for id := range ids {
+		intent, ok := known[id]
+		if !ok || intent.RuntimeInstance != row.RuntimeInstance || intent.RuntimeSessionID != row.RuntimeSessionID || intent.Generation != row.Generation || intent.Phase != "attempting" || intent.Receipt == nil {
+			return nil, errors.New("stopped host-held submission evidence is unavailable")
+		}
+		receipt, err := reader.Command(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if receipt == nil || receipt.CommandID != id {
+			return nil, errors.New("stopped host-held submission receipt is unavailable")
+		}
+		fields, err := strictFields(receipt.Disposition, "state")
+		if err != nil {
+			return nil, err
+		}
+		if jsonString(fields["state"]) == "dispatchPending" {
+			pending++
+		}
+		// The receipt in the database was refreshed before qualification. A
+		// mismatch is uncertain; never infer which delivery the host holds.
+		if string(receipt.Disposition) != string(intent.Receipt.Disposition) {
+			return nil, errors.New("stopped host-held submission changed during recovery")
+		}
+	}
+	inventory, err := host.Reconcile(ctx, epoch)
+	if err != nil {
+		return nil, err
+	}
+	held, err := runtimeHeldCount(inventory, epoch, row)
+	if err != nil {
+		return nil, err
+	}
+	if held != pending {
+		return nil, errors.New("host has untracked or unstopped queued submissions")
+	}
+	return ids, nil
+}
+
+// Clear the fence only in the same transaction that retires the confirmed
+// runtime checkpoint. Original command receipts remain available for rollback.
+func clearStoppedHostHoldsAfterRetirement(ctx context.Context, conn *sql.Conn, row StableLink) error {
+	present, err := hasStoppedHostHolds(ctx, conn, row.SessionID)
+	if err != nil || !present {
+		return err
+	}
+	var foreign bool
+	err = conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM go_stable_stopped_host_holds WHERE task_id=? AND (runtime_instance<>? OR runtime_session_id<>? OR generation<>?))`, row.SessionID, row.RuntimeInstance, row.RuntimeSessionID, row.Generation).Scan(&foreign)
+	if err != nil {
+		return err
+	}
+	if foreign {
+		return errors.New("stopped host-held submission belongs to another runtime")
+	}
+	_, err = conn.ExecContext(ctx, `DELETE FROM go_stable_stopped_host_holds WHERE task_id=? AND runtime_instance=? AND runtime_session_id=? AND generation=?`, row.SessionID, row.RuntimeInstance, row.RuntimeSessionID, row.Generation)
+	return err
 }
