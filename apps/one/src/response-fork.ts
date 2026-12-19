@@ -53,9 +53,11 @@ export async function forkResponse(
   client: WakuClient,
   taskId: string,
   target: { turnId: string; turnCount: number; historyGeneration: number },
+  current: () => boolean = () => true,
 ) {
   const loaded = await client.request({ type: 'hydrateSession', sessionId: taskId })
   if (
+    !current() ||
     loaded.type !== 'session' ||
     !loaded.session ||
     loaded.session.id !== taskId ||

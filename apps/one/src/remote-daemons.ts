@@ -32,7 +32,7 @@ type Entry = {
   unsubscribe?: () => void
   connecting?: Promise<void>
   abort?: AbortController
-  refreshing: boolean
+  refreshing?: Promise<void>
   pending: boolean
   retryCancel?: () => void
   failures: number
@@ -150,7 +150,7 @@ export function createRemoteDaemons(
     entry.link = undefined
     entry.connecting = undefined
     entry.pending = false
-    entry.refreshing = false
+    entry.refreshing = undefined
     return Promise.all([Promise.resolve().then(() => link?.close()), pending]).then(() => {})
   }
 
@@ -187,7 +187,6 @@ export function createRemoteDaemons(
           saveCatalog: cache?.save,
           identity: {},
           generation: (existing?.generation ?? 0) + 1,
-          refreshing: false,
           pending: false,
           failures: 0,
         })
@@ -213,9 +212,13 @@ export function createRemoteDaemons(
   async function refresh(id: string, entry: Entry, generation: number) {
     if (entry.refreshing) {
       entry.pending = true
-      return
+      return entry.refreshing
     }
-    entry.refreshing = true
+    // A user action may need the catalog produced by the queued refresh.
+    let finish!: () => void
+    entry.refreshing = new Promise<void>((resolve) => {
+      finish = resolve
+    })
     try {
       do {
         entry.pending = false
@@ -242,7 +245,8 @@ export function createRemoteDaemons(
         scheduleRetry(id, entry)
       }
     } finally {
-      if (entries.get(id) === entry && entry.generation === generation) entry.refreshing = false
+      finish()
+      if (entries.get(id) === entry && entry.generation === generation) entry.refreshing = undefined
     }
   }
 

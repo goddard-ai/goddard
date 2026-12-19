@@ -71,6 +71,15 @@ export function createRemoteTaskSelection(
     transcript,
     live,
     clear,
+    captureVisit(hostId: string, sessionId: string, transport: WakuClient) {
+      const visit = generation
+      return () =>
+        visit === generation &&
+        !state.connecting &&
+        client === transport &&
+        selected?.hostId === hostId &&
+        selected.sessionId === sessionId
+    },
     attention(hostId: string, sessionId: string, runtimeId: string) {
       const owner = selected
       const transport = client

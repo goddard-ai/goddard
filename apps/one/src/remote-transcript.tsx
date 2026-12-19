@@ -40,7 +40,8 @@ export function RemoteTranscript({
   const body = useRef<HTMLDivElement>(null)
   const [focus, setFocus] = useState<number>()
   const [annotationError, setAnnotationError] = useState<string | null>(null)
-  const { selection } = workspace.catalogs
+  const { selection, forks } = workspace.catalogs
+  const forkState = useSnapshot(forks.state)
   const { hostId, sessionId, offline } = useSnapshot(selection.state)
   const client = hostId ? workspace.remotes.clientFor(hostId) : null
   // Keep the live view subscribed while the user reads an older match.
@@ -117,6 +118,7 @@ export function RemoteTranscript({
   if (data) for (const preview of previews) visibleIds.add(preview.id)
   const editOptions = { canEditAnnotations: () => false }
   const key = JSON.stringify([hostId, sessionId])
+  const forkKey = forks.key(identity, sessionId)
   const attention =
     runtime.runtimeId && client && !offline
       ? selection.attention(hostId, sessionId, runtime.runtimeId)
@@ -191,7 +193,11 @@ export function RemoteTranscript({
             task={task as AgentSession}
             data={data}
             live={live ?? undefined}
-            forking={false}
+            forking={!!forkState.pending[forkKey]}
+            forkNotice={forkState.notices[forkKey]}
+            onFork={(turnCount, turnId, historyGeneration) =>
+              void forks.fork(hostId, identity, sessionId, { turnCount, turnId, historyGeneration })
+            }
             steerPreviews={previews}
             removablePreviews={new Set(messages.map((message) => message.id))}
             onRemovePreview={queue ? (id) => queue.remove(sessionId, id) : undefined}
