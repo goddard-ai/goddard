@@ -410,7 +410,7 @@ function ReadyGitPanel({
       ) {
         setRevision((value) => value + 1)
         throw new Error(
-          'Could not confirm the same branch and changes. Review them before committing.',
+          'Could not confirm the same branch, commit, and changes. Review them before committing.',
         )
       }
       if (lastReview.current !== patch)
@@ -476,7 +476,7 @@ function ReadyGitPanel({
       includeUnstaged &&
       (!confirmAll || !matchesCommitScope(confirmAll.reviewed, snapshot, true))
     ) {
-      setActionError('The branch or file list changed. Review them before committing.')
+      setActionError('The branch, commit, or file list changed. Review them before committing.')
       return
     }
     void commit(includeUnstaged, pushAfter)

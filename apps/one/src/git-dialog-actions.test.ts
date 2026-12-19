@@ -94,6 +94,14 @@ test('blank confirm generates a reviewable subject without committing or pushing
   })
   expect(f.values.size).toBe(0)
 })
+
+test('a moved HEAD stops a reviewed commit before a request is sent', async () => {
+  const f = fixture()
+  f.state.next = { ...f.state.next, head: 'new-head' }
+  await expect(f.run('commit')).rejects.toThrow('branch, commit, or file list changed')
+  expect(f.calls.some((operation) => operation.type === 'commit')).toBe(false)
+  expect(f.values.size).toBe(0)
+})
 test('dismissing during provider lookup prevents generation on the old checkout', async () => {
   const f = fixture()
   f.state.afterProbe = () => {

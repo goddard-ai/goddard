@@ -27,3 +27,11 @@ test('including a partially staged file checks both versions independently', () 
   expect(matchesCommitScope(reviewed, { ...reviewed, staged: reviewed.unstaged }, true)).toBe(false)
   expect(matchesCommitScope(reviewed, { ...reviewed, unstaged: [] }, true)).toBe(false)
 })
+
+test('commit requires review again if HEAD moves, including the first commit', () => {
+  const file = { path: 'a', status: 'M', additions: 1, deletions: 0, untracked: false }
+  const reviewed = { branch: 'dev', head: 'first', staged: [file], unstaged: [] }
+  expect(matchesCommitScope(reviewed, { ...reviewed, head: 'second' }, false)).toBe(false)
+  expect(matchesCommitScope({ ...reviewed, head: undefined }, reviewed, false)).toBe(false)
+  expect(matchesCommitScope(reviewed, reviewed, false)).toBe(true)
+})

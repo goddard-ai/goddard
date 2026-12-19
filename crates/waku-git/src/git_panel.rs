@@ -126,6 +126,7 @@ pub fn inspect(cwd: &Path, base: Option<&str>) -> anyhow::Result<Option<GitPanel
     };
     Ok(Some(GitPanelSnapshot {
         branch,
+        head: git_optional_stdout(cwd, &["rev-parse", "--verify", "HEAD"])?,
         origin_url: remote_url(cwd, "origin")?,
         upstream: upstream_status,
         can_push,
@@ -1414,6 +1415,19 @@ mod host_tests {
         assert_eq!(snapshot.unstaged.len(), 1);
         assert!(snapshot.unstaged[0].untracked);
         assert_eq!(snapshot.unstaged[0].status, "??");
+    }
+
+    #[test]
+    fn inspect_reports_head_and_tracks_new_commits() {
+        let cwd = repository();
+        assert_eq!(inspect(&cwd, None).unwrap().unwrap().head, None);
+        run_git(&cwd, &["commit", "-qm", "first", "--allow-empty"]);
+        let first = inspect(&cwd, None).unwrap().unwrap().head.unwrap();
+        run_git(&cwd, &["commit", "-qm", "second", "--allow-empty"]);
+        let second = inspect(&cwd, None).unwrap().unwrap().head.unwrap();
+        assert_ne!(first, second);
+        assert_eq!(first.len(), second.len());
+        std::fs::remove_dir_all(cwd).unwrap();
     }
 
     #[test]

@@ -164,6 +164,10 @@ pub struct GitFileChange {
 pub struct GitPanelSnapshot {
     /// Current branch name, or the short HEAD when detached.
     pub branch: String,
+    /// Full commit ID at inspection time, if HEAD exists and the daemon reports it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub head: Option<String>,
     /// The fetch URL of the `origin` remote, if one is configured.
     pub origin_url: Option<String>,
     /// `None` for a detached HEAD or a branch with no upstream configured.

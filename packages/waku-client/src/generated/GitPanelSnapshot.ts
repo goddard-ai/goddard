@@ -13,6 +13,10 @@ export type GitPanelSnapshot = {
  */
 branch: string,
 /**
+ * Full commit ID at inspection time, if HEAD exists and the daemon reports it.
+ */
+head?: string,
+/**
  * The fetch URL of the `origin` remote, if one is configured.
  */
 origin_url: string | null,

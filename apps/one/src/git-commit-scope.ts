@@ -1,10 +1,10 @@
 import type { GitPanelSnapshot } from '@waku/client'
 
-type Scope = Pick<GitPanelSnapshot, 'branch' | 'staged' | 'unstaged'>
+type Scope = Pick<GitPanelSnapshot, 'branch' | 'head' | 'staged' | 'unstaged'>
 
 /** Git status exposes counts, not a content hash. Compare only what this commit includes. */
 export function matchesCommitScope(reviewed: Scope, current: Scope | null, all: boolean): boolean {
-  if (!current || current.branch !== reviewed.branch) return false
+  if (!current || current.branch !== reviewed.branch || current.head !== reviewed.head) return false
   if (!reviewed.staged.length && !(all && reviewed.unstaged.length)) return false
   return (
     sameFiles(reviewed.staged, current.staged) &&
