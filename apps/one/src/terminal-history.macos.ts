@@ -1,4 +1,5 @@
-import { FileAttributeKey, FileManager, NSURL } from 'one/macos/Foundation'
+import { writePrivateFile } from './private-file.macos'
+import { FileManager } from 'one/macos/Foundation'
 import { desktopDirectory } from './desktop-directory.macos'
 import { historyNamespace, historyPath } from './terminal-history'
 import { boundedText, scrollbackOutput } from './terminal-scrollback-snapshot'
@@ -18,22 +19,11 @@ export function terminalHistory(scope: string, id: string) {
       return bytes ? scrollbackOutput(new Uint8Array(bytes)) : null
     },
     save(text: string) {
-      files.createDirectoryAtPathWithIntermediateDirectoriesAttributes(
+      writePrivateFile(
         directory,
-        true,
-        new Map([[FileAttributeKey.posixPermissions, 0o700]]),
+        path,
+        new TextEncoder().encode(boundedText(text)).buffer as ArrayBuffer,
       )
-      const temp = directory + '/.' + crypto.randomUUID() + '.tmp'
-      const data = new TextEncoder().encode(boundedText(text)).buffer as ArrayBuffer
-      if (!files.createFile(temp, data, new Map([[FileAttributeKey.posixPermissions, 0o600]])))
-        throw new Error('Could not write terminal history.')
-      try {
-        if (files.fileExistsAtPath(path))
-          files.replaceItemAtURL(NSURL.initFileURLWithPath(path), NSURL.initFileURLWithPath(temp))
-        else files.moveItemAtPathToPath(temp, path)
-      } finally {
-        if (files.fileExistsAtPath(temp)) files.removeItemAtPath(temp)
-      }
     },
     remove() {
       if (files.fileExistsAtPath(path)) files.removeItemAtPath(path)

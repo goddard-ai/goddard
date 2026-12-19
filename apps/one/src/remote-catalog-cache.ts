@@ -73,13 +73,24 @@ function projectCatalog(value: unknown): OfflineCatalog | null {
   }
 }
 
+function cacheKey(scope: string, id: string) {
+  return 'goddard.one.catalog.v1:' + encodeURIComponent(scope) + ':' + id
+}
+export function forgetRemoteCatalog(
+  storage: Pick<Storage, 'removeItem'>,
+  scope: string,
+  id: string,
+) {
+  storage.removeItem(cacheKey(scope, id))
+}
+
 export function remoteCatalogCache(
   host: RemoteHost,
   scope: string,
   storage: Pick<Storage, 'getItem' | 'setItem'>,
   legacy: () => unknown,
 ): RemoteCatalogCache {
-  const key = 'goddard.one.catalog.v1:' + encodeURIComponent(scope) + ':' + host.id
+  const key = cacheKey(scope, host.id)
   const destination = host.transport.kind === 'ssh' ? host.transport.destination : null
   return {
     load() {

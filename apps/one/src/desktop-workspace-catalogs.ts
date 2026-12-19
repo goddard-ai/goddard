@@ -37,7 +37,10 @@ export function createDesktopWorkspaceCatalogs(
   return {
     routing,
     hosts: remotes.state.hosts,
+    state: remotes.state,
     identityFor: remotes.identityFor,
+    applyHostEdit: remotes.applyHostEdit,
+    reconnectHost: (id: string) => remotes.connect(id, true),
     async connectRemoteProject(hostId: string, projectId: string, path: string) {
       const identity = remotes.identityFor(hostId)
       if (!identity) throw new Error('The remote host is unavailable.')

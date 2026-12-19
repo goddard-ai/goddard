@@ -34,6 +34,7 @@ export function CommandPalette({
   onNextUnread,
   onMarkAllRead,
   onNewTask,
+  onAddRemoteHost,
 }: {
   tasks: readonly AgentSession[]
   projects: readonly Project[]
@@ -49,6 +50,7 @@ export function CommandPalette({
   onNextUnread?: () => void
   onMarkAllRead?: () => void
   onNewTask: () => void
+  onAddRemoteHost?: () => void
 }) {
   const [query, setQuery] = useState('')
   const [mode, setMode] = useState<'main' | 'focus'>('main')
@@ -175,6 +177,18 @@ export function CommandPalette({
         onClose()
         onNewTask()
       })
+      if (onAddRemoteHost)
+        add(
+          'add-remote-host',
+          'Add Remote Host…',
+          undefined,
+          0,
+          () => {
+            onClose()
+            onAddRemoteHost()
+          },
+          'add remote host daemon ssh server connection',
+        )
       if (onUndoArchive)
         add(
           'undo-archive',
@@ -337,6 +351,7 @@ export function CommandPalette({
     onNextUnread,
     onMarkAllRead,
     onNewTask,
+    onAddRemoteHost,
   ])
   const matchedIndex =
     selectedId == null ? -1 : results.findIndex((entry) => entry.id === selectedId)

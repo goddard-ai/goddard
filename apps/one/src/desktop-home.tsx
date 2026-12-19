@@ -84,6 +84,7 @@ import {
   selectSidebarRow,
   selectedSidebarTasks,
 } from './sidebar-selection'
+import { RemoteHostSettings, type WorkspaceCatalogs } from './remote-host-settings'
 import { SshPrompt } from './ssh-prompt'
 import { ArchiveDialog } from './archive-dialog'
 import { archivableTask, undoTaskArchive } from './task-archive'
@@ -586,6 +587,8 @@ export default function Home() {
   const [projectPickerOpen, setProjectPickerOpen] = useState(false)
   const terminalActions = useRef(new Map<string, TerminalActions>())
   const [paletteTerminalId, setPaletteTerminalId] = useState<string | null>(null)
+  const workspaceCatalogs = useRef<WorkspaceCatalogs | null>(null)
+  const [remoteSettingsOpen, setRemoteSettingsOpen] = useState(false)
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false)
   const [transcriptFindOpen, setTranscriptFindOpen] = useState(false)
   const [composerFocus, setComposerFocus] = useState<{ taskId: string; sequence: number } | null>(
@@ -3951,6 +3954,12 @@ export default function Home() {
           }}
         />
       )}
+      {remoteSettingsOpen && workspaceCatalogs.current && (
+        <RemoteHostSettings
+          catalogs={workspaceCatalogs.current}
+          close={() => setRemoteSettingsOpen(false)}
+        />
+      )}
       <SshPrompt />
       {archive.warning && (
         <ArchiveDialog
@@ -3975,6 +3984,7 @@ export default function Home() {
       )}
       {commandPaletteOpen && (
         <CommandPalette
+          onAddRemoteHost={workspaceCatalogs.current ? () => setRemoteSettingsOpen(true) : undefined}
           onUndoArchive={archive.undo}
           terminalActions={
             paletteTerminalId ? terminalActions.current.get(paletteTerminalId) : undefined

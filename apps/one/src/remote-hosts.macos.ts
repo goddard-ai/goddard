@@ -1,10 +1,19 @@
+import { writePrivateFile } from './private-file.macos'
+import {
+  changeHost,
+  decodeHostChanges,
+  encodeHostChanges,
+  mergeHosts,
+  sshAliases,
+} from './remote-host-editor'
+import type { RemoteHost } from './remote-hosts'
 import { desktopDirectory } from './desktop-directory.macos'
-import { remoteCatalogCache } from './remote-catalog-cache'
+import { forgetRemoteCatalog, remoteCatalogCache } from './remote-catalog-cache'
 import { FileManager, NSURL, ProcessInfo } from 'one/macos/Foundation'
 import { readRemoteHosts } from './remote-hosts'
 
 /** Read the GPUI desktop's host records without changing its settings file. */
-export function readMacRemoteHostSettings() {
+function legacyHosts() {
   const home = NSURL.initString(FileManager.default.homeDirectoryForCurrentUser)?.path
   const directory =
     ProcessInfo.processInfo.environment.GODDARD_DEV_DATA_DIR?.trim() ||
@@ -28,8 +37,53 @@ export function readMacRemoteHostSettings() {
   }
 }
 
+function settings() {
+  const root = desktopDirectory()
+  if (!root) throw new Error('The desktop settings directory is unavailable.')
+  const directory = root + '/one'
+  const path = directory + '/remote-hosts.json'
+  const files = FileManager.default
+  const base = legacyHosts()
+  let raw = null
+  if (files.fileExistsAtPath(path)) {
+    const bytes = files.contents(path)
+    if (!bytes) throw new Error('Could not read One remote hosts.')
+    raw = new TextDecoder().decode(bytes)
+  }
+  const changes = decodeHostChanges(raw)
+  return { base, changes, directory, path, root }
+}
+export function readMacRemoteHostSettings() {
+  const { base, changes } = settings()
+  return mergeHosts(base, changes)
+}
+export function readMacSshAliases() {
+  const home = NSURL.initString(FileManager.default.homeDirectoryForCurrentUser)?.path
+  const bytes = home && FileManager.default.contents(home + '/.ssh/config')
+  return bytes ? sshAliases(new TextDecoder().decode(bytes)) : []
+}
+export function updateMacRemoteHost(id: string, host: RemoteHost | null) {
+  const { base, changes, directory, path, root } = settings()
+  const previous = mergeHosts(base, changes).find((item) => item.id === id)
+  const next = changeHost(base, changes, id, host)
+  if (
+    previous &&
+    (!host || JSON.stringify(previous.transport) !== JSON.stringify(host.transport))
+  ) {
+    forgetRemoteCatalog(globalThis.localStorage, root, id)
+  }
+  writePrivateFile(
+    directory,
+    path,
+    new TextEncoder().encode(encodeHostChanges(next)).buffer as ArrayBuffer,
+  )
+  return withCaches(mergeHosts(base, next), new Set(next.saved.map((item) => item.id)), false)
+}
 export function readMacRemoteHosts() {
-  const hosts = readMacRemoteHostSettings()
+  const { base, changes } = settings()
+  return withCaches(mergeHosts(base, changes), new Set(changes.saved.map((item) => item.id)))
+}
+function withCaches(hosts: RemoteHost[], overridden: Set<string>, seed = true) {
   if (!hosts.length) return []
   const root = desktopDirectory()
   if (!root) return hosts
@@ -43,10 +97,15 @@ export function readMacRemoteHosts() {
     return legacy
   }
   const records = hosts.map((host) => {
-    const cache = remoteCatalogCache(host, root, globalThis.localStorage, readLegacy)
+    const cache = remoteCatalogCache(
+      host,
+      root,
+      globalThis.localStorage,
+      overridden.has(host.id) ? () => null : readLegacy,
+    )
     let initial = null
     try {
-      initial = cache.load()
+      if (seed) initial = cache.load()
     } catch {}
     return { ...host, cache: { load: () => initial, save: cache.save } }
   })

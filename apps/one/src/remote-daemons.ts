@@ -148,7 +148,10 @@ export function createRemoteDaemons(
     void barrier.catch(() => {})
   }
 
-  function setHosts(hosts: readonly (RemoteHost & { cache?: RemoteCatalogCache })[]) {
+  function setHosts(
+    hosts: readonly (RemoteHost & { cache?: RemoteCatalogCache })[],
+    savedId?: string,
+  ) {
     if (stopped) return
     const ids = new Set(hosts.map((host) => host.id))
     for (const [id, entry] of entries)
@@ -181,9 +184,16 @@ export function createRemoteDaemons(
           } catch {}
         }
         state$.hosts[host.id] = { name: host.name, phase: 'offline', catalog, error: null }
-        if (started) connectBackground(host.id)
+        if (started && host.id !== savedId) connectBackground(host.id)
       }
     }
+  }
+
+  // An explicit save is user intent, even when no catalog exists. Avoid
+  // launching a competing batch attempt for the same newly installed host.
+  async function applyHostEdit(hosts: Parameters<typeof setHosts>[0], id: string) {
+    setHosts(hosts, id)
+    if (!stopped && entries.has(id)) await connect(id, true)
   }
 
   async function refresh(id: string, entry: Entry, generation: number) {
@@ -353,6 +363,7 @@ export function createRemoteDaemons(
   return {
     state: readonly(state$),
     setHosts,
+    applyHostEdit,
     start() {
       if (started || stopped) return
       started = true
