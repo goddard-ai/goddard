@@ -2,6 +2,7 @@ package transport
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 )
 
@@ -64,7 +65,10 @@ func TestTaskViewFilteringAndProjection(t *testing.T) {
 	if payload.Output != nil || payload.Items[0]["output"] != nil {
 		t.Fatalf("hidden output: %s", event.Event.Payload)
 	}
-	hub.Emit("s", "r", DriverEvent{Kind: "finished", Payload: json.RawMessage(`{"taskSnapshot":{"text":"complete"},"done":true}`)}, true)
+	if !hub.NeedsSettlementSnapshot("s") {
+		t.Fatal("hidden observer needs settlement")
+	}
+	hub.Emit("s", "r", DriverEvent{Kind: "turnFinished", Payload: json.RawMessage(`{"success":true,"taskSnapshot":{"messages":["one-shot output"]}}`)}, true)
 	l, c, h := <-legacy.Messages, <-compact.Messages, <-hidden.Messages
 	for _, e := range []HubMessage{l, c} {
 		var o map[string]any
@@ -79,12 +83,90 @@ func TestTaskViewFilteringAndProjection(t *testing.T) {
 		t.Fatal("hidden subscriber lost snapshot")
 	}
 	replay, _ := hub.Subscribe(Admission{}, "s")
+	settled := false
 	for len(replay.Messages) > 0 {
 		event := <-replay.Messages
+		settled = settled || event.Event.Kind == "turnFinished"
 		var obj map[string]any
 		_ = json.Unmarshal(event.Event.Payload, &obj)
 		if _, ok := obj["taskSnapshot"]; ok {
 			t.Fatal("snapshot replayed")
 		}
+	}
+	if !settled {
+		t.Fatal("missing settlement in replay")
+	}
+	if !hub.SetTaskView(hidden, "s", TaskViewInterest{Detail: true, Generation: 3}) || hub.NeedsSettlementSnapshot("s") {
+		t.Fatal("visible observers still require snapshots")
+	}
+}
+
+func TestTaskViewHiddenTrafficPreservesControls(t *testing.T) {
+	hub, err := NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub.BeginRuntime("s", "r")
+	hidden, _ := hub.Subscribe(Admission{}, "")
+	legacy, _ := hub.Subscribe(Admission{}, "")
+	expect := func(kind string) DriverEvent {
+		t.Helper()
+		select {
+		case message := <-hidden.Messages:
+			if message.Event.Kind != kind {
+				t.Fatalf("got %s, want %s", message.Event.Kind, kind)
+			}
+			return message.Event
+		default:
+			t.Fatalf("missing %s", kind)
+		}
+		return DriverEvent{}
+	}
+	if !hub.SetTaskView(hidden, "s", TaskViewInterest{Generation: 1}) {
+		t.Fatal("hide failed")
+	}
+	delta := DriverEvent{Kind: "textDelta", Payload: json.RawMessage(`"hidden"`)}
+	for i := 0; i < 50; i++ {
+		hub.Emit("s", "r", delta, false)
+	}
+	hub.Emit("s", "r", DriverEvent{Kind: "permission", Payload: json.RawMessage(`{"requestId":"ask"}`)}, true)
+	expect("permission")
+	if len(hidden.Messages) != 0 || len(legacy.Messages) != 51 {
+		t.Fatal("incorrect per-client filtering")
+	}
+	if !hub.SetTaskView(hidden, "s", TaskViewInterest{Generation: 3, Detail: true}) || hub.SetTaskView(hidden, "s", TaskViewInterest{Generation: 2}) {
+		t.Fatal("stale hide superseded visible view")
+	}
+	hub.Emit("s", "r", DriverEvent{Kind: "textDelta", Payload: json.RawMessage(`"visible"`)}, false)
+	if string(expect("textDelta").Payload) != `"visible"` {
+		t.Fatal("missing visible text")
+	}
+	if !hub.SetTaskView(hidden, "s", TaskViewInterest{Generation: 4}) {
+		t.Fatal("second hide failed")
+	}
+	hub.Emit("s", "r", DriverEvent{Kind: "reasoningDelta", Payload: delta.Payload}, false)
+	finished := DriverEvent{Kind: "turnFinished", Payload: json.RawMessage("null")}
+	hub.Emit("s", "r", finished, true)
+	expect("turnFinished")
+	if len(hidden.Messages) != 0 || hub.active["s"] != "r" {
+		t.Fatal("unexpected pending messages or missing runtime")
+	}
+	for i := 0; i < 50; i++ {
+		id := fmt.Sprint(i)
+		hub.BeginRuntime(id, id)
+		for j := 0; j < 20; j++ {
+			hub.Emit(id, id, delta, false)
+		}
+		hub.Emit(id, id, finished, true)
+	}
+	if len(hidden.Messages) != 50 {
+		t.Fatalf("got %d messages, want 50 completions", len(hidden.Messages))
+	}
+	for i := 0; i < 50; i++ {
+		expect("turnFinished")
+	}
+	hub.EmitExternal(SequencedEvent{SessionID: "friend", RuntimeID: "peer", Epoch: "origin", Sequence: 1, Event: DriverEvent{Kind: "textDelta", Payload: json.RawMessage(`"friend feed"`)}})
+	if string(expect("textDelta").Payload) != `"friend feed"` {
+		t.Fatal("missing external text")
 	}
 }
