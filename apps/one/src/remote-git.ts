@@ -2,7 +2,7 @@ import type { AgentSession } from '@waku/client'
 
 export function remoteGitTarget(
   hostId: string,
-  task: Pick<AgentSession, 'project_id' | 'workspace'>,
+  task: Pick<AgentSession, 'project_id' | 'workspace' | 'incognito'>,
   projects: readonly { id: string; path: string }[],
 ) {
   const project = projects.find((item) => item.id === task.project_id)
@@ -17,6 +17,7 @@ export function remoteGitTarget(
     // review if its parent project moves or the task changes workspace kind.
     projectPath: project.path,
     linked: !!worktree,
+    incognito: !!task.incognito,
     cwd,
     base: worktree?.baseBranch ?? null,
     daemon: JSON.stringify(['remote', hostId, project.id]),
@@ -32,6 +33,7 @@ export function remoteCheckoutCurrent(
     live.daemon === target.daemon &&
     live.projectPath === target.projectPath &&
     live.linked === target.linked &&
+    live.incognito === target.incognito &&
     live.cwd === target.cwd &&
     live.base === target.base
   )

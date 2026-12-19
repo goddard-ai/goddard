@@ -78,3 +78,10 @@ test('switching workspace kind requires fresh review even at the same path', () 
   expect(linked).not.toBeNull()
   expect(remoteCheckoutCurrent(local, linked)).toBe(false)
 })
+
+test('a privacy change invalidates pending actions on a remote checkout', () => {
+  const target = remoteGitTarget('east', task, projects)!
+  const privateTarget = remoteGitTarget('east', { ...task, incognito: true }, projects)!
+  expect(remoteCheckoutCurrent(target, privateTarget)).toBe(false)
+  expect(remoteCheckoutCurrent(privateTarget, target)).toBe(false)
+})
