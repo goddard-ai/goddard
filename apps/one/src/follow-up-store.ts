@@ -149,6 +149,7 @@ export function createFollowUpStore(
       if (response.type !== 'session' || !response.session)
         throw new Error('Could not load queued messages.')
       const task = response.session
+      if (task.id !== taskId) throw new Error('Could not confirm the queued task.')
       reconcilePreviews(task)
       const queue = (task.queued_messages ?? []).filter(
         (entry) => entry.source === undefined || entry.source === 'user',
@@ -215,6 +216,8 @@ export function createFollowUpStore(
         task.turns.at(-1)?.status !== 'completed'
       )
         return
+      if (task.workspace?.kind === 'worktree' && task.workspace.adoptedBy)
+        throw new Error('The worktree belongs to another task. The follow-up remains queued.')
       // The daemon consumes the durable row atomically with the submitted
       // message; another client winning the same race cannot send it twice.
       await beforeDispatch(taskId)
@@ -378,6 +381,10 @@ export function createFollowUpStore(
       if (response.type !== 'session' || !response.session)
         throw new Error('Could not load the task.')
       const task = response.session
+      if (task.id !== taskId || task.archived_at != null)
+        throw new Error('The original task is unavailable. The follow-up remains queued.')
+      if (task.workspace?.kind === 'worktree' && task.workspace.adoptedBy)
+        throw new Error('The worktree belongs to another task. The follow-up remains queued.')
       if (expectedTurnId && task.turns.at(-1)?.id !== expectedTurnId)
         throw new Error('The original turn ended; the follow-up remains queued.')
       const message = task.queued_messages?.find(
