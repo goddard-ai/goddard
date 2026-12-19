@@ -1,0 +1,1 @@
+- In the One desktop preview, Find in a file supports regular expressions and capture-group replacements.

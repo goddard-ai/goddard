@@ -14,6 +14,10 @@ import {
   type FileMatch,
 } from './file-search'
 import { FileFindIcon } from './file-find-icons'
+import {
+  findFileRegexInBackground,
+  replaceFileRegexInBackground,
+} from './file-regex-worker'
 import styles from './file-find.style'
 
 const Button = createButton(styles.button)
@@ -23,6 +27,8 @@ type Scan = {
   query: string
   matchCase: boolean
   wholeWord: boolean
+  regex: boolean
+  error: string | null
   matches: FileMatch[]
   limited: boolean
 }
@@ -70,11 +76,15 @@ export function FileFind({
   const [replaceOpen, setReplaceOpen] = useState(false)
   const [matchCase, setMatchCase] = useState(false)
   const [wholeWord, setWholeWord] = useState(false)
+  const [useRegex, setUseRegex] = useState(false)
+  const regexTail = useRef<Promise<void>>(Promise.resolve())
   const [scan, setScan] = useState<Scan>({
     text: '',
     query: '',
     matchCase: false,
     wholeWord: false,
+    regex: false,
+    error: null,
     matches: [],
     limited: false,
   })
@@ -83,7 +93,8 @@ export function FileFind({
     scan.text === text &&
     scan.query === query &&
     scan.matchCase === matchCase &&
-    scan.wholeWord === wholeWord
+    scan.wholeWord === wholeWord &&
+    scan.regex === useRegex
   const matches = valid ? scan.matches : []
   const selected = matches[Math.min(index, Math.max(0, matches.length - 1))]
 
@@ -101,24 +112,61 @@ export function FileFind({
   useEffect(() => {
     let active = true
     const timer = setTimeout(() => {
-      void scanFileMatches(
-        text,
-        query,
-        { matchCase, wholeWord },
-        () => active,
-      ).then((result) => {
-        if (!active || !result) return
-        setScan({ text, query, matchCase, wholeWord, ...result })
-        setIndex((current) =>
-          Math.min(current, Math.max(0, result.matches.length - 1)),
+      const input = { text, query, matchCase, wholeWord }
+      let work: Promise<{ matches: FileMatch[]; limited: boolean } | null>
+      if (useRegex) {
+        work = regexTail.current.then(() =>
+          active ? findFileRegexInBackground(input) : null,
         )
-      })
+        regexTail.current = work.then(
+          () => {},
+          () => {},
+        )
+      } else
+        work = scanFileMatches(
+          text,
+          query,
+          { matchCase, wholeWord },
+          () => active,
+        )
+      void work
+        .then((result) => {
+          if (!active || !result) return
+          setScan({
+            text,
+            query,
+            matchCase,
+            wholeWord,
+            regex: useRegex,
+            error: null,
+            ...result,
+          })
+          setIndex((current) =>
+            Math.min(current, Math.max(0, result.matches.length - 1)),
+          )
+        })
+        .catch((cause) => {
+          if (!active) return
+          setScan({
+            text,
+            query,
+            matchCase,
+            wholeWord,
+            regex: useRegex,
+            matches: [],
+            limited: false,
+            error:
+              cause instanceof Error
+                ? cause.message
+                : 'Could not search the file.',
+          })
+        })
     }, 60)
     return () => {
       active = false
       clearTimeout(timer)
     }
-  }, [text, query, matchCase, wholeWord])
+  }, [text, query, matchCase, wholeWord, useRegex])
 
   function reveal(match: FileMatch | undefined) {
     if (!match) return
@@ -169,7 +217,43 @@ export function FileFind({
       field.current?.value !== text
     )
       return
+    if (useRegex) {
+      void replaceRegex(selected)
+      return
+    }
     edit(replaceFileMatches(text, [selected], replacement))
+  }
+  async function replaceRegex(only?: FileMatch) {
+    const request = ++operation.current
+    const snapshot = getSnapshot()
+    const current = () =>
+      alive.current &&
+      operation.current === request &&
+      field.current?.value === text &&
+      getSnapshot() === snapshot
+    setReplacing(true)
+    setReplaceError(null)
+    try {
+      const result = await replaceFileRegexInBackground({
+        text,
+        query,
+        matchCase,
+        wholeWord,
+        replacement,
+        ...(only ? { only } : {}),
+      })
+      if (current() && result.count) {
+        edit(result.text)
+        setIndex(0)
+      }
+    } catch (cause) {
+      if (current())
+        setReplaceError(
+          cause instanceof Error ? cause.message : 'Could not replace matches.',
+        )
+    } finally {
+      if (alive.current && operation.current === request) setReplacing(false)
+    }
   }
   async function replaceAll() {
     if (
@@ -180,6 +264,10 @@ export function FileFind({
       field.current?.value !== text
     )
       return
+    if (useRegex) {
+      await replaceRegex()
+      return
+    }
     const request = ++operation.current
     const snapshot = getSnapshot()
     const current = () =>
@@ -217,9 +305,11 @@ export function FileFind({
         ? ''
         : !valid
           ? 'Searching…'
-          : !matches.length
-            ? 'No results'
-            : `${Math.min(index, matches.length - 1) + 1} of ${matches.length}${scan.limited ? '+' : ''}`)
+          : scan.error
+            ? scan.error
+            : !matches.length
+              ? 'No results'
+              : `${Math.min(index, matches.length - 1) + 1} of ${matches.length}${scan.limited ? '+' : ''}`)
   return (
     <div
       className={styles.bar}
@@ -260,6 +350,16 @@ export function FileFind({
           event.stopPropagation()
           cancelReplacement()
           setWholeWord(!wholeWord)
+        } else if (
+          event.metaKey &&
+          event.altKey &&
+          !event.ctrlKey &&
+          event.key.toLowerCase() === 'r'
+        ) {
+          event.preventDefault()
+          event.stopPropagation()
+          cancelReplacement()
+          setUseRegex(!useRegex)
         } else if (
           event.metaKey &&
           event.altKey &&
@@ -336,8 +436,13 @@ export function FileFind({
             </Button>
             <Button
               type="button"
-              aria-label="Use regular expression (unavailable)"
-              disabled
+              aria-label="Use regular expression"
+              aria-pressed={useRegex}
+              onClick={() => {
+                cancelReplacement()
+                setUseRegex(!useRegex)
+                setIndex(0)
+              }}
             >
               <FileFindIcon name="regex" />
             </Button>
