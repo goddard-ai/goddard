@@ -111,7 +111,19 @@ export function PersistedRemoteTerminalDock({
       unsubscribe?.()
       queue?.dispose()
     }
-  }, [workspace, identity, hostId, dock, git.task.id, git.task.incognito, git.target.cwd])
+  }, [
+    workspace,
+    identity,
+    hostId,
+    dock,
+    git.client,
+    git.task.id,
+    git.task.incognito,
+    git.target.cwd,
+    git.target.projectPath,
+    git.target.linked,
+    git.target.base,
+  ])
   return ready ? (
     <RemoteTerminalDock dock={dock} git={git} closeState={closeState} {...props} />
   ) : null
