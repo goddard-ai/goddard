@@ -9,7 +9,7 @@ import { readWorkspaceTree } from './workspace-tree-data'
 import type { WorkspaceTreeState } from './workspace-tree-state'
 import { fittedTreeWidth, TREE_MIN_WIDTH, treeWidthLimit } from './workspace-tree-width'
 import { readWorkspaceFileForCopy } from './workspace-tree-actions'
-import { revealWorkspacePath } from './workspace-tree-actions.macos'
+import { revealWorkspacePath, saveWorkspacePathAs } from './workspace-tree-actions.macos'
 import { FileTypeIcon } from './file-type-icon-view'
 import styles from './workspace-tree.style'
 
@@ -143,6 +143,38 @@ export function WorkspaceTree({
       <ContextMenu.Root>
         <ContextMenu.Trigger>{row}</ContextMenu.Trigger>
         <ContextMenu.Popup className={styles.menu}>
+          {!entry.isDir && (
+            <ContextMenu.Item
+              className={styles.menuItem}
+              disabled={loading || Boolean(error)}
+              onClick={() => {
+                const generation = actionGeneration.current
+                void saveWorkspacePathAs(entry.absolutePath, entry.name).catch((cause) => {
+                  if (generation === actionGeneration.current)
+                    setActionMessage(
+                      cause instanceof Error ? cause.message : 'Could not save the file.',
+                    )
+                })
+              }}
+            >
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <path d="m7 10 5 5 5-5" />
+                <path d="M12 15V3" />
+              </svg>
+              Save As…
+            </ContextMenu.Item>
+          )}
           <ContextMenu.Item
             className={styles.menuItem}
             disabled={loading || Boolean(error)}
