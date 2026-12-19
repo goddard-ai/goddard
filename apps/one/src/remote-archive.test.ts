@@ -28,6 +28,7 @@ afterEach(() => {
 async function fixture(worktree = true) {
   const calls: string[] = []
   const errors: string[] = []
+  const failures = { remove: false }
   let task = {
     id: 'task',
     project_id: 'p',
@@ -78,7 +79,9 @@ async function fixture(worktree = true) {
           expect(command.operation.base_ref).toBe('refs/waku/session-task-archive')
           return reply({ type: 'worktreeEnsured', created: false })
         case 'captureRef':
+          return reply({ type: 'ack' })
         case 'removeWorktree':
+          if (failures.remove) throw new Error('lost acknowledgement')
           return reply({ type: 'ack' })
         default:
           throw Error(op)
@@ -105,6 +108,7 @@ async function fixture(worktree = true) {
   const run = catalogs.archives.forTask(target)
   return {
     refresh,
+    failures,
     remotes,
     restoreElsewhere() {
       task = { ...task, metadata_revision: task.metadata_revision! + 1, archived_at: null }
@@ -314,6 +318,23 @@ test('a temporary saved-layout read failure leaves archive cleanup retryable', a
     expect(f.calls.filter((op) => op === 'removeWorktree')).toHaveLength(1)
   } finally {
     Object.defineProperty(localStorage, 'length', descriptor)
+    await f.stop()
+  }
+})
+
+test('a lost worktree removal acknowledgement is never retried', async () => {
+  const f = await fixture()
+  try {
+    f.failures.remove = true
+    await f.archive()
+    await f.catalogs.archives.drain()
+    expect(f.calls.filter((op) => op === 'removeWorktree')).toHaveLength(1)
+    expect(f.errors).toHaveLength(1)
+    f.failures.remove = false
+    await f.catalogs.reconnectHost('host')
+    await f.catalogs.archives.drain()
+    expect(f.calls.filter((op) => op === 'removeWorktree')).toHaveLength(1)
+  } finally {
     await f.stop()
   }
 })
