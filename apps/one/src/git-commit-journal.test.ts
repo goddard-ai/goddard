@@ -3,8 +3,7 @@ import type { WakuClient } from '@waku/client'
 import { readCommitHead, readCommitIntent, saveCommitIntent } from './git-commit-journal'
 
 test('commit recovery distinguishes an unborn branch from unavailable history', async () => {
-  const client = (response: unknown) =>
-    ({ request: async () => response } as unknown as WakuClient)
+  const client = (response: unknown) => ({ request: async () => response }) as unknown as WakuClient
   expect(
     await readCommitHead(
       client({ type: 'workspace', result: { type: 'commits', entries: [{ sha: 'abc' }] } }),
@@ -52,6 +51,10 @@ test('recovers a pending commit message without persisting incognito text', () =
   saveCommitIntent(storage, 'first-commit', 'message', true, false, null)
   expect(readCommitIntent(storage, 'first-commit')?.headBefore).toBeNull()
   saveCommitIntent(storage, 'private', 'private text', false, true, '0123456789abcdef')
+  expect(data.get('private')).toBe('pending')
+  saveCommitIntent(storage, 'combined', 'message', true, false, 'abc', true)
+  expect(readCommitIntent(storage, 'combined')?.push).toBe(true)
+  saveCommitIntent(storage, 'private', 'private text', true, true, 'abc', true)
   expect(data.get('private')).toBe('pending')
   data.set('invalid-head', '{"version":1,"message":"m","includeUnstaged":false,"headBefore":42}')
   expect(readCommitIntent(storage, 'invalid-head')).toBeNull()

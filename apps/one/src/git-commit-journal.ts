@@ -2,6 +2,7 @@ import type { WakuClient } from '@waku/client'
 
 type CommitIntent = {
   version: 1
+  push?: boolean
   message: string
   includeUnstaged: boolean
   headBefore?: string | null
@@ -28,8 +29,15 @@ export function saveCommitIntent(
   includeUnstaged: boolean,
   incognito: boolean,
   headBefore?: string | null,
+  push = false,
 ): void {
-  const intent: CommitIntent = { version: 1, message, includeUnstaged, headBefore }
+  const intent: CommitIntent = {
+    version: 1,
+    message,
+    includeUnstaged,
+    headBefore,
+    ...(push ? { push } : {}),
+  }
   storage.setItem(key, incognito ? 'pending' : JSON.stringify(intent))
 }
 
@@ -41,6 +49,7 @@ export function readCommitIntent(storage: Storage, key: string): CommitIntent | 
     if (!value || typeof value !== 'object') return null
     const intent = value as Partial<CommitIntent>
     return intent.version === 1 &&
+      (intent.push === undefined || typeof intent.push === 'boolean') &&
       typeof intent.message === 'string' &&
       typeof intent.includeUnstaged === 'boolean' &&
       (intent.headBefore === undefined ||

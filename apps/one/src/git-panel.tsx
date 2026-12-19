@@ -110,7 +110,10 @@ export function GitPanel({
   >(null)
   const canCommit =
     snapshot && (snapshot.staged.length > 0 || (includeWorking && snapshot.unstaged.length > 0))
-  const [confirmAll, setConfirmAll] = useState<GitSnapshot>(null)
+  const [confirmAll, setConfirmAll] = useState<{
+    reviewed: NonNullable<GitSnapshot>
+    push: boolean
+  } | null>(null)
   const [discardTarget, setDiscardTarget] = useState<GitDiscardTarget | null>(null)
   const [files, setFiles] = useState<{ root: string; target: GitFileTarget } | null>(null)
   const revealRequest = useRef(0)
@@ -335,7 +338,7 @@ export function GitPanel({
     }
   }
 
-  async function commit(includeUnstaged: boolean) {
+  async function commit(includeUnstaged: boolean, pushAfter: boolean) {
     const commitMessage = message.trim()
     if (
       busy.current ||
@@ -348,7 +351,7 @@ export function GitPanel({
       !mounted.current
     )
       return
-    const reviewed = includeUnstaged ? confirmAll : snapshot
+    const reviewed = includeUnstaged ? confirmAll?.reviewed : snapshot
     if (!reviewed) return
     setConfirmAll(null)
     busy.current = true
@@ -384,12 +387,19 @@ export function GitPanel({
           includeUnstaged,
           Boolean(task.incognito),
           headBefore,
+          pushAfter,
         )
       } catch {
         throw new Error('Could not save commit state. Check local storage and try again.')
       }
       if (!task.incognito)
-        setCommitIntent({ version: 1, message: commitMessage, includeUnstaged, headBefore })
+        setCommitIntent({
+          version: 1,
+          message: commitMessage,
+          includeUnstaged,
+          headBefore,
+          push: pushAfter,
+        })
       attempted = true
       const response = await client.request({
         type: 'workspace',
@@ -398,7 +408,7 @@ export function GitPanel({
           cwd,
           message: commitMessage,
           include_unstaged: includeUnstaged,
-          push: false,
+          push: pushAfter,
         },
       })
       if (response.type !== 'workspace' || response.result.type !== 'ack')
@@ -416,24 +426,28 @@ export function GitPanel({
     }
   }
 
-  function commitWithMessage(includeUnstaged: boolean) {
+  function commitWithMessage(includeUnstaged: boolean, pushAfter: boolean) {
     setConfirmAll(null)
-    if (includeUnstaged && (!confirmAll || !matchesCommitScope(confirmAll, snapshot, true))) {
+    if (
+      includeUnstaged &&
+      (!confirmAll || !matchesCommitScope(confirmAll.reviewed, snapshot, true))
+    ) {
       setActionError('The branch or file list changed. Review them before committing.')
       return
     }
-    void commit(includeUnstaged)
+    void commit(includeUnstaged, pushAfter)
   }
 
-  function submitCommit() {
+  function submitCommit(pushAfter = false) {
     if (pending || landingBusy || loading || uncertain || syncState || confirmAll || !snapshot)
       return
     if (!message.trim()) {
       void generateMessage()
       return
     }
-    if (includeWorking && snapshot.unstaged.length) setConfirmAll(snapshot)
-    else if (snapshot.staged.length) commitWithMessage(false)
+    if (includeWorking && snapshot.unstaged.length)
+      setConfirmAll({ reviewed: snapshot, push: pushAfter })
+    else if (snapshot.staged.length) commitWithMessage(false, pushAfter)
   }
 
   useEffect(() => {
@@ -788,7 +802,9 @@ export function GitPanel({
       )}
       {uncertain && (
         <div role="alert">
-          The commit outcome is unknown. Check the Git history before trying again.{' '}
+          {commitIntent?.push || !commitIntent
+            ? 'The commit may have succeeded locally. Check local history and the remote before trying again.'
+            : 'The commit outcome is unknown. Check the Git history before trying again.'}{' '}
           {commitIntent && (
             <p>
               {commitIntent.headBefore === undefined
@@ -1053,27 +1069,47 @@ export function GitPanel({
               !message.trim() ||
               !canCommit
             }
-            onClick={submitCommit}
+            onClick={() => submitCommit()}
           >
             {includeWorking && snapshot.unstaged.length
               ? 'Commit changes'
               : 'Commit staged changes'}
           </button>
+          <button
+            type="button"
+            disabled={
+              pending ||
+              landingBusy ||
+              loading ||
+              uncertain ||
+              !!syncState ||
+              !!confirmAll ||
+              !message.trim() ||
+              !canCommit
+            }
+            onClick={() => submitCommit(true)}
+          >
+            Commit and push
+          </button>
           {confirmAll && (
             <div
               role="dialog"
-              aria-label="Commit all changes"
+              aria-label={confirmAll.push ? 'Commit all changes and push' : 'Commit all changes'}
               onKeyDown={(event) => {
                 if (event.key === 'Escape') setConfirmAll(null)
               }}
             >
-              <p>Commit all changes, including untracked files?</p>
+              <p>
+                {confirmAll.push
+                  ? 'Commit all changes, including untracked files, and push?'
+                  : 'Commit all changes, including untracked files?'}
+              </p>
               <button
                 type="button"
                 disabled={pending || loading}
-                onClick={() => commitWithMessage(true)}
+                onClick={() => commitWithMessage(true, confirmAll.push)}
               >
-                Commit all changes
+                {confirmAll.push ? 'Commit all changes and push' : 'Commit all changes'}
               </button>
               <button type="button" onClick={() => setConfirmAll(null)}>
                 Cancel
