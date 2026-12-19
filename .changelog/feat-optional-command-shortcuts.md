@@ -1,0 +1,1 @@
+- Assign shortcuts for Unfocus project, Resume, Create draft, View drafts, and Unarchive in Settings > Keybindings. All five start unassigned.

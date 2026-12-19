@@ -1049,6 +1049,48 @@ impl Waku {
             .any(|project| !project.is_projectless())
     }
 
+    pub(super) fn unfocus_project_action(
+        &mut self,
+        _: &crate::UnfocusProject,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_command_palette(window, cx);
+        self.unfocus_project(cx);
+    }
+
+    pub(super) fn create_draft_action(
+        &mut self,
+        _: &crate::CreateDraft,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_command_palette(window, cx);
+        self.create_saved_draft(window, cx);
+    }
+
+    pub(super) fn view_drafts_action(
+        &mut self,
+        _: &crate::ViewDrafts,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_command_palette(window, cx);
+        self.open_drafts_page(window, cx);
+    }
+
+    pub(super) fn unarchive_action(
+        &mut self,
+        _: &crate::OpenUnarchive,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.command_palette.open {
+            self.open_command_palette(window, cx);
+        }
+        self.open_command_palette_unarchive_view(cx);
+    }
+
     pub(super) fn open_resume_picker_action(
         &mut self,
         _: &OpenResumePicker,
@@ -2992,7 +3034,7 @@ impl Waku {
                 display_section(PaletteSection::Suggested),
                 tr!("command_palette.resume"),
                 "icons/rotate-cw.svg",
-                None,
+                Some(ShortcutHint::action(&crate::OpenResumePicker)),
                 PaletteAction::Resume,
                 "resume continue restore import external terminal cli session conversation",
                 next(),
@@ -3039,7 +3081,7 @@ impl Waku {
             display_section(PaletteSection::Suggested),
             tr!("command_palette.unarchive"),
             "icons/archive.svg",
-            None,
+            Some(ShortcutHint::action(&crate::OpenUnarchive)),
             PaletteAction::OpenUnarchive,
             "unarchive restore archived chats tasks sessions conversations",
             next(),
@@ -3614,7 +3656,7 @@ impl Waku {
             PaletteSection::Commands,
             tr!("command_palette.create_draft"),
             "icons/compose.svg",
-            None,
+            Some(ShortcutHint::action(&crate::CreateDraft)),
             PaletteAction::CreateDraft,
             "create save draft park stash composer message text",
             next(),
@@ -3623,7 +3665,7 @@ impl Waku {
             PaletteSection::Commands,
             tr!("command_palette.view_drafts"),
             "icons/compose.svg",
-            None,
+            Some(ShortcutHint::action(&crate::ViewDrafts)),
             PaletteAction::ViewDrafts,
             "view open drafts list page saved",
             next(),
@@ -3655,7 +3697,7 @@ impl Waku {
                     PaletteSection::Commands,
                     tr!("command_palette.unfocus_project"),
                     "icons/target.svg",
-                    None,
+                    Some(ShortcutHint::action(&crate::UnfocusProject)),
                     PaletteAction::UnfocusProject,
                     "unfocus project filter sidebar tasks show all projects",
                     next(),
