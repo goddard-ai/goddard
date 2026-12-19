@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import { createBatchSshPlatform, type SshSystem } from './ssh-batch-platform'
-import { RemoteTransportCleanupError } from './remote-daemons'
+import { createRemoteDaemons, RemoteTransportCleanupError } from './remote-daemons'
+import { createSshRemoteFactory } from './ssh-transport'
 
 function fixture() {
   const calls: Array<{ executable: string; args: string[]; input: unknown }> = []
@@ -115,4 +116,36 @@ test('an SSH process that did not stop retains its control directory', async () 
     createBatchSshPlatform(system).start('host', false, new AbortController().signal),
   ).rejects.toBeInstanceOf(RemoteTransportCleanupError)
   expect(calls.some((call) => call.executable === 'remove')).toBe(false)
+})
+
+test('a failed startup with unconfirmed master cleanup does not retry that remote', async () => {
+  const { system, calls } = fixture()
+  const run = system.run
+  system.run = async (executable, args, input, signal) => {
+    if (args.includes('exit')) return { status: 1, stdout: '' }
+    const result = await run(executable, args, input, signal)
+    return args.includes('ControlMaster=yes') ? { status: 1, stdout: '' } : result
+  }
+  let scheduled = 0
+  const factory = createSshRemoteFactory(createBatchSshPlatform(system), async () => ({
+    version: '1.0.0',
+    script: '%VERSION% %PROTOCOL%',
+  }))
+  const store = createRemoteDaemons(factory, {
+    schedule: () => {
+      scheduled++
+      return () => {}
+    },
+    random: () => 0,
+  })
+  const id = 'test-host'
+  store.setHosts([{ id, name: 'Host', transport: { kind: 'ssh', destination: 'user@host' } }])
+  store.start()
+  await store.connect(id)
+  await store.connect(id)
+  expect(calls.filter((call) => call.args.includes('ControlMaster=yes'))).toHaveLength(1)
+  expect(calls.some((call) => call.executable === 'remove')).toBe(false)
+  expect(scheduled).toBe(0)
+  expect(store.state.hosts[id]?.phase).toBe('error')
+  await expect(store.stop()).rejects.toThrow('Could not close a remote connection.')
 })

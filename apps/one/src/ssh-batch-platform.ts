@@ -141,7 +141,7 @@ export function createBatchSshPlatform(system: SshSystem): SshPlatform {
         try {
           await close()
         } catch {
-          throw new Error('Could not close the SSH control connection.')
+          throw new RemoteTransportCleanupError('Could not close the SSH control connection.')
         }
         throw new Error('Could not establish the SSH connection.')
       }
