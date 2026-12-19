@@ -123,7 +123,7 @@ import { ambientGitCheckout, paletteGit, paletteTaskCheckout, sameGitTaskPrivacy
 import { RemoteGitPanel } from './remote-git-panel'
 import { sidebarTaskDetail } from './sidebar-task-detail'
 import { SidebarProjectBranch } from './sidebar-project-branch'
-import { SidebarOptionProvider } from './sidebar-option'
+import { SidebarOptionProvider, SidebarOptionGroup, SidebarGroupHeading } from './sidebar-option'
 import { remoteGitTarget } from './remote-git'
 import { useRemoteGitOwner } from './remote-git-owner'
 import { GitPanelToggle } from './git-panel-toggle'
@@ -2403,10 +2403,11 @@ function DesktopWorkspace() {
 
   function renderGroupToggle(group: string, label: string, heading = true) {
     const collapsed = collapsedGroups.has(group)
-    return (
+    const dateHeading = heading && group.startsWith('date:')
+    const toggle = (
       <button
         type="button"
-        className={`${heading ? 'project-name' : ''} ${styles.dormantHeader}`}
+        className={`${heading && !dateHeading ? 'project-name' : ''} ${styles.dormantHeader}`}
         aria-expanded={!collapsed}
         onClick={() => setGroupCollapsed(group, !collapsed)}
       >
@@ -2426,6 +2427,7 @@ function DesktopWorkspace() {
         {label}
       </button>
     )
+    return dateHeading ? <SidebarGroupHeading className="project-name">{toggle}</SidebarGroupHeading> : toggle
   }
 
   function renderOlderButton(group: 'pinned' | 'dormant', hidden: number) {
@@ -3450,7 +3452,7 @@ function DesktopWorkspace() {
               {displayedDates
                 .filter((group) => group.tasks.length > 0)
                 .map((group) => (
-                  <section className="project-group" key={group.label}>
+                  <SidebarOptionGroup id={`date:${sidebarDateLabels.indexOf(group.label)}`} key={group.label}>
                     {renderGroupToggle(
                       `date:${sidebarDateLabels.indexOf(group.label)}`,
                       group.label,
@@ -3458,7 +3460,7 @@ function DesktopWorkspace() {
                     {!collapsedGroups.has(`date:${sidebarDateLabels.indexOf(group.label)}`) && (
                       <div className="task-list">{group.tasks.map(renderDateRow)}</div>
                     )}
-                  </section>
+                  </SidebarOptionGroup>
                 ))}
               {displayedDormant.length > 0 && (
                 <section className="project-group">
@@ -3477,8 +3479,8 @@ function DesktopWorkspace() {
             ordinaryProjects.map((project) => {
               const group = projectRows(project.id, tasksByProject.get(project.id) ?? [])
               return (
-                <section className="project-group" key={project.id}>
-                  <div className={`project-name ${styles.projectHeading}`}>
+                <SidebarOptionGroup id={`project:${project.id}`} scope={connectedClient} key={project.id}>
+                  <SidebarGroupHeading className={`project-name ${styles.projectHeading}`}>
                     {renderGroupToggle(`project:${project.id}`, project.name, false)}
                     <button
                       type="button"
@@ -3493,7 +3495,7 @@ function DesktopWorkspace() {
                         />
                       </svg>
                     </button>
-                  </div>
+                  </SidebarGroupHeading>
                   {!collapsedGroups.has(`project:${project.id}`) && (
                     <div className="task-list">
                       {Object.values(draftTasks)
@@ -3526,7 +3528,7 @@ function DesktopWorkspace() {
                       )}
                     </div>
                   )}
-                </section>
+                </SidebarOptionGroup>
               )
             })}
           {remoteWorkspace && sidebarGrouping === 'project' && !focusedProject && (
@@ -3554,8 +3556,8 @@ function DesktopWorkspace() {
             />
           )}
           {phase === 'connected' && sidebarGrouping === 'project' && !focusedProject && (
-            <section className="project-group">
-              <div className={`project-name ${styles.projectHeading}`}>
+            <SidebarOptionGroup id="projectless" scope={connectedClient}>
+              <SidebarGroupHeading className={`project-name ${styles.projectHeading}`}>
                 {renderGroupToggle('projectless', 'Chats', false)}
                 <button
                   type="button"
@@ -3573,7 +3575,7 @@ function DesktopWorkspace() {
                     />
                   </svg>
                 </button>
-              </div>
+              </SidebarGroupHeading>
               {!collapsedGroups.has('projectless') && (
                 <div className="task-list">
                   {projectlessDrafts.map((draft) => (
@@ -3605,7 +3607,7 @@ function DesktopWorkspace() {
                   )}
                 </div>
               )}
-            </section>
+            </SidebarOptionGroup>
           )}
           {phase === 'connected' && taskState && allOrdinaryProjects.length === 0 && (
             <div className="error-message">No projects are available in this daemon.</div>

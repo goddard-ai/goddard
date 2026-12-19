@@ -12,6 +12,7 @@ import { sidebarTaskDetail } from './sidebar-task-detail'
 import { isProjectlessPath } from './projectless'
 import { SidebarProjectBranch } from './sidebar-project-branch'
 import styles from './desktop-home.style'
+import { SidebarGroupHeading, SidebarOptionGroup } from './sidebar-option'
 
 export function RemoteProjectSidebar({
   catalogs,
@@ -42,8 +43,8 @@ export function RemoteProjectSidebar({
   return (
     <>
       {groups.map(({ key, name, rows, status, hostId, projectId }) => (
-        <section className="project-group" key={key}>
-          <div className={`project-name ${styles.projectHeading}`}>
+        <SidebarOptionGroup id={key} scope={catalogs.identityFor(hostId)} key={key}>
+          <SidebarGroupHeading className={`project-name ${styles.projectHeading}`}>
             {heading(key, name)}
             {!status && (
               <button
@@ -72,7 +73,7 @@ export function RemoteProjectSidebar({
                 {status}
               </button>
             )}
-          </div>
+          </SidebarGroupHeading>
           {!collapsed.has(key) && (
             <div className="task-list">
               <SidebarProjectBranch
@@ -102,7 +103,7 @@ export function RemoteProjectSidebar({
               </SidebarProjectBranch>
             </div>
           )}
-        </section>
+        </SidebarOptionGroup>
       ))}
     </>
   )
