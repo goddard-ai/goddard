@@ -26,6 +26,15 @@ const stableDeferredCancelHistorySchema = `CREATE TABLE IF NOT EXISTS go_stable_
  turn_id TEXT NOT NULL, submit_receipt_json TEXT NOT NULL, cancel_receipt_json TEXT
 )`
 
+// An empty submit identity represents an inherited host turn whose original
+// submission is not owned by Go. Its terminal source event must be recorded
+// with the transcript checkpoint; inventory absence alone proves nothing.
+const stableDeferredCancelTerminalSchema = `CREATE TABLE IF NOT EXISTS go_stable_deferred_cancel_terminals (
+ cancel_command_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, runtime_instance TEXT NOT NULL,
+ runtime_session_id TEXT NOT NULL, generation INTEGER NOT NULL, turn_id TEXT NOT NULL,
+ sequence INTEGER NOT NULL, kind TEXT NOT NULL
+)`
+
 type deferredStableCancel struct {
 	instance, session, submit, turn, command, phase string
 	generation                                      uint64
@@ -65,7 +74,11 @@ func loadDeferredStableCancel(ctx context.Context, conn *sql.Conn, row StableLin
 	if item.instance != row.RuntimeInstance || item.session != row.RuntimeSessionID || item.generation != row.Generation || !oneOf(item.phase, "prepared", "attempting", "accepted") {
 		return nil, errors.New("deferred cancellation owner changed")
 	}
-	for _, value := range []string{item.submit, item.turn, item.command} {
+	ids := []string{item.turn, item.command}
+	if item.submit != "" {
+		ids = append(ids, item.submit)
+	}
+	for _, value := range ids {
 		id, err := wireuuid.Normalize(value)
 		if err != nil || id != value {
 			return nil, errors.New("invalid deferred cancellation identity")
@@ -151,14 +164,32 @@ func candidateDeferredCancel(ctx context.Context, conn *sql.Conn, row StableLink
 	return candidate, nil
 }
 
+func isUntrackedStableTurn(ctx context.Context, conn *sql.Conn, row StableLink, turn string) (bool, error) {
+	intents, err := ListStableSubmissionIntents(ctx, conn, row.SessionID)
+	if err != nil {
+		return false, err
+	}
+	for _, intent := range intents {
+		if intent.RuntimeInstance == row.RuntimeInstance && intent.RuntimeSessionID == row.RuntimeSessionID && intent.Generation == row.Generation && intent.Submission.RuntimeTurnID == turn {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 func validateDeferredCancelCommand(ctx context.Context, conn *sql.Conn, submission StableSubmission, command string) error {
 	id, err := wireuuid.Normalize(command)
 	if err != nil || id != command || command == submission.SubmitCommandID || command == submission.PermitCommandID {
 		return errors.New("invalid deferred cancellation command")
 	}
-	var collision bool
-	if err = conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM go_stable_submission_intents WHERE submit_command_id=? OR permit_command_id=?)`, command, command).Scan(&collision); err != nil {
+	var collision, submissionTable bool
+	if err = conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='go_stable_submission_intents')`).Scan(&submissionTable); err != nil {
 		return err
+	}
+	if submissionTable {
+		if err = conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM go_stable_submission_intents WHERE submit_command_id=? OR permit_command_id=?)`, command, command).Scan(&collision); err != nil {
+			return err
+		}
 	}
 	if collision {
 		return errors.New("deferred cancellation command identity was already used")
@@ -195,10 +226,59 @@ func insertDeferredStableCancel(ctx context.Context, conn *sql.Conn, row StableL
 	return err
 }
 
-func (a *ManagedStableAttachment) deferredTurnIsOpen(ctx context.Context, row StableLink, turn string) (bool, error) {
+func insertUntrackedStableCancel(ctx context.Context, conn *sql.Conn, row StableLink, turn, command string) error {
+	id, err := wireuuid.Normalize(turn)
+	if err != nil || id != turn {
+		return errors.New("invalid untracked runtime turn")
+	}
+	if err = validateDeferredCancelCommand(ctx, conn, StableSubmission{}, command); err != nil {
+		return err
+	}
+	if _, err = conn.ExecContext(ctx, stableDeferredCancelSchema); err != nil {
+		return err
+	}
+	if _, err = conn.ExecContext(ctx, stableDeferredCancelTerminalSchema); err != nil {
+		return err
+	}
+	_, err = conn.ExecContext(ctx, `INSERT INTO go_stable_deferred_cancels VALUES(?,?,?,?,? ,?,?,'prepared',NULL)`, row.SessionID, row.RuntimeInstance, row.RuntimeSessionID, row.Generation, "", turn, command)
+	return err
+}
+
+// This runs in the same transaction as the transcript and cursor update.
+func recordUntrackedCancelTerminal(ctx context.Context, conn *sql.Conn, row StableLink, supplied bool, events []StableResourceLifecycleEvent) error {
+	item, err := loadDeferredStableCancel(ctx, conn, row)
+	if err != nil || item == nil || item.submit != "" {
+		return err
+	}
+	if !supplied {
+		return errors.New("untracked cancellation requires runtime source events")
+	}
+	for _, event := range events {
+		if event.TurnID != item.turn || (event.Kind != "turnCompleted" && event.Kind != "turnCancelled") {
+			continue
+		}
+		if event.Sequence == 0 {
+			return errors.New("invalid untracked cancellation sequence")
+		}
+		if _, err = conn.ExecContext(ctx, `INSERT INTO go_stable_deferred_cancel_terminals VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(cancel_command_id) DO NOTHING`, item.command, row.SessionID, row.RuntimeInstance, row.RuntimeSessionID, row.Generation, item.turn, event.Sequence, event.Kind); err != nil {
+			return err
+		}
+		var task, instance, session, turn, kind string
+		var generation, sequence uint64
+		if err = conn.QueryRowContext(ctx, `SELECT task_id,runtime_instance,runtime_session_id,generation,turn_id,sequence,kind FROM go_stable_deferred_cancel_terminals WHERE cancel_command_id=?`, item.command).Scan(&task, &instance, &session, &generation, &turn, &sequence, &kind); err != nil {
+			return err
+		}
+		if task != row.SessionID || instance != row.RuntimeInstance || session != row.RuntimeSessionID || generation != row.Generation || turn != item.turn || sequence == 0 || sequence > event.Sequence || !oneOf(kind, "turnCompleted", "turnCancelled") {
+			return errors.New("untracked cancellation terminal owner changed")
+		}
+	}
+	return nil
+}
+
+func (a *ManagedStableAttachment) deferredOpenTurns(ctx context.Context, row StableLink) ([]string, error) {
 	inventory, err := a.stream.Reconcile(ctx, a.attachment.epoch)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	live := a.attachment.live
 	live.mu.Lock()
@@ -210,9 +290,17 @@ func (a *ManagedStableAttachment) deferredTurnIsOpen(ctx context.Context, row St
 	live.mu.Unlock()
 	var details stableInventoryRequests
 	if err = reconcileStableInventoryState(inventory, a.attachment.epoch, row, provider, nil, nil, true, &details, false, a.attachment.agentEvidence); err != nil {
+		return nil, err
+	}
+	return details.OpenTurns, nil
+}
+
+func (a *ManagedStableAttachment) deferredTurnIsOpen(ctx context.Context, row StableLink, turn string) (bool, error) {
+	turns, err := a.deferredOpenTurns(ctx, row)
+	if err != nil {
 		return false, err
 	}
-	for _, open := range details.OpenTurns {
+	for _, open := range turns {
 		if open == turn {
 			return true, nil
 		}
@@ -264,47 +352,63 @@ func (a *ManagedStableAttachment) advanceDeferredCancel(ctx context.Context) (ru
 	if err != nil || item == nil {
 		return empty, err
 	}
-	intent, err := LoadStableSubmissionIntent(ctx, conn, row.SessionID, item.submit)
-	if err != nil || intent == nil || intent.RuntimeInstance != row.RuntimeInstance || intent.RuntimeSessionID != row.RuntimeSessionID || intent.Generation != row.Generation || intent.Submission.RuntimeTurnID != item.turn {
-		return empty, errors.New("deferred cancellation submission changed")
-	}
-	submitReceipt, err := a.stream.Command(ctx, item.submit)
-	if err != nil {
-		return empty, err
-	}
-	if submitReceipt == nil || submitReceipt.CommandID != item.submit {
-		return empty, errors.New("deferred cancellation submission requires reconciliation")
-	}
-	if intent.Receipt == nil || !reflect.DeepEqual(*intent.Receipt, *submitReceipt) {
-		if err = recordStableSubmissionReceipt(ctx, conn, row.SessionID, item.submit, *submitReceipt); err != nil {
+	var submitReceipt *runtimeipc.CommandReceipt
+	var settled bool
+	if item.submit == "" {
+		var task, instance, session, turn, kind string
+		var generation, sequence uint64
+		err = conn.QueryRowContext(ctx, `SELECT task_id,runtime_instance,runtime_session_id,generation,turn_id,sequence,kind FROM go_stable_deferred_cancel_terminals WHERE cancel_command_id=?`, item.command).Scan(&task, &instance, &session, &generation, &turn, &sequence, &kind)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return empty, err
 		}
-	}
-	fields, err := strictFields(submitReceipt.Disposition, "state", "outcome", "eventSequence", "code", "detail")
-	if err != nil {
-		return empty, err
-	}
-	state := jsonString(fields["state"])
-	settled := false
-	if state == "rejected" {
-		var code, detail string
-		if json.Unmarshal(fields["code"], &code) != nil || code == "" || !saveNonNull(fields["detail"]) || json.Unmarshal(fields["detail"], &detail) != nil {
-			return empty, errors.New("invalid deferred submission rejection")
+		if err == nil {
+			if task != row.SessionID || instance != row.RuntimeInstance || session != row.RuntimeSessionID || generation != row.Generation || turn != item.turn || sequence == 0 || !oneOf(kind, "turnCompleted", "turnCancelled") {
+				return empty, errors.New("untracked cancellation terminal owner changed")
+			}
+			settled = sequence <= row.AppliedSeq
 		}
-		settled = true
-	}
-	if state == "terminal" {
-		outcome, e := strictFields(fields["outcome"], "kind")
-		if e != nil || !oneOf(jsonString(outcome["kind"]), "completed", "cancelled", "interrupted", "refused") {
-			return empty, errors.New("invalid deferred submission outcome")
+	} else {
+		intent, err := LoadStableSubmissionIntent(ctx, conn, row.SessionID, item.submit)
+		if err != nil || intent == nil || intent.RuntimeInstance != row.RuntimeInstance || intent.RuntimeSessionID != row.RuntimeSessionID || intent.Generation != row.Generation || intent.Submission.RuntimeTurnID != item.turn {
+			return empty, errors.New("deferred cancellation submission changed")
 		}
-		var seq *uint64
-		if !saveNonNull(fields["eventSequence"]) {
-			settled = jsonString(outcome["kind"]) == "refused"
-		} else if json.Unmarshal(fields["eventSequence"], &seq) != nil || seq == nil || *seq == 0 {
-			return empty, errors.New("invalid deferred submission event sequence")
-		} else if *seq <= row.AppliedSeq {
+		submitReceipt, err = a.stream.Command(ctx, item.submit)
+		if err != nil {
+			return empty, err
+		}
+		if submitReceipt == nil || submitReceipt.CommandID != item.submit {
+			return empty, errors.New("deferred cancellation submission requires reconciliation")
+		}
+		if intent.Receipt == nil || !reflect.DeepEqual(*intent.Receipt, *submitReceipt) {
+			if err = recordStableSubmissionReceipt(ctx, conn, row.SessionID, item.submit, *submitReceipt); err != nil {
+				return empty, err
+			}
+		}
+		fields, err := strictFields(submitReceipt.Disposition, "state", "outcome", "eventSequence", "code", "detail")
+		if err != nil {
+			return empty, err
+		}
+		state := jsonString(fields["state"])
+		if state == "rejected" {
+			var code, detail string
+			if json.Unmarshal(fields["code"], &code) != nil || code == "" || !saveNonNull(fields["detail"]) || json.Unmarshal(fields["detail"], &detail) != nil {
+				return empty, errors.New("invalid deferred submission rejection")
+			}
 			settled = true
+		}
+		if state == "terminal" {
+			outcome, e := strictFields(fields["outcome"], "kind")
+			if e != nil || !oneOf(jsonString(outcome["kind"]), "completed", "cancelled", "interrupted", "refused") {
+				return empty, errors.New("invalid deferred submission outcome")
+			}
+			var seq *uint64
+			if !saveNonNull(fields["eventSequence"]) {
+				settled = jsonString(outcome["kind"]) == "refused"
+			} else if json.Unmarshal(fields["eventSequence"], &seq) != nil || seq == nil || *seq == 0 {
+				return empty, errors.New("invalid deferred submission event sequence")
+			} else if *seq <= row.AppliedSeq {
+				settled = true
+			}
 		}
 	}
 	if settled {

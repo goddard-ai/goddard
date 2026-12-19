@@ -63,6 +63,10 @@ func TestResourceLifecycleCommitsWithCheckpointAndSurvivesLostAck(t *testing.T) 
 		t.Fatal(err)
 	}
 	turn := "00000000-0000-4000-8000-000000000006"
+	const cancelID = "00000000-0000-4000-8000-000000000007"
+	if err = insertUntrackedStableCancel(ctx, conn, link, turn, cancelID); err != nil {
+		t.Fatal(err)
+	}
 	event := func(seq, body string) json.RawMessage {
 		return json.RawMessage(`{"runtimeInstance":"` + link.RuntimeInstance + `","sessionId":"` + link.RuntimeSessionID + `","generation":1,"sequence":` + seq + `,"event":` + body + `}`)
 	}
@@ -110,6 +114,40 @@ func TestResourceLifecycleCommitsWithCheckpointAndSurvivesLostAck(t *testing.T) 
 	if err = SaveStableLink(ctx, conn, link); err != nil {
 		t.Fatal(err)
 	}
+	if _, err = conn.ExecContext(ctx, `CREATE TRIGGER reject_untracked_terminal BEFORE INSERT ON go_stable_deferred_cancel_terminals BEGIN SELECT RAISE(ABORT,'injected terminal failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	result, err = ApplyStablePage(ctx, conn, host, 7, link, page, project, func() { t.Fatal("failed terminal checkpoint published") })
+	if err == nil || result.Committed || ackCount != 0 {
+		t.Fatalf("failed terminal evidence committed or acknowledged: %+v %v", result, err)
+	}
+	var terminalCount int
+	if err = conn.QueryRowContext(ctx, `SELECT count(*) FROM go_stable_deferred_cancel_terminals`).Scan(&terminalCount); err != nil || terminalCount != 0 {
+		t.Fatalf("failed checkpoint left terminal evidence: %d %v", terminalCount, err)
+	}
+	events, err = LoadStableResourceLifecycle(ctx, conn, link)
+	if err != nil || len(events) != 0 {
+		t.Fatalf("failed terminal checkpoint left resource events: %+v %v", events, err)
+	}
+	if _, err = conn.ExecContext(ctx, `DROP TRIGGER reject_untracked_terminal`); err != nil {
+		t.Fatal(err)
+	}
+	if err = SaveStableLink(ctx, conn, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.ExecContext(ctx, `INSERT INTO go_stable_deferred_cancel_terminals VALUES(?,?,?,?,?,?,?,?)`, cancelID, link.SessionID, link.RuntimeInstance, foreign.RuntimeSessionID, link.Generation, turn, 2, "turnCancelled"); err != nil {
+		t.Fatal(err)
+	}
+	result, err = ApplyStablePage(ctx, conn, host, 7, link, page, project, func() { t.Fatal("foreign terminal evidence published") })
+	if err == nil || result.Committed || ackCount != 0 {
+		t.Fatalf("foreign terminal evidence was acknowledged: %+v %v", result, err)
+	}
+	if _, err = conn.ExecContext(ctx, `DELETE FROM go_stable_deferred_cancel_terminals WHERE cancel_command_id=?`, cancelID); err != nil {
+		t.Fatal(err)
+	}
+	if err = SaveStableLink(ctx, conn, link); err != nil {
+		t.Fatal(err)
+	}
 	published := false
 	result, err = ApplyStablePage(ctx, conn, host, 7, link, page, project, func() { published = true })
 	if err != nil || !result.Committed || result.AckErr == nil || !published || ackCount != 1 {
@@ -121,6 +159,10 @@ func TestResourceLifecycleCommitsWithCheckpointAndSurvivesLostAck(t *testing.T) 
 		t.Fatal(err)
 	}
 	defer recovered.Close()
+	var terminalSequence uint64
+	if err = recovered.QueryRowContext(ctx, `SELECT sequence FROM go_stable_deferred_cancel_terminals WHERE cancel_command_id=?`, cancelID).Scan(&terminalSequence); err != nil || terminalSequence != 2 {
+		t.Fatalf("lost terminal checkpoint evidence: %d %v", terminalSequence, err)
+	}
 	events, err = LoadStableResourceLifecycle(ctx, recovered, link)
 	if err != nil || len(events) != 3 || events[0].Kind != "turnStarted" || events[1].Kind != "turnCancelled" || events[1].TurnID != turn || events[2].Kind != "terminated" {
 		t.Fatalf("lost lifecycle evidence: %+v %v", events, err)

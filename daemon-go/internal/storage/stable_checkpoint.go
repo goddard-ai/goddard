@@ -165,6 +165,9 @@ func commitStableCheckpoint(ctx context.Context, conn *sql.Conn, applying Stable
 	if err = appendStableResourceLifecycle(ctx, conn, row, len(lifecycle) == 1, events); err != nil {
 		return nil, err
 	}
+	if err = recordUntrackedCancelTerminal(ctx, conn, row, len(lifecycle) == 1, events); err != nil {
+		return nil, err
+	}
 	if err = updateStableLink(ctx, conn, row, "live", sequence); err != nil {
 		return nil, err
 	}

@@ -207,6 +207,7 @@ func (a *ManagedStableAttachment) stopLocked(ctx context.Context, runtimeTurnID,
 		return receipt, errors.New("stable runtime attachment was replaced")
 	}
 	var deferred *StableSubmissionIntent
+	var untracked bool
 	if a.stream != nil {
 		snapshot, _, err := a.attachment.live.BeginSessionUpdate(ctx, a.taskID)
 		if err != nil {
@@ -217,6 +218,9 @@ func (a *ManagedStableAttachment) stopLocked(ctx context.Context, runtimeTurnID,
 			return receipt, err
 		}
 		deferred, err = candidateDeferredCancel(ctx, conn, a.attachment.row, snapshot, runtimeTurnID)
+		if err == nil && deferred == nil && runtimeTurnID != "" {
+			untracked, err = isUntrackedStableTurn(ctx, conn, a.attachment.row, runtimeTurnID)
+		}
 		_ = conn.Close()
 		if err != nil {
 			return receipt, err
@@ -224,9 +228,26 @@ func (a *ManagedStableAttachment) stopLocked(ctx context.Context, runtimeTurnID,
 		if deferred != nil {
 			runtimeTurnID = deferred.Submission.RuntimeTurnID
 		}
+		if untracked {
+			a.attachment.mu.Lock()
+			_, inherited := a.attachment.gate.inherited[runtimeTurnID]
+			ambiguous := len(a.attachment.gate.inherited) > 1
+			known := a.attachment.gate.active == runtimeTurnID || (inherited && len(a.attachment.gate.inherited) == 1)
+			a.attachment.mu.Unlock()
+			if ambiguous {
+				return receipt, errors.New("untracked runtime turn is ambiguous")
+			}
+			turns, e := a.deferredOpenTurns(ctx, a.attachment.row)
+			if e != nil && !known {
+				return receipt, errors.New("untracked runtime turn requires reconciliation")
+			}
+			if e == nil && (len(turns) > 1 || (len(turns) == 1 && turns[0] != runtimeTurnID) || (len(turns) == 0 && !known)) {
+				return receipt, errors.New("untracked runtime turn is ambiguous")
+			}
+		}
 	}
 	var cancelErr error
-	if runtimeTurnID != "" && deferred == nil {
+	if runtimeTurnID != "" && deferred == nil && !untracked {
 		var attempted bool
 		receipt, attempted, cancelErr = a.cancelTurnLocked(ctx, runtimeTurnID, commandID)
 		if cancelErr != nil && !attempted {
@@ -241,7 +262,7 @@ func (a *ManagedStableAttachment) stopLocked(ctx context.Context, runtimeTurnID,
 		}
 		attachment.live.writeMu.Lock()
 		validationCtx := ctx
-		if deferred != nil {
+		if deferred != nil || untracked {
 			validationCtx = context.WithoutCancel(ctx)
 		}
 		conn, err := attachment.live.db.Conn(validationCtx)
@@ -280,6 +301,19 @@ func (a *ManagedStableAttachment) stopLocked(ctx context.Context, runtimeTurnID,
 				return err
 			}
 		}
+		if untracked {
+			stillUntracked, err := isUntrackedStableTurn(ctx, conn, a.attachment.row, runtimeTurnID)
+			if err != nil || !stillUntracked {
+				return errors.New("untracked runtime turn changed")
+			}
+			if err = validateDeferredCancelCommand(ctx, conn, StableSubmission{}, commandID); err != nil {
+				return err
+			}
+			fallbackCancel = true
+			if err = insertUntrackedStableCancel(ctx, conn, a.attachment.row, runtimeTurnID, commandID); err != nil {
+				return err
+			}
+		}
 		if err := recordStableResourceStop(ctx, conn, a.attachment.row, runtimeTurnID); err != nil {
 			return err
 		}
@@ -287,14 +321,14 @@ func (a *ManagedStableAttachment) stopLocked(ctx context.Context, runtimeTurnID,
 		stoppedHostHold, err = fenceStoppedHostHolds(ctx, conn, a.attachment.row, runtimeTurnID, snapshot)
 		return err
 	})
-	if stopErr != nil && deferred != nil && fallbackCancel {
+	if stopErr != nil && (deferred != nil || untracked) && fallbackCancel {
 		// A failed task write must not prevent a best-effort cancellation.
 		// The error remains visible because no durable Stop was committed.
 		receipt, _, cancelErr = a.cancelTurnLocked(ctx, runtimeTurnID, commandID)
 	}
 	if stopErr == nil {
 		a.localHold = false
-		if deferred != nil {
+		if deferred != nil || untracked {
 			a.attachment.mu.Lock()
 			if a.attachment.gate.cancelling == nil {
 				a.attachment.gate.cancelling = make(map[string]struct{})
