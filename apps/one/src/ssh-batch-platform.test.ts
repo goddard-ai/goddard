@@ -1,3 +1,4 @@
+import type { ResponsePayload, WakuClient } from '@waku/client'
 import { expect, test } from 'bun:test'
 import { createBatchSshPlatform, type SshSystem } from './ssh-batch-platform'
 import { createRemoteDaemons, RemoteTransportCleanupError } from './remote-daemons'
@@ -26,7 +27,13 @@ function fixture() {
       return { status: 0, stdout: 'ok' }
     },
   }
-  return { system, calls }
+  return {
+    system,
+    calls,
+    loseMaster: () => {
+      control = false
+    },
+  }
 }
 
 test('batch SSH owns its master, retries port collisions and closes the forward before the master', async () => {
@@ -148,4 +155,70 @@ test('a failed startup with unconfirmed master cleanup does not retry that remot
   expect(scheduled).toBe(0)
   expect(store.state.hosts[id]?.phase).toBe('error')
   await expect(store.stop()).rejects.toThrow('Could not close a remote connection.')
+})
+
+test('losing the SSH master lets the remote workspace reconnect through a new forward', async () => {
+  const { system, calls, loseMaster } = fixture()
+  const run = system.run
+  system.run = async (executable, args, input, signal) => {
+    if (args.includes('sh -s')) return { status: 0, stdout: 'fixture\n6000\n' }
+    if (args.includes('cancel') && !system.controlExists('control'))
+      return { status: 255, stdout: '' }
+    return run(executable, args, input, signal)
+  }
+  let disconnect!: () => void
+  let retry!: () => void
+  const factory = createSshRemoteFactory(
+    createBatchSshPlatform(system),
+    async () => ({ version: '1.0.0', script: '%VERSION% %PROTOCOL%' }),
+    async () => ({
+      client: {} as WakuClient,
+      load: async () =>
+        ({ type: 'taskState', projects: [], sessions: [] }) as unknown as Extract<
+          ResponsePayload,
+          { type: 'taskState' }
+        >,
+      close() {},
+      subscribe(_, onDisconnect) {
+        disconnect = onDisconnect
+        return () => {}
+      },
+    }),
+  )
+  const store = createRemoteDaemons(factory, {
+    schedule: (callback) => {
+      retry = callback
+      return () => {}
+    },
+    random: () => 0,
+  })
+  store.setHosts([{ id: 'host', name: 'Host', transport: { kind: 'ssh', destination: 'host' } }])
+  store.start()
+  await store.connect('host')
+  expect(store.state.hosts.host?.phase).toBe('connected')
+  loseMaster()
+  disconnect()
+  retry()
+  await store.connect('host')
+  expect(store.state.hosts.host?.phase).toBe('connected')
+  expect(calls.filter((call) => call.args.includes('ControlMaster=yes'))).toHaveLength(2)
+  await store.stop()
+})
+
+test('a master that exits during forward cancellation releases its directory', async () => {
+  const { system, calls, loseMaster } = fixture()
+  const run = system.run
+  system.run = async (executable, args, input, signal) => {
+    if (args.includes('cancel')) {
+      loseMaster()
+      return { status: 255, stdout: '' }
+    }
+    return run(executable, args, input, signal)
+  }
+  const signal = new AbortController().signal
+  const master = await createBatchSshPlatform(system).start('host', false, signal)
+  const forward = await master.forward(6000, signal)
+  await forward.close()
+  await master.close()
+  expect(calls.at(-1)?.executable).toBe('remove')
 })

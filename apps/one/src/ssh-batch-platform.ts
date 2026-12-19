@@ -63,8 +63,7 @@ export function createBatchSshPlatform(system: SshSystem): SshPlatform {
           let failed = false
           if (system.controlExists(control)) {
             try {
-              if ((await run(['-O', 'exit', destination], null, cleanupSignal())).status !== 0)
-                failed = true
+              await run(['-O', 'exit', destination], null, cleanupSignal())
             } catch {
               failed = true
             }
@@ -123,12 +122,15 @@ export function createBatchSshPlatform(system: SshSystem): SshPlatform {
                 port: localPort,
                 close: () =>
                   (cancelling ??= (async () => {
+                    // A master lost to a keepalive timeout takes its listeners with it.
+                    if (!system.controlExists(control)) return
                     const removed = await run(
                       ['-O', 'cancel', '-L', spec, destination],
                       null,
                       cleanupSignal(),
                     )
-                    if (removed.status !== 0) throw new Error('Could not remove the SSH forward.')
+                    if (removed.status !== 0 && system.controlExists(control))
+                      throw new Error('Could not remove the SSH forward.')
                   })()),
               }
             }
