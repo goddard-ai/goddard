@@ -120,3 +120,21 @@ test('cycling visits terminal groups and folds a lone group', () => {
   expect(dock.state.selected).toBe(split)
   expect(dock.state.visible).toBe(true)
 })
+
+test('closing a split selects an available pane and hides when all panes are closing', () => {
+  const dock = remoteDock({}, 'task', '/repo')
+  dock.open()
+  const first = dock.state.selected
+  dock.open(first)
+  const second = dock.state.selected
+  dock.open(second)
+  const third = dock.state.selected
+  dock.state.panes.find((pane) => pane.id === first)!.closing = true
+  dock.state.panes.find((pane) => pane.id === third)!.closing = true
+  dock.disposed(third, true)
+  expect(dock.state.selected).toBe(second)
+  dock.state.panes.find((pane) => pane.id === second)!.closing = true
+  dock.disposed(second, true)
+  expect(dock.state.selected).toBe('')
+  expect(dock.state.visible).toBe(false)
+})

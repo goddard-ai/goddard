@@ -68,11 +68,14 @@ function createDock(owner: string, cwd: string) {
     open(source)
   }
   function close(id: string) {
-    const remaining = paneIds(paneGroup(state.groups, id)).find((item) => item !== id)
+    const available = (item: Pane) => item.id !== id && !item.closing
+    const remaining = paneIds(paneGroup(state.groups, id)).find((member) =>
+      state.panes.some((item) => item.id === member && available(item)),
+    )
     state.groups = removePane(state.groups, id)
     state.panes = state.panes.filter((item) => item.id !== id)
     if (state.selected === id || state.zoom === id)
-      select(remaining ?? state.panes.at(-1)?.id ?? '')
+      select(remaining ?? state.panes.filter(available).at(-1)?.id ?? '')
   }
   function restore(
     id: string,
