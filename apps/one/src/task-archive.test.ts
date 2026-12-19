@@ -35,7 +35,11 @@ function fixture(worktree = false) {
       calls.push(command.type)
       switch (command.type) {
         case 'loadTaskState':
-          return { type: 'taskState', sessions: [state.task, ...state.children] }
+          return {
+            type: 'taskState',
+            projects: [{ id: 'p', path: '/repo' }],
+            sessions: [state.task, ...state.children],
+          }
         case 'workspace':
           expect(command.operation).toEqual({
             type: 'inspectArchivePreview',

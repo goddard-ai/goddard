@@ -1,12 +1,13 @@
-import type { AgentSession, ArchivePreview, WakuClient } from '@waku/client'
+import {
+  requireConnection,
+  restoreTaskWorkspace,
+  type WorkspaceContext,
+} from './workspace-restoration'
+import type { AgentSession, ArchivePreview } from '@waku/client'
 import { sidebarTaskVisible } from './sidebar-tasks'
 
 export type ArchiveWarning = { task: AgentSession; busy: boolean; preview: ArchivePreview }
-export type ArchiveContext = {
-  client: WakuClient
-  current: () => boolean
-  clientId: string
-  generation: () => number
+export type ArchiveContext = WorkspaceContext & {
   confirm: (warning: ArchiveWarning) => Promise<boolean>
 }
 
@@ -14,15 +15,10 @@ export function archivableTask(task: AgentSession) {
   return !task.boss_managed && !task.friend_peer_id && sidebarTaskVisible(task)
 }
 
-function connected(context: ArchiveContext) {
-  if (!context.current() || !context.client.connected)
-    throw new Error('The daemon connection changed.')
-}
-
-async function freshTask(context: ArchiveContext, expected: AgentSession) {
-  connected(context)
+async function freshTask(context: WorkspaceContext, expected: AgentSession) {
+  requireConnection(context)
   const response = await context.client.request({ type: 'loadTaskState' })
-  connected(context)
+  requireConnection(context)
   if (response.type !== 'taskState') throw new Error('Could not check the current task.')
   const task = response.sessions.find((row) => row.id === expected.id)
   if (
@@ -35,11 +31,15 @@ async function freshTask(context: ArchiveContext, expected: AgentSession) {
     throw new Error('The task changed elsewhere. Refresh before trying again.')
   if (response.sessions.some((row) => row.side_chat_of === task.id && row.archived_at == null))
     throw new Error('Close this task’s side chats before archiving.')
-  return task
+  return { task, catalog: response }
 }
 
-async function saveArchive(context: ArchiveContext, task: AgentSession, archivedAt: number | null) {
-  connected(context)
+async function saveArchive(
+  context: WorkspaceContext,
+  task: AgentSession,
+  archivedAt: number | null,
+) {
+  requireConnection(context)
   const response = await context.client.request({
     type: 'applySidebarIntent',
     intent: {
@@ -72,7 +72,7 @@ function busy(task: AgentSession) {
 }
 
 async function runtime(context: ArchiveContext, task: AgentSession) {
-  connected(context)
+  requireConnection(context)
   const [result, detail] = await Promise.all([
     context.client.request({ type: 'attachSession' }, task.id),
     context.client.request({ type: 'hydrateSession', sessionId: task.id }),
@@ -88,7 +88,7 @@ async function runtime(context: ArchiveContext, task: AgentSession) {
 }
 
 export async function archiveTask(context: ArchiveContext, selected: AgentSession) {
-  let task = await freshTask(context, selected)
+  let { task } = await freshTask(context, selected)
   if (!archivableTask(task)) throw new Error('This task cannot be archived here.')
   let preview: ArchivePreview = { files: [], unpushed_commits: [] }
   if (task.workspace?.kind === 'worktree') {
@@ -108,13 +108,13 @@ export async function archiveTask(context: ArchiveContext, selected: AgentSessio
     )
       throw new Error('Archive safety check failed.')
     preview = result.result.preview
-    task = await freshTask(context, task)
+    task = (await freshTask(context, task)).task
   }
   const active = busy(task) ? await runtime(context, task) : null
-  connected(context)
+  requireConnection(context)
   if (active || preview.files.length || preview.unpushed_commits.length) {
     if (!(await context.confirm({ task, busy: !!active, preview }))) return null
-    const latest = await freshTask(context, task)
+    const { task: latest } = await freshTask(context, task)
     if (busy(latest)) {
       const running = await runtime(context, latest)
       if (
@@ -124,7 +124,7 @@ export async function archiveTask(context: ArchiveContext, selected: AgentSessio
         running.turnId !== active.turnId
       )
         throw new Error('The running turn changed. Review the task before archiving.')
-      connected(context)
+      requireConnection(context)
       const stopped = await context.client.request({ type: 'cancel' }, task.id, active.runtimeId)
       if (stopped.type !== 'ack') throw new Error('The daemon did not acknowledge stop.')
     }
@@ -133,8 +133,11 @@ export async function archiveTask(context: ArchiveContext, selected: AgentSessio
   return saveArchive(context, task, Math.floor(Date.now() / 1000))
 }
 
-export async function undoTaskArchive(context: ArchiveContext, receipt: AgentSession) {
+export async function undoTaskArchive(context: WorkspaceContext, receipt: AgentSession) {
   if (receipt.archived_at == null) throw new Error('Missing archive receipt.')
-  const task = await freshTask(context, receipt)
-  return saveArchive(context, task, null)
+  const { task, catalog } = await freshTask(context, receipt)
+  if (task.boss_managed || task.friend_peer_id || task.side_chat_of)
+    throw new Error('This task cannot be restored here.')
+  const restored = await restoreTaskWorkspace(context, task, catalog)
+  return saveArchive(context, restored, null)
 }

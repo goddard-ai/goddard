@@ -24,7 +24,7 @@ import { applyTerminalShellEvent, type TerminalShellState } from './terminal-she
 import { TerminalActivity } from './terminal-activity'
 import { createDaemonConnection } from './daemon-connection'
 import { externalDaemonConfig } from './daemon-config'
-import { localWorkspaceExists, restoreMissingWorktree } from './worktree-restoration.macos'
+import { restoreTaskWorkspace } from './workspace-restoration'
 import {
   sidebarDateGroup,
   sidebarOlderTasks,
@@ -76,7 +76,7 @@ import {
   selectedSidebarTasks,
 } from './sidebar-selection'
 import { ArchiveDialog } from './archive-dialog'
-import { archivableTask } from './task-archive'
+import { archivableTask, undoTaskArchive } from './task-archive'
 import { useTaskArchive } from './use-task-archive'
 import { TaskToast } from './task-toast'
 import { createAttentionNavigation } from './attention-navigation'
@@ -1687,43 +1687,16 @@ export default function Home() {
         )
       )
         throw new Error('The task changed elsewhere. Refresh before restoring it.')
-      const workspace = await restoreMissingWorktree(
-        client,
+      const current = await restoreTaskWorkspace(
+        {
+          client,
+          clientId: sidebarClientId.current,
+          generation: () => ++sidebarGeneration.current,
+          current: () => connectedClientRef.current === client,
+        },
         latest,
-        fresh.projects.find((project) => project.id === latest.project_id),
-        daemonConfig.kind !== 'external',
+        fresh,
       )
-      if (connectedClientRef.current !== client) throw new Error('The daemon connection changed.')
-      let current = latest
-      if (
-        workspace &&
-        latest.workspace &&
-        JSON.stringify(workspace) !== JSON.stringify(latest.workspace)
-      ) {
-        const previous = {
-          type: 'workspace' as const,
-          workspace: latest.workspace,
-          moved_from: latest.workspace_moved_from ?? null,
-        }
-        const changed = await client.request({
-          type: 'applySidebarIntent',
-          intent: {
-            client_id: sidebarClientId.current,
-            generation: ++sidebarGeneration.current,
-            operation_id: crypto.randomUUID(),
-            expected_revision: latest.metadata_revision ?? 0,
-            expected: { type: 'task', id: task.id, edit: previous },
-            edit: { type: 'task', id: task.id, edit: { ...previous, workspace } },
-          },
-        })
-        if (changed.type !== 'sidebarIntent' || changed.result.type !== 'task')
-          throw new Error(
-            changed.type === 'sidebarIntent' && changed.result.type === 'blocked'
-              ? changed.result.reason
-              : 'Could not save the restored worktree.',
-          )
-        current = changed.result.session
-      }
       const placement = {
         type: 'placement' as const,
         dormant_at: current.dormant_at ?? null,
@@ -1782,82 +1755,16 @@ export default function Home() {
     const version = ++navigationVersion.current
     if (selected.archived_at != null) {
       try {
-        const fresh = await readTaskState(client)
-        const task = fresh.sessions.find((candidate) => candidate.id === id)
-        if (
-          !task ||
-          task.archived_at == null ||
-          task.metadata_revision !== selected.metadata_revision ||
-          task.boss_managed
-        )
-          throw new Error('The task changed elsewhere. Refresh before restoring it.')
-        const project = fresh.projects.find((candidate) => candidate.id === task.project_id)
-        if (!project) throw new Error('The task project is unavailable.')
-        if (
-          isProjectlessPath(project.path, fresh.projectlessRoot) &&
-          (daemonConfig.kind === 'external' || !localWorkspaceExists(project.path))
-        )
-          throw new Error('This archived chat needs workspace recovery before it can be restored.')
-        const workspace = await restoreMissingWorktree(
-          client,
-          task,
-          project,
-          daemonConfig.kind !== 'external',
-        )
-        if (connectedClientRef.current !== client) throw new Error('The daemon connection changed.')
-        let current = task
-        if (
-          workspace &&
-          task.workspace &&
-          JSON.stringify(workspace) !== JSON.stringify(task.workspace)
-        ) {
-          const previous = {
-            type: 'workspace' as const,
-            workspace: task.workspace,
-            moved_from: task.workspace_moved_from ?? null,
-          }
-          const changed = await client.request({
-            type: 'applySidebarIntent',
-            intent: {
-              client_id: sidebarClientId.current,
-              generation: ++sidebarGeneration.current,
-              operation_id: crypto.randomUUID(),
-              expected_revision: task.metadata_revision ?? 0,
-              expected: { type: 'task', id, edit: previous },
-              edit: { type: 'task', id, edit: { ...previous, workspace } },
-            },
-          })
-          if (changed.type !== 'sidebarIntent' || changed.result.type !== 'task')
-            throw new Error(
-              changed.type === 'sidebarIntent' && changed.result.type === 'blocked'
-                ? changed.result.reason
-                : 'Could not save the restored workspace.',
-            )
-          current = changed.result.session
-        }
-        const response = await client.request({
-          type: 'applySidebarIntent',
-          intent: {
-            client_id: sidebarClientId.current,
-            generation: ++sidebarGeneration.current,
-            operation_id: crypto.randomUUID(),
-            expected_revision: current.metadata_revision ?? 0,
-            expected: {
-              type: 'task',
-              id,
-              edit: { type: 'archive', archived_at: current.archived_at ?? null },
-            },
-            edit: { type: 'task', id, edit: { type: 'archive', archived_at: null } },
+        const restored = await undoTaskArchive(
+          {
+            client,
+            clientId: sidebarClientId.current,
+            generation: () => ++sidebarGeneration.current,
+            current: () => connectedClientRef.current === client,
           },
-        })
-        if (response.type !== 'sidebarIntent' || response.result.type !== 'task')
-          throw new Error(
-            response.type === 'sidebarIntent' && response.result.type === 'blocked'
-              ? response.result.reason
-              : 'Could not restore the archived task.',
-          )
+          selected,
+        )
         if (connectedClientRef.current !== client) throw new Error('The daemon connection changed.')
-        const restored = response.result.session
         setTaskState((previous) =>
           previous
             ? {
