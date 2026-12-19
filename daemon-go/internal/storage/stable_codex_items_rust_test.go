@@ -1,0 +1,217 @@
+package storage
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func TestCodexItemPresentationMatchesRust(t *testing.T) {
+	binary := os.Getenv("GODDARD_PROJECTION_ORACLE")
+	if binary == "" {
+		t.Skip("set GODDARD_PROJECTION_ORACLE to the Rust projection oracle")
+	}
+	const native = `{"type":"mcpToolCall","id":"cua-call","server":"goddard_js_repl","tool":"js","arguments":{"title":"List running apps via CUA","code":"cua.list_apps()"}}`
+	for _, tc := range []struct{ name, method, item string }{
+		{"batch browse", "completed", `{"type":"webSearch","query":"","action":{"type":"other"},"results":[{"url":"https://openai.com"},{"url":"https://deepseek.com"}]}`},
+		{"nested query", "completed", `{"type":"webSearch","query":"","action":{"type":"search","queries":["GPT-5.6 Luna official"]}}`},
+		{"open page", "completed", `{"type":"webSearch","query":"","action":{"type":"openPage","url":"https://openai.com"}}`},
+		{"find in page", "completed", `{"type":"webSearch","query":"","action":{"type":"findInPage","pattern":"pricing","url":"https://openai.com"}}`},
+		{"native start", "started", native},
+		{"native completion", "completed", native},
+		{"explicit title", "completed", `{"type":"mcpToolCall","server":"goddard_js_repl","tool":"js","arguments":{"title":"Inspect Helium browser","code":"cua.list_windows({})"}}`},
+		{"fallback title", "completed", `{"type":"mcpToolCall","server":"goddard_js_repl","tool":"js","arguments":{"code":"cua.list_apps()"}}`},
+		{"file read", "started", `{"id":"read-1","type":"mcpToolCall","server":"filesystem","tool":"read_file","arguments":{"path":"/tmp/waku/src/model.rs"},"status":"inProgress"}`},
+		{"mixed content", "completed", `{"type":"mcpToolCall","result":{"content":[{"type":"text","text":"Screenshot captured."},{"type":"image","mimeType":"image/png","data":"aGVsbG8="}]}}`},
+		{"command read", "completed", `{"id":"command-1","type":"commandExecution","cwd":"/tmp/waku","command":"sed -n '12,20p' crates/waku-core/src/driver/codex.rs","commandActions":[{"type":"read","command":"sed -n '12,20p' crates/waku-core/src/driver/codex.rs","name":"codex.rs","path":"/tmp/waku/crates/waku-core/src/driver/codex.rs"}],"status":"completed"}`},
+		{"command list", "completed", `{"id":"command-1","type":"commandExecution","cwd":"/tmp/waku","command":"rg --files crates/waku-core/src","commandActions":[{"type":"listFiles","command":"rg --files crates/waku-core/src","path":"crates/waku-core/src"}],"status":"completed"}`},
+		{"command search", "completed", `{"id":"command-1","type":"commandExecution","cwd":"/tmp/waku","command":"rg commandActions crates/waku-core/src","commandActions":[{"type":"search","command":"rg commandActions crates/waku-core/src","query":"commandActions","path":"crates/waku-core/src"}],"status":"completed"}`},
+		{"diff", "completed", `{"id":"patch-1","type":"fileChange","changes":[{"path":"src/app.rs","kind":{"type":"update"},"diff":"@@ -1 +1,2 @@\n-old\n+new\n+more"}],"status":"completed"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			delta := fmt.Sprintf(`{"method":"item/%s","params":{"threadId":"thread","turnId":"turn","item":%s}}`, tc.method, tc.item)
+			events := rustCodexEvents(t, binary, []string{delta})
+			var rust map[string]any
+			for _, event := range events {
+				if event.Kind == "richActivity" {
+					if rust != nil {
+						t.Fatal("duplicate activity")
+					}
+					if err := json.Unmarshal(event.Payload, &rust); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if rust == nil || rust["complete"] != (tc.method == "completed") {
+				t.Fatalf("Rust activity: %+v", events)
+			}
+			thread := "thread"
+			projected, err := projectCodexText(json.RawMessage(delta), &StableProjectionState{CodexThread: &thread})
+			if err != nil {
+				t.Fatal(err)
+			}
+			activity := projected.activity
+			if projected.kind == "command" {
+				activity, _, err = codexCommandActivity(projected.command, projected.complete, 1)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			encoded, err := json.Marshal(activity)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got map[string]any
+			if err := json.Unmarshal(encoded, &got); err != nil {
+				t.Fatal(err)
+			}
+			for _, field := range []string{"kind", "title", "source_id", "complete", "tool_name", "mcp_server", "display_target", "file_changes", "detail", "output", "image_urls"} {
+				if !reflect.DeepEqual(got[field], rust[field]) {
+					t.Errorf("%s: Go %#v Rust %#v", field, got[field], rust[field])
+				}
+			}
+		})
+	}
+}
+
+func rustCodexEvents(t *testing.T, binary string, deltas []string) []StableDriverEvent {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), binary)
+	cmd.Stdin = strings.NewReader(strings.Join(deltas, "\n"))
+	output, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var events []StableDriverEvent
+	if err := json.Unmarshal(output, &events); err != nil {
+		t.Fatal(err)
+	}
+	return events
+}
+
+func goCodexEvents(t *testing.T, deltas []string) []StableDriverEvent {
+	t.Helper()
+	thread := "thread"
+	state := StableProjectionState{CodexThread: &thread}
+	counter := 1
+	newID := func() (string, error) { counter++; return fmt.Sprintf("00000000-0000-4000-8000-%012d", counter), nil }
+	session := sessionSaveFields(`{"turns":[{"id":"00000000-0000-4000-8000-000000000001","status":"running"}],"messages":[],"transcript_blocks":[]}`)
+	var events []json.RawMessage
+	for _, delta := range deltas {
+		events = append(events, json.RawMessage(`{"event":{"kind":"turnDelta","delta":`+delta+`}}`))
+	}
+	var emitted []StableDriverEvent
+	_, _, err := projectStablePage(SessionColumns{Provider: "codex"}, session, events, 5, 5000, newID, &state, &emitted, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.CodexCitationBuffer != "" {
+		t.Fatalf("unconsumed citation %q", state.CodexCitationBuffer)
+	}
+	return emitted
+}
+
+func TestCodexStreamMatchesRust(t *testing.T) {
+	binary := os.Getenv("GODDARD_PROJECTION_ORACLE")
+	if binary == "" {
+		t.Skip("set GODDARD_PROJECTION_ORACLE to the Rust projection oracle")
+	}
+	message := func(id, text string) string {
+		return fmt.Sprintf(`{"method":"item/agentMessage/delta","params":{"threadId":"thread","turnId":"turn","itemId":%q,"delta":%q}}`, id, text)
+	}
+	reasoning := func(index int, text string) string {
+		return fmt.Sprintf(`{"method":"item/reasoning/summaryTextDelta","params":{"threadId":"thread","turnId":"turn","itemId":"item-1","summaryIndex":%d,"delta":%q}}`, index, text)
+	}
+	for _, tc := range []struct {
+		name, kind, want string
+		deltas           []string
+	}{
+		{"summary parts", "reasoningDelta", "**Evaluating cleanup**\n\n**Analyzing methods** and detection", []string{reasoning(0, "**Evaluating cleanup**"), reasoning(1, "**Analyzing methods**"), reasoning(1, " and detection")}},
+		{"message items", "textDelta", "Checking the file.\n\nThe bug is in the parser.", []string{message("item-1", "Checking the file."), message("item-2", "The bug"), message("item-2", " is in the parser.")}},
+		{"split citations", "textDelta", "Claim.[1](https://openai.com/model) [2](https://deepseek.com/model)\nNext. [2](https://deepseek.com/model)", []string{
+			`{"method":"turn/started","params":{"threadId":"thread","turn":{"id":"turn"}}}`,
+			`{"method":"item/completed","params":{"threadId":"thread","turnId":"turn","item":{"type":"webSearch","results":[{"ref_id":"turn3view0","url":"https://openai.com/model"},{"ref_id":"turn2view2","url":"https://deepseek.com/model"}]}}}`,
+			message("item-1", "Claim.\ue200ci"), message("item-1", "te\ue202turn3view0\ue202turn2view2\ue201\nNext. \ue200cite\ue202turn2view2\ue201")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for source, events := range map[string][]StableDriverEvent{"Rust": rustCodexEvents(t, binary, tc.deltas), "Go": goCodexEvents(t, tc.deltas)} {
+				var parts []string
+				for _, event := range events {
+					if event.Kind != tc.kind {
+						if tc.name == "split citations" && event.Kind == "richActivity" {
+							continue
+						}
+						t.Fatalf("%s unexpected event %s", source, event.Kind)
+					}
+					var part string
+					if err := json.Unmarshal(event.Payload, &part); err != nil {
+						t.Fatal(err)
+					}
+					parts = append(parts, part)
+				}
+				if tc.name == "split citations" && (len(parts) != 2 || parts[0] != "Claim.") {
+					t.Errorf("%s wrong citation split %q", source, parts)
+				}
+				if text := strings.Join(parts, ""); text != tc.want {
+					t.Errorf("%s got %q, want %q", source, text, tc.want)
+				}
+			}
+		})
+	}
+}
+
+func TestCodexDiagnosticEventsMatchRust(t *testing.T) {
+	binary := os.Getenv("GODDARD_PROJECTION_ORACLE")
+	if binary == "" {
+		t.Skip("set GODDARD_PROJECTION_ORACLE to the Rust projection oracle")
+	}
+	retry := func(attempt int) string {
+		return fmt.Sprintf(`{"method":"error","params":{"error":{"message":"Reconnecting... %d/5","additionalDetails":"stream disconnected before completion"},"willRetry":true,"threadId":"thread","turnId":"turn-1"}}`, attempt)
+	}
+	for _, tc := range []struct {
+		name, kind string
+		count      int
+		deltas     []string
+	}{
+		{"retry", "richActivity", 2, []string{retry(2), retry(3)}},
+		{"terminal and legacy", "error", 2, []string{
+			`{"method":"error","params":{"error":{"message":"stream closed"},"willRetry":false,"threadId":"thread"}}`,
+			`{"method":"error","params":{"message":"legacy flat message"}}`}},
+		{"warning", "richActivity", 1, []string{`{"method":"warning","params":{"threadId":"thread","message":"Falling back from WebSockets to HTTPS transport"}}`}},
+		{"plan windows", "planUsageUpdated", 1, []string{
+			`{"method":"account/rateLimits/updated","params":{"rateLimits":{"planType":"plus","primary":{"usedPercent":37,"windowDurationMins":300,"resetsAt":1800000000},"secondary":{"usedPercent":8,"windowDurationMins":10080,"resetsAt":1800500000}}}}`,
+			`{"method":"account/rateLimits/updated","params":{"rateLimits":{"planType":"plus"}}}`,
+			`{"method":"account/rateLimits/updated","params":{}}`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rust := rustCodexEvents(t, binary, tc.deltas)
+			got := goCodexEvents(t, tc.deltas)
+			if len(rust) != tc.count || len(got) != tc.count {
+				t.Fatalf("Go %d Rust %d want %d events", len(got), len(rust), tc.count)
+			}
+			for i, event := range rust {
+				if event.Kind != tc.kind || got[i].Kind != tc.kind {
+					t.Fatalf("Go %s Rust %s want %s", got[i].Kind, event.Kind, tc.kind)
+				}
+				decode := func(payload json.RawMessage) any {
+					var value any
+					if err := json.Unmarshal(payload, &value); err != nil {
+						t.Fatal(err)
+					}
+					if tc.kind == "richActivity" {
+						activity := value.(map[string]any)
+						return []any{activity["source_id"], activity["complete"], activity["title"], activity["detail"]}
+					}
+					return value
+				}
+				if !reflect.DeepEqual(decode(event.Payload), decode(got[i].Payload)) {
+					t.Errorf("Go %s Rust %s", got[i].Payload, event.Payload)
+				}
+			}
+		})
+	}
+}

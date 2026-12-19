@@ -6,14 +6,16 @@ use waku_drivers::model::ProviderKind;
 fn main() -> anyhow::Result<()> {
     let mut input = String::new();
     io::stdin().read_to_string(&mut input)?;
-    let delta: serde_json::Value = serde_json::from_str(&input)?;
+    // A sequence of JSON objects shares one parser, including citation and item state.
+    let deltas = serde_json::Deserializer::from_str(&input).into_iter::<serde_json::Value>();
     let mut projection = NativeEventProjection::default();
     projection.set_codex_thread(Some("thread".into()));
-    let events = projection.project(ProviderKind::Codex, &delta);
-    let wire = events
-        .into_iter()
-        .map(waku_protocol::event_to_wire)
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut wire = Vec::new();
+    for delta in deltas {
+        for event in projection.project(ProviderKind::Codex, &delta?) {
+            wire.push(waku_protocol::event_to_wire(event)?);
+        }
+    }
     println!("{}", serde_json::to_string(&wire)?);
     Ok(())
 }
