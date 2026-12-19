@@ -1,3 +1,4 @@
+import { readTerminalLayout, writeTerminalLayout } from './terminal-layout'
 import { terminalRows } from './terminal-sidebar'
 import { insideWorkspace } from './archive-cleanup'
 import type { AgentSession, Project } from '@waku/client'
@@ -33,6 +34,47 @@ function createDock(owner: string, cwd: string) {
     visible: false,
     focus: 0,
   })
+  // Called once, before the dock is used, after the transport scope is verified.
+  function restoreLayout(storage: Storage, scope: string) {
+    if (state.panes.length) throw new Error('The terminal dock is already in use.')
+    const layout = readTerminalLayout(storage, scope, [{ id: owner }], () => false)
+    state.panes = layout.terminals
+      .filter((item) => item.owner === owner && item.cwd === cwd)
+      .map((item) => ({
+        id: item.id,
+        cwd: item.shell.workingDirectory,
+        title: 'Terminal',
+        closing: false,
+        started: true,
+        exited: false,
+        error: null,
+        shell: item.shell,
+      }))
+    const ids = new Set(state.panes.map((item) => item.id))
+    state.groups = layout.groups.filter((group) => paneIds(group).every((id) => ids.has(id)))
+    state.selected = layout.selected && ids.has(layout.selected) ? layout.selected : ''
+    state.visible = false
+  }
+  function saveLayout(storage: Storage, scope: string) {
+    writeTerminalLayout(
+      storage,
+      scope,
+      {
+        terminals: state.panes
+          .filter((pane) => pane.started && !pane.closing && !pane.exited)
+          .map((pane) => ({
+            ...pane,
+            owner,
+            cwd,
+            resume: true,
+          })),
+        groups: state.groups,
+        selected: state.selected || null,
+        expanded: state.visible,
+      },
+      [{ id: owner }],
+    )
+  }
   function select(id: string) {
     state.selected = id
     state.zoom = ''
@@ -146,6 +188,8 @@ function createDock(owner: string, cwd: string) {
     owner,
     key: crypto.randomUUID(),
     state,
+    restoreLayout,
+    saveLayout,
     open,
     newTerminal,
     select,

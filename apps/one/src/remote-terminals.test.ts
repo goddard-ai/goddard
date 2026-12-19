@@ -138,3 +138,33 @@ test('closing a split selects an available pane and hides when all panes are clo
   expect(dock.state.selected).toBe('')
   expect(dock.state.visible).toBe(false)
 })
+
+test('a saved remote dock restores shell identities, directories and split layout', () => {
+  const values = new Map<string, string>()
+  const storage = {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      values.set(key, value)
+    },
+  } as Storage
+  const original = remoteDock({}, 'task', '/repo')
+  original.open()
+  const first = original.state.selected
+  original.state.panes[0]!.started = true
+  original.state.panes[0]!.shell.workingDirectory = '/repo/sub'
+  original.open(first)
+  const second = original.state.selected
+  original.state.panes[1]!.started = true
+  original.saveLayout(storage, 'host-a')
+  const restored = remoteDock({}, 'task', '/repo')
+  restored.restoreLayout(storage, 'host-a')
+  expect(restored.state.panes.map((pane) => pane.id)).toEqual([first, second])
+  expect(restored.state.panes[0]?.cwd).toBe('/repo/sub')
+  expect(restored.state.panes.every((pane) => pane.started)).toBe(true)
+  expect(paneIds(restored.state.groups[0]!)).toEqual([first, second])
+  expect(restored.state.visible).toBe(false)
+  expect(() => restored.restoreLayout(storage, 'host-a')).toThrow()
+  const moved = remoteDock({}, 'task', '/other')
+  moved.restoreLayout(storage, 'host-a')
+  expect(moved.state.panes).toEqual([])
+})
