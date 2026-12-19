@@ -6,6 +6,7 @@ function request(): CommitRequest {
   return {
     client: {} as CommitRequest['client'],
     cwd: '/repo',
+    local: true,
     githubBase: null,
     commit: {
       sha: '123456789',
@@ -22,8 +23,8 @@ function request(): CommitRequest {
   }
 }
 const files = [
-  { lines: [], rows: [], label: 'first', patch: 'a' },
-  { lines: [], rows: [], label: 'second', patch: 'b' },
+  { path: null, lines: [], rows: [], label: 'first', patch: 'a' },
+  { path: null, lines: [], rows: [], label: 'second', patch: 'b' },
 ]
 test('another host or a reopened commit owns a fresh request even for the same SHA', () => {
   const old = request()

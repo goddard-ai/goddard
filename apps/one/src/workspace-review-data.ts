@@ -138,7 +138,8 @@ function decodeGitPath(value: string): string | null {
 }
 
 /** Use explicit patch paths where possible; never guess an ambiguous file identity. */
-function reviewLabel(section: string): string {
+export function reviewPath(section: string): string | null {
+  if (!section.startsWith('diff --git ')) return null
   const headerEnd = section.indexOf('\n')
   const header = headerEnd < 0 ? section : section.slice(0, headerEnd)
   let oldPath: string | null = null
@@ -173,7 +174,7 @@ function reviewLabel(section: string): string {
     if (left?.startsWith('a/') && right?.startsWith('b/') && left.slice(2) === right.slice(2))
       return right.slice(2)
   }
-  return header || 'Changes'
+  return null
 }
 
 export async function readWorkspaceReview(
@@ -262,7 +263,11 @@ export async function splitReviewPatch(
     const section = patch.slice(start, starts[index + 1])
     const change = await describeReviewChange(section, active)
     if (!active() || !change) return null
-    files.push({ label: reviewLabel(section), patch: section, change })
+    files.push({
+      label: reviewPath(section) ?? section.split('\n', 1)[0] ?? 'Changes',
+      patch: section,
+      change,
+    })
   }
   return files
 }

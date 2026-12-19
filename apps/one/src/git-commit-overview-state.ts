@@ -5,6 +5,7 @@ import { expandReviewGap, type ExpansionDirection } from './git-review-context'
 export type CommitRequest = {
   client: WakuClient
   cwd: string
+  local: boolean
   githubBase: string | null
   commit: CommitEntry
   restore: () => void

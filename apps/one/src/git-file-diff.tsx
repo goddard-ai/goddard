@@ -100,8 +100,10 @@ export function GitFileDiff({
 
 export function DiffRow({
   row,
+  openLine,
   expand,
 }: {
+  openLine?: () => void
   row: ReviewRow
   expand: (gap: ReviewGap, direction: ExpansionDirection) => void
 }) {
@@ -176,6 +178,26 @@ export function DiffRow({
   const line = row.line
   return (
     <div
+      role={openLine ? 'link' : undefined}
+      tabIndex={openLine ? 0 : undefined}
+      onClick={
+        openLine
+          ? (event) => {
+              if (event.detail === 2) openLine()
+            }
+          : undefined
+      }
+      onKeyDown={
+        openLine
+          ? (event) => {
+              if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                event.preventDefault()
+                event.stopPropagation()
+                openLine()
+              }
+            }
+          : undefined
+      }
       className={`${styles.row} ${line.kind === 'add' ? styles.added : line.kind === 'remove' ? styles.removed : ''}`}
     >
       <span className={styles.gutter} aria-hidden="true">

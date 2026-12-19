@@ -21,6 +21,7 @@ export function GitHistory({
   searchRef,
   baseBranch,
   searchBase,
+  local,
   origin,
   branch,
   upstream,
@@ -32,6 +33,7 @@ export function GitHistory({
   searchRef: RefObject<HTMLInputElement | null>
   baseBranch: string | null
   searchBase: boolean
+  local: boolean
   origin: string | null
   branch: string
   upstream: UpstreamStatus | null
@@ -264,6 +266,7 @@ export function GitHistory({
       client,
       cwd,
       commit: entry,
+      local,
       githubBase: githubRemoteBase(origin),
       restore: () => {
         if (activeSearch) searchRef.current?.focus()

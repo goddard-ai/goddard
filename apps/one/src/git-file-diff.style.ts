@@ -34,7 +34,13 @@ export default {
     fontSize: 'var(--code-font-size, 13px)',
   }),
   virtualList: { flex: 1, minHeight: 0 } as const,
-  row: css({ display: 'flex', minWidth: 'max-content', whiteSpace: 'pre', lineHeight: '18px' }),
+  row: css({
+    _focusVisible: { outline: '2px solid var(--accent)', outlineOffset: '-2px' },
+    display: 'flex',
+    minWidth: 'max-content',
+    whiteSpace: 'pre',
+    lineHeight: '18px',
+  }),
   gutter: css({
     width: '52px',
     flexShrink: 0,

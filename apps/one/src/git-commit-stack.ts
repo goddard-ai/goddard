@@ -1,9 +1,9 @@
-import type { ReviewFile } from './workspace-review-data'
+import { reviewPath, type ReviewFile } from './workspace-review-data'
 import type { DiffLine } from './diff-presentation'
 import { parseGitReviewDiff } from './git-review-diff'
 import { collapseReviewContext, type ReviewRow } from './git-review-context'
 
-export type CommitFile = ReviewFile & { lines: DiffLine[]; rows: ReviewRow[] }
+export type CommitFile = ReviewFile & { path: string | null; lines: DiffLine[]; rows: ReviewRow[] }
 
 export async function prepareCommitFiles(
   files: ReviewFile[],
@@ -17,7 +17,7 @@ export async function prepareCommitFiles(
     if (!lines) return null
     const rows = await collapseReviewContext(lines, complete, active)
     if (!rows) return null
-    result.push({ ...file, lines, rows })
+    result.push({ ...file, path: reviewPath(file.patch), lines, rows })
     if (result.length % 64 === 0) await new Promise<void>((resolve) => setTimeout(resolve, 0))
   }
   return active() ? result : null

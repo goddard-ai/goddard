@@ -1284,6 +1284,7 @@ function ReadyGitPanel({
         </AlertDialog.Root>
       </div>
       <GitHistory
+        local={daemon === 'local'}
         origin={snapshot?.origin_url ?? null}
         client={client}
         cwd={cwd}

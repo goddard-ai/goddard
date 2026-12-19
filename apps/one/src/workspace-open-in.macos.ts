@@ -1,3 +1,4 @@
+import { preferredFileApp, editorLineURL } from './git-editor'
 import { NSBitmapImageRep, NSWorkspace, NSWorkspace_OpenConfiguration } from 'one/macos/AppKit'
 import { FileManager, NSURL, ProcessInfo } from 'one/macos/Foundation'
 
@@ -86,6 +87,35 @@ export async function openWorkspacePathInApp(path: string, app: WorkspaceOpenApp
     app.id === 'termy' ? `termy://new?dir=${encodeURIComponent(path)}` : NSURL.fileURLWithPath(path)
   await NSWorkspace.shared.openWithApplicationAtConfiguration(
     [url],
+    app.url,
+    NSWorkspace_OpenConfiguration.init(),
+  )
+}
+
+type FileApp = Omit<WorkspaceOpenApp, 'icon'>
+export function detectFileApp() {
+  const workspace = NSWorkspace.shared
+  const installed: FileApp[] = []
+  for (const [id, label, bundles] of catalog) {
+    for (const bundle of bundles) {
+      const url = workspace.urlForApplicationWithBundleIdentifier(bundle)
+      if (!url) continue
+      installed.push({ id, label, url })
+      break
+    }
+  }
+  return preferredFileApp(installed, preferredAppId())
+}
+
+export async function openEditorFile(path: string, app: FileApp | undefined, line?: number) {
+  const link = app && editorLineURL(app.id, path, line)
+  if (link || !app) {
+    if (!NSWorkspace.shared.open(link || NSURL.fileURLWithPath(path)))
+      throw new Error('Could not open the file.')
+    return
+  }
+  await NSWorkspace.shared.openWithApplicationAtConfiguration(
+    [NSURL.fileURLWithPath(path)],
     app.url,
     NSWorkspace_OpenConfiguration.init(),
   )
