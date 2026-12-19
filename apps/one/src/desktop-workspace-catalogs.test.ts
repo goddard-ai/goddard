@@ -1,4 +1,4 @@
-import { remoteProjectGroups } from './remote-sidebar-groups'
+import { remoteProjectGroups, visibleRemoteProjects } from './remote-sidebar-groups'
 import { expect, test } from 'bun:test'
 import type { ResponsePayload, WakuClient } from '@waku/client'
 import { createDesktopWorkspaceCatalogs } from './desktop-workspace-catalogs'
@@ -218,6 +218,8 @@ test('remote selection fences late reconnects and reopens only the selected host
     ['Repo · b', null],
   ])
   expect(groups[0]!.key).not.toBe(groups[1]!.key)
+  const visible = visibleRemoteProjects(groups, new Set([groups[0]!.key]))
+  expect(visible.map((row) => row.target.hostId)).toEqual(['b'])
   const pending = selection.select(a!.target)
   expect(await selection.select(b!.target)).toBe(true)
   resume()

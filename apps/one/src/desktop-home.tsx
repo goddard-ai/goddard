@@ -97,6 +97,7 @@ import { useTaskArchive } from './use-task-archive'
 import { TaskToast } from './task-toast'
 import { createAttentionNavigation } from './attention-navigation'
 import { ModelOptions } from './model-options'
+import { remoteProjectGroups, visibleRemoteProjects } from './remote-sidebar-groups'
 import { remoteDateGroups } from './remote-date-groups'
 import { RemoteDateRow, RemoteProjectSidebar, useRemoteRows } from './remote-sidebar'
 import { RemoteTranscript, useRemoteSelection } from './remote-transcript'
@@ -1179,8 +1180,12 @@ export default function Home() {
     ),
   }))
 
-  const remoteRows = useRemoteRows(
-    sidebarGrouping === 'date' && !focusedProject ? remoteWorkspace?.catalogs : undefined,
+  const remoteRows = useRemoteRows(!focusedProject ? remoteWorkspace?.catalogs : undefined)
+  const remoteProjects = useMemo(
+    () => sidebarGrouping === 'project' && remoteWorkspace && !focusedProject
+      ? remoteProjectGroups(remoteRows, remoteWorkspace.catalogs.hosts, sidebarOrdering)
+      : [],
+    [sidebarGrouping, remoteWorkspace, focusedProject, remoteRows, sidebarOrdering],
   )
   const remoteDates = useMemo(
     () => remoteDateGroups(remoteRows, sidebarNow, desktopPreferences.sidebarDayStartHour,
@@ -1192,8 +1197,21 @@ export default function Home() {
     sidebarGrouping === 'date' && !focusedProject && remoteWorkspace
       ? remoteDates.merge(key, tasks, sidebarOrdering)
       : tasks
-  const displayedPins = mergeDateRows('pinned', pinnedTasks)
-  const displayedDormant = mergeDateRows('dormant', dormantTasks)
+  const mixedDates = sidebarGrouping === 'date' && !focusedProject && remoteRows.length > 0
+  const displayedPinFold = mixedDates
+    ? sidebarOlderTasks(mergeDateRows('pinned', allPinnedTasks), sidebarOrdering,
+        Math.floor(sidebarNow / 1000), olderExpanded.pinned, 5)
+    : pinnedFold
+  const displayedDormantFold = mixedDates
+    ? sidebarOlderTasks(mergeDateRows('dormant', allDormantTasks), sidebarOrdering,
+        Math.floor(sidebarNow / 1000), olderExpanded.dormant, 20)
+    : dormantFold
+  const displayedPins = orderRelated(displayedPinFold.tasks)
+  const displayedDormant = orderRelated(displayedDormantFold.tasks)
+  const displayedDates = dateGroups.map((group, index) => ({
+    ...group,
+    tasks: mergeDateRows('date:' + index, group.tasks),
+  }))
 
   function selectRemoteTask(target: Parameters<WorkspaceCatalogs['selection']['select']>[0]) {
     if (!remoteWorkspace) return
@@ -1341,16 +1359,16 @@ export default function Home() {
     desktopPreferences.dormantAfterDays,
   ])
 
-  function visibleSidebarIds() {
+  function visibleSidebarIds(shortcuts = false) {
     const visibleIds =
       sidebarGrouping === 'date'
         ? [
-            ...(collapsedGroups.has('pinned') ? [] : pinnedTasks.map((task) => task.id)),
+            ...(collapsedGroups.has('pinned') ? [] : displayedPins.map((task) => task.id)),
             ...visibleDrafts.map((task) => task.id),
-            ...dateGroups.flatMap((group, index) =>
+            ...displayedDates.flatMap((group, index) =>
               collapsedGroups.has(`date:${index}`) ? [] : group.tasks.map((task) => task.id),
             ),
-            ...(!dormantCollapsed ? dormantTasks.map((task) => task.id) : []),
+            ...(!dormantCollapsed ? displayedDormant.map((task) => task.id) : []),
           ]
         : [
             ...(collapsedGroups.has('pinned') ? [] : pinnedTasks.map((task) => task.id)),
@@ -1367,6 +1385,10 @@ export default function Home() {
                   ],
             ),
           ]
+    if (shortcuts && sidebarGrouping === 'project') {
+      for (const { target } of visibleRemoteProjects(remoteProjects, collapsedGroups))
+        visibleIds.push(JSON.stringify([target.hostId, target.sessionId]))
+    }
     if (
       phase === 'connected' &&
       sidebarGrouping === 'project' &&
@@ -1376,7 +1398,7 @@ export default function Home() {
       visibleIds.push(...projectlessDrafts.map((draft) => draft.id))
       visibleIds.push(...projectlessGroup.tasks.map((task) => task.id))
     }
-    return visibleIds
+    return shortcuts ? visibleIds : visibleIds.filter((id) => !remoteDates.targets.has(id))
   }
 
   const batchTasks = batch.ids.size
@@ -1412,7 +1434,7 @@ export default function Home() {
   }, [batch.ids.size])
 
   useEffect(() => {
-    const visibleIds = visibleSidebarIds()
+    const visibleIds = visibleSidebarIds(true)
     const onKeyDown = (raw: Event) => {
       const event = raw as unknown as KeyboardEvent
       if (
@@ -1430,6 +1452,8 @@ export default function Home() {
       const id = visibleIds[Number(event.key) - 1]
       if (!id) return
       event.preventDefault()
+      const remote = remoteDates.targets.get(id)
+      if (remote) return selectRemoteTask(remote.target)
       navigationVersion.current++
       setSelectedTaskId(id)
     }
@@ -1448,6 +1472,9 @@ export default function Home() {
     commandPaletteOpen,
     pinnedTasks,
     sidebarGrouping,
+    remoteProjects,
+    remoteDates,
+    displayedDates,
     dateGroups,
     dormantTasks,
     dormantCollapsed,
@@ -2821,7 +2848,7 @@ export default function Home() {
               {!collapsedGroups.has('pinned') && (
                 <div className="task-list">
                   {displayedPins.map(renderDateRow)}
-                  {renderOlderButton('pinned', pinnedFold.hidden)}
+                  {renderOlderButton('pinned', displayedPinFold.hidden)}
                 </div>
               )}
             </section>
@@ -2949,8 +2976,7 @@ export default function Home() {
                   New Task
                 </button>
               ))}
-              {dateGroups
-                .map((group, index) => ({ ...group, tasks: mergeDateRows('date:' + index, group.tasks) }))
+              {displayedDates
                 .filter((group) => group.tasks.length > 0)
                 .map((group) => (
                   <section className="project-group" key={group.label}>
@@ -2969,7 +2995,7 @@ export default function Home() {
                   {!dormantCollapsed && (
                     <div className="task-list">
                       {displayedDormant.map(renderDateRow)}
-                      {renderOlderButton('dormant', dormantFold.hidden)}
+                      {renderOlderButton('dormant', displayedDormantFold.hidden)}
                     </div>
                   )}
                 </section>
@@ -3033,7 +3059,7 @@ export default function Home() {
           {remoteWorkspace && sidebarGrouping === 'project' && !focusedProject && (
             <RemoteProjectSidebar
               catalogs={remoteWorkspace.catalogs}
-              ordering={sidebarOrdering}
+              groups={remoteProjects}
               collapsed={collapsedGroups}
               heading={(key, name) => renderGroupToggle(key, name, false)}
               onReconnect={(id) => {

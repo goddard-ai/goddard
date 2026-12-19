@@ -33,3 +33,10 @@ export function remoteProjectGroups(
   }
   return [...groups.values()]
 }
+
+export function visibleRemoteProjects(
+  groups: ReturnType<typeof remoteProjectGroups>,
+  collapsed: ReadonlySet<string>,
+) {
+  return groups.flatMap(({ key, rows }) => (collapsed.has(key) ? [] : rows))
+}

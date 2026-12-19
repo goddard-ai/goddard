@@ -1,31 +1,26 @@
 import { subscribe, useSnapshot } from 'onyxia/valtio'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { WorkspaceCatalogs } from './remote-host-settings'
-import { remoteProjectGroups } from './remote-sidebar-groups'
+import type { remoteProjectGroups } from './remote-sidebar-groups'
 import { TaskStatus, taskStatusLabel } from './task-status'
 import styles from './desktop-home.style'
 
 export function RemoteProjectSidebar({
   catalogs,
-  ordering,
+  groups,
   collapsed,
   heading,
   onReconnect,
   onSelect,
 }: {
   catalogs: WorkspaceCatalogs
-  ordering: 'last_updated' | 'last_created'
+  groups: ReturnType<typeof remoteProjectGroups>
   collapsed: ReadonlySet<string>
   heading: (key: string, name: string) => React.ReactNode
   onReconnect: (hostId: string) => void
   onSelect: (target: Parameters<WorkspaceCatalogs['selection']['select']>[0]) => void
 }) {
-  const hosts = useSnapshot(catalogs.state).hosts
   const selected = useSnapshot(catalogs.selection.state)
-  const groups = useMemo(
-    () => remoteProjectGroups(catalogs.remoteSidebarTasks(), hosts, ordering),
-    [catalogs, hosts, ordering],
-  )
   return (
     <>
       {groups.map(({ key, name, rows, status }) => (
