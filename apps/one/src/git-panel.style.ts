@@ -11,6 +11,17 @@ export default {
     padding: '12px',
     fontSize: '12px',
   }),
+  reviewPanel: css({
+    width: '820px',
+    maxWidth: '75%',
+    flexShrink: 0,
+    borderLeft: '1px solid var(--hairline)',
+    background: 'var(--raised)',
+    color: 'var(--text)',
+    overflowY: 'auto',
+    padding: '12px',
+    fontSize: '12px',
+  }),
   header: css({
     display: 'flex',
     alignItems: 'center',

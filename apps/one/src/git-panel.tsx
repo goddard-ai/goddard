@@ -522,7 +522,7 @@ export function GitPanel({
 
   if (reviewOpen)
     return (
-      <aside aria-label="Git" className={styles.panel}>
+      <aside aria-label="Git" className={styles.reviewPanel}>
         <WorkspaceReview
           client={client}
           cwd={cwd}

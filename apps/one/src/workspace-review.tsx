@@ -27,11 +27,14 @@ export function WorkspaceReview({
 }) {
   const [source, setSource] = useState<WorkspaceReviewSource>('uncommitted')
   const [data, setData] = useState<{
+    client: WakuClient
+    cwd: string
     source: WorkspaceReviewSource
     files: ReviewFile[]
     completeContext: boolean
   } | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [loading, setLoading] = useState(true)
   const [lastTurn, setLastTurn] = useState<LastTurnReviewSource | null>(null)
   const [turnError, setTurnError] = useState<string | null>(null)
   const [turnRetry, setTurnRetry] = useState(0)
@@ -54,25 +57,30 @@ export function WorkspaceReview({
   }, [client, taskId, revision, turnRetry])
   useEffect(() => {
     let active = true
-    setData(null)
+    setLoading(true)
     setError(null)
     void (async () => {
       try {
         const response = await readWorkspaceReview(client, cwd, source)
         const files = await splitReviewPatch(response.patch, () => active)
         if (active && files) {
-          setData({ source, files, completeContext: response.completeContext })
+          setData({ client, cwd, source, files, completeContext: response.completeContext })
         }
       } catch (cause) {
         if (active)
           setError(cause instanceof Error ? cause.message : 'Could not load review changes.')
+      } finally {
+        if (active) setLoading(false)
       }
     })()
     return () => {
       active = false
     }
   }, [client, cwd, source, revision])
-  const current = data && sameReviewSource(data.source, source) ? data : null
+  const current =
+    data && data.client === client && data.cwd === cwd && sameReviewSource(data.source, source)
+      ? data
+      : null
   const pinned = typeof source !== 'string' && (!lastTurn || !sameReviewSource(source, lastTurn))
   const sourceValue = typeof source === 'string' ? source : pinned ? 'pinnedTurn' : 'lastTurn'
   return (
@@ -116,7 +124,7 @@ export function WorkspaceReview({
         </p>
       )}
       {error && <p role="alert">{error}</p>}
-      {!current && !error && <p role="status">Loading changes…</p>}
+      {loading && <p role="status">{current ? 'Refreshing changes…' : 'Loading changes…'}</p>}
       {current && !current.completeContext && (
         <p className={styles.notice}>Some unchanged context is unavailable.</p>
       )}

@@ -1,28 +1,154 @@
-import { useState } from 'react'
+import type { VirtualListHandle } from 'one'
+import { createButton } from 'onyxia/pandacss'
+import { Input, VirtualList } from 'one/ui'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { FileTypeIcon } from './file-type-icon-view'
 import { GitFileDiff } from './git-file-diff'
+import {
+  reconcileReviewDirectories,
+  reviewDirectories,
+  reviewTreeRows,
+  type ReviewTreeRow,
+} from './review-tree'
 import type { ReviewFile } from './workspace-review-data'
 import styles from './review-files.style'
 
+const ReviewTreeButton = createButton(() => styles.row)
+
 export function ReviewFiles({ files }: { files: readonly ReviewFile[] }) {
-  const [selected, setSelected] = useState(0)
-  const file = files[selected]
+  const directories = useMemo(() => reviewDirectories(files), [files])
+  const previousDirectories = useRef(directories)
+  const [expanded, setExpanded] = useState(() => new Set(directories))
+  const [selected, setSelected] = useState<string | null>(() => files[0]?.label ?? null)
+  const [filter, setFilter] = useState('')
+  const list = useRef<VirtualListHandle>(null)
+  const pendingFocus = useRef<string | null>(null)
+  useEffect(() => {
+    const previous = previousDirectories.current
+    setExpanded((current) => reconcileReviewDirectories(previous, current, directories))
+    previousDirectories.current = directories
+  }, [directories])
+  useEffect(() => {
+    setSelected((current) =>
+      files.some((file) => file.label === current) ? current : (files[0]?.label ?? null),
+    )
+  }, [files])
+  const selectedIndex = files.findIndex((file) => file.label === selected)
+  const file = files[selectedIndex < 0 ? 0 : selectedIndex]
+  const rows = useMemo(() => reviewTreeRows(files, expanded, filter), [files, expanded, filter])
+  function toggle(path: string) {
+    setExpanded((current) => {
+      const next = new Set(current)
+      if (!next.delete(path)) next.add(path)
+      return next
+    })
+  }
+  function focusRow(index: number) {
+    const row = rows[index]
+    if (!row) return
+    pendingFocus.current = row.key
+    list.current?.scrollToIndex({ index, animated: false })
+    requestAnimationFrame(() => {
+      const element = document.getElementById(`review-tree-${row.key}`)
+      if (element && pendingFocus.current === row.key) {
+        element.focus()
+        pendingFocus.current = null
+      }
+    })
+  }
+  function handleKey(
+    event: { key: string; preventDefault(): void; stopPropagation(): void },
+    row: ReviewTreeRow,
+    index: number,
+  ) {
+    let target: number | undefined
+    if (event.key === 'ArrowUp') target = Math.max(0, index - 1)
+    else if (event.key === 'ArrowDown') target = Math.min(rows.length - 1, index + 1)
+    else if (event.key === 'Home') target = 0
+    else if (event.key === 'End') target = rows.length - 1
+    else if (event.key === 'ArrowLeft') {
+      if (row.kind === 'directory' && row.expanded && !filter.trim()) toggle(row.path)
+      else
+        for (let i = index - 1; i >= 0; i--)
+          if (rows[i]!.kind === 'directory' && rows[i]!.depth < row.depth) {
+            target = i
+            break
+          }
+    } else if (event.key === 'ArrowRight') {
+      if (row.kind === 'directory' && !row.expanded) toggle(row.path)
+      else if (row.kind === 'directory' && rows[index + 1]?.depth > row.depth) target = index + 1
+    } else return
+    event.preventDefault()
+    event.stopPropagation()
+    if (target !== undefined) focusRow(target)
+  }
   if (!files.length) return <p>No changes.</p>
   return (
-    <>
-      <div className={styles.files} aria-label="Changed files">
-        {files.map((item, index) => (
-          <button
-            key={index}
-            type="button"
-            className={styles.row}
-            aria-current={selected === index ? 'true' : undefined}
-            onClick={() => setSelected(index)}
-          >
-            {item.label}
-          </button>
-        ))}
+    <div className={styles.content}>
+      <div className={styles.diff}>
+        {file && <GitFileDiff key={file.label} path={file.label} patch={file.patch} />}
       </div>
-      {file && <GitFileDiff key={selected} path={file.label} patch={file.patch} />}
-    </>
+      <div className={styles.tree}>
+        <Input
+          className={styles.filter}
+          aria-label="Filter files"
+          placeholder="Filter files…"
+          value={filter}
+          onValueChange={setFilter}
+        />
+        <div className={styles.files} role="tree" aria-label="Changed files">
+          <VirtualList
+            ref={list}
+            items={rows}
+            itemKey={(row) => row.key}
+            estimatedRowHeight={30}
+            style={styles.virtualList}
+            renderItem={(row, index) => (
+              <ReviewTreeButton
+                id={`review-tree-${row.key}`}
+                ref={(element) => {
+                  if (element && pendingFocus.current === row.key) {
+                    element.focus()
+                    pendingFocus.current = null
+                  }
+                }}
+                type="button"
+                role="treeitem"
+                aria-level={row.depth + 1}
+                aria-expanded={row.kind === 'directory' ? row.expanded : undefined}
+                aria-selected={
+                  row.kind === 'file' ? file?.label === files[row.index]?.label : undefined
+                }
+                style={{ paddingLeft: `${8 + row.depth * 14}px` }}
+                onKeyDown={(event) => handleKey(event, row, index)}
+                onClick={() =>
+                  row.kind === 'directory' ? toggle(row.path) : setSelected(files[row.index]!.label)
+                }
+              >
+                {row.kind === 'directory' ? (
+                  <svg
+                    width="10"
+                    height="10"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d={row.expanded ? 'm6 9 6 6 6-6' : 'm9 6 6 6-6 6'} />
+                  </svg>
+                ) : (
+                  <FileTypeIcon name={row.name} />
+                )}
+                <span className={styles.name}>{row.name}</span>
+              </ReviewTreeButton>
+            )}
+          />
+        </div>
+        {filter && !rows.length && <p>No matching files.</p>}
+      </div>
+    </div>
   )
 }
