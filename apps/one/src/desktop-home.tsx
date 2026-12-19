@@ -75,6 +75,7 @@ import { createProjectlessProject, isProjectlessPath } from './projectless'
 import { ProjectPicker } from './project-picker'
 import { CommandPalette } from './command-palette'
 import { FileFinder } from './file-finder'
+import { remoteFileScope, remoteFinderCurrent, remoteFinderEditorOwner, type RemoteFileRequest } from './remote-file-finder'
 import { FinderProjectSwitcher, type FinderProject } from './finder-project-switcher'
 import type { DaemonOwner } from './daemon-routing'
 import { TranscriptFind } from './transcript-find'
@@ -205,6 +206,8 @@ function DesktopWorkspace() {
   const [annotationError, setAnnotationError] = useState<{ taskId: string; message: string } | null>(null)
   const [gitPanelOpen, setGitPanelOpen] = useState(false)
   const [fileFinderOpen, setFileFinderOpen] = useState(false)
+  const [remoteFinderOpen, setRemoteFinderOpen] = useState(false)
+  const [remoteFileRequest, setRemoteFileRequest] = useState<RemoteFileRequest | null>(null)
   const [finderProjectPickerOpen, setFinderProjectPickerOpen] = useState(false)
   const [finderProjectError, setFinderProjectError] = useState<string | null>(null)
   const [finderProjectConnecting, setFinderProjectConnecting] = useState(false)
@@ -1512,6 +1515,31 @@ function DesktopWorkspace() {
       ? selectedTask
       : null
   const remoteRow = remoteSelected && !selectedTerminalId ? remoteDates.targets.get(remoteSelected) : undefined
+  const remoteFinderHost = remoteRow && remoteWorkspace?.remotes.state.hosts[remoteRow.target.hostId]
+  const remoteFinderCatalog = remoteFinderHost?.catalog
+  const remoteFinderClient = remoteRow && remoteWorkspace?.remotes.clientFor(remoteRow.target.hostId)
+  const remoteTaskFileScope = remoteRow && remoteFinderCatalog && 'type' in remoteFinderCatalog
+    ? remoteFileScope(remoteRow.task as AgentSession, remoteFinderCatalog.projects) : null
+  const remoteFinderVisit = remoteRow && remoteFinderClient && remoteWorkspace
+    ? remoteWorkspace.catalogs.selection.captureVisit(
+        remoteRow.target.hostId, remoteRow.target.sessionId, remoteFinderClient,
+      )
+    : null
+  const remoteFinderCurrentVisit = () => Boolean(remoteRow && remoteWorkspace && remoteTaskFileScope &&
+    remoteFinderClient && remoteFinderVisit && remoteFinderCurrent(remoteWorkspace,
+      remoteRow.target.hostId, remoteRow.target.sessionId, remoteRow.target.identity,
+      remoteFinderClient, remoteTaskFileScope.key, remoteFinderVisit))
+  useEffect(() => {
+    setRemoteFinderOpen(false)
+    setRemoteFileRequest(null)
+  }, [remoteSelected])
+  useEffect(() => {
+    if (remoteFinderOpen && !remoteFinderCurrentVisit()) setRemoteFinderOpen(false)
+    if (remoteFileRequest && !remoteFileRequest.current()) setRemoteFileRequest(null)
+  }, [
+    remoteFinderOpen, remoteFileRequest, remoteFinderClient,
+    remoteFinderHost?.phase, remoteRow?.target.identity, remoteTaskFileScope?.key,
+  ])
   const paletteRemoteScope = useRemoteTreeScope(
     remoteWorkspace?.remotes ?? null, remoteRow?.target.hostId ?? null, remoteRow?.target.identity ?? null,
   )
@@ -2080,6 +2108,7 @@ function DesktopWorkspace() {
         ((selectedTaskId && connectedClient) || (remoteSelected && !selectedTerminalId)) &&
         !commandPaletteOpen &&
         !fileFinderOpen &&
+        !remoteFinderOpen &&
         !finderProjectPickerOpen &&
         !projectPickerOpen &&
         !imageViewerOpen
@@ -2097,6 +2126,7 @@ function DesktopWorkspace() {
     connectedClient,
     commandPaletteOpen,
     fileFinderOpen,
+    remoteFinderOpen,
     finderProjectPickerOpen,
     projectPickerOpen,
     imageViewerOpen,
@@ -2113,6 +2143,7 @@ function DesktopWorkspace() {
         event.key.toLowerCase() === 'k' &&
         !event.isComposing &&
         !fileFinderOpen &&
+        !remoteFinderOpen &&
         !finderProjectPickerOpen &&
         !projectPickerOpen &&
         !imageViewerOpen
@@ -2124,7 +2155,7 @@ function DesktopWorkspace() {
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
-  }, [projectPickerOpen, imageViewerOpen, fileFinderOpen, finderProjectPickerOpen, focusedTerminalId])
+  }, [projectPickerOpen, imageViewerOpen, fileFinderOpen, remoteFinderOpen, finderProjectPickerOpen, focusedTerminalId])
 
   useEffect(() => {
     const onKeyDown = (raw: Event) => {
@@ -2136,20 +2167,30 @@ function DesktopWorkspace() {
         event.shiftKey ||
         event.isComposing ||
         event.key.toLowerCase() !== 'p' ||
-        !connectedClient ||
-        phase !== 'connected' ||
+        ((!remoteSelected || selectedTerminalId) && (!connectedClient || phase !== 'connected')) ||
         projectPickerOpen ||
         imageViewerOpen
       )
         return
       if (
         !fileFinderOpen &&
+        !remoteFinderOpen &&
         !finderProjectPickerOpen &&
         document.querySelector('[role="dialog"], [role="menu"]') &&
         !commandPaletteOpen
       )
         return
       event.preventDefault()
+      if (remoteSelected && !selectedTerminalId) {
+        if (!remoteFinderCurrentVisit()) {
+          setWorkspaceError('The remote task workspace is unavailable.')
+          return
+        }
+        if (!remoteFinderOpen) fileFinderPreviousFocus.current = document.activeElement as HTMLElement | null
+        setCommandPaletteOpen(false)
+        setRemoteFinderOpen((open) => !open)
+        return
+      }
       if (finderProjectPickerOpen) {
         finderProjectRequest.current++
         setFinderProjectConnecting(false)
@@ -2194,6 +2235,13 @@ function DesktopWorkspace() {
     finderProject,
     remoteFinderProjects,
     commandPaletteOpen,
+    remoteSelected,
+    selectedTerminalId,
+    remoteFinderOpen,
+    remoteRow,
+    remoteWorkspace,
+    remoteTaskFileScope?.key,
+    remoteFinderClient,
   ])
 
   function newTaskFromSelection() {
@@ -3216,6 +3264,7 @@ function DesktopWorkspace() {
         if (
           daemonSettings ||
           fileFinderOpen ||
+          remoteFinderOpen ||
           document.querySelector('[role="dialog"], [role="menu"]')
         )
           return
@@ -4572,9 +4621,34 @@ function DesktopWorkspace() {
       {!inboxOpen && remoteSelected && remoteWorkspace && !selectedTerminalId && gitPanelOpen && (
         <RemoteGitPanel
           workspace={remoteWorkspace}
+          openFile={remoteFileRequest?.planned ? null : remoteFileRequest}
+          onFileOpenConsumed={(id) =>
+            setRemoteFileRequest((current) => current?.id === id ? null : current)
+          }
           onFocus={() => remoteFocus.current?.()}
           onClose={() => setGitPanelOpen(false)}
         />
+      )}
+      {!inboxOpen && remoteSelected && !selectedTerminalId && gitPanelOpen &&
+        remoteFileRequest?.planned && remoteFileRequest.current() && (
+        <aside aria-label="Files" className={gitPanelStyles.panel}>
+          <GitFilePreview
+            key={remoteFileRequest.id}
+            client={remoteFileRequest.client}
+            cwd={remoteFileRequest.cwd}
+            daemon={remoteFinderEditorOwner(remoteFileRequest.identity)}
+            treeOwner={remoteFinderEditorOwner(remoteFileRequest.identity)}
+            taskId={remoteFileRequest.sessionId}
+            privateTask={remoteFileRequest.privateTask}
+            workspaceRevision={0}
+            target={remoteFileRequest.target}
+            onOpen={() => {}}
+            onClose={() => {
+              setRemoteFileRequest(null)
+              setGitPanelOpen(false)
+            }}
+          />
+        </aside>
       )}
       <AlertDialog.Root
         open={terminalToClose !== null}
@@ -4797,6 +4871,38 @@ function DesktopWorkspace() {
             setSelectedTerminalId(null)
             setGitPanelOpen(true)
             setFileFinderOpen(false)
+          }}
+        />
+      )}
+      {remoteFinderOpen && remoteRow && remoteWorkspace && remoteTaskFileScope && remoteFinderClient &&
+        remoteFinderCurrentVisit() && (
+        <FileFinder
+          key={JSON.stringify([remoteSelected, remoteTaskFileScope.key])}
+          client={remoteFinderClient}
+          root={remoteTaskFileScope.cwd}
+          baseRef={remoteTaskFileScope.baseRef}
+          task={remoteRow.task as AgentSession}
+          previousFocus={fileFinderPreviousFocus.current}
+          canRestoreFocus={remoteFinderCurrentVisit}
+          onClose={() => setRemoteFinderOpen(false)}
+          onSelect={(target) => {
+            if (!remoteFinderCurrentVisit()) return
+            const owner = remoteRow.target
+            setRemoteFileRequest({
+              id: crypto.randomUUID(),
+              hostId: owner.hostId,
+              sessionId: owner.sessionId,
+              identity: owner.identity,
+              client: remoteFinderClient,
+              cwd: remoteTaskFileScope.cwd,
+              scope: remoteTaskFileScope.key,
+              planned: remoteTaskFileScope.baseRef !== undefined,
+              privateTask: !!remoteRow.task.incognito,
+              target,
+              current: remoteFinderCurrentVisit,
+            })
+            setRemoteFinderOpen(false)
+            setGitPanelOpen(true)
           }}
         />
       )}

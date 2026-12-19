@@ -43,6 +43,7 @@ type GitPanelProps = {
   cwd: string
   base: string | null
   daemon: string
+  editorOwner?: string
   treeScope?: string | null
   treeOwner?: string
   remoteRecoveryScope?: string
@@ -96,6 +97,7 @@ function ReadyGitPanel({
   cwd,
   base,
   daemon,
+  editorOwner,
   treeScope = daemon === 'local' ? 'local' : null,
   treeOwner = treeScope ?? daemon,
   remoteRecoveryScope,
@@ -691,7 +693,7 @@ function ReadyGitPanel({
         <GitFilePreview
           client={client}
           cwd={cwd}
-          daemon={daemon}
+          daemon={editorOwner ?? daemon}
           treeScope={treeScope}
           treeOwner={treeOwner}
           privateTask={!!task.incognito}

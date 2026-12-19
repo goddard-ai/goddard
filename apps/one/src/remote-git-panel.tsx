@@ -3,6 +3,7 @@ import { useSnapshot } from 'onyxia/valtio'
 import { GitPanel } from './git-panel'
 import { remoteDraftStore } from './remote-composer'
 import { appendPassageToDraft } from './transcript-annotation'
+import { remoteFinderEditorOwner, type RemoteFileRequest } from './remote-file-finder'
 import { remoteCheckoutCurrent, remoteGitPanelKey, remoteGitTarget } from './remote-git'
 import type { RemoteWorkspace } from './remote-workspace'
 import { useRemoteTreeScope } from './workspace-tree-persistence'
@@ -58,10 +59,14 @@ export function RemoteGitPanel({
   workspace,
   onClose,
   onFocus,
+  openFile,
+  onFileOpenConsumed,
 }: {
   workspace: RemoteWorkspace
   onClose: () => void
   onFocus: () => void
+  openFile?: RemoteFileRequest | null
+  onFileOpenConsumed?: (id: string) => void
 }) {
   const git = useRemoteGit(workspace)
   const scope = useRemoteTreeScope(workspace.remotes, git?.hostId ?? null, git?.identity ?? null)
@@ -101,12 +106,26 @@ export function RemoteGitPanel({
     <GitPanel
       key={remoteGitPanelKey(target, task.id)}
       {...target}
+      editorOwner={remoteFinderEditorOwner(git.identity)}
       treeScope={scope}
       remoteRecoveryScope={scope ?? undefined}
       treeOwner={treeOwner(git.identity)}
       client={client}
       checkoutCurrent={current}
       task={task}
+      openFile={
+        openFile &&
+        openFile.current() &&
+        openFile.identity === git.identity &&
+        openFile.client === client &&
+        openFile.sessionId === task.id &&
+        openFile.cwd === target.cwd
+          ? openFile
+          : null
+      }
+      onFileOpenConsumed={() => {
+        if (openFile) onFileOpenConsumed?.(openFile.id)
+      }}
       onAnnotateFile={(passage, comment) => {
         if (!current()) throw new Error('The task changed. Select the passage again.')
         void appendPassageToDraft(remoteDraftStore(git.identity), task, passage, comment).catch(
