@@ -122,6 +122,7 @@ function ReadyGitPanel({
     [client, task.id],
   )
   const [pending, setPending] = useState(false)
+  const [landingVersion, setLandingVersion] = useState(0)
   const [landingBusy, setLandingBusy] = useState(false)
   const updateLandingBusy = useCallback((value: boolean) => setLandingBusy(value), [])
   const busy = useRef(false)
@@ -172,6 +173,7 @@ function ReadyGitPanel({
           busy.current = value
           setPending(value)
           if (!value) {
+            if (!client.landingQueueAvailable) setLandingVersion((n) => n + 1)
             setSyncState(readSyncState())
             setPendingCommit(readPendingCommit())
             setRevision((n) => n + 1)
@@ -841,6 +843,7 @@ function ReadyGitPanel({
       )}
       {task.workspace?.kind === 'worktree' && (
         <GitLanding
+          key={landingVersion}
           current={activeCheckout}
           client={client}
           taskId={task.id}

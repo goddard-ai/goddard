@@ -1,3 +1,4 @@
+import { submitQueuedLanding } from './landing-command'
 import { landingReceipts } from './landing-receipt'
 import {
   checkLandingQueue,
@@ -141,32 +142,18 @@ function QueuedLanding({
     view.job?.state,
   ])
   function submitLanding(resolved: string | null, strategy: 'rebase' | 'merge') {
-    if (!client.landingReceiptsAvailable) return store.land(taskId, cwd, resolved, strategy)
-    const journal = receipts()
-    return store.land(
-      taskId,
-      cwd,
+    let storage: Storage | null = null
+    try {
+      storage = localStorage
+    } catch {}
+    return submitQueuedLanding(
+      client,
+      { daemon, taskId, cwd, historyGeneration, incognito },
       resolved,
       strategy,
-      (id, landed) => {
-        void journal
-          .save(client, id, landed)
-          .then(onChanged)
-          .catch((cause) =>
-            setActionError(
-              cause instanceof Error ? cause.message : 'Could not save landing notice.',
-            ),
-          )
-      },
-      (id) => {
-        try {
-          journal.remember(id)
-        } catch {
-          setActionError(
-            'Could not save landing recovery state. Keep the app open until landing finishes.',
-          )
-        }
-      },
+      storage,
+      onChanged,
+      setActionError,
     )
   }
   const conflict = !!outcome && 'conflict' in outcome && acknowledged !== view.job?.id

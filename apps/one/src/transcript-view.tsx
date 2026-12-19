@@ -24,6 +24,8 @@ import { createButton } from 'onyxia/pandacss'
 import { capturePosition, positionIndex, type TranscriptPosition } from './transcript-position'
 import { AttachmentPreview } from './attachment-preview'
 import { ActivityDiff } from './activity-diff'
+import { landingProgress } from './landing-command'
+import { useSnapshot } from 'onyxia/valtio'
 import { LandedNotice } from './landed-notice'
 import { ActivityImage } from './activity-image'
 import type { WakuClient } from '@waku/client'
@@ -137,6 +139,8 @@ export function TranscriptView({
   onFork?: (turnCount: number, turnId: string, historyGeneration: number) => void
 }) {
   const [previewError, setPreviewError] = useState<string | null>(null)
+  const progress = useSnapshot(landingProgress(client, task))
+  const landingMessage = progress.message
   const rows = useMemo(() => {
     const result = live ? liveTranscriptRows(live) : transcriptRows(data)
     const ids = new Set(result.map((row) => row.key))
@@ -161,8 +165,15 @@ export function TranscriptView({
         },
       })
     }
+    if (landingMessage && !ids.has('message-' + landingMessage.id))
+      result.push({
+        kind: 'message',
+        key: 'message-' + landingMessage.id,
+        message: landingMessage as import('@waku/client').Message,
+        partial: false,
+      })
     return result
-  }, [data, live, steerPreviews])
+  }, [data, live, steerPreviews, landingMessage])
   const keys = useMemo(() => rows.map((row) => row.key), [rows])
   const revision = data.kind === 'window' ? data.window.revision : undefined
   const initial = useRef(initialPosition)
@@ -389,6 +400,17 @@ export function TranscriptView({
         )
       }
       if (row.kind === 'reasoning') return <div className="transcript-activity">{row.content}</div>
+      if (row.message === landingMessage && !row.message.notice)
+        return (
+          <div className="transcript-status" role="status">
+            {row.message.content}
+            {progress.cancel && (
+              <button type="button" className="retry-button" onClick={progress.cancel}>
+                Cancel queued landing
+              </button>
+            )}
+          </div>
+        )
       if (row.message.notice?.type === 'landed')
         return (
           <LandedNotice
@@ -520,6 +542,8 @@ export function TranscriptView({
     },
     [
       expanded,
+      landingMessage,
+      progress,
       client,
       workspacePath,
       onMoreMessage,

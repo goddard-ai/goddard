@@ -246,6 +246,18 @@ export function CommandPalette({
             keywords,
           )
         }
+      if (git?.land)
+        add(
+          'land-changes',
+          'Land changes',
+          git.base ? '→ ' + git.base : undefined,
+          0,
+          () => {
+            onClose()
+            void git.land?.()
+          },
+          'land changes commits onto base branch rebase merge integrate fast-forward worktree git',
+        )
       if (git?.base)
         add(
           'rebase-worktree',

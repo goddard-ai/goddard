@@ -1,3 +1,4 @@
+import { landTask } from './landing-command'
 import { pushReviewedBranch } from './git-push'
 import type { AgentSession, WakuClient } from '@waku/client'
 import { eligibleWorktree, baseChoices } from './git-base'
@@ -52,7 +53,7 @@ export function paletteGit(
   }
   if (!available()) return null
   async function execute(
-    action: GitAction | RecoveryAction | { destination: string; reviewedBranch?: string },
+    action: GitAction | RecoveryAction | 'land' | { destination: string; reviewedBranch?: string },
   ) {
     if (pendingCommit !== null || !current() || !client?.connected || !cwd) return
     const finish = available() && beginGitOperation(checkout)
@@ -62,6 +63,24 @@ export function paletteGit(
     if (typeof action !== 'string') notify('Rebasing onto ' + action.destination + '…')
     if (action === 'pull') notify('Pulling changes…')
     try {
+      if (action === 'land') {
+        if (!task || !workspace) return
+        const conflict = await landTask(
+          client,
+          task,
+          daemon,
+          localStorage,
+          current,
+          () => {
+            if (current()) refresh(false)
+          },
+          (detail) => {
+            if (current()) notify(detail)
+          },
+        )
+        if (current()) refresh(conflict)
+        return
+      }
       if (typeof action === 'string') {
         let result: string | null
         if (action === 'abort' || action === 'merge' || action === 'resolved') {
@@ -128,7 +147,7 @@ export function paletteGit(
     } catch (error) {
       if (current()) {
         notify(error instanceof Error ? error.message : 'Could not complete the Git operation.')
-        refresh(localStorage.getItem(key) !== null)
+        refresh(action === 'land' || localStorage.getItem(key) !== null)
       }
     } finally {
       finish()
@@ -156,6 +175,7 @@ export function paletteGit(
             restoreFocus,
           }
         : null,
+    land: workspace ? () => execute('land') : null,
     commands: pendingCommit === null ? paletteGitEntries(recovery) : [],
     run: (action: GitAction | RecoveryAction) => execute(action),
     id: JSON.stringify([checkout, task?.id, base]),
