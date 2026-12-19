@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"reflect"
 	"strings"
 	"testing"
@@ -80,39 +79,12 @@ func TestCodexItemPresentationMatchesRust(t *testing.T) {
 
 func rustCodexEvents(t *testing.T, binary string, deltas []string) []StableDriverEvent {
 	t.Helper()
-	cmd := exec.CommandContext(t.Context(), binary)
-	cmd.Stdin = strings.NewReader(strings.Join(deltas, "\n"))
-	output, err := cmd.Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var events []StableDriverEvent
-	if err := json.Unmarshal(output, &events); err != nil {
-		t.Fatal(err)
-	}
-	return events
+	return rustNativeEvents(t, binary, deltas)
 }
 
 func goCodexEvents(t *testing.T, deltas []string) []StableDriverEvent {
 	t.Helper()
-	thread := "thread"
-	state := StableProjectionState{CodexThread: &thread}
-	counter := 1
-	newID := func() (string, error) { counter++; return fmt.Sprintf("00000000-0000-4000-8000-%012d", counter), nil }
-	session := sessionSaveFields(`{"turns":[{"id":"00000000-0000-4000-8000-000000000001","status":"running"}],"messages":[],"transcript_blocks":[]}`)
-	var events []json.RawMessage
-	for _, delta := range deltas {
-		events = append(events, json.RawMessage(`{"event":{"kind":"turnDelta","delta":`+delta+`}}`))
-	}
-	var emitted []StableDriverEvent
-	_, _, err := projectStablePage(SessionColumns{Provider: "codex"}, session, events, 5, 5000, newID, &state, &emitted, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if state.CodexCitationBuffer != "" {
-		t.Fatalf("unconsumed citation %q", state.CodexCitationBuffer)
-	}
-	return emitted
+	return goNativeEvents(t, "codex", deltas)
 }
 
 func TestCodexStreamMatchesRust(t *testing.T) {

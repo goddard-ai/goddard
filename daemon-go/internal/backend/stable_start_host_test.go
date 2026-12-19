@@ -450,20 +450,56 @@ func testStableStartWebSocket(t *testing.T, provider string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkStream, err := autoController.OpenStream(ctx)
-	if err != nil {
-		t.Fatal(err)
+	assertAccepted := func(id string) {
+		t.Helper()
+		checkStream, err := autoController.OpenStream(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request, err := checkStream.PendingRequest(ctx, autoController.Grant().Epoch, runtimeipc.SessionRef{SessionID: runtime, Generation: 1}, id)
+		_ = checkStream.Close()
+		if err != nil || request == nil {
+			t.Fatalf("automatic approval snapshot: %+v %v", request, err)
+		}
+		var answerState struct {
+			State string `json:"state"`
+		}
+		if err := json.Unmarshal(request.Answer, &answerState); err != nil || answerState.State != "accepted" {
+			t.Fatalf("automatic approval was not delivered: %s %v", request.Answer, err)
+		}
 	}
-	request, err := checkStream.PendingRequest(ctx, autoController.Grant().Epoch, runtimeipc.SessionRef{SessionID: runtime, Generation: 1}, "auto-1")
-	_ = checkStream.Close()
-	if err != nil || request == nil {
-		t.Fatalf("automatic approval snapshot: %+v %v", request, err)
-	}
-	var answerState struct {
-		State string `json:"state"`
-	}
-	if err := json.Unmarshal(request.Answer, &answerState); err != nil || answerState.State == "pending" {
-		t.Fatalf("automatic approval was not delivered: %s %v", request.Answer, err)
+	assertAccepted("auto-1")
+	if provider == "codex" {
+		// A read in the explanation must never let an archive bypass the user.
+		open := func(id string, params map[string]any) {
+			subject := map[string]any{"id": id, "method": "item/commandExecution/requestApproval", "params": params}
+			inject(map[string]any{"kind": "requestOpened", "requestId": id, "class": "approval", "subject": subject, "deadlineMs": nil})
+		}
+		open("read-1", map[string]any{"command": "goddard-agent history search --text 'earlier work'"})
+		open("write-1", map[string]any{"command": "goddard-agent archive task", "reason": "goddard-agent read task"})
+		for {
+			var event map[string]any
+			if err := client.ReadJSON(&event); err != nil {
+				t.Fatal(err)
+			}
+			if event["type"] != "event" {
+				continue
+			}
+			projected := event["event"].(map[string]any)
+			if projected["kind"] != "permission" {
+				continue
+			}
+			if projected["payload"].(map[string]any)["requestId"] != "write-1" {
+				t.Fatalf("unexpected permission: %+v", projected)
+			}
+			break
+		}
+		assertAccepted("read-1")
+		decline := send("00000000-0000-4000-8000-000000000123", nextRuntime, map[string]any{"type": "respond", "requestId": "write-1", "optionId": "decline"})
+		if decline["outcome"].(map[string]any)["status"] != "ok" {
+			t.Fatalf("archive decline: %+v", decline)
+		}
+		inject(map[string]any{"kind": "requestAnswered", "requestId": "write-1"})
 	}
 	input := send("00000000-0000-4000-8000-000000000054", nextRuntime, map[string]any{"type": "respondUserInput", "requestId": "input-1", "answers": []any{map[string]any{"questionId": "count", "answers": []string{"42"}}}})
 	if input["outcome"].(map[string]any)["status"] != "ok" {
