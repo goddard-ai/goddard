@@ -16,7 +16,7 @@ export function useRemoteGit(workspace: RemoteWorkspace) {
   const task = catalog.sessions.find((item) => item.id === sessionId) as AgentSession | undefined
   const client = workspace.remotes.clientFor(hostId)
   const identity = workspace.remotes.identityFor(hostId)
-  if (!task || !client || !identity) return null
+  if (!task || task.archived_at != null || !client || !identity) return null
   const visiting = selection.captureVisit(hostId, sessionId, client)
   const target = remoteGitTarget(hostId, task, catalog.projects)
   if (!target || !visiting()) return null
@@ -53,7 +53,14 @@ export function RemoteGitPanel({
   const { hostId, task, client, identity, current, target } = git
   return (
     <GitPanel
-      key={JSON.stringify([target.daemon, task.id, target.cwd, target.base])}
+      key={JSON.stringify([
+        target.daemon,
+        task.id,
+        target.projectPath,
+        target.linked,
+        target.cwd,
+        target.base,
+      ])}
       {...target}
       client={client}
       checkoutCurrent={current}

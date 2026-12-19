@@ -7,12 +7,16 @@ export function remoteGitTarget(
 ) {
   const project = projects.find((item) => item.id === task.project_id)
   const workspace = task.workspace
-  if (!project || workspace?.kind === 'newWorktree') return null
+  if (!project?.path || workspace?.kind === 'newWorktree') return null
   const worktree = workspace?.kind === 'worktree' ? workspace : null
   if (worktree?.adoptedBy) return null
   const cwd = worktree ? worktree.path : project.path
   if (!cwd) return null
   return {
+    // Keep recovery journals tied to the checkout, but invalidate an open
+    // review if its parent project moves or the task changes workspace kind.
+    projectPath: project.path,
+    linked: !!worktree,
     cwd,
     base: worktree?.baseBranch ?? null,
     daemon: JSON.stringify(['remote', hostId, project.id]),
@@ -24,6 +28,11 @@ export function remoteCheckoutCurrent(
   live: ReturnType<typeof remoteGitTarget>,
 ) {
   return (
-    !!live && live.daemon === target.daemon && live.cwd === target.cwd && live.base === target.base
+    !!live &&
+    live.daemon === target.daemon &&
+    live.projectPath === target.projectPath &&
+    live.linked === target.linked &&
+    live.cwd === target.cwd &&
+    live.base === target.base
   )
 }

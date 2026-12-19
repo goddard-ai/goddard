@@ -57,3 +57,24 @@ test('pending remote actions require the original project, path, base and owners
   ).toBe(false)
   expect(remoteCheckoutCurrent(target, remoteGitTarget('west', selected, projects))).toBe(false)
 })
+
+test('moving a remote project invalidates review without losing checkout recovery', () => {
+  const selected = { ...task, workspace: worktree }
+  const target = remoteGitTarget('east', selected, projects)!
+  const moved = remoteGitTarget('east', selected, [{ id: 'p', path: '/moved' }])!
+  expect(moved.daemon).toBe(target.daemon)
+  expect(moved.cwd).toBe(target.cwd)
+  expect(remoteCheckoutCurrent(target, moved)).toBe(false)
+  expect(remoteGitTarget('east', selected, [{ id: 'p', path: '' }])).toBeNull()
+})
+
+test('switching workspace kind requires fresh review even at the same path', () => {
+  const local = remoteGitTarget('east', task, projects)!
+  const linked = remoteGitTarget(
+    'east',
+    { ...task, workspace: { kind: 'worktree', path: local.cwd } },
+    projects,
+  )
+  expect(linked).not.toBeNull()
+  expect(remoteCheckoutCurrent(local, linked)).toBe(false)
+})
