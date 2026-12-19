@@ -10,6 +10,8 @@ import {
   type ReviewRow,
 } from './git-review-context'
 import { parseGitReviewDiff } from './git-review-diff'
+import type { ReviewChange } from './workspace-review-data'
+import { FileTypeIcon } from './file-type-icon-view'
 import styles from './git-file-diff.style'
 
 const GapButton = createButton(() => styles.gapButton)
@@ -26,10 +28,12 @@ export function GitFileDiff({
   path,
   patch,
   completeContext,
+  change,
 }: {
   path: string
   patch: string
   completeContext: boolean
+  change?: ReviewChange
 }) {
   const [showRaw, setShowRaw] = useState(false)
   const [result, setResult] = useState<ReviewResult | null>(null)
@@ -95,6 +99,20 @@ export function GitFileDiff({
   }
   return (
     <div className={styles.panel}>
+      <div className={styles.header}>
+        <FileTypeIcon name={path.split('/').at(-1) ?? path} />
+        <span className={styles.path}>{path}</span>
+        {change?.additions != null && (
+          <span className={styles.additions} aria-label={`${change.additions} additions`}>
+            +{change.additions}
+          </span>
+        )}
+        {change?.deletions != null && (
+          <span className={styles.deletions} aria-label={`${change.deletions} deletions`}>
+            −{change.deletions}
+          </span>
+        )}
+      </div>
       <button type="button" onClick={() => setShowRaw((value) => !value)}>
         {showRaw ? 'Show formatted diff' : 'Show full diff'}
       </button>

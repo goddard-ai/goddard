@@ -2,6 +2,24 @@ import { css } from '../styled-system/css/index.mjs'
 
 export default {
   panel: css({ display: 'flex', flexDirection: 'column', minHeight: 0, height: '400px' }),
+  header: css({
+    display: 'flex',
+    alignItems: 'center',
+    gap: '8px',
+    minWidth: 0,
+    height: '26px',
+    flexShrink: 0,
+    borderBottom: '1px solid var(--hairline)',
+  }),
+  path: css({
+    flex: 1,
+    minWidth: 0,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  }),
+  additions: css({ color: 'var(--diff-add)' }),
+  deletions: css({ color: 'var(--diff-remove)' }),
   list: css({
     display: 'flex',
     flexDirection: 'column',

@@ -53,11 +53,13 @@ test('identifies real Git patches with spaces, escaped paths, binary changes and
     writeFileSync(join(root, 'bin b/file.bin'), new Uint8Array([0, 2]))
     renameSync(join(root, 'old name.txt'), join(root, 'new name.txt'))
     rmSync(join(root, 'deleted b/name.txt'))
+    writeFileSync(join(root, 'added.txt'), 'new file\n')
     git('add', '-A')
     const patch = git('diff', '--cached', '--find-renames', '--no-color')
     const files = await splitReviewPatch(patch, () => true)
     expect(files?.map((file) => file.label).sort()).toEqual(
       [
+        'added.txt',
         'bin b/file.bin',
         'café.txt',
         'deleted b/name.txt',
@@ -67,6 +69,12 @@ test('identifies real Git patches with spaces, escaped paths, binary changes and
       ].sort(),
     )
     expect(files?.map((file) => file.patch).join('')).toBe(patch)
+    const change = (path: string) => files?.find((file) => file.label === path)?.change
+    expect(change('added.txt')).toEqual({ status: 'added', additions: 1, deletions: 0 })
+    expect(change('deleted b/name.txt')).toEqual({ status: 'deleted', additions: 0, deletions: 1 })
+    expect(change('x b/y.txt')).toEqual({ status: 'modified', additions: 1, deletions: 1 })
+    expect(change('new name.txt')).toEqual({ status: 'modified', additions: 0, deletions: 0 })
+    expect(change('bin b/file.bin')).toEqual({ status: 'binary', additions: null, deletions: null })
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

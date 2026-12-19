@@ -78,12 +78,15 @@ export function WorkspaceReview({
         if (routeTarget && source === routeTarget.source) {
           try {
             const data = await readSelectedFileReview(client, cwd, routeTarget)
+            const sections = await splitReviewPatch(data.patch, () => active)
+            if (!active || !sections) return
             if (active)
               setData({
                 client,
                 cwd,
                 source,
-                files: [{ label: routeTarget.path, patch: data.patch }],
+                files:
+                  sections.length === 1 ? [{ ...sections[0]!, label: routeTarget.path }] : sections,
                 completeContext: data.completeContext,
                 notice: `Full review unavailable: ${reason} Showing the selected file only.`,
               })

@@ -2,7 +2,12 @@ import type { AgentSession, ReviewDiffData, ReviewDiffSource, WakuClient } from 
 
 export type WorkspaceReviewSource = Exclude<ReviewDiffSource, 'commit'>
 export type LastTurnReviewSource = Extract<ReviewDiffSource, { lastTurn: unknown }>
-export type ReviewFile = { label: string; patch: string }
+export type ReviewChange = {
+  status: 'added' | 'deleted' | 'modified' | 'binary'
+  additions: number | null
+  deletions: number | null
+}
+export type ReviewFile = { label: string; patch: string; change?: ReviewChange }
 export type ReviewTarget = { source: 'staged' | 'unstaged'; path: string }
 
 export function reviewTarget(path: string, staged: boolean): ReviewTarget {
@@ -180,6 +185,36 @@ export async function readCommitReview(
   return response.result.data
 }
 
+async function describeReviewChange(
+  patch: string,
+  active: () => boolean,
+): Promise<ReviewChange | null> {
+  let status: ReviewChange['status'] = 'modified'
+  let additions = 0
+  let deletions = 0
+  let inHunk = false
+  let count = 0
+  let start = 0
+  while (start < patch.length) {
+    if (!active()) return null
+    const end = patch.indexOf('\n', start)
+    const line = patch.slice(start, end < 0 ? patch.length : end)
+    start = end < 0 ? patch.length : end + 1
+    if (!inHunk && line.startsWith('new file mode ')) status = 'added'
+    else if (!inHunk && line.startsWith('deleted file mode ')) status = 'deleted'
+    else if (!inHunk && (line.startsWith('Binary files ') || line === 'GIT binary patch'))
+      return { status: 'binary', additions: null, deletions: null }
+    else if (line.startsWith('@@@')) return { status, additions: null, deletions: null }
+    else if (line.startsWith('@@ ')) inHunk = true
+    else if (inHunk && line.startsWith('+')) additions++
+    else if (inHunk && line.startsWith('-')) deletions++
+    else if (inHunk && line && !line.startsWith(' ') && !line.startsWith('\\ No newline'))
+      return { status, additions: null, deletions: null }
+    if (++count % 512 === 0) await new Promise<void>((resolve) => setTimeout(resolve, 0))
+  }
+  return active() ? { status, additions, deletions } : null
+}
+
 /** Split only at Git file headers, retaining each section verbatim for raw fallback. */
 export async function splitReviewPatch(
   patch: string,
@@ -194,8 +229,13 @@ export async function splitReviewPatch(
   }
   if (!active()) return null
   if (!starts.length || starts[0] !== 0) return patch ? [{ label: 'Changes', patch }] : []
-  return starts.map((start, index) => {
+  const files: ReviewFile[] = []
+  for (let index = 0; index < starts.length; index++) {
+    const start = starts[index]!
     const section = patch.slice(start, starts[index + 1])
-    return { label: reviewLabel(section), patch: section }
-  })
+    const change = await describeReviewChange(section, active)
+    if (!active() || !change) return null
+    files.push({ label: reviewLabel(section), patch: section, change })
+  }
+  return files
 }

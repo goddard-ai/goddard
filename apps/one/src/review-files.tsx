@@ -100,6 +100,7 @@ export function ReviewFiles({
             key={file.label}
             path={file.label}
             patch={file.patch}
+            change={file.change}
             completeContext={completeContext}
           />
         )}
@@ -138,6 +139,11 @@ export function ReviewFiles({
                 aria-selected={
                   row.kind === 'file' ? file?.label === files[row.index]?.label : undefined
                 }
+                aria-label={
+                  row.kind === 'file' && files[row.index]?.change
+                    ? `${row.name}, ${files[row.index]!.change!.status}`
+                    : undefined
+                }
                 style={{ paddingLeft: `${8 + row.depth * 14}px` }}
                 onKeyDown={(event) => handleKey(event, row, index)}
                 onClick={() =>
@@ -162,6 +168,18 @@ export function ReviewFiles({
                   <FileTypeIcon name={row.name} />
                 )}
                 <span className={styles.name}>{row.name}</span>
+                {row.kind === 'file' && files[row.index]?.change && (
+                  <span
+                    aria-hidden="true"
+                    className={`${styles.status} ${files[row.index]!.change!.status === 'added' ? styles.added : files[row.index]!.change!.status === 'deleted' ? styles.deleted : ''}`}
+                  >
+                    {
+                      { added: 'A', deleted: 'D', modified: 'M', binary: 'B' }[
+                        files[row.index]!.change!.status
+                      ]
+                    }
+                  </span>
+                )}
               </ReviewTreeButton>
             )}
           />
