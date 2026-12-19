@@ -3853,6 +3853,7 @@ fn handle_connection(
             landing_queue_available: true,
             landing_receipts_available: true,
             checked_rewind_available: true,
+            checked_response_fork_available: true,
         },
     )?;
     socket.set_config(|config| {
@@ -4338,6 +4339,7 @@ fn command_targets_runtime(command: &Command) -> bool {
             | Command::Rollback { .. }
             | Command::Fork { .. }
             | Command::ForkSessionFromResponse { .. }
+            | Command::ForkSessionFromResponseChecked { .. }
             | Command::SwitchSessionProvider { .. }
             | Command::RewindSessionToMessage { .. }
             | Command::RewindSessionToMessageChecked { .. }
@@ -4868,6 +4870,7 @@ fn command_kind(command: &Command) -> &'static str {
         Command::ReadAttachment { .. } => "readAttachment",
         Command::SweepBlobs => "sweepBlobs",
         Command::ForkSessionFromResponse { .. } => "forkSessionFromResponse",
+        Command::ForkSessionFromResponseChecked { .. } => "forkSessionFromResponseChecked",
         Command::RewindSessionToMessage { .. } => "rewindSessionToMessage",
         Command::RewindSessionToMessageChecked { .. } => "rewindSessionToMessageChecked",
         Command::ForkProviderSession { .. } => "forkProviderSession",
@@ -5119,6 +5122,7 @@ fn task_catalog_action(command: &Command) -> TaskCatalogAction {
         | Command::SwitchSessionProvider { .. }
         | Command::RemoveSession
         | Command::ForkSessionFromResponse { .. }
+        | Command::ForkSessionFromResponseChecked { .. }
         | Command::RewindSessionToMessage { .. }
         | Command::RewindSessionToMessageChecked { .. }
         // Agent commands mutate daemon-owned task state directly; attached

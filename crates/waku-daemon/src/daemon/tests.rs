@@ -23,6 +23,78 @@ fn detailed_session() -> AgentSession {
 }
 
 #[test]
+fn checked_response_fork_rejects_stale_history_before_provider_work() {
+    let root = std::env::temp_dir().join(format!("checked-fork-{}", Uuid::new_v4()));
+    let (backend, id) = surface_test_backend(&root);
+    let expected = {
+        let mut state = backend.task_state.lock();
+        let session = &mut state.sessions[0];
+        backend.task_store.hydrate(session).unwrap();
+        session.provider = ProviderKind::Codex;
+        session.provider_cursor = Some(crate::model::ProviderResumeCursor::Codex {
+            thread_id: "no-provider-should-run".into(),
+        });
+        session.turns[0].provider_turn_started = true;
+        let expected = super::response_ops::ForkExpectation {
+            turn_id: session.turns[0].id,
+            tip_turn_id: session.turns[0].id,
+            history_generation: session.history_generation,
+            metadata_revision: session.metadata_revision,
+            provider: session.provider,
+            provider_cursor: session.provider_cursor.clone().unwrap(),
+            project_id: session.project_id,
+            workspace: session.workspace.clone(),
+            cwd: root.join("repo"),
+        };
+        state.mark_session_dirty(id);
+        backend.task_store.save(&mut state).unwrap();
+        expected
+    };
+    let mut cases = Vec::new();
+    let mut stale = expected.clone();
+    stale.turn_id = Uuid::new_v4();
+    cases.push(stale);
+    let mut stale = expected.clone();
+    stale.tip_turn_id = Uuid::new_v4();
+    cases.push(stale);
+    let mut stale = expected.clone();
+    stale.history_generation += 1;
+    cases.push(stale);
+    let mut stale = expected.clone();
+    stale.metadata_revision += 1;
+    cases.push(stale);
+    let mut stale = expected.clone();
+    stale.project_id = Uuid::new_v4();
+    cases.push(stale);
+    let mut stale = expected.clone();
+    stale.provider_cursor = crate::model::ProviderResumeCursor::Codex {
+        thread_id: "changed".into(),
+    };
+    cases.push(stale);
+    let mut stale = expected.clone();
+    stale.workspace = crate::model::SessionWorkspace::NewWorktree { base_branch: None };
+    cases.push(stale);
+    let mut stale = expected.clone();
+    stale.cwd = root.join("other");
+    cases.push(stale);
+    let mut stale = expected;
+    stale.provider = ProviderKind::Claude;
+    cases.push(stale);
+    for stale in cases {
+        let error = backend
+            .fork_session_from_response(id, 1, Some(stale))
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("history or workspace changed"),
+            "{error:#}"
+        );
+        assert_eq!(backend.task_state.lock().sessions.len(), 1);
+    }
+    drop(backend);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn corrupt_boss_history_does_not_prevent_daemon_startup_or_overwrite_the_store() {
     for missing in [false, true] {
         let root = std::env::temp_dir().join(format!("boss-startup-{}", Uuid::new_v4()));

@@ -2643,7 +2643,37 @@ impl Backend for WakuBackend {
             }
             Command::ForkSessionFromResponse { turn_count } => {
                 let (session, checkpoint_warning) =
-                    self.fork_session_from_response(session_id, turn_count)?;
+                    self.fork_session_from_response(session_id, turn_count, None)?;
+                Ok(ResponsePayload::SessionForked {
+                    session,
+                    checkpoint_warning,
+                })
+            }
+            Command::ForkSessionFromResponseChecked {
+                turn_count,
+                turn_id,
+                tip_turn_id,
+                history_generation,
+                metadata_revision,
+                provider,
+                provider_cursor,
+                project_id,
+                workspace,
+                cwd,
+            } => {
+                let expected = super::response_ops::ForkExpectation {
+                    turn_id,
+                    tip_turn_id,
+                    history_generation,
+                    metadata_revision,
+                    provider,
+                    provider_cursor,
+                    project_id,
+                    workspace,
+                    cwd,
+                };
+                let (session, checkpoint_warning) =
+                    self.fork_session_from_response(session_id, turn_count, Some(expected))?;
                 Ok(ResponsePayload::SessionForked {
                     session,
                     checkpoint_warning,

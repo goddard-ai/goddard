@@ -185,6 +185,7 @@ pub(super) fn handle_driver_command(
         | Command::ReadAttachment { .. }
         | Command::SweepBlobs
         | Command::ForkSessionFromResponse { .. }
+        | Command::ForkSessionFromResponseChecked { .. }
         | Command::RewindSessionToMessage { .. }
         | Command::RewindSessionToMessageChecked { .. }
         | Command::ForkProviderSession { .. }

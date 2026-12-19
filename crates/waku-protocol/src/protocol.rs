@@ -684,6 +684,22 @@ pub enum Command {
     ForkSessionFromResponse {
         turn_count: usize,
     },
+    /// Fork only the task history and workspace reviewed by the caller.
+    ForkSessionFromResponseChecked {
+        turn_count: usize,
+        turn_id: Uuid,
+        tip_turn_id: Uuid,
+        #[ts(type = "number")]
+        history_generation: u64,
+        #[ts(type = "number")]
+        metadata_revision: u64,
+        provider: ProviderKind,
+        provider_cursor: ProviderResumeCursor,
+        project_id: Uuid,
+        workspace: crate::model::SessionWorkspace,
+        #[ts(type = "string")]
+        cwd: PathBuf,
+    },
     /// Restore a task and its provider conversation to immediately before a
     /// prior user message. The client can then submit the edited replacement
     /// as an ordinary new turn.
@@ -1411,6 +1427,9 @@ pub enum ServerMessage {
         /// Supports checked rewind and replacement prompt operations.
         #[serde(default)]
         checked_rewind_available: bool,
+        /// Supports response forks guarded by the reviewed task history.
+        #[serde(default)]
+        checked_response_fork_available: bool,
     },
     Rejected {
         message: String,
@@ -2636,6 +2655,7 @@ mod checked_rewind_compat_tests {
             hello,
             ServerMessage::Hello {
                 checked_rewind_available: false,
+                checked_response_fork_available: false,
                 ..
             }
         ));

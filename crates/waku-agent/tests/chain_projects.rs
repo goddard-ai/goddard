@@ -81,6 +81,7 @@ fn chain_guide_create_and_revise_preserve_selectors_and_actionable_errors() {
                         landing_queue_available: false,
                         landing_receipts_available: false,
                         checked_rewind_available: false,
+                        checked_response_fork_available: false,
                     })
                     .unwrap()
                     .into(),

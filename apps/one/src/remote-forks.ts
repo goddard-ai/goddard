@@ -42,7 +42,14 @@ export function createRemoteForks(
       delete state.notices[source]
       let confirmed = false
       try {
-        const { session, warning } = await forkResponse(client, taskId, target, current)
+        const catalog = remotes.state.hosts[hostId]?.catalog
+        const task = catalog && 'type' in catalog
+          ? catalog.sessions.find((item) => item.id === taskId)
+          : undefined
+        const cwd = task?.workspace?.kind === 'worktree'
+          ? task.workspace.path
+          : catalog?.projects.find((item) => item.id === task?.project_id)?.path
+        const { session, warning } = await forkResponse(client, taskId, target, current, cwd)
         confirmed = true
         if (remotes.identityFor(hostId) !== identity) return
         if (warning)

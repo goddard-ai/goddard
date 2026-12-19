@@ -53,6 +53,7 @@ fn request_timeout(command: &Command) -> Duration {
             _ => REQUEST_TIMEOUT,
         },
         Command::RewindSessionToMessage { .. }
+        | Command::ForkSessionFromResponseChecked { .. }
         | Command::RewindSessionToMessageChecked { .. }
         | Command::RetryMergeSubmitBackup { .. } => WORKTREE_REQUEST_TIMEOUT,
         _ => REQUEST_TIMEOUT,
@@ -1557,6 +1558,7 @@ mod tests {
                                     landing_queue_available: false,
                                     landing_receipts_available: false,
                                     checked_rewind_available: false,
+                                    checked_response_fork_available: false,
                                 },
                             )
                             .unwrap();
@@ -1667,6 +1669,7 @@ mod tests {
                         landing_queue_available: false,
                         landing_receipts_available: false,
                         checked_rewind_available: false,
+                        checked_response_fork_available: false,
                     })
                     .unwrap()
                     .into(),

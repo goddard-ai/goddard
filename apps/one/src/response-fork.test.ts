@@ -24,6 +24,7 @@ test('fork requests the daemon operation and rejects an invalid result', async (
   const calls: unknown[] = []
   const source = {
     id: 'source',
+    project_id: 'project',
     status: 'idle',
     provider: 'codex',
     provider_cursor: { provider: 'codex', threadId: 'thread' },
@@ -66,6 +67,27 @@ test('fork requests the daemon operation and rejects an invalid result', async (
     'changed',
   )
   expect(calls).toHaveLength(1)
+  const checked = { ...client, checkedResponseForkAvailable: true } as WakuClient
+  calls.length = 0
+  await forkResponse(checked, 'source', target, () => true, '/repo')
+  expect(calls[1]).toEqual([
+    {
+      type: 'forkSessionFromResponseChecked',
+      turnCount: 2,
+      turnId: 'turn',
+      tipTurnId: 'turn',
+      historyGeneration: 3,
+      metadataRevision: 0,
+      provider: 'codex',
+      providerCursor: source.provider_cursor,
+      projectId: 'project',
+      workspace: { kind: 'local' },
+      cwd: '/repo',
+    },
+    'source',
+    undefined,
+    { timeoutMs: null },
+  ])
 })
 
 test('leaving the task while its history loads prevents a fork request', async () => {

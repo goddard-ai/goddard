@@ -2468,6 +2468,9 @@ function DesktopWorkspace() {
           navigationVersion.current === navigation &&
           selectedTaskRef.current?.id === task.id &&
           !selectedTerminalRef.current,
+        task.workspace?.kind === 'worktree'
+          ? task.workspace.path
+          : projects.find((project) => project.id === task.project_id)?.path,
       )
       if (connectedClientRef.current !== client) return
       setTaskState((current) =>

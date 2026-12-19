@@ -13,6 +13,19 @@ pub(super) struct RewindExpectation {
     pub message: crate::model::Message,
 }
 
+#[derive(Clone)]
+pub(super) struct ForkExpectation {
+    pub turn_id: Uuid,
+    pub tip_turn_id: Uuid,
+    pub history_generation: u64,
+    pub metadata_revision: u64,
+    pub provider: ProviderKind,
+    pub provider_cursor: ProviderResumeCursor,
+    pub project_id: Uuid,
+    pub workspace: SessionWorkspace,
+    pub cwd: PathBuf,
+}
+
 impl WakuBackend {
     pub(super) fn switch_session_provider(
         &self,
@@ -175,9 +188,14 @@ impl WakuBackend {
         &self,
         session_id: Uuid,
         turn_count: usize,
+        expected: Option<ForkExpectation>,
     ) -> anyhow::Result<(AgentSession, Option<String>)> {
-        let (source, cwd, fork_title) = {
+        let lifecycle = self.runtime_lifecycles.session(session_id);
+        let _owner = lifecycle.lock();
+        let (source, cwd, fork_title, _reservation) = {
             let mut state = self.task_state.lock();
+            self.runtime_lifecycles
+                .ensure_task_not_removing(&state, session_id)?;
             let source_index = state
                 .sessions
                 .iter()
@@ -201,10 +219,31 @@ impl WakuBackend {
                     .filter(|session| session.project_id == source.project_id)
                     .map(AgentSession::display_title),
             );
-            (source, cwd, fork_title)
+            let reservation = self.runtime_lifecycles.reserve_rewind(session_id)?;
+            (source, cwd, fork_title, reservation)
         };
 
         validate_response_fork(&source, turn_count)?;
+        if let Some(expected) = expected {
+            ensure!(
+                source.archived_at.is_none()
+                    && source.history_generation == expected.history_generation
+                    && source.metadata_revision == expected.metadata_revision
+                    && source.provider == expected.provider
+                    && source.provider_cursor.as_ref() == Some(&expected.provider_cursor)
+                    && source.project_id == expected.project_id
+                    && source.workspace == expected.workspace
+                    && cwd == expected.cwd
+                    && source.turns.iter().any(|turn| {
+                        turn.turn_count == turn_count && turn.id == expected.turn_id
+                    })
+                    && source
+                        .turns
+                        .last()
+                        .is_some_and(|turn| turn.id == expected.tip_turn_id),
+                "the task history or workspace changed; refresh before forking"
+            );
+        }
         let provider_turn_count = source
             .turns
             .iter()

@@ -54,6 +54,7 @@ export async function forkResponse(
   taskId: string,
   target: { turnId: string; turnCount: number; historyGeneration: number },
   current: () => boolean = () => true,
+  reviewedCwd?: string,
 ) {
   let connectionChanged = false
   const unsubscribe = client.subscribeConnectionState((state) => {
@@ -72,8 +73,27 @@ export async function forkResponse(
         target.turnCount
     )
       throw new Error('The task or response changed. Refresh before forking.')
+    const tip = loaded.session.turns.at(-1)
+    const cursor = loaded.session.provider_cursor
+    if (client.checkedResponseForkAvailable && (!tip || !cursor || !reviewedCwd))
+      throw new Error('The task history or workspace is incomplete. Refresh before forking.')
+    const command = client.checkedResponseForkAvailable && tip && cursor
+      ? {
+          type: 'forkSessionFromResponseChecked' as const,
+          turnCount: target.turnCount,
+          turnId: target.turnId,
+          tipTurnId: tip.id,
+          historyGeneration: target.historyGeneration,
+          metadataRevision: loaded.session.metadata_revision ?? 0,
+          provider: loaded.session.provider,
+          providerCursor: cursor,
+          projectId: loaded.session.project_id,
+          workspace: loaded.session.workspace ?? { kind: 'local' as const },
+          cwd: reviewedCwd!,
+        }
+      : { type: 'forkSessionFromResponse' as const, turnCount: target.turnCount }
     const response = await client.request(
-      { type: 'forkSessionFromResponse', turnCount: target.turnCount },
+      command,
       taskId,
       undefined,
       { timeoutMs: null },

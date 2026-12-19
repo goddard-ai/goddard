@@ -31,7 +31,7 @@ const source = {
 }
 const turn = { turnId: 'turn', turnCount: 1, historyGeneration: 0 }
 
-async function fixture() {
+async function fixture(checked = false) {
   let release!: () => void
   const waiting = new Promise<void>((resolve) => {
     release = resolve
@@ -39,16 +39,22 @@ async function fixture() {
   let notify = () => {}
   let loads = 0
   let forks = 0
+  const commands: unknown[] = []
   const child = { ...source, id: 'child' }
   const remotes = createRemoteDaemons(async () => ({
     client: {
+      checkedResponseForkAvailable: checked,
       subscribeConnectionState(listener: (state: string) => void) {
         listener('connected')
         return () => {}
       },
       async request(command: { type: string }) {
+        commands.push(command)
         if (command.type === 'hydrateSession') return { type: 'session', session: source }
-        if (command.type === 'forkSessionFromResponse') {
+        if (
+          command.type === 'forkSessionFromResponse' ||
+          command.type === 'forkSessionFromResponseChecked'
+        ) {
           forks++
           return { type: 'sessionForked', session: child, checkpointWarning: 'partial' }
         }
@@ -58,10 +64,11 @@ async function fixture() {
     async load() {
       const sessions = forks ? [source, child] : [source]
       if (++loads === 2) await waiting
-      return { type: 'taskState', projects: [{ id: 'project' }], sessions } as unknown as Extract<
-        ResponsePayload,
-        { type: 'taskState' }
-      >
+      return {
+        type: 'taskState',
+        projects: [{ id: 'project', path: '/remote' }],
+        sessions,
+      } as unknown as Extract<ResponsePayload, { type: 'taskState' }>
     },
     subscribe(change) {
       notify = change
@@ -85,12 +92,25 @@ async function fixture() {
     target,
     fork: () => catalogs.forks.fork('host', target.identity, 'source', turn),
     count: () => forks,
+    commands,
     stop: async () => {
       catalogs.dispose()
       await remotes.stop()
     },
   }
 }
+
+test('checked remote fork uses the reviewed remote project directory', async () => {
+  const f = await fixture(true)
+  const pending = f.fork()
+  await Promise.resolve()
+  expect(f.commands).toContainEqual(
+    expect.objectContaining({ type: 'forkSessionFromResponseChecked', cwd: '/remote' }),
+  )
+  f.release()
+  await pending
+  await f.stop()
+})
 
 test('remote fork waits for a fresh catalog and opens the child with its checkpoint warning', async () => {
   const f = await fixture()

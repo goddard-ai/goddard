@@ -39,6 +39,7 @@ fn computer_js_bounds_a_request_even_when_the_daemon_never_answers() {
                     landing_queue_available: false,
                     landing_receipts_available: false,
                     checked_rewind_available: false,
+                    checked_response_fork_available: false,
                 })
                 .unwrap()
                 .into(),
@@ -111,6 +112,7 @@ fn cli_closes_cleanly_after_success_and_failure_without_waiting_for_a_stalled_pe
                         landing_queue_available: false,
                         landing_receipts_available: false,
                         checked_rewind_available: false,
+                        checked_response_fork_available: false,
                     })
                     .unwrap()
                     .into(),

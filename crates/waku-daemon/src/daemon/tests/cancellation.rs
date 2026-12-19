@@ -47,6 +47,75 @@ enum ResponseOperation {
 }
 
 #[test]
+fn checked_fork_holds_the_prompt_reservation_until_provider_fork_completes() {
+    let root = std::env::temp_dir().join(format!("checked-fork-handoff-{}", Uuid::new_v4()));
+    let (backend, session_id) = surface_test_backend(&root);
+    let expected = {
+        let mut state = backend.task_state.lock();
+        let session = &mut state.sessions[0];
+        backend.task_store.hydrate(session).unwrap();
+        session.provider = ProviderKind::Codex;
+        session.provider_cursor = Some(ProviderResumeCursor::Codex {
+            thread_id: "source".into(),
+        });
+        session.turns[0].provider_turn_started = true;
+        let expected = super::super::response_ops::ForkExpectation {
+            turn_id: session.turns[0].id,
+            tip_turn_id: session.turns[0].id,
+            history_generation: session.history_generation,
+            metadata_revision: session.metadata_revision,
+            provider: session.provider,
+            provider_cursor: session.provider_cursor.clone().unwrap(),
+            project_id: session.project_id,
+            workspace: session.workspace.clone(),
+            cwd: root.join("repo"),
+        };
+        state.mark_session_dirty(session_id);
+        backend.task_store.save(&mut state).unwrap();
+        expected
+    };
+    let (started, reached) = crossbeam_channel::bounded(1);
+    let (release, blocked) = crossbeam_channel::bounded(1);
+    let mut runtime =
+        runtime_generation_entry(Uuid::new_v4(), Arc::new(CaptureDriver::default()), &root);
+    runtime.driver = DriverHandle::from_control(Arc::new(HeldRollback {
+        started,
+        release: blocked,
+        provider: ProviderKind::Codex,
+    }));
+    backend.sessions.lock().insert(session_id, runtime);
+    let backend = Arc::new(backend);
+    let task = {
+        let backend = backend.clone();
+        std::thread::spawn(move || {
+            backend.fork_session_from_response(session_id, 1, Some(expected))
+        })
+    };
+    reached.recv_timeout(Duration::from_secs(10)).unwrap();
+    let denied = {
+        let _state = backend.task_state.lock();
+        backend
+            .runtime_lifecycles
+            .reserve_prompt_drain(session_id)
+            .is_err()
+    };
+    release.send(()).unwrap();
+    let result = task.join().unwrap();
+    assert!(denied, "a queued prompt was admitted during the fork");
+    assert!(result.is_ok(), "{result:?}");
+    let released = {
+        let _state = backend.task_state.lock();
+        backend
+            .runtime_lifecycles
+            .reserve_prompt_drain(session_id)
+            .is_ok()
+    };
+    assert!(released, "the fork reservation was not released");
+    drop(backend);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn response_operations_leave_other_task_controls_responsive_during_rollback() {
     probe_unrelated_cancellation(ResponseOperation::Rollback);
 }
