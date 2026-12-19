@@ -1,0 +1,88 @@
+package backend
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"strings"
+	"time"
+)
+
+// mutateWorkspaceGit drains bounded diagnostic prefixes without aborting a
+// successful mutation for verbose output. A timeout is never retried: Git may
+// already have changed the checkout when its outcome becomes uncertain.
+func mutateWorkspaceGit(ctx context.Context, cwd string, args ...string) (workspaceGitResult, error) {
+	var result workspaceGitResult
+	select {
+	case projectGitSlots <- struct{}{}:
+		defer func() { <-projectGitSlots }()
+	case <-ctx.Done():
+		return result, ctx.Err()
+	}
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Dir = cwd
+	cmd.Env = os.Environ()
+	cmd.WaitDelay = time.Second
+	stdout, stderr := &gitDiagnostic{}, &gitDiagnostic{}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	prepareProjectCommand(cmd)
+	err := cmd.Run()
+	result.stdout = stdout.data
+	result.stderr = stderr.data
+	if ctx.Err() != nil {
+		return result, ctx.Err()
+	}
+	if errors.Is(err, exec.ErrWaitDelay) {
+		killProjectCommand(cmd)
+		return result, err
+	}
+	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			result.exitCode = exit.ExitCode()
+			return result, nil
+		}
+		return result, err
+	}
+	return result, nil
+}
+
+func checkoutWorkspaceBranch(ctx context.Context, cwd, branch string, create bool) (*branchSnapshot, error) {
+	if create {
+		branch = strings.TrimSpace(branch)
+		if branch == "" {
+			return nil, errors.New("enter a branch name")
+		}
+		validation, cancel := context.WithTimeout(ctx, 30*time.Second)
+		_, err := branchRequired(validation, cwd, "check-ref-format", "--branch", branch)
+		cancel()
+		if err != nil {
+			return nil, err
+		}
+	}
+	args := []string{"switch", "--", branch}
+	if create {
+		args = []string{"switch", "-c", branch}
+	}
+	mutation, cancel := context.WithTimeout(ctx, 120*time.Second)
+	result, err := mutateWorkspaceGit(mutation, cwd, args...)
+	cancel()
+	if err != nil {
+		return nil, err
+	}
+	if result.exitCode != 0 {
+		return nil, branchGitFailure(result)
+	}
+	inspection, stop := branchContext(ctx)
+	defer stop()
+	snapshot, err := inspectBranches(inspection, cwd)
+	if err != nil {
+		return nil, err
+	}
+	if snapshot == nil {
+		return nil, errors.New("the workspace is no longer a Git repository")
+	}
+	return snapshot, nil
+}

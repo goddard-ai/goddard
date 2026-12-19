@@ -46,15 +46,34 @@ func (b *WorkspaceFileBackend) Handle(ctx context.Context, request transport.Req
 	if json.Unmarshal(op["type"], &action) != nil {
 		return nil, errors.New("invalid workspace operation")
 	}
-	if action != "readTextFile" && action != "readBinaryFile" && action != "writeTextFile" && action != "listTree" && action != "browseDirectory" && action != "listProjectFiles" && action != "searchDirectories" && action != "inspectBranchMetadata" && action != "inspectUpstreamStatus" && action != "inspectBranches" && action != "gitCommonDir" && action != "listWorktrees" && action != "listRepoBranches" {
+	if action != "readTextFile" && action != "readBinaryFile" && action != "writeTextFile" && action != "listTree" && action != "browseDirectory" && action != "listProjectFiles" && action != "searchDirectories" && action != "inspectBranchMetadata" && action != "inspectUpstreamStatus" && action != "inspectBranches" && action != "gitCommonDir" && action != "listWorktrees" && action != "listRepoBranches" && action != "checkoutBranch" {
 		return b.fallback(ctx, request, agent)
 	}
 	if agent != "" {
 		return nil, errors.New("an agent credential may only run agent commands")
 	}
-	op, err = exactObject(fields["operation"], "type", "root", "relative_path", "content", "expanded_paths", "path", "cap", "listing", "roots", "max_depth", "cwd", "identity_only", "skip_status")
+	op, err = exactObject(fields["operation"], "type", "root", "relative_path", "content", "expanded_paths", "path", "cap", "listing", "roots", "max_depth", "cwd", "identity_only", "skip_status", "branch", "create")
 	if err != nil {
 		return nil, err
+	}
+	if action == "checkoutBranch" {
+		var cwd, branch string
+		if err := requiredWorkspaceString(op, "cwd", &cwd); err != nil {
+			return nil, err
+		}
+		if err := requiredWorkspaceString(op, "branch", &branch); err != nil {
+			return nil, err
+		}
+		var create bool
+		raw, ok := op["create"]
+		if !ok || string(raw) == "null" || json.Unmarshal(raw, &create) != nil {
+			return nil, errors.New("invalid branch create flag")
+		}
+		snapshot, err := checkoutWorkspaceBranch(ctx, cwd, branch, create)
+		if err != nil {
+			return nil, err
+		}
+		return workspaceResult(map[string]any{"type": "branchChanged", "snapshot": snapshot})
 	}
 	if action == "gitCommonDir" || action == "listWorktrees" || action == "listRepoBranches" {
 		var cwd string

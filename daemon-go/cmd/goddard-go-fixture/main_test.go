@@ -276,6 +276,33 @@ func TestFixtureProcessServesCatalogAndHydration(t *testing.T) {
 			t.Fatalf("worktrees: %+v", result)
 		}
 	}
+	git := func(args ...string) {
+		t.Helper()
+		command := exec.Command("git", args...)
+		command.Dir = workspace
+		command.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+		if out, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %s %v", args, out, err)
+		}
+	}
+	git("init", "--quiet", "-b", "main")
+	git("config", "user.email", "fixture@example.invalid")
+	git("config", "user.name", "Fixture")
+	git("config", "commit.gpgsign", "false")
+	git("add", "note.txt")
+	git("commit", "--quiet", "-m", "base")
+	checkoutID := "00000000-0000-4000-8000-000000000908"
+	if err := ws.WriteJSON(map[string]any{"type": "request", "requestId": checkoutID, "sessionId": fixtureSession, "runtimeId": fixtureSession, "command": map[string]any{"type": "workspace", "operation": map[string]any{"type": "checkoutBranch", "cwd": workspace, "branch": "fixture-topic", "create": true}}}); err != nil {
+		t.Fatal(err)
+	}
+	var checkoutReply map[string]any
+	if err := ws.ReadJSON(&checkoutReply); err != nil {
+		t.Fatal(err)
+	}
+	checkoutOutcome := checkoutReply["outcome"].(map[string]any)
+	if checkoutReply["requestId"] != checkoutID || checkoutOutcome["status"] != "ok" || checkoutOutcome["payload"].(map[string]any)["result"].(map[string]any)["snapshot"].(map[string]any)["current"] != "fixture-topic" {
+		t.Fatalf("checkout: %+v", checkoutReply)
+	}
 	for i, command := range []map[string]any{{"type": "loadTaskState"}, {"type": "hydrateSession", "sessionId": fixtureSession}} {
 		requestID := "00000000-0000-4000-8000-00000000000" + string(rune('4'+i))
 		if err := ws.WriteJSON(map[string]any{"type": "request", "requestId": requestID, "sessionId": fixtureSession, "runtimeId": fixtureSession, "command": command}); err != nil {

@@ -4,10 +4,13 @@ package backend
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 )
 
 func TestProjectGitStopsAtCapAndKillsOnDeadline(t *testing.T) {
@@ -81,5 +84,56 @@ func TestBranchMetadataPropagatesGitFailures(t *testing.T) {
 	}
 	if _, err := inspectBranchMetadata(context.Background(), dir, false); err == nil || err.Error() != "injected ref failure" {
 		t.Fatalf("lost Git failure: %v", err)
+	}
+}
+
+func TestGitMutationDrainsOutputAndDoesNotRetry(t *testing.T) {
+	dir := t.TempDir()
+	script := "#!/bin/sh\ncase \"$1\" in\nverbose) head -c 300000 /dev/zero; printf done > marker;;\nfail) printf x >> attempts; echo 'synthetic failure' >&2; exit 1;;\ntimeout) sleep 30; printf late > marker-timeout;;\nesac\n"
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	result, err := mutateWorkspaceGit(context.Background(), dir, "verbose")
+	if err != nil || result.exitCode != 0 || len(result.stdout) != 256*1024 {
+		t.Fatalf("verbose mutation: %d %d %v", result.exitCode, len(result.stdout), err)
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "marker")); err != nil || string(data) != "done" {
+		t.Fatalf("mutation aborted after output limit: %q %v", data, err)
+	}
+	result, err = mutateWorkspaceGit(context.Background(), dir, "fail")
+	if err != nil || result.exitCode != 1 || string(result.stderr) != "synthetic failure\n" {
+		t.Fatalf("mutation failure: %+v %v", result, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "attempts")); err != nil || string(data) != "x" {
+		t.Fatalf("mutation retried: %q %v", data, err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if _, err = mutateWorkspaceGit(ctx, dir, "timeout"); err == nil {
+		t.Fatal("timed-out mutation succeeded")
+	}
+	if _, err = os.Stat(filepath.Join(dir, "marker-timeout")); !os.IsNotExist(err) {
+		t.Fatalf("timed-out mutation continued: %v", err)
+	}
+}
+
+func TestCheckoutBranchRejectsMalformedCommandsBeforeMutation(t *testing.T) {
+	dir := t.TempDir()
+	script := "#!/bin/sh\nprintf touched > \"$MUTATION_MARKER\"\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("MUTATION_MARKER", filepath.Join(dir, "marker"))
+	b := &WorkspaceFileBackend{}
+	for _, op := range []string{`{"type":"checkoutBranch","cwd":".","branch":"main"}`, `{"type":"checkoutBranch","cwd":".","branch":"main","create":null}`, `{"type":"checkoutBranch","cwd":".","branch":"main","create":"true"}`, `{"type":"checkoutBranch","cwd":".","branch":null,"create":false}`} {
+		command := json.RawMessage(`{"type":"workspace","operation":` + op + `}`)
+		if _, err := b.Handle(context.Background(), transport.Request{Command: command}, ""); err == nil {
+			t.Fatalf("accepted %s", op)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "marker")); !os.IsNotExist(err) {
+		t.Fatalf("malformed request reached Git: %v", err)
 	}
 }

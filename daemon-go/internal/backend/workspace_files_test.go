@@ -486,9 +486,95 @@ func TestWorkspaceFilesOverWebSocketMatchRust(t *testing.T) {
 	git(unborn, "init", "--quiet", "-b", "main")
 	compareBranches(unborn, false)
 	compareRepo(unborn)
+	// Mutations run in separate equivalent repositories, never on the
+	// checkout shared with the read-only branch comparison above.
+	t.Setenv("GIT_AUTHOR_DATE", "2001-01-01T00:00:00Z")
+	t.Setenv("GIT_COMMITTER_DATE", "2001-01-01T00:00:00Z")
+	goSwitch, rustSwitch := t.TempDir(), t.TempDir()
+	for _, root := range []string{goSwitch, rustSwitch} {
+		git(root, "init", "--quiet", "-b", "main")
+		git(root, "config", "user.email", "fixture@example.invalid")
+		git(root, "config", "user.name", "Fixture")
+		git(root, "config", "commit.gpgsign", "false")
+		if err := os.WriteFile(filepath.Join(root, "tracked.txt"), []byte("base\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		git(root, "add", "tracked.txt")
+		git(root, "commit", "--quiet", "-m", "base")
+		git(root, "branch", "feature")
+	}
+	checkout := func(conn *websocket.Conn, cwd, name string, create bool, id int) map[string]any {
+		t.Helper()
+		requestID := fmt.Sprintf("00000000-0000-4000-8000-%012d", id)
+		op := map[string]any{"type": "checkoutBranch", "cwd": cwd, "branch": name, "create": create}
+		if err := conn.WriteJSON(map[string]any{"type": "request", "requestId": requestID, "sessionId": fixtureID, "runtimeId": fixtureID, "command": map[string]any{"type": "workspace", "operation": op}}); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			var msg map[string]any
+			if err := conn.ReadJSON(&msg); err != nil {
+				t.Fatal(err)
+			}
+			if msg["type"] == "response" && msg["requestId"] == requestID {
+				return msg["outcome"].(map[string]any)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		name            string
+		create, success bool
+		id              int
+	}{{"feature", false, true, 700}, {"main", false, true, 701}, {"  topic/new  ", true, true, 702}, {"bad name", true, false, 703}, {"missing", false, false, 704}, {"  topic/new  ", true, true, 702}} {
+		expected, actual := checkout(rustClient, rustSwitch, tc.name, tc.create, tc.id), checkout(goClient, goSwitch, tc.name, tc.create, tc.id)
+		if !tc.success {
+			if expected["status"] != "error" || actual["status"] != "error" {
+				t.Fatalf("checkout rejection Rust %+v Go %+v", expected, actual)
+			}
+			continue
+		}
+		rustJSON, _ := json.Marshal(expected)
+		goJSON, _ := json.Marshal(actual)
+		rustPath, _ := filepath.EvalSymlinks(rustSwitch)
+		goPath, _ := filepath.EvalSymlinks(goSwitch)
+		if strings.ReplaceAll(string(rustJSON), rustPath, "ROOT") != strings.ReplaceAll(string(goJSON), goPath, "ROOT") {
+			t.Fatalf("checkout %q Rust %s Go %s", tc.name, rustJSON, goJSON)
+		}
+		if want, got := git(rustSwitch, "branch", "--show-current"), git(goSwitch, "branch", "--show-current"); want != got {
+			t.Fatalf("checkout branch Rust %q Go %q", want, got)
+		}
+	}
+	for _, root := range []string{goSwitch, rustSwitch} {
+		git(root, "worktree", "add", "--quiet", "-b", "occupied", filepath.Join(root, "other"))
+	}
+	expected, actual := checkout(rustClient, rustSwitch, "occupied", false, 705), checkout(goClient, goSwitch, "occupied", false, 705)
+	if expected["status"] != "error" || actual["status"] != "error" {
+		t.Fatalf("occupied branch Rust %+v Go %+v", expected, actual)
+	}
+	for _, root := range []string{goSwitch, rustSwitch} {
+		git(root, "checkout", "--quiet", "feature")
+		if err := os.WriteFile(filepath.Join(root, "tracked.txt"), []byte("feature\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		git(root, "add", "tracked.txt")
+		git(root, "commit", "--quiet", "-m", "feature")
+		git(root, "checkout", "--quiet", "topic/new")
+		if err := os.WriteFile(filepath.Join(root, "tracked.txt"), []byte("unsaved change\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expected, actual = checkout(rustClient, rustSwitch, "feature", false, 706), checkout(goClient, goSwitch, "feature", false, 706)
+	if expected["status"] != "error" || actual["status"] != "error" {
+		t.Fatalf("dirty checkout Rust %+v Go %+v", expected, actual)
+	}
+	for _, root := range []string{goSwitch, rustSwitch} {
+		data, err := os.ReadFile(filepath.Join(root, "tracked.txt"))
+		if err != nil || string(data) != "unsaved change\n" {
+			t.Fatalf("dirty data changed: %q %v", data, err)
+		}
+	}
 	content := "changed\nλ"
-	expected := send(rustClient, rustRoot, "writeTextFile", "dir/new.txt", 300, &content)
-	actual := send(goClient, goRoot, "writeTextFile", "dir/new.txt", 300, &content)
+	expected = send(rustClient, rustRoot, "writeTextFile", "dir/new.txt", 300, &content)
+	actual = send(goClient, goRoot, "writeTextFile", "dir/new.txt", 300, &content)
 	if !reflect.DeepEqual(expected, actual) {
 		t.Fatalf("write: Rust %+v Go %+v", expected, actual)
 	}
@@ -509,5 +595,9 @@ func TestWorkspaceFilesRejectAgentAuthority(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "file")); !os.IsNotExist(err) {
 		t.Fatalf("agent altered file: %v", err)
+	}
+	checkout, _ := json.Marshal(map[string]any{"type": "workspace", "operation": map[string]any{"type": "checkoutBranch", "cwd": root, "branch": "main", "create": false}})
+	if _, err := b.Handle(context.Background(), transport.Request{Command: checkout}, fixtureID); err == nil {
+		t.Fatal("agent reached branch mutation")
 	}
 }
