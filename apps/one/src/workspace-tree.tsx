@@ -1,12 +1,15 @@
 import type { WakuClient, WorkingTreeEntry } from '@waku/client'
 import { createButton } from 'onyxia/pandacss'
-import { VirtualList } from 'one/ui'
+import { One } from 'one'
+import { ContextMenu, VirtualList } from 'one/ui'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { fileFinderTarget, isWindowsWorkspacePath } from './file-finder-search'
 import type { GitFileTarget } from './git-file-content'
 import { readWorkspaceTree } from './workspace-tree-data'
 import type { WorkspaceTreeState } from './workspace-tree-state'
 import { fittedTreeWidth, TREE_MIN_WIDTH, treeWidthLimit } from './workspace-tree-width'
+import { readWorkspaceFileForCopy } from './workspace-tree-actions'
+import { revealWorkspacePath } from './workspace-tree-actions.macos'
 import styles from './workspace-tree.style'
 
 const TreeRow = createButton(() => styles.row)
@@ -19,6 +22,7 @@ export function WorkspaceTree({
   tree,
   workspaceRevision,
   panelWidth,
+  local,
   onOpen,
 }: {
   client: WakuClient
@@ -28,6 +32,7 @@ export function WorkspaceTree({
   tree: WorkspaceTreeState
   workspaceRevision: number
   panelWidth: number
+  local: boolean
   onOpen: (target: GitFileTarget) => void
 }) {
   const { expanded, width } = useSyncExternalStore(
@@ -41,6 +46,34 @@ export function WorkspaceTree({
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [revision, setRevision] = useState(0)
+  const [actionMessage, setActionMessage] = useState<string | null>(null)
+  const actionGeneration = useRef(0)
+  useEffect(
+    () => () => {
+      actionGeneration.current++
+    },
+    [client, root],
+  )
+  useEffect(() => {
+    if (!actionMessage) return
+    const timer = setTimeout(() => setActionMessage(null), 2000)
+    return () => clearTimeout(timer)
+  }, [actionMessage])
+  async function copyEntry(entry: WorkingTreeEntry, contents: boolean) {
+    const generation = ++actionGeneration.current
+    setActionMessage(null)
+    try {
+      const text = contents
+        ? await readWorkspaceFileForCopy(client, root, entry.relativePath)
+        : entry.absolutePath
+      if (generation !== actionGeneration.current) return
+      if (!(await One.Clipboard.setString(text))) throw new Error('Could not copy to clipboard.')
+      if (generation === actionGeneration.current) setActionMessage('Copied')
+    } catch (cause) {
+      if (generation === actionGeneration.current)
+        setActionMessage(cause instanceof Error ? cause.message : 'Could not copy.')
+    }
+  }
   useEffect(() => {
     let active = true
     setLoading(true)
@@ -71,7 +104,7 @@ export function WorkspaceTree({
       : entry.relativePath
     const file = fileFinderTarget(root, repository, path)
     const selected = !entry.isDir && file.path === target.path && file.root === target.root
-    return (
+    const row = (
       <TreeRow
         type="button"
         disabled={loading || Boolean(error)}
@@ -118,6 +151,43 @@ export function WorkspaceTree({
         )}
         <span className={styles.name}>{entry.name}</span>
       </TreeRow>
+    )
+    if (!local) return row
+    return (
+      <ContextMenu.Root>
+        <ContextMenu.Trigger>{row}</ContextMenu.Trigger>
+        <ContextMenu.Popup className={styles.menu}>
+          <ContextMenu.Item
+            className={styles.menuItem}
+            disabled={loading || Boolean(error)}
+            onClick={() => void copyEntry(entry, false)}
+          >
+            Copy path
+          </ContextMenu.Item>
+          {!entry.isDir && (
+            <ContextMenu.Item
+              className={styles.menuItem}
+              disabled={loading || Boolean(error)}
+              onClick={() => void copyEntry(entry, true)}
+            >
+              Copy file contents
+            </ContextMenu.Item>
+          )}
+          <ContextMenu.Item
+            className={styles.menuItem}
+            disabled={loading || Boolean(error)}
+            onClick={() => {
+              try {
+                revealWorkspacePath(entry.absolutePath)
+              } catch (cause) {
+                setActionMessage(cause instanceof Error ? cause.message : 'Could not reveal file.')
+              }
+            }}
+          >
+            Reveal in Finder
+          </ContextMenu.Item>
+        </ContextMenu.Popup>
+      </ContextMenu.Root>
     )
   }
   return (
@@ -192,6 +262,11 @@ export function WorkspaceTree({
           <button type="button" onClick={() => setRevision((value) => value + 1)}>
             Retry
           </button>
+        </p>
+      )}
+      {actionMessage && (
+        <p className={styles.status} role="status">
+          {actionMessage}
         </p>
       )}
       {loading && !entries.length && (

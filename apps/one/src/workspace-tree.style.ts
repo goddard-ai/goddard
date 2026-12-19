@@ -54,4 +54,18 @@ export default {
   name: css({ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }),
   spacer: css({ width: '10px', flexShrink: 0 }),
   status: css({ padding: '8px', color: 'var(--text-secondary)' }),
+  menu: css({
+    minWidth: '190px',
+    padding: '4px',
+    border: '1px solid var(--hairline)',
+    borderRadius: '8px',
+    background: 'var(--raised)',
+    color: 'var(--text)',
+  }),
+  menuItem: css({
+    padding: '5px 8px',
+    borderRadius: '4px',
+    _hover: { background: 'var(--selected)' },
+    _focusVisible: { outline: '2px solid var(--accent)' },
+  }),
 }

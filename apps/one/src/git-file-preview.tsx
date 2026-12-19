@@ -219,6 +219,7 @@ export function GitFilePreview({
             tree={tree}
             workspaceRevision={workspaceRevision}
             panelWidth={panelWidth}
+            local={daemon === 'local'}
             onOpen={onOpen}
           />
         )}
