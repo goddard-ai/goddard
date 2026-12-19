@@ -104,6 +104,12 @@ export function GitPanel({
     }
   })
   const [message, setMessage] = useState(() => (commitIntent ? commitIntent.message : ''))
+  const [includeWorking, setIncludeWorking] = useState(commitIntent?.includeUnstaged ?? true)
+  const [counts, setCounts] = useState<
+    Extract<Snapshot, { type: 'commitSnapshot' }>['snapshot'] | null
+  >(null)
+  const canCommit =
+    snapshot && (snapshot.staged.length > 0 || (includeWorking && snapshot.unstaged.length > 0))
   const [confirmAll, setConfirmAll] = useState<GitSnapshot>(null)
   const [discardTarget, setDiscardTarget] = useState<GitDiscardTarget | null>(null)
   const [files, setFiles] = useState<{ root: string; target: GitFileTarget } | null>(null)
@@ -148,15 +154,7 @@ export function GitPanel({
   })
 
   async function generateMessage(): Promise<void> {
-    if (
-      busy.current ||
-      landingBusy ||
-      loading ||
-      uncertain ||
-      syncState ||
-      !snapshot ||
-      (!snapshot.staged.length && !snapshot.unstaged.length)
-    )
+    if (busy.current || landingBusy || loading || uncertain || syncState || !snapshot || !canCommit)
       return
     busy.current = true
     setPending(true)
@@ -182,7 +180,7 @@ export function GitPanel({
         operation: {
           type: 'generateCommitMessage',
           cwd,
-          include_unstaged: !snapshot.staged.length,
+          include_unstaged: includeWorking && snapshot.unstaged.length > 0,
           invocation: {
             provider: task.provider,
             binary: probe.probe.path,
@@ -434,13 +432,14 @@ export function GitPanel({
       void generateMessage()
       return
     }
-    if (snapshot.staged.length) commitWithMessage(false)
-    else if (snapshot.unstaged.length) setConfirmAll(snapshot)
+    if (includeWorking && snapshot.unstaged.length) setConfirmAll(snapshot)
+    else if (snapshot.staged.length) commitWithMessage(false)
   }
 
   useEffect(() => {
     let active = true
     setLoading(true)
+    setCounts(null)
     setError(null)
     void client
       .request({
@@ -454,6 +453,20 @@ export function GitPanel({
         const next = response.result.snapshot
         setSnapshot(next)
         setLoading(false)
+        if (next && (next.staged.length || next.unstaged.length)) {
+          void client
+            .request({ type: 'workspace', operation: { type: 'inspectCommit', cwd } })
+            .then((reply) => {
+              if (
+                active &&
+                reply.type === 'workspace' &&
+                reply.result.type === 'commitSnapshot' &&
+                reply.result.snapshot.branch === next.branch
+              )
+                setCounts(reply.result.snapshot)
+            })
+            .catch(() => {}) // Optional totals must not block editing or committing.
+        }
       })
       .catch((cause) => {
         if (active) {
@@ -931,6 +944,48 @@ export function GitPanel({
         ))}
       {snapshot && (
         <div>
+          <button
+            type="button"
+            role="checkbox"
+            aria-checked={includeWorking}
+            className={styles.includeRow}
+            disabled={pending || loading || landingBusy || uncertain || !!syncState || !!confirmAll}
+            onClick={() => setIncludeWorking((value) => !value)}
+          >
+            <span className={styles.includeBox} aria-hidden="true">
+              {includeWorking && (
+                <svg
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M20 6 9 17l-5-5" />
+                </svg>
+              )}
+            </span>
+            <span className={styles.includeLabel}>Include unstaged</span>
+            {counts && (
+              <span className={styles.includeCounts}>
+                <span className={styles.includeAdded}>
+                  +
+                  {(includeWorking ? counts.additions : counts.staged_additions).toLocaleString(
+                    'en-US',
+                  )}
+                </span>
+                <span className={styles.includeRemoved}>
+                  -
+                  {(includeWorking ? counts.deletions : counts.staged_deletions).toLocaleString(
+                    'en-US',
+                  )}
+                </span>
+              </span>
+            )}
+          </button>
           <TextArea
             aria-label="Commit message"
             placeholder="Commit message"
@@ -963,7 +1018,7 @@ export function GitPanel({
               uncertain ||
               !!syncState ||
               !!confirmAll ||
-              (!snapshot.staged.length && !snapshot.unstaged.length)
+              !canCommit
             }
             onClick={() => void generateMessage()}
           >
@@ -996,11 +1051,13 @@ export function GitPanel({
               uncertain ||
               !!syncState ||
               !message.trim() ||
-              (!snapshot.staged.length && !snapshot.unstaged.length)
+              !canCommit
             }
             onClick={submitCommit}
           >
-            {snapshot.staged.length ? 'Commit staged changes' : 'Commit changes'}
+            {includeWorking && snapshot.unstaged.length
+              ? 'Commit changes'
+              : 'Commit staged changes'}
           </button>
           {confirmAll && (
             <div
@@ -1010,7 +1067,7 @@ export function GitPanel({
                 if (event.key === 'Escape') setConfirmAll(null)
               }}
             >
-              <p>Nothing is staged. Commit all changes, including untracked files?</p>
+              <p>Commit all changes, including untracked files?</p>
               <button
                 type="button"
                 disabled={pending || loading}

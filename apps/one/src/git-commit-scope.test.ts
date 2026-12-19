@@ -19,3 +19,11 @@ test('staged commits tolerate unrelated working changes but reject index and bra
     matchesCommitScope(original, { ...original, staged: [{ ...file, additions: 2 }] }, false),
   ).toBe(false)
 })
+
+test('including a partially staged file checks both versions independently', () => {
+  const file = { path: 'a', status: 'M', additions: 1, deletions: 0, untracked: false }
+  const reviewed = { branch: 'dev', staged: [file], unstaged: [{ ...file, additions: 2 }] }
+  expect(matchesCommitScope(reviewed, reviewed, true)).toBe(true)
+  expect(matchesCommitScope(reviewed, { ...reviewed, staged: reviewed.unstaged }, true)).toBe(false)
+  expect(matchesCommitScope(reviewed, { ...reviewed, unstaged: [] }, true)).toBe(false)
+})

@@ -1,6 +1,37 @@
 import { css } from '../styled-system/css/index.mjs'
 
 export default {
+  includeRow: css({
+    display: 'flex',
+    alignItems: 'center',
+    width: '100%',
+    height: '44px',
+    paddingX: '12px',
+    gap: '10px',
+    borderRadius: '11px',
+    background: 'transparent',
+    border: 0,
+    color: 'var(--text)',
+    fontSize: '14px',
+    _hover: { background: 'var(--selected)' },
+    _focusVisible: { outline: '2px solid var(--accent)' },
+    _disabled: { color: 'var(--text-ghost)' },
+  }),
+  includeBox: css({
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    width: '15px',
+    height: '15px',
+    flexShrink: 0,
+    borderRadius: '4px',
+    border: '1px solid var(--text-ghost)',
+    '[aria-checked=true] &': { background: 'var(--composer)' },
+  }),
+  includeLabel: css({ flex: 1, minWidth: 0, textAlign: 'left' }),
+  includeCounts: css({ display: 'flex', gap: '6px', fontSize: '13.5px', fontWeight: 500 }),
+  includeAdded: css({ color: 'var(--diff-add)' }),
+  includeRemoved: css({ color: 'var(--diff-remove)' }),
   panel: css({
     width: '320px',
     flexShrink: 0,
