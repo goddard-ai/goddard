@@ -9,12 +9,26 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/gorilla/websocket"
 )
+
+func TestFixtureOriginOrder(t *testing.T) {
+	var origins fixtureOrigins
+	want := []string{"https://app.waku.test", "http://localhost:3000"}
+	for _, origin := range want {
+		if err := origins.Set(origin); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !slices.Equal(origins, want) {
+		t.Fatalf("origins %q, want %q", origins, want)
+	}
+}
 
 func TestFixtureDesktopStartupMatchesRust(t *testing.T) {
 	for _, kind := range []string{"go", "rust"} {
@@ -29,7 +43,11 @@ func TestFixtureDesktopStartupMatchesRust(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = parent.Process.Kill(); _ = parent.Wait() }()
-			args := []string{"--bind", "127.0.0.1:0", "--parent-pid", fmt.Sprint(parent.Process.Pid), "--allow-origin", "https://allowed.example"}
+			args := []string{"--bind", "127.0.0.1:0", "--parent-pid", fmt.Sprint(parent.Process.Pid)}
+			origins := []string{"https://app.waku.test", "http://localhost:3000", "https://allowed.example"}
+			for _, origin := range origins {
+				args = append(args, "--allow-origin", origin)
+			}
 			var cmd *exec.Cmd
 			if kind == "go" {
 				args = append([]string{"-test.run=^TestFixtureHelperProcess$", "--", "--fixture-dir", root, "--migration-dir", migrations}, args...)
@@ -68,20 +86,22 @@ func TestFixtureDesktopStartupMatchesRust(t *testing.T) {
 			if !strings.HasPrefix(address, "127.0.0.1:") {
 				t.Fatalf("invalid readiness address: %q", address)
 			}
-			allowed := http.Header{"Origin": []string{"https://allowed.example"}}
-			conn, _, err := websocket.DefaultDialer.Dial("ws://"+address+"/v1", allowed)
-			if err != nil {
-				t.Fatalf("allowed origin: %v", err)
+			for _, origin := range origins {
+				allowed := http.Header{"Origin": []string{origin}}
+				conn, _, err := websocket.DefaultDialer.Dial("ws://"+address+"/v1", allowed)
+				if err != nil {
+					t.Fatalf("allowed origin %s: %v", origin, err)
+				}
+				_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+				if err = conn.WriteJSON(map[string]any{"type": "hello", "protocolVersion": 21, "token": "fixture-secret", "clientId": fixtureSession}); err != nil {
+					t.Fatal(err)
+				}
+				var hello map[string]any
+				if err = conn.ReadJSON(&hello); err != nil || hello["type"] != "hello" {
+					t.Fatalf("authenticated hello: %v", err)
+				}
+				_ = conn.Close()
 			}
-			_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-			if err = conn.WriteJSON(map[string]any{"type": "hello", "protocolVersion": 21, "token": "fixture-secret", "clientId": fixtureSession}); err != nil {
-				t.Fatal(err)
-			}
-			var hello map[string]any
-			if err = conn.ReadJSON(&hello); err != nil || hello["type"] != "hello" {
-				t.Fatalf("authenticated hello: %v", err)
-			}
-			_ = conn.Close()
 			denied := http.Header{"Origin": []string{"https://denied.example"}}
 			conn, response, err := websocket.DefaultDialer.Dial("ws://"+address+"/v1", denied)
 			if conn != nil {
