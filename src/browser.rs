@@ -270,6 +270,9 @@ mod host {
             // detached above and GPUI owns layout and visibility from here.
             let native =
                 unsafe { NativeView::new(std::ptr::NonNull::from(&*wk).cast(), window, cx)? };
+            // GPUI toggles its container, so clear Wry's initial hidden flag
+            // on the child once it is safely inside that container.
+            webview.set_visible(true)?;
             native.reserve_action::<super::FocusBrowserAddress>();
             native.reserve_action::<super::BrowserReload>();
             native.reserve_action::<super::BrowserHardReload>();

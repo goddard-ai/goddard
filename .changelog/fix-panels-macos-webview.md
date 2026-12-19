@@ -1,0 +1,1 @@
+- Fixed blank HTML wireframe previews and browser pages on macOS.
