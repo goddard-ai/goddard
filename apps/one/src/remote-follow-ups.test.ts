@@ -261,3 +261,47 @@ test('new remote tasks are scanned after the initial discovery without rescannin
   catalogs.dispose()
   await remotes.stop()
 })
+
+test('a background queue read is discarded if the task becomes private before it returns', async () => {
+  let release!: () => void
+  const blocked = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  let privateTask = false
+  const hydrated: string[] = []
+  const remotes = createRemoteDaemons(async () => ({
+    client: {
+      connected: true,
+      transcriptWindowsAvailable: true,
+      async request(command: { type: string; sessionId: string }) {
+        if (command.type === 'readTranscriptWindow') {
+          await blocked
+          return {
+            type: 'transcriptWindow',
+            window: { sessionId: 'task', queuedMessages: [{ durable: true, source: 'user' }] },
+          }
+        }
+        if (command.type === 'hydrateSession') hydrated.push(command.sessionId)
+        return { type: 'ack' }
+      },
+    } as unknown as WakuClient,
+    load: async () =>
+      ({
+        type: 'taskState',
+        sessions: [{ id: 'task', status: 'working', updated_at: 1, incognito: privateTask }],
+        projects: [],
+      }) as unknown as Extract<ResponsePayload, { type: 'taskState' }>,
+    close() {},
+    subscribe: () => () => {},
+  }))
+  const catalogs = createDesktopWorkspaceCatalogs(remotes, () => null)
+  remotes.setHosts([{ id: 'host', name: 'host', transport: { kind: 'ssh', destination: 'host' } }])
+  await remotes.connect('host')
+  privateTask = true
+  await remotes.connect('host')
+  release()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(hydrated).toEqual([])
+  catalogs.dispose()
+  await remotes.stop()
+})

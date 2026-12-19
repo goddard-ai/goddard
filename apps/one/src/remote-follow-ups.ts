@@ -66,6 +66,20 @@ export function createRemoteFollowUps(
             },
           })
           if (!active()) return
+          const catalog = remotes.state.hosts[hostId]?.catalog
+          const live =
+            catalog && 'type' in catalog
+              ? catalog.sessions.find((item) => item.id === task.id)
+              : undefined
+          if (
+            !live ||
+            live.archived_at != null ||
+            live.incognito ||
+            live.boss_managed ||
+            live.side_chat_of ||
+            live.planning?.finalizedAt != null
+          )
+            continue
           if (result.type !== 'transcriptWindow' || result.window.sessionId !== task.id) {
             retry = true
             continue
