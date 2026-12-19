@@ -46,16 +46,36 @@ export function createRemoteArchives(
         }
         const client = remotes.clientFor(hostId)
         if (!client?.connected) continue
-        for (const [id, entry] of [...journal.pending]) {
+        const entries = [...journal.pending]
+        const host = remotes.state.hosts[hostId]
+        if (host?.phase !== 'connected') continue
+        const snapshot = host.catalog
+        if (!snapshot || !('type' in snapshot)) continue
+        const revisions = new Map(
+          snapshot.sessions.map((task) => [task.id, task.metadata_revision ?? 0]),
+        )
+        // A successful sidebar intent can race a refresh started before that edit.
+        // Retry only the read, never the archive or removal.
+        if (
+          entries.some(
+            ([id, entry]) => (revisions.get(id) ?? -1) < (entry.receipt.metadata_revision ?? 0),
+          )
+        ) {
+          await remotes.connect(hostId)
+        }
+        for (const [id, entry] of entries) {
           const current = () =>
             !disposed &&
             remotes.identityFor(hostId) === identity &&
             remotes.clientFor(hostId) === client &&
+            remotes.state.hosts[hostId]?.phase === 'connected' &&
             journal.pending.get(id) === entry
           if (!current()) continue
           const catalog = remotes.state.hosts[hostId]?.catalog
           if (!catalog || !('type' in catalog)) continue
           const task = catalog.sessions.find((row) => row.id === id)
+          if (task && (task.metadata_revision ?? 0) < (entry.receipt.metadata_revision ?? 0))
+            continue
           if (
             !task ||
             task.archived_at !== entry.receipt.archived_at ||

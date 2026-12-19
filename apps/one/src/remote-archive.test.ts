@@ -64,9 +64,14 @@ async function fixture(worktree = true) {
       }
     },
   } as unknown as WakuClient
+  const refresh = { fail: false, stale: false }
+  const original = await load()
   const remotes = createRemoteDaemons(async () => ({
     client,
-    load,
+    async load() {
+      if (refresh.fail) throw new Error('Temporary catalog error')
+      return refresh.stale ? original : load()
+    },
     close() {},
     subscribe: () => () => {},
   }))
@@ -78,6 +83,10 @@ async function fixture(worktree = true) {
   const { target } = catalogs.remoteSidebarTasks()[0]!
   const run = catalogs.archives.forTask(target)
   return {
+    refresh,
+    restoreElsewhere() {
+      task = { ...task, metadata_revision: task.metadata_revision! + 1, archived_at: null }
+    },
     calls,
     errors,
     point,
@@ -183,6 +192,45 @@ test('undo before cleanup cancels pending remote worktree removal', async () => 
     expect(f.calls).not.toContain('captureRef')
     expect(f.calls).not.toContain('removeWorktree')
     expect(f.catalogs.remoteSidebarTasks()).toHaveLength(1)
+  } finally {
+    await f.stop()
+  }
+})
+
+for (const mode of ['fail', 'stale'] as const) {
+  const reason = mode === 'fail' ? 'failed' : 'stale'
+  test(
+    'remote archive survives a ' + reason + ' catalog refresh until the receipt is visible',
+    async () => {
+      const f = await fixture()
+      try {
+        f.refresh[mode] = true
+        await f.archive()
+        await f.catalogs.archives.drain()
+        expect(f.calls).not.toContain('removeWorktree')
+        f.refresh[mode] = false
+        if (mode === 'fail') await f.catalogs.reconnectHost('host')
+        await f.catalogs.archives.drain()
+        expect(f.calls.filter((op) => op === 'applySidebarIntent')).toHaveLength(1)
+        expect(f.calls.filter((op) => op === 'removeWorktree')).toHaveLength(1)
+      } finally {
+        await f.stop()
+      }
+    },
+  )
+}
+
+test('a newer external restore supersedes an archive awaiting catalog refresh', async () => {
+  const f = await fixture()
+  try {
+    f.refresh.stale = true
+    await f.archive()
+    f.restoreElsewhere()
+    f.refresh.stale = false
+    await f.catalogs.archives.drain()
+    expect(f.catalogs.remoteSidebarTasks()[0]?.task.metadata_revision).toBe(6)
+    expect(f.calls).not.toContain('captureRef')
+    expect(f.calls).not.toContain('removeWorktree')
   } finally {
     await f.stop()
   }
