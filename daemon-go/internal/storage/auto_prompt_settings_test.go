@@ -14,7 +14,7 @@ func TestAutoPromptRulesDefaultAndValidation(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(missing, DefaultAutoPromptRules()) {
 		t.Fatal("missing field did not seed shipped default")
 	}
-	if missing[0].ValidForDispatch() || !missing[0].ValidForDispatchWithoutEnabled() {
+	if len(missing) == 0 || missing[0].Enabled || missing[0].ValidForDispatch() || !missing[0].ValidForDispatchWithoutEnabled() {
 		t.Fatal("disabled shipped rule validity is wrong")
 	}
 	empty, err := DecodeAutoPromptRules(json.RawMessage(`[]`))

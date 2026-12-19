@@ -66,11 +66,12 @@ func TestSettingsStoreImportsLegacyAndPreservesCorruptData(t *testing.T) {
 func TestSettingsStorePublishesOnlyAfterWriteAndSerializesWriters(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "settings.json")
-	store, err := OpenSettingsStore(path, nil, []byte(`{"value":0}`), objectSettingsCodec{})
+	codec := PartialDaemonSettingsCodec{Development: true}
+	store, err := OpenSettingsStore(path, nil, codec.DefaultDocument(), codec)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = store.Replace([]byte(`{"value":1}`)); err != nil {
+	if err = store.Replace([]byte(`{"employee_chat_search_days":1}`)); err != nil {
 		t.Fatal(err)
 	}
 	snapshot := store.Get()
@@ -82,11 +83,11 @@ func TestSettingsStorePublishesOnlyAfterWriteAndSerializesWriters(t *testing.T) 
 	if err = os.Mkdir(temp, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err = store.Replace([]byte(`{"value":2}`)); err == nil {
+	if err = store.Replace([]byte(`{"employee_chat_search_days":2}`)); err == nil {
 		t.Fatal("write unexpectedly succeeded")
 	}
 	var current struct {
-		Value int `json:"value"`
+		Value int `json:"employee_chat_search_days"`
 	}
 	if err = json.Unmarshal(store.Get(), &current); err != nil || current.Value != 1 {
 		t.Fatal("failed write changed snapshot")
@@ -94,27 +95,33 @@ func TestSettingsStorePublishesOnlyAfterWriteAndSerializesWriters(t *testing.T) 
 	if err = os.Remove(temp); err != nil {
 		t.Fatal(err)
 	}
-	var wg sync.WaitGroup
-	errCh := make(chan error, 20)
-	for i := 2; i < 22; i++ {
-		wg.Add(1)
-		go func(i int) { defer wg.Done(); errCh <- store.Replace([]byte(fmt.Sprintf(`{"value":%d}`, i))) }(i)
+	const writers = 20
+	var ready sync.WaitGroup
+	start := make(chan struct{})
+	ready.Add(writers)
+	errCh := make(chan error, writers)
+	for i := range writers {
+		go func() {
+			ready.Done()
+			<-start
+			errCh <- store.Replace([]byte(fmt.Sprintf(`{"employee_chat_search_days":%d}`, i+2)))
+		}()
 	}
-	wg.Wait()
-	close(errCh)
-	for err := range errCh {
-		if err != nil {
-			t.Fatal(err)
+	ready.Wait()
+	close(start)
+	for range writers {
+		if err := <-errCh; err != nil {
+			t.Error(err)
 		}
 	}
 	disk, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var onDisk, observed any
-	if json.Unmarshal(disk, &onDisk) != nil || json.Unmarshal(store.Get(), &observed) != nil || fmt.Sprint(onDisk) != fmt.Sprint(observed) {
-		t.Fatal("persisted settings and snapshot disagree")
+	if err := json.Unmarshal(disk, &current); err != nil || current.Value < 2 || current.Value >= writers+2 {
+		t.Fatalf("expected a submitted search duration on disk: %d %v", current.Value, err)
 	}
+	equalSettingsJSON(t, store.Get(), disk)
 }
 
 type blockingSettingsCodec struct {

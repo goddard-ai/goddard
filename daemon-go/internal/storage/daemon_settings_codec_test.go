@@ -119,3 +119,95 @@ func TestUnsupportedSettingsNeverQuarantineOrReplace(t *testing.T) {
 		t.Fatal("unsupported replacement wrote settings")
 	}
 }
+
+func TestDaemonSettingsMigrationAndReopen(t *testing.T) {
+	codec := PartialDaemonSettingsCodec{Development: true}
+	defaults, err := os.ReadFile(filepath.Join("testdata", "rust-settings-default.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rust map[string]json.RawMessage
+	if err := json.Unmarshal(defaults, &rust); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, initial            string
+		legacy, corrupt, rewrite bool
+		want                     map[string]string
+	}{
+		{name: "combined", rewrite: true, initial: `{"theme":"dark","analytics_enabled":false,"computer_use_enabled":true,"project_map_enabled":false,"boss_rotation_enabled":false,"future":42}`, want: map[string]string{"computer_use_enabled": "true", "future": "42"}},
+		{name: "debug checkout", legacy: true, initial: `{"theme":"dark","disabled_providers":["claude"]}`, want: map[string]string{"disabled_providers": `["claude"]`}},
+		{name: "missing prompts", initial: `{"computer_use_enabled":true}`, want: map[string]string{"auto_prompts": string(rust["auto_prompts"])}},
+		{name: "empty prompts", initial: `{"auto_prompts":[]}`, want: map[string]string{"auto_prompts": "[]"}},
+		{name: "corrupt", corrupt: true, initial: `{ definitely not json`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			path := filepath.Join(root, "home", "settings.json")
+			source := path
+			var legacy []string
+			if tc.legacy {
+				source = filepath.Join(root, "checkout", "temp", "settings.json")
+				legacy = []string{source}
+			}
+			if err := os.MkdirAll(filepath.Dir(source), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(source, []byte(tc.initial), 0600); err != nil {
+				t.Fatal(err)
+			}
+			store, err := OpenSettingsStore(path, legacy, codec.DefaultDocument(), codec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			snapshot := store.Get()
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(snapshot, &fields); err != nil {
+				t.Fatal(err)
+			}
+			for key, want := range tc.want {
+				equalSettingsJSON(t, fields[key], []byte(want))
+			}
+			for _, key := range []string{"theme", "analytics_enabled", "project_map_enabled", "boss_rotation_enabled"} {
+				if _, ok := fields[key]; ok {
+					t.Fatalf("kept desktop field %s", key)
+				}
+			}
+			checkDisk := func() {
+				t.Helper()
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				equalSettingsJSON(t, data, snapshot)
+			}
+			if tc.legacy || tc.corrupt || tc.rewrite {
+				checkDisk()
+			}
+			if tc.corrupt {
+				equalSettingsJSON(t, snapshot, defaults)
+				backups, err := filepath.Glob(path + ".corrupt-*")
+				if err != nil || len(backups) != 1 {
+					t.Fatalf("expected one quarantined document: %v", err)
+				}
+				if data, err := os.ReadFile(backups[0]); err != nil || string(data) != tc.initial {
+					t.Fatal("lost original corrupt bytes")
+				}
+			}
+			if err := store.Replace(snapshot); err != nil {
+				t.Fatal(err)
+			}
+			checkDisk()
+			reopened, err := OpenSettingsStore(path, nil, codec.DefaultDocument(), codec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			equalSettingsJSON(t, reopened.Get(), snapshot)
+			if tc.legacy {
+				if data, err := os.ReadFile(source); err != nil || string(data) != tc.initial {
+					t.Fatal("legacy source changed")
+				}
+			}
+		})
+	}
+}
