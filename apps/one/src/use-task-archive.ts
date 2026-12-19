@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { AgentSession, WakuClient } from '@waku/client'
+import { createArchiveBatch } from './archive-batch'
 import { archiveTask, undoTaskArchive, type ArchiveWarning } from './task-archive'
 
 export function useTaskArchive(
@@ -9,36 +10,33 @@ export function useTaskArchive(
   cleanup: { record(task: AgentSession, undo: boolean): void; finishBatch(): void },
   finish: (saved: AgentSession[], undo: boolean) => void,
 ) {
-  const owner = useRef(client)
-  owner.current = client
+  const batch = useMemo(() => createArchiveBatch(), [client])
+  const owner = useRef<typeof batch | null>(batch)
+  owner.current = batch
   const pending = useRef(false)
   const [working, setWorking] = useState(false)
-  const [receipts, setReceipts] = useState<AgentSession[]>([])
   const [failure, setFailure] = useState('')
   const [warning, setWarning] = useState<ArchiveWarning | null>(null)
-  const answer = useRef<((accepted: boolean) => void) | null>(null)
   const completed = useRef(finish)
   completed.current = finish
   function respond(accepted: boolean) {
-    answer.current?.(accepted)
-    answer.current = null
-    setWarning(null)
+    if (owner.current === batch && batch.respond(warning, accepted)) setWarning(null)
   }
   useEffect(() => {
-    owner.current = client
+    owner.current = batch
     setWarning(null)
     setWorking(false)
     setFailure('')
     pending.current = false
     return () => {
       owner.current = null
-      answer.current?.(false)
-      answer.current = null
+      batch.close()
     }
-  }, [client])
+  }, [batch])
 
   async function run(tasks: readonly AgentSession[], undo = false) {
-    if (!client || !client.connected || pending.current || !tasks.length) return
+    if (owner.current !== batch || !client || !client.connected || pending.current || !tasks.length)
+      return
     pending.current = true
     setWorking(true)
     setFailure('')
@@ -48,12 +46,11 @@ export function useTaskArchive(
       client,
       clientId,
       generation,
-      current: () => owner.current === client,
-      confirm: (prompt: ArchiveWarning) =>
-        new Promise<boolean>((resolve) => {
-          answer.current = resolve
-          setWarning(prompt)
-        }),
+      current: () => owner.current === batch,
+      confirm: (prompt: ArchiveWarning) => {
+        setWarning(prompt)
+        return batch.confirm(prompt)
+      },
     }
     try {
       for (const task of tasks) {
@@ -73,20 +70,15 @@ export function useTaskArchive(
     } finally {
       if (context.current()) {
         pending.current = false
+        batch.finish(saved, undo)
         setWorking(false)
-        if (saved.length) {
-          if (undo)
-            setReceipts((current) =>
-              current.filter((task) => !saved.some((row) => row.id === task.id)),
-            )
-          else setReceipts(saved)
-        }
         setFailure([...new Set(failures)].join(' '))
         completed.current(saved, undo)
         cleanup.finishBatch()
       }
     }
   }
+  const receipts = batch.receipts
   return {
     working,
     warning,
@@ -94,6 +86,11 @@ export function useTaskArchive(
     failure,
     dismissFailure: () => setFailure(''),
     archive: (tasks: readonly AgentSession[]) => void run(tasks),
-    undo: receipts.length && !working && client ? () => void run(receipts, true) : undefined,
+    undo:
+      receipts.length && !working && client
+        ? () => {
+            if (receipts === batch.receipts) void run(receipts, true)
+          }
+        : undefined,
   }
 }
