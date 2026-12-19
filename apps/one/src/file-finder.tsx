@@ -2,6 +2,7 @@ import type { FileEntry, WakuClient } from '@waku/client'
 import { Input } from 'one/ui'
 import { useEffect, useRef, useState } from 'react'
 import { fileFinderTarget, rankFileFinderResults } from './file-finder-search'
+import { splitFilePosition } from './file-position'
 import type { GitFileTarget } from './git-file-content'
 import styles from './file-finder.style'
 
@@ -25,6 +26,7 @@ export function FileFinder({
   const [results, setResults] = useState<FileEntry[]>([])
   const [ranked, setRanked] = useState<{ entries: FileEntry[]; query: string } | null>(null)
   const [query, setQuery] = useState('')
+  const parsed = splitFilePosition(query)
   const [selected, setSelected] = useState(0)
   const [loading, setLoading] = useState(true)
   const [ranking, setRanking] = useState(false)
@@ -85,11 +87,11 @@ export function FileFinder({
     setRanking(true)
     setResults([])
     setSelected(0)
-    void rankFileFinderResults(entries, query, () => active)
+    void rankFileFinderResults(entries, parsed.path, () => active)
       .then((found) => {
         if (active && found) {
           setResults(found)
-          setRanked({ entries, query })
+          setRanked({ entries, query: parsed.path })
         }
       })
       .finally(() => {
@@ -98,18 +100,21 @@ export function FileFinder({
     return () => {
       active = false
     }
-  }, [entries, query])
-  const visible = ranked?.entries === entries && ranked.query === query ? results : []
+  }, [entries, parsed.path])
+  const visible = ranked?.entries === entries && ranked.query === parsed.path ? results : []
   const index = Math.min(selected, Math.max(0, visible.length - 1))
   useEffect(() => {
-    if (ranked?.entries === entries && ranked.query === query && results.length)
+    if (ranked?.entries === entries && ranked.query === parsed.path && results.length)
       rows.current[index]?.scrollIntoView({ block: 'nearest' })
-  }, [index, ranked, entries, query, results.length])
+  }, [index, ranked, entries, parsed.path, results.length])
   function select(position: number) {
     const item = visible[position]
     if (item) {
       restoreFocus.current = false
-      onSelect(fileFinderTarget(root, repository, item.path))
+      const target = fileFinderTarget(root, repository, item.path)
+      if (parsed.line !== undefined)
+        target.position = { line: parsed.line, column: parsed.column ?? 1, id: crypto.randomUUID() }
+      onSelect(target)
     }
   }
   return (

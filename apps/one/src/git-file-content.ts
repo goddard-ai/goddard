@@ -1,6 +1,12 @@
 import type { WakuClient } from '@waku/client'
+import type { FilePosition } from './file-position'
 
-export type GitFileTarget = { path: string; source: 'worktree' | 'head'; root?: string }
+export type GitFileTarget = {
+  path: string
+  source: 'worktree' | 'head'
+  root?: string
+  position?: FilePosition
+}
 
 async function gitRoot(client: WakuClient, cwd: string): Promise<string> {
   const identity = await client.request({

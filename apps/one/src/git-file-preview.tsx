@@ -1,8 +1,9 @@
 import type { WakuClient } from '@waku/client'
 import { TextArea } from 'one/ui'
-import { useEffect, useMemo, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import { createGitFileEditor } from './git-file-editor-store'
 import type { GitFileTarget } from './git-file-content'
+import { filePositionOffset } from './file-position'
 import styles from './git-file-preview.style'
 
 const editors = new Map<string, ReturnType<typeof createGitFileEditor>>()
@@ -43,6 +44,8 @@ export function GitFilePreview({
     return existing
   }, [key])
   const state = useSyncExternalStore(editor.subscribe, editor.getSnapshot, editor.getSnapshot)
+  const input = useRef<HTMLTextAreaElement | null>(null)
+  const appliedPosition = useRef<string | null>(null)
   useEffect(() => {
     editor.setClient(client)
     editor.start()
@@ -60,6 +63,16 @@ export function GitFilePreview({
       })
     }
   }, [client, editor, key])
+  useEffect(() => {
+    const position = target.position
+    const field = input.current
+    if (!position || position.id === appliedPosition.current || state.base === null || !field)
+      return
+    const offset = filePositionOffset(state.text, position.line, position.column)
+    field.focus()
+    field.setSelectionRange(offset, offset)
+    appliedPosition.current = position.id
+  }, [target.position?.id, state.base, editor])
   const dirty = state.base !== null && state.text !== state.base
   return (
     <section className={styles.panel} aria-label="File preview">
@@ -104,6 +117,7 @@ export function GitFilePreview({
       ) : (
         <>
           <TextArea
+            ref={input}
             autoFocus
             aria-label={`Edit ${target.path}`}
             className={styles.input}
