@@ -46,7 +46,7 @@ export class TerminalBridge {
       shellEvent?: (event: Exclude<TerminalTitleEvent, { type: 'title' }>) => void
       exit: () => void
       error: (message: string) => void
-      shortcut?: (shortcut: 'close' | 'cycle' | 'focus' | 'palette') => void
+      shortcut?: (shortcut: 'close' | 'cycle' | 'focus' | 'palette' | 'maximize') => void
       focus?: (focused: boolean) => void
       escape?: (action: 'arm' | 'clear' | 'hide', deadline?: number) => void
       reset?: () => Promise<void>
@@ -156,6 +156,7 @@ export class TerminalBridge {
       message.type === 'shortcut' &&
       (message.shortcut === 'close' ||
         message.shortcut === 'cycle' ||
+        message.shortcut === 'maximize' ||
         message.shortcut === 'focus' ||
         message.shortcut === 'palette')
     ) {

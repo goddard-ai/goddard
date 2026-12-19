@@ -161,18 +161,20 @@ document.addEventListener(
       return
     }
     const shortcut =
-      event.shiftKey && key === 't'
-        ? 'cycle'
-        : !event.shiftKey && key === 'w'
-          ? 'close'
-          : !event.shiftKey && key === 'j'
-            ? 'focus'
-            : !event.shiftKey && key === 'k'
-              ? 'palette'
-              : null
+      event.shiftKey && key === 'enter'
+        ? 'maximize'
+        : event.shiftKey && key === 't'
+          ? 'cycle'
+          : !event.shiftKey && key === 'w'
+            ? 'close'
+            : !event.shiftKey && key === 'j'
+              ? 'focus'
+              : !event.shiftKey && key === 'k'
+                ? 'palette'
+                : null
     if (!shortcut) return
     event.preventDefault()
-    event.stopPropagation()
+    event.stopImmediatePropagation()
     send({ type: 'shortcut', shortcut })
   },
   true,

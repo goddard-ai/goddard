@@ -47,7 +47,7 @@ export function TerminalView({
   onShellEvent: (event: Exclude<TerminalTitleEvent, { type: 'title' }>) => void
   onExit: () => void
   onError: (message: string) => void
-  onShortcut: (shortcut: 'close' | 'cycle' | 'focus' | 'palette') => void
+  onShortcut: (shortcut: 'close' | 'cycle' | 'focus' | 'palette' | 'maximize') => void
   onFocusChange: (focused: boolean) => void
   onEscape: (action: 'arm' | 'clear' | 'hide', deadline?: number) => void
   onDisposed: (closed: boolean) => void

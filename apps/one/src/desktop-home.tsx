@@ -508,6 +508,7 @@ export default function Home() {
   >([])
   const [terminalsExpanded, setTerminalsExpanded] = useState(false)
   const [terminalToClose, setTerminalToClose] = useState<string | null>(null)
+  const [standaloneDock, setStandaloneDock] = useState<string | null>(null)
   const [terminalPanelVisible, setTerminalPanelVisible] = useState(false)
   const [focusedTerminalId, setFocusedTerminalId] = useState<string | null>(null)
   const [terminalEscapeArm, setTerminalEscapeArm] = useState<{
@@ -2224,6 +2225,7 @@ export default function Home() {
   }
 
   function createTerminal(cwd: string, owner?: string) {
+    setStandaloneDock(null)
     terminalHomeGeneration.current++
     const terminal = {
       id: crypto.randomUUID(),
@@ -2244,6 +2246,7 @@ export default function Home() {
   }
 
   function selectTerminal(terminal: (typeof terminals)[number]) {
+    setStandaloneDock(null)
     terminalHomeGeneration.current++
     if (terminal.owner && !terminal.detached) {
       setSelectedTaskId(terminal.owner)
@@ -2254,6 +2257,12 @@ export default function Home() {
 
   function toggleTaskTerminal() {
     if (selectedTerminalId) return
+    if (standaloneDock) {
+      const docked = terminals.find((item) => item.id === standaloneDock)
+      if (docked && focusedTerminalId === standaloneDock) hideDockedTerminal(docked)
+      else setTerminalFocusRequest((current) => current + 1)
+      return
+    }
     if (
       !connectedClient ||
       !selectedTask ||
@@ -2335,7 +2344,10 @@ export default function Home() {
     const terminal = terminals.find((item) => item.id === id)
     const remaining = terminals.filter((terminal) => terminal.id !== id)
     setTerminals(remaining)
-    if (selectedTerminalId === id)
+    if (standaloneDock === id) setStandaloneDock(null)
+    if (selectedTerminalId === id && terminal?.owner && !terminal.detached)
+      setSelectedTerminalId(null)
+    else if (selectedTerminalId === id)
       setSelectedTerminalId(
         remaining.filter((item) => !item.owner || item.detached).at(-1)?.id ?? null,
       )
@@ -2388,7 +2400,28 @@ export default function Home() {
     createTerminal(cwd)
   }
 
+  function toggleTerminalMaximize(terminal: (typeof terminals)[number]) {
+    if (!terminalIsVisible(terminal) || terminalToClose) return
+    terminalHomeGeneration.current++
+    setTerminalEscapeArm(null)
+    if (selectedTerminalId === terminal.id) {
+      setSelectedTerminalId(null)
+      if (terminal.owner && !terminal.detached) {
+        setTerminalByTask((current) => ({ ...current, [terminal.owner!]: terminal.id }))
+        setTerminalPanelVisible(true)
+      } else {
+        setTerminalPanelVisible(false)
+        setStandaloneDock(terminal.id)
+      }
+    } else {
+      setStandaloneDock(null)
+      setSelectedTerminalId(terminal.id)
+    }
+    setTerminalFocusRequest((current) => current + 1)
+  }
+
   function terminalIsVisible(terminal: (typeof terminals)[number]) {
+    if (!selectedTerminalId && standaloneDock) return standaloneDock === terminal.id
     return (
       selectedTerminalId === terminal.id ||
       Boolean(
@@ -2404,11 +2437,14 @@ export default function Home() {
   }
 
   function hideDockedTerminal(terminal: (typeof terminals)[number]) {
-    if (!terminal.owner) return
     setTerminalEscapeArm(null)
-    setTerminalPanelVisible(false)
+    const standalone = standaloneDock === terminal.id
+    if (standalone) setStandaloneDock(null)
+    else setTerminalPanelVisible(false)
+    const taskId = standalone ? selectedTaskId : terminal.owner
+    if (!taskId) return
     setComposerFocus((current) => ({
-      taskId: terminal.owner!,
+      taskId,
       sequence: (current?.sequence ?? 0) + 1,
     }))
   }
@@ -2526,16 +2562,7 @@ export default function Home() {
                         <button
                           type="button"
                           className={`task-row ${styles.terminalRow}`}
-                          aria-current={
-                            selectedTerminalId === terminal.id ||
-                            (terminalPanelVisible &&
-                              terminal.owner === selectedTaskId &&
-                              !terminal.detached &&
-                              terminal.cwd === gitCwd &&
-                              terminalByTask[terminal.owner] === terminal.id)
-                              ? 'true'
-                              : undefined
-                          }
+                          aria-current={terminalIsVisible(terminal) ? 'true' : undefined}
                           onClick={() => {
                             navigationVersion.current++
                             selectTerminal(terminal)
@@ -3399,7 +3426,7 @@ export default function Home() {
             aria-label="Terminal"
             className={
               terminalIsVisible(terminal)
-                ? terminal.owner && !terminal.detached
+                ? !selectedTerminalId
                   ? styles.terminalPanel
                   : 'main-panel'
                 : styles.hiddenTerminalSurface
@@ -3418,7 +3445,6 @@ export default function Home() {
                   event.altKey ||
                   event.shiftKey ||
                   selectedTerminalId ||
-                  !terminal.owner ||
                   !terminalIsVisible(terminal)
                 )
                   return
@@ -3511,12 +3537,7 @@ export default function Home() {
               owner={terminal.owner}
               cwd={terminal.cwd}
               active={terminalIsVisible(terminal)}
-              docked={Boolean(
-                !selectedTerminalId &&
-                terminal.owner &&
-                !terminal.detached &&
-                terminalIsVisible(terminal),
-              )}
+              docked={!selectedTerminalId && terminalIsVisible(terminal)}
               running={terminal.shell.running}
               escapeDeadline={
                 terminalEscapeArm?.id === terminal.id ? terminalEscapeArm.deadline : 0
@@ -3535,7 +3556,7 @@ export default function Home() {
                   )
                   return
                 }
-                if (selectedTerminalId || !terminal.owner || !terminalIsVisible(terminal)) return
+                if (selectedTerminalId || !terminalIsVisible(terminal)) return
                 if (action === 'arm' && deadline !== undefined)
                   setTerminalEscapeArm({ id: terminal.id, deadline })
                 else if (action === 'hide') hideDockedTerminal(terminal)
@@ -3583,6 +3604,7 @@ export default function Home() {
               onShortcut={(shortcut) => {
                 if (!terminalIsVisible(terminal) || terminalToClose) return
                 if (shortcut === 'close') requestCloseTerminal(terminal.id)
+                else if (shortcut === 'maximize') toggleTerminalMaximize(terminal)
                 else if (shortcut === 'palette') {
                   setPaletteTerminalId(terminal.id)
                   setCommandPaletteOpen(true)
