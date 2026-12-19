@@ -312,6 +312,18 @@ func TestControllerAgainstRustRuntimeFixture(t *testing.T) {
 			t.Fatalf("wrong credential error: %v", err)
 		}
 	}
+	required := CurrentHello()
+	required.Capabilities = []string{"reconfigure"}
+	capabilityClient, _, err := DialController(ctx, root, identity.Controller, required)
+	if err != nil {
+		t.Fatalf("required supported capability: %v", err)
+	}
+	_ = capabilityClient.Close()
+	required.Capabilities = []string{"nonexistent-fixture-capability"}
+	if unexpected, _, err := DialController(ctx, root, identity.Controller, required); err == nil {
+		_ = unexpected.Close()
+		t.Fatal("Rust host accepted an unavailable capability")
+	}
 	first, hello, err := DialController(ctx, root, identity.Controller, CurrentHello())
 	if err != nil {
 		t.Fatal(err)
@@ -788,5 +800,61 @@ func TestControllerAgainstRustRuntimeFixture(t *testing.T) {
 	}
 	if _, err = owner.OpenStream(ctx); err == nil {
 		t.Fatal("fenced controller opened a new stream")
+	}
+}
+
+func TestDialControllerRequiresAdvertisedCapabilities(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		capabilities []string
+		want         bool
+	}{
+		{"missing", []string{"reconfigure"}, false},
+		{"present", []string{"reconfigure", "future-operation"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, err := os.MkdirTemp("/tmp", "goddard-hello-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer os.RemoveAll(root)
+			socket := filepath.Join(root, "s")
+			listener, err := net.Listen("unix", socket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			instance := "00000000-0000-4000-8000-000000000001"
+			record, _ := json.Marshal(Endpoint{Namespace: "fixture", Instance: instance, Socket: socket, PID: uint32(os.Getpid())})
+			if err = os.WriteFile(filepath.Join(root, "endpoint.json"), record, 0600); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() {
+				conn, err := listener.Accept()
+				if err != nil {
+					done <- err
+					return
+				}
+				defer conn.Close()
+				if _, err = readFrame(conn); err != nil {
+					done <- err
+					return
+				}
+				done <- writeFrame(conn, map[string]any{"response": "hello", "hello": map[string]any{"protocol": 1, "namespace": "fixture", "runtimeInstance": instance, "recovery": map[string]any{"state": "fresh"}, "capabilities": tc.capabilities}})
+			}()
+			hello := CurrentHello()
+			hello.Capabilities = []string{"future-operation"}
+			client, _, err := DialController(context.Background(), root, "synthetic", hello)
+			if client != nil {
+				client.Close()
+			}
+			if (err == nil) != tc.want {
+				t.Fatalf("dial error %v, expected success %v", err, tc.want)
+			}
+			if err = <-done; err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

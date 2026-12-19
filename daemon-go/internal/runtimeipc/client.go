@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"sync"
 	"time"
 
@@ -182,6 +183,11 @@ func dialPrivileged(ctx context.Context, root, credential string, epoch uint64, 
 	}
 	if value.Hello.Protocol < hello.ProtocolMin || value.Hello.Protocol > hello.ProtocolMax {
 		return fail(errors.New("runtime protocol mismatch"))
+	}
+	for _, required := range hello.Capabilities {
+		if !slices.Contains(value.Hello.Capabilities, required) {
+			return fail(errors.New("required runtime capability unavailable"))
+		}
 	}
 	return client, value.Hello, nil
 }
