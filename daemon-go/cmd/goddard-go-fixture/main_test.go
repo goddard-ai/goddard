@@ -326,6 +326,19 @@ func TestFixtureProcessServesCatalogAndHydration(t *testing.T) {
 	if data, err := os.ReadFile(filepath.Join(created["path"].(string), "note.txt")); err != nil || string(data) != "fixture workspace" {
 		t.Fatalf("created worktree: %q %v", data, err)
 	}
+	referenceID := "00000000-0000-4000-8000-000000000910"
+	reference := map[string]any{"type": "resolveReferenceFile", "context": map[string]any{"projectRoot": repository, "worktree": created["path"]}, "path": filepath.Join(repository, "note.txt")}
+	if err := ws.WriteJSON(map[string]any{"type": "request", "requestId": referenceID, "sessionId": fixtureSession, "runtimeId": fixtureSession, "command": map[string]any{"type": "workspace", "operation": reference}}); err != nil {
+		t.Fatal(err)
+	}
+	var referenceReply map[string]any
+	if err := ws.ReadJSON(&referenceReply); err != nil {
+		t.Fatal(err)
+	}
+	referenceOutcome := referenceReply["outcome"].(map[string]any)
+	if referenceReply["requestId"] != referenceID || referenceOutcome["status"] != "ok" || referenceOutcome["payload"].(map[string]any)["result"].(map[string]any)["path"] != filepath.Join(created["path"].(string), "note.txt") {
+		t.Fatalf("reference resolution: %+v", referenceReply)
+	}
 
 	for i, command := range []map[string]any{{"type": "loadTaskState"}, {"type": "hydrateSession", "sessionId": fixtureSession}} {
 		requestID := "00000000-0000-4000-8000-00000000000" + string(rune('4'+i))

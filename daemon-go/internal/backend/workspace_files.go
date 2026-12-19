@@ -46,15 +46,30 @@ func (b *WorkspaceFileBackend) Handle(ctx context.Context, request transport.Req
 	if json.Unmarshal(op["type"], &action) != nil {
 		return nil, errors.New("invalid workspace operation")
 	}
-	if action != "readTextFile" && action != "readBinaryFile" && action != "writeTextFile" && action != "listTree" && action != "browseDirectory" && action != "listProjectFiles" && action != "searchDirectories" && action != "inspectBranchMetadata" && action != "inspectUpstreamStatus" && action != "inspectBranches" && action != "gitCommonDir" && action != "listWorktrees" && action != "listRepoBranches" && action != "checkoutBranch" && action != "createWorktree" {
+	if action != "resolveReferenceWorkspace" && action != "resolveReferenceFile" && action != "readTextFile" && action != "readBinaryFile" && action != "writeTextFile" && action != "listTree" && action != "browseDirectory" && action != "listProjectFiles" && action != "searchDirectories" && action != "inspectBranchMetadata" && action != "inspectUpstreamStatus" && action != "inspectBranches" && action != "gitCommonDir" && action != "listWorktrees" && action != "listRepoBranches" && action != "checkoutBranch" && action != "createWorktree" {
 		return b.fallback(ctx, request, agent)
 	}
 	if agent != "" {
 		return nil, errors.New("an agent credential may only run agent commands")
 	}
-	op, err = exactObject(fields["operation"], "type", "root", "relative_path", "content", "expanded_paths", "path", "cap", "listing", "roots", "max_depth", "cwd", "identity_only", "skip_status", "branch", "create", "project_path", "name", "base_ref", "sync_default_branch", "sync_branches")
+	op, err = exactObject(fields["operation"], "type", "context", "root", "relative_path", "content", "expanded_paths", "path", "cap", "listing", "roots", "max_depth", "cwd", "identity_only", "skip_status", "branch", "create", "project_path", "name", "base_ref", "sync_default_branch", "sync_branches")
 	if err != nil {
 		return nil, err
+	}
+	if action == "resolveReferenceWorkspace" || action == "resolveReferenceFile" {
+		reference, err := parseReferenceContext(op["context"])
+		if err != nil {
+			return nil, err
+		}
+		path := reference.workspace()
+		if action == "resolveReferenceFile" {
+			var target string
+			if err := requiredWorkspaceString(op, "path", &target); err != nil {
+				return nil, err
+			}
+			path = reference.file(ctx, target)
+		}
+		return workspaceResult(map[string]any{"type": "referenceWorkspace", "path": path})
 	}
 	if action == "createWorktree" {
 		var project string
