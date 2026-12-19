@@ -1,0 +1,12 @@
+#!/bin/bash
+# dx links Darwin patches with cc. Finish signing before the linker returns,
+# so GPUI can never race codesign or load an unsigned patch.
+set -eu
+/usr/bin/cc "$@"
+out="${!#}"
+if [[ "$(dirname "$out")" == "$GODDARD_PATCH_DIR" &&
+      "$(basename "$out")" =~ ^libgoddard-hot-patch-[0-9]+\.dylib$ &&
+      -f "$out" && ! -L "$out" ]]; then
+    /usr/bin/codesign --force --sign "$GODDARD_PATCH_IDENTITY" "$out"
+    /usr/bin/codesign --verify --strict "$out"
+fi
