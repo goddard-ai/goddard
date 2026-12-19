@@ -10,6 +10,11 @@ import type { WorkspaceTreeState } from './workspace-tree-state'
 import { fittedTreeWidth, TREE_MIN_WIDTH, treeWidthLimit } from './workspace-tree-width'
 import { readWorkspaceFileForCopy } from './workspace-tree-actions'
 import { revealWorkspacePath, saveWorkspacePathAs } from './workspace-tree-actions.macos'
+import {
+  detectWorkspaceOpenApps,
+  openWorkspacePathInApp,
+  type WorkspaceOpenApp,
+} from './workspace-open-in.macos'
 import { FileTypeIcon } from './file-type-icon-view'
 import styles from './workspace-tree.style'
 
@@ -48,7 +53,19 @@ export function WorkspaceTree({
   const [error, setError] = useState<string | null>(null)
   const [revision, setRevision] = useState(0)
   const [actionMessage, setActionMessage] = useState<string | null>(null)
+  const [openApps, setOpenApps] = useState<{
+    apps: WorkspaceOpenApp[]
+    preferred?: WorkspaceOpenApp
+  }>({ apps: [] })
   const actionGeneration = useRef(0)
+  useEffect(() => {
+    if (!local) return
+    try {
+      setOpenApps(detectWorkspaceOpenApps())
+    } catch {
+      setOpenApps({ apps: [] })
+    }
+  }, [local])
   useEffect(
     () => () => {
       actionGeneration.current++
@@ -143,6 +160,63 @@ export function WorkspaceTree({
       <ContextMenu.Root>
         <ContextMenu.Trigger>{row}</ContextMenu.Trigger>
         <ContextMenu.Popup className={styles.menu}>
+          {openApps.preferred && (
+            <ContextMenu.Item
+              className={styles.menuItem}
+              label={`Open in ${openApps.preferred.label}`}
+              onClick={() => {
+                const app = openApps.preferred
+                if (app)
+                  void openWorkspacePathInApp(entry.absolutePath, app).catch(() =>
+                    setActionMessage('Could not open the file.'),
+                  )
+              }}
+            >
+              <img className={styles.appIcon} src={openApps.preferred.icon} alt="" />
+              Open in {openApps.preferred.label}
+            </ContextMenu.Item>
+          )}
+          {openApps.apps.length > 0 && (
+            <>
+              <ContextMenu.SubmenuRoot>
+                <ContextMenu.SubmenuTrigger className={styles.menuItem}>
+                  Open With
+                  <svg
+                    className={styles.submenuArrow}
+                    width="14"
+                    height="14"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="m9 6 6 6-6 6" />
+                  </svg>
+                </ContextMenu.SubmenuTrigger>
+                <ContextMenu.Popup className={styles.menu}>
+                  {openApps.apps.map((app) => (
+                    <ContextMenu.Item
+                      key={app.id}
+                      label={app.label}
+                      className={styles.menuItem}
+                      onClick={() =>
+                        void openWorkspacePathInApp(entry.absolutePath, app).catch(() =>
+                          setActionMessage('Could not open the file.'),
+                        )
+                      }
+                    >
+                      <img className={styles.appIcon} src={app.icon} alt="" />
+                      {app.label}
+                    </ContextMenu.Item>
+                  ))}
+                </ContextMenu.Popup>
+              </ContextMenu.SubmenuRoot>
+              <ContextMenu.Separator className={styles.menuSeparator} />
+            </>
+          )}
           {!entry.isDir && (
             <ContextMenu.Item
               className={styles.menuItem}
@@ -226,7 +300,11 @@ export function WorkspaceTree({
         onPointerDown={(event) => {
           if (event.button !== 0) return
           event.preventDefault()
-          drag.current = { pointerId: event.pointerId, x: event.clientX, width: displayedWidth }
+          drag.current = {
+            pointerId: event.pointerId,
+            x: event.clientX,
+            width: displayedWidth,
+          }
           event.currentTarget.setPointerCapture(event.pointerId)
         }}
         onPointerMove={(event) => {

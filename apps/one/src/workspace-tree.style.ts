@@ -32,7 +32,11 @@ export default {
     color: 'var(--text-secondary)',
     fontSize: '12.5px',
   }),
-  title: css({ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }),
+  title: css({
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  }),
   row: css({
     height: '30px',
     width: '100%',
@@ -51,7 +55,11 @@ export default {
     _focusVisible: { outline: '2px solid var(--accent)' },
     '&[aria-current=true]': { background: 'var(--selected)' },
   }),
-  name: css({ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }),
+  name: css({
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  }),
   spacer: css({ width: '10px', flexShrink: 0 }),
   status: css({ padding: '8px', color: 'var(--text-secondary)' }),
   menu: css({
@@ -63,9 +71,19 @@ export default {
     color: 'var(--text)',
   }),
   menuItem: css({
+    display: 'flex',
+    alignItems: 'center',
+    gap: '8px',
     padding: '5px 8px',
     borderRadius: '4px',
     _hover: { background: 'var(--selected)' },
     _focusVisible: { outline: '2px solid var(--accent)' },
+  }),
+  appIcon: css({ width: '14px', height: '14px', flexShrink: 0 }),
+  submenuArrow: css({ marginLeft: 'auto', flexShrink: 0 }),
+  menuSeparator: css({
+    height: '1px',
+    marginY: '4px',
+    background: 'var(--hairline)',
   }),
 }
