@@ -1,3 +1,4 @@
+import { saveModelSettings } from './model-settings'
 import { renameDraft } from './rename-submission'
 import { terminalHistory } from './terminal-history.macos'
 import { readMacLegacyTerminals } from './legacy-terminal-state.macos'
@@ -9,7 +10,7 @@ import { TerminalCardHeader } from './terminal-card-header'
 import { terminalCardHeight, terminalCardLocation } from './terminal-card'
 import {
   WakuClient,
-  promptConfigurationForSession,
+  sameSessionRuntimeOptions,
   browserComposerPreferenceStorage,
   readComposerPreferences,
   rememberComposerSession,
@@ -1230,6 +1231,27 @@ export default function Home() {
       : null
   const remoteRow = remoteSelected && !selectedTerminalId ? remoteDates.targets.get(remoteSelected) : undefined
   const ambientGitRef = useRef<string | null>(null)
+  async function changeModelSettings(
+    client: WakuClient,
+    task: AgentSession,
+    patch: Partial<AgentSession>,
+  ) {
+    const next = { ...task, ...patch }
+    if (draftTask?.id === task.id) {
+      if (preparedDrafts.current.has(task.id))
+        throw new Error('The task has already started.')
+      setDraftTask((current) => (current?.id === task.id ? { ...current, ...patch } : current))
+    } else {
+      await saveModelSettings(client, next)
+      refreshWorkspace.current?.()
+    }
+    const storage = browserComposerPreferenceStorage()
+    writeComposerPreferences(
+      storage,
+      daemonIdentity,
+      rememberComposerSession(readComposerPreferences(storage, daemonIdentity), next),
+    )
+  }
   function compactTarget(): CompactTarget | null {
     if (selectedTerminalId) return null
     const notify = (message: string) =>
@@ -1248,6 +1270,11 @@ export default function Home() {
       const visiting = catalogs.selection.captureVisit(hostId, sessionId, client)
       return {
         client, task, cwd, notify, draft: false,
+        saveTier: async (next) => {
+          await saveModelSettings(client, next)
+          if (catalogs.identityFor(hostId) === identity && catalogs.clientFor(hostId) === client)
+            void remoteWorkspace.remotes.connect(hostId).catch(() => {})
+        },
         current: () => visiting() && catalogs.identityFor(hostId) === identity,
         observe: (session) => catalogs.selection.live.open(client, session),
       }
@@ -1261,6 +1288,12 @@ export default function Home() {
     if (!cwd) return null
     return {
       client, task, cwd, notify, draft: task.id === draftTask?.id,
+      saveTier: async (next) => {
+        const selected = selectedTaskRef.current
+        if (!selected || !sameSessionRuntimeOptions(selected, task))
+          throw new Error('Task settings changed. Try again.')
+        await changeModelSettings(client, next, { service_tier: next.service_tier })
+      },
       current: () => navigationVersion.current === navigation && connectedClientRef.current === client &&
         selectedTaskRef.current?.id === task.id && !selectedTerminalRef.current,
       observe: (session) => live$.open(client, session),
@@ -3492,42 +3525,7 @@ export default function Home() {
             disabled={
               draftTask?.id === selectedTask.id && preparedDrafts.current.has(selectedTask.id)
             }
-            onChange={async (patch) => {
-              const next = { ...selectedTask, ...patch }
-              if (draftTask?.id === selectedTask.id)
-                setDraftTask((current) =>
-                  current?.id === selectedTask.id ? { ...current, ...patch } : current,
-                )
-              else {
-                const response = await connectedClient.request({
-                  type: 'updateTaskMetadata',
-                  updates: [
-                    {
-                      session_id: selectedTask.id,
-                      edit: {
-                        type: 'configuration',
-                        configuration: promptConfigurationForSession(next),
-                        auto_route: next.auto_route ?? false,
-                        route_decision: next.route_decision ?? null,
-                      },
-                    },
-                  ],
-                })
-                if (
-                  response.type !== 'taskStateSaved' ||
-                  !response.sessions.some((session) => session.id === selectedTask.id)
-                )
-                  throw new Error('The daemon did not save the model settings.')
-                refreshWorkspace.current?.()
-              }
-              const address = daemonIdentity
-              const storage = browserComposerPreferenceStorage()
-              writeComposerPreferences(
-                storage,
-                address,
-                rememberComposerSession(readComposerPreferences(storage, address), next),
-              )
-            }}
+            onChange={(patch) => changeModelSettings(connectedClient, selectedTask, patch)}
           />
         )}
         {selectedTask && (

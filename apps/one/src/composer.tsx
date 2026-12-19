@@ -1,3 +1,4 @@
+import { fastCommand, toggleFast } from './fast-mode'
 import { renameTitle } from './rename-submission'
 import { prepareAnnotationSubmission, type AnnotationSubmission } from './annotation-submission'
 import styles from './composer.style'
@@ -106,7 +107,23 @@ export function Composer({
       const shrink = replacement.text.trim() === '/compact' && hasCompactPath([command])
       store.edit(draftTarget, land || shrink ? '' : replacement.text)
       void store.save(draftTarget).catch(() => {})
-      if (land) onLand(task, client)
+      if (replacement.text.trim() === '/fast' && task.provider === 'codex' && fastCommand(command)) {
+        const version = store.drafts[draftTarget.id]?.version
+        if (!store.beginSend(task.id)) return
+        setSendError(null)
+        void toggleFast(compact, () => store.drafts[draftTarget.id]?.version === version, command)
+          .then((handled) => {
+            if (handled && store.drafts[draftTarget.id]?.version === version) {
+              store.edit(draftTarget, '')
+              void store.save(draftTarget).catch(() => {})
+            }
+          })
+          .catch((cause) => {
+            if (compact.current())
+              setSendError(cause instanceof Error ? cause.message : 'Could not change Fast mode.')
+          })
+          .finally(() => store.endSend(task.id))
+      } else if (land) onLand(task, client)
       else if (shrink) {
         void compactContext(compact).catch((cause) => {
           if (compact.current())
@@ -221,6 +238,18 @@ export function Composer({
     if (!store.beginSend(task.id)) return
     setSendError(null)
     try {
+      if (text.trim() === '/fast' && task.provider === 'codex') {
+        if (!compact || compact.task.id !== task.id || compact.client !== client)
+          throw new Error('Task settings are unavailable.')
+        const current = () => store.drafts[draftTarget.id]?.version === version
+        if (await toggleFast(compact, current)) {
+          if (current()) {
+            store.edit(draftTarget, '')
+            void store.save(draftTarget).catch(() => {})
+          }
+          return
+        }
+      }
       const title = renameTitle(text)
       if (title) {
         await onRename(title)

@@ -1,3 +1,4 @@
+import { providerModels, selectedModel } from './model-settings'
 import type { AgentSession, ProviderModel, WakuClient } from '@waku/client'
 import { useEffect, useState } from 'react'
 import styles from './model-options.style'
@@ -22,29 +23,19 @@ export function ModelOptions({
     let active = true
     setModels([])
     setError(null)
-    void (async () => {
-      const settings = await client.request({ type: 'getSettings' })
-      if (settings.type !== 'settings') throw new Error('Could not load provider settings.')
-      const response = await client.request({
-        type: 'probeProvider',
-        provider: task.provider,
-        binaryOverride: settings.settings.provider_binary_overrides?.[task.provider] ?? null,
-        discoverModels: true,
-        probeVersion: false,
+    void providerModels(client, task.provider)
+      .then((models) => {
+        if (active) setModels(models)
       })
-      if (response.type !== 'providerProbe') throw new Error('Could not load models.')
-      if (active) setModels(response.probe.models)
-    })().catch((cause) => {
-      if (active) setError(cause instanceof Error ? cause.message : 'Could not load models.')
-    })
+      .catch((cause) => {
+        if (active) setError(cause instanceof Error ? cause.message : 'Could not load models.')
+      })
     return () => {
       active = false
     }
   }, [client, task.provider])
 
-  const model =
-    models.find((item) => item.id === task.model) ??
-    (!task.model ? (models.find((item) => item.is_default) ?? models[0]) : undefined)
+  const model = selectedModel(models, task)
   async function update(patch: Partial<Patch>) {
     if (saving) return
     setSaving(true)
