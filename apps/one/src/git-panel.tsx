@@ -28,7 +28,7 @@ import { WorkspaceTree } from './workspace-tree'
 import { workspaceTreeState } from './workspace-tree-state'
 import { fileTreeParents } from './workspace-tree-data'
 import { gitRoot, type GitFileTarget } from './git-file-content'
-import { subscribeWorkspaceInvalidation } from './workspace-invalidation'
+import { invalidateTaskWorkspace, subscribeWorkspaceInvalidation } from './workspace-invalidation'
 import { WorkspaceReview } from './workspace-review'
 import { reviewTarget, type ReviewTarget } from './workspace-review-data'
 
@@ -801,6 +801,7 @@ function ReadyGitPanel({
             setPending(value)
           }}
           onChanged={() => {
+            invalidateTaskWorkspace(client, task.id)
             setRevision((value) => value + 1)
             onWorkspaceChanged()
           }}

@@ -36,6 +36,9 @@ test('project rows show the worktree name or planned base, preserving the worktr
       ?.label,
   ).toBe('main')
   expect(sidebarTaskDetail({ workspace: { kind: 'local' } }, project, true)).toBeNull()
+  expect(
+    sidebarTaskDetail({ workspace: { kind: 'local' } }, { ...project, branch: 'feature' }, true),
+  ).toEqual({ label: 'feature', icon: 'branch', worktree: false })
 })
 
 test('friend sender name takes precedence over project detail', () => {

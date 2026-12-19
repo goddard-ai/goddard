@@ -122,6 +122,7 @@ import { dispatchComposerLand } from './landing-submission'
 import { ambientGitCheckout, paletteGit, paletteTaskCheckout, sameGitTaskPrivacy } from './palette-git'
 import { RemoteGitPanel } from './remote-git-panel'
 import { sidebarTaskDetail } from './sidebar-task-detail'
+import { SidebarProjectBranch } from './sidebar-project-branch'
 import { remoteGitTarget } from './remote-git'
 import { useRemoteGitOwner } from './remote-git-owner'
 import { GitPanelToggle } from './git-panel-toggle'
@@ -2430,7 +2431,7 @@ function DesktopWorkspace() {
     )
   }
 
-  function renderSidebarTask(task: AgentSession, index: number, tasks: readonly AgentSession[], grouped = true) {
+  function renderSidebarTask(task: AgentSession, index: number, tasks: readonly AgentSession[], grouped = true, branch: string | null = null) {
     const batchSelected = batch.ids.has(task.id)
     const targets = batchSelected ? batchTasks : [task]
     const root = task.spawn_group_root ?? task.id
@@ -2438,6 +2439,7 @@ function DesktopWorkspace() {
     const detail = sidebarTaskDetail(task, project ? {
       name: project.name,
       projectless: isProjectlessPath(project.path, taskState?.projectlessRoot),
+      branch,
     } : null, grouped)
     const connected = (neighbor: AgentSession | undefined) =>
       desktopPreferences.sidebarGroupRelatedTasks &&
@@ -3482,7 +3484,9 @@ function DesktopWorkspace() {
                             New Task
                           </button>
                         ))}
-                      {group.tasks.map(renderSidebarTask)}
+                      <SidebarProjectBranch client={connectedClient} scope={connectedClient} path={project.path} tasks={group.tasks}>
+                        {(branch) => group.tasks.map((task, index, tasks) => renderSidebarTask(task, index, tasks, true, branch))}
+                      </SidebarProjectBranch>
                       {group.next && (
                         <button
                           type="button"

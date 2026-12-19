@@ -9,7 +9,7 @@ export type SidebarTaskDetail = {
 /** Match the desktop's project-or-workspace detail for ordinary task rows. */
 export function sidebarTaskDetail(
   task: Pick<AgentSession, 'workspace' | 'friend_peer_name' | 'friend_peer_id'>,
-  project: { name: string; projectless: boolean } | null,
+  project: { name: string; projectless: boolean; branch?: string | null } | null,
   groupedByProject: boolean,
   remote?: { name: string; status: string | null; showHost?: boolean },
 ): SidebarTaskDetail | null {
@@ -22,7 +22,7 @@ export function sidebarTaskDetail(
         ? workspace.name
         : workspace?.kind === 'newWorktree'
           ? workspace.baseBranch
-          : null
+          : (project?.branch ?? null)
       : project?.projectless
         ? 'Chat'
         : (project?.name ?? 'Unknown Project'))

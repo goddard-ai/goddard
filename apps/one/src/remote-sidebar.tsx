@@ -10,6 +10,7 @@ import type { AgentSession } from '@waku/client'
 import { TaskRow } from './task-row'
 import { sidebarTaskDetail } from './sidebar-task-detail'
 import { isProjectlessPath } from './projectless'
+import { SidebarProjectBranch } from './sidebar-project-branch'
 import styles from './desktop-home.style'
 
 export function RemoteProjectSidebar({
@@ -72,17 +73,31 @@ export function RemoteProjectSidebar({
           </div>
           {!collapsed.has(key) && (
             <div className="task-list">
-              {rows.map(({ task, target }) => {
-                return (
-                  <RemoteTaskRow
-                    key={catalogs.forks.key(target.identity, task.id)}
-                    catalogs={catalogs}
-                    now={now}
-                    days={days}
-                    {...{ task, target, status, name, selected, onSelect, onArchive }}
-                  />
-                )
-              })}
+              <SidebarProjectBranch
+                client={catalogs.clientFor(hostId)}
+                scope={catalogs.identityFor(hostId)}
+                path={
+                  catalogs.hosts[hostId]?.catalog?.projects.find(
+                    (project) => project.id === projectId,
+                  )?.path ?? ''
+                }
+                tasks={rows.map((row) => row.task as AgentSession)}
+              >
+                {(branch) =>
+                  rows.map(({ task, target }) => {
+                    return (
+                      <RemoteTaskRow
+                        key={catalogs.forks.key(target.identity, task.id)}
+                        catalogs={catalogs}
+                        branch={branch}
+                        now={now}
+                        days={days}
+                        {...{ task, target, status, name, selected, onSelect, onArchive }}
+                      />
+                    )
+                  })
+                }
+              </SidebarProjectBranch>
             </div>
           )}
         </section>
@@ -151,6 +166,7 @@ function RemoteTaskRow({
   onSelect,
   onArchive,
   showHost,
+  branch,
 }: Pick<Row, 'task' | 'target' | 'status'> & {
   catalogs: WorkspaceCatalogs
   now: number
@@ -160,6 +176,7 @@ function RemoteTaskRow({
   onArchive?: (task: AgentSession, target: Row['target']) => void
   onSelect: (target: Row['target']) => void
   showHost?: boolean
+  branch?: string | null
 }) {
   const replies = catalogs.repliesFor(target.identity)
   const unread = useSyncExternalStore(
@@ -175,6 +192,7 @@ function RemoteTaskRow({
     project
       ? {
           name: project.name,
+          branch,
           projectless: isProjectlessPath(
             project.path,
             catalog && 'type' in catalog ? catalog.projectlessRoot : null,
