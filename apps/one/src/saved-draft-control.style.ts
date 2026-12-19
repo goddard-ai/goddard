@@ -2,6 +2,17 @@ import { css } from '../styled-system/css/index.mjs'
 import dialog from './git-commit-dialog.style'
 export default {
   ...dialog,
+  line: css({ display: 'flex', alignItems: 'center', gap: '6px', paddingRight: '10px' }),
+  field: css({
+    width: '100%',
+    padding: '6px 8px',
+    border: '1px solid var(--hairline)',
+    borderRadius: '8px',
+    background: 'var(--inset)',
+    color: 'var(--text)',
+    _focusVisible: { borderColor: 'var(--accent)' },
+  }),
+  editor: css({ padding: '8px', display: 'flex', flexDirection: 'column', gap: '6px' }),
   badge: css({
     height: '18px',
     minWidth: '18px',

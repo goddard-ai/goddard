@@ -1,7 +1,14 @@
 import { expect, test } from 'bun:test'
 import type { WakuClient } from '@waku/client'
 import { createComposerDraftStore } from './composer-draft-store'
-import { parkDraft, readSaved, savedDraftKey, useDraft } from './saved-drafts'
+import {
+  changeSaved,
+  filterSaved,
+  parkDraft,
+  readSaved,
+  savedDraftKey,
+  useDraft,
+} from './saved-drafts'
 
 const target = { id: 'task' }
 const key = savedDraftKey('local', 'project', target.id)
@@ -80,4 +87,33 @@ test('an edit before restore acknowledgement preserves both the edit and recover
   expect(await restoring).toBe(false)
   expect(store.drafts.task!.draft.text).toBe('newer')
   expect(readSaved(storage, key)[0]?.draft.text).toBe('first')
+})
+test('edit and visibility preserve rich content and search by attachment name', async () => {
+  const { storage, store } = await fixture()
+  store.setAttachments(target, [
+    { name: 'Example.md', path: '/file', mention: 'file', is_dir: false, is_image: false },
+  ])
+  store.setAnnotations(target, [{ id: 1, message_id: 'msg', spans: [], comment: 'keep' }])
+  await parkDraft(storage, key, store, target)
+  const original = readSaved(storage, key)[0]!
+  const edited = changeSaved(storage, key, original, { type: 'edit', text: 'updated' })[0]!
+  expect(edited.draft).toEqual({ ...original.draft, text: 'updated' })
+  const hidden = changeSaved(storage, key, edited, { type: 'visibility', hidden: true })
+  expect(filterSaved(hidden, false, '')).toEqual([])
+  expect(filterSaved(hidden, true, 'AMPLE.MD')).toEqual(hidden)
+  expect(filterSaved(hidden, true, 'UPDATED')).toEqual(hidden)
+  expect(filterSaved(hidden, true, 'first')).toEqual([])
+  const visible = changeSaved(storage, key, hidden[0]!, { type: 'visibility', hidden: false })
+  expect(filterSaved(visible, false, '')).toEqual(visible)
+  expect(() => changeSaved(storage, key, original, { type: 'delete' })).toThrow()
+  expect(changeSaved(storage, key, visible[0]!, { type: 'delete' })).toEqual([])
+})
+test('pending restore cannot consume a concurrently edited draft', async () => {
+  const { storage, store } = await fixture()
+  await parkDraft(storage, key, store, target)
+  const original = readSaved(storage, key)[0]!
+  const restoring = useDraft(storage, key, store, target, original.id)
+  changeSaved(storage, key, original, { type: 'edit', text: 'revised' })
+  expect(await restoring).toBe(false)
+  expect(readSaved(storage, key)[0]?.draft.text).toBe('revised')
 })

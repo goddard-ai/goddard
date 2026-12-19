@@ -1,5 +1,10 @@
 import { expect, test } from 'bun:test'
-import { registerSaveComposer, registerSavePreview, routeSaveShortcut } from './palette-save'
+import {
+  draftCommands,
+  registerSaveComposer,
+  registerSavePreview,
+  routeSaveShortcut,
+} from './palette-save'
 
 test('focused composer takes priority over a visible file, even when empty', () => {
   const actions: string[] = []
@@ -41,4 +46,33 @@ test('overlapping editors cannot save the wrong file or open sync', () => {
     a()
     b()
   }
+})
+
+test('palette draft actions only run for the original unambiguous composer', () => {
+  const actions: string[] = []
+  const owner = {
+    focused: () => false,
+    saveIfPopulated: () => {
+      actions.push('create')
+      return true
+    },
+    viewDrafts: () => actions.push('view'),
+  }
+  const close = registerSaveComposer(owner)
+  const commands = draftCommands()
+  try {
+    commands?.create()
+    commands?.view()
+    const second = registerSaveComposer({ ...owner })
+    try {
+      expect(draftCommands()).toBeNull()
+      commands?.create()
+    } finally {
+      second()
+    }
+  } finally {
+    close()
+  }
+  commands?.view()
+  expect(actions).toEqual(['create', 'view'])
 })

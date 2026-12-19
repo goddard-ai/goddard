@@ -1,3 +1,4 @@
+import { draftCommands } from './palette-save'
 import { SyncPicker, type SyncPickerContext } from './palette-sync-picker'
 import { paletteKey } from './palette-navigation'
 import {
@@ -293,6 +294,31 @@ export function CommandPalette({
           },
           'compact compress context window tokens reduce shrink summarize',
         )
+      const drafts = draftCommands()
+      if (drafts) {
+        add(
+          'create-draft',
+          'Create draft',
+          undefined,
+          0,
+          () => {
+            onClose()
+            drafts.create()
+          },
+          'create save draft park stash composer message text',
+        )
+        add(
+          'view-drafts',
+          'View drafts',
+          undefined,
+          0,
+          () => {
+            onClose()
+            drafts.view()
+          },
+          'view open drafts list page saved hidden',
+        )
+      }
       if (git?.commit)
         add(
           'git-commit',
