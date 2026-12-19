@@ -74,6 +74,11 @@ product edits cannot rebuild it. Keep it that way.
   unconfirmed terminate stays visibly stopping and the command is
   `Uncertain { OutcomeUnknown }`. Interrupt (backpressure/crash/drain-forced)
   is reported as `Interrupted`, distinct from a clean `Terminated`.
+  During IPC dispatch or cancellation the calling thread temporarily owns
+  the adapter. Its intake waits in the bounded queue until dispatch returns.
+  The host can still record emergency fences and stop other sessions.
+  A fence on the active adapter takes effect before another held delivery
+  can be dispatched.
 - **Held dispatch.** `CancelTurn` records a hold; queued submits become
   `DispatchPending` until `PermitDispatch` — the controller's explicit
   policy release, never implicit unwind. The link sends that release only

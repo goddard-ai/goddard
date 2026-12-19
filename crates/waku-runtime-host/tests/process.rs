@@ -225,6 +225,85 @@ fn admit_codex(host: &Host, client: &mut RuntimeClient, grant: &ControlGrant) ->
     );
     session
 }
+
+#[test]
+fn emergency_fences_sessions_while_an_adapter_is_waiting_for_a_reply() {
+    let host = Host::new();
+    let mut client = host.client();
+    let grant = client.acquire_control(&ClientHello::current()).unwrap();
+    let blocked = admit_codex(&host, &mut client, &grant);
+    let other = admit_codex(&host, &mut client, &grant);
+    let credentials = waku_runtime::host::load_credentials(&host.root).unwrap();
+    let (mut emergency, _) = RuntimeClient::emergency(&host.root, &credentials.emergency).unwrap();
+    emergency
+        .set_request_timeout(Duration::from_secs(3))
+        .unwrap();
+    let submit = envelope(
+        &host,
+        &grant,
+        Some(blocked),
+        uuid::Uuid::new_v4(),
+        CanonicalAction::Submit {
+            delivery_id: uuid::Uuid::new_v4(),
+            turn_id: uuid::Uuid::new_v4(),
+            input: serde_json::json!("hold-dispatch"),
+        },
+    );
+    let worker = std::thread::spawn(move || client.execute(submit));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !host.root.join("dispatch-entered").exists() {
+        assert!(
+            Instant::now() < deadline,
+            "provider did not enter turn/start"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Both requests must return before releasing the original adapter.
+    assert!(matches!(
+        emergency.emergency_stop(other.session_id).unwrap(),
+        SessionStatus::Stopping | SessionStatus::Terminated
+    ));
+    assert_eq!(
+        emergency.emergency_stop(blocked.session_id).unwrap(),
+        SessionStatus::Stopping
+    );
+    assert!(!worker.is_finished());
+    fs::write(host.root.join("release-dispatch"), []).unwrap();
+    worker.join().unwrap().unwrap();
+    let mut client = host.client();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let status = emergency.status().unwrap();
+        if status.sessions.len() == 2
+            && status
+                .sessions
+                .iter()
+                .all(|s| s.fence == Some(FenceKind::EmergencyStop) && !s.adapter_alive)
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "a fenced adapter survived");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let late = client
+        .execute(envelope(
+            &host,
+            &grant,
+            Some(blocked),
+            uuid::Uuid::new_v4(),
+            CanonicalAction::Submit {
+                delivery_id: uuid::Uuid::new_v4(),
+                turn_id: uuid::Uuid::new_v4(),
+                input: serde_json::json!("late"),
+            },
+        ))
+        .unwrap();
+    assert!(matches!(
+        late.disposition,
+        CommandDisposition::Rejected { .. }
+    ));
+}
+
 #[test]
 fn codex_original_callbacks_and_command_identity_survive_executable_controller_changes() {
     let host = Host::new();

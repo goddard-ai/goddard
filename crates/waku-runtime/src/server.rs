@@ -40,6 +40,9 @@ enum Role {
 
 struct Inner {
     host: Mutex<RuntimeHost>,
+    /// Keep command order across provider I/O without blocking emergency
+    /// control, status, or the event pump on unrelated sessions.
+    commands: Mutex<()>,
     /// Wakes long-poll waiters whenever the pump cycle may have changed
     /// something — new events, ingress dispositions, service work.
     changed: Condvar,
@@ -68,6 +71,7 @@ impl RuntimeServer {
         ipc::Endpoint::write(root, host.namespace(), host.instance())?;
         let inner = Arc::new(Inner {
             host: Mutex::new(host),
+            commands: Mutex::new(()),
             changed: Condvar::new(),
             shutdown: AtomicBool::new(false),
         });
@@ -380,6 +384,7 @@ fn respond(inner: &Arc<Inner>, role: &Role, request: WireRequest) -> WireRespons
         }
         WireRequest::AcquireControl { client } => {
             let credential = controller!();
+            let _command = inner.commands.lock().unwrap();
             let mut host = inner.host.lock().unwrap();
             host.acquire_control(credential, &client)
                 .map(|grant| WireResponse::Control { grant })
@@ -418,8 +423,8 @@ fn respond(inner: &Arc<Inner>, role: &Role, request: WireRequest) -> WireRespons
         }
         WireRequest::Execute { envelope } => {
             let credential = controller!();
-            let mut host = inner.host.lock().unwrap();
-            host.execute(credential, *envelope)
+            let _command = inner.commands.lock().unwrap();
+            RuntimeHost::execute_shared(&inner.host, credential, *envelope)
                 .map(|receipt| WireResponse::Receipt { receipt })
                 .unwrap_or_else(error)
         }
@@ -501,6 +506,7 @@ fn respond(inner: &Arc<Inner>, role: &Role, request: WireRequest) -> WireRespons
         }
         WireRequest::Drain { epoch, policy } => {
             let credential = controller!();
+            let _command = inner.commands.lock().unwrap();
             let mut host = inner.host.lock().unwrap();
             host.drain(credential, epoch, policy)
                 .map(|report| WireResponse::Drain { report })
