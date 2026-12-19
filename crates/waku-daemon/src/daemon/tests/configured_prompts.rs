@@ -1024,3 +1024,113 @@ fn a_held_configuration_blocks_its_prompt_but_not_another_task_or_health() {
     drop(backend);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn recovered_continuation_checks_cursor_history_and_checkout_before_delivery() {
+    let root = std::env::temp_dir().join(format!("resume-prompt-guard-{}", Uuid::new_v4()));
+    let (mut backend, session_id) = surface_test_backend(&root);
+    let cursor = ProviderResumeCursor::Claude {
+        session_id: "conversation".into(),
+        resume_at: None,
+    };
+    {
+        let mut state = backend.task_state.lock();
+        let session = state.session_mut(session_id).unwrap();
+        backend.task_store.hydrate(session).unwrap();
+        session.provider = ProviderKind::Claude;
+        session.runtime_mode = RuntimeMode::FullAccess;
+        session.model = Some("initial".into());
+        session.provider_cursor = Some(cursor.clone());
+        session.begin_turn("previous prompt");
+        session.mark_active_turn_provider_started();
+        session.interrupt_active_turn(crate::model::TurnInterruption::Daemon);
+        session.status = crate::model::SessionStatus::Idle;
+        state.mark_session_dirty(session_id);
+        backend.task_store.save(&mut state).unwrap();
+    }
+    runtime_generation_configure_launch(&mut backend, &root);
+    let runtime_id = Uuid::new_v4();
+    let capture = Arc::new(ConfiguredDriver {
+        options: Mutex::new(options("initial")),
+        prompts: Mutex::new(Vec::new()),
+        applications: AtomicUsize::new(0),
+        reject_next: AtomicBool::new(false),
+        mutable: true,
+        apply_gate: Mutex::new(None),
+    });
+    let mut entry = runtime_generation_entry(runtime_id, Arc::new(CaptureDriver::default()), &root);
+    entry.provider = ProviderKind::Claude;
+    entry.mode = RuntimeMode::FullAccess;
+    entry.driver =
+        DriverHandle::from_control(capture.clone()).with_initial_options(options("initial"));
+    backend.sessions.lock().insert(session_id, entry);
+    let build = || {
+        let state = backend.task_state.lock();
+        let task = &state.sessions[0];
+        Request {
+            request_id: Uuid::new_v4(),
+            session_id,
+            runtime_id,
+            command: Command::ResumeLostTurnPrompt {
+                configuration: waku_protocol::PromptConfiguration::for_session(task),
+                provider_cursor: cursor.clone(),
+                turn_id: Uuid::new_v4(),
+                message_id: Uuid::new_v4(),
+                history_generation: task.history_generation,
+                metadata_revision: task.metadata_revision,
+                expected_turns: task.turns.iter().map(|turn| turn.id).collect(),
+                project_id: task.project_id,
+                workspace: task.workspace.clone(),
+                cwd: root.join("repo"),
+            },
+        }
+    };
+    backend.agent.note_user_stop(session_id);
+    assert!(
+        backend
+            .handle(build(), EventSink::detached(), None)
+            .is_err()
+    );
+    assert!(backend.agent.user_stopped(session_id));
+    backend.agent.clear_user_stop(session_id);
+    for case in 0..4 {
+        let mut stale = build();
+        let Command::ResumeLostTurnPrompt {
+            provider_cursor,
+            history_generation,
+            expected_turns,
+            cwd,
+            ..
+        } = &mut stale.command
+        else {
+            unreachable!()
+        };
+        match case {
+            0 => {
+                *provider_cursor = ProviderResumeCursor::Claude {
+                    session_id: "other".into(),
+                    resume_at: None,
+                }
+            }
+            1 => *history_generation += 1,
+            2 => expected_turns.push(Uuid::new_v4()),
+            _ => *cwd = root.join("other"),
+        }
+        assert!(backend.handle(stale, EventSink::detached(), None).is_err());
+        assert!(capture.prompts.lock().is_empty());
+    }
+    assert!(matches!(
+        backend
+            .handle(build(), EventSink::detached(), None)
+            .unwrap(),
+        ResponsePayload::Ack
+    ));
+    assert_eq!(capture.prompts.lock().len(), 1);
+    let state = backend.task_state.lock();
+    let message = state.sessions[0].messages.last().unwrap();
+    assert!(message.hidden);
+    assert_eq!(message.content, "Continue the current task if able.");
+    drop(state);
+    drop(backend);
+    std::fs::remove_dir_all(root).unwrap();
+}

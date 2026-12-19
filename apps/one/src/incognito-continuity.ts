@@ -4,6 +4,7 @@ import type {
   ResponsePayload,
   WakuClient,
 } from '@waku/client'
+import { resumeLostTask } from './resume-lost-task'
 
 type Catalog = Extract<ResponsePayload, { type: 'taskState' }>
 type Clock = { schedule(callback: () => void, delay: number): () => void }
@@ -20,21 +21,84 @@ const activityListeners = new WeakMap<
   WakuClient,
   Set<(taskId: string) => void>
 >()
+const stopListeners = new WeakMap<
+  WakuClient,
+  Set<(taskId: string) => boolean>
+>()
 export function noteIncognitoActivity(client: WakuClient, taskId: string) {
   for (const listener of activityListeners.get(client) ?? []) listener(taskId)
+}
+export function stopIncognitoRecovery(
+  client: WakuClient,
+  taskId: string,
+): boolean {
+  let stopped = false
+  for (const listener of stopListeners.get(client) ?? [])
+    stopped = listener(taskId) || stopped
+  return stopped
 }
 
 /** Memory-only recovery for private tasks belonging to one daemon identity. */
 export function createIncognitoContinuity(clock: Clock = defaultClock) {
   const snapshots = new Map<string, AgentSession>()
   const projects = new Map<string, Project>()
+  const resumeAttempts = new Map<string, number>()
+  const stoppedTurns = new Map<string, string>()
+  const recovering = new Map<string, { turnId: string }>()
   let revision = 0
+  let connectionRevision = 0
   let unbind: (() => void) | undefined
+  let capability: { client: WakuClient; result: Promise<boolean> } | undefined
+  let stopBinding: { client: WakuClient; unbind: () => void } | undefined
 
   function invalidate() {
     revision++
     unbind?.()
     unbind = undefined
+  }
+
+  function disconnect() {
+    connectionRevision++
+    capability = undefined
+    stopBinding?.unbind()
+    stopBinding = undefined
+    invalidate()
+  }
+
+  function bindStop(client: WakuClient) {
+    if (stopBinding?.client === client) return
+    stopBinding?.unbind()
+    const listener = (id: string) => {
+      const recovery = recovering.get(id)
+      if (!recovery) return false
+      stoppedTurns.set(id, recovery.turnId)
+      return true
+    }
+    let listeners = stopListeners.get(client)
+    if (!listeners) {
+      listeners = new Set()
+      stopListeners.set(client, listeners)
+    }
+    listeners.add(listener)
+    stopBinding = {
+      client,
+      unbind: () => {
+        listeners.delete(listener)
+        if (!listeners.size) stopListeners.delete(client)
+      },
+    }
+  }
+
+  function canResume(client: WakuClient) {
+    if (capability?.client === client) return capability.result
+    const result = client
+      .request({ type: 'checkLostTurnRecovery' }, undefined, undefined, {
+        timeoutMs: 3000,
+      })
+      .then((response) => response.type === 'ack')
+      .catch(() => false)
+    capability = { client, result }
+    return result
   }
 
   async function reconcile(
@@ -43,15 +107,22 @@ export function createIncognitoContinuity(clock: Clock = defaultClock) {
     fresh: boolean,
     current: () => boolean,
     onSettled: () => void = () => {},
+    ownerCurrent: () => boolean = current,
   ): Promise<Catalog> {
     invalidate()
+    bindStop(client)
     const generation = revision
+    const connection = connectionRevision
     const valid = () => current() && revision === generation
+    const connected = () => connection === connectionRevision && ownerCurrent()
     const ids = new Set(catalog.sessions.map((session) => session.id))
     let restored: AgentSession[] = []
     for (const session of catalog.sessions) {
-      if (!session.incognito) snapshots.delete(session.id)
-      else {
+      if (!session.incognito) {
+        snapshots.delete(session.id)
+        resumeAttempts.delete(session.id)
+        stoppedTurns.delete(session.id)
+      } else {
         const project = catalog.projects.find(
           (item) => item.id === session.project_id,
         )
@@ -59,7 +130,13 @@ export function createIncognitoContinuity(clock: Clock = defaultClock) {
       }
     }
     if (!fresh) {
-      for (const id of snapshots.keys()) if (!ids.has(id)) snapshots.delete(id)
+      for (const id of snapshots.keys()) {
+        if (!ids.has(id)) {
+          snapshots.delete(id)
+          resumeAttempts.delete(id)
+          stoppedTurns.delete(id)
+        }
+      }
     } else {
       const missing = [...snapshots.values()].filter(
         (session) => !ids.has(session.id),
@@ -166,11 +243,20 @@ export function createIncognitoContinuity(clock: Clock = defaultClock) {
             session.provider_cursor != null)
         ) {
           snapshots.set(id, session)
+          if (
+            stoppedTurns.get(id) &&
+            stoppedTurns.get(id) !== session.turns.at(-1)?.id
+          )
+            stoppedTurns.delete(id)
+          if (session.turns.at(-1)?.status === 'completed')
+            resumeAttempts.delete(id)
           if (isBusy(session.status)) busy.add(id)
           else busy.delete(id)
         } else if (!session || session.id !== id || !session.incognito) {
           busy.delete(id)
           snapshots.delete(id)
+          resumeAttempts.delete(id)
+          stoppedTurns.delete(id)
         }
       } catch {
         if (valid()) failures.set(id, (failures.get(id) ?? 0) + 1)
@@ -220,37 +306,69 @@ export function createIncognitoContinuity(clock: Clock = defaultClock) {
       const turn = session.turns.at(-1)
       if (!isBusy(session.status) || !turn || turn.status !== 'running')
         continue
-      void client
-        .request(
+      const eligible = Boolean(
+        turn.provider_turn_started &&
+        session.provider_cursor &&
+        stoppedTurns.get(session.id) !== turn.id &&
+        (resumeAttempts.get(session.id) ?? 0) < 3,
+      )
+      const recovery = { turnId: turn.id }
+      recovering.set(session.id, recovery)
+      void (async () => {
+        const resumePlanned =
+          eligible &&
+          (await canResume(client)) &&
+          stoppedTurns.get(session.id) !== turn.id
+        if (!connected()) return
+        const response = await client.request(
           {
             type: 'settleLostTurn',
             turnId: turn.id,
             historyGeneration: session.history_generation ?? 0,
             metadataRevision: session.metadata_revision ?? 0,
+            ...(resumePlanned ? { resumePlanned: true } : {}),
           },
           session.id,
           undefined,
           { timeoutMs: 5000 },
         )
-        .then((response) => {
-          if (
-            response.type !== 'session' ||
-            response.session?.id !== session.id
+        if (response.type !== 'session' || response.session?.id !== session.id)
+          return
+        if (valid()) {
+          captureVersions.set(
+            session.id,
+            (captureVersions.get(session.id) ?? 0) + 1,
           )
-            return
-          if (valid()) {
-            captureVersions.set(
+          snapshots.set(session.id, response.session)
+        }
+        try {
+          if (
+            resumePlanned &&
+            connected() &&
+            stoppedTurns.get(session.id) !== turn.id
+          ) {
+            resumeAttempts.set(
               session.id,
-              (captureVersions.get(session.id) ?? 0) + 1,
+              (resumeAttempts.get(session.id) ?? 0) + 1,
             )
-            snapshots.set(session.id, response.session)
+            await resumeLostTask(
+              client,
+              response.session,
+              () => connected() && stoppedTurns.get(session.id) !== turn.id,
+            )
           }
+        } finally {
           onSettled()
-        })
+        }
+      })()
         .catch(() => {})
+        .finally(() => {
+          if (recovering.get(session.id) === recovery)
+            recovering.delete(session.id)
+        })
     }
     return catalog
   }
 
-  return { reconcile, invalidate }
+  return { reconcile, invalidate, disconnect }
 }

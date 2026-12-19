@@ -25617,6 +25617,7 @@ fn lost_turn_settlement_checks_runtime_and_task_identity() {
                     turn_id: turn,
                     history_generation: generation,
                     metadata_revision: metadata,
+                    resume_planned: false,
                 },
             },
             EventSink::detached(),
@@ -25654,5 +25655,92 @@ fn lost_turn_settlement_checks_runtime_and_task_identity() {
         Some(crate::model::TurnInterruption::Daemon)
     );
     assert!(settle(turn_id, history, revision).is_err());
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn lost_turn_settlement_records_resuming_notice_only_for_confirmed_provider_turns() {
+    let root = std::env::temp_dir().join(format!("waku-resume-notice-{}", Uuid::new_v4()));
+    let (backend, session_id) = surface_test_backend(&root);
+    let (turn_id, history, revision) = {
+        let mut state = backend.task_state.lock();
+        let task = state.session_mut(session_id).unwrap();
+        backend.task_store.hydrate(task).unwrap();
+        task.provider_cursor = Some(ProviderResumeCursor::Codex {
+            thread_id: "thread".into(),
+        });
+        task.begin_turn("previous prompt");
+        task.mark_active_turn_provider_started();
+        task.status = crate::model::SessionStatus::Working;
+        let identity = (
+            task.turns.last().unwrap().id,
+            task.history_generation,
+            task.metadata_revision,
+        );
+        state.mark_session_dirty(session_id);
+        backend.task_store.save(&mut state).unwrap();
+        identity
+    };
+    let response = backend
+        .handle(
+            Request {
+                request_id: Uuid::new_v4(),
+                session_id,
+                runtime_id: Uuid::nil(),
+                command: Command::SettleLostTurn {
+                    turn_id,
+                    history_generation: history,
+                    metadata_revision: revision,
+                    resume_planned: true,
+                },
+            },
+            EventSink::detached(),
+            None,
+        )
+        .unwrap();
+    let ResponsePayload::Session {
+        session: Some(session),
+    } = response
+    else {
+        panic!("expected task")
+    };
+    assert_eq!(
+        session.messages.last().unwrap().content,
+        crate::tr!("session.daemon_restarted_resuming")
+    );
+    let (unconfirmed, count) = {
+        let mut state = backend.task_state.lock();
+        let task = state.session_mut(session_id).unwrap();
+        task.begin_turn("not yet delivered");
+        task.status = crate::model::SessionStatus::Connecting;
+        let result = (task.turns.last().unwrap().id, task.messages.len());
+        state.mark_session_dirty(session_id);
+        backend.task_store.save(&mut state).unwrap();
+        result
+    };
+    let response = backend
+        .handle(
+            Request {
+                request_id: Uuid::new_v4(),
+                session_id,
+                runtime_id: Uuid::nil(),
+                command: Command::SettleLostTurn {
+                    turn_id: unconfirmed,
+                    history_generation: history,
+                    metadata_revision: revision,
+                    resume_planned: true,
+                },
+            },
+            EventSink::detached(),
+            None,
+        )
+        .unwrap();
+    let ResponsePayload::Session {
+        session: Some(session),
+    } = response
+    else {
+        panic!("expected task")
+    };
+    assert_eq!(session.messages.len(), count);
     let _ = std::fs::remove_dir_all(root);
 }

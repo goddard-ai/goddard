@@ -8,6 +8,7 @@ impl WakuBackend {
         turn_id: Uuid,
         history_generation: u64,
         metadata_revision: u64,
+        resume_planned: bool,
     ) -> anyhow::Result<ResponsePayload> {
         let lifecycle = self.runtime_lifecycles.session(session_id);
         let _owner = lifecycle.lock();
@@ -48,8 +49,20 @@ impl WakuBackend {
             "the task changed before recovery"
         );
         let previous = session.clone();
+        let may_resume = resume_planned
+            && session.provider_cursor.is_some()
+            && session
+                .turns
+                .last()
+                .is_some_and(|turn| turn.provider_turn_started);
         session.interrupt_active_turn(crate::model::TurnInterruption::Daemon);
         session.status = crate::model::SessionStatus::Idle;
+        if may_resume {
+            session.push_message(
+                crate::model::MessageRole::System,
+                crate::tr!("session.daemon_restarted_resuming"),
+            );
+        }
         for message in &mut session.messages {
             message.streaming = false;
         }
@@ -635,6 +648,7 @@ impl Backend for WakuBackend {
             runtime_id,
             command,
         } = request;
+        let recovery_prompt = matches!(&command, Command::ResumeLostTurnPrompt { .. });
         let (command, prompt_configuration, prompt_presentation, rewind_prompt_guard) =
             match command {
                 Command::PromptWithConfiguration {
@@ -689,6 +703,39 @@ impl Backend for WakuBackend {
                         project_id,
                         workspace,
                         cwd,
+                        resume_cursor: None,
+                    }),
+                ),
+                Command::ResumeLostTurnPrompt {
+                    configuration,
+                    provider_cursor,
+                    turn_id,
+                    message_id,
+                    history_generation,
+                    metadata_revision,
+                    expected_turns,
+                    project_id,
+                    workspace,
+                    cwd,
+                } => (
+                    Command::Prompt {
+                        runtime_mode: Some(configuration.options.mode),
+                        prompt: "Continue the current task if able.".to_owned(),
+                        turn_id: Some(turn_id),
+                        message_id: Some(message_id),
+                        hidden: true,
+                        attachments: Vec::new(),
+                    },
+                    Some(configuration),
+                    None,
+                    Some(super::events::RewindPromptGuard {
+                        history_generation,
+                        metadata_revision,
+                        expected_turns,
+                        project_id,
+                        workspace,
+                        cwd,
+                        resume_cursor: Some(provider_cursor),
                     }),
                 ),
                 command => (command, None, None, None),
@@ -2396,13 +2443,21 @@ impl Backend for WakuBackend {
                     resolved_cwd: None,
                 })
             }
+            Command::CheckLostTurnRecovery => Ok(ResponsePayload::Ack),
             Command::SettleLostTurn {
                 turn_id,
                 history_generation,
                 metadata_revision,
+                resume_planned,
             } => {
                 anyhow::ensure!(agent.is_none(), "task recovery requires user authority");
-                self.settle_lost_turn(session_id, turn_id, history_generation, metadata_revision)
+                self.settle_lost_turn(
+                    session_id,
+                    turn_id,
+                    history_generation,
+                    metadata_revision,
+                    resume_planned,
+                )
             }
             Command::HydrateSession { session_id } => {
                 // The skeleton leaves the global lock for the SQLite read and
@@ -3184,6 +3239,12 @@ impl Backend for WakuBackend {
                 if agent.is_none() && !only_if_absent {
                     self.memory_guard.user_resume(session_id)?;
                 }
+                if only_if_absent {
+                    anyhow::ensure!(
+                        !self.agent.user_stopped(session_id),
+                        "the task was stopped by the user"
+                    );
+                }
                 let provider = decode_enum(&options.provider)?;
                 let options = DriverStartOptions {
                     binary: options.binary,
@@ -3596,7 +3657,14 @@ impl Backend for WakuBackend {
                 // deliveries waited for — release the hold.
                 if matches!(command, Command::Prompt { .. } | Command::Steer { .. }) {
                     self.memory_guard.check_admission(session_id)?;
-                    self.agent.clear_user_stop(session_id);
+                    if recovery_prompt {
+                        anyhow::ensure!(
+                            !self.agent.user_stopped(session_id),
+                            "the task was stopped by the user"
+                        );
+                    } else {
+                        self.agent.clear_user_stop(session_id);
+                    }
                 }
                 if boss_chat_command
                     && let Command::Steer {

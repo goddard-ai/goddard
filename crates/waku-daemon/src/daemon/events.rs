@@ -25,6 +25,7 @@ pub(super) struct RewindPromptGuard {
     pub project_id: Uuid,
     pub workspace: SessionWorkspace,
     pub cwd: PathBuf,
+    pub resume_cursor: Option<ProviderResumeCursor>,
 }
 
 /// Persist composer presentation with the submission, before publishing it.
@@ -71,6 +72,14 @@ pub(super) fn record_event_with_prompt(
             session.history_generation == guard.history_generation
                 && session.metadata_revision == guard.metadata_revision
                 && session.active_turn_id().is_none()
+                && guard.resume_cursor.as_ref().is_none_or(|cursor| {
+                    session.provider_cursor.as_ref() == Some(cursor)
+                        && session.turns.last().is_some_and(|turn| {
+                            turn.status == crate::model::TurnStatus::Interrupted
+                                && turn.interruption == Some(crate::model::TurnInterruption::Daemon)
+                                && turn.provider_turn_started
+                        })
+                })
                 && session
                     .turns
                     .iter()

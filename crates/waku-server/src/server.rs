@@ -4329,6 +4329,7 @@ fn command_targets_runtime(command: &Command) -> bool {
             | Command::Start { .. }
             | Command::StartIfAbsent { .. }
             | Command::SettleLostTurn { .. }
+            | Command::ResumeLostTurnPrompt { .. }
             | Command::PromptWithConfiguration { .. }
             | Command::RewindReplacementPrompt { .. }
             | Command::Prompt { .. }
@@ -4807,7 +4808,9 @@ fn command_kind(command: &Command) -> &'static str {
         Command::AttachSession => "attachSession",
         Command::Start { .. } => "start",
         Command::StartIfAbsent { .. } => "startIfAbsent",
+        Command::CheckLostTurnRecovery => "checkLostTurnRecovery",
         Command::SettleLostTurn { .. } => "settleLostTurn",
+        Command::ResumeLostTurnPrompt { .. } => "resumeLostTurnPrompt",
         Command::PromptWithConfiguration { .. } => "promptWithConfiguration",
         Command::RewindReplacementPrompt { .. } => "rewindReplacementPrompt",
         Command::Prompt { .. } => "prompt",

@@ -7,6 +7,7 @@ import type { AnnotationSubmission } from './annotation-submission'
 import { commandPresentation, resolveAnnotatedCommand } from './command-submission'
 import { sendRemotePrompt } from './send-prompt'
 import { remoteQueueJournal } from './remote-queue-journal'
+import { stopIncognitoRecovery } from './incognito-continuity'
 
 const stores = new WeakMap<object, ReturnType<typeof createComposerDraftStore>>()
 
@@ -40,7 +41,12 @@ export function remoteComposerActions(
       return files
     },
     async stop(task: AgentSession) {
+      const stoppingRecovery = task.incognito && stopIncognitoRecovery(active(), task.id)
       const attached = await active().request({ type: 'attachSession' }, task.id)
+      if (attached.type === 'sessionRuntime' && !attached.runtimeId && stoppingRecovery) {
+        if (current()) refresh()
+        return
+      }
       if (attached.type !== 'sessionRuntime' || !attached.runtimeId)
         throw new Error('The task has no active runtime.')
       const response = await active().request({ type: 'cancel' }, task.id, attached.runtimeId)

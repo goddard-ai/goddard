@@ -230,12 +230,30 @@ pub enum Command {
     StartIfAbsent {
         options: WireDriverStartOptions,
     },
+    /// Probe support before attempting an automatic continuation.
+    CheckLostTurnRecovery,
     /// Settle a specific orphaned turn only if its task and absent runtime
     /// still match the client's recovery observation.
     SettleLostTurn {
         turn_id: Uuid,
         history_generation: u64,
         metadata_revision: u64,
+        #[serde(default, skip_serializing_if = "crate::model::is_false")]
+        resume_planned: bool,
+    },
+    /// A hidden continuation admitted only against the recovered task state.
+    ResumeLostTurnPrompt {
+        configuration: PromptConfiguration,
+        provider_cursor: crate::model::ProviderResumeCursor,
+        turn_id: Uuid,
+        message_id: Uuid,
+        history_generation: u64,
+        metadata_revision: u64,
+        expected_turns: Vec<Uuid>,
+        project_id: Uuid,
+        workspace: crate::model::SessionWorkspace,
+        #[ts(type = "string")]
+        cwd: PathBuf,
     },
     /// A prompt bound to the settings selected when the user submitted it.
     /// Kept separate from legacy Prompt so older daemons reject the request

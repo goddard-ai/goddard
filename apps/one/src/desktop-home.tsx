@@ -41,7 +41,7 @@ import { applyTerminalShellEvent, successfulTerminalCompletion } from './termina
 import { TerminalSidebarRow } from './terminal-sidebar-row'
 import { confirmedTerminalRow, terminalRows, withoutTerminal } from './terminal-sidebar'
 import { createDaemonConnection } from './daemon-connection'
-import { createIncognitoContinuity } from './incognito-continuity'
+import { createIncognitoContinuity, stopIncognitoRecovery } from './incognito-continuity'
 import { daemonTreeScope, externalDaemonConfig } from './daemon-config'
 import { useRemoteTreeScope } from './workspace-tree-persistence'
 import { useForkRecovery } from './use-fork-recovery'
@@ -813,7 +813,7 @@ function DesktopWorkspace() {
       if (stabilityTimer !== undefined) clearTimeout(stabilityTimer)
       stabilityTimer = undefined
       connectionGeneration++
-      continuity.invalidate()
+      continuity.disconnect()
       latestRefresh++
       unsubscribeTaskState?.()
       unsubscribeTaskState = undefined
@@ -877,6 +877,7 @@ function DesktopWorkspace() {
                   () => {
                     if (current() && client.connected) void refresh()
                   },
+                  () => current() && client.connected,
                 )
                 if (current() && requestNumber === latestRefresh) {
                   fresh = false
@@ -933,7 +934,7 @@ function DesktopWorkspace() {
               if (stabilityTimer !== undefined) clearTimeout(stabilityTimer)
               stabilityTimer = undefined
               latestRefresh++
-              continuity.invalidate()
+              continuity.disconnect()
               setConnectedClient(null)
             }
           },
@@ -951,7 +952,7 @@ function DesktopWorkspace() {
     void connect()
     return () => {
       active = false
-      continuity.invalidate()
+      continuity.disconnect()
       if (recoveryTimer !== undefined) clearTimeout(recoveryTimer)
       if (stabilityTimer !== undefined) clearTimeout(stabilityTimer)
       refreshWorkspace.current = null
@@ -4522,7 +4523,12 @@ function DesktopWorkspace() {
             }}
             stop={async (task) => {
               if (!connectedClient) throw new Error('The daemon is disconnected.')
+              const stoppingRecovery = task.incognito && stopIncognitoRecovery(connectedClient, task.id)
               const attached = await connectedClient.request({ type: 'attachSession' }, task.id)
+              if (attached.type === 'sessionRuntime' && !attached.runtimeId && stoppingRecovery) {
+                refreshWorkspace.current?.()
+                return
+              }
               if (attached.type !== 'sessionRuntime' || !attached.runtimeId)
                 throw new Error('The task has no active runtime.')
               const response = await connectedClient.request(

@@ -3,6 +3,7 @@ import type { AgentSession, ResponsePayload, WakuClient } from '@waku/client'
 import {
   createIncognitoContinuity,
   noteIncognitoActivity,
+  stopIncognitoRecovery,
 } from './incognito-continuity'
 import { newTask } from './new-task'
 
@@ -537,4 +538,395 @@ test('an older daemon rejecting checked settlement leaves the restored task inta
   expect(refreshes).toBe(0)
   expect(calls).not.toContain('start')
   continuity.invalidate()
+})
+
+test('a restored provider-confirmed temporary turn resumes once through the owning daemon', async () => {
+  const running = {
+    ...task('private'),
+    status: 'working' as const,
+    provider_cursor: { provider: 'codex', threadId: 'thread' },
+    turns: [{ id: 'turn', status: 'running', provider_turn_started: true }],
+  } as unknown as AgentSession
+  const settled = {
+    ...running,
+    status: 'idle' as const,
+    turns: [
+      {
+        ...running.turns[0]!,
+        status: 'interrupted' as const,
+        interruption: 'daemon' as const,
+      },
+    ],
+  }
+  const continuity = createIncognitoContinuity({ schedule: () => () => {} })
+  let resident = running
+  const calls: string[] = []
+  let refreshes = 0
+  let planned = false
+  const client = {
+    async request(command: any) {
+      calls.push(command.type)
+      switch (command.type) {
+        case 'checkLostTurnRecovery':
+          return { type: 'ack' }
+        case 'hydrateSession':
+          return { type: 'session', session: resident }
+        case 'saveTaskState':
+          resident = command.sessions[0]
+          return { type: 'taskStateSaved', sessions: [resident] }
+        case 'loadTaskState':
+          return catalog([resident])
+        case 'settleLostTurn':
+          planned = command.resumePlanned
+          resident = settled
+          return { type: 'session', session: settled }
+        case 'getSettings':
+          return {
+            type: 'settings',
+            settings: { provider_binary_overrides: {} },
+          }
+        case 'probeProvider':
+          return {
+            type: 'providerProbe',
+            probe: { installed: true, path: '/provider' },
+          }
+        case 'startIfAbsent':
+          return { type: 'started' }
+        case 'resumeLostTurnPrompt':
+          return { type: 'ack' }
+        default:
+          throw new Error(command.type)
+      }
+    },
+  } as unknown as WakuClient
+  await continuity.reconcile(client, catalog([running]), false, () => true)
+  await tick()
+  await continuity.reconcile(
+    client,
+    catalog([]),
+    true,
+    () => true,
+    () => {
+      refreshes++
+    },
+    () => true,
+  )
+  await tick()
+  expect(planned).toBe(true)
+  expect(calls.filter((call) => call === 'startIfAbsent')).toHaveLength(1)
+  expect(calls.filter((call) => call === 'resumeLostTurnPrompt')).toHaveLength(
+    1,
+  )
+  expect(refreshes).toBe(1)
+  continuity.disconnect()
+})
+
+test('a turn the provider never started is interrupted without an automatic continuation', async () => {
+  const running = {
+    ...task('private'),
+    status: 'connecting' as const,
+    provider_cursor: { provider: 'codex', threadId: 'thread' },
+    turns: [{ id: 'turn', status: 'running', provider_turn_started: false }],
+  } as unknown as AgentSession
+  const settled = { ...running, status: 'idle' as const }
+  const calls: any[] = []
+  const continuity = createIncognitoContinuity({ schedule: () => () => {} })
+  const client = {
+    async request(command: any) {
+      calls.push(command)
+      if (command.type === 'hydrateSession')
+        return { type: 'session', session: running }
+      if (command.type === 'saveTaskState')
+        return { type: 'taskStateSaved', sessions: [running] }
+      if (command.type === 'loadTaskState') return catalog([running])
+      if (command.type === 'settleLostTurn')
+        return { type: 'session', session: settled }
+      throw new Error(command.type)
+    },
+  } as unknown as WakuClient
+  await continuity.reconcile(client, catalog([running]), false, () => true)
+  await tick()
+  await continuity.reconcile(client, catalog([]), true, () => true)
+  await tick()
+  expect(
+    calls.find((call) => call.type === 'settleLostTurn').resumePlanned,
+  ).toBeUndefined()
+  expect(calls.some((call) => call.type === 'startIfAbsent')).toBe(false)
+  continuity.disconnect()
+})
+
+test('repeated daemon losses stop automatic continuation after three attempts', async () => {
+  const running = {
+    ...task('private'),
+    status: 'working' as const,
+    provider_cursor: { provider: 'codex', threadId: 'thread' },
+    turns: [{ id: 'turn', status: 'running', provider_turn_started: true }],
+  } as unknown as AgentSession
+  const settled = {
+    ...running,
+    status: 'idle' as const,
+    turns: [
+      {
+        ...running.turns[0]!,
+        status: 'interrupted' as const,
+        interruption: 'daemon' as const,
+      },
+    ],
+  }
+  let resident = running
+  let starts = 0
+  const planned: boolean[] = []
+  const continuity = createIncognitoContinuity({ schedule: () => () => {} })
+  const client = {
+    async request(command: any) {
+      switch (command.type) {
+        case 'checkLostTurnRecovery':
+          return { type: 'ack' }
+        case 'hydrateSession':
+          return { type: 'session', session: resident }
+        case 'saveTaskState':
+          resident = command.sessions[0]
+          return { type: 'taskStateSaved', sessions: [resident] }
+        case 'loadTaskState':
+          return catalog([resident])
+        case 'settleLostTurn':
+          planned.push(Boolean(command.resumePlanned))
+          resident = settled
+          return { type: 'session', session: settled }
+        case 'getSettings':
+          return {
+            type: 'settings',
+            settings: { provider_binary_overrides: {} },
+          }
+        case 'probeProvider':
+          return {
+            type: 'providerProbe',
+            probe: { installed: true, path: '/provider' },
+          }
+        case 'startIfAbsent':
+          starts++
+          return { type: 'started' }
+        case 'resumeLostTurnPrompt':
+          return { type: 'ack' }
+        default:
+          throw new Error(command.type)
+      }
+    },
+  } as unknown as WakuClient
+  for (let i = 0; i < 4; i++) {
+    resident = running
+    await continuity.reconcile(client, catalog([running]), false, () => true)
+    await tick()
+    continuity.disconnect()
+    await continuity.reconcile(client, catalog([]), true, () => true)
+    await tick()
+  }
+  expect(starts).toBe(3)
+  expect(planned).toEqual([true, true, true, false])
+  continuity.disconnect()
+})
+
+test('a daemon without continuation support settles without starting a provider', async () => {
+  const running = {
+    ...task('private'),
+    status: 'working' as const,
+    provider_cursor: { provider: 'codex', threadId: 'thread' },
+    turns: [{ id: 'turn', status: 'running', provider_turn_started: true }],
+  } as unknown as AgentSession
+  const commands: any[] = []
+  const continuity = createIncognitoContinuity({ schedule: () => () => {} })
+  const client = {
+    async request(command: any) {
+      commands.push(command)
+      switch (command.type) {
+        case 'hydrateSession':
+          return { type: 'session', session: running }
+        case 'saveTaskState':
+          return { type: 'taskStateSaved', sessions: [running] }
+        case 'loadTaskState':
+          return catalog([running])
+        case 'checkLostTurnRecovery':
+          throw new Error('unknown command')
+        case 'settleLostTurn':
+          return { type: 'session', session: { ...running, status: 'idle' } }
+        default:
+          throw new Error(command.type)
+      }
+    },
+  } as unknown as WakuClient
+  await continuity.reconcile(client, catalog([running]), false, () => true)
+  await tick()
+  await continuity.reconcile(client, catalog([]), true, () => true)
+  await tick()
+  expect(
+    commands.find((command) => command.type === 'settleLostTurn').resumePlanned,
+  ).toBeUndefined()
+  expect(commands.some((command) => command.type === 'startIfAbsent')).toBe(
+    false,
+  )
+  continuity.disconnect()
+})
+
+test('a late capability response cannot resume across a disconnected connection', async () => {
+  const running = {
+    ...task('private'),
+    status: 'working' as const,
+    provider_cursor: { provider: 'codex', threadId: 'thread' },
+    turns: [{ id: 'turn', status: 'running', provider_turn_started: true }],
+  } as unknown as AgentSession
+  let finish!: (value: unknown) => void
+  const calls: string[] = []
+  const continuity = createIncognitoContinuity({ schedule: () => () => {} })
+  const client = {
+    request(command: any) {
+      calls.push(command.type)
+      switch (command.type) {
+        case 'hydrateSession':
+          return Promise.resolve({ type: 'session', session: running })
+        case 'saveTaskState':
+          return Promise.resolve({
+            type: 'taskStateSaved',
+            sessions: [running],
+          })
+        case 'loadTaskState':
+          return Promise.resolve(catalog([running]))
+        case 'checkLostTurnRecovery':
+          return new Promise((resolve) => {
+            finish = resolve
+          })
+        default:
+          throw new Error(command.type)
+      }
+    },
+  } as unknown as WakuClient
+  await continuity.reconcile(client, catalog([running]), false, () => true)
+  await tick()
+  await continuity.reconcile(client, catalog([]), true, () => true)
+  continuity.disconnect()
+  finish({ type: 'ack' })
+  await tick()
+  expect(calls).not.toContain('settleLostTurn')
+  expect(calls).not.toContain('startIfAbsent')
+})
+
+test('Stop during capability negotiation suppresses automatic continuation', async () => {
+  const running = {
+    ...task('private'),
+    status: 'working' as const,
+    provider_cursor: { provider: 'codex', threadId: 'thread' },
+    turns: [{ id: 'turn', status: 'running', provider_turn_started: true }],
+  } as unknown as AgentSession
+  const calls: any[] = []
+  let finish!: (value: unknown) => void
+  const continuity = createIncognitoContinuity({ schedule: () => () => {} })
+  const client = {
+    request(command: any) {
+      calls.push(command)
+      switch (command.type) {
+        case 'hydrateSession':
+          return Promise.resolve({ type: 'session', session: running })
+        case 'saveTaskState':
+          return Promise.resolve({
+            type: 'taskStateSaved',
+            sessions: [running],
+          })
+        case 'loadTaskState':
+          return Promise.resolve(catalog([running]))
+        case 'checkLostTurnRecovery':
+          return new Promise((resolve) => {
+            finish = resolve
+          })
+        case 'settleLostTurn':
+          return Promise.resolve({
+            type: 'session',
+            session: { ...running, status: 'idle' },
+          })
+        default:
+          throw new Error(command.type)
+      }
+    },
+  } as unknown as WakuClient
+  await continuity.reconcile(client, catalog([running]), false, () => true)
+  await tick()
+  await continuity.reconcile(client, catalog([]), true, () => true)
+  expect(stopIncognitoRecovery(client, 'private')).toBe(true)
+  finish({ type: 'ack' })
+  await tick()
+  expect(
+    calls.find((call) => call.type === 'settleLostTurn').resumePlanned,
+  ).toBeUndefined()
+  expect(calls.some((call) => call.type === 'startIfAbsent')).toBe(false)
+  continuity.disconnect()
+})
+
+test('Stop while provider startup is pending prevents the continuation prompt', async () => {
+  const running = {
+    ...task('private'),
+    status: 'working' as const,
+    provider_cursor: { provider: 'codex', threadId: 'thread' },
+    turns: [{ id: 'turn', status: 'running', provider_turn_started: true }],
+  } as unknown as AgentSession
+  const settled = {
+    ...running,
+    status: 'idle' as const,
+    turns: [
+      {
+        ...running.turns[0]!,
+        status: 'interrupted' as const,
+        interruption: 'daemon' as const,
+      },
+    ],
+  }
+  let resident = running
+  let finishStart!: (value: unknown) => void
+  const calls: string[] = []
+  const continuity = createIncognitoContinuity({ schedule: () => () => {} })
+  const client = {
+    request(command: any) {
+      calls.push(command.type)
+      switch (command.type) {
+        case 'hydrateSession':
+          return Promise.resolve({ type: 'session', session: resident })
+        case 'saveTaskState':
+          resident = command.sessions[0]
+          return Promise.resolve({
+            type: 'taskStateSaved',
+            sessions: [resident],
+          })
+        case 'loadTaskState':
+          return Promise.resolve(catalog([resident]))
+        case 'checkLostTurnRecovery':
+          return Promise.resolve({ type: 'ack' })
+        case 'settleLostTurn':
+          resident = settled
+          return Promise.resolve({ type: 'session', session: settled })
+        case 'getSettings':
+          return Promise.resolve({
+            type: 'settings',
+            settings: { provider_binary_overrides: {} },
+          })
+        case 'probeProvider':
+          return Promise.resolve({
+            type: 'providerProbe',
+            probe: { installed: true, path: '/provider' },
+          })
+        case 'startIfAbsent':
+          return new Promise((resolve) => {
+            finishStart = resolve
+          })
+        default:
+          throw new Error(command.type)
+      }
+    },
+  } as unknown as WakuClient
+  await continuity.reconcile(client, catalog([running]), false, () => true)
+  await tick()
+  await continuity.reconcile(client, catalog([]), true, () => true)
+  await tick()
+  expect(calls).toContain('startIfAbsent')
+  expect(stopIncognitoRecovery(client, 'private')).toBe(true)
+  finishStart({ type: 'started' })
+  await tick()
+  expect(calls).not.toContain('resumeLostTurnPrompt')
+  continuity.disconnect()
 })

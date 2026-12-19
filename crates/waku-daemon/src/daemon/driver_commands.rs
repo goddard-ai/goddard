@@ -139,7 +139,9 @@ pub(super) fn handle_driver_command(
         | Command::ClaimManagedGoalTurn { .. }
         | Command::Start { .. }
         | Command::StartIfAbsent { .. }
+        | Command::CheckLostTurnRecovery
         | Command::SettleLostTurn { .. }
+        | Command::ResumeLostTurnPrompt { .. }
         | Command::GetSettings
         | Command::UpdateSettings { .. }
         | Command::SetDaemonExposure { .. }

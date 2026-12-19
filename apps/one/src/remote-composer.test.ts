@@ -228,3 +228,80 @@ test('remote composer waits for recovery and rechecks its fence after hydration'
   )
   await expect(loading.send(task, 'hello', [], false)).rejects.toThrow('remote task recovery')
 })
+
+test('remote Stop cancels an automatic recovery even before a runtime attaches', async () => {
+  const { createIncognitoContinuity } = await import('./incognito-continuity')
+  const privateTask = {
+    ...task,
+    incognito: true,
+    status: 'working',
+    provider_cursor: { provider: 'codex', threadId: 'thread' },
+    turns: [{ id: 'turn', status: 'running', provider_turn_started: true }],
+    messages: [{ id: 'message' }],
+  } as unknown as AgentSession
+  const catalog = {
+    type: 'taskState',
+    sessions: [privateTask],
+    projects: [{ id: 'project', path: '/remote' }],
+    defaultCwd: '',
+    projectlessRoot: null,
+  } as any
+  let finishProbe!: (value: unknown) => void
+  let refreshed = 0
+  const commands: string[] = []
+  const client = {
+    connected: true,
+    request(command: any) {
+      commands.push(command.type)
+      switch (command.type) {
+        case 'hydrateSession':
+          return Promise.resolve({ type: 'session', session: privateTask })
+        case 'saveTaskState':
+          return Promise.resolve({
+            type: 'taskStateSaved',
+            sessions: [privateTask],
+          })
+        case 'loadTaskState':
+          return Promise.resolve(catalog)
+        case 'checkLostTurnRecovery':
+          return new Promise((resolve) => {
+            finishProbe = resolve
+          })
+        case 'attachSession':
+          return Promise.resolve({ type: 'sessionRuntime', runtimeId: null })
+        case 'settleLostTurn':
+          return Promise.resolve({
+            type: 'session',
+            session: { ...privateTask, status: 'idle' },
+          })
+        default:
+          throw new Error(command.type)
+      }
+    },
+  } as unknown as WakuClient
+  const continuity = createIncognitoContinuity({ schedule: () => () => {} })
+  await continuity.reconcile(client, catalog, false, () => true)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  await continuity.reconcile(
+    client,
+    { ...catalog, sessions: [] },
+    true,
+    () => true,
+  )
+  const actions = remoteComposerActions(
+    client,
+    () => true,
+    async () => {},
+    () => {
+      refreshed++
+    },
+    async () => [],
+  )
+  await actions.stop(privateTask)
+  finishProbe({ type: 'ack' })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(refreshed).toBe(1)
+  expect(commands).not.toContain('startIfAbsent')
+  expect(commands).not.toContain('resumeLostTurnPrompt')
+  continuity.disconnect()
+})

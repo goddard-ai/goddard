@@ -140,7 +140,7 @@ export function createRemoteDaemons(
   let interactiveTail = Promise.resolve()
 
   function retire(entry: Entry): Promise<void> {
-    entry.continuity.invalidate()
+    entry.continuity.disconnect()
     const pending = entry.connecting
     const link = entry.link
     entry.generation++
@@ -241,6 +241,7 @@ export function createRemoteDaemons(
             if (!stopped && entries.get(id) === entry && entry.generation === generation && entry.link === link)
               void refresh(id, entry, generation)
           },
+          () => !stopped && entries.get(id) === entry && entry.generation === generation && entry.link === link,
         )
         if (
           stopped || entries.get(id) !== entry || entry.generation !== generation || entry.link !== link

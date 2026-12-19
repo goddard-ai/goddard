@@ -1,0 +1,1 @@
+- In the One desktop preview, temporary tasks can resume after a daemon restart while the app stays open.
