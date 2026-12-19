@@ -1,3 +1,4 @@
+import { activateGoalDraft } from './goal-draft'
 import {
   sameSessionRuntimeOptions,
   type AgentSession,
@@ -100,6 +101,10 @@ export async function dispatchGoal(
   { target, goal }: Pick<GoalEditor, 'target' | 'goal'>,
   operation: GoalOperation,
 ) {
+  if (target.draft) {
+    if (operation.kind !== 'set' || !operation.objective) throw new Error('Set a goal first.')
+    target = await activateGoalDraft(target, operation.objective)
+  }
   const { client, task, cwd } = target
   await withWorkspaceUse(task.id, async () => {
     const live = await loadTask(target)
@@ -132,10 +137,9 @@ export async function submitGoal(
   if (!current()) return true
   const entry = commands.find((command) => command.name === 'goal')
   if (entry?.scope === 'Project' || entry?.scope === 'User') return false
-  if (target.draft) throw new Error('Send a message before setting a goal in One.')
   if (target.task.provider !== 'codex' || entry?.scope !== 'Builtin')
     throw new Error('Goddard-managed goals are not available in One yet.')
-  const session = await loadTask(target)
+  const session = target.draft ? target.task : await loadTask(target)
   if (!current()) return true
   const goal = session.thread_goal ?? null
   if (goal?.managedId) throw new Error('Goddard-managed goals are not available in One yet.')

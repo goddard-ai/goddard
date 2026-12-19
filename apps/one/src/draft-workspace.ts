@@ -1,0 +1,38 @@
+import type { AgentSession, WakuClient } from '@waku/client'
+
+export async function createDraftWorktree(
+  client: WakuClient,
+  task: AgentSession,
+  projectPath: string,
+  assertConnection?: () => void,
+) {
+  if (task.workspace?.kind === 'newWorktree') {
+    const baseBranch = task.workspace.baseBranch ?? null
+    assertConnection?.()
+    const created = await client.request({
+      type: 'workspace',
+      operation: {
+        type: 'createWorktree',
+        project_path: projectPath,
+        name: null,
+        base_ref: baseBranch,
+        sync_default_branch: false,
+        sync_branches: [],
+      },
+    })
+    if (created.type !== 'workspace' || created.result.type !== 'worktreeCreated')
+      throw new Error('The daemon could not create the worktree.')
+    const worktree = created.result.worktree
+    task = {
+      ...task,
+      workspace: {
+        kind: 'worktree',
+        path: worktree.path,
+        name: worktree.name,
+        branch: null,
+        baseBranch,
+      },
+    }
+  }
+  return task
+}

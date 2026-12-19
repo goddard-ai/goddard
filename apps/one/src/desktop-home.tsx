@@ -1288,6 +1288,20 @@ export default function Home() {
     if (!cwd) return null
     return {
       client, task, cwd, notify, draft: task.id === draftTask?.id,
+      draftGoal: task.id === draftTask?.id ? {
+        current: () => selectedTaskRef.current === task && !preparedDrafts.current.has(task.id),
+        created: (saved) => {
+          if (connectedClientRef.current !== client) return
+          setTaskState((state) => state && !state.sessions.some((row) => row.id === saved.id)
+            ? { ...state, sessions: [...state.sessions, saved] }
+            : state)
+          setDraftTask((current) => current?.id === saved.id ? null : current)
+          refreshWorkspace.current?.()
+        },
+        retainWorkspace: (workspace) => {
+          setDraftTask((current) => current?.id === task.id ? { ...current, workspace } : current)
+        },
+      } : undefined,
       saveTier: async (next) => {
         const selected = selectedTaskRef.current
         if (!selected || !sameSessionRuntimeOptions(selected, task))
@@ -3493,6 +3507,9 @@ export default function Home() {
               >
                 <option value="local">Local</option>
                 <option value="newWorktree">New worktree</option>
+                {draftTask.workspace?.kind === 'worktree' && (
+                  <option value="worktree">{draftTask.workspace.name}</option>
+                )}
               </select>
             </label>
             {draftTask.workspace?.kind === 'newWorktree' &&

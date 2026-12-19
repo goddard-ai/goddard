@@ -1,3 +1,4 @@
+import { createDraftWorktree } from './draft-workspace'
 import { startTaskRuntime } from './start-task-runtime'
 import { withWorkspaceUse } from './workspace-use'
 import {
@@ -100,31 +101,9 @@ async function submitPrompt(
   const project = catalog.projects.find((item) => item.id === task.project_id)
   if (!project) throw new Error('The task project is unavailable.')
   if (task.workspace?.kind === 'newWorktree') {
-    const baseBranch = task.workspace.baseBranch ?? null
-    const created = await client.request({
-      type: 'workspace',
-      operation: {
-        type: 'createWorktree',
-        project_path: project.path,
-        name: null,
-        base_ref: baseBranch,
-        sync_default_branch: false,
-        sync_branches: [],
-      },
-    })
-    if (created.type !== 'workspace' || created.result.type !== 'worktreeCreated')
-      throw new Error('The daemon could not create the worktree.')
-    const worktree = created.result.worktree
-    task = {
-      ...task,
-      workspace: {
-        kind: 'worktree',
-        path: worktree.path,
-        name: worktree.name,
-        branch: null,
-        baseBranch,
-      },
-    }
+    task = await createDraftWorktree(client, task, project.path)
+    if (task.workspace?.kind !== 'worktree') throw new Error('The worktree is unavailable.')
+    const worktree = task.workspace
     let saved
     try {
       saved = await client.request({

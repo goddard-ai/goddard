@@ -114,7 +114,6 @@ export function Composer({
         replacement.text.trim() === '/goal' &&
         command.scope === 'Builtin' &&
         task.provider === 'codex' &&
-        !compact.draft &&
         !task.thread_goal?.managedId
       const fast =
         replacement.text.trim() === '/fast' && task.provider === 'codex' && fastCommand(command)

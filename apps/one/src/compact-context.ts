@@ -1,3 +1,4 @@
+import type { GoalDraftOwner } from './goal-draft'
 import {
   sameSessionRuntimeOptions,
   type AgentSession,
@@ -13,6 +14,7 @@ export type CompactTarget = {
   client: WakuClient
   cwd: string
   draft: boolean
+  draftGoal?: GoalDraftOwner
   current: () => boolean
   observe: (task: AgentSession) => Promise<void>
   saveTier?: (next: AgentSession) => Promise<void>

@@ -789,7 +789,7 @@ function stripInjectedPromptBlocks(text: string) {
 
 /** Mirror of the desktop's prompt-derived title fallback: first seven words,
  * ellipsized at 54 characters, applied only while the task is unnamed. */
-function setTitleFromPrompt(session: AgentSession, prompt: string) {
+export function setTitleFromPrompt(session: AgentSession, prompt: string) {
   if (session.messages.length > 0 || session.title !== 'New task' || session.auto_title) return
   let title = stripInjectedPromptBlocks(prompt).split(/\s+/u).filter(Boolean).slice(0, 7).join(' ')
   if (!title) return
