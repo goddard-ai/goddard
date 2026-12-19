@@ -1,3 +1,4 @@
+import { paletteKey } from './palette-navigation'
 import {
   compactContext,
   reservedCompact,
@@ -73,6 +74,7 @@ export function CommandPalette({
   onAddRemoteHost?: () => void
   onDaemonSettings?: () => void
 }) {
+  const [openedAt] = useState(() => performance.now())
   const input = useRef<HTMLInputElement>(null)
   const rows = useRef<Array<HTMLButtonElement | null>>([])
   const compactScope = compact
@@ -584,27 +586,27 @@ export function CommandPalette({
         className={styles.dialog}
         onClick={(event) => event.stopPropagation()}
         onKeyDown={(event) => {
-          if (event.key === 'Escape') {
-            event.preventDefault()
-            event.stopPropagation()
+          const action = paletteKey(
+            event,
+            event.nativeEvent.isComposing,
+            performance.now() - openedAt,
+            index,
+            results.length,
+          )
+          if (action === null) return
+          event.preventDefault()
+          event.stopPropagation()
+          if (action === 'dismiss') {
             if (mode !== 'main') {
               setMode('main')
               setQuery('')
               setSelected(0)
               setSelectedId(null)
             } else onClose()
-          } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-            event.preventDefault()
-            if (results.length) {
-              const next =
-                (index + (event.key === 'ArrowDown' ? 1 : results.length - 1)) % results.length
-              setSelected(next)
-              setSelectedId(results[next]?.id ?? null)
-            }
-          } else if (event.key === 'Enter') {
-            event.preventDefault()
-            results[index]?.run()
-          }
+          } else if (typeof action === 'number') {
+            setSelected(action)
+            setSelectedId(results[action]?.id ?? null)
+          } else if (action === 'confirm') results[index]?.run()
         }}
       >
         <Input
@@ -612,6 +614,8 @@ export function CommandPalette({
           autoFocus
           className={styles.input}
           aria-label={prompt}
+          aria-controls="command-results"
+          aria-activedescendant={highlighted ? 'command-result-' + index : undefined}
           placeholder={prompt + '…'}
           value={query}
           onValueChange={(value) => {
@@ -620,11 +624,18 @@ export function CommandPalette({
             setSelectedId(null)
           }}
         />
-        <div role="listbox" aria-label="Search results" className={styles.list}>
+        <div
+          id="command-results"
+          role="listbox"
+          aria-label="Search results"
+          className={styles.list}
+        >
           {results.map((entry, position) => (
             <button
               type="button"
               role="option"
+              id={'command-result-' + position}
+              tabIndex={-1}
               aria-selected={index === position}
               className={styles.row}
               key={entry.id}
