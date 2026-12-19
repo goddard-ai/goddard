@@ -1,4 +1,5 @@
 import type { WakuClient } from '@waku/client'
+import { TerminalCheckout, type CheckoutTarget } from './terminal-checkout'
 import { TerminalSession } from './terminal-session'
 import { TerminalTitleParser, type TerminalTitleEvent } from './terminal-title'
 
@@ -28,6 +29,9 @@ export class TerminalBridge {
   private readonly session: TerminalSession
   private operations = Promise.resolve()
   private output = Promise.resolve()
+  private readonly checkout: TerminalCheckout
+  private inputRevision = 0
+  private exited = false
   private ready = false
   private disposed = false
 
@@ -50,10 +54,14 @@ export class TerminalBridge {
     },
     resume = false,
   ) {
+    this.checkout = new TerminalCheckout(client, cwd)
     const titles = new TerminalTitleParser((event) => {
       if (this.disposed) return
       if (event.type === 'title') this.events.title(event.title)
-      else this.events.shellEvent?.(event)
+      else {
+        this.checkout.observe(event)
+        this.events.shellEvent?.(event)
+      }
     })
     this.session = new TerminalSession(
       client,
@@ -72,12 +80,15 @@ export class TerminalBridge {
             .catch((cause) => this.fail(cause))
         },
         exit: () => {
+          this.exited = true
+          this.checkout.invalidate()
           if (!this.disposed) this.events.exit()
         },
         error: (message) => {
           if (!this.disposed) this.events.error(message)
         },
         reset: () => {
+          this.checkout.invalidate()
           titles.reset()
           const reset = this.output.then(() => (this.disposed ? undefined : this.events.reset?.()))
           // Reattach must see the failure, but buffered output still needs a usable queue.
@@ -87,6 +98,33 @@ export class TerminalBridge {
       },
       resume,
     )
+  }
+
+  navigate(target: CheckoutTarget, mode: () => Promise<unknown>) {
+    if (this.disposed || !this.ready || this.exited) return
+    const report = (cause: unknown) => {
+      if (!this.disposed)
+        this.events.error(
+          'Could not switch terminal checkout: ' +
+            (cause instanceof Error ? cause.message : String(cause)),
+        )
+    }
+    // A slow Git lookup must not hold up PTY keystrokes or resize events.
+    const inputRevision = this.inputRevision
+    void this.checkout
+      .prepare(
+        target,
+        async () => {
+          await this.output
+          if (this.disposed || this.exited) return null
+          const value = await mode()
+          if (inputRevision !== this.inputRevision)
+            throw new Error('terminal input changed; try again')
+          return value
+        },
+        (data) => this.session.write(encodeUtf8(data)),
+      )
+      .then((apply) => this.enqueue(() => apply().catch(report)), report)
   }
 
   receive(value: unknown): void {
@@ -134,6 +172,7 @@ export class TerminalBridge {
       this.events.started?.()
       this.enqueue(() => this.session.open(message.cols as number, message.rows as number))
     } else if (this.ready && message.type === 'input' && typeof message.data === 'string') {
+      this.inputRevision++
       const data = encodeUtf8(message.data)
       this.enqueue(() => this.session.write(data))
     } else if (this.ready && message.type === 'resize' && this.validSize(message)) {
@@ -143,12 +182,14 @@ export class TerminalBridge {
 
   async close(): Promise<void> {
     if (this.disposed) return
+    this.checkout.invalidate()
     this.disposed = true
     await this.session.close()
   }
 
   detach(): void {
     if (this.disposed) return
+    this.checkout.invalidate()
     this.disposed = true
     this.session.detach()
   }

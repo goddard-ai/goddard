@@ -4,6 +4,7 @@ import { parseSessionMessageSearch, resolveNamedSearchProject } from '@waku/clie
 import { Input } from 'one/ui'
 import { useEffect, useMemo, useState } from 'react'
 import { sidebarTaskTimestamp, sidebarTaskVisible } from './sidebar-tasks'
+import { checkoutCommands, type TerminalActions } from './terminal-checkout'
 import styles from './command-palette.style'
 
 type Entry = {
@@ -25,7 +26,7 @@ export function CommandPalette({
   sidebarTaskIds,
   client,
   focusedProject,
-  onCopyScrollback,
+  terminalActions,
   onClose,
   onSelectTask,
   onFocusProject,
@@ -37,7 +38,7 @@ export function CommandPalette({
   sidebarTaskIds: ReadonlySet<string>
   client: WakuClient | null
   focusedProject: string | null
-  onCopyScrollback?: () => void
+  terminalActions?: TerminalActions
   onClose: () => void
   onSelectTask: (id: string, messageId?: string) => void
   onFocusProject: (id: string | null) => void
@@ -168,7 +169,7 @@ export function CommandPalette({
         onClose()
         onNewTask()
       })
-      if (onCopyScrollback)
+      if (terminalActions) {
         add(
           'terminal-scrollback',
           'Terminal: Copy scrollback',
@@ -176,10 +177,23 @@ export function CommandPalette({
           0,
           () => {
             onClose()
-            onCopyScrollback()
+            terminalActions.copyScrollback()
           },
           'terminal copy scrollback history output clipboard text',
         )
+        for (const [target, label, keywords] of checkoutCommands)
+          add(
+            'terminal-' + target,
+            label,
+            undefined,
+            0,
+            () => {
+              onClose()
+              terminalActions.navigate(target)
+            },
+            keywords,
+          )
+      }
       add('focus-project', 'Focus project…', undefined, 0, () => {
         setMode('focus')
         setQuery('')
@@ -273,7 +287,7 @@ export function CommandPalette({
     normalizedNeedle,
     parsed,
     focusedProject,
-    onCopyScrollback,
+    terminalActions,
     onClose,
     onSelectTask,
     onFocusProject,

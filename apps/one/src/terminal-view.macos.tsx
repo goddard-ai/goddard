@@ -5,6 +5,7 @@ import { Bundle, FileManager, ProcessInfo } from 'one/macos/Foundation'
 import { NSApplication, type NSResponder } from 'one/macos/AppKit'
 import { WKWebView, WKWebViewConfiguration } from 'one/macos/WebKit'
 import { useEffect, useRef, useState } from 'react'
+import type { TerminalActions } from './terminal-checkout'
 import { TerminalBridge } from './terminal-bridge'
 import { readMacDesktopPreferences } from './composer-preferences.macos'
 import { terminalHtmlWithFont } from './terminal-font'
@@ -20,7 +21,7 @@ export function TerminalView({
   docked,
   running,
   escapeDeadline,
-  scrollbackActions,
+  terminalActions,
   focusRequest,
   onTitle,
   onShellEvent,
@@ -39,7 +40,7 @@ export function TerminalView({
   docked: boolean
   running: boolean
   escapeDeadline: number
-  scrollbackActions: Map<string, () => void>
+  terminalActions: Map<string, TerminalActions>
   focusRequest: number
   onTitle: (title: string) => void
   onShellEvent: (event: Exclude<TerminalTitleEvent, { type: 'title' }>) => void
@@ -52,6 +53,7 @@ export function TerminalView({
 }) {
   const [view, setView] = useState<WKWebView | null>(null)
   const [rendererReady, setRendererReady] = useState(false)
+  const currentBridge = useRef<TerminalBridge | null>(null)
   const started = useRef(false)
   const latestClient = useRef(client)
   latestClient.current = client
@@ -78,19 +80,25 @@ export function TerminalView({
 
   useEffect(() => {
     if (!view || !rendererReady || !active) return
-    scrollbackActions.set(id, () => {
-      void view
-        .evaluateJavaScript('window.terminalScrollback()')
-        .then(async (text) => {
-          if (typeof text !== 'string' || !(await One.Clipboard.setString(text)))
-            throw new Error('Could not copy terminal scrollback.')
-        })
-        .catch((error) => callbacks.current.onError(String(error)))
+    terminalActions.set(id, {
+      navigate: (target) =>
+        currentBridge.current?.navigate(target, () =>
+          view.evaluateJavaScript('window.terminalMode()'),
+        ),
+      copyScrollback: () => {
+        void view
+          .evaluateJavaScript('window.terminalScrollback()')
+          .then(async (text) => {
+            if (typeof text !== 'string' || !(await One.Clipboard.setString(text)))
+              throw new Error('Could not copy terminal scrollback.')
+          })
+          .catch((error) => callbacks.current.onError(String(error)))
+      },
     })
     return () => {
-      scrollbackActions.delete(id)
+      terminalActions.delete(id)
     }
-  }, [view, rendererReady, active, id, scrollbackActions])
+  }, [view, rendererReady, active, id, terminalActions])
 
   useEffect(() => {
     if (!view || !rendererReady) return
@@ -164,6 +172,7 @@ export function TerminalView({
         },
         started.current,
       )
+      currentBridge.current = bridge
       const preferences = readMacDesktopPreferences()
       await controller.addName(
         {
@@ -224,6 +233,7 @@ export function TerminalView({
         )
     })
     return () => {
+      currentBridge.current = null
       disposed = true
       if (controller) void controller.removeScriptMessageHandlerForName('terminal').catch(() => {})
       if (bridge && latestClient.current !== client) {

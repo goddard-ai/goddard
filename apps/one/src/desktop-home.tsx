@@ -72,6 +72,7 @@ import { createTaskNotifications } from './task-notifications.macos'
 import { createAttentionNavigation } from './attention-navigation'
 import { ModelOptions } from './model-options'
 import { TranscriptView } from './transcript-view'
+import type { TerminalActions } from './terminal-checkout'
 import { TerminalView } from './terminal-view.macos'
 import { reconcileTerminalOwnership, type DetachedTerminalReason } from './terminal-ownership'
 import { createTerminalCloseQueue } from './terminal-close-queue'
@@ -519,7 +520,7 @@ export default function Home() {
   }
   const [projectlessPending, setProjectlessPending] = useState(false)
   const [projectPickerOpen, setProjectPickerOpen] = useState(false)
-  const scrollbackActions = useRef(new Map<string, () => void>())
+  const terminalActions = useRef(new Map<string, TerminalActions>())
   const [paletteTerminalId, setPaletteTerminalId] = useState<string | null>(null)
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false)
   const [transcriptFindOpen, setTranscriptFindOpen] = useState(false)
@@ -3405,7 +3406,7 @@ export default function Home() {
               escapeDeadline={
                 terminalEscapeArm?.id === terminal.id ? terminalEscapeArm.deadline : 0
               }
-              scrollbackActions={scrollbackActions.current}
+              terminalActions={terminalActions.current}
               focusRequest={terminalFocusRequest}
               onFocusChange={(focused) =>
                 setFocusedTerminalId((current) =>
@@ -3612,8 +3613,8 @@ export default function Home() {
       )}
       {commandPaletteOpen && (
         <CommandPalette
-          onCopyScrollback={
-            paletteTerminalId ? scrollbackActions.current.get(paletteTerminalId) : undefined
+          terminalActions={
+            paletteTerminalId ? terminalActions.current.get(paletteTerminalId) : undefined
           }
           tasks={taskState?.sessions ?? []}
           projects={allOrdinaryProjects}

@@ -176,3 +176,45 @@ test('a failed renderer reset preserves all output buffered during reconnect', a
   expect(errors).toEqual(['renderer reset failed'])
   await bridge.close().catch(() => {})
 })
+
+test('a slow checkout lookup allows typing and never cancels the new input', async () => {
+  const writes: string[] = []
+  const errors: string[] = []
+  let resolveMetadata!: (value: unknown) => void
+  const client = {
+    subscribe: () => () => {},
+    request: async ({ operation }: { operation?: { type: string } }) => {
+      if (!operation) return { type: 'ack' }
+      if (operation.type === 'inspectBranchMetadata')
+        return new Promise((resolve) => {
+          resolveMetadata = resolve
+        })
+      return {
+        type: 'workspace',
+        result: { type: 'repoWorktrees', entries: [{ isMain: true, path: '/main' }] },
+      }
+    },
+    notify: async ({ data }: { data: string }) => {
+      writes.push(atob(data))
+    },
+  } as unknown as WakuClient
+  const bridge = new TerminalBridge(client, 'terminal', 'task', '/work', {
+    write: async () => {},
+    title() {},
+    exit() {},
+    error: (message) => errors.push(message),
+  })
+  bridge.receive({ type: 'ready', cols: 80, rows: 24 })
+  bridge.navigate('primary', async () => 'plain')
+  bridge.receive({ type: 'input', data: 'pwd' })
+  await Bun.sleep(0)
+  expect(writes).toEqual(['pwd'])
+  resolveMetadata({
+    type: 'workspace',
+    result: { type: 'branchMetadata', snapshot: { repository: '/work' } },
+  })
+  await Bun.sleep(0)
+  expect(errors[0]).toContain('input changed')
+  expect(writes).toEqual(['pwd'])
+  await bridge.close()
+})

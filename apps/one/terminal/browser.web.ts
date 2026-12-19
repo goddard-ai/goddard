@@ -15,6 +15,7 @@ import {
 declare global {
   interface Window {
     webkit: { messageHandlers: { terminal: { postMessage(value: unknown): void } } }
+    terminalMode?: () => string
     terminalScrollback?: () => string
     terminalWrite?: (base64: string) => void
     terminalFocus?: () => void
@@ -209,6 +210,8 @@ void (async () => {
       terminal.write(terminalPaletteSequence(palette))
     }
     await terminal.init()
+    window.terminalMode = () =>
+      core.usingAltScreen() ? 'alternate' : core.bracketedPaste() ? 'bracketed' : 'plain'
     window.terminalScrollback = () => terminalScrollback(core)
     clearScrollback = () => {
       const sequence = clearScrollbackSequence(core)
