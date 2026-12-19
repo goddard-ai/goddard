@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { AgentSession, AgentTurn, WakuClient } from '@waku/client'
-import { forkableTurns, forkResponse } from './response-fork'
+import { findRecordedFork, forkableTurns, forkResponse } from './response-fork'
 
 test('only settled supported provider turns with a matching cursor can be forked', () => {
   const task = {
@@ -88,6 +88,13 @@ test('fork requests the daemon operation and rejects an invalid result', async (
     undefined,
     { timeoutMs: null },
   ])
+  const identified = { ...checked, responseForkReceiptsAvailable: true } as WakuClient
+  calls.length = 0
+  await forkResponse(identified, 'source', target, () => true, '/repo', () => 'operation-id')
+  expect((calls[1] as unknown[])[0]).toMatchObject({
+    type: 'forkSessionFromResponseChecked',
+    operationId: 'operation-id',
+  })
 })
 
 test('leaving the task while its history loads prevents a fork request', async () => {
@@ -139,4 +146,22 @@ test('a reconnect during preflight prevents sending to the replacement connectio
   await expect(pending).rejects.toThrow('changed')
   expect(commands).toEqual(['hydrateSession'])
   expect(unsubscribed).toBe(true)
+})
+
+test('fork lookup uses the daemon match and treats absence as inconclusive', async () => {
+  let found: string | null = null
+  const calls: string[] = []
+  const client = {
+    responseForkReceiptsAvailable: true,
+    request: async (command: { type: string }) => {
+      calls.push(command.type)
+      return { type: 'responseForkFound', session: found ? { id: found } : null }
+    },
+  } as unknown as WakuClient
+  expect(await findRecordedFork(client, 'source', 'operation')).toBeNull()
+  found = 'child'
+  expect((await findRecordedFork(client, 'source', 'operation'))?.id).toBe('child')
+  found = 'source'
+  await expect(findRecordedFork(client, 'source', 'operation')).rejects.toThrow('identity is invalid')
+  expect(calls).toEqual(['findResponseFork', 'findResponseFork', 'findResponseFork'])
 })

@@ -699,6 +699,14 @@ pub enum Command {
         workspace: crate::model::SessionWorkspace,
         #[ts(type = "string")]
         cwd: PathBuf,
+        /// Optional client operation identity for later reconciliation.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        operation_id: Option<Uuid>,
+    },
+    /// Find a recorded response fork for a source task and operation ID.
+    FindResponseFork {
+        operation_id: Uuid,
     },
     /// Restore a task and its provider conversation to immediately before a
     /// prior user message. The client can then submit the edited replacement
@@ -1430,6 +1438,9 @@ pub enum ServerMessage {
         /// Supports response forks guarded by the reviewed task history.
         #[serde(default)]
         checked_response_fork_available: bool,
+        /// Supports recording and looking up response fork operation identities.
+        #[serde(default)]
+        response_fork_receipts_available: bool,
     },
     Rejected {
         message: String,
@@ -2024,6 +2035,9 @@ pub enum ResponsePayload {
     SessionForked {
         session: AgentSession,
         checkpoint_warning: Option<String>,
+    },
+    ResponseForkFound {
+        session: Option<AgentSession>,
     },
     SessionRewound {
         session: AgentSession,
@@ -2656,6 +2670,7 @@ mod checked_rewind_compat_tests {
             ServerMessage::Hello {
                 checked_rewind_available: false,
                 checked_response_fork_available: false,
+                response_fork_receipts_available: false,
                 ..
             }
         ));

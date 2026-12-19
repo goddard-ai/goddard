@@ -166,6 +166,7 @@ export class WakuClient {
   private supportsTranscriptWindows = false;
   private supportsCheckedRewind = false;
   private supportsCheckedResponseFork = false;
+  private supportsResponseForkReceipts = false;
   private supportsTaskViews = false;
   private landingListeners = new Set<(queueId: string, revision: number) => void>();
   private daemonCommit: string | null = null;
@@ -209,6 +210,7 @@ export class WakuClient {
   get transcriptWindowsAvailable(): boolean { return this.supportsTranscriptWindows; }
   get checkedRewindAvailable(): boolean { return this.supportsCheckedRewind; }
   get checkedResponseForkAvailable(): boolean { return this.supportsCheckedResponseFork; }
+  get responseForkReceiptsAvailable(): boolean { return this.supportsResponseForkReceipts; }
 
   get taskViewsAvailable(): boolean { return this.supportsTaskViews; }
 
@@ -254,6 +256,7 @@ export class WakuClient {
     this.supportsTranscriptWindows = false;
     this.supportsCheckedRewind = false;
     this.supportsCheckedResponseFork = false;
+    this.supportsResponseForkReceipts = false;
     this.supportsTaskViews = false;
     const generation = ++this.connectionGeneration;
     let socket: WebSocketLike;
@@ -333,6 +336,7 @@ export class WakuClient {
             this.supportsTranscriptWindows = message.transcriptWindowsAvailable ?? false;
             this.supportsCheckedRewind = message.checkedRewindAvailable ?? false;
             this.supportsCheckedResponseFork = message.checkedResponseForkAvailable ?? false;
+            this.supportsResponseForkReceipts = message.responseForkReceiptsAvailable ?? false;
             this.supportsTaskViews = message.taskViewsAvailable ?? false;
             this.daemonCommit = message.daemonCommit;
             handshakeSettled = true;

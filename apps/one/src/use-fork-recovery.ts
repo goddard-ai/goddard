@@ -45,11 +45,15 @@ export function useForkRecovery(scope: string | null, taskId: string | null, pri
       previous?.key === key ? { key, marker: null, error: false } : previous,
     )
   }
+  function matches(marker: string) {
+    return !!journal && journal.read() === marker
+  }
   return {
     ready: !!resolved && !state?.error,
     pending: resolved ? (state?.marker ?? null) : null,
     error: !!resolved && !!state?.error,
     begin,
     clear,
+    matches,
   }
 }

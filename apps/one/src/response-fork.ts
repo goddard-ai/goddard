@@ -48,6 +48,23 @@ export function forkableTurns(
   return result
 }
 
+/** A missing record is inconclusive: the original provider operation may still run. */
+export async function findRecordedFork(client: WakuClient, sourceId: string, operationId: string) {
+  if (!client.responseForkReceiptsAvailable)
+    throw new Error('This daemon cannot look up fork recovery.')
+  const result = await client.request({ type: 'findResponseFork', operationId }, sourceId)
+  if (result.type !== 'responseForkFound') throw new Error('Could not check the fork.')
+  if (!result.session) return null
+  if (!result.session.id || result.session.id === sourceId)
+    throw new Error('The fork identity is invalid.')
+  return result.session
+}
+
+export function foundForkNotice(task: AgentSession) {
+  const title = task.title && task.title !== 'New task' ? task.title : task.auto_title || 'New task'
+  return `Found fork: ${title.slice(0, 160)} (${task.id.slice(0, 8)}). Open it from the task list.`
+}
+
 /** The daemon owns the provider fork, checkpoint copy and task persistence. */
 export async function forkResponse(
   client: WakuClient,
@@ -55,7 +72,7 @@ export async function forkResponse(
   target: { turnId: string; turnCount: number; historyGeneration: number },
   current: () => boolean = () => true,
   reviewedCwd?: string,
-  beforeDispatch: () => void = () => {},
+  beforeDispatch: () => string | void = () => {},
 ) {
   let connectionChanged = false
   const unsubscribe = client.subscribeConnectionState((state) => {
@@ -93,9 +110,15 @@ export async function forkResponse(
           cwd: reviewedCwd!,
         }
       : { type: 'forkSessionFromResponse' as const, turnCount: target.turnCount }
-    beforeDispatch()
+    const operationId = beforeDispatch()
+    const identified =
+      client.responseForkReceiptsAvailable &&
+      command.type === 'forkSessionFromResponseChecked' &&
+      operationId
+        ? { ...command, operationId }
+        : command
     const response = await client.request(
-      command,
+      identified,
       taskId,
       undefined,
       { timeoutMs: null },

@@ -1991,6 +1991,9 @@ impl Backend for WakuBackend {
                             // A daemon restart leaves catalog rows cold.
                             // Recover the durable queue before replacing detail.
                             self.task_store.hydrate(existing)?;
+                            session
+                                .response_fork_origin
+                                .clone_from(&existing.response_fork_origin);
                             preserve_daemon_checkpoints(existing, &mut session);
                             preserve_daemon_queued_messages(existing, &mut session);
                             honor_details_pruned(existing, &mut session);
@@ -2006,6 +2009,7 @@ impl Backend for WakuBackend {
                         // Re-registering an incognito task after a restart must
                         // preserve the client's metadata high-water as well as
                         // its transcript. A counter outside SQLite's range is invalid.
+                        session.response_fork_origin = None;
                         if session.metadata_revision >= i64::MAX as u64 {
                             bail!("invalid task metadata revision");
                         }
@@ -2660,6 +2664,7 @@ impl Backend for WakuBackend {
                 project_id,
                 workspace,
                 cwd,
+                operation_id,
             } => {
                 let expected = super::response_ops::ForkExpectation {
                     turn_id,
@@ -2671,6 +2676,7 @@ impl Backend for WakuBackend {
                     project_id,
                     workspace,
                     cwd,
+                    operation_id,
                 };
                 let (session, checkpoint_warning) =
                     self.fork_session_from_response(session_id, turn_count, Some(expected))?;
@@ -2678,6 +2684,18 @@ impl Backend for WakuBackend {
                     session,
                     checkpoint_warning,
                 })
+            }
+            Command::FindResponseFork { operation_id } => {
+                let found = self.find_response_fork(session_id, operation_id)?;
+                let session = found.and_then(|id| {
+                    self.task_state
+                        .lock()
+                        .sessions
+                        .iter()
+                        .find(|task| task.id == id)
+                        .map(AgentSession::list_projection)
+                });
+                Ok(ResponsePayload::ResponseForkFound { session })
             }
             Command::RewindSessionToMessage { turn_count } => {
                 let (session, cleanup_warning) = self.rewind_session_to_message(

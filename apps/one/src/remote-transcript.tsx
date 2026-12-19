@@ -399,6 +399,13 @@ export function RemoteTranscript({
             forkRecoveryPending={!!forkRecovery.pending}
             forkRecoveryError={forkRecovery.error}
             forkRecoveryBusy={!!forkState.pending[forkKey]}
+            forkRecoveryChecking={!!forkState.checking[forkKey]}
+            onCheckForkRecovery={client?.responseForkReceiptsAvailable && forkRecovery.pending
+              ? () => {
+                  setForkRecoveryMessage(null)
+                  void forks.check(hostId, identity, sessionId, forkRecovery.pending!, forkRecovery)
+                }
+              : undefined}
             onClearForkRecovery={() => {
               try {
                 if (forkRecovery.pending) forkRecovery.clear(forkRecovery.pending)

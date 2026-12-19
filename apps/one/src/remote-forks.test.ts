@@ -41,17 +41,26 @@ async function fixture(checked = false, loseReply = false) {
   let loads = 0
   let forks = 0
   const commands: unknown[] = []
-  const child = { ...source, id: 'child' }
+  const child = {
+    ...source,
+    id: 'child',
+    response_fork_origin: { source_task_id: 'source', operation_id: 'operation' },
+  }
   const remotes = createRemoteDaemons(async () => ({
     client: {
+      connected: true,
       checkedResponseForkAvailable: checked,
+      responseForkReceiptsAvailable: true,
       subscribeConnectionState(listener: (state: string) => void) {
         listener('connected')
         return () => {}
       },
-      async request(command: { type: string }) {
+      async request(command: { type: string; sessionId?: string }) {
         commands.push(command)
-        if (command.type === 'hydrateSession') return { type: 'session', session: source }
+        if (command.type === 'hydrateSession')
+          return { type: 'session', session: command.sessionId === 'child' ? child : source }
+        if (command.type === 'findResponseFork')
+          return { type: 'responseForkFound', session: child }
         if (
           command.type === 'forkSessionFromResponse' ||
           command.type === 'forkSessionFromResponseChecked'
@@ -103,12 +112,27 @@ async function fixture(checked = false, loseReply = false) {
   }
 }
 
+test('remote fork recovery identifies a matching task without clearing the marker', async () => {
+  const f = await fixture()
+  const recovery = { matches: (marker: string) => marker === 'operation' }
+  await f.catalogs.forks.check('host', f.target.identity, 'source', 'operation', recovery)
+  const notice = f.catalogs.forks.state.notices[f.catalogs.forks.key(f.target.identity, 'source')]
+  expect(notice).toContain('Found fork:')
+  expect(notice).toContain('child')
+  expect(f.catalogs.selection.state.sessionId).toBe('source')
+  f.release()
+  await f.stop()
+})
+
 test('remote fork retains recovery when the daemon reply is lost', async () => {
   const f = await fixture(true, true)
   const recovery = createForkRecovery('remote-test', 'source', false)
   await f.fork(recovery)
   const pending = recovery.read()
   expect(pending).not.toBeNull()
+  expect(f.commands).toContainEqual(
+    expect.objectContaining({ type: 'forkSessionFromResponseChecked', operationId: pending }),
+  )
   expect(() => recovery.begin()).toThrow('previous fork')
   expect(f.catalogs.forks.state.notices[f.catalogs.forks.key(f.target.identity, 'source')])
     .toContain('Could not confirm')

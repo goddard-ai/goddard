@@ -2211,6 +2211,34 @@ impl StateStore {
         })
     }
 
+    /// Find a persisted response fork by its daemon-owned operation identity.
+    /// Absence does not establish that a provider fork has stopped.
+    pub fn find_response_fork(&self, source: Uuid, operation: Uuid) -> io::Result<Option<Uuid>> {
+        let connection = self.open()?;
+        let mut statement = connection
+            .prepare(
+                "SELECT session_id FROM session_details
+                 WHERE json_extract(data, '$.response_fork_origin.source_task_id') = ?1
+                   AND json_extract(data, '$.response_fork_origin.operation_id') = ?2
+                 LIMIT 2",
+            )
+            .map_err(to_io_error)?;
+        let mut rows = statement
+            .query(params![source.to_string(), operation.to_string()])
+            .map_err(to_io_error)?;
+        let Some(row) = rows.next().map_err(to_io_error)? else {
+            return Ok(None);
+        };
+        let id: String = row.get(0).map_err(to_io_error)?;
+        let id = Uuid::parse_str(&id).map_err(io::Error::other)?;
+        if rows.next().map_err(to_io_error)?.is_some() {
+            return Err(io::Error::other(
+                "multiple tasks have this response fork identity",
+            ));
+        }
+        Ok(Some(id))
+    }
+
     /// One bounded read of the flattened transcript index. `None` means the
     /// session has no head row — it predates the index and needs a one-time
     /// [`StateStore::convert_transcript`] before bounded reads work.
@@ -3444,6 +3472,7 @@ fn session_skeleton(row: SessionColumns) -> Option<AgentSession> {
         planning.and_then(|planning| serde_json::from_str::<SessionPlanning>(&planning).ok());
     let mut session = AgentSession {
         id: Uuid::parse_str(&id).ok()?,
+        response_fork_origin: None,
         metadata_revision: u64::try_from(metadata_revision).ok()?,
         history_generation: u64::try_from(history_generation).ok()?,
         title,
@@ -3555,6 +3584,7 @@ pub fn apply_session_detail(session: &mut AgentSession, stored: AgentSession) {
     session.transcript_blocks = stored.transcript_blocks;
     session.turns = stored.turns;
     session.queued_messages = stored.queued_messages;
+    session.response_fork_origin = stored.response_fork_origin;
     session.workspace = stored.workspace;
     session.side_chat_of = stored.side_chat_of;
     session.provider_cursor = stored.provider_cursor;

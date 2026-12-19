@@ -2,7 +2,7 @@ import { proxy, readonly } from 'onyxia/valtio'
 import type { createRemoteDaemons } from './remote-daemons'
 import type { createRemoteTaskSelection } from './remote-task-selection'
 import type { createRemoteFollowUps } from './remote-follow-ups'
-import { forkResponse } from './response-fork'
+import { findRecordedFork, forkResponse, foundForkNotice } from './response-fork'
 import type { ForkRecoveryActions } from './fork-recovery'
 
 export function createRemoteForks(
@@ -12,6 +12,7 @@ export function createRemoteForks(
 ) {
   const state = proxy({
     pending: {} as Record<string, boolean>,
+    checking: {} as Record<string, boolean>,
     notices: {} as Record<string, string>,
   })
   const owners = new WeakMap<object, number>()
@@ -25,6 +26,47 @@ export function createRemoteForks(
     key,
     clearNotice(identity: object, taskId: string) {
       delete state.notices[key(identity, taskId)]
+    },
+    async check(
+      hostId: string,
+      identity: object,
+      taskId: string,
+      marker: string,
+      recovery: { matches(marker: string): boolean },
+    ) {
+      const client = remotes.clientFor(hostId)
+      const source = key(identity, taskId)
+      if (!client?.connected || state.pending[source] || state.checking[source] ||
+          remotes.identityFor(hostId) !== identity) return
+      const visit = selection.captureVisit(hostId, taskId, client)
+      let disconnected = false
+      const unsubscribe = client.subscribeConnectionState((next) => {
+        if (next !== 'connected') disconnected = true
+      })
+      const current = () => {
+        try {
+          return !disconnected && client.connected && visit() &&
+            remotes.identityFor(hostId) === identity && remotes.clientFor(hostId) === client &&
+            recovery.matches(marker)
+        } catch {
+          return false
+        }
+      }
+      if (!current()) { unsubscribe(); return }
+      state.checking[source] = true
+      try {
+        const found = await findRecordedFork(client, taskId, marker)
+        if (!current()) return
+        state.notices[source] = found
+          ? foundForkNotice(found)
+          : 'No matching fork was found yet; it may still be running.'
+        if (found) void remotes.connect(hostId).catch(() => {})
+      } catch (error) {
+        if (current()) state.notices[source] = error instanceof Error ? error.message : 'Could not check the fork.'
+      } finally {
+        unsubscribe()
+        delete state.checking[source]
+      }
     },
     async fork(
       hostId: string,
@@ -78,7 +120,7 @@ export function createRemoteForks(
           target,
           current,
           cwd,
-          () => { receipt = recovery.begin() },
+          () => (receipt = recovery.begin()),
         )
         confirmed = true
         if (receipt) recovery.clear(receipt)

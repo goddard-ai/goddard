@@ -333,6 +333,7 @@ export type { ResourceOperation } from "./ResourceOperation";
 export type { ResourcePolicy } from "./ResourcePolicy";
 export type { ResourceSet } from "./ResourceSet";
 export type { ResourceStatus } from "./ResourceStatus";
+export type { ResponseForkOrigin } from "./ResponseForkOrigin";
 export type { ResponseOutcome } from "./ResponseOutcome";
 export type { ResponsePayload } from "./ResponsePayload";
 export type { ResultDisposition } from "./ResultDisposition";

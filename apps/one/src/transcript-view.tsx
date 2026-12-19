@@ -115,7 +115,9 @@ export function TranscriptView({
   forkRecoveryPending,
   forkRecoveryError,
   forkRecoveryBusy,
+  forkRecoveryChecking,
   onClearForkRecovery,
+  onCheckForkRecovery,
   onFork,
   rewindEdit,
   onBeginRewind,
@@ -158,7 +160,9 @@ export function TranscriptView({
   forkRecoveryPending?: boolean
   forkRecoveryError?: boolean
   forkRecoveryBusy?: boolean
+  forkRecoveryChecking?: boolean
   onClearForkRecovery?: () => void
+  onCheckForkRecovery?: () => void
   onFork?: (turnCount: number, turnId: string, historyGeneration: number) => void
   rewindEdit?: { target: RewindTarget; text: string; busy: boolean; error: string | null }
   onBeginRewind: (target: RewindTarget) => void
@@ -759,10 +763,20 @@ export function TranscriptView({
       {forkRecoveryPending && (
         <div className="transcript-status" role="alert">
           The fork may have completed or may still be running. Check the task list before trying again.
+          {onCheckForkRecovery && (
+            <button
+              type="button"
+              className="retry-button"
+              disabled={forkRecoveryBusy || forkRecoveryChecking}
+              onClick={onCheckForkRecovery}
+            >
+              {forkRecoveryChecking ? 'Checking…' : 'Check for fork'}
+            </button>
+          )}
           <button
             type="button"
             className="retry-button"
-            disabled={forkRecoveryBusy}
+            disabled={forkRecoveryBusy || forkRecoveryChecking}
             onClick={onClearForkRecovery}
           >
             I checked the task list

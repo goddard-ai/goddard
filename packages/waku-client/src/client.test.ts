@@ -89,18 +89,20 @@ describe("WakuClient", () => {
     const { client, sockets } = fixture();
     const first = client.connect();
     sockets[0]!.open();
-    sockets[0]!.receive({ type: "hello", protocolVersion: PROTOCOL_VERSION, daemonVersion: "test", transcriptWindowsAvailable: true, taskViewsAvailable: true, checkedRewindAvailable: true, checkedResponseForkAvailable: true });
+    sockets[0]!.receive({ type: "hello", protocolVersion: PROTOCOL_VERSION, daemonVersion: "test", transcriptWindowsAvailable: true, taskViewsAvailable: true, checkedRewindAvailable: true, checkedResponseForkAvailable: true, responseForkReceiptsAvailable: true });
     await first;
     expect(client.transcriptWindowsAvailable).toBe(true);
     expect(client.taskViewsAvailable).toBe(true);
     expect(client.checkedRewindAvailable).toBe(true);
     expect(client.checkedResponseForkAvailable).toBe(true);
+    expect(client.responseForkReceiptsAvailable).toBe(true);
     sockets[0]!.emitClose();
     const second = client.connect();
     expect(client.transcriptWindowsAvailable).toBe(false);
     expect(client.taskViewsAvailable).toBe(false);
     expect(client.checkedRewindAvailable).toBe(false);
     expect(client.checkedResponseForkAvailable).toBe(false);
+    expect(client.responseForkReceiptsAvailable).toBe(false);
     sockets[1]!.open();
     sockets[1]!.receive({ type: "hello", protocolVersion: PROTOCOL_VERSION, daemonVersion: "older" });
     await second;
@@ -108,6 +110,7 @@ describe("WakuClient", () => {
     expect(client.taskViewsAvailable).toBe(false);
     expect(client.checkedRewindAvailable).toBe(false);
     expect(client.checkedResponseForkAvailable).toBe(false);
+    expect(client.responseForkReceiptsAvailable).toBe(false);
     client.disconnect();
   });
 

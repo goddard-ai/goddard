@@ -47,6 +47,7 @@ fn startup_catalog_load_does_not_request_selected_transcript() {
                     landing_receipts_available: false,
                     checked_rewind_available: false,
                     checked_response_fork_available: false,
+                    response_fork_receipts_available: false,
                 },
                 ClientMessage::Request(request) => {
                     let payload = match request.command {

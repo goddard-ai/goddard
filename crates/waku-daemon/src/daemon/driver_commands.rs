@@ -186,6 +186,7 @@ pub(super) fn handle_driver_command(
         | Command::SweepBlobs
         | Command::ForkSessionFromResponse { .. }
         | Command::ForkSessionFromResponseChecked { .. }
+        | Command::FindResponseFork { .. }
         | Command::RewindSessionToMessage { .. }
         | Command::RewindSessionToMessageChecked { .. }
         | Command::ForkProviderSession { .. }

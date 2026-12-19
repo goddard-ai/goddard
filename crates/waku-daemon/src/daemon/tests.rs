@@ -45,6 +45,7 @@ fn checked_response_fork_rejects_stale_history_before_provider_work() {
             project_id: session.project_id,
             workspace: session.workspace.clone(),
             cwd: root.join("repo"),
+            operation_id: None,
         };
         state.mark_session_dirty(id);
         backend.task_store.save(&mut state).unwrap();

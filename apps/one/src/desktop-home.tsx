@@ -132,7 +132,7 @@ import { TerminalView } from './terminal-view.macos'
 import { reconcileTerminalOwnership } from './terminal-ownership'
 import { createTerminalCloseQueue } from './terminal-close-queue'
 import { terminalHome } from './terminal-home'
-import { forkResponse } from './response-fork'
+import { findRecordedFork, forkResponse, foundForkNotice } from './response-fork'
 import { inspectMessageRewind, type RewindTarget } from './rewind-preflight'
 import {
   createRewindWorkflow,
@@ -295,6 +295,8 @@ function DesktopWorkspace() {
   selectedTerminalRef.current = selectedTerminalId
   const forkingTasks = useRef(new Set<string>())
   const [forkingTaskIds, setForkingTaskIds] = useState<Set<string>>(() => new Set())
+  const checkingForks = useRef(new Set<string>())
+  const [checkingForkIds, setCheckingForkIds] = useState<Set<string>>(() => new Set())
   const [forkNotices, setForkNotices] = useState<Record<string, string>>({})
   const [rewindFlow, setRewindFlow] = useState<ReturnType<typeof createRewindWorkflow> | null>(null)
   const rewindFlowRef = useRef<ReturnType<typeof createRewindWorkflow> | null>(null)
@@ -2436,6 +2438,48 @@ function DesktopWorkspace() {
     )
   }
 
+  async function checkTaskFork(task: AgentSession) {
+    const client = connectedClientRef.current
+    const marker = forkRecovery.pending
+    if (!client?.connected || !marker || checkingForks.current.has(task.id)) return
+    const navigation = navigationVersion.current
+    const privateAtStart = Boolean(task.incognito)
+    let disconnected = false
+    const unsubscribe = client.subscribeConnectionState((state) => {
+      if (state !== 'connected') disconnected = true
+    })
+    checkingForks.current.add(task.id)
+    setCheckingForkIds(new Set(checkingForks.current))
+    const current = () => {
+      try {
+        return !disconnected && client.connected && connectedClientRef.current === client &&
+          navigationVersion.current === navigation && selectedTaskRef.current?.id === task.id &&
+          Boolean(selectedTaskRef.current?.incognito) === privateAtStart &&
+          !selectedTerminalRef.current && forkRecovery.matches(marker)
+      } catch {
+        return false
+      }
+    }
+    try {
+      const found = await findRecordedFork(client, task.id, marker)
+      if (!current()) return
+      setForkNotices((previous) => ({
+        ...previous,
+        [task.id]: found ? foundForkNotice(found) : 'No matching fork was found yet; it may still be running.',
+      }))
+      if (found) refreshWorkspace.current?.()
+    } catch (cause) {
+      if (current()) setForkNotices((previous) => ({
+        ...previous,
+        [task.id]: cause instanceof Error ? cause.message : 'Could not check the fork.',
+      }))
+    } finally {
+      unsubscribe()
+      checkingForks.current.delete(task.id)
+      setCheckingForkIds(new Set(checkingForks.current))
+    }
+  }
+
   async function forkTaskResponse(
     task: AgentSession,
     turnCount: number,
@@ -2482,7 +2526,7 @@ function DesktopWorkspace() {
         task.workspace?.kind === 'worktree'
           ? task.workspace.path
           : projects.find((project) => project.id === task.project_id)?.path,
-        () => { receipt = forkRecovery.begin() },
+        () => (receipt = forkRecovery.begin()),
       )
       if (receipt) forkRecovery.clear(receipt)
       if (connectedClientRef.current !== client) return
@@ -3815,6 +3859,10 @@ function DesktopWorkspace() {
             forkRecoveryPending={!!forkRecovery.pending}
             forkRecoveryError={forkRecovery.error}
             forkRecoveryBusy={forkingTaskIds.has(selectedTask.id)}
+            forkRecoveryChecking={checkingForkIds.has(selectedTask.id)}
+            onCheckForkRecovery={connectedClient.responseForkReceiptsAvailable
+              ? () => void checkTaskFork(selectedTask)
+              : undefined}
             onClearForkRecovery={() => {
               try {
                 if (forkRecovery.pending) forkRecovery.clear(forkRecovery.pending)

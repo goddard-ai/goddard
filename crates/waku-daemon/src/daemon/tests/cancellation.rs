@@ -50,6 +50,7 @@ enum ResponseOperation {
 fn checked_fork_holds_the_prompt_reservation_until_provider_fork_completes() {
     let root = std::env::temp_dir().join(format!("checked-fork-handoff-{}", Uuid::new_v4()));
     let (backend, session_id) = surface_test_backend(&root);
+    let operation_id = Uuid::new_v4();
     let expected = {
         let mut state = backend.task_state.lock();
         let session = &mut state.sessions[0];
@@ -69,6 +70,7 @@ fn checked_fork_holds_the_prompt_reservation_until_provider_fork_completes() {
             project_id: session.project_id,
             workspace: session.workspace.clone(),
             cwd: root.join("repo"),
+            operation_id: Some(operation_id),
         };
         state.mark_session_dirty(session_id);
         backend.task_store.save(&mut state).unwrap();
@@ -85,6 +87,7 @@ fn checked_fork_holds_the_prompt_reservation_until_provider_fork_completes() {
     }));
     backend.sessions.lock().insert(session_id, runtime);
     let backend = Arc::new(backend);
+    let retry = expected.clone();
     let task = {
         let backend = backend.clone();
         std::thread::spawn(move || {
@@ -92,6 +95,7 @@ fn checked_fork_holds_the_prompt_reservation_until_provider_fork_completes() {
         })
     };
     reached.recv_timeout(Duration::from_secs(10)).unwrap();
+    let before = backend.find_response_fork(session_id, operation_id);
     let denied = {
         let _state = backend.task_state.lock();
         backend
@@ -101,8 +105,60 @@ fn checked_fork_holds_the_prompt_reservation_until_provider_fork_completes() {
     };
     release.send(()).unwrap();
     let result = task.join().unwrap();
+    assert_eq!(before.unwrap(), None);
     assert!(denied, "a queued prompt was admitted during the fork");
-    assert!(result.is_ok(), "{result:?}");
+    let (forked, _) = result.unwrap();
+    assert_eq!(
+        backend.find_response_fork(session_id, operation_id).unwrap(),
+        Some(forked.id)
+    );
+    let lookup = backend
+        .handle(
+            Request {
+                request_id: Uuid::new_v4(),
+                session_id,
+                runtime_id: Uuid::nil(),
+                command: Command::FindResponseFork { operation_id },
+            },
+            EventSink::detached(),
+            None,
+        )
+        .unwrap();
+    assert!(matches!(lookup, ResponsePayload::ResponseForkFound { session: Some(task) } if task.id == forked.id && !task.detail_loaded));
+    let duplicate = backend
+        .fork_session_from_response(session_id, 1, Some(retry))
+        .unwrap_err();
+    assert!(duplicate.to_string().contains("already recorded"));
+    let mut stale = forked.clone();
+    stale.response_fork_origin = None;
+    stale.updated_at += 1;
+    let mut forged = AgentSession::new(forked.project_id, ProviderKind::Codex);
+    forged.begin_turn("forged task");
+    forged.finish_active_turn(crate::model::TurnStatus::Completed);
+    forged
+        .response_fork_origin
+        .clone_from(&forked.response_fork_origin);
+    backend
+        .handle(
+            Request {
+                request_id: Uuid::new_v4(),
+                session_id: Uuid::nil(),
+                runtime_id: Uuid::nil(),
+                command: Command::SaveTaskState {
+                    projects: Vec::new(),
+                    live_session_ids: vec![session_id, forked.id, forged.id],
+                    sessions: vec![stale, forged],
+                    session_tails: Vec::new(),
+                },
+            },
+            EventSink::detached(),
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        backend.find_response_fork(session_id, operation_id).unwrap(),
+        Some(forked.id)
+    );
     let released = {
         let _state = backend.task_state.lock();
         backend
@@ -112,6 +168,12 @@ fn checked_fork_holds_the_prompt_reservation_until_provider_fork_completes() {
     };
     assert!(released, "the fork reservation was not released");
     drop(backend);
+    let store = StateStore::daemon(root.join("app.db"));
+    assert_eq!(
+        store.find_response_fork(session_id, operation_id).unwrap(),
+        Some(forked.id)
+    );
+    drop(store);
     std::fs::remove_dir_all(root).unwrap();
 }
 

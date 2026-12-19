@@ -8,6 +8,7 @@ import type { ProviderKind } from "./ProviderKind";
 import type { ProviderResumeCursor } from "./ProviderResumeCursor";
 import type { QueuedMessage } from "./QueuedMessage";
 import type { ReportedCommand } from "./ReportedCommand";
+import type { ResponseForkOrigin } from "./ResponseForkOrigin";
 import type { RouteDecision } from "./RouteDecision";
 import type { RuntimeEventCursor } from "./RuntimeEventCursor";
 import type { RuntimeMode } from "./RuntimeMode";
@@ -23,6 +24,10 @@ import type { TranscriptBlock } from "./TranscriptBlock";
 import type { WorkspaceMove } from "./WorkspaceMove";
 
 export type AgentSession = { id: string,
+/**
+ * Daemon-owned identity of the response fork that created this task.
+ */
+response_fork_origin?: ResponseForkOrigin,
 /**
  * Daemon-owned version of task metadata. Older saves and snapshots cannot
  * replace metadata from a newer acknowledged edit.

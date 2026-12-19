@@ -1842,9 +1842,19 @@ pub enum LandConflictActivity {
     Resolving,
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+pub struct ResponseForkOrigin {
+    pub source_task_id: Uuid,
+    pub operation_id: Uuid,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
 pub struct AgentSession {
     pub id: Uuid,
+    /// Daemon-owned identity of the response fork that created this task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub response_fork_origin: Option<ResponseForkOrigin>,
     /// Daemon-owned version of task metadata. Older saves and snapshots cannot
     /// replace metadata from a newer acknowledged edit.
     #[serde(default, skip_serializing_if = "metadata_revision_is_zero")]
@@ -2157,6 +2167,7 @@ impl AgentSession {
         let now = unix_time();
         Self {
             id: Uuid::new_v4(),
+            response_fork_origin: None,
             title: Self::DEFAULT_TITLE.to_owned(),
             auto_title: None,
             auto_title_is_prompt: false,
@@ -2226,6 +2237,7 @@ impl AgentSession {
     pub fn list_projection(&self) -> Self {
         Self {
             id: self.id,
+            response_fork_origin: None,
             metadata_revision: self.metadata_revision,
             history_generation: self.history_generation,
             title: self.title.clone(),
@@ -3542,6 +3554,7 @@ impl AgentSession {
         }
 
         let mut fork = self.clone();
+        fork.response_fork_origin = None;
         fork.truncate_after_turn(turn_count);
         fork.work_activity = None;
         let fork_id = Uuid::new_v4();

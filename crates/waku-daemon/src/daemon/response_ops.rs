@@ -24,9 +24,42 @@ pub(super) struct ForkExpectation {
     pub project_id: Uuid,
     pub workspace: SessionWorkspace,
     pub cwd: PathBuf,
+    pub operation_id: Option<Uuid>,
 }
 
 impl WakuBackend {
+    pub(super) fn find_response_fork(
+        &self,
+        session_id: Uuid,
+        operation_id: Uuid,
+    ) -> anyhow::Result<Option<Uuid>> {
+        ensure!(!operation_id.is_nil(), "invalid response fork identity");
+        let memory = {
+            let state = self.task_state.lock();
+            ensure!(
+                state.sessions.iter().any(|task| task.id == session_id),
+                "source task unavailable"
+            );
+            let mut matches = state.sessions.iter().filter(|task| {
+                task.response_fork_origin.as_ref().is_some_and(|origin| {
+                    origin.source_task_id == session_id && origin.operation_id == operation_id
+                })
+            });
+            let found = matches.next().map(|task| task.id);
+            ensure!(
+                matches.next().is_none(),
+                "multiple tasks have this response fork identity"
+            );
+            found
+        };
+        let stored = self.task_store.find_response_fork(session_id, operation_id)?;
+        ensure!(
+            memory.is_none() || stored.is_none() || memory == stored,
+            "multiple tasks have this response fork identity"
+        );
+        Ok(memory.or(stored))
+    }
+
     pub(super) fn switch_session_provider(
         &self,
         session_id: Uuid,
@@ -224,7 +257,7 @@ impl WakuBackend {
         };
 
         validate_response_fork(&source, turn_count)?;
-        if let Some(expected) = expected {
+        if let Some(expected) = &expected {
             ensure!(
                 source.archived_at.is_none()
                     && source.history_generation == expected.history_generation
@@ -243,6 +276,12 @@ impl WakuBackend {
                         .is_some_and(|turn| turn.id == expected.tip_turn_id),
                 "the task history or workspace changed; refresh before forking"
             );
+            if let Some(operation_id) = expected.operation_id {
+                ensure!(
+                    self.find_response_fork(session_id, operation_id)?.is_none(),
+                    "this response fork was already recorded"
+                );
+            }
         }
         let provider_turn_count = source
             .turns
@@ -262,6 +301,12 @@ impl WakuBackend {
         let mut forked = source
             .fork_through_turn(turn_count, provider_cursor, &fork_title)
             .ok_or_else(|| anyhow!("the selected response cannot be copied"))?;
+        if let Some(operation_id) = expected.as_ref().and_then(|item| item.operation_id) {
+            forked.response_fork_origin = Some(crate::model::ResponseForkOrigin {
+                source_task_id: session_id,
+                operation_id,
+            });
+        }
         if !message_ids.is_empty() {
             for turn in &mut forked.turns {
                 if let Some(message_id) = turn.provider_resume_at.as_mut()

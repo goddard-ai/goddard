@@ -3854,6 +3854,7 @@ fn handle_connection(
             landing_receipts_available: true,
             checked_rewind_available: true,
             checked_response_fork_available: true,
+            response_fork_receipts_available: true,
         },
     )?;
     socket.set_config(|config| {
@@ -4871,6 +4872,7 @@ fn command_kind(command: &Command) -> &'static str {
         Command::SweepBlobs => "sweepBlobs",
         Command::ForkSessionFromResponse { .. } => "forkSessionFromResponse",
         Command::ForkSessionFromResponseChecked { .. } => "forkSessionFromResponseChecked",
+        Command::FindResponseFork { .. } => "findResponseFork",
         Command::RewindSessionToMessage { .. } => "rewindSessionToMessage",
         Command::RewindSessionToMessageChecked { .. } => "rewindSessionToMessageChecked",
         Command::ForkProviderSession { .. } => "forkProviderSession",

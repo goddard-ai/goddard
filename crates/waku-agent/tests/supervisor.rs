@@ -34,6 +34,7 @@ fn steer_supervisor_sends_an_unaddressed_prompt_with_the_employee_credential() {
                     landing_receipts_available: false,
                     checked_rewind_available: false,
                     checked_response_fork_available: false,
+                    response_fork_receipts_available: false,
                 })
                 .unwrap()
                 .into(),
