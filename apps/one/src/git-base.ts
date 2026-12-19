@@ -59,7 +59,12 @@ export async function checkBaseOwner(client: WakuClient, cwd: string, target: Ba
     throw new Error('The worktree task changed. Review it before changing base.')
 }
 
-export async function saveBase(client: WakuClient, cwd: string, target: BaseTarget) {
+export async function saveBase(
+  client: WakuClient,
+  cwd: string,
+  target: BaseTarget,
+  requireCurrent?: () => void,
+) {
   const state = await client.request({ type: 'loadTaskState' })
   if (state.type !== 'taskState') throw new Error('Could not reload worktree tasks.')
   const linked = state.sessions.filter(
@@ -87,6 +92,7 @@ export async function saveBase(client: WakuClient, cwd: string, target: BaseTarg
       workspace,
       moved_from: task.workspace_moved_from ?? null,
     }
+    requireCurrent?.()
     const response = await client.request({
       type: 'applySidebarIntent',
       intent: {

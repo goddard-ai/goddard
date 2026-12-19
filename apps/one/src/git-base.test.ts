@@ -26,9 +26,10 @@ function fixture() {
       raw = null
     },
   } as Storage
+  let stopped = false
   const operations: any[] = []
   const edits: any[] = []
-  const state = { conflict: false, blocked: false }
+  const state = { conflict: false, blocked: false, head: 'abc', branch: 'topic' }
   const client = {
     connected: true,
     async request({ type, intent, operation }: any) {
@@ -46,11 +47,15 @@ function fixture() {
       }
       const reply = (result: unknown) => ({ type: 'workspace', result })
       switch (operation.type) {
+        case 'listCommits':
+          return reply({ type: 'commits', entries: [{ sha: state.head }] })
         case 'inspectBranchMetadata':
           return reply({
             type: 'branchMetadata',
             snapshot: operation.identity_only
-              ? { current: null, detached_head: 'abc' }
+              ? stopped
+                ? { current: null, detached_head: 'abc' }
+                : { current: state.branch, detached_head: null }
               : {
                   current: 'topic',
                   branches: ['main', 'topic', 'old', 'dev'].map((name, last_commit_at) => ({
@@ -62,9 +67,11 @@ function fixture() {
         case 'inspectGitPanel':
           return reply({ type: 'gitPanel', snapshot: { branch: 'topic', upstream: null } })
         case 'abortSync':
+          stopped = false
           operations.push(operation)
           return reply({ type: 'ack' })
         case 'rebaseOnto':
+          stopped = state.conflict
           operations.push(operation)
           return reply({
             type: 'rebase',
@@ -87,7 +94,9 @@ function fixture() {
       'key',
       () => true,
     )
-  return { run, client, operations, edits, state, task, record: () => raw }
+  const recover = (kind: 'save' | 'abort') =>
+    runGitSync(client, '/wt', 'main', { kind, record: raw! }, storage, 'key', () => true)
+  return { run, recover, client, operations, edits, state, task, record: () => raw }
 }
 
 test('picker pins the recorded base, excludes checkout and ranks by commit time', async () => {
@@ -131,4 +140,25 @@ test('metadata rejection after Git succeeds keeps a warning without offering ano
   expect(syncDetails(f.record())?.canMerge).toBe(false)
   await expect(f.run(true)).rejects.toThrow('stopped rebase')
   expect(f.operations).toHaveLength(1)
+})
+
+test('retry saves only remaining tasks and cannot abort or replay completed Git work', async () => {
+  const f = fixture()
+  f.state.blocked = true
+  await expect(f.run()).rejects.toThrow('Git completed')
+  expect(syncDetails(f.record())).toMatchObject({ completed: true, canSave: true })
+  await expect(f.recover('abort')).rejects.toThrow('already completed')
+  f.state.blocked = false
+  f.task.workspace = { ...f.task.workspace, baseBranch: 'dev' }
+  f.state.branch = 'another'
+  await expect(f.recover('save')).rejects.toThrow('checkout changed')
+  f.state.branch = 'topic'
+  f.state.head = 'different'
+  await expect(f.recover('save')).rejects.toThrow('checkout changed')
+  expect(f.edits).toHaveLength(1)
+  f.state.head = 'abc'
+  expect(await f.recover('save')).toBe('Saved base branch dev')
+  expect(f.edits.map((edit) => edit.edit.id)).toEqual(['a', 'b'])
+  expect(f.operations).toHaveLength(1)
+  expect(f.record()).toBeNull()
 })

@@ -1,9 +1,11 @@
+import { readCommitHead } from './git-commit-journal'
 import { checkBaseOwner, saveBase, type BaseTarget } from './git-base'
 import type { GitPanelSnapshot, WakuClient } from '@waku/client'
 
 type Target = BaseTarget | { branch: string; upstream: string }
 type SyncRecord = {
   attempt: string
+  completedHead?: string | null
   stoppedHead?: string
   target: Target
   conflict?: { in_progress: 'merge' | 'rebase'; files: string[] }
@@ -21,6 +23,14 @@ function decode(raw: string): SyncRecord | null {
           typeof row.target.taskId !== 'string' ||
           (row.target.original !== null && typeof row.target.original !== 'string')
         : typeof row.target.upstream !== 'string')
+    )
+      return null
+    if (
+      'completedHead' in row &&
+      (!('destination' in row.target) ||
+        row.conflict ||
+        (row.completedHead !== null &&
+          (typeof row.completedHead !== 'string' || !row.completedHead)))
     )
       return null
     const conflict = row.conflict
@@ -45,6 +55,9 @@ export function syncDetails(raw: string | null) {
   const legacy = raw.startsWith('Conflict during ') ? raw : null
   return {
     ...(record && 'destination' in record.target ? { destination: record.target.destination } : {}),
+    ...(record && 'completedHead' in record
+      ? { completed: true, canSave: !!record.completedHead }
+      : {}),
     canMerge: conflict?.in_progress === 'rebase' && !!record?.stoppedHead,
     detail: conflict
       ? 'Conflict during ' +
@@ -69,7 +82,7 @@ export function replaceSyncRecord(
 type Action =
   | { kind: 'base'; target: BaseTarget }
   | { kind: 'sync'; reviewed: GitPanelSnapshot }
-  | { kind: 'abort' | 'merge'; record: string }
+  | { kind: 'abort' | 'merge' | 'save'; record: string }
 
 export async function runGitSync(
   client: WakuClient,
@@ -105,6 +118,24 @@ export async function runGitSync(
     (!previous?.stoppedHead || previous.conflict?.in_progress !== 'rebase')
   )
     throw new Error('Only a stopped rebase can be retried as a merge.')
+  if (action.kind === 'save') {
+    if (!previous?.completedHead || !('destination' in previous.target))
+      throw new Error('No confirmed base change to save.')
+    const target = previous.target
+    const identity = await branchIdentity()
+    if (
+      identity?.current !== target.branch ||
+      identity.detached_head ||
+      (await readCommitHead(client, cwd)) !== previous.completedHead
+    )
+      throw new Error('The checkout changed since Git finished. Review the worktree.')
+    requireCurrent()
+    await saveBase(client, cwd, target, requireCurrent)
+    update(null)
+    return 'Saved base branch ' + target.destination
+  }
+  if (previous && 'completedHead' in previous)
+    throw new Error('Git already completed this base change.')
   const change =
     action.kind === 'base'
       ? action.target
@@ -208,6 +239,10 @@ export async function runGitSync(
       outcome.rebased.base !== change.destination
     )
       throw new Error('Unexpected rebase result.')
+    // Once Git confirms the change, even an interrupted metadata save must never offer abort.
+    update(JSON.stringify({ attempt, target: change, completedHead: null }))
+    const completedHead = await readCommitHead(client, cwd)
+    if (completedHead) update(JSON.stringify({ attempt, target: change, completedHead }))
     try {
       await saveBase(client, cwd, change)
     } catch (error) {

@@ -283,7 +283,7 @@ function ReadyGitPanel({
     }
   }
 
-  async function sync(kind: 'sync' | 'merge' | 'abort' = 'sync') {
+  async function sync(kind: 'sync' | 'merge' | 'abort' | 'save' = 'sync') {
     if (!activeCheckout() || busy.current || landingBusy) return
     const action =
       kind === 'sync'
@@ -311,7 +311,8 @@ function ReadyGitPanel({
         activeCheckout,
       )
       setNotice(result)
-      if (result && kind === 'merge' && conflict?.destination) onWorkspaceChanged()
+      if (result && (kind === 'merge' || kind === 'save') && conflict?.destination)
+        onWorkspaceChanged()
     } catch (cause) {
       setActionError(
         `${cause instanceof Error ? cause.message : 'Could not confirm sync.'} Check the checkout before continuing.`,
@@ -759,7 +760,12 @@ function ReadyGitPanel({
       {syncState && (
         <div role="alert">
           <p>
-            {conflict?.detail ?? 'Sync may be incomplete. Check the checkout before continuing.'}
+            {conflict?.completed
+              ? 'Git finished changing the base to ' +
+                conflict.destination +
+                '. Task settings may still need updating.'
+              : (conflict?.detail ??
+                'Sync may be incomplete. Check the checkout before continuing.')}
           </p>
           {conflict?.detail && (
             <button
@@ -802,9 +808,17 @@ function ReadyGitPanel({
               Merge instead
             </button>
           )}
-          <button type="button" disabled={pending} onClick={() => void sync('abort')}>
-            Abort sync
-          </button>
+          {conflict?.completed ? (
+            conflict.canSave && (
+              <button type="button" disabled={pending} onClick={() => void sync('save')}>
+                Retry saving base branch
+              </button>
+            )
+          ) : (
+            <button type="button" disabled={pending} onClick={() => void sync('abort')}>
+              Abort sync
+            </button>
+          )}
           <button
             type="button"
             disabled={pending}
@@ -819,7 +833,7 @@ function ReadyGitPanel({
               }
             }}
           >
-            I resolved the sync
+            {conflict?.completed ? 'I checked the task settings' : 'I resolved the sync'}
           </button>
         </div>
       )}
