@@ -347,3 +347,59 @@ test('a previously empty task is rescanned when its runtime status changes', asy
   catalogs.dispose()
   await remotes.stop()
 })
+
+test('a delayed queue window from before reconnect cannot affect a new scan on the same client', async () => {
+  let release!: () => void
+  const blocked = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  let disconnected = () => {}
+  let reads = 0
+  const hydrated: string[] = []
+  const client = {
+    connected: true,
+    transcriptWindowsAvailable: true,
+    async request(command: { type: string; sessionId: string }) {
+      if (command.type === 'readTranscriptWindow') {
+        reads++
+        if (reads === 1) {
+          await blocked
+          return {
+            type: 'transcriptWindow',
+            window: { sessionId: 'task', queuedMessages: [{ durable: true, source: 'user' }] },
+          }
+        }
+        return { type: 'transcriptWindow', window: { sessionId: 'task', queuedMessages: [] } }
+      }
+      if (command.type === 'hydrateSession') hydrated.push(command.sessionId)
+      return { type: 'ack' }
+    },
+  } as unknown as WakuClient
+  const remotes = createRemoteDaemons(async () => ({
+    client,
+    load: async () =>
+      ({
+        type: 'taskState',
+        sessions: [{ id: 'task', status: 'working' }],
+        projects: [],
+      }) as unknown as Extract<ResponsePayload, { type: 'taskState' }>,
+    close() {},
+    subscribe(_change, onDisconnect) {
+      disconnected = onDisconnect
+      return () => {}
+    },
+  }))
+  const catalogs = createDesktopWorkspaceCatalogs(remotes, () => null)
+  remotes.setHosts([{ id: 'host', name: 'host', transport: { kind: 'ssh', destination: 'host' } }])
+  await remotes.connect('host')
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  disconnected()
+  await remotes.connect('host')
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(reads).toBe(2)
+  release()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(hydrated).toEqual([])
+  catalogs.dispose()
+  await remotes.stop()
+})

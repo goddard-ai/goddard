@@ -32,13 +32,15 @@ export function createRemoteFollowUps(
       JSON.stringify(['remote', hostId]),
     )
     let probing: WakuClient | null = null
+    let scanGeneration = 0
     let scanning = false
     let newTasksWaiting = false
     const probed = new Map<string, AgentSession['status']>()
     let scanIds = new Map<string, AgentSession['status']>()
     let stopped = false
-    async function recover(client: WakuClient, tasks: readonly AgentSession[]) {
-      const active = () => !stopped && current() === client && probing === client
+    async function recover(client: WakuClient, tasks: readonly AgentSession[], generation: number) {
+      const active = () =>
+        !stopped && current() === client && probing === client && scanGeneration === generation
       let retry = false
       for (const task of tasks) {
         if (!active()) return
@@ -117,6 +119,7 @@ export function createRemoteFollowUps(
       const catalog = remotes.state.hosts[hostId]?.catalog
       if (!client || !catalog || !('type' in catalog)) {
         probing = null
+        scanGeneration++
         scanning = false
         newTasksWaiting = false
         probed.clear()
@@ -138,11 +141,11 @@ export function createRemoteFollowUps(
           probing = client
           scanning = true
           scanIds = new Map(candidates.map((task) => [task.id, task.status]))
-          void recover(client, candidates)
+          void recover(client, candidates, ++scanGeneration)
         } else if (!scanning && candidates.length) {
           scanning = true
           scanIds = new Map(candidates.map((task) => [task.id, task.status]))
-          void recover(client, candidates)
+          void recover(client, candidates, ++scanGeneration)
         } else if (scanning && candidates.some((task) => scanIds.get(task.id) !== task.status)) {
           newTasksWaiting = true
         }
@@ -164,6 +167,7 @@ export function createRemoteFollowUps(
       },
       stop() {
         stopped = true
+        scanGeneration++
         queue.setClient(null)
         checkpoints.setClient(null)
       },
