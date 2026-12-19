@@ -220,6 +220,22 @@ func TestFixtureProcessServesCatalogAndHydration(t *testing.T) {
 	if err := ws.ReadJSON(&hello); err != nil || hello["type"] != "hello" {
 		t.Fatalf("hello %+v %v", hello, err)
 	}
+	workspace := t.TempDir()
+	if err := os.WriteFile(filepath.Join(workspace, "note.txt"), []byte("fixture workspace"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	workspaceRequest := "00000000-0000-4000-8000-000000000090"
+	if err := ws.WriteJSON(map[string]any{"type": "request", "requestId": workspaceRequest, "sessionId": fixtureSession, "runtimeId": fixtureSession, "command": map[string]any{"type": "workspace", "operation": map[string]any{"type": "readTextFile", "root": workspace, "relative_path": "note.txt"}}}); err != nil {
+		t.Fatal(err)
+	}
+	var workspaceReply map[string]any
+	if err := ws.ReadJSON(&workspaceReply); err != nil {
+		t.Fatal(err)
+	}
+	outcome := workspaceReply["outcome"].(map[string]any)
+	if workspaceReply["requestId"] != workspaceRequest || outcome["status"] != "ok" || outcome["payload"].(map[string]any)["result"].(map[string]any)["content"] != "fixture workspace" {
+		t.Fatalf("workspace response: %+v", workspaceReply)
+	}
 	for i, command := range []map[string]any{{"type": "loadTaskState"}, {"type": "hydrateSession", "sessionId": fixtureSession}} {
 		requestID := "00000000-0000-4000-8000-00000000000" + string(rune('4'+i))
 		if err := ws.WriteJSON(map[string]any{"type": "request", "requestId": requestID, "sessionId": fixtureSession, "runtimeId": fixtureSession, "command": command}); err != nil {

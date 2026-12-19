@@ -1,0 +1,333 @@
+package backend
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
+)
+
+const maxWorkspaceBinaryBytes int64 = 32 * 1024 * 1024
+
+// WorkspaceFileBackend implements workspace file and directory RPCs.
+// Like the Rust daemon, the root is client-selected and symlinks are followed;
+// these operations are not a sandbox and must remain unavailable to agents.
+type WorkspaceFileBackend struct{ Fallback transport.RequestBackend }
+
+func (b *WorkspaceFileBackend) Handle(ctx context.Context, request transport.Request, agent string) (json.RawMessage, error) {
+	fields, err := commandFields(request.Command, false)
+	if err != nil {
+		return nil, err
+	}
+	var kind string
+	if json.Unmarshal(fields["type"], &kind) != nil {
+		return nil, errors.New("invalid command type")
+	}
+	if kind != "workspace" {
+		return b.fallback(ctx, request, agent)
+	}
+	fields, err = exactObject(request.Command, "type", "operation")
+	if err != nil {
+		return nil, err
+	}
+	op, err := exactObject(fields["operation"], "type")
+	if err != nil {
+		return nil, err
+	}
+	var action string
+	if json.Unmarshal(op["type"], &action) != nil {
+		return nil, errors.New("invalid workspace operation")
+	}
+	if action != "readTextFile" && action != "readBinaryFile" && action != "writeTextFile" && action != "listTree" && action != "browseDirectory" {
+		return b.fallback(ctx, request, agent)
+	}
+	if agent != "" {
+		return nil, errors.New("an agent credential may only run agent commands")
+	}
+	op, err = exactObject(fields["operation"], "type", "root", "relative_path", "content", "expanded_paths", "path")
+	if err != nil {
+		return nil, err
+	}
+	if action == "browseDirectory" {
+		var path *string
+		if value, ok := op["path"]; ok && json.Unmarshal(value, &path) != nil {
+			return nil, errors.New("invalid workspace path")
+		}
+		return browseWorkspaceDirectory(path)
+	}
+	var root, relative string
+	if err = requiredWorkspaceString(op, "root", &root); err != nil {
+		return nil, err
+	}
+	if action == "listTree" {
+		var entries []json.RawMessage
+		if raw, exists := op["expanded_paths"]; !exists || json.Unmarshal(raw, &entries) != nil || entries == nil {
+			return nil, errors.New("invalid workspace expanded_paths")
+		}
+		expanded := make([]string, len(entries))
+		for i, raw := range entries {
+			if string(raw) == "null" || json.Unmarshal(raw, &expanded[i]) != nil {
+				return nil, errors.New("invalid workspace expanded_paths")
+			}
+		}
+		return workspaceResult(map[string]any{"type": "workingTree", "entries": listWorkspaceTree(root, expanded)})
+	}
+	if err = requiredWorkspaceString(op, "relative_path", &relative); err != nil {
+		return nil, err
+	}
+	path, err := workspaceFilePath(root, relative)
+	if err != nil {
+		return nil, err
+	}
+	var result map[string]any
+	switch action {
+	case "readTextFile":
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		if !utf8.Valid(data) {
+			return nil, errors.New("stream did not contain valid UTF-8")
+		}
+		result = map[string]any{"type": "textFile", "content": string(data)}
+	case "readBinaryFile":
+		f, err := os.Open(path)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		info, err := f.Stat()
+		if err != nil {
+			return nil, err
+		}
+		if info.Size() > maxWorkspaceBinaryBytes {
+			return nil, fmt.Errorf("file is too large to preview (%d bytes, limit %d)", info.Size(), maxWorkspaceBinaryBytes)
+		}
+		data, err := io.ReadAll(io.LimitReader(f, maxWorkspaceBinaryBytes+1))
+		if err != nil {
+			return nil, err
+		}
+		if int64(len(data)) > maxWorkspaceBinaryBytes {
+			return nil, errors.New("file grew past the preview size limit while reading")
+		}
+		result = map[string]any{"type": "file", "data": data}
+	case "writeTextFile":
+		var content string
+		if err = requiredWorkspaceString(op, "content", &content); err != nil {
+			return nil, err
+		}
+		if err = os.WriteFile(path, []byte(content), 0666); err != nil {
+			return nil, err
+		}
+		result = map[string]any{"type": "ack"}
+	}
+	return workspaceResult(result)
+}
+
+func (b *WorkspaceFileBackend) fallback(ctx context.Context, request transport.Request, agent string) (json.RawMessage, error) {
+	if b.Fallback == nil {
+		return nil, errors.New("command is not implemented")
+	}
+	return b.Fallback.Handle(ctx, request, agent)
+}
+
+func requiredWorkspaceString(fields map[string]json.RawMessage, name string, out *string) error {
+	value, ok := fields[name]
+	if !ok || string(value) == "null" || json.Unmarshal(value, out) != nil {
+		return fmt.Errorf("invalid workspace %s", name)
+	}
+	return nil
+}
+
+// Rust Path::components discards repeated separators and interior dot
+// components, but retains a leading dot and all parent components.
+func workspaceFilePath(root, relative string) (string, error) {
+	if relative == "" || filepath.IsAbs(relative) || filepath.VolumeName(relative) != "" || strings.IndexByte(relative, 0) >= 0 {
+		return "", errors.New("workspace path must be a non-empty relative path")
+	}
+	parts := strings.Split(relative, string(filepath.Separator))
+	normal := false
+	for _, part := range parts {
+		if part == "" {
+			continue
+		}
+		if part == ".." || (part == "." && !normal) {
+			return "", errors.New("workspace path must be a non-empty relative path")
+		}
+		if part != "." {
+			normal = true
+		}
+	}
+	if !normal {
+		return "", errors.New("workspace path must be a non-empty relative path")
+	}
+	return filepath.Join(root, relative), nil
+}
+
+func workspaceResult(result map[string]any) (json.RawMessage, error) {
+	return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "workspace", "result": result}})
+}
+
+type workspaceTreeEntry struct {
+	RelativePath string `json:"relativePath"`
+	AbsolutePath string `json:"absolutePath"`
+	Name         string `json:"name"`
+	IsDir        bool   `json:"isDir"`
+	Expanded     bool   `json:"expanded"`
+	Depth        int    `json:"depth"`
+}
+
+func listWorkspaceTree(root string, paths []string) []workspaceTreeEntry {
+	expanded := make(map[string]bool, len(paths))
+	for _, p := range paths {
+		expanded[workspacePathKey(p)] = true
+	}
+	result := make([]workspaceTreeEntry, 0)
+	var visit func(string, string, int)
+	visit = func(dir, relative string, depth int) {
+		f, err := os.Open(dir)
+		if err != nil {
+			return
+		}
+		children, _ := f.ReadDir(-1)
+		_ = f.Close()
+		children = filterWorkspaceEntries(children)
+		sort.SliceStable(children, func(i, j int) bool {
+			a, b := children[i], children[j]
+			if a.IsDir() != b.IsDir() {
+				return a.IsDir()
+			}
+			return strings.ToLower(a.Name()) < strings.ToLower(b.Name())
+		})
+		for _, child := range children {
+			name := strings.ToValidUTF8(child.Name(), "�")
+			absolute := workspaceJoin(dir, child.Name())
+			rel := filepath.Join(relative, name)
+			opened := child.IsDir() && expanded[workspacePathKey(absolute)]
+			result = append(result, workspaceTreeEntry{RelativePath: rel, AbsolutePath: absolute, Name: name, IsDir: child.IsDir(), Expanded: opened, Depth: depth})
+			if opened {
+				visit(absolute, rel, depth+1)
+			}
+		}
+	}
+	visit(root, "", 0)
+	return result
+}
+
+func filterWorkspaceEntries(entries []os.DirEntry) []os.DirEntry {
+	out := entries[:0]
+	for _, entry := range entries {
+		if entry.Name() != ".git" {
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+
+func browseWorkspaceDirectory(requested *string) (json.RawMessage, error) {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return nil, errors.New("home directory is unavailable")
+	}
+	path := home
+	if requested != nil {
+		path = *requested
+	}
+	if path == "" {
+		return nil, errors.New("could not open directory")
+	}
+	path, err = filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	path, err = filepath.EvalSymlinks(path)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("not a directory: %s", path)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	children, _ := f.ReadDir(-1)
+	_ = f.Close()
+	entries := make([]workspaceTreeEntry, 0, len(children))
+	for _, child := range children {
+		absolute := filepath.Join(path, child.Name())
+		info, err := os.Stat(absolute)
+		if err != nil {
+			continue
+		}
+		name := strings.ToValidUTF8(child.Name(), "�")
+		entries = append(entries, workspaceTreeEntry{RelativePath: name, AbsolutePath: absolute, Name: name, IsDir: info.IsDir()})
+	}
+	sort.SliceStable(entries, func(i, j int) bool {
+		if entries[i].IsDir != entries[j].IsDir {
+			return entries[i].IsDir
+		}
+		return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
+	})
+	var parent *string
+	if p := filepath.Dir(path); p != path {
+		parent = &p
+	}
+	filesystemRoot := path
+	for {
+		p := filepath.Dir(filesystemRoot)
+		if p == filesystemRoot {
+			break
+		}
+		filesystemRoot = p
+	}
+	return workspaceResult(map[string]any{"type": "directory", "path": path, "parent": parent, "home": home, "filesystem_root": filesystemRoot, "entries": entries})
+}
+
+// Preserve the root's lexical spelling in returned paths, as PathBuf::join
+// does. Git and UI callers can use those paths as identities.
+func workspaceJoin(base, name string) string {
+	if base == "" {
+		return name
+	}
+	if strings.HasSuffix(base, string(filepath.Separator)) {
+		return base + name
+	}
+	return base + string(filepath.Separator) + name
+}
+
+// Path equality skips repeated separators and interior dots, but does not
+// resolve parent components. Resolving them could expand the wrong tree row.
+func workspacePathKey(path string) string {
+	volume := filepath.VolumeName(path)
+	rest := strings.TrimPrefix(path, volume)
+	absolute := strings.HasPrefix(rest, string(filepath.Separator))
+	parts := strings.Split(rest, string(filepath.Separator))
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if part == "" {
+			continue
+		}
+		if part == "." && (absolute || len(out) > 0) {
+			continue
+		}
+		out = append(out, part)
+	}
+	key := volume
+	if absolute {
+		key += string(filepath.Separator)
+	}
+	return key + strings.Join(out, string(filepath.Separator))
+}
