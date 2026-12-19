@@ -3,5 +3,6 @@
   {"name":"unknown and unrelated","input":"/qemu/qemu-system-x86_64 qemu -foo x\n/bin/python emulator -avd ignored\n", "expected":["android:unknown"]},
   {"name":"avd flag wins","input":"emulator @first -avd second\n", "expected":["android:second"]},
   {"name":"duplicates and empty marker","input":"emulator @\nemulator @\n", "expected":["android:","android:"]},
-  {"name":"not substring","input":"/bin/not-emulator -avd no\nemulator-wrapper -avd no\n", "expected":[]}
+  {"name":"not substring","input":"/bin/not-emulator -avd no\nemulator-wrapper -avd no\n", "expected":[]},
+  {"name":"named and unnamed emulators exclude shell arguments","input":"/sdk/emulator /sdk/emulator -avd Pixel\nqemu-system-aarch64 qemu-system-aarch64 @Tablet\nqemu-system-x86_64 qemu-system-x86_64\n/bin/sh sh -c emulator","expected":["android:Pixel","android:Tablet","android:unknown"]}
 ]
