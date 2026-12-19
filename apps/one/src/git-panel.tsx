@@ -2,6 +2,7 @@ import type { AgentSession, WakuClient } from '@waku/client'
 import { AlertDialog, ContextMenu, TextArea } from 'one/ui'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import styles from './git-panel.style'
+import { beginGitOperation, pendingGitOperation } from './git-operation'
 import { pushReviewedBranch } from './git-push'
 import { matchesCommitScope } from './git-commit-scope'
 import { GitHistory } from './git-history'
@@ -24,18 +25,7 @@ import { reviewTarget, type ReviewTarget } from './workspace-review-data'
 type Snapshot = Extract<Awaited<ReturnType<WakuClient['request']>>, { type: 'workspace' }>['result']
 type GitSnapshot = Extract<Snapshot, { type: 'gitPanel' }>['snapshot']
 
-export function GitPanel({
-  client,
-  cwd,
-  base,
-  daemon,
-  task,
-  openFile,
-  onFileOpenConsumed,
-  onWorkspaceChanged,
-  onResolveConflict,
-  onClose,
-}: {
+type GitPanelProps = {
   client: WakuClient
   cwd: string
   base: string | null
@@ -46,7 +36,55 @@ export function GitPanel({
   onWorkspaceChanged: () => void
   onResolveConflict: (prompt: string) => Promise<void>
   onClose: () => void
-}) {
+}
+
+// Only a newly opened panel waits. The initiating panel keeps its draft and progress UI.
+export function GitPanel(props: GitPanelProps) {
+  const checkout = JSON.stringify([props.daemon, props.cwd])
+  const [waiting, setWaiting] = useState(() => pendingGitOperation(checkout))
+  useEffect(() => {
+    if (!waiting) return
+    let active = true
+    void waiting.then(() => {
+      if (active) setWaiting(pendingGitOperation(checkout))
+    })
+    return () => {
+      active = false
+    }
+  }, [waiting, checkout])
+  if (!waiting) return <ReadyGitPanel {...props} checkout={checkout} />
+  return (
+    <aside aria-label="Git" className={styles.panel}>
+      <div className={styles.header}>
+        <strong>Git</strong>
+        <button type="button" disabled>
+          Review
+        </button>
+        <button type="button" disabled>
+          Refresh
+        </button>
+        <button type="button" onClick={props.onClose}>
+          Close
+        </button>
+      </div>
+      <p role="status">Loading changes…</p>
+    </aside>
+  )
+}
+
+function ReadyGitPanel({
+  checkout,
+  client,
+  cwd,
+  base,
+  daemon,
+  task,
+  openFile,
+  onFileOpenConsumed,
+  onWorkspaceChanged,
+  onResolveConflict,
+  onClose,
+}: GitPanelProps & { checkout: string }) {
   const [snapshot, setSnapshot] = useState<GitSnapshot>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -87,8 +125,8 @@ export function GitPanel({
       mounted.current = false
     }
   }, [])
-  const commitKey = `goddard.one.pending-commit:${JSON.stringify([daemon, cwd])}`
-  const syncKey = `goddard.one.pending-sync:${JSON.stringify([daemon, cwd])}`
+  const commitKey = `goddard.one.pending-commit:${checkout}`
+  const syncKey = `goddard.one.pending-sync:${checkout}`
   const [syncState, setSyncState] = useState(() => {
     try {
       return localStorage.getItem(syncKey)
@@ -220,9 +258,12 @@ export function GitPanel({
       snapshot.upstream.behind <= 0
     )
       return
+    const finish = beginGitOperation(checkout)
+    if (!finish) return
     try {
       localStorage.setItem(syncKey, 'pending')
     } catch {
+      finish()
       setActionError('Could not save sync state.')
       return
     }
@@ -253,6 +294,7 @@ export function GitPanel({
         `${cause instanceof Error ? cause.message : 'Could not confirm sync.'} Check the checkout before continuing.`,
       )
     } finally {
+      finish()
       busy.current = false
       setPending(false)
       setRevision((value) => value + 1)
@@ -261,6 +303,8 @@ export function GitPanel({
 
   async function abortSync() {
     if (busy.current || !syncState) return
+    const finish = beginGitOperation(checkout)
+    if (!finish) return
     busy.current = true
     setPending(true)
     setActionError(null)
@@ -277,6 +321,7 @@ export function GitPanel({
     } catch (cause) {
       setActionError(cause instanceof Error ? cause.message : 'Could not abort sync.')
     } finally {
+      finish()
       busy.current = false
       setPending(false)
       setRevision((value) => value + 1)
@@ -358,6 +403,8 @@ export function GitPanel({
       return
     const reviewed = includeUnstaged ? confirmAll?.reviewed : snapshot
     if (!reviewed) return
+    const finish = beginGitOperation(checkout)
+    if (!finish) return
     setConfirmAll(null)
     busy.current = true
     setPending(true)
@@ -425,6 +472,7 @@ export function GitPanel({
       if (attempted) setUncertain(true)
       setActionError(cause instanceof Error ? cause.message : 'Could not confirm the commit.')
     } finally {
+      finish()
       busy.current = false
       setPending(false)
       if (attempted) setRevision((value) => value + 1)
