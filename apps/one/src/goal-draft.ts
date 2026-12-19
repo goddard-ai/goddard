@@ -11,6 +11,10 @@ export type GoalDraftOwner = {
 export function prepareGoalTask(draft: AgentSession, objective: string): AgentSession {
   if (draft.turns.length || draft.messages.length || draft.thread_goal || !objective.trim())
     throw new Error('Open the saved task before setting a goal.')
+  return recordGoalNotice(draft, objective)
+}
+
+export function recordGoalNotice(draft: AgentSession, objective: string): AgentSession {
   const now = Math.floor(Date.now() / 1000)
   const task = { ...draft, updated_at: now }
   setTitleFromPrompt(task, objective)
@@ -19,6 +23,7 @@ export function prepareGoalTask(draft: AgentSession, objective: string): AgentSe
   return {
     ...task,
     messages: [
+      ...draft.messages,
       {
         id: crypto.randomUUID(),
         turn_id: null,

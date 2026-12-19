@@ -1,5 +1,7 @@
-import { activateGoalDraft } from './goal-draft'
+import { activateGoalDraft, recordGoalNotice } from './goal-draft'
 import {
+  managedGoalOperation,
+  promptConfigurationForSession,
   sameSessionRuntimeOptions,
   type AgentSession,
   type GoalOperation,
@@ -14,6 +16,7 @@ import { withWorkspaceUse } from './workspace-use'
 export type GoalEditor = {
   target: CompactTarget
   goal: ThreadGoal | null
+  managed: boolean
   objective: string
   replace: boolean
 }
@@ -90,25 +93,93 @@ async function loadTask(target: CompactTarget) {
 function verifyGoal(expected: ThreadGoal | null, live: AgentSession) {
   const goal = live.thread_goal
   if (
-    goal?.managedId ||
+    goal?.managedId !== expected?.managedId ||
     goal?.objective !== expected?.objective ||
     goal?.status !== expected?.status
   )
     throw new Error('The goal changed. Reopen it before continuing.')
 }
 
+async function saveManagedOperation(
+  target: CompactTarget,
+  live: AgentSession,
+  operation: GoalOperation,
+  first: boolean,
+) {
+  const base =
+    !first && operation.kind === 'set' && operation.objective
+      ? recordGoalNotice(live, operation.objective)
+      : live
+  const { session, prompt } = managedGoalOperation(base, operation)
+  // Filtered daemon views may omit a client-added system notice. Start at the
+  // previous end either way. Turn-less notices never enter evaluation.
+  if (base !== live && session.thread_goal?.managedId)
+    session.thread_goal.managedSinceMessage = live.messages.length
+  const now = Math.floor(Date.now() / 1000)
+  const next = { ...session, updated_at: now }
+  const park =
+    prompt &&
+    (live.status !== 'idle' ||
+      live.turns.at(-1)?.status === 'running' ||
+      !!session.queued_messages?.length)
+  if (park && prompt)
+    next.queued_messages = [
+      ...(session.queued_messages ?? []),
+      {
+        id: crypto.randomUUID(),
+        content: prompt,
+        hidden: true,
+        created_at: now,
+        source: 'user',
+        durable: false,
+      },
+    ]
+  check(target)
+  const saved = await target.client.request({
+    type: 'saveTaskState',
+    projects: [],
+    sessions: [next],
+    liveSessionIds: [live.id],
+    sessionTails: [],
+  })
+  if (saved.type !== 'taskStateSaved' || !saved.sessions.some((row) => row.id === live.id))
+    throw new Error('The daemon did not save the managed goal.')
+  const confirmed = await loadTask(target)
+  if (operation.kind === 'clear' && confirmed.thread_goal)
+    throw new Error('The daemon kept the current goal. It was not cleared.')
+  verifyGoal(next.thread_goal ?? null, confirmed)
+  if (
+    park &&
+    !confirmed.queued_messages?.some((row) => row.id === next.queued_messages?.at(-1)?.id)
+  )
+    throw new Error(
+      'The goal was saved but its reminder was not queued. Resume it after this turn.',
+    )
+  if (!prompt || park) return null
+  return { prompt, session: confirmed }
+}
+
 export async function dispatchGoal(
-  { target, goal }: Pick<GoalEditor, 'target' | 'goal'>,
+  { target, goal, managed }: Pick<GoalEditor, 'target' | 'goal' | 'managed'>,
   operation: GoalOperation,
 ) {
+  const first = target.draft
   if (target.draft) {
     if (operation.kind !== 'set' || !operation.objective) throw new Error('Set a goal first.')
     target = await activateGoalDraft(target, operation.objective)
   }
   const { client, task, cwd } = target
   await withWorkspaceUse(task.id, async () => {
-    const live = await loadTask(target)
+    let live = await loadTask(target)
     verifyGoal(goal, live)
+    let reminder: string | null = null
+    if (managed) {
+      const result = await saveManagedOperation(target, live, operation, first)
+      if (!result) return
+      reminder = result.prompt
+      live = result.session
+      goal = live.thread_goal ?? null
+    }
     const attached = await client.request({ type: 'attachSession' }, task.id)
     check(target)
     if (attached.type !== 'sessionRuntime') throw new Error('Could not attach to the task.')
@@ -116,7 +187,32 @@ export async function dispatchGoal(
       attached.runtimeId ?? (await startTaskRuntime(client, live, cwd, () => check(target)))
     check(target)
     await target.observe(live)
-    verifyGoal(goal, await loadTask(target))
+    const latest = await loadTask(target)
+    verifyGoal(goal, latest)
+    if (reminder) {
+      if (
+        latest.status !== 'idle' ||
+        latest.queued_messages?.length ||
+        latest.turns.at(-1)?.id !== live.turns.at(-1)?.id
+      )
+        throw new Error('The task changed after saving the goal. Check it before resuming.')
+      const response = await client.request(
+        {
+          type: 'promptWithConfiguration',
+          configuration: promptConfigurationForSession(latest),
+          prompt: reminder,
+          hidden: true,
+          attachments: [],
+          presentation: null,
+          messageId: crypto.randomUUID(),
+          turnId: crypto.randomUUID(),
+        },
+        task.id,
+        runtime,
+      )
+      if (response.type !== 'ack') throw new Error('Could not confirm the goal reminder.')
+      return
+    }
     const result = await client.request({ type: 'goal', operation }, task.id, runtime)
     if (result.type !== 'ack') throw new Error('Could not confirm the goal request.')
   })
@@ -137,15 +233,13 @@ export async function submitGoal(
   if (!current()) return true
   const entry = commands.find((command) => command.name === 'goal')
   if (entry?.scope === 'Project' || entry?.scope === 'User') return false
-  if (target.task.provider !== 'codex' || entry?.scope !== 'Builtin')
-    throw new Error('Goddard-managed goals are not available in One yet.')
   const session = target.draft ? target.task : await loadTask(target)
   if (!current()) return true
   const goal = session.thread_goal ?? null
-  if (goal?.managedId) throw new Error('Goddard-managed goals are not available in One yet.')
+  const managed = !!goal?.managedId || session.provider !== 'codex' || entry?.scope !== 'Builtin'
   const action = goalAction(text.trim().slice('/goal'.length).trim(), goal)
-  if ('kind' in action) await dispatchGoal({ target, goal }, action)
-  else open({ target, goal, ...action })
+  if ('kind' in action) await dispatchGoal({ target, goal, managed }, action)
+  else open({ target, goal, managed, ...action })
   return true
 }
 

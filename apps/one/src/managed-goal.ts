@@ -1,5 +1,9 @@
 import { withWorkspaceUse } from './workspace-use'
 import {
+  managedGoalDecision,
+  managedGoalPrompt,
+  queuedMessageIsManagedGoal,
+  MANAGED_GOAL_QUESTION,
   sameSessionRuntimeOptions,
   promptConfigurationForSession,
   activitiesForBlock,
@@ -10,24 +14,11 @@ import {
   type WakuClient,
 } from '@waku/client'
 
-export const managedGoalPrefix = 'Goddard goal: '
-export const managedGoalSuffix =
-  ' If you need a decision or information from the user, ask and stop.'
-
-export function managedGoalPrompt(objective: string, continuing: boolean) {
-  const instruction = continuing
-    ? 'Build on the work already done in this task.'
-    : 'Start working toward this goal.'
-  return managedGoalPrefix + objective + '\n' + instruction + managedGoalSuffix
-}
+export { managedGoalPrompt }
 
 export function goalDecision(answer?: EvalAnswer): ThreadGoalStatus {
-  if (answer?.type !== 'choice') return 'paused'
-  const confidence = answer.confidence ?? 0
-  if (answer.choice === 'complete' && confidence >= 0.7) return 'complete'
-  if (answer.choice === 'continue' && confidence >= 0.65) return 'active'
-  if (answer.choice === 'blocked' && confidence >= 0.5) return 'blocked'
-  return 'paused'
+  const decision = managedGoalDecision(answer)
+  return decision === 'continue' ? 'active' : decision
 }
 
 function evalReady(settings: DaemonSettings) {
@@ -126,19 +117,7 @@ export async function evaluateGoal(
         feature: 'managed-goal',
         timeoutSecs: null,
         state: evaluationState(task, settlement),
-        questions: {
-          next: {
-            type: 'choice',
-            instructions:
-              "Given the goal and the conversation since it was set, what should happen next? Judge actual progress, not just the assistant's claim. If the user must answer a question or choose an option, select needs_input. If an external obstacle prevents progress, select blocked. Select continue only when the agent can make a useful next attempt on its own.",
-            criteria: {
-              complete: 'The goal has been achieved and the result is adequately verified.',
-              continue: 'Useful work remains and the agent can proceed without user input.',
-              needs_input: 'A user decision or missing information is required.',
-              blocked: 'An external obstacle prevents further useful work.',
-            },
-          },
-        },
+        questions: MANAGED_GOAL_QUESTION,
       },
       task.id,
     )
@@ -151,6 +130,33 @@ export async function evaluateGoal(
   }
 }
 
+function parkedGoal(task: AgentSession) {
+  const goal = task.thread_goal
+  const turn = task.turns.at(-1)
+  const queue = task.queued_messages ?? []
+  const entry = queue[0]
+  if (
+    !entry ||
+    queue.length !== 1 ||
+    !queuedMessageIsManagedGoal(entry) ||
+    entry.durable ||
+    !goal?.managedId ||
+    goal.status !== 'active' ||
+    task.status !== 'idle' ||
+    turn?.status !== 'completed' ||
+    goal.managedLastTurn === turn.id ||
+    task.archived_at != null ||
+    task.incognito ||
+    task.boss_managed ||
+    task.workspace?.kind === 'newWorktree' ||
+    (task.workspace?.kind === 'worktree' && task.workspace.adoptedBy) ||
+    (entry.content !== managedGoalPrompt(goal.objective, true) &&
+      entry.content !== managedGoalPrompt(goal.objective, false))
+  )
+    return null
+  return { goalId: goal.managedId, turnId: turn.id, objective: goal.objective, entry }
+}
+
 export async function settleManagedGoal(
   client: WakuClient,
   task: AgentSession,
@@ -158,12 +164,18 @@ export async function settleManagedGoal(
   beforeDispatch: () => Promise<void>,
   observe: () => Promise<void>,
 ) {
-  const settled = settledGoal(task)
+  const parked = parkedGoal(task)
+  const settled = parked ?? settledGoal(task)
   if (!settled || !current()) return false
-  const status = await evaluateGoal(client, task, settled, current)
-  if (!status || !current()) return false
   const { goalId, turnId, objective } = settled
-  async function reload() {
+  let status: ThreadGoalStatus | null
+  if ('entry' in settled) {
+    const claim = await client.request({ type: 'claimManagedGoalTurn', goalId, turnId }, task.id)
+    if (claim.type !== 'managedGoalTurnClaimed' || !claim.claimed) return false
+    status = 'active'
+  } else status = await evaluateGoal(client, task, settled, current)
+  if (!status || !current()) return false
+  async function reload(expectParked = false) {
     if (!current()) return null
     const response = await client.request({ type: 'hydrateSession', sessionId: task.id })
     if (!current() || response.type !== 'session' || !response.session) return null
@@ -176,7 +188,9 @@ export async function settleManagedGoal(
       fresh.thread_goal.objective !== objective ||
       fresh.turns.at(-1)?.id !== turnId ||
       fresh.turns.at(-1)?.status !== task.turns.at(-1)?.status ||
-      fresh.queued_messages?.length ||
+      (expectParked
+        ? parkedGoal(fresh)?.entry.id !== parked?.entry.id
+        : fresh.queued_messages?.length) ||
       fresh.archived_at != null ||
       fresh.incognito ||
       fresh.boss_managed ||
@@ -188,10 +202,11 @@ export async function settleManagedGoal(
       return null
     return fresh
   }
-  const fresh = await reload()
+  const fresh = await reload(!!parked)
   if (!fresh || fresh.thread_goal?.managedLastTurn === turnId || !fresh.thread_goal) return false
   const next = {
     ...fresh,
+    queued_messages: parked ? [] : fresh.queued_messages,
     updated_at: Math.floor(Date.now() / 1000),
     thread_goal: { ...fresh.thread_goal, status, managedLastTurn: turnId },
   }
@@ -221,9 +236,9 @@ export async function settleManagedGoal(
       {
         type: 'promptWithConfiguration',
         configuration: promptConfigurationForSession(live),
-        prompt: managedGoalPrompt(objective, true),
+        prompt: parked?.entry.content ?? managedGoalPrompt(objective, true),
         turnId: crypto.randomUUID(),
-        messageId: crypto.randomUUID(),
+        messageId: parked?.entry.id ?? crypto.randomUUID(),
         hidden: true,
         attachments: [],
         presentation: null,

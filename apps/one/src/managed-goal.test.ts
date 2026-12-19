@@ -215,3 +215,29 @@ test('opening history never evaluates, observing a settle does', async () => {
   expect(state.task.thread_goal?.status).toBe('complete')
   queue.setClient(null)
 })
+
+test('parked goal starts require the claim and yield to actual user input', async () => {
+  for (const mode of ['claimed', 'lost', 'queued']) {
+    const { task, state, run, calls } = fixture()
+    const entry = {
+      id: 'reminder',
+      hidden: true,
+      created_at: 1,
+      content: managedGoalPrompt('ship', false),
+    }
+    task.queued_messages = [entry]
+    if (mode === 'queued') task.queued_messages.push({ ...entry, id: 'human', hidden: false })
+    state.claim = mode !== 'lost'
+    expect(await run()).toBe(mode === 'claimed')
+    expect(calls.some((c) => c.command.type === 'evaluate')).toBe(false)
+    if (mode === 'claimed') {
+      expect(state.task.queued_messages).toEqual([])
+      expect(calls.at(-1).command).toMatchObject({
+        type: 'promptWithConfiguration',
+        hidden: true,
+        messageId: entry.id,
+        prompt: entry.content,
+      })
+    } else expect(calls.some((c) => c.command.type === 'saveTaskState')).toBe(false)
+  }
+})

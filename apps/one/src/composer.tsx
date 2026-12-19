@@ -112,9 +112,7 @@ export function Composer({
       void store.save(draftTarget).catch(() => {})
       const goal =
         replacement.text.trim() === '/goal' &&
-        command.scope === 'Builtin' &&
-        task.provider === 'codex' &&
-        !task.thread_goal?.managedId
+        (command.scope === 'Builtin' || command.scope === 'Waku')
       const fast =
         replacement.text.trim() === '/fast' && task.provider === 'codex' && fastCommand(command)
       if (goal || fast) {

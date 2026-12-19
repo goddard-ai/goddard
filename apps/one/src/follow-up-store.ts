@@ -1,3 +1,4 @@
+import { queuedMessageIsManagedGoal } from '@waku/client'
 import { settleManagedGoal } from './managed-goal'
 import type { AnnotationSubmission } from './annotation-submission'
 import {
@@ -157,7 +158,8 @@ export function createFollowUpStore(
       if (task.id !== taskId) throw new Error('Could not confirm the queued task.')
       reconcilePreviews(task)
       const queue = (task.queued_messages ?? []).filter(
-        (entry) => entry.source === undefined || entry.source === 'user',
+        (entry) =>
+          (entry.source === undefined || entry.source === 'user') && !queuedMessageIsManagedGoal(entry),
       )
       state$.queues[taskId] = queue
       const queuedIds = new Set(queue.map((entry) => entry.id))

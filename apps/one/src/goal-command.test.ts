@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import type { ThreadGoal, WakuClient, SlashCommand } from '@waku/client'
+import type { AgentSession, ThreadGoal, WakuClient, SlashCommand } from '@waku/client'
 import type { CompactTarget } from './compact-context'
 import { newTask } from './new-task'
 import {
@@ -28,7 +28,7 @@ const builtin: SlashCommand = {
 
 function fixture() {
   const task = { ...newTask('project'), thread_goal: goal }
-  const state = { active: true, session: task }
+  const state = { active: true, session: task as AgentSession, ignoreSave: false }
   const calls: any[] = []
   const editors: GoalEditor[] = []
   const client = {
@@ -44,6 +44,10 @@ function fixture() {
           return { type: 'session', session: state.session }
         case 'attachSession':
           return { type: 'sessionRuntime', runtimeId: 'owner' }
+        case 'saveTaskState':
+          if (!state.ignoreSave) state.session = command.sessions[0]
+          return { type: 'taskStateSaved', sessions: [state.session] }
+        case 'promptWithConfiguration':
         case 'goal':
           return { type: 'ack' }
         default:
@@ -127,6 +131,50 @@ test('overrides fall through, managed goals stay off native transport and picker
   await submit('/goal ', builtin)
   expect(editors[0]?.objective).toBe(goal.objective)
   state.session = { ...state.session, thread_goal: { ...goal, managedId: 'managed' } }
-  await expect(submit('/goal clear')).rejects.toThrow('managed')
+  expect(await submit('/goal clear')).toBe(true)
+  expect(state.session.thread_goal).toBeNull()
   expect(calls.some((c) => c.command.type === 'goal')).toBe(false)
+})
+
+test('managed edits preserve pause, rotate identity and resume with a hidden reminder', async () => {
+  const { submit, editors, state, calls } = fixture()
+  state.session.thread_goal = { ...goal, managedId: 'original' }
+  await submit('/goal edit')
+  const editor = editors[0]!
+  expect(editor.managed).toBe(true)
+  await dispatchGoal(editor, saveObjective(editor.goal, 'revised', false))
+  expect(state.session.thread_goal).toMatchObject({
+    objective: 'revised',
+    status: 'paused',
+    managedSinceMessage: 0,
+  })
+  expect(state.session.thread_goal?.managedId).not.toBe('original')
+  expect(calls.some((c) => c.command.type === 'attachSession')).toBe(false)
+  await submit('/goal resume')
+  expect(calls.at(-1).command).toMatchObject({ type: 'promptWithConfiguration', hidden: true })
+  expect(calls.at(-1).command.prompt).toContain('Build on the work already done')
+  await submit('/goal pause')
+  expect(state.session.thread_goal?.status).toBe('paused')
+  expect(calls.filter((c) => c.command.type === 'promptWithConfiguration')).toHaveLength(1)
+})
+
+test('changing a busy goal removes its parked reminder while keeping human text', async () => {
+  const { submit, state, calls } = fixture()
+  state.session.thread_goal = { ...goal, managedId: 'original' }
+  state.session.status = 'working'
+  await submit('/goal resume')
+  const reminder = state.session.queued_messages![0]!
+  expect(reminder.hidden).toBe(true)
+  expect(calls.some((c) => c.command.type === 'attachSession')).toBe(false)
+  const human = { ...reminder, id: 'user', hidden: false, durable: true }
+  state.session.queued_messages!.push(human)
+  await submit('/goal pause')
+  expect(state.session.queued_messages).toEqual([human])
+})
+
+test('an acknowledged clear that did not persist reports a conflict', async () => {
+  const { submit, state } = fixture()
+  state.session.thread_goal = { ...goal, managedId: 'original' }
+  state.ignoreSave = true
+  await expect(submit('/goal clear')).rejects.toThrow('not cleared')
 })

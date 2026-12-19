@@ -1,3 +1,4 @@
+import { withManagedGoalCommand } from '@waku/client/composer-autocomplete'
 import { mergeCommands } from './composer-commands'
 import {
   attachmentPromptToken,
@@ -91,5 +92,9 @@ export async function discoverTaskCommands(
   })
   if (result.type !== 'workspace' || result.result.type !== 'slashCommands')
     throw new Error('Could not load commands for this task. The draft was kept.')
-  return mergeCommands(result.result.commands, task.available_commands)
+  return withManagedGoalCommand(
+    task.provider,
+    mergeCommands(result.result.commands, task.available_commands),
+    'Goal',
+  )
 }

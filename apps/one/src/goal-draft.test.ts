@@ -48,6 +48,7 @@ function fixture() {
           return { type: 'providerProbe', probe: { installed: true, path: '/bin/codex' } }
         case 'start':
           return { type: 'started' }
+        case 'promptWithConfiguration':
         case 'goal':
           return { type: 'ack' }
         default:
@@ -140,4 +141,23 @@ test('pause or clear on an empty draft never materializes a task', async () => {
   for (const action of ['pause', 'resume', 'clear'])
     await expect(submit('/goal ' + action)).rejects.toThrow('Set a goal first')
   expect(calls).toHaveLength(0)
+})
+
+test('managed goal-first tasks record one notice then start a hidden prompt on the new runtime', async () => {
+  const { submit, task, calls, state } = fixture()
+  task.provider = 'claude'
+  await submit('/goal finish review')
+  expect(state.saved?.thread_goal).toMatchObject({
+    objective: 'finish review',
+    managedSinceMessage: 1,
+    status: 'active',
+  })
+  expect(state.saved?.thread_goal?.managedId).toBeTruthy()
+  expect(state.saved?.messages).toHaveLength(1)
+  expect(calls.at(-1)).toMatchObject({
+    runtime: calls.find((c) => c.command.type === 'start').runtime,
+    id: task.id,
+    command: { type: 'promptWithConfiguration', hidden: true },
+  })
+  expect(calls.at(-1).command.prompt).toContain('Start working toward this goal.')
 })
