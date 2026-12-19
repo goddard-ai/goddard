@@ -254,7 +254,7 @@ export function CommandPalette({
           0,
           () => {
             onClose()
-            void git.land?.()
+            void git.land?.run()
           },
           'land changes commits onto base branch rebase merge integrate fast-forward worktree git',
         )

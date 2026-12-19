@@ -1,6 +1,7 @@
 import { prepareAnnotationSubmission, type AnnotationSubmission } from './annotation-submission'
 import styles from './composer.style'
 import type { AgentSession, MessageAttachment, WakuClient } from '@waku/client'
+import { consumeLandSubmission } from './landing-submission'
 import { TextArea } from 'one/ui'
 import { useSnapshot } from 'onyxia/valtio'
 import { useEffect, useRef, useState } from 'react'
@@ -18,6 +19,7 @@ const SendButton = createButton(styles.sendButton)
 export function Composer({
   task,
   store,
+  onLand,
   send,
   allowAnnotations = false,
   stop,
@@ -32,6 +34,7 @@ export function Composer({
   task: AgentSession
   store: Store
   allowAnnotations?: boolean
+  onLand: (task: AgentSession, client: WakuClient) => void
   send: (
     task: AgentSession,
     text: string,
@@ -166,6 +169,13 @@ export function Composer({
       return
     const version = slot.version
     const text = slot.draft.text ?? ''
+    if (
+      consumeLandSubmission(text, store, draftTarget, version, () => {
+        setSendError(null)
+        onLand(task, client)
+      })
+    )
+      return
     const attachments = [...(slot.draft.attachments ?? [])] as MessageAttachment[]
     if (!store.beginSend(task.id)) return
     setSendError(null)

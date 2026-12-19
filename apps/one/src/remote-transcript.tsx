@@ -9,7 +9,13 @@ import {
 import { remoteDock } from './remote-terminals'
 import { GitPanelToggle } from './git-panel-toggle'
 import { useRemoteGit } from './remote-git-panel'
-import type { AgentSession, PendingPermission, PendingUserInput, QueuedMessage } from '@waku/client'
+import type {
+  AgentSession,
+  PendingPermission,
+  PendingUserInput,
+  QueuedMessage,
+  WakuClient,
+} from '@waku/client'
 import { subscribe, useSnapshot } from 'onyxia/valtio'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { PermissionCard, UserInputCard } from './attention-card'
@@ -44,6 +50,7 @@ export function RemoteTranscript({
   gitOpen,
   toggleGit,
   focusComposer,
+  onLand,
   findOpen,
   closeFind,
   ...terminal
@@ -52,6 +59,7 @@ export function RemoteTranscript({
   readDelay: number
   gitOpen: boolean
   toggleGit: () => void
+  onLand: (task: AgentSession, client: WakuClient) => void
   focusComposer: React.RefObject<(() => void) | null>
   findOpen: boolean
   closeFind: () => void
@@ -385,6 +393,7 @@ export function RemoteTranscript({
         />
         {annotationError && <div role="alert">{annotationError}</div>}
         <Composer
+          onLand={onLand}
           focusRequest={focus}
           onFocusHandled={() => setFocus(undefined)}
           key={key + ':composer'}

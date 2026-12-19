@@ -175,7 +175,10 @@ export function paletteGit(
             restoreFocus,
           }
         : null,
-    land: workspace ? () => execute('land') : null,
+    land:
+      task && workspace
+        ? { client, taskId: task.id, cwd, base, current, run: () => execute('land') }
+        : null,
     commands: pendingCommit === null ? paletteGitEntries(recovery) : [],
     run: (action: GitAction | RecoveryAction) => execute(action),
     id: JSON.stringify([checkout, task?.id, base]),

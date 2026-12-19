@@ -104,6 +104,7 @@ import { remotePaletteTasks } from './remote-palette'
 import { remoteAttention } from './remote-attention'
 import { remoteDateGroups } from './remote-date-groups'
 import { RemoteDateRow, RemoteProjectSidebar, useRemoteRows } from './remote-sidebar'
+import { dispatchComposerLand } from './landing-submission'
 import { ambientGitCheckout, paletteGit } from './palette-git'
 import { RemoteGitPanel } from './remote-git-panel'
 import { GitPanelToggle } from './git-panel-toggle'
@@ -1226,11 +1227,16 @@ export default function Home() {
       : null
   const remoteRow = remoteSelected && !selectedTerminalId ? remoteDates.targets.get(remoteSelected) : undefined
   const ambientGitRef = useRef<string | null>(null)
-  function paletteGitCommands() {
+  function landFromComposer(task: AgentSession, client: WakuClient) {
+    dispatchComposerLand(task, client, paletteGitCommands(true)?.land ?? null, (message) =>
+      setTaskToast(({ version }) => ({ message, version: version + 1, archive: false })),
+    )
+  }
+  function paletteGitCommands(fromComposer = false) {
     const notify = (message: string) =>
       setTaskToast(({ version }) => ({ message, version: version + 1, archive: false }))
     const navigation = navigationVersion.current
-    if (ambientGit) {
+    if (!fromComposer && ambientGit) {
       const { cwd, scope } = ambientGit
       return paletteGit(null, connectedClient, daemonIdentity, cwd,
         () => navigation === navigationVersion.current && ambientGitRef.current === scope &&
@@ -1241,7 +1247,7 @@ export default function Home() {
           setTerminalFocusRequest((current) => current + 1)
         })
     }
-    if (selectedTerminalId || standaloneDock) return null
+    if (selectedTerminalId || (!fromComposer && standaloneDock)) return null
     if (!remoteSelected)
       return paletteGit(viewedTask, connectedClient, daemonIdentity,
         allOrdinaryProjects.find((project) => project.id === viewedTask?.project_id)?.path ?? null,
@@ -2862,6 +2868,7 @@ export default function Home() {
       >
         {remoteSelected && remoteWorkspace && !selectedTerminalId && (
           <RemoteTranscript
+            onLand={landFromComposer}
             readDelay={desktopPreferences.taskReadDelaySeconds}
             terminalActions={terminalActions.current}
             openPalette={(id) => {
@@ -3485,6 +3492,7 @@ export default function Home() {
         )}
         {selectedTask && (
           <Composer
+            onLand={landFromComposer}
             client={connectedClient}
             enterSteers={desktopPreferences.enterSteers}
             escapeBlocked={Boolean(
