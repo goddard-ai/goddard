@@ -1,3 +1,5 @@
+import type { AgentSession, Project } from '@waku/client'
+import { relaunchTerminal, replacePaneId } from './terminal-relaunch'
 import { proxy } from 'onyxia/valtio'
 import {
   paneGroup,
@@ -20,7 +22,7 @@ type Pane = {
   shell: TerminalShellState
 }
 
-function createDock(cwd: string) {
+function createDock(owner: string, cwd: string) {
   const state = proxy({
     panes: [] as Pane[],
     groups: [] as PaneTree[],
@@ -60,6 +62,42 @@ function createDock(cwd: string) {
     if (state.selected === id || state.zoom === id)
       select(remaining ?? state.panes.at(-1)?.id ?? '')
   }
+  function restore(
+    id: string,
+    directory: string,
+    task: AgentSession,
+    projects: readonly Pick<Project, 'id' | 'path'>[],
+  ) {
+    const index = state.panes.findIndex((item) => item.id === id)
+    const pane = state.panes[index]
+    if (!pane || pane.closing || task.id !== owner || task.boss_managed) return false
+    const replacement = relaunchTerminal(
+      {
+        ...pane,
+        owner,
+        cwd,
+        resume: pane.started,
+        shell: { ...pane.shell, workingDirectory: directory },
+      },
+      [task],
+      projects,
+    )
+    if (!replacement) return false
+    const next = replacement.id
+    state.panes[index] = {
+      ...pane,
+      id: next,
+      cwd: directory,
+      shell: replacement.shell,
+      started: false,
+      error: null,
+      title: 'Terminal',
+    }
+    state.groups = state.groups.map((tree) => replacePaneId(tree, id, next))
+    if (state.selected === id) state.selected = next
+    if (state.zoom === id) state.zoom = next
+    return true
+  }
   function disposed(id: string, confirmed: boolean) {
     const pane = state.panes.find((item) => item.id === id)
     if (!pane?.closing) return
@@ -74,7 +112,7 @@ function createDock(cwd: string) {
     const index = state.panes.findIndex((item) => item.id === state.selected)
     select(state.panes[(index + 1) % state.panes.length]!.id)
   }
-  return { key: crypto.randomUUID(), state, open, select, close, disposed, cycle }
+  return { key: crypto.randomUUID(), state, open, select, close, restore, disposed, cycle }
 }
 
 export type RemoteDock = ReturnType<typeof createDock>
@@ -86,7 +124,7 @@ export function remoteDock(identity: object, task: string, cwd: string) {
   if (!docks) hosts.set(identity, (docks = new Map()))
   const key = JSON.stringify([task, cwd])
   let dock = docks.get(key)
-  if (!dock) docks.set(key, (dock = createDock(cwd)))
+  if (!dock) docks.set(key, (dock = createDock(task, cwd)))
   return dock
 }
 

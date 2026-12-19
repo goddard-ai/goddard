@@ -26,6 +26,7 @@ export function TerminalView({
   focusPane,
   resume,
   savedDirectory,
+  restoreRoot = cwd,
   legacyScrollbackId,
   historyScope,
   onStarted,
@@ -53,6 +54,7 @@ export function TerminalView({
   active: boolean
   focusPane: boolean
   savedDirectory: string
+  restoreRoot?: string
   historyScope: string | null
   onStarted?: () => void
   historyId: string
@@ -208,7 +210,7 @@ export function TerminalView({
           shellEvent: (event) => callbacks.current.onShellEvent(event),
           missingOnRestore: firstRestore.current
             ? () => {
-                void restoredDirectory(client, originalDirectory.current, cwd)
+                void restoredDirectory(client, originalDirectory.current, restoreRoot)
                   .then((directory) => {
                     if (!disposed && latestClient.current === client && client.connected)
                       callbacks.current.onMissing(directory)

@@ -39,3 +39,30 @@ test('splits inherit the shell directory and failed closure keeps the original p
   dock.cycle()
   expect(dock.state.selected).toBe(first.id)
 })
+
+test('missing remote shells get fresh IDs in the original split only while the task owns the checkout', () => {
+  const dock = remoteDock({}, 'task', '/repo')
+  dock.open()
+  const first = dock.state.selected
+  dock.open(first)
+  const old = dock.state.selected
+  dock.state.zoom = old
+  const pane = dock.state.panes[1]!
+  pane.started = true
+  const owner = {
+    id: 'task',
+    workspace: { kind: 'worktree', path: '/repo' },
+  } as import('@waku/client').AgentSession
+  expect(dock.restore(old, '/repo/sub', { ...owner, incognito: true }, [])).toBe(false)
+  expect(dock.restore(old, '/repo/sub', { ...owner, id: 'other' }, [])).toBe(false)
+  pane.closing = true
+  expect(dock.restore(old, '/repo/sub', owner, [])).toBe(false)
+  pane.closing = false
+  expect(dock.restore(old, '/repo/sub', owner, [])).toBe(true)
+  const next = dock.state.selected
+  expect(next).not.toBe(old)
+  expect(dock.state.zoom).toBe(next)
+  expect(paneIds(dock.state.groups[0]!)).toEqual([first, next])
+  expect(dock.state.panes[1]).toMatchObject({ cwd: '/repo/sub', started: false })
+  expect(dock.restore(old, '/repo/sub', owner, [])).toBe(false)
+})

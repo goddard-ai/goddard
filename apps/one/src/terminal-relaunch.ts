@@ -8,7 +8,7 @@ import type { PaneTree } from './terminal-panes'
 export function relaunchTerminal(
   item: DesktopTerminal,
   sessions: readonly AgentSession[],
-  projects: readonly Project[],
+  projects: readonly Pick<Project, 'id' | 'path'>[],
 ): DesktopTerminal | null {
   if (!item.resume || item.exited || item.detached) return null
   if (item.owner) {

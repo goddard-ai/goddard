@@ -186,6 +186,7 @@ export function RemoteTerminalDock({
                   id={id}
                   owner={git.task.id}
                   cwd={item.cwd}
+                  restoreRoot={git.target.cwd}
                   historyScope={null}
                   historyId={id}
                   savedDirectory={item.shell.workingDirectory}
@@ -220,7 +221,15 @@ export function RemoteTerminalDock({
                     pane.shell = applyTerminalShellEvent(pane.shell, event)
                   }}
                   onExit={exited}
-                  onMissing={exited}
+                  onMissing={(directory) => {
+                    if (
+                      !git.current() ||
+                      closing === id ||
+                      !git.client.connected ||
+                      !dock.restore(id, directory, git.task, git.projects)
+                    )
+                      exited()
+                  }}
                   onError={(error) => {
                     pane.error = error
                   }}
