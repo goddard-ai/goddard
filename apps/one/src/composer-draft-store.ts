@@ -9,6 +9,7 @@ type Slot = {
   saving: boolean
   error: string | null
   version: number
+  saveEpoch: number
   incognito: boolean
 }
 type DraftState = {
@@ -36,6 +37,7 @@ export function createComposerDraftStore(initialClient: WakuClient | null = null
   let loadGeneration = 0
   let clientGeneration = 0
   let hasLoaded = false
+  let nextVersion = 0
   const saving = new Map<string, Promise<void>>()
   const state$ = proxy<DraftState>({
     status: 'idle',
@@ -90,7 +92,9 @@ export function createComposerDraftStore(initialClient: WakuClient | null = null
     const currentClient = client
     if (!currentClient) return
     const generation = ++loadGeneration
-    const versions = new Map(Object.entries(state$.drafts).map(([id, slot]) => [id, slot.version]))
+    const versions = new Map(
+      Object.entries(state$.drafts).map(([id, slot]) => [id, [slot.version, slot.saveEpoch]]),
+    )
     state$.status = 'loading'
     state$.error = null
     try {
@@ -104,10 +108,25 @@ export function createComposerDraftStore(initialClient: WakuClient | null = null
       // A delayed load cannot replace an edit or a write made while it ran.
       const next: Record<string, Slot> = {}
       for (const [id, draft] of result.drafts) {
-        next[id] = { draft, dirty: false, saving: false, error: null, version: 0, incognito: false }
+        next[id] = {
+          draft,
+          dirty: false,
+          saving: false,
+          error: null,
+          version: ++nextVersion,
+          saveEpoch: 0,
+          incognito: false,
+        }
       }
       for (const [id, slot] of Object.entries(state$.drafts)) {
-        if (slot.incognito || slot.dirty || slot.saving || versions.get(id) !== slot.version)
+        const previous = versions.get(id)
+        if (
+          slot.incognito ||
+          slot.dirty ||
+          slot.saving ||
+          previous?.[0] !== slot.version ||
+          previous?.[1] !== slot.saveEpoch
+        )
           next[id] = slot
       }
       state$.drafts = next
@@ -136,7 +155,8 @@ export function createComposerDraftStore(initialClient: WakuClient | null = null
         dirty: false,
         saving: false,
         error: null,
-        version: 0,
+        version: ++nextVersion,
+        saveEpoch: 0,
         incognito: Boolean(task.incognito),
       }
       state$.drafts[task.id] = slot
@@ -145,7 +165,7 @@ export function createComposerDraftStore(initialClient: WakuClient | null = null
     if (slot.incognito !== Boolean(task.incognito))
       throw new Error('Task privacy changed; reload the draft.')
     slot.draft = { ...slot.draft, text }
-    slot.version++
+    slot.version = ++nextVersion
     slot.dirty = true
     slot.error = null
   }
@@ -154,7 +174,7 @@ export function createComposerDraftStore(initialClient: WakuClient | null = null
     const slot = state$.drafts[task.id]
     if (!slot || slot.version !== version) return
     slot.draft = { ...slot.draft, text: '', attachments: [] }
-    slot.version++
+    slot.version = ++nextVersion
     slot.dirty = true
     slot.error = null
     void save(task).catch(() => {})
@@ -208,9 +228,9 @@ export function createComposerDraftStore(initialClient: WakuClient | null = null
           if (!slot) return
           if (slot.version === version) {
             slot.dirty = false
-            // A reload started before this acknowledgment may have observed
-            // the previous value even though the slot is now clean.
-            slot.version++
+            // A reload may have observed the pre-save value, but a successful
+            // write does not mean the user changed this draft.
+            slot.saveEpoch++
           }
           slot.error = null
         }

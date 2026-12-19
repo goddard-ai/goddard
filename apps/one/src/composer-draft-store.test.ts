@@ -3,6 +3,53 @@ import type { WakuClient } from '@waku/client'
 import { snapshot } from 'onyxia/valtio'
 import { createComposerDraftStore } from './composer-draft-store'
 
+test('a draft save acknowledgment does not prevent clearing an unchanged sent draft', async () => {
+  let release!: () => void
+  const pending = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  let saves = 0
+  const client = {
+    request: async (command: { type: string }) => {
+      if (command.type === 'getSettings')
+        return { type: 'settings', settings: { composer_drafts_experiment_enabled: true } }
+      if (command.type === 'loadComposerDrafts') return { type: 'composerDrafts', drafts: {} }
+      if (++saves === 1) await pending
+      return { type: 'ack' }
+    },
+  } as unknown as WakuClient
+  const store = createComposerDraftStore(client)
+  await store.load()
+  const task = { id: 'task' }
+  store.edit(task, 'sent message')
+  const sentVersion = store.drafts.task!.version
+  const saving = store.save(task)
+  release()
+  await saving
+  store.clearSubmitted(task, sentVersion)
+  expect(store.drafts.task!.draft.text).toBe('')
+})
+
+test('an older submission cannot clear a newer draft loaded from the daemon', async () => {
+  let text = 'first'
+  const client = {
+    request: async (command: { type: string }) => {
+      if (command.type === 'getSettings')
+        return { type: 'settings', settings: { composer_drafts_experiment_enabled: true } }
+      if (command.type === 'loadComposerDrafts')
+        return { type: 'composerDrafts', drafts: { sessions: { task: { text } } } }
+      return { type: 'ack' }
+    },
+  } as unknown as WakuClient
+  const store = createComposerDraftStore(client)
+  await store.load()
+  const sentVersion = store.drafts.task!.version
+  text = 'newer from another client'
+  await store.load()
+  store.clearSubmitted({ id: 'task' }, sentVersion)
+  expect(store.drafts.task!.draft.text).toBe('newer from another client')
+})
+
 test('explicitly clearing annotations preserves draft fields and rejects stale versions', async () => {
   const writes: unknown[] = []
   const client = {
