@@ -54,6 +54,9 @@ export default {
     '& > aside': { flex: 1, minHeight: 0 },
   }),
   reviewPanel: css({
+    display: 'flex',
+    flexDirection: 'column',
+    minHeight: 0,
     width: '820px',
     maxWidth: '75%',
     flexShrink: 0,

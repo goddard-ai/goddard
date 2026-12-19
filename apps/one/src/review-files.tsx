@@ -3,7 +3,7 @@ import { createButton } from 'onyxia/pandacss'
 import { Input, VirtualList } from 'one/ui'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { FileTypeIcon } from './file-type-icon-view'
-import { GitFileDiff } from './git-file-diff'
+import { WorkspaceDiff } from './git-file-diff'
 import {
   reconcileReviewDirectories,
   reviewDirectories,
@@ -34,6 +34,7 @@ export function ReviewFiles({
   const [selected, setSelected] = useState<string | null>(() =>
     selectReviewFile(files, initialPath),
   )
+  const [jump, setJump] = useState(0)
   const [filter, setFilter] = useState('')
   const list = useRef<VirtualListHandle>(null)
   const clicking = useRef(false)
@@ -76,6 +77,7 @@ export function ReviewFiles({
     if (row.kind === 'directory') toggle(row.path)
     else {
       setSelected(files[row.index]!.label)
+      setJump((value) => value + 1)
       onSelectFile?.(row.index)
     }
   }
@@ -111,15 +113,12 @@ export function ReviewFiles({
     <div className={styles.content}>
       {!onSelectFile && (
         <div className={styles.diff}>
-          {file && (
-            <GitFileDiff
-              key={file.label}
-              path={file.label}
-              patch={file.patch}
-              change={file.change}
-              completeContext={completeContext}
-            />
-          )}
+          <WorkspaceDiff
+            files={files}
+            selected={Math.max(0, selectedIndex)}
+            jump={jump}
+            completeContext={completeContext}
+          />
         </div>
       )}
       <div className={onSelectFile ? styles.commitTree : styles.tree}>
@@ -134,7 +133,7 @@ export function ReviewFiles({
           onValueChange={setFilter}
         />
         <div
-          className={styles.files}
+          className={onSelectFile ? styles.files : styles.workspaceFiles}
           role="tree"
           aria-label="Changed files"
           ref={tree}

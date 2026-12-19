@@ -1,5 +1,5 @@
 import type { CommitEntry, WakuClient } from '@waku/client'
-import type { CommitFile } from './git-commit-stack'
+import type { DiffFile } from './git-diff-stack'
 import { expandReviewGap, type ExpansionDirection } from './git-review-context'
 
 export type CommitRequest = {
@@ -12,7 +12,7 @@ export type CommitRequest = {
 }
 export type CommitView = {
   request: CommitRequest
-  files: CommitFile[] | null
+  files: DiffFile[] | null
   error: string | null
   completeContext: boolean
   collapsed: ReadonlySet<number>
@@ -22,7 +22,7 @@ export type CommitView = {
 type Action =
   | { type: 'open'; request: CommitRequest }
   | { type: 'close'; request: CommitRequest }
-  | { type: 'loaded'; request: CommitRequest; files: CommitFile[]; completeContext: boolean }
+  | { type: 'loaded'; request: CommitRequest; files: DiffFile[]; completeContext: boolean }
   | { type: 'failed'; request: CommitRequest; error: string }
   | { type: 'toggle'; request: CommitRequest; index?: number }
   | {

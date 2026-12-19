@@ -6,7 +6,7 @@ import type { VirtualListHandle } from 'one'
 import { createButton } from 'onyxia/pandacss'
 import { FileTypeIcon } from './file-type-icon-view'
 import { DiffRow } from './git-file-diff'
-import { commitStack, type CommitFile } from './git-commit-stack'
+import { diffStack, type DiffFile } from './git-diff-stack'
 import type { CommitView, commitView } from './git-commit-overview-state'
 import diff from './git-file-diff.style'
 import styles from './git-commit-files.style'
@@ -18,12 +18,12 @@ export function CommitFiles({
   dispatch,
 }: {
   view: CommitView
-  files: CommitFile[]
+  files: DiffFile[]
   dispatch: (action: Parameters<typeof commitView>[1]) => void
 }) {
   const list = useRef<VirtualListHandle>(null)
   const { collapsed, request, jump, selected } = view
-  const { items, headers } = useMemo(() => commitStack(files, collapsed), [files, collapsed])
+  const { items, headers } = useMemo(() => diffStack(files, collapsed), [files, collapsed])
   const [app, setApp] = useState<ReturnType<typeof detectFileApp>>()
   const [error, setError] = useState<string | null>(null)
   const ticket = useRef(0)

@@ -1,4 +1,4 @@
-import { commitStack, prepareCommitFiles } from './git-commit-stack'
+import { diffStack, prepareDiffFiles } from './git-diff-stack'
 import { expect, test } from 'bun:test'
 import { commitView, commitBody, type CommitRequest } from './git-commit-overview-state'
 
@@ -92,7 +92,7 @@ test('jumping twice to the same collapsed file keeps it closed and requests two 
 test('stack indexes visible headers and preserves expanded context across collapse', async () => {
   const owner = request()
   const patch = '@@ -1,21 +1,21 @@\n' + ' context\n'.repeat(20) + '-before\n+after\n'
-  const prepared = await prepareCommitFiles(
+  const prepared = await prepareDiffFiles(
     [
       { label: 'a', patch },
       { label: 'b', patch },
@@ -118,12 +118,12 @@ test('stack indexes visible headers and preserves expanded context across collap
   expect(expanded.files![0]!.rows.length).toBeGreaterThan(prepared![0]!.rows.length)
   expect(expanded.files![1]).toBe(prepared![1])
   const closed = commitView(expanded, { type: 'toggle', request: owner, index: 0 })!
-  const stack = commitStack(closed.files!, closed.collapsed)
+  const stack = diffStack(closed.files!, closed.collapsed)
   expect(stack.headers).toEqual([0, 1, 2 + prepared![1]!.rows.length])
   expect(stack.items.at(-1)?.row).toBe('raw')
   const reopened = commitView(closed, { type: 'toggle', request: owner, index: 0 })!
-  const visible = commitStack(reopened.files!, reopened.collapsed)
+  const visible = diffStack(reopened.files!, reopened.collapsed)
   expect(visible.headers[1]).toBe(1 + expanded.files![0]!.rows.length)
   expect(new Set(visible.items.map((item) => item.key)).size).toBe(visible.items.length)
-  expect(await prepareCommitFiles(files, true, () => false)).toBeNull()
+  expect(await prepareDiffFiles(files, true, () => false)).toBeNull()
 })

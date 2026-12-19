@@ -1,97 +1,141 @@
 import { createButton } from 'onyxia/pandacss'
 import { VirtualList } from 'one/ui'
-import { useEffect, useState } from 'react'
-import type { DiffLine } from './diff-presentation'
+import { useEffect, useState, useRef, useMemo } from 'react'
+import type { VirtualListHandle } from 'one'
 import {
-  collapseReviewContext,
   expandReviewGap,
   type ExpansionDirection,
   type ReviewGap,
   type ReviewRow,
 } from './git-review-context'
-import { parseGitReviewDiff } from './git-review-diff'
-import type { ReviewChange } from './workspace-review-data'
+import { diffStack, prepareDiffFiles, stickyFile, type DiffFile } from './git-diff-stack'
+import type { ReviewFile } from './workspace-review-data'
 import { FileTypeIcon } from './file-type-icon-view'
 import styles from './git-file-diff.style'
 
 const GapButton = createButton(() => styles.gapButton)
 const GapLabel = createButton(() => styles.gapLabel)
 
-type ReviewResult = {
-  patch: string
-  completeContext: boolean
-  lines: DiffLine[]
-  rows: ReviewRow[]
+function FileHeader({ file }: { file: ReviewFile }) {
+  const { label: path, change } = file
+  return (
+    <div className={styles.header}>
+      <FileTypeIcon name={path.split('/').at(-1) ?? path} />
+      <span className={styles.path}>{path}</span>
+      {change?.additions != null && (
+        <span className={styles.additions} aria-label={`${change.additions} additions`}>
+          +{change.additions}
+        </span>
+      )}
+      {change?.deletions != null && (
+        <span className={styles.deletions} aria-label={`${change.deletions} deletions`}>
+          −{change.deletions}
+        </span>
+      )}
+    </div>
+  )
 }
 
-export function GitFileDiff({
-  path,
-  patch,
+export function WorkspaceDiff({
+  files,
   completeContext,
-  change,
+  selected,
+  jump,
 }: {
-  path: string
-  patch: string
+  files: readonly ReviewFile[]
   completeContext: boolean
-  change?: ReviewChange
+  selected: number
+  jump: number
 }) {
-  const [showRaw, setShowRaw] = useState(false)
-  const [result, setResult] = useState<ReviewResult | null>(null)
+  const [result, setResult] = useState<{
+    source: readonly ReviewFile[]
+    completeContext: boolean
+    files: DiffFile[]
+  } | null>(null)
   useEffect(() => {
     let active = true
-    void (async () => {
-      const lines = await parseGitReviewDiff(patch, () => active)
-      if (!active || !lines) return
-      const rows = await collapseReviewContext(lines, completeContext, () => active)
-      if (active && rows) setResult({ patch, completeContext, lines, rows })
-    })()
+    void prepareDiffFiles(files, completeContext, () => active).then((parsed) => {
+      if (active && parsed) setResult({ source: files, completeContext, files: parsed })
+    })
     return () => {
       active = false
     }
-  }, [patch, completeContext])
-  if (!patch) return <p>No text diff available.</p>
-  const current =
-    result?.patch === patch && result.completeContext === completeContext ? result : null
-  function expand(gap: ReviewGap, direction: ExpansionDirection) {
-    setResult((current) =>
-      current?.patch === patch && current.completeContext === completeContext
-        ? { ...current, rows: expandReviewGap(current.rows, current.lines, gap.key, direction) }
-        : current,
+  }, [files, completeContext])
+  if (!result || result.source !== files || result.completeContext !== completeContext)
+    return <p role="status">Loading diff…</p>
+  return <WorkspaceRows initial={result.files} selected={selected} jump={jump} />
+}
+
+function WorkspaceRows({
+  initial,
+  selected,
+  jump,
+}: {
+  initial: DiffFile[]
+  selected: number
+  jump: number
+}) {
+  const [files, setFiles] = useState(initial)
+  const stack = useMemo(() => diffStack(files), [files])
+  const frames = useMemo(() => new Map<number, number>(), [stack])
+  const list = useRef<VirtualListHandle>(null)
+  const position = useRef({ first: 0, y: 0 })
+  const [sticky, setSticky] = useState<ReturnType<typeof stickyFile>>(null)
+  const handled = useRef(jump)
+  useEffect(() => {
+    if (handled.current === jump) return
+    handled.current = jump
+    const index = stack.headers[selected]
+    if (index !== undefined)
+      list.current?.scrollToIndex({ index, animated: false, viewPosition: 0 })
+  }, [jump, selected, stack])
+  function updateSticky() {
+    const { first, y } = position.current
+    const next = stickyFile(stack, frames, first, y)
+    setSticky((previous) =>
+      previous?.index === next?.index && previous?.offset === next?.offset ? previous : next,
     )
   }
+  function expand(index: number, gap: ReviewGap, direction: ExpansionDirection) {
+    setFiles((current) => {
+      const file = current[index]!
+      const next = current.slice()
+      next[index] = { ...file, rows: expandReviewGap(file.rows, file.lines, gap.key, direction) }
+      return next
+    })
+  }
   return (
-    <div className={styles.panel}>
-      <div className={styles.header}>
-        <FileTypeIcon name={path.split('/').at(-1) ?? path} />
-        <span className={styles.path}>{path}</span>
-        {change?.additions != null && (
-          <span className={styles.additions} aria-label={`${change.additions} additions`}>
-            +{change.additions}
-          </span>
-        )}
-        {change?.deletions != null && (
-          <span className={styles.deletions} aria-label={`${change.deletions} deletions`}>
-            −{change.deletions}
-          </span>
-        )}
-      </div>
-      <button type="button" onClick={() => setShowRaw((value) => !value)}>
-        {showRaw ? 'Show formatted diff' : 'Show full diff'}
-      </button>
-      {showRaw || (current && !current.lines.length) ? (
-        <pre className={styles.raw}>{patch}</pre>
-      ) : !current ? (
-        <p role="status">Loading diff…</p>
-      ) : (
-        <div className={styles.list} aria-label={`Changes in ${path}`}>
-          <VirtualList
-            key={path}
-            style={styles.virtualList}
-            items={current.rows}
-            itemKey={(row) => row.key}
-            estimatedRowHeight={18}
-            renderItem={(row) => <DiffRow row={row} expand={expand} />}
-          />
+    <div className={styles.list} aria-label="Workspace changes">
+      <VirtualList
+        ref={list}
+        style={styles.virtualList}
+        items={stack.items}
+        initialIndex={stack.headers[selected]}
+        itemKey={(item) => item.key}
+        estimatedRowHeight={18}
+        onRowFrame={(index, frame) => {
+          frames.set(index, frame.y)
+          updateSticky()
+        }}
+        onRange={({ first }) => {
+          position.current.first = first
+          updateSticky()
+        }}
+        onScroll={(event) => {
+          position.current.y = event.offset.y
+          updateSticky()
+        }}
+        renderItem={({ index, row }) => {
+          const file = files[index]!
+          if (row === 'header') return <FileHeader file={file} />
+          if (row === 'raw')
+            return <pre className={styles.raw}>{file.patch || 'No text diff available.'}</pre>
+          return <DiffRow row={row} expand={(gap, direction) => expand(index, gap, direction)} />
+        }}
+      />
+      {sticky && (
+        <div className={styles.sticky} style={{ top: sticky.offset }} aria-hidden="true">
+          <FileHeader file={files[sticky.index]!} />
         </div>
       )}
     </div>

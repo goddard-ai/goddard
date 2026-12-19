@@ -3,14 +3,14 @@ import type { DiffLine } from './diff-presentation'
 import { parseGitReviewDiff } from './git-review-diff'
 import { collapseReviewContext, type ReviewRow } from './git-review-context'
 
-export type CommitFile = ReviewFile & { path: string | null; lines: DiffLine[]; rows: ReviewRow[] }
+export type DiffFile = ReviewFile & { path: string | null; lines: DiffLine[]; rows: ReviewRow[] }
 
-export async function prepareCommitFiles(
-  files: ReviewFile[],
+export async function prepareDiffFiles(
+  files: readonly ReviewFile[],
   complete: boolean,
   active: () => boolean,
 ) {
-  const result: CommitFile[] = []
+  const result: DiffFile[] = []
   for (const file of files) {
     if (!active()) return null
     const lines = await parseGitReviewDiff(file.patch, active)
@@ -24,7 +24,7 @@ export async function prepareCommitFiles(
 }
 
 type Item = { index: number; key: string; row: ReviewRow | 'header' | 'raw' }
-export function commitStack(files: CommitFile[], collapsed: ReadonlySet<number>) {
+export function diffStack(files: DiffFile[], collapsed: ReadonlySet<number> = new Set()) {
   const headers: number[] = []
   const items: Item[] = []
   files.forEach((file, index) => {
@@ -35,4 +35,22 @@ export function commitStack(files: CommitFile[], collapsed: ReadonlySet<number>)
     for (const row of file.rows) items.push({ index, key: index + ':' + row.key, row })
   })
   return { items, headers }
+}
+
+// The range can include overscan. Advance through measured rows to find the viewport top.
+export function stickyFile(
+  stack: ReturnType<typeof diffStack>,
+  frames: ReadonlyMap<number, number>,
+  first: number,
+  y: number,
+) {
+  let top = first
+  while (top > 0 && (frames.get(top) ?? y) > y && frames.has(top - 1)) top--
+  while ((frames.get(top + 1) ?? Infinity) <= y) top++
+  const item = stack.items[top]
+  if (!item || y <= 0) return null
+  if (item.row === 'header' && (frames.get(top) ?? y) >= y) return null
+  const next = stack.headers[item.index + 1]
+  const offset = next === undefined ? 0 : Math.min(0, (frames.get(next) ?? Infinity) - y - 36)
+  return { index: item.index, offset }
 }

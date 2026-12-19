@@ -14,7 +14,7 @@ import { createButton } from 'onyxia/pandacss'
 import { commitView, commitBody, type CommitView } from './git-commit-overview-state'
 import { readCommitReview, splitReviewPatch } from './workspace-review-data'
 import { CommitFiles } from './git-commit-files'
-import { prepareCommitFiles } from './git-commit-stack'
+import { prepareDiffFiles } from './git-diff-stack'
 import styles from './git-commit-overview.style'
 import home from './desktop-home.style'
 
@@ -81,7 +81,7 @@ export function CommitOverviewProvider({ children }: { children: ReactNode }) {
         if (!active) return
         const patches = await splitReviewPatch(data.patch, () => active)
         if (!active || !patches) return
-        const files = await prepareCommitFiles(patches, data.completeContext, () => active)
+        const files = await prepareDiffFiles(patches, data.completeContext, () => active)
         if (active && files)
           dispatch({ type: 'loaded', request, files, completeContext: data.completeContext })
       } catch (cause) {

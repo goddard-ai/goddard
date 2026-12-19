@@ -1,18 +1,19 @@
 import { css } from '../styled-system/css/index.mjs'
 
 export default {
-  panel: css({
-    display: 'flex',
-    flexDirection: 'column',
-    minHeight: 0,
-    height: '400px',
-  }),
+  sticky: css({ position: 'absolute', left: 0, right: 0, pointerEvents: 'none' }),
   header: css({
     display: 'flex',
     alignItems: 'center',
     gap: '8px',
     minWidth: 0,
-    height: '26px',
+    height: '36px',
+    paddingX: '12px',
+    background: 'var(--raised)',
+    fontSize: '12.5px',
+    fontWeight: 500,
+    color: 'var(--text-secondary)',
+    fontFamily: 'var(--ui-font-family, -apple-system, sans-serif)',
     flexShrink: 0,
     borderBottom: '1px solid var(--hairline)',
   }),
@@ -26,6 +27,8 @@ export default {
   additions: css({ color: 'var(--diff-add)' }),
   deletions: css({ color: 'var(--diff-remove)' }),
   list: css({
+    position: 'relative',
+    overflow: 'hidden',
     display: 'flex',
     flexDirection: 'column',
     flex: 1,

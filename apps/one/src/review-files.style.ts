@@ -1,8 +1,9 @@
 import { css } from '../styled-system/css/index.mjs'
 
 export default {
-  content: css({ display: 'flex', minWidth: 0, minHeight: 0 }),
-  diff: css({ flex: 1, minWidth: 0, minHeight: 0 }),
+  workspaceFiles: css({ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }),
+  content: css({ flex: 1, display: 'flex', minWidth: 0, minHeight: 0 }),
+  diff: css({ display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0, minHeight: 0 }),
   commitTree: css({ minWidth: 0, width: '100%', display: 'flex', flexDirection: 'column' }),
   tree: css({
     width: '220px',
