@@ -1,10 +1,11 @@
 import type { WakuClient, WorkingTreeEntry } from '@waku/client'
 import { createButton } from 'onyxia/pandacss'
 import { VirtualList } from 'one/ui'
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import { fileFinderTarget, isWindowsWorkspacePath } from './file-finder-search'
 import type { GitFileTarget } from './git-file-content'
-import { fileTreeParents, readWorkspaceTree } from './workspace-tree-data'
+import { readWorkspaceTree } from './workspace-tree-data'
+import type { WorkspaceTreeState } from './workspace-tree-state'
 import styles from './workspace-tree.style'
 
 const TreeRow = createButton(() => styles.row)
@@ -14,28 +15,21 @@ export function WorkspaceTree({
   root,
   repository,
   target,
+  tree,
   onOpen,
 }: {
   client: WakuClient
   root: string
   repository: string | null
   target: GitFileTarget
+  tree: WorkspaceTreeState
   onOpen: (target: GitFileTarget) => void
 }) {
-  const [expanded, setExpanded] = useState<string[]>(() =>
-    fileTreeParents(root, repository, target),
-  )
+  const { expanded } = useSyncExternalStore(tree.subscribe, tree.getSnapshot, tree.getSnapshot)
   const [entries, setEntries] = useState<WorkingTreeEntry[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [revision, setRevision] = useState(0)
-  useEffect(() => {
-    const parents = fileTreeParents(root, repository, target)
-    setExpanded((current) => {
-      const next = [...new Set([...current, ...parents])]
-      return next.length === current.length ? current : next
-    })
-  }, [root, repository, target.path, target.root])
   useEffect(() => {
     let active = true
     setLoading(true)
@@ -75,11 +69,7 @@ export function WorkspaceTree({
         style={{ paddingLeft: `${8 + entry.depth * 16}px` }}
         onClick={() => {
           if (!entry.isDir) return onOpen(file)
-          setExpanded((current) =>
-            current.includes(entry.absolutePath)
-              ? current.filter((path) => path !== entry.absolutePath)
-              : [...current, entry.absolutePath],
-          )
+          tree.toggle(entry.absolutePath)
         }}
       >
         {entry.isDir ? (

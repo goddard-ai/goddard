@@ -519,6 +519,7 @@ export function GitPanel({
           client={client}
           cwd={cwd}
           daemon={daemon}
+          taskId={task.id}
           target={fileTarget}
           onOpen={setFileTarget}
           onClose={() => {

@@ -1,10 +1,12 @@
 import type { WakuClient } from '@waku/client'
 import { TextArea } from 'one/ui'
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import { createGitFileEditor } from './git-file-editor-store'
 import type { GitFileTarget } from './git-file-content'
 import { filePositionOffset } from './file-position'
 import { WorkspaceTree } from './workspace-tree'
+import { fileTreeParents } from './workspace-tree-data'
+import { workspaceTreeState } from './workspace-tree-state'
 import styles from './git-file-preview.style'
 
 const editors = new Map<string, ReturnType<typeof createGitFileEditor>>()
@@ -13,6 +15,7 @@ export function GitFilePreview({
   client,
   cwd,
   daemon,
+  taskId,
   target,
   onOpen,
   onClose,
@@ -20,6 +23,7 @@ export function GitFilePreview({
   client: WakuClient
   cwd: string
   daemon: string
+  taskId: string
   target: GitFileTarget
   onOpen: (target: GitFileTarget) => void
   onClose: () => void
@@ -47,12 +51,25 @@ export function GitFilePreview({
     return existing
   }, [key])
   const state = useSyncExternalStore(editor.subscribe, editor.getSnapshot, editor.getSnapshot)
-  const [treeOpen, setTreeOpen] = useState(false)
+  const tree = useMemo(() => workspaceTreeState(daemon, taskId, cwd), [daemon, taskId, cwd])
+  const { visible: treeOpen } = useSyncExternalStore(
+    tree.subscribe,
+    tree.getSnapshot,
+    tree.getSnapshot,
+  )
   const scope = JSON.stringify([daemon, cwd])
   const lastRepository = useRef<{ scope: string; root: string | null }>({ scope, root: null })
   if (lastRepository.current.scope !== scope) lastRepository.current = { scope, root: null }
   if (target.root) lastRepository.current.root = null
   else if (state.root) lastRepository.current.root = state.root
+  const repository = target.root ? null : (state.root ?? lastRepository.current.root)
+  useEffect(() => {
+    if (!repository && !target.root) return
+    tree.reveal(
+      JSON.stringify([target.path, target.root ?? null, repository]),
+      fileTreeParents(cwd, repository, target),
+    )
+  }, [tree, cwd, repository, target.path, target.root])
   const input = useRef<HTMLTextAreaElement | null>(null)
   const appliedPosition = useRef<string | null>(null)
   useEffect(() => {
@@ -98,7 +115,7 @@ export function GitFilePreview({
               className={styles.treeToggle}
               aria-label={treeOpen ? 'Hide file tree' : 'Show file tree'}
               aria-pressed={treeOpen}
-              onClick={() => setTreeOpen(!treeOpen)}
+              onClick={() => tree.setVisible(!treeOpen)}
             >
               <svg
                 width="12"
@@ -184,8 +201,9 @@ export function GitFilePreview({
             key={JSON.stringify([daemon, cwd])}
             client={client}
             root={cwd}
-            repository={target.root ? null : (state.root ?? lastRepository.current.root)}
+            repository={repository}
             target={target}
+            tree={tree}
             onOpen={onOpen}
           />
         )}
