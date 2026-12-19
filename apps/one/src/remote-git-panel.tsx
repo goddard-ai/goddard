@@ -2,7 +2,7 @@ import type { AgentSession } from '@waku/client'
 import { useSnapshot } from 'onyxia/valtio'
 import { GitPanel } from './git-panel'
 import { remoteDraftStore } from './remote-composer'
-import { remoteCheckoutCurrent, remoteGitTarget } from './remote-git'
+import { remoteCheckoutCurrent, remoteGitPanelKey, remoteGitTarget } from './remote-git'
 import type { RemoteWorkspace } from './remote-workspace'
 
 export function useRemoteGit(workspace: RemoteWorkspace) {
@@ -53,14 +53,7 @@ export function RemoteGitPanel({
   const { hostId, task, client, identity, current, target } = git
   return (
     <GitPanel
-      key={JSON.stringify([
-        target.daemon,
-        task.id,
-        target.projectPath,
-        target.linked,
-        target.cwd,
-        target.base,
-      ])}
+      key={remoteGitPanelKey(target, task.id)}
       {...target}
       client={client}
       checkoutCurrent={current}

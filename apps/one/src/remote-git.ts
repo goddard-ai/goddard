@@ -38,3 +38,18 @@ export function remoteCheckoutCurrent(
     live.base === target.base
   )
 }
+
+export function remoteGitPanelKey(
+  target: NonNullable<ReturnType<typeof remoteGitTarget>>,
+  taskId: string,
+) {
+  return JSON.stringify([
+    target.daemon,
+    taskId,
+    target.projectPath,
+    target.linked,
+    target.cwd,
+    target.base,
+    target.incognito,
+  ])
+}

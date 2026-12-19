@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { remoteCheckoutCurrent, remoteGitTarget } from './remote-git'
+import { remoteCheckoutCurrent, remoteGitPanelKey, remoteGitTarget } from './remote-git'
 
 const projects = [
   { id: 'other', path: '/other' },
@@ -84,4 +84,11 @@ test('a privacy change invalidates pending actions on a remote checkout', () => 
   const privateTarget = remoteGitTarget('east', { ...task, incognito: true }, projects)!
   expect(remoteCheckoutCurrent(target, privateTarget)).toBe(false)
   expect(remoteCheckoutCurrent(privateTarget, target)).toBe(false)
+})
+
+test('remote Git panel state is remounted when task privacy changes', () => {
+  const normal = remoteGitTarget('east', task, projects)!
+  const privateTask = remoteGitTarget('east', { ...task, incognito: true }, projects)!
+  expect(remoteGitPanelKey(normal, 'task')).not.toBe(remoteGitPanelKey(privateTask, 'task'))
+  expect(remoteGitPanelKey(normal, 'task')).not.toBe(remoteGitPanelKey(normal, 'other'))
 })
