@@ -1,3 +1,4 @@
+import { relaunchTerminal, replacePaneId } from './terminal-relaunch'
 import { readTerminalLayout, writeTerminalLayout, type DesktopTerminal } from './terminal-layout'
 import { TerminalPaneMenu } from './terminal-pane-menu'
 import { paneFrames, paneGroup, paneIds, paneLimit, removePane, splitPane, type PaneTree } from './terminal-panes'
@@ -2384,6 +2385,35 @@ export default function Home() {
 
   const sidebarTerminals = useMemo(() => terminalRows(terminals, paneGroups), [terminals, paneGroups])
 
+  function restoreMissingTerminal(terminal: DesktopTerminal) {
+    const oldId = terminal.id
+    if (terminalCloseIntents.current.has(oldId)) return
+    const replacement =
+      connectedClient?.connected && taskState && !terminalToClose?.includes(oldId)
+        ? relaunchTerminal(terminal, taskState.sessions, taskState.projects)
+        : null
+    if (!replacement) {
+      setTerminals((items) => items.map((item) =>
+        item.id === oldId ? { ...item, exited: true, error: 'Terminal process exited.' } : item,
+      ))
+      return
+    }
+    const update = (id: string | null) => id === oldId ? replacement.id : id
+    setTerminals((items) => items.map((item) => item.id === oldId ? replacement : item))
+    setPaneGroups((groups) => groups.map((tree) => replacePaneId(tree, oldId, replacement.id)))
+    setSelectedTerminalId(update)
+    setStandaloneDock(update)
+    setPaneZoom(update)
+    setPaneFocus(update)
+    if (terminal.owner) {
+      const owner = terminal.owner
+      setTerminalByTask((current) => current[owner] === oldId
+        ? { ...current, [owner]: replacement.id }
+        : current,
+      )
+    }
+  }
+
   function closeTerminal(ids: string[]) {
     const id = ids[0]
     const row = confirmedTerminalRow(sidebarTerminals, ids)
@@ -3186,6 +3216,10 @@ export default function Home() {
                   owner={terminal.owner}
                   cwd={terminal.launchDirectory ?? terminal.cwd}
                   resume={!!terminal.resume}
+                  savedDirectory={terminal.shell.workingDirectory}
+                  onMissing={(workingDirectory) => restoreMissingTerminal({
+                    ...terminal, shell: { ...terminal.shell, workingDirectory },
+                  })}
                   retain={() => retainedTerminals.current.has(terminal.id) &&
                     !terminalCloseIntents.current.has(terminal.id)}
                   focusPane={terminal.id === (zoomed ?? (paneFocus && frames.has(paneFocus) ? paneFocus : surfaceId))}

@@ -27,6 +27,7 @@ export class TerminalSession {
       output: (bytes: Uint8Array) => void
       exit: () => void
       error: (message: string) => void
+      missingOnRestore?: () => void
       disconnected?: () => void
       reset?: () => Promise<void>
     },
@@ -111,7 +112,7 @@ export class TerminalSession {
       .catch((cause) => {
         if (this.disposed) throw cause
         if (this.client.connected === false || this.connectionEpoch !== openingEpoch) throw cause
-        if (this.resume && this.handleMissingTerminal(cause)) return
+        if (this.resume && this.handleMissingTerminal(cause, true)) return
         this.unsubscribe?.()
         this.unsubscribe = undefined
         // The daemon may have opened the PTY before its reply was lost.
@@ -193,7 +194,7 @@ export class TerminalSession {
     this.unsubscribe = undefined
   }
 
-  private handleMissingTerminal(cause: unknown): boolean {
+  private handleMissingTerminal(cause: unknown, initial = false): boolean {
     // The daemon currently has no typed error code for a vanished PTY.
     if (
       !(cause instanceof WakuRpcError) ||
@@ -202,7 +203,8 @@ export class TerminalSession {
       return false
     if (!this.exited) {
       this.exited = true
-      this.events.exit()
+      if (initial && this.events.missingOnRestore) this.events.missingOnRestore()
+      else this.events.exit()
     }
     return true
   }

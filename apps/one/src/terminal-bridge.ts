@@ -52,6 +52,7 @@ export class TerminalBridge {
       focus?: (focused: boolean) => void
       escape?: (action: 'arm' | 'clear' | 'hide', deadline?: number) => void
       reset?: () => Promise<void>
+      missingOnRestore?: () => void
       started?: () => void
     },
     resume = false,
@@ -89,6 +90,13 @@ export class TerminalBridge {
         error: (message) => {
           if (!this.disposed) this.events.error(message)
         },
+        missingOnRestore:
+          events.missingOnRestore &&
+          (() => {
+            this.exited = true
+            this.checkout.invalidate()
+            if (!this.disposed) events.missingOnRestore?.()
+          }),
         disconnected: () => this.checkout.invalidate(),
         reset: () => {
           this.checkout.invalidate()

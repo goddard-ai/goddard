@@ -6,6 +6,7 @@ import { NSApplication, type NSResponder } from 'one/macos/AppKit'
 import { WKWebView, WKWebViewConfiguration } from 'one/macos/WebKit'
 import { useEffect, useRef, useState } from 'react'
 import type { TerminalActions } from './terminal-checkout'
+import { restoredDirectory } from './terminal-relaunch'
 import { TerminalFind } from './terminal-find'
 import { TerminalBridge } from './terminal-bridge'
 import { readMacDesktopPreferences } from './composer-preferences.macos'
@@ -21,6 +22,7 @@ export function TerminalView({
   active,
   focusPane,
   resume,
+  savedDirectory,
   retain,
   docked,
   running,
@@ -29,6 +31,7 @@ export function TerminalView({
   focusRequest,
   onTitle,
   onShellEvent,
+  onMissing,
   onExit,
   onError,
   onShortcut,
@@ -42,6 +45,7 @@ export function TerminalView({
   cwd: string
   active: boolean
   focusPane: boolean
+  savedDirectory: string
   resume: boolean
   retain: () => boolean
   docked: boolean
@@ -51,6 +55,7 @@ export function TerminalView({
   focusRequest: number
   onTitle: (title: string) => void
   onShellEvent: (event: Exclude<TerminalTitleEvent, { type: 'title' }>) => void
+  onMissing: (directory: string) => void
   onExit: () => void
   onError: (message: string) => void
   onShortcut: (
@@ -73,11 +78,14 @@ export function TerminalView({
   }
   const currentBridge = useRef<TerminalBridge | null>(null)
   const started = useRef(resume)
+  const firstRestore = useRef(resume)
+  const originalDirectory = useRef(savedDirectory)
   const latestClient = useRef(client)
   latestClient.current = client
   const callbacks = useRef({
     onTitle,
     onShellEvent,
+    onMissing,
     onExit,
     onError,
     onShortcut,
@@ -88,6 +96,7 @@ export function TerminalView({
   callbacks.current = {
     onTitle,
     onShellEvent,
+    onMissing,
     onExit,
     onError,
     onShortcut,
@@ -175,6 +184,19 @@ export function TerminalView({
           },
           title: (title) => callbacks.current.onTitle(title),
           shellEvent: (event) => callbacks.current.onShellEvent(event),
+          missingOnRestore: firstRestore.current
+            ? () => {
+                void restoredDirectory(client, originalDirectory.current, cwd)
+                  .then((directory) => {
+                    if (!disposed && latestClient.current === client && client.connected)
+                      callbacks.current.onMissing(directory)
+                  })
+                  .catch(() => {
+                    if (!disposed)
+                      callbacks.current.onError('Could not restore the terminal directory.')
+                  })
+              }
+            : undefined,
           exit: () => callbacks.current.onExit(),
           error: (message) => callbacks.current.onError(message),
           shortcut: (shortcut) => callbacks.current.onShortcut(shortcut),
@@ -184,6 +206,7 @@ export function TerminalView({
             await webview.evaluateJavaScript('window.terminalReset?.()')
           },
           started: () => {
+            firstRestore.current = false
             started.current = true
             setRendererReady(true)
           },
