@@ -1,3 +1,4 @@
+import { pushLandedBase } from './landed-push-action'
 import type { WakuClient } from '@waku/client'
 import { useEffect, useRef, useState } from 'react'
 
@@ -15,6 +16,15 @@ export function LandedPush({
   const [error, setError] = useState<string | null>(null)
   const [revision, setRevision] = useState(0)
   const busy = useRef(false)
+  const mounted = useRef(false)
+  const scope = useRef({ client, cwd, base })
+  scope.current = { client, cwd, base }
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
   useEffect(() => {
     let active = true
     setUpstream(null)
@@ -41,15 +51,17 @@ export function LandedPush({
     setPushing(true)
     setError(null)
     try {
-      const response = await client.request({
-        type: 'workspace',
-        operation: { type: 'pushBase', cwd, base },
-      })
-      if (response.type !== 'workspace' || response.result.type !== 'pushBase')
-        throw new Error('Could not confirm the push.')
-      const outcome = response.result.outcome
-      if ('rejected' in outcome) throw new Error(outcome.rejected.message)
-      if ('noUpstream' in outcome) throw new Error('The base branch has no upstream.')
+      await pushLandedBase(
+        client,
+        cwd,
+        base,
+        upstream.name,
+        () =>
+          mounted.current &&
+          scope.current.client === client &&
+          scope.current.cwd === cwd &&
+          scope.current.base === base,
+      )
     } catch (cause) {
       setError(
         `${cause instanceof Error ? cause.message : 'Could not confirm the push.'} Check the remote before retrying.`,
