@@ -38,6 +38,9 @@ func (b *FixtureMetadataBackend) Handle(ctx context.Context, request transport.R
 	if json.Unmarshal(fields["type"], &kind) != nil {
 		return nil, errors.New("invalid command type")
 	}
+	if kind == "cancelQueuedPrompt" {
+		return b.cancelQueuedPrompt(ctx, request, agent)
+	}
 	if kind == "setDesktopQueuedPrompt" {
 		return b.setDesktopQueuedPrompt(ctx, request, agent)
 	}

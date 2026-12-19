@@ -70,6 +70,10 @@ func TestDesktopQueueCrossDaemonRestart(t *testing.T) {
 	if err = live.SetDesktopQueuedPrompt(ctx, fixtureID, id, msg); err != nil {
 		t.Fatal(err)
 	}
+	agentID := "00000000-0000-4000-8000-000000000010"
+	if _, err = live.CancelAgentQueuedPrompt(ctx, fixtureID, agentID, 7); err != nil {
+		t.Fatal(err)
+	}
 	if err = db.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -112,6 +116,9 @@ func TestDesktopQueueCrossDaemonRestart(t *testing.T) {
 	hydrated := requestHydration(t, client, fixtureID, "00000000-0000-4000-8000-000000000031")
 	session := hydrated["payload"].(map[string]any)["session"].(map[string]any)
 	queue, _ := json.Marshal(session["queued_messages"])
+	if strings.Contains(string(queue), agentID) {
+		t.Fatalf("Rust restored cancelled agent prompt: %s", queue)
+	}
 	if !strings.Contains(string(queue), "follow up from Go") || !strings.Contains(string(queue), `"durable":true`) {
 		t.Fatalf("Rust lost follow-up: %s", queue)
 	}
