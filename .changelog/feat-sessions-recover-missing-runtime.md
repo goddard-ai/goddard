@@ -1,0 +1,1 @@
+- In the One desktop preview, reopening a busy task can recover its missing runtime without reconnecting the daemon.

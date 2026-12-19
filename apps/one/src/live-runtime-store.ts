@@ -16,6 +16,7 @@ import {
 import { createRuntimeHandoff } from './runtime-handoff'
 import { readEarlierTranscript, readSavedTranscript } from './transcript-data'
 import { createTaskObserver } from './task-observer'
+import { reportMissingRuntime } from './missing-runtime'
 import { utf8Length } from './utf8'
 import { readActivityPatch } from './reasoning-payload'
 import { invalidateTaskWorkspace } from './workspace-invalidation'
@@ -407,6 +408,8 @@ export function createLiveRuntimeStore(onSettled: () => void) {
           .then((result) => {
             if (visit === currentVisit && result === 'idle') {
               state$.error = null
+              if (['connecting', 'working', 'waiting', 'background'].includes(task.status))
+                reportMissingRuntime(client, task.id)
               settled()
             }
           })
@@ -523,7 +526,13 @@ export function createLiveRuntimeStore(onSettled: () => void) {
       },
     })
     try {
-      await observer.select(task.id)
+      const result = await observer.select(task.id)
+      if (
+        visit === currentVisit &&
+        result === 'idle' &&
+        ['connecting', 'working', 'waiting', 'background'].includes(task.status)
+      )
+        reportMissingRuntime(client, task.id)
     } catch (cause) {
       if (visit === currentVisit)
         state$.error = cause instanceof Error ? cause.message : 'Could not attach to the task.'

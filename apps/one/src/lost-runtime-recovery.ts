@@ -2,6 +2,7 @@ import type { AgentSession, ResponsePayload, WakuClient } from '@waku/client'
 import { registerRecoveryStop } from './recovery-stop'
 import { resumeLostTask } from './resume-lost-task'
 import type { RecoveryDispatchJournal } from './recovery-dispatch-journal'
+import { registerMissingRuntime } from './missing-runtime'
 
 type Catalog = Extract<ResponsePayload, { type: 'taskState' }>
 type Wait = (ms: number) => Promise<void>
@@ -21,26 +22,47 @@ export function createLostRuntimeRecovery(delay: Wait = wait) {
   let observation = 0
   let binding: { client: WakuClient; unbind: () => void } | undefined
   let capability: { client: WakuClient; result: Promise<boolean> } | undefined
+  let latest: {
+    client: WakuClient
+    catalog: Catalog
+    current: () => boolean
+    changed: () => void
+    unconfirmed: (task: AgentSession, dismiss?: () => void) => void
+    journal?: RecoveryDispatchJournal | null
+  } | undefined
 
   function disconnect() {
     connection++
     binding?.unbind()
     binding = undefined
     capability = undefined
+    latest = undefined
   }
 
   function bind(client: WakuClient) {
     if (binding?.client === client) return
     binding?.unbind()
+    const unbindStop = registerRecoveryStop(client, (id) => {
+      const work = running.get(id)
+      if (!work || work.connection !== connection) return false
+      work.stopped = true
+      stoppedTurns.set(id, work.turnId ?? '*')
+      return true
+    })
+    const unbindMissing = registerMissingRuntime(client, (id) => {
+      const state = latest
+      if (!state || state.client !== client || !state.current()) return
+      observe(
+        client, state.catalog, false, state.current, state.changed,
+        state.unconfirmed, state.journal, id,
+      )
+    })
     binding = {
       client,
-      unbind: registerRecoveryStop(client, (id) => {
-        const work = running.get(id)
-        if (!work || work.connection !== connection) return false
-        work.stopped = true
-        stoppedTurns.set(id, work.turnId ?? '*')
-        return true
-      }),
+      unbind: () => {
+        unbindStop()
+        unbindMissing()
+      },
     }
   }
 
@@ -64,8 +86,17 @@ export function createLostRuntimeRecovery(delay: Wait = wait) {
     changed: () => void,
     unconfirmed: (task: AgentSession, dismiss?: () => void) => void = () => {},
     journal?: RecoveryDispatchJournal | null,
+    target?: string,
   ) {
     bind(client)
+    latest = {
+      client,
+      catalog,
+      current,
+      changed,
+      unconfirmed,
+      journal: fresh ? journal : latest?.client === client ? latest.journal : null,
+    }
     const observed = ++observation
     const epoch = connection
     const connected = () => connection === epoch && current()
@@ -91,7 +122,8 @@ export function createLostRuntimeRecovery(delay: Wait = wait) {
         })
         .catch(() => {})
     }
-    if (!fresh) return
+    if (!fresh && !target) return
+    journal = latest.journal
     function report(task: AgentSession, id: string) {
       const key = JSON.stringify([task.id, id])
       if (reported.has(key)) return
@@ -103,6 +135,7 @@ export function createLostRuntimeRecovery(delay: Wait = wait) {
     }
     let storageFailed = false
     for (const task of catalog.sessions) {
+      if (target && task.id !== target) continue
       if (!task.incognito && journal) {
         try {
           const pending = journal.read(task.id)

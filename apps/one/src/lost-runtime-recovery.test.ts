@@ -4,6 +4,8 @@ import { createLostRuntimeRecovery } from './lost-runtime-recovery'
 import { createRecoveryDispatchJournal, type RecoveryDispatchJournal } from './recovery-dispatch-journal'
 import { stopTaskRecovery } from './recovery-stop'
 import { newTask } from './new-task'
+import { createLiveRuntimeStore } from './live-runtime-store'
+import { reportMissingRuntime } from './missing-runtime'
 
 type Catalog = Extract<ResponsePayload, { type: 'taskState' }>
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
@@ -168,6 +170,55 @@ test('an existing or newly appearing runtime is never settled', async () => {
     )
     f.recovery.disconnect()
   }
+})
+
+test('opening a busy task whose runtime vanished triggers scoped recovery on the same connection', async () => {
+  const f = setup()
+  f.state.runtimeAt = 1
+  f.observe()
+  await tick()
+  f.state.runtimeAt = 0
+  Object.assign(f.client, {
+    runtimeEventsEnabled: true,
+    taskViewsAvailable: true,
+    transcriptWindowsAvailable: true,
+  })
+  const live = createLiveRuntimeStore(() => {})
+  await live.open(f.client, f.running)
+  await tick()
+  expect(f.calls.filter((call) => call.command.type === 'settleLostTurn')).toHaveLength(1)
+  expect(f.calls.filter((call) => call.command.type === 'resumeLostTurnPrompt')).toHaveLength(1)
+  live.clear()
+  f.recovery.disconnect()
+})
+
+test('a missing-runtime report cannot recover another task or a retired connection', async () => {
+  const f = setup()
+  f.state.runtimeAt = 1
+  f.observe()
+  await tick()
+  f.state.runtimeAt = 0
+  reportMissingRuntime(f.client, 'other')
+  await tick()
+  f.recovery.disconnect()
+  reportMissingRuntime(f.client, 'task')
+  await tick()
+  expect(f.calls.some((call) => call.command.type === 'settleLostTurn')).toBe(false)
+})
+
+test('a later missing-runtime report retains the unavailable journal guard', async () => {
+  const f = setup()
+  f.setJournal(null)
+  f.state.runtimeAt = 1
+  f.observe()
+  await tick()
+  f.observe(false)
+  f.state.runtimeAt = 0
+  reportMissingRuntime(f.client, 'task')
+  await tick()
+  expect(f.warnings).toEqual(['task'])
+  expect(f.calls.some((call) => call.command.type === 'settleLostTurn')).toBe(false)
+  f.recovery.disconnect()
 })
 
 test('nonfresh updates and stale or unconfirmed tasks do not trigger continuation', async () => {
