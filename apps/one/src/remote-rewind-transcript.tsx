@@ -1,0 +1,213 @@
+import { useEffect, useState, type ComponentProps } from 'react'
+import type { AgentSession, WakuClient } from '@waku/client'
+import type { createComposerDraftStore } from './composer-draft-store'
+import type { RemoteQueue } from './remote-follow-ups'
+import type { RemoteWorkspace } from './remote-workspace'
+import type { useRemoteGit } from './remote-git-panel'
+import { TranscriptView } from './transcript-view'
+import { createRemoteRewind } from './remote-rewind'
+import { inspectRewindReplacement, type PendingRewind } from './rewind-workflow'
+import { restoreRewindDraft } from './restore-rewind-draft'
+import type { RewindTarget } from './rewind-preflight'
+
+type TranscriptProps = ComponentProps<typeof TranscriptView>
+type Edit = {
+  target: RewindTarget
+  text: string
+  originalMessageVersion: string
+  busy: boolean
+  error: string | null
+}
+
+export function RemoteRewindTranscript({
+  workspace,
+  identity,
+  hostId,
+  git,
+  drafts,
+  queue,
+  observe,
+  focusComposer,
+  ...props
+}: TranscriptProps & {
+  workspace: RemoteWorkspace
+  identity: object
+  hostId: string
+  git: ReturnType<typeof useRemoteGit>
+  drafts: ReturnType<typeof createComposerDraftStore>
+  queue: RemoteQueue | null
+  observe: (task: AgentSession) => Promise<void>
+  focusComposer: () => void
+}) {
+  const [coordinator, setCoordinator] = useState<ReturnType<typeof createRemoteRewind> | null>(null)
+  const [edit, setEdit] = useState<Edit>()
+  const [pending, setPending] = useState<PendingRewind | null>(null)
+  const [recorded, setRecorded] = useState(false)
+  const [notice, setNotice] = useState('')
+  const task = props.task
+  const client = props.client as WakuClient
+  useEffect(() => {
+    let cancelled = false
+    let retry: ReturnType<typeof setTimeout> | undefined
+    setCoordinator(null)
+    setPending(null)
+    setRecorded(false)
+    setNotice('')
+    setEdit(undefined)
+    if (!git || !queue || !client) return
+    const current = git.current
+    const activeQueue = queue
+    const scheduleRetry = () => {
+      if (cancelled || !current() || retry !== undefined) return
+      retry = setTimeout(() => {
+        retry = undefined
+        void load()
+      }, 5000)
+    }
+    async function load() {
+      try {
+        const transport = await workspace.remotes.terminalScopeFor(hostId, identity)
+        if (cancelled || !current()) return
+        if (!transport) {
+          scheduleRetry()
+          return
+        }
+        const next = createRemoteRewind(
+          localStorage,
+          JSON.stringify(['remote', transport]),
+          client,
+          current,
+          drafts,
+          activeQueue,
+          observe,
+        )
+        const saved = next.flow.pending(task.id)
+        if (cancelled || !current()) return
+        setCoordinator(next)
+        setPending(saved)
+        if (saved && !next.fence(task.id)) {
+          setNotice('Wait for the current follow-up to finish before resolving recovery.')
+          scheduleRetry()
+          return
+        }
+        if (saved) {
+          const found = await inspectRewindReplacement(client, saved)
+          if (cancelled || !current()) return
+          // A recovery action may have removed or replaced this record while
+          // the daemon was checking the transcript.
+          if (JSON.stringify(next.flow.pending(task.id)) !== JSON.stringify(saved)) return
+          setRecorded(found === 'recorded')
+        }
+        setNotice('')
+      } catch (error) {
+        if (!cancelled && current()) {
+          setNotice(error instanceof Error ? error.message : 'Could not read rewind recovery.')
+          scheduleRetry()
+        }
+      }
+    }
+    void load()
+    return () => {
+      cancelled = true
+      if (retry !== undefined) clearTimeout(retry)
+    }
+  }, [
+    workspace,
+    identity,
+    hostId,
+    git?.client,
+    git?.task.id,
+    git?.target.cwd,
+    git?.target.projectPath,
+    git?.target.base,
+    git?.target.linked,
+    git?.task.incognito,
+    queue,
+    drafts,
+    client,
+  ])
+
+  function report(error: unknown) {
+    setNotice(error instanceof Error ? error.message : 'Could not rewind the task.')
+  }
+  return (
+    <TranscriptView
+      {...props}
+      workspacePath={coordinator ? git?.target.cwd : null}
+      forkNotice={[props.forkNotice, notice].filter(Boolean).join(' ') || undefined}
+      rewindEdit={edit}
+      rewindPending={pending}
+      rewindReplacementRecorded={recorded}
+      onBeginRewind={(target) => {
+        if (!coordinator || edit || pending || props.forking) return
+        void coordinator
+          .prepare(target)
+          .then((value) => setEdit({ ...value, busy: false, error: null }))
+          .catch(report)
+      }}
+      onChangeRewind={(text) => setEdit((value) => (value ? { ...value, text } : value))}
+      onCancelRewind={() => setEdit(undefined)}
+      onSubmitRewind={() => {
+        if (!coordinator || !edit || edit.busy || props.forking) return
+        setEdit({ ...edit, busy: true, error: null })
+        void coordinator
+          .execute(edit)
+          .then((result) => {
+            if (result.kind === 'complete') {
+              setEdit(undefined)
+              if (result.warning) setNotice(result.warning)
+              void workspace.catalogs.selection.transcript.retry(client)
+              void workspace.remotes.connect(hostId).catch(() => {})
+            } else {
+              setPending(coordinator.flow.pending(task.id))
+              setEdit({
+                ...edit,
+                busy: false,
+                error: 'Check the task and workspace before retrying; the edited message is saved.',
+              })
+            }
+          })
+          .catch((error) => {
+            try {
+              setPending(coordinator.flow.pending(task.id))
+            } catch {}
+            setEdit({
+              ...edit,
+              busy: false,
+              error: error instanceof Error ? error.message : 'Could not rewind the task.',
+            })
+          })
+      }}
+      onRestoreRewind={() => {
+        if (!coordinator || !pending || !git?.current()) return
+        if (!coordinator.fence(task.id)) {
+          setNotice('Wait for the current follow-up to finish before resolving recovery.')
+          return
+        }
+        void coordinator.flow
+          .restore(task.id, pending, (saved) => restoreRewindDraft(drafts, task, saved))
+          .then(() => {
+            if (!git.current()) return
+            setNotice('The edited message and attachments were restored to the composer.')
+            focusComposer()
+          })
+          .catch(report)
+      }}
+      onClearRewind={() => {
+        if (!coordinator || !queue || !pending || !git?.current()) return
+        try {
+          if (!coordinator.fence(task.id))
+            throw new Error('Wait for the current follow-up to finish before resolving recovery.')
+          coordinator.flow.clearAfterInspection(task.id, pending)
+          coordinator.unfence(task.id)
+          setPending(null)
+          setEdit(undefined)
+          setRecorded(false)
+          void workspace.catalogs.selection.transcript.retry(client)
+        } catch (error) {
+          report(error)
+        }
+      }}
+    />
+  )
+}

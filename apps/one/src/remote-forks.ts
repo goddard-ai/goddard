@@ -1,11 +1,13 @@
 import { proxy, readonly } from 'onyxia/valtio'
 import type { createRemoteDaemons } from './remote-daemons'
 import type { createRemoteTaskSelection } from './remote-task-selection'
+import type { createRemoteFollowUps } from './remote-follow-ups'
 import { forkResponse } from './response-fork'
 
 export function createRemoteForks(
   remotes: ReturnType<typeof createRemoteDaemons>,
   selection: ReturnType<typeof createRemoteTaskSelection>,
+  followUps: ReturnType<typeof createRemoteFollowUps>,
 ) {
   const state = proxy({
     pending: {} as Record<string, boolean>,
@@ -31,6 +33,11 @@ export function createRemoteForks(
       if (!client || state.pending[source] || remotes.identityFor(hostId) !== identity) return
       const current = selection.captureVisit(hostId, taskId, client)
       if (!current()) return
+      const queue = followUps.watch(hostId, identity, taskId)
+      if (!queue || !queue.allowsComposerSend(taskId, client) || !queue.beginExclusive(taskId)) {
+        state.notices[source] = 'Wait for the current task operation before forking.'
+        return
+      }
       state.pending[source] = true
       delete state.notices[source]
       let confirmed = false
@@ -55,6 +62,7 @@ export function createRemoteForks(
           ? 'Task forked, but it could not be opened. Check the task list.'
           : 'Could not confirm the fork. Check the task list before retrying.'
       } finally {
+        queue.endExclusive(taskId)
         delete state.pending[source]
       }
     },

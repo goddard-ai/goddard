@@ -1,7 +1,9 @@
 import type { AgentSession, WakuClient } from '@waku/client'
 import { subscribe } from 'onyxia/valtio'
 import { createCheckpointCoordinator } from './checkpoint-coordinator'
+import { restoreRemoteRewindFences } from './remote-rewind-fence'
 import { createFollowUpStore } from './follow-up-store'
+import { remoteQueueJournal } from './remote-queue-journal'
 import type { createRemoteDaemons } from './remote-daemons'
 import type { createRemoteTaskSelection } from './remote-task-selection'
 
@@ -15,6 +17,7 @@ export function createRemoteFollowUps(
 ) {
   function bind(hostId: string, identity: object) {
     const tracked = new Set<string>()
+    const recovery = remoteQueueJournal(identity)
     const checkpoints = createCheckpointCoordinator()
     const current = () =>
       remotes.identityFor(hostId) === identity ? remotes.clientFor(hostId) : null
@@ -30,7 +33,19 @@ export function createRemoteFollowUps(
       },
       checkpoints.ensure,
       JSON.stringify(['remote', hostId]),
+      undefined,
+      recovery.journal,
     )
+    let recoveryScope: string | null = null
+    let scopeLoading = false
+    let recoveryTimer: ReturnType<typeof setTimeout> | undefined
+    function retryRecovery() {
+      if (stopped || recoveryTimer !== undefined) return
+      recoveryTimer = setTimeout(() => {
+        recoveryTimer = undefined
+        sync()
+      }, 5000)
+    }
     let probing: WakuClient | null = null
     let scanGeneration = 0
     let scanning = false
@@ -114,10 +129,10 @@ export function createRemoteFollowUps(
     }
     function sync() {
       const client = current()
-      queue.setClient(client)
-      checkpoints.setClient(client)
       const catalog = remotes.state.hosts[hostId]?.catalog
       if (!client || !catalog || !('type' in catalog)) {
+        queue.setClient(null)
+        checkpoints.setClient(null)
         probing = null
         scanGeneration++
         scanning = false
@@ -125,6 +140,48 @@ export function createRemoteFollowUps(
         probed.clear()
         return
       }
+      if (!recoveryScope) {
+        if (!scopeLoading) {
+          scopeLoading = true
+          void remotes
+            .terminalScopeFor(hostId, identity)
+            .then((scope) => {
+              scopeLoading = false
+              if (stopped || !current()) return
+              if (!scope) {
+                retryRecovery()
+                return
+              }
+              recovery.setScope(scope)
+              recoveryScope = JSON.stringify(['remote', scope])
+              sync()
+            })
+            .catch(() => {
+              scopeLoading = false
+              retryRecovery()
+            })
+        }
+        return
+      }
+      try {
+        restoreRemoteRewindFences(
+          localStorage,
+          recoveryScope,
+          catalog.sessions.map((task) => task.id),
+          queue,
+        )
+      } catch {
+        queue.setClient(null)
+        checkpoints.setClient(null)
+        retryRecovery()
+        return
+      }
+      if (recoveryTimer !== undefined) {
+        clearTimeout(recoveryTimer)
+        recoveryTimer = undefined
+      }
+      queue.setClient(client)
+      checkpoints.setClient(client)
       if (probing && probing !== client) probed.clear()
       if (client.transcriptWindowsAvailable) {
         const candidates = (catalog.sessions as readonly AgentSession[]).filter(
@@ -167,6 +224,7 @@ export function createRemoteFollowUps(
       },
       stop() {
         stopped = true
+        if (recoveryTimer !== undefined) clearTimeout(recoveryTimer)
         scanGeneration++
         queue.setClient(null)
         checkpoints.setClient(null)

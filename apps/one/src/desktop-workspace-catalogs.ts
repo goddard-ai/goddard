@@ -135,7 +135,7 @@ export function createDesktopWorkspaceCatalogs(
   const archives = createRemoteArchives(remotes, selection, followUps)
   return {
     archives,
-    forks: createRemoteForks(remotes, selection),
+    forks: createRemoteForks(remotes, selection, followUps),
     followUps,
     routing,
     hosts: remotes.state.hosts,

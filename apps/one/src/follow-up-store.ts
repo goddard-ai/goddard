@@ -1,6 +1,5 @@
 import { queuedMessageIsManagedGoal } from '@waku/client'
 import { settleManagedGoal } from './managed-goal'
-import type { AnnotationSubmission } from './annotation-submission'
 import {
   promptConfigurationForSession,
   attachmentPromptToken,
@@ -14,9 +13,20 @@ import { proxy, readonly } from 'onyxia/valtio'
 import { sendPrompt } from './send-prompt'
 import { createSteerPreviewIndex } from './steer-preview-index'
 import { createSteerDeliveryLedger } from './steer-delivery-ledger'
+import type { AnnotationSubmission } from './annotation-submission'
+import type { QueueSaveJournal } from './queue-save-journal'
 
 class SteerNotReadyError extends Error {}
 class SteerDeliveryUncertainError extends Error {}
+export class QueuedPromptSaveUncertainError extends Error {
+  constructor(
+    message: string,
+    readonly queuedMessage: QueuedMessage,
+    readonly steerTurnId?: string | null,
+  ) {
+    super(message)
+  }
+}
 const uncertainMessage = 'Steer delivery could not be confirmed. Check the task before retrying.'
 
 type State = {
@@ -30,6 +40,7 @@ type State = {
   scan(tasks: readonly AgentSession[]): void
   observeLive(task: AgentSession): void
   refresh(taskId: string): Promise<void>
+  annotationDraft(taskId: string, message: QueuedMessage): AnnotationSubmission['draft'] | null
   enqueue(
     task: AgentSession,
     text: string,
@@ -41,25 +52,64 @@ type State = {
     text: string,
     attachments?: MessageAttachment[],
     annotations?: AnnotationSubmission,
+  ): Promise<string>
+  retryUncertainSave(
+    taskId: string,
+    message: QueuedMessage,
+    steerTurnId?: string | null,
   ): Promise<void>
   remove(taskId: string, id: string): Promise<void>
+  edit(
+    taskId: string,
+    id: string,
+    restore: (remove: () => Promise<void>) => Promise<void>,
+  ): Promise<void>
   steer(taskId: string, id: string): Promise<void>
   retry(taskId: string): void
+  allowsComposerSend(taskId: string, owner: WakuClient): boolean
+  beginExclusive(taskId: string): boolean
+  endExclusive(taskId: string): void
 }
 
 /** Persist user follow-ups and drain them when the previous turn completes. */
 export function createFollowUpStore(
   onChange: () => void,
-  observe: (task: AgentSession) => Promise<void>,
+  observe: (task: AgentSession, client: WakuClient) => Promise<void>,
   beforeDispatch: (taskId: string) => Promise<void>,
   daemonIdentity = 'local',
+  checkMutation: (taskId: string) => void = () => {},
+  queueSaveJournal?: QueueSaveJournal,
 ) {
   const previewIndex = createSteerPreviewIndex(daemonIdentity)
   const deliveryLedger = createSteerDeliveryLedger(daemonIdentity)
+  const annotationDrafts = new Map<
+    string,
+    { taskId: string; fingerprint: string; draft: AnnotationSubmission['draft'] }
+  >()
+  const fingerprint = (message: QueuedMessage) =>
+    JSON.stringify([
+      message.content,
+      message.display_content ?? null,
+      (message.attachments ?? []).map((item) => [
+        item.path,
+        item.mention,
+        item.name,
+        item.is_dir,
+        item.is_image,
+        item.blob_reference ?? null,
+        item.pasted_text_preview ?? null,
+        item.session_id ?? null,
+      ]),
+      (message.atoms ?? []).map((item) => [item.label, item.payload, item.session_id ?? null]),
+    ])
   let client: WakuClient | null = null
+  let annotationOwner: WakuClient | null = null
   let generation = 0
   const running = new Map<string, number>()
   const pending = new Set<string>()
+  const exclusive = new Set<string>()
+  const mutations = new Map<string, number>()
+  const editing = new Set<string>()
   const signatures = new Map<string, string>()
   const activeTurns = new Set<string>()
   const paused = new Set<string>()
@@ -78,17 +128,64 @@ export function createFollowUpStore(
     scan,
     observeLive,
     refresh,
+    annotationDraft(taskId, message) {
+      const saved = annotationDrafts.get(message.id)
+      return client &&
+        client === annotationOwner &&
+        saved?.taskId === taskId &&
+        saved.fingerprint === fingerprint(message)
+        ? JSON.parse(JSON.stringify(saved.draft))
+        : null
+    },
     enqueue: (task, text, attachments, annotations) =>
-      enqueue(task, text, attachments, false, annotations),
-    enqueueSteer,
-    remove,
-    steer,
+      mutate(task.id, () => enqueue(task, text, attachments, false, annotations)),
+    enqueueSteer: (task, text, attachments, annotations) =>
+      mutate(task.id, () => enqueueSteer(task, text, attachments, annotations)),
+    retryUncertainSave: (taskId, message, steerTurnId) =>
+      mutate(taskId, () => retryUncertainSave(taskId, message, steerTurnId)),
+    remove: (taskId, id) => mutate(taskId, () => remove(taskId, id)),
+    edit: async (taskId, id, restore) => {
+      if (
+        editing.has(taskId) ||
+        running.has(taskId) ||
+        mutations.has(taskId) ||
+        [...steeringTasks.values()].includes(taskId)
+      )
+        throw new Error('Wait for the follow-up to finish updating before editing.')
+      const original = client
+      const originalGeneration = generation
+      editing.add(taskId)
+      try {
+        await mutate(
+          taskId,
+          () =>
+            restore(() => {
+              checkMutation(taskId)
+              if (!original || client !== original || generation !== originalGeneration)
+                throw new Error('The daemon connection changed. The follow-up was kept.')
+              return remove(taskId, id)
+            }),
+          true,
+        )
+      } finally {
+        editing.delete(taskId)
+        if (pending.delete(taskId)) void refresh(taskId)
+      }
+    },
+    steer: (taskId, id) => mutate(taskId, () => steer(taskId, id)),
     retry,
+    allowsComposerSend: (taskId: string, owner: WakuClient) => client === owner && !exclusive.has(taskId),
+    beginExclusive,
+    endExclusive,
   })
 
   function setClient(next: WakuClient | null) {
     if (client === next) return
     client = next
+    if (next && next !== annotationOwner) {
+      annotationDrafts.clear()
+      annotationOwner = next
+    }
     generation++
     signatures.clear()
     activeTurns.clear()
@@ -152,6 +249,11 @@ export function createFollowUpStore(
   }
 
   async function refresh(taskId: string) {
+    if (exclusive.has(taskId)) return
+    if (mutations.has(taskId) || editing.has(taskId)) {
+      pending.add(taskId)
+      return
+    }
     const current = client
     const request = generation
     if (!current) return
@@ -197,18 +299,23 @@ export function createFollowUpStore(
         }
       }
       const turn = task.turns.at(-1)
+      if (mutations.has(taskId) || editing.has(taskId)) {
+        pending.add(taskId)
+        return
+      }
       const busy = ['connecting', 'working', 'waiting', 'background'].includes(task.status)
       // Only settle a turn this connection saw running. Opening history must never launch work.
       if (busy) activeTurns.add(taskId)
       else if (activeTurns.delete(taskId) && task.thread_goal?.managedId && !queue.length) {
         const valid = () =>
-          request === generation && client === current && current.connected
+          request === generation && client === current && current.connected &&
+          !exclusive.has(taskId) && !mutations.has(taskId) && !editing.has(taskId)
         void settleManagedGoal(
           current,
           task,
           valid,
           () => beforeDispatch(taskId),
-          () => observe(task),
+          () => observe(task, current),
         ).then(
           (changed) => {
             if (changed && valid()) {
@@ -236,6 +343,7 @@ export function createFollowUpStore(
         }
         if (!entry.turnId && turnId) entry.turnId = turnId
         if (!entry.turnId || !sessionAcceptsImmediateSteer(task) || state$.steering[id]) continue
+        checkMutation(taskId)
         deferred.delete(id)
         void steer(taskId, id, entry.turnId).catch((cause) => {
           if (request !== generation) return
@@ -248,6 +356,7 @@ export function createFollowUpStore(
       const next = queue[0]
       if (
         !next ||
+        exclusive.has(taskId) ||
         !next.durable ||
         next.hidden ||
         state$.steering[next.id] ||
@@ -267,12 +376,32 @@ export function createFollowUpStore(
       await beforeDispatch(taskId)
       if (
         request !== generation ||
+        exclusive.has(taskId) ||
+        mutations.has(taskId) ||
+        editing.has(taskId) ||
         state$.steering[next.id] ||
         deliveryLedger.has(taskId, next.id) ||
         paused.has(next.id)
       )
         return
-      await sendPrompt(current, task, next.content, () => observe(task), next)
+      const assertConnection = () => {
+        if (request !== generation || client !== current || !current.connected)
+          throw new Error('The daemon connection changed.')
+        checkMutation(taskId)
+      }
+      await sendPrompt(
+        current,
+        task,
+        next.content,
+        () => observe(task, current),
+        next,
+        undefined,
+        [],
+        false,
+        undefined,
+        undefined,
+        assertConnection,
+      )
       if (request !== generation) return
       state$.errors[taskId] = undefined
       onChange()
@@ -290,6 +419,44 @@ export function createFollowUpStore(
     }
   }
 
+  function beginExclusive(taskId: string): boolean {
+    if (
+      exclusive.has(taskId) ||
+      editing.has(taskId) ||
+      running.has(taskId) ||
+      mutations.has(taskId) ||
+      [...steeringTasks.values()].includes(taskId)
+    )
+      return false
+    exclusive.add(taskId)
+    return true
+  }
+
+  async function mutate<T>(
+    taskId: string,
+    action: () => Promise<T>,
+    editingOwner = false,
+  ): Promise<T> {
+    if (exclusive.has(taskId)) throw new Error('This task is being rewound.')
+    if (editing.has(taskId) && !editingOwner) throw new Error('This follow-up is being edited.')
+    checkMutation(taskId)
+    mutations.set(taskId, (mutations.get(taskId) ?? 0) + 1)
+    try {
+      return await action()
+    } finally {
+      const remaining = (mutations.get(taskId) ?? 1) - 1
+      if (remaining) mutations.set(taskId, remaining)
+      else {
+        mutations.delete(taskId)
+        if (pending.delete(taskId)) void refresh(taskId)
+      }
+    }
+  }
+
+  function endExclusive(taskId: string): void {
+    if (exclusive.delete(taskId)) void refresh(taskId)
+  }
+
   async function enqueue(
     task: AgentSession,
     text: string,
@@ -299,6 +466,7 @@ export function createFollowUpStore(
   ) {
     const current = client
     if (!current) throw new Error('The daemon is disconnected.')
+    const requestGeneration = generation
     if (task.incognito || task.boss_managed)
       throw new Error('Follow-ups for this task are not available yet.')
     const message: QueuedMessage = {
@@ -313,6 +481,27 @@ export function createFollowUpStore(
       created_at: Math.floor(Date.now() / 1000),
     }
     if (!message.content) throw new Error('Enter a message first.')
+    if (annotations?.draft.annotations.length) {
+      if (annotationDrafts.size >= 1000)
+        annotationDrafts.delete(annotationDrafts.keys().next().value!)
+      annotationDrafts.set(message.id, {
+        taskId: task.id,
+        fingerprint: fingerprint(message),
+        draft: JSON.parse(JSON.stringify(annotations.draft)),
+      })
+    }
+    const activeTurn = task.turns.at(-1)
+    const steerTurnId = asSteer
+      ? activeTurn?.status === 'running'
+        ? activeTurn.id
+        : null
+      : undefined
+    // Persist only the identity before sending. If the app exits during the
+    // request, the next launch must not silently submit the same draft again.
+    queueSaveJournal?.begin(task.id, {
+      messageId: message.id,
+      ...(steerTurnId !== undefined ? { steerTurnId } : {}),
+    })
     let response
     try {
       response = await current.request(
@@ -320,12 +509,20 @@ export function createFollowUpStore(
         task.id,
       )
     } catch (cause) {
-      throw new Error(
+      throw new QueuedPromptSaveUncertainError(
         `${cause instanceof Error ? cause.message : 'Connection failed.'} The follow-up may have been saved; check the queue before retrying.`,
+        message,
+        steerTurnId,
       )
     }
-    if (response.type !== 'ack') throw new Error('The daemon did not acknowledge the follow-up.')
-    if (client !== current) return message.id
+    if (response.type !== 'ack')
+      throw new QueuedPromptSaveUncertainError(
+        'The daemon did not acknowledge the follow-up. Its save may have completed.',
+        message,
+        steerTurnId,
+      )
+    if (client !== current || generation !== requestGeneration)
+      throw new Error('The daemon connection changed after saving the follow-up.')
     if (asSteer && !message.hidden) {
       previewIndex.add(task.id, message.id)
       state$.previews[task.id] = [...(state$.previews[task.id] ?? []), message]
@@ -334,6 +531,8 @@ export function createFollowUpStore(
       steeringRequests.add(message.id)
     }
     await refresh(task.id)
+    if (client !== current || generation !== requestGeneration)
+      throw new Error('The daemon connection changed after saving the follow-up.')
     onChange()
     return message.id
   }
@@ -345,30 +544,44 @@ export function createFollowUpStore(
     annotations?: AnnotationSubmission,
   ) {
     const current = client
+    const requestGeneration = generation
     const id = await enqueue(task, text, attachments, true, annotations)
-    if (client !== current) return
+    if (client !== current || generation !== requestGeneration)
+      throw new Error('The daemon connection changed after saving the follow-up.')
     delete state$.steering[id]
     steeringTasks.delete(id)
     steeringRequests.delete(id)
     const turn = task.turns.at(-1)
     const turnId = turn?.status === 'running' ? turn.id : null
+    await steerSaved(current!, task.id, id, turnId)
+    if (client !== current || generation !== requestGeneration)
+      throw new Error('The daemon connection changed after saving the follow-up.')
+    return id
+  }
+
+  async function steerSaved(
+    current: WakuClient,
+    taskId: string,
+    id: string,
+    turnId: string | null,
+  ) {
     try {
-      await steer(task.id, id, turnId)
+      await steer(taskId, id, turnId)
     } catch (cause) {
       if (cause instanceof SteerDeliveryUncertainError && client === current) {
         paused.add(id)
-        state$.errors[task.id] = uncertainMessage
+        state$.errors[taskId] = uncertainMessage
         return
       }
       if (cause instanceof SteerNotReadyError && client === current) {
-        deferred.set(id, { taskId: task.id, turnId })
-        liveReadiness.delete(task.id)
-        state$.errors[task.id] = undefined
-        void refresh(task.id)
+        deferred.set(id, { taskId, turnId })
+        liveReadiness.delete(taskId)
+        state$.errors[taskId] = undefined
+        void refresh(taskId)
         return
       }
       try {
-        const latest = await current!.request({ type: 'hydrateSession', sessionId: task.id })
+        const latest = await current.request({ type: 'hydrateSession', sessionId: taskId })
         if (client !== current) return
         if (
           latest.type === 'session' &&
@@ -379,7 +592,7 @@ export function createFollowUpStore(
           latest.type === 'session' &&
           latest.session?.queued_messages?.some((message) => message.id === id)
         ) {
-          state$.errors[task.id] =
+          state$.errors[taskId] =
             `${cause instanceof Error ? cause.message : 'Could not steer.'} The follow-up remains queued.`
           return
         }
@@ -387,9 +600,31 @@ export function createFollowUpStore(
         /* Delivery cannot be determined from this connection. */
       }
       if (client === current)
-        state$.errors[task.id] =
+        state$.errors[taskId] =
           'The follow-up was saved, but its delivery could not be confirmed. Check the task before retrying.'
     }
+  }
+
+  async function retryUncertainSave(
+    taskId: string,
+    message: QueuedMessage,
+    steerTurnId?: string | null,
+  ) {
+    const current = client
+    if (!current) throw new Error('The daemon is disconnected.')
+    const requestGeneration = generation
+    const response = await current.request(
+      { type: 'setDesktopQueuedPrompt', queuedMessageId: message.id, message },
+      taskId,
+    )
+    if (response.type !== 'ack') throw new Error('Could not confirm the follow-up.')
+    if (client !== current || generation !== requestGeneration)
+      throw new Error('The daemon connection changed while checking the follow-up.')
+    if (steerTurnId !== undefined) await steerSaved(current, taskId, message.id, steerTurnId)
+    await refresh(taskId)
+    if (client !== current || generation !== requestGeneration)
+      throw new Error('The daemon connection changed while checking the follow-up.')
+    onChange()
   }
 
   async function remove(taskId: string, id: string) {
@@ -400,6 +635,8 @@ export function createFollowUpStore(
       taskId,
     )
     if (response.type !== 'ack') throw new Error('The daemon did not remove the follow-up.')
+    if (client === current && annotationDrafts.get(id)?.taskId === taskId)
+      annotationDrafts.delete(id)
     paused.delete(id)
     deferred.delete(id)
     previewIndex.remove(taskId, id)

@@ -8,6 +8,7 @@ export function FollowUpList({
   error,
   remove,
   edit,
+  canEditAnnotations,
   steer,
   steering,
   canSteer,
@@ -18,6 +19,7 @@ export function FollowUpList({
   error?: string
   remove: (id: string) => Promise<void>
   edit: (message: QueuedMessage) => Promise<void>
+  canEditAnnotations: (message: QueuedMessage) => boolean
   steer: (id: string) => Promise<void>
   steering: Readonly<Record<string, boolean | undefined>>
   canSteer: boolean
@@ -38,7 +40,7 @@ export function FollowUpList({
             {atomVisibleText(message.display_content ?? message.content) ||
               message.attachments?.map((attachment) => attachment.name).join(', ')}
           </div>
-          {canEditQueuedFollowUp(message) && (
+          {(canEditQueuedFollowUp(message) || canEditAnnotations(message)) && (
             <button
               className="retry-button"
               type="button"

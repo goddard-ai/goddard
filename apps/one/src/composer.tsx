@@ -5,9 +5,8 @@ import { GoalDialog } from './goal-dialog'
 import { submitGoal, type GoalEditor } from './goal-command'
 import { fastCommand, toggleFast } from './fast-mode'
 import { renameTitle } from './rename-submission'
-import { prepareAnnotationSubmission, type AnnotationSubmission } from './annotation-submission'
 import styles from './composer.style'
-import type { AgentSession, MessageAttachment, WakuClient } from '@waku/client'
+import type { AgentSession, MessageAttachment, QueuedMessage, WakuClient } from '@waku/client'
 import { useCommandPicker } from './composer-command-picker'
 import { compactContext, consumeCompact, hasCompactPath, type CompactTarget } from './compact-context'
 import { consumeLandSubmission } from './landing-submission'
@@ -20,6 +19,8 @@ import { AttachmentPreview } from './attachment-preview'
 import { PromptDeliveryUncertainError } from './send-prompt'
 import { importPastedFiles } from './attachments'
 import { clipboardFilePaths, importClipboardFiles } from './clipboard.macos'
+import { prepareAnnotationSubmission, type AnnotationSubmission } from './annotation-submission'
+import { QueuedPromptSaveUncertainError } from './follow-up-store'
 
 type Store = ReturnType<typeof createComposerDraftStore>
 
@@ -36,7 +37,7 @@ export function Composer({
   onLand,
   onRename,
   send,
-  allowAnnotations = false,
+  retryQueuedSave,
   stop,
   draftProjectId,
   pick,
@@ -51,7 +52,6 @@ export function Composer({
   draftOwner: string
   draftDirectory: DraftDirectory
   store: Store
-  allowAnnotations?: boolean
   compact: CompactTarget | null
   goalState?: AgentSession['thread_goal']
   onRename: (title: string) => Promise<void>
@@ -62,6 +62,11 @@ export function Composer({
     attachments: MessageAttachment[],
     steer: boolean,
     annotations?: AnnotationSubmission,
+  ) => Promise<string | void>
+  retryQueuedSave: (
+    taskId: string,
+    message: QueuedMessage,
+    steerTurnId?: string | null,
   ) => Promise<void>
   stop: (task: AgentSession) => Promise<void>
   pick: () => Promise<MessageAttachment[]>
@@ -81,6 +86,9 @@ export function Composer({
   const stopPending = useRef(false)
   const [picking, setPicking] = useState(false)
   const [checkingDelivery, setCheckingDelivery] = useState(false)
+  const [recoveryNotFound, setRecoveryNotFound] = useState(false)
+  const currentClient = useRef(client)
+  currentClient.current = client
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const input = useRef<HTMLElement | null>(null)
   useEffect(() => {
@@ -92,11 +100,16 @@ export function Composer({
   const draftTarget = draftProjectId ? { id: `new:${draftProjectId}`, draftProjectId } : task
   const slot = state.drafts[draftTarget.id]
   const uncertain = state.uncertain[task.id]
+  useEffect(() => setRecoveryNotFound(false), [task.id, uncertain?.messageId])
+  useEffect(() => {
+    if (!state.queueRecoveryError) return
+    const retry = setInterval(() => store.retryQueueRecovery(), 5000)
+    return () => clearInterval(retry)
+  }, [store, state.queueRecoveryError])
   const storageKey = savedDraftKey(draftOwner, task.project_id, draftTarget.id)
   const rich = Boolean(slot?.draft.annotations?.length)
   const editable =
-    (state.status === 'ready' || state.status === 'disabled' || state.status === 'offline') &&
-    (!rich || allowAnnotations)
+    state.status === 'ready' || state.status === 'disabled' || state.status === 'offline'
   const busy =
     task.status === 'connecting' ||
     task.status === 'working' ||
@@ -226,27 +239,26 @@ export function Composer({
     },
     [store, task.id],
   )
-  const message =
-    rich && !allowAnnotations
-      ? 'This draft contains annotations that are not available here yet.'
-      : state.status === 'offline'
-        ? 'Offline. Draft changes are kept in this window until reconnecting.'
-        : state.status === 'error'
-          ? state.error
-          : slot?.error
-            ? `Could not save draft: ${slot.error}`
-            : state.status === 'disabled'
-              ? 'Draft synchronization is disabled.'
-              : null
+  const message = state.queueRecoveryError ?? (state.status === 'offline'
+    ? 'Offline. Draft changes are kept in this window until reconnecting.'
+    : state.status === 'error'
+      ? state.error
+      : slot?.error
+        ? `Could not save draft: ${slot.error}`
+        : state.status === 'disabled'
+          ? 'Draft synchronization is disabled.'
+          : null)
   async function submit(steer = false) {
     if (
       sendBlocked ||
       !slot ||
       (!slot.draft.text?.trim() && !slot.draft.attachments?.length && !rich) ||
-      !editable ||
+      !['ready', 'disabled', 'offline'].includes(state.status) ||
       !client?.connected ||
+      !!state.queueRecoveryError ||
       uncertain ||
       sending ||
+      checkingDelivery ||
       picking
     )
       return
@@ -310,11 +322,21 @@ export function Composer({
             text,
           )
         : undefined
-      await send(task, text, attachments, steer, annotations)
+      const queuedId = await send(task, text, attachments, steer, annotations)
       store.clearSubmitted(draftTarget, version)
+      if (queuedId) await store.finishQueueSave(draftTarget, queuedId)
     } catch (cause) {
       if (cause instanceof PromptDeliveryUncertainError && !draftProjectId)
         store.markUncertain(task.id, cause.messageId, version)
+      if (cause instanceof QueuedPromptSaveUncertainError && !draftProjectId)
+        store.markUncertain(
+          task.id,
+          cause.queuedMessage.id,
+          version,
+          cause.queuedMessage,
+          cause.steerTurnId,
+        )
+      if (!draftProjectId) store.notePendingQueueSave(task.id, version)
       setSendError(cause instanceof Error ? cause.message : 'Could not send the message.')
     } finally {
       store.endSend(task.id)
@@ -485,7 +507,13 @@ export function Composer({
         )}
         {uncertain && (
           <div className={styles.status} role="status">
-            The message may have been accepted. Check the task before sending again.{' '}
+            {uncertain.queuedMessage
+              ? uncertain.steerTurnId !== undefined
+                ? 'The steer may have been saved. Retry it before sending again. '
+                : 'The follow-up may have been saved. Retry saving it to the queue before sending again. '
+              : uncertain.queuedSave
+                ? 'A follow-up may have been saved before the app closed. Check the task before sending this draft again. '
+                : 'The message may have been accepted. Check the task before sending again. '}
             <button
               className="retry-button"
               type="button"
@@ -493,14 +521,33 @@ export function Composer({
               onClick={() => {
                 if (!client?.connected || checkingDelivery) return
                 setCheckingDelivery(true)
-                void client
-                  .request({ type: 'hydrateSession', sessionId: task.id })
-                  .then((response) => {
+                const check = async () => {
+                  if (uncertain.queuedMessage) {
+                    await retryQueuedSave(
+                      task.id,
+                      uncertain.queuedMessage as QueuedMessage,
+                      uncertain.steerTurnId,
+                    )
+                  } else {
+                    const response = await client.request({
+                      type: 'hydrateSession',
+                      sessionId: task.id,
+                    })
+                    if (currentClient.current !== client || !client.connected)
+                      throw new Error('The daemon connection changed while checking the task.')
                     if (response.type !== 'session' || response.session?.id !== task.id)
                       throw new Error('Could not check the task.')
-                    if (!response.session.messages.some((item) => item.id === uncertain.messageId))
+                    const found = response.session.messages.some((item) => item.id === uncertain.messageId) ||
+                      (uncertain.queuedSave && response.session.queued_messages?.some((item) => item.id === uncertain.messageId))
+                    if (!found) {
+                      if (uncertain.queuedSave) setRecoveryNotFound(true)
                       throw new Error('Delivery is still uncertain. Check again later.')
-                    store.resolveUncertain(draftTarget)
+                    }
+                  }
+                  await store.resolveUncertain(draftTarget, uncertain.messageId)
+                }
+                void check()
+                  .then(() => {
                     setSendError(null)
                   })
                   .catch((cause) =>
@@ -511,8 +558,31 @@ export function Composer({
                   .finally(() => setCheckingDelivery(false))
               }}
             >
-              {checkingDelivery ? 'Checking…' : 'Check task'}
+              {checkingDelivery
+                ? 'Checking…'
+                : uncertain.queuedMessage
+                  ? 'Retry saving'
+                  : 'Check task'}
             </button>
+            {recoveryNotFound && uncertain.queuedSave && !uncertain.queuedMessage && (
+              <span>
+                {' '}The follow-up was not found; it could still arrive. Sending the draft again may duplicate it.{' '}
+                <button
+                  className="retry-button"
+                  type="button"
+                  disabled={checkingDelivery}
+                  onClick={() => {
+                    setCheckingDelivery(true)
+                    void store.resolveUncertain(draftTarget, uncertain.messageId)
+                      .then(() => setSendError(null))
+                      .catch((cause) => setSendError(cause instanceof Error ? cause.message : 'Could not update recovery state.'))
+                      .finally(() => setCheckingDelivery(false))
+                  }}
+                >
+                  Allow sending again
+                </button>
+              </span>
+            )}
           </div>
         )}
         <div className={styles.actions}>
@@ -597,11 +667,13 @@ export function Composer({
           <SendButton
             type="button"
             disabled={
-              !editable ||
+              !['ready', 'disabled', 'offline'].includes(state.status) ||
               !client?.connected ||
+              !!state.queueRecoveryError ||
               !!uncertain ||
               sendBlocked ||
               sending ||
+              checkingDelivery ||
               picking ||
               (!slot?.draft.text?.trim() && !slot?.draft.attachments?.length && !rich)
             }

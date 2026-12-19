@@ -6,13 +6,14 @@ import type { RemoteQueue } from './remote-follow-ups'
 import type { AnnotationSubmission } from './annotation-submission'
 import { commandPresentation, resolveAnnotatedCommand } from './command-submission'
 import { sendRemotePrompt } from './send-prompt'
+import { remoteQueueJournal } from './remote-queue-journal'
 
 const stores = new WeakMap<object, ReturnType<typeof createComposerDraftStore>>()
 
 export function remoteDraftStore(identity: object) {
   let store = stores.get(identity)
   if (!store) {
-    store = createComposerDraftStore()
+    store = createComposerDraftStore(null, remoteQueueJournal(identity).journal)
     stores.set(identity, store)
   }
   return store
@@ -25,6 +26,7 @@ export function remoteComposerActions(
   refresh: () => void,
   pick: (client: WakuClient) => Promise<MessageAttachment[]>,
   queue?: RemoteQueue | null,
+  requireQueue = false,
 ) {
   function active() {
     if (!client?.connected || !current()) throw new Error('The remote connection changed.')
@@ -53,10 +55,16 @@ export function remoteComposerActions(
       annotations?: AnnotationSubmission,
       recovery?: { journal: ReturnType<typeof remoteSubmission>; version: number },
     ) {
+      function activeSend() {
+        const owner = active()
+        if (requireQueue && (!queue || !queue.allowsComposerSend(task.id, owner)))
+          throw new Error('Wait for remote task recovery before sending.')
+        return owner
+      }
       if (recovery && (recovery.journal.read() || recovery.journal.sending()))
         throw new Error('Check the previous remote submission first.')
-      const response = await active().request({ type: 'hydrateSession', sessionId: task.id })
-      active()
+      const response = await activeSend().request({ type: 'hydrateSession', sessionId: task.id })
+      activeSend()
       if (
         response.type !== 'session' ||
         !response.session ||
@@ -76,42 +84,42 @@ export function remoteComposerActions(
         const session = response.session
         let root = session.workspace?.kind === 'worktree' ? session.workspace.path : undefined
         if (!root) {
-          const catalog = await active().request({ type: 'loadTaskState' })
+          const catalog = await activeSend().request({ type: 'loadTaskState' })
           if (catalog.type === 'taskState')
             root = catalog.projects.find((project) => project.id === session.project_id)?.path
         }
         if (!root) throw new Error('The remote project is unavailable.')
         annotations = await resolveAnnotatedCommand(
-          active(),
+          activeSend(),
           session,
           root,
           text,
           attachments,
           annotations,
         )
-        active()
+        activeSend()
       }
       if (['connecting', 'working', 'waiting', 'background'].includes(response.session.status)) {
         if (!queue) throw new Error('The remote queue is unavailable.')
-        if (steer) await queue.enqueueSteer(response.session, text, attachments, annotations)
-        else await queue.enqueue(response.session, text, attachments, annotations)
-        return
+        return steer
+          ? await queue.enqueueSteer(response.session, text, attachments, annotations)
+          : await queue.enqueue(response.session, text, attachments, annotations)
       }
       if (recovery && task.incognito) throw new Error('Incognito drafts cannot be persisted.')
       let pending: PendingSubmission | undefined
       try {
         await sendRemotePrompt(
-          active(),
+          activeSend(),
           task,
           text,
           async () => {
-            active()
+            activeSend()
             await observe(task)
-            active()
+            activeSend()
           },
           attachments,
           annotations,
-          active,
+          activeSend,
           undefined,
           recovery
             ? (ids) => {

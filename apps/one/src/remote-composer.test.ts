@@ -137,8 +137,10 @@ test('remote direct and queued command and annotation delivery preserves separat
     presentation: { displayContent: annotations.bubble },
   })
   working = true
-  await actions.send(task, 'fix', [], false, annotations)
-  expect(calls.find((c) => c.type === 'setDesktopQueuedPrompt').message).toMatchObject({
+  const queued = await actions.send(task, 'fix', [], false, annotations)
+  const saved = calls.find((c) => c.type === 'setDesktopQueuedPrompt')
+  expect(queued).toBe(saved.queuedMessageId)
+  expect(saved.message).toMatchObject({
     content: prompt,
     display_content: annotations.bubble,
   })
@@ -182,4 +184,47 @@ test('remote queueing checks ownership and provider settings before resolving an
     )
     expect(calls).toEqual(['hydrateSession'])
   }
+})
+
+test('remote composer waits for recovery and rechecks its fence after hydration', async () => {
+  const calls: string[] = []
+  let allowed = false
+  const client = {
+    connected: true,
+    async request(command: { type: string }) {
+      calls.push(command.type)
+      if (command.type === 'hydrateSession') {
+        allowed = false
+        return { type: 'session', session: task }
+      }
+      throw new Error('Unexpected request')
+    },
+  } as unknown as WakuClient
+  const queue = { allowsComposerSend: () => allowed } as unknown as ReturnType<
+    typeof createFollowUpStore
+  >
+  const actions = remoteComposerActions(
+    client,
+    () => true,
+    async () => {},
+    () => {},
+    async () => [],
+    queue,
+    true,
+  )
+  await expect(actions.send(task, 'hello', [], false)).rejects.toThrow('remote task recovery')
+  expect(calls).toEqual([])
+  allowed = true
+  await expect(actions.send(task, 'hello', [], false)).rejects.toThrow('remote task recovery')
+  expect(calls).toEqual(['hydrateSession'])
+  const loading = remoteComposerActions(
+    client,
+    () => true,
+    async () => {},
+    () => {},
+    async () => [],
+    null,
+    true,
+  )
+  await expect(loading.send(task, 'hello', [], false)).rejects.toThrow('remote task recovery')
 })

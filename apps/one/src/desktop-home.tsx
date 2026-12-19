@@ -18,6 +18,7 @@ import { terminalHistoryAllowed } from './terminal-history'
 import { terminalCardHeight } from './terminal-card'
 import {
   WakuClient,
+  atomPayloadContent,
   sameSessionRuntimeOptions,
   browserComposerPreferenceStorage,
   readComposerPreferences,
@@ -36,7 +37,6 @@ import { One } from 'one'
 import { AlertDialog, ContextMenu } from 'one/ui'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { subscribe, useSnapshot } from 'onyxia/valtio'
-import { createTranscriptStore } from './transcript-store'
 import { applyTerminalShellEvent } from './terminal-shell-state'
 import { TerminalSidebarRow } from './terminal-sidebar-row'
 import { confirmedTerminalRow, terminalRows, withoutTerminal } from './terminal-sidebar'
@@ -58,18 +58,18 @@ import { readSidebarFolds, writeSidebarFolds } from './sidebar-folds'
 import { readMacSidebarPreferences } from './sidebar-preferences.macos'
 import type { InputDraft } from './attention-card'
 import { useImageViewerOpen } from './image-viewer'
-import { createComposerDraftStore } from './composer-draft-store'
-import { createLiveRuntimeStore } from './live-runtime-store'
+import { createDaemonServiceRegistry } from './daemon-services'
+import { bindRemoteDaemonServices } from './remote-service-bindings'
 import type { LiveTranscript } from './live-transcript'
 import { Composer } from './composer'
 import { PermissionCard, UserInputCard } from './attention-card'
 import { PromptDeliveryUncertainError, sendPrompt } from './send-prompt'
-import { createFollowUpStore } from './follow-up-store'
+import { restoreRewindDraft } from './restore-rewind-draft'
 import { CheckpointAlert } from './checkpoint-alert'
 import { FollowUpList } from './follow-up-list'
 import { restoreQueuedFollowUp } from './queued-follow-up-edit'
-import { commandPresentation, resolveAnnotatedCommand } from './command-submission'
 import { activateNewTask, newTask, prepareNewTask } from './new-task'
+import { commandPresentation, resolveAnnotatedCommand } from './command-submission'
 import { createProjectlessProject, isProjectlessPath } from './projectless'
 import { ProjectPicker } from './project-picker'
 import { CommandPalette } from './command-palette'
@@ -83,8 +83,7 @@ import gitPanelStyles from './git-panel.style'
 import type { GitFileTarget } from './git-file-content'
 import { NewTaskOptions } from './new-task-options'
 import { addProject } from './projects'
-import { createCheckpointCoordinator } from './checkpoint-coordinator'
-import { createUnseenReplies, hasUnseenReply } from './unseen-replies'
+import { hasUnseenReply } from './unseen-replies'
 import { applyTaskPin } from './task-pin'
 import { TaskRow, taskTitle } from './task-row'
 import { pickMacAttachments } from './attachment-picker.macos'
@@ -133,6 +132,13 @@ import { reconcileTerminalOwnership } from './terminal-ownership'
 import { createTerminalCloseQueue } from './terminal-close-queue'
 import { terminalHome } from './terminal-home'
 import { forkResponse } from './response-fork'
+import { inspectMessageRewind, type RewindTarget } from './rewind-preflight'
+import {
+  createRewindWorkflow,
+  inspectRewindReplacement,
+  rewindMessageVersion,
+  type PendingRewind,
+} from './rewind-workflow'
 import type { SavedTranscript } from './transcript-data'
 import { transcriptLanding } from './transcript-landing'
 import type { TranscriptPosition } from './transcript-position'
@@ -289,6 +295,61 @@ function DesktopWorkspace() {
   const forkingTasks = useRef(new Set<string>())
   const [forkingTaskIds, setForkingTaskIds] = useState<Set<string>>(() => new Set())
   const [forkNotices, setForkNotices] = useState<Record<string, string>>({})
+  const [rewindFlow, setRewindFlow] = useState<ReturnType<typeof createRewindWorkflow> | null>(null)
+  const rewindFlowRef = useRef<ReturnType<typeof createRewindWorkflow> | null>(null)
+  const [rewindEdits, setRewindEdits] = useState<
+    Record<
+      string,
+      {
+        target: RewindTarget
+        text: string
+        originalMessageVersion: string
+        busy: boolean
+        error: string | null
+      }
+    >
+  >({})
+  const [rewindPending, setRewindPending] = useState<PendingRewind | null>(null)
+  const [rewindReplacementRecorded, setRewindReplacementRecorded] = useState<string | null>(null)
+  const rewindPreparing = useRef(new Set<string>())
+  const rewindRunning = useRef(new Set<string>())
+  useEffect(() => {
+    try {
+      const flow = createRewindWorkflow(globalThis.localStorage, terminalCloseScope)
+      rewindFlowRef.current = flow
+      setRewindFlow(flow)
+    } catch {
+      setRewindFlow(null)
+    }
+  }, [])
+  useEffect(() => {
+    if (!rewindFlow || !selectedTaskId) {
+      setRewindPending(null)
+      return
+    }
+    try {
+      setRewindPending(rewindFlow.pending(selectedTaskId))
+    } catch {
+      setRewindPending(null)
+      setWorkspaceError('The saved rewind state is invalid; inspect the task before continuing.')
+    }
+  }, [rewindFlow, selectedTaskId])
+  useEffect(() => {
+    let active = true
+    setRewindReplacementRecorded(null)
+    if (connectedClient && rewindPending?.target.taskId === selectedTaskId) {
+      void inspectRewindReplacement(connectedClient, rewindPending).then(
+        (result) => {
+          if (active && result === 'recorded')
+            setRewindReplacementRecorded(rewindPending.replacement?.messageId ?? null)
+        },
+        () => {},
+      )
+    }
+    return () => {
+      active = false
+    }
+  }, [connectedClient, rewindPending, selectedTaskId])
   const [terminals, setTerminals] = useState<DesktopTerminal[]>([])
   const retainedTerminals = useRef(new Set<string>())
   const [terminalStorage, setTerminalStorage] = useState<Storage | null | undefined>(undefined)
@@ -495,33 +556,52 @@ function DesktopWorkspace() {
     daemonConfig.kind === 'invalid' ? daemonConfig.message : null,
   )
   const [workspaceError, setWorkspaceError] = useState<string | null>(null)
-  const transcript$ = useMemo(createTranscriptStore, [])
-  const drafts$ = useMemo(() => createComposerDraftStore(), [])
-  const fonts = useSnapshot(desktopFonts)
-  const transcript = useSnapshot(transcript$)
   const positions = useRef(new Map<string, TranscriptPosition>())
   const refreshWorkspace = useRef<(() => void) | null>(null)
   const selectedTaskRef = useRef<AgentSession | undefined>(undefined)
   const connectedClientRef = useRef<WakuClient | null>(null)
   connectedClientRef.current = connectedClient
-  const live$ = useMemo(() => createLiveRuntimeStore(() => refreshWorkspace.current?.()), [])
-  const live = useSnapshot(live$)
-  const unseen$ = useMemo(createUnseenReplies, [])
-  const unseen = useSnapshot(unseen$)
-  const checkpoints = useMemo(() => createCheckpointCoordinator(), [])
-  const followUps$ = useMemo(
+  const localCatalog = useRef({ taskState, draftTasks })
+  localCatalog.current = { taskState, draftTasks }
+  const daemonServices = useMemo(
     () =>
-      createFollowUpStore(
-        () => refreshWorkspace.current?.(),
-        async (task) => {
-          const client = connectedClientRef.current
-          if (client && selectedTaskRef.current?.id === task.id) await live$.open(client, task)
+      createDaemonServiceRegistry({
+        changed: (identity) => {
+          if (identity === daemonIdentity) refreshWorkspace.current?.()
         },
-        (taskId) => checkpoints.ensure(taskId),
-        daemonIdentity,
-      ),
-    [live$, checkpoints],
+        isSelected: (identity, task) =>
+          identity === daemonIdentity && selectedTaskRef.current?.id === task.id,
+        beforeDispatch: async (identity, taskId, checkpoints) => {
+          if (identity !== daemonIdentity) throw new Error('The daemon connection changed.')
+          const flow = rewindFlowRef.current
+          if (!flow || flow.pending(taskId))
+            throw new Error('Check the pending rewind before sending follow-ups.')
+          await checkpoints.ensure(taskId)
+          if (flow.pending(taskId))
+            throw new Error('Check the pending rewind before sending follow-ups.')
+        },
+        checkMutation: (identity, taskId) => {
+          if (identity !== daemonIdentity) throw new Error('The daemon connection changed.')
+          if (!rewindFlowRef.current || rewindFlowRef.current.pending(taskId))
+            throw new Error('Check the pending rewind before changing follow-ups.')
+        },
+        checkpointError() {},
+      }),
+    [],
   )
+  const services = daemonServices.forDaemon(daemonIdentity)
+  const {
+    transcript: transcript$,
+    drafts: drafts$,
+    live: live$,
+    unseen: unseen$,
+    checkpoints,
+    followUps: followUps$,
+  } = services
+  const fonts = useSnapshot(desktopFonts)
+  const transcript = useSnapshot(transcript$)
+  const live = useSnapshot(live$)
+  const unseen = useSnapshot(unseen$)
   const followUps = useSnapshot(followUps$)
 
   useEffect(() => {
@@ -608,13 +688,25 @@ function DesktopWorkspace() {
   }, [fonts.uiFontSize, fonts.codeFontSize])
 
   useEffect(() => {
-    checkpoints.setClient(connectedClient)
-    followUps$.setClient(connectedClient)
-    return () => {
-      followUps$.setClient(null)
-      checkpoints.setClient(null)
-    }
-  }, [connectedClient, followUps$, checkpoints])
+    const unbind = services.bindClient(connectedClient)
+    if (connectedClient) void drafts$.load()
+    return unbind
+  }, [connectedClient, services, drafts$])
+
+  useEffect(() => {
+    workspaceCatalogs.current?.routing.replaceLocalCatalog(
+      taskState?.projects.map((project) => project.id) ?? [],
+      taskState?.sessions.map((task) => task.id) ?? [],
+      Object.keys(draftTasks),
+    )
+  }, [taskState, draftTasks, remoteWorkspace])
+
+  useEffect(() => {
+    if (!remoteWorkspace) return
+    const { remotes } = remoteWorkspace
+    const unbind = bindRemoteDaemonServices(remotes, daemonServices)
+    return unbind
+  }, [remoteWorkspace, daemonServices])
 
   useEffect(() => {
     if (connectedClient && taskState) {
@@ -653,11 +745,6 @@ function DesktopWorkspace() {
     if (connectedClient && selectedTaskId && draftTask?.id !== selectedTaskId)
       void followUps$.refresh(selectedTaskId)
   }, [connectedClient, selectedTaskId, followUps$, draftTask?.id])
-
-  useEffect(() => {
-    drafts$.setClient(connectedClient)
-    if (connectedClient) void drafts$.load()
-  }, [connectedClient, drafts$])
 
   useEffect(() => {
     if (!connectedClient || !taskState) return
@@ -2350,7 +2437,18 @@ function DesktopWorkspace() {
     historyGeneration: number,
   ) {
     const client = connectedClientRef.current
-    if (!client?.connected || forkingTasks.current.has(task.id)) return
+    if (
+      !client?.connected ||
+      forkingTasks.current.has(task.id) ||
+      rewindRunning.current.has(task.id)
+    )
+      return
+    try {
+      if (!rewindFlow || rewindFlow.pending(task.id)) return
+    } catch (cause) {
+      setWorkspaceError(cause instanceof Error ? cause.message : 'Could not read rewind state.')
+      return
+    }
     forkingTasks.current.add(task.id)
     setForkingTaskIds(new Set(forkingTasks.current))
     setForkNotices((current) => {
@@ -2392,6 +2490,158 @@ function DesktopWorkspace() {
     } finally {
       forkingTasks.current.delete(task.id)
       setForkingTaskIds(new Set(forkingTasks.current))
+    }
+  }
+
+  async function beginRewind(target: RewindTarget) {
+    const client = connectedClientRef.current
+    if (
+      !client?.connected ||
+      forkingTasks.current.has(target.taskId) ||
+      rewindPreparing.current.has(target.taskId) ||
+      rewindRunning.current.has(target.taskId)
+    )
+      return
+    if (!rewindFlow) {
+      setWorkspaceError('Rewind storage is unavailable.')
+      return
+    }
+    try {
+      if (rewindFlow.pending(target.taskId)) {
+        setRewindPending(rewindFlow.pending(target.taskId))
+        return
+      }
+      rewindPreparing.current.add(target.taskId)
+      const navigation = navigationVersion.current
+      const prepared = await inspectMessageRewind(client, target)
+      if (
+        connectedClientRef.current !== client ||
+        selectedTaskRef.current?.id !== target.taskId ||
+        selectedTerminalRef.current ||
+        navigationVersion.current !== navigation
+      )
+        return
+      setRewindEdits((current) => ({
+        ...current,
+        [target.taskId]: {
+          target,
+          originalMessageVersion: rewindMessageVersion(prepared.message),
+          text: atomPayloadContent(
+            prepared.message.display_content ?? prepared.message.content,
+            prepared.message.atoms,
+          ),
+          busy: false,
+          error: null,
+        },
+      }))
+    } catch (cause) {
+      if (selectedTaskRef.current?.id === target.taskId)
+        setWorkspaceError(cause instanceof Error ? cause.message : 'Could not prepare rewind.')
+    } finally {
+      rewindPreparing.current.delete(target.taskId)
+    }
+  }
+
+  async function submitRewind(taskId: string) {
+    const client = connectedClientRef.current
+    const edit = rewindEdits[taskId]
+    if (
+      !client?.connected ||
+      !rewindFlow ||
+      !edit ||
+      rewindRunning.current.has(taskId) ||
+      forkingTasks.current.has(taskId)
+    )
+      return
+    if (!drafts$.beginSend(taskId)) return
+    if (!followUps$.beginExclusive(taskId)) {
+      drafts$.endSend(taskId)
+      setWorkspaceError('Wait for the current follow-up to finish before rewinding.')
+      return
+    }
+    const navigation = navigationVersion.current
+    const current = () =>
+      connectedClientRef.current === client &&
+      client.connected &&
+      client.checkedRewindAvailable &&
+      selectedTaskRef.current?.id === taskId &&
+      !selectedTerminalRef.current &&
+      navigationVersion.current === navigation
+    rewindRunning.current.add(taskId)
+    setRewindEdits((current) => ({ ...current, [taskId]: { ...edit, busy: true, error: null } }))
+    try {
+      const result = await rewindFlow.execute(
+        client,
+        edit.target,
+        edit.text,
+        edit.originalMessageVersion,
+        async (session, prompt, attachments, replacement) => {
+          await sendPrompt(
+            client,
+            session,
+            prompt,
+            async () => {
+              if (selectedTaskRef.current?.id === taskId) await live$.open(client, session)
+            },
+            undefined,
+            undefined,
+            attachments,
+            true,
+            replacement,
+            undefined,
+            () => {
+              if (!current()) throw new Error('The selected task changed.')
+            },
+          )
+        },
+        current,
+      )
+      refreshWorkspace.current?.()
+      if (selectedTaskRef.current?.id === taskId) void transcript$.retry(client)
+      if (result.kind === 'complete') {
+        setRewindEdits((current) => {
+          const next = { ...current }
+          delete next[taskId]
+          return next
+        })
+        if (result.warning)
+          setForkNotices((current) => ({
+            ...current,
+            [taskId]: `Rewind completed with a checkpoint cleanup warning: ${result.warning}`,
+          }))
+      } else {
+        setRewindEdits((current) => ({
+          ...current,
+          [taskId]: {
+            ...edit,
+            busy: false,
+            error: 'Check the task and workspace before retrying; the edited message is saved.',
+          },
+        }))
+        if (selectedTaskRef.current?.id === taskId) setRewindPending(rewindFlow.pending(taskId))
+      }
+    } catch (cause) {
+      try {
+        if (selectedTaskRef.current?.id === taskId) setRewindPending(rewindFlow.pending(taskId))
+      } catch {
+        // The error below remains visible if recovery state cannot be read.
+      }
+      setRewindEdits((current) => ({
+        ...current,
+        [taskId]: {
+          ...edit,
+          busy: false,
+          error: cause instanceof Error ? cause.message : 'Could not rewind the task.',
+        },
+      }))
+    } finally {
+      rewindRunning.current.delete(taskId)
+      drafts$.endSend(taskId)
+      try {
+        if (!rewindFlow.pending(taskId)) followUps$.endExclusive(taskId)
+      } catch {
+        // Keep follow-ups fenced if the recovery journal cannot be read.
+      }
     }
   }
 
@@ -3539,6 +3789,72 @@ function DesktopWorkspace() {
             onFork={(turnCount, turnId, historyGeneration) =>
               void forkTaskResponse(selectedTask, turnCount, turnId, historyGeneration)
             }
+            rewindEdit={rewindEdits[selectedTask.id]}
+            rewindPending={rewindPending?.target.taskId === selectedTask.id ? rewindPending : null}
+            rewindReplacementRecorded={
+              Boolean(rewindReplacementRecorded) &&
+              rewindReplacementRecorded === rewindPending?.replacement?.messageId &&
+              rewindPending?.target.taskId === selectedTask.id
+            }
+            onBeginRewind={(target) => void beginRewind(target)}
+            onChangeRewind={(text) =>
+              setRewindEdits((current) => {
+                const edit = current[selectedTask.id]
+                return edit ? { ...current, [selectedTask.id]: { ...edit, text } } : current
+              })
+            }
+            onCancelRewind={() =>
+              setRewindEdits((current) => {
+                const next = { ...current }
+                delete next[selectedTask.id]
+                return next
+              })
+            }
+            onSubmitRewind={() => void submitRewind(selectedTask.id)}
+            onRestoreRewind={() => {
+              void (async () => {
+                try {
+                  if (!rewindFlow || !rewindPending || rewindPending.target.taskId !== selectedTask.id || rewindRunning.current.has(selectedTask.id))
+                    throw new Error('Wait for the rewind to finish before restoring the edit.')
+                  const saved = await rewindFlow.restore(selectedTask.id, rewindPending, (pending) =>
+                    restoreRewindDraft(drafts$, selectedTask, pending),
+                  )
+                  setForkNotices((current) => ({
+                    ...current,
+                    [selectedTask.id]: saved
+                      ? 'The edited message and attachments were restored to the composer.'
+                      : 'The edit is in the composer for this session; keep the recovery record until it can be saved.',
+                  }))
+                  setComposerFocus((current) => ({
+                    taskId: selectedTask.id,
+                    sequence: (current?.sequence ?? 0) + 1,
+                  }))
+                } catch (cause) {
+                  setWorkspaceError(
+                    cause instanceof Error ? cause.message : 'Could not restore the edit.',
+                  )
+                }
+              })()
+            }}
+            onClearRewind={() => {
+              if (!rewindFlow || !rewindPending || rewindPending.target.taskId !== selectedTask.id) return
+              try {
+                rewindFlow.clearAfterInspection(selectedTask.id, rewindPending)
+                followUps$.endExclusive(selectedTask.id)
+                setRewindPending(null)
+                setRewindEdits((current) => {
+                  const next = { ...current }
+                  delete next[selectedTask.id]
+                  return next
+                })
+                refreshWorkspace.current?.()
+                void transcript$.retry(connectedClient)
+              } catch (cause) {
+                setWorkspaceError(
+                  cause instanceof Error ? cause.message : 'Could not clear rewind state.',
+                )
+              }
+            }}
             workspacePath={gitCwd}
             key={`${selectedTaskId}:${activeLanding?.key ?? 'latest'}`}
             data={
@@ -3702,9 +4018,18 @@ function DesktopWorkspace() {
             transcriptMessageIds={transcriptMessageIds}
             error={followUps.errors[selectedTask.id]}
             remove={(id) => followUps$.remove(selectedTask.id, id)}
+            canEditAnnotations={(message) =>
+              followUps$.annotationDraft(selectedTask.id, message) !== null
+            }
             edit={async (message) => {
-              await restoreQueuedFollowUp(drafts$, selectedTask, message, () =>
-                followUps$.remove(selectedTask.id, message.id),
+              await followUps$.edit(selectedTask.id, message.id, (remove) =>
+                restoreQueuedFollowUp(
+                  drafts$,
+                  selectedTask,
+                  message,
+                  remove,
+                  followUps$.annotationDraft(selectedTask.id, message),
+                ),
               )
               setComposerFocus((current) => ({
                 taskId: selectedTask.id,
@@ -3815,8 +4140,17 @@ function DesktopWorkspace() {
               if (response.type !== 'ack') throw new Error('The daemon did not acknowledge stop.')
               refreshWorkspace.current?.()
             }}
+            retryQueuedSave={(taskId, message, steerTurnId) =>
+              followUps$.retryUncertainSave(taskId, message, steerTurnId)
+            }
             send={async (task, text, attachments, steer, annotations) => {
               if (!connectedClient) throw new Error('The daemon is disconnected.')
+              if (
+                rewindRunning.current.has(task.id) ||
+                !rewindFlowRef.current ||
+                rewindFlowRef.current.pending(task.id)
+              )
+                throw new Error('Check the pending rewind before sending another message.')
               annotations = commandPresentation(text, annotations)
               if (annotations) {
                 const project = projects.find((entry) => entry.id === task.project_id)
@@ -3872,6 +4206,8 @@ function DesktopWorkspace() {
                     undefined,
                     prepared,
                     attachments,
+                    false,
+                    undefined,
                     annotations,
                   )
                 } catch (cause) {
@@ -3897,9 +4233,8 @@ function DesktopWorkspace() {
                 ['connecting', 'working', 'waiting', 'background'].includes(current.session.status)
               ) {
                 if (steer)
-                  await followUps$.enqueueSteer(current.session, text, attachments, annotations)
-                else await followUps$.enqueue(current.session, text, attachments, annotations)
-                return
+                  return await followUps$.enqueueSteer(current.session, text, attachments, annotations)
+                return await followUps$.enqueue(current.session, text, attachments, annotations)
               }
               await sendPrompt(
                 connectedClient,
@@ -3912,6 +4247,8 @@ function DesktopWorkspace() {
                 undefined,
                 undefined,
                 attachments,
+                false,
+                undefined,
                 annotations,
               )
               refreshWorkspace.current?.()

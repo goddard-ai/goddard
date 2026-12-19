@@ -1,6 +1,11 @@
 import { expect, test } from 'bun:test'
 import type { WakuClient } from '@waku/client'
-import { inspectMessageRewind, type RewindTarget } from './rewind-preflight'
+import {
+  inspectMessageRewind,
+  rewindableTurns,
+  watchRewindableTurns,
+  type RewindTarget,
+} from './rewind-preflight'
 
 function fixture(refs: string[]) {
   const task = {
@@ -72,4 +77,68 @@ test('preflight rejects stale history, moved workspaces and follow-up messages',
   item.task.messages.unshift({ id: 'earlier', turn_id: 'turn', role: 'user', content: 'first' })
   await expect(inspectMessageRewind(item.client, item.target)).rejects.toThrow('boundary')
   expect(item.calls.some((call) => call.type === 'workspace')).toBe(false)
+})
+
+test('rewind controls include a turn-start snapshot even when the preceding checkpoint is absent', async () => {
+  const calls: string[] = []
+  const client = {
+    request: async ({ operation }: { operation: { type: string; git_ref?: string } }) => {
+      calls.push(operation.type)
+      if (operation.type === 'sessionTurnRefs')
+        return { type: 'workspace', result: { type: 'turnRefs', turn_counts: [0] } }
+      return {
+        type: 'workspace',
+        result: {
+          type: 'bool',
+          value: operation.git_ref === 'refs/waku/session-task-turn-start-2',
+        },
+      }
+    },
+  } as unknown as WakuClient
+  expect(await rewindableTurns(client, '/work', 'task', [1, 2, 3])).toEqual(new Set([1, 2]))
+  expect(calls.filter((type) => type === 'hasRef')).toHaveLength(2)
+})
+
+test('rewind availability follows reconnects and ignores stale checkpoint responses', async () => {
+  let listener = () => {}
+  const replies: Array<(value: unknown) => void> = []
+  const client = {
+    connected: true,
+    checkedRewindAvailable: true,
+    subscribeConnectionState(callback: () => void) {
+      listener = callback
+      callback()
+      return () => {
+        listener = () => {}
+      }
+    },
+    request: () => new Promise((resolve) => replies.push(resolve)),
+  }
+  const values: Array<ReadonlySet<number> | null> = []
+  const stop = watchRewindableTurns(
+    client as unknown as WakuClient,
+    '/work',
+    'task',
+    [1],
+    (value) => values.push(value),
+  )
+  client.connected = false
+  listener()
+  client.connected = true
+  client.checkedRewindAvailable = false
+  listener()
+  replies[0]!({ type: 'workspace', result: { type: 'turnRefs', turn_counts: [0] } })
+  await Bun.sleep(0)
+  expect(values).toEqual([null, null, null])
+  expect(replies).toHaveLength(1)
+
+  client.checkedRewindAvailable = true
+  listener()
+  replies[1]!({ type: 'workspace', result: { type: 'turnRefs', turn_counts: [0] } })
+  await Bun.sleep(0)
+  expect(values.at(-1)).toEqual(new Set([1]))
+  stop()
+  client.connected = false
+  listener()
+  expect(values.at(-1)).toEqual(new Set([1]))
 })

@@ -1,7 +1,24 @@
-import { expect, test } from 'bun:test'
+import { afterEach, beforeEach, expect, test } from 'bun:test'
 import type { ResponsePayload, WakuClient } from '@waku/client'
 import { createDesktopWorkspaceCatalogs } from './desktop-workspace-catalogs'
 import { createRemoteDaemons } from './remote-daemons'
+
+const priorStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+beforeEach(() => {
+  const values = new Map<string, string>()
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => values.set(key, value),
+      removeItem: (key: string) => values.delete(key),
+    },
+  })
+})
+afterEach(() => {
+  if (priorStorage) Object.defineProperty(globalThis, 'localStorage', priorStorage)
+  else Reflect.deleteProperty(globalThis, 'localStorage')
+})
 
 const source = {
   id: 'source',
@@ -55,6 +72,8 @@ async function fixture() {
   await remotes.connect('host')
   const target = catalogs.remoteSidebarTasks()[0]!.target
   await catalogs.selection.select(target)
+  catalogs.followUps.watch('host', target.identity, 'source')
+  await new Promise((resolve) => setTimeout(resolve, 0))
   notify()
   return {
     catalogs,
@@ -103,4 +122,21 @@ test('leaving during remote fork preflight prevents dispatch', async () => {
   await pending
   expect(f.count()).toBe(0)
   await f.stop()
+})
+
+test('remote fork waits while the task is fenced for rewind recovery', async () => {
+  const f = await fixture()
+  try {
+    const queue = f.catalogs.followUps.watch('host', f.target.identity, 'source')!
+    expect(queue.beginExclusive('source')).toBe(true)
+    await f.fork()
+    expect(f.count()).toBe(0)
+    expect(
+      f.catalogs.forks.state.notices[f.catalogs.forks.key(f.target.identity, 'source')],
+    ).toContain('Wait')
+    queue.endExclusive('source')
+  } finally {
+    f.release()
+    await f.stop()
+  }
 })

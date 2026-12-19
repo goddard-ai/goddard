@@ -1,3 +1,4 @@
+import { RemoteRewindTranscript } from './remote-rewind-transcript'
 import { RemoteSessionComposer } from './remote-submission-recovery'
 import { RemoteDraftComposer } from './remote-draft-composer'
 import type { DraftDirectory } from './saved-drafts'
@@ -35,6 +36,7 @@ import { pinPassage } from './transcript-annotation'
 import { Composer } from './composer'
 import { pickMacAttachments } from './attachment-picker.macos'
 import { remoteComposerActions, remoteDraftStore } from './remote-composer'
+import { remoteQueueJournal } from './remote-queue-journal'
 import { TranscriptFind } from './transcript-find'
 import { transcriptLanding } from './transcript-landing'
 import { createTranscriptStore } from './transcript-store'
@@ -137,6 +139,34 @@ export function RemoteTranscript({
   }, [search, client, sessionId, offline, data, searching, missing, selection, hostId, identity])
   const drafts = identity ? remoteDraftStore(identity) : null
   useEffect(() => {
+    if (!identity || !hostId || !drafts) return
+    const host = hostId
+    const hostIdentity = identity
+    const draftStore = drafts
+    let cancelled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    async function loadRecoveryScope() {
+      try {
+        const scope = await workspace.remotes.terminalScopeFor(host, hostIdentity)
+        if (cancelled || workspace.remotes.identityFor(host) !== hostIdentity) return
+        if (scope) {
+          remoteQueueJournal(hostIdentity).setScope(scope)
+          draftStore.retryQueueRecovery()
+          return
+        }
+      } catch {
+        // Keep sends fenced until the host's recovery scope can be read.
+      }
+      if (!cancelled && workspace.remotes.identityFor(host) === hostIdentity)
+        timer = setTimeout(() => void loadRecoveryScope(), 5000)
+    }
+    void loadRecoveryScope()
+    return () => {
+      cancelled = true
+      if (timer !== undefined) clearTimeout(timer)
+    }
+  }, [workspace, hostId, identity, drafts])
+  useEffect(() => {
     if (!drafts) return
     drafts.setClient(client)
     if (client) void drafts.load()
@@ -238,6 +268,7 @@ export function RemoteTranscript({
     },
     pickMacAttachments,
     queue,
+    true,
   )
   const TaskComposer = task.incognito ? Composer : RemoteSessionComposer
   const checkpoints = workspace.catalogs.followUps.checkpointsFor(hostId, identity)
@@ -336,7 +367,17 @@ export function RemoteTranscript({
         ) : missing ? (
           <div role="status">Loading…</div>
         ) : data ? (
-          <TranscriptView
+          <RemoteRewindTranscript
+            workspace={workspace}
+            identity={identity}
+            hostId={hostId}
+            git={git}
+            drafts={drafts}
+            queue={queue}
+            observe={async (session) => {
+              await selection.live.open(client, session)
+            }}
+            focusComposer={() => focusComposer.current?.()}
             key={searching ? key + ':match:' + visit : key}
             revealActivityId={landingActivityId}
             revealActivityRow={landingActivityId ? landingRowKey : undefined}

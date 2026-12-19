@@ -9,6 +9,7 @@ export type AnnotationSubmission = {
   bubble: string
   human: string
   providerBody?: string
+  draft: { text: string; annotations: ComposerDraftAnnotation[] }
 }
 
 function spanText(span: ComposerDraftAnnotationSpan): string {
@@ -117,5 +118,6 @@ export function prepareAnnotationSubmission(
     providerPrefix,
     bubble: bubble + typed,
     human: typed.trim() || (comments.length ? comments : fallbacks).join('\n'),
+    draft: { text: typed, annotations: JSON.parse(JSON.stringify(ordered)) },
   }
 }

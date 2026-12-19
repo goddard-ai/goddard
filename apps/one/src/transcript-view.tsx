@@ -30,7 +30,9 @@ import { LandedNotice } from './landed-notice'
 import { ActivityImage } from './activity-image'
 import type { WakuClient } from '@waku/client'
 import type { AgentSession } from '@waku/client'
-import { forkableTurns } from './response-fork'
+import { forkableTurns, supportsConversationHistoryEditing } from './response-fork'
+import { RewindEditor } from './rewind-editor'
+import { watchRewindableTurns, type RewindTarget } from './rewind-preflight'
 
 const CopyButton = createButton(styles.copyButton)
 
@@ -111,6 +113,15 @@ export function TranscriptView({
   forking,
   forkNotice,
   onFork,
+  rewindEdit,
+  onBeginRewind,
+  onChangeRewind,
+  onCancelRewind,
+  onSubmitRewind,
+  rewindPending,
+  rewindReplacementRecorded,
+  onClearRewind,
+  onRestoreRewind,
 }: {
   client: WakuClient | null
   data: SavedTranscript
@@ -141,6 +152,15 @@ export function TranscriptView({
   forking: boolean
   forkNotice?: string
   onFork?: (turnCount: number, turnId: string, historyGeneration: number) => void
+  rewindEdit?: { target: RewindTarget; text: string; busy: boolean; error: string | null }
+  onBeginRewind: (target: RewindTarget) => void
+  onChangeRewind: (text: string) => void
+  onCancelRewind: () => void
+  onSubmitRewind: () => void
+  rewindPending?: { prompt: string; phase: string; attachments: readonly unknown[] } | null
+  rewindReplacementRecorded: boolean
+  onClearRewind: () => void
+  onRestoreRewind: () => void
 }) {
   const [previewError, setPreviewError] = useState<string | null>(null)
   const progress = useSnapshot(landingProgress(client, task))
@@ -248,6 +268,69 @@ export function TranscriptView({
       live?.session.turns ?? (data.kind === 'legacy' ? data.session.turns : data.window.turns)
     return forkableTurns(task, header, turns)
   }, [task, data, live])
+  const [rewindRefs, setRewindRefs] = useState<ReadonlySet<number> | null>(null)
+  const rewindHeader =
+    live?.session ?? (data.kind === 'legacy' ? data.session : (data.window.sessionHeader ?? null))
+  const rewindTurns =
+    live?.session.turns ?? (data.kind === 'legacy' ? data.session.turns : data.window.turns)
+  const rewindGeneration = rewindHeader?.history_generation ?? 0
+  const rewindTurnCounts = useMemo(() => {
+    const displayedTurnIds = new Set(
+      rows.flatMap((row) =>
+        row.kind === 'message' && row.message.role === 'user' && row.message.turn_id
+          ? [row.message.turn_id]
+          : [],
+      ),
+    )
+    return rewindTurns
+      .filter((turn) => displayedTurnIds.has(turn.id))
+      .map((turn) => turn.turn_count)
+      .join(',')
+  }, [rows, rewindTurns])
+  useEffect(() => {
+    setRewindRefs(null)
+    if (
+      !client ||
+      !workspacePath ||
+      !rewindHeader ||
+      !rewindTurnCounts ||
+      task.incognito ||
+      task.archived_at != null ||
+      (task.status !== 'idle' && task.status !== 'failed') ||
+      !supportsConversationHistoryEditing(task.provider)
+    )
+      return
+    return watchRewindableTurns(
+      client,
+      workspacePath,
+      task.id,
+      rewindTurnCounts.split(',').map(Number),
+      setRewindRefs,
+    )
+  }, [
+    client,
+    workspacePath,
+    task.id,
+    task.status,
+    task.archived_at,
+    task.provider,
+    task.incognito,
+    rewindGeneration,
+    rewindTurnCounts,
+    Boolean(rewindHeader),
+  ])
+  const firstUserInTurn = useMemo(() => {
+    const first = new Map<string, string>()
+    for (const row of rows)
+      if (
+        row.kind === 'message' &&
+        row.message.role === 'user' &&
+        row.message.turn_id &&
+        !first.has(row.message.turn_id)
+      )
+        first.set(row.message.turn_id, row.message.id)
+    return first
+  }, [rows])
   const [expanded, setExpanded] = useState<Set<string>>(
     () =>
       new Set(
@@ -443,15 +526,29 @@ export function TranscriptView({
           />
         )
       const content = atomVisibleText(row.message.display_content ?? row.message.content)
+      const rewindTurn = row.message.turn_id
+        ? rewindTurns.find((turn) => turn.id === row.message.turn_id)
+        : undefined
       return (
         <div
           data-testid="transcript-message"
           data-annotation-message={row.message.role === 'assistant' ? row.message.id : undefined}
           className={`transcript-row transcript-row-${row.message.role}`}
         >
-          <div className="transcript-message">
-            <Markdown source={content} />
-          </div>
+          {rewindEdit?.target.messageId === row.message.id ? (
+            <RewindEditor
+              text={rewindEdit.text}
+              busy={rewindEdit.busy || Boolean(rewindPending)}
+              error={rewindEdit.error}
+              onChange={onChangeRewind}
+              onCancel={onCancelRewind}
+              onSubmit={onSubmitRewind}
+            />
+          ) : (
+            <div className="transcript-message">
+              <Markdown source={content} />
+            </div>
+          )}
           {!!row.message.attachments?.length && (
             <div className={styles.attachments}>
               {row.message.attachments.map((attachment, index) => (
@@ -492,6 +589,45 @@ export function TranscriptView({
               <CopyMessage
                 content={responseCopies.get(row.message.id) ?? messageCopyText(row.message)}
               />
+            )}
+          {!rewindEdit &&
+            row.message.role === 'user' &&
+            row.message.turn_id &&
+            !row.partial &&
+            firstUserInTurn.get(row.message.turn_id) === row.message.id &&
+            rewindTurn &&
+            rewindRefs?.has(rewindTurn.turn_count) &&
+            rewindHeader &&
+            workspacePath &&
+            (task.status === 'idle' || task.status === 'failed') && (
+              <CopyButton
+                type="button"
+                aria-label="Edit message"
+                onClick={() =>
+                  onBeginRewind({
+                    taskId: task.id,
+                    messageId: row.message.id,
+                    turnId: rewindTurn.id,
+                    turnCount: rewindTurn.turn_count,
+                    historyGeneration: rewindGeneration,
+                    cwd: workspacePath,
+                  })
+                }
+              >
+                <svg
+                  viewBox="0 0 14 14"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.2"
+                  strokeLinecap="round"
+                  aria-hidden="true"
+                >
+                  <g transform="translate(1.7999 1.7996)">
+                    <path d="M9.9707 2.5025a1.466 1.466 0 0 0-2.0728-2.0733L.9578 7.3708a1 1 0 0 0-.26.4316L.0109 10.0655a.26.26 0 0 0 .3299.3235l2.2577-.6864a1 1 0 0 0 .4322-.2585z" />
+                    <path d="m6.7601 1.5602 2.0801 2.0801" />
+                  </g>
+                </svg>
+              </CopyButton>
             )}
           {row.message.role === 'assistant' &&
             row.message.turn_id &&
@@ -562,6 +698,18 @@ export function TranscriptView({
       live,
       forking,
       onFork,
+      rewindEdit,
+      rewindPending,
+      onBeginRewind,
+      onChangeRewind,
+      onCancelRewind,
+      onSubmitRewind,
+      rewindTurns,
+      rewindRefs,
+      rewindHeader,
+      rewindGeneration,
+      firstUserInTurn,
+      task,
       refreshing,
       disablePaging,
       removablePreviews,
@@ -572,6 +720,29 @@ export function TranscriptView({
   const hasEarlier = data.kind === 'window' && data.window.hasMoreBefore
   return (
     <div className="transcript-surface">
+      {rewindPending && (
+        <div className="transcript-status" role="alert">
+          The rewind or replacement message may have completed. Check the task and workspace before
+          retrying.
+          {rewindReplacementRecorded &&
+            ' The replacement is recorded in the transcript; provider delivery may still be uncertain.'}
+          {rewindPending.attachments.length > 0 &&
+            ' The saved edit includes attachments; clearing this notice discards their recovery record.'}
+          <button
+            type="button"
+            className="retry-button"
+            onClick={() => void One.Clipboard.setString(rewindPending.prompt)}
+          >
+            Copy edited message
+          </button>
+          <button type="button" className="retry-button" onClick={onRestoreRewind}>
+            Restore edit to composer
+          </button>
+          <button type="button" className="retry-button" onClick={onClearRewind}>
+            I checked the task
+          </button>
+        </div>
+      )}
       {forkNotice && (
         <div className="transcript-status" role="status">
           {forkNotice}

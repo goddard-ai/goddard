@@ -5,6 +5,7 @@ import {
   type QueuedMessage,
 } from '@waku/client'
 import type { createComposerDraftStore } from './composer-draft-store'
+import type { AnnotationSubmission } from './annotation-submission'
 
 export function canEditQueuedFollowUp(message: QueuedMessage): boolean {
   return legacyAttachmentText(message) !== null
@@ -42,16 +43,18 @@ export async function restoreQueuedFollowUp(
   task: AgentSession,
   message: QueuedMessage,
   remove: () => Promise<void>,
+  annotatedDraft?: AnnotationSubmission['draft'] | null,
 ): Promise<void> {
   if (drafts.status !== 'ready' && drafts.status !== 'disabled')
     throw new Error('Wait for composer drafts to reconnect before editing a queued message.')
-  const text = queuedFollowUpEditText(message)
+  const text = annotatedDraft ? annotatedDraft.text : queuedFollowUpEditText(message)
   const attachments = [...(message.attachments ?? [])]
+  const annotations = annotatedDraft?.annotations ?? []
   const existing = drafts.drafts[task.id]?.draft
   const matches =
     existing?.text === text &&
     JSON.stringify(existing.attachments ?? []) === JSON.stringify(attachments) &&
-    !existing.annotations?.length
+    JSON.stringify(existing.annotations ?? []) === JSON.stringify(annotations)
   if (
     !matches &&
     (existing?.text?.trim() || existing?.attachments?.length || existing?.annotations?.length)
@@ -61,13 +64,14 @@ export async function restoreQueuedFollowUp(
   if (!matches) {
     drafts.edit(task, text)
     if (attachments.length) drafts.setAttachments(task, attachments)
+    if (annotations.length) drafts.setAnnotations(task, annotations)
   }
   await drafts.save(task)
   const slot = drafts.drafts[task.id]
   if (
     slot?.draft.text !== text ||
     JSON.stringify(slot.draft.attachments ?? []) !== JSON.stringify(attachments) ||
-    slot.draft.annotations?.length
+    JSON.stringify(slot.draft.annotations ?? []) !== JSON.stringify(annotations)
   )
     throw new Error(
       'The composer changed while restoring the follow-up. The queued message was kept.',

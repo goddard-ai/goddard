@@ -1,8 +1,29 @@
-import { expect, test } from 'bun:test'
+import { afterEach, beforeEach, expect, test } from 'bun:test'
 import type { AgentSession, QueuedMessage, ResponsePayload, WakuClient } from '@waku/client'
 import { createRemoteDaemons } from './remote-daemons'
 import { createDesktopWorkspaceCatalogs } from './desktop-workspace-catalogs'
 import { remoteComposerActions } from './remote-composer'
+
+const priorStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+beforeEach(() => {
+  const values = new Map<string, string>()
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      get length() {
+        return values.size
+      },
+      key: (index: number) => [...values.keys()][index] ?? null,
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => values.set(key, value),
+      removeItem: (key: string) => values.delete(key),
+    },
+  })
+})
+afterEach(() => {
+  if (priorStorage) Object.defineProperty(globalThis, 'localStorage', priorStorage)
+  else Reflect.deleteProperty(globalThis, 'localStorage')
+})
 
 test('remote follow-ups drain on their original host after leaving the task', async () => {
   let working = true
@@ -58,7 +79,9 @@ test('remote follow-ups drain on their original host after leaving the task', as
   )
   await remotes.connect('a')
   await remotes.connect('b')
+  await new Promise((resolve) => setTimeout(resolve, 0))
   const queue = catalogs.followUps.watch('a', remotes.identityFor('a')!, 'same')!
+  await new Promise((resolve) => setTimeout(resolve, 0))
   const composer = remoteComposerActions(
     remotes.clientFor('a'),
     () => true,
@@ -402,4 +425,151 @@ test('a delayed queue window from before reconnect cannot affect a new scan on t
   expect(hydrated).toEqual([])
   catalogs.dispose()
   await remotes.stop()
+})
+
+test.each([false, true])('startup fences a saved rewind for task privacy %s', async (incognito) => {
+  const calls: string[] = []
+  const queued = { id: 'queued', content: 'next', durable: true, source: 'user', hidden: false }
+  const task = {
+    id: 'task',
+    project_id: 'project',
+    status: 'idle',
+    provider: 'codex',
+    updated_at: 1,
+    incognito,
+    queued_messages: [queued],
+    messages: [],
+    turns: [],
+  }
+  const client = {
+    connected: true,
+    transcriptWindowsAvailable: true,
+    async request(command: { type: string }) {
+      calls.push(command.type)
+      if (command.type === 'readTranscriptWindow')
+        return { type: 'transcriptWindow', window: { sessionId: 'task', queuedMessages: [queued] } }
+      if (command.type === 'hydrateSession') return { type: 'session', session: task }
+      if (command.type === 'attachSession') return { type: 'sessionRuntime', runtimeId: null }
+      return { type: 'ack' }
+    },
+  } as unknown as WakuClient
+  const remotes = createRemoteDaemons(async () => ({
+    client,
+    load: async () =>
+      ({
+        type: 'taskState',
+        projects: [{ id: 'project', path: '/repo' }],
+        sessions: [task],
+      }) as unknown as Extract<ResponsePayload, { type: 'taskState' }>,
+    close() {},
+    subscribe: () => () => {},
+  }))
+  const catalogs = createDesktopWorkspaceCatalogs(remotes, () => null)
+  remotes.setHosts([{ id: 'host', name: 'host', transport: { kind: 'ssh', destination: 'host' } }])
+  const identity = remotes.identityFor('host')!
+  const transport = await remotes.terminalScopeFor('host', identity)
+  const scope = JSON.stringify(['remote', transport])
+  localStorage.setItem(
+    'goddard.one.rewind.v1:' + encodeURIComponent(scope) + ':task',
+    JSON.stringify({
+      version: 1,
+      target: {
+        taskId: 'task',
+        messageId: 'message',
+        turnId: 'turn',
+        turnCount: 1,
+        historyGeneration: 0,
+        cwd: '/repo',
+      },
+      prompt: 'edited',
+      attachments: [],
+      phase: 'rewound',
+    }),
+  )
+  await remotes.connect('host')
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  const queue = catalogs.followUps.watch('host', identity, 'task')!
+  expect(queue.allowsComposerSend('task', client)).toBe(false)
+  expect(calls).not.toContain('promptWithConfiguration')
+  catalogs.dispose()
+  await remotes.stop()
+})
+
+test('remote queue waits for recovery storage and resumes after it becomes readable', async () => {
+  const client = {
+    connected: true,
+    transcriptWindowsAvailable: true,
+    async request(command: { type: string }) {
+      if (command.type === 'readTranscriptWindow')
+        return { type: 'transcriptWindow', window: { sessionId: 'task', queuedMessages: [] } }
+      return { type: 'ack' }
+    },
+  } as unknown as WakuClient
+  const remotes = createRemoteDaemons(async () => ({
+    client,
+    load: async () =>
+      ({
+        type: 'taskState',
+        projects: [{ id: 'project', path: '/repo' }],
+        sessions: [{ id: 'task', project_id: 'project', status: 'idle' }],
+      }) as unknown as Extract<ResponsePayload, { type: 'taskState' }>,
+    close() {},
+    subscribe: () => () => {},
+  }))
+  const catalogs = createDesktopWorkspaceCatalogs(remotes, () => null)
+  remotes.setHosts([{ id: 'host', name: 'host', transport: { kind: 'ssh', destination: 'host' } }])
+  const original = localStorage.getItem
+  localStorage.getItem = () => {
+    throw new Error('storage unavailable')
+  }
+  try {
+    await remotes.connect('host')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const queue = catalogs.followUps.watch('host', remotes.identityFor('host')!, 'task')!
+    expect(queue.allowsComposerSend('task', client)).toBe(false)
+    localStorage.getItem = original
+    await remotes.connect('host')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(queue.allowsComposerSend('task', client)).toBe(true)
+  } finally {
+    localStorage.getItem = original
+    catalogs.dispose()
+    await remotes.stop()
+  }
+})
+
+test('remote queue does not dispatch while its recovery scope is being resolved', async () => {
+  let release!: (scope: string | null) => void
+  const waiting = new Promise<string | null>((resolve) => {
+    release = resolve
+  })
+  const client = {
+    connected: true,
+    request: async () => ({ type: 'ack' }),
+  } as unknown as WakuClient
+  const remotes = createRemoteDaemons(async () => ({
+    client,
+    load: async () =>
+      ({
+        type: 'taskState',
+        projects: [{ id: 'project', path: '/repo' }],
+        sessions: [{ id: 'task', project_id: 'project', status: 'idle' }],
+      }) as unknown as Extract<ResponsePayload, { type: 'taskState' }>,
+    close() {},
+    subscribe: () => () => {},
+  }))
+  remotes.terminalScopeFor = () => waiting
+  const catalogs = createDesktopWorkspaceCatalogs(remotes, () => null)
+  remotes.setHosts([{ id: 'host', name: 'host', transport: { kind: 'ssh', destination: 'host' } }])
+  try {
+    await remotes.connect('host')
+    const queue = catalogs.followUps.watch('host', remotes.identityFor('host')!, 'task')!
+    expect(queue.allowsComposerSend('task', client)).toBe(false)
+    release('host-scope')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(queue.allowsComposerSend('task', client)).toBe(true)
+  } finally {
+    catalogs.dispose()
+    await remotes.stop()
+  }
 })

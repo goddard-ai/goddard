@@ -1,0 +1,99 @@
+import { expect, test } from 'bun:test'
+import type { AgentSession, WakuClient } from '@waku/client'
+import { createComposerDraftStore } from './composer-draft-store'
+import { restoreRewindDraft } from './restore-rewind-draft'
+import type { PendingRewind } from './rewind-workflow'
+
+test('recovery preserves attachments, refuses to overwrite a draft, and can retry a failed save', async () => {
+  let fail = false
+  let saved: unknown
+  const client = {
+    request: async (command: { type: string; changes?: unknown }) => {
+      if (command.type === 'getSettings')
+        return { type: 'settings', settings: { composer_drafts_experiment_enabled: true } }
+      if (command.type === 'loadComposerDrafts') return { type: 'composerDrafts', drafts: {} }
+      if (fail) throw new Error('offline')
+      saved = command.changes
+      return { type: 'ack' }
+    },
+  } as unknown as WakuClient
+  const drafts = createComposerDraftStore(client)
+  await drafts.load()
+  const task = { id: 'task', incognito: false } as AgentSession
+  const pending: PendingRewind = {
+    version: 1,
+    target: {
+      taskId: 'task',
+      messageId: 'message',
+      turnId: 'turn',
+      turnCount: 1,
+      historyGeneration: 0,
+      cwd: '/work',
+    },
+    prompt: 'replacement',
+    attachments: [
+      { path: '/work/file', mention: 'file', name: 'file', is_dir: false, is_image: false },
+    ],
+    phase: 'sending',
+  }
+  drafts.edit(task, 'existing')
+  await expect(restoreRewindDraft(drafts, task, pending)).rejects.toThrow('Clear the composer')
+  expect(drafts.drafts.task?.draft.text).toBe('existing')
+  drafts.edit(task, '')
+  fail = true
+  await expect(restoreRewindDraft(drafts, task, pending)).rejects.toThrow('offline')
+  expect(drafts.drafts.task?.draft.attachments).toEqual(pending.attachments)
+  fail = false
+  expect(await restoreRewindDraft(drafts, task, pending)).toBe(true)
+  expect(JSON.parse(JSON.stringify(saved))).toMatchObject([
+    { draft: { text: pending.prompt, attachments: pending.attachments } },
+  ])
+})
+
+test('recovery reports a concurrent composer edit instead of claiming the restored draft is still present', async () => {
+  let release!: () => void
+  let started!: () => void
+  const waiting = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const saving = new Promise<void>((resolve) => {
+    started = resolve
+  })
+  let first = true
+  const client = {
+    request: async (command: { type: string }) => {
+      if (command.type === 'getSettings')
+        return { type: 'settings', settings: { composer_drafts_experiment_enabled: true } }
+      if (command.type === 'loadComposerDrafts') return { type: 'composerDrafts', drafts: {} }
+      if (first) {
+        first = false
+        started()
+        await waiting
+      }
+      return { type: 'ack' }
+    },
+  } as unknown as WakuClient
+  const drafts = createComposerDraftStore(client)
+  await drafts.load()
+  const task = { id: 'task', incognito: false } as AgentSession
+  const pending: PendingRewind = {
+    version: 1,
+    target: {
+      taskId: 'task',
+      messageId: 'message',
+      turnId: 'turn',
+      turnCount: 1,
+      historyGeneration: 0,
+      cwd: '/work',
+    },
+    prompt: 'saved edit',
+    attachments: [],
+    phase: 'sending',
+  }
+  const restoring = restoreRewindDraft(drafts, task, pending)
+  await saving
+  drafts.edit(task, 'new composer text')
+  release()
+  await expect(restoring).rejects.toThrow('composer changed')
+  expect(drafts.drafts.task?.draft.text).toBe('new composer text')
+})

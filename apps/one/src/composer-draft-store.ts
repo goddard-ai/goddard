@@ -3,10 +3,12 @@ import type {
   ComposerDraft,
   ComposerDraftAttachment,
   ComposerDraftAnnotation,
+  QueuedMessage,
   WakuClient,
 } from '@waku/client'
 import { proxy, readonly } from 'onyxia/valtio'
 import { loadTaskDrafts, saveTaskDraft } from './composer-drafts'
+import type { QueueSaveEntry, QueueSaveJournal } from './queue-save-journal'
 
 type Task = Pick<AgentSession, 'id' | 'incognito'> & { draftProjectId?: string }
 type Slot = {
@@ -21,9 +23,19 @@ type Slot = {
 type DraftState = {
   status: 'idle' | 'loading' | 'ready' | 'disabled' | 'offline' | 'error'
   error: string | null
+  queueRecoveryError: string | null
   drafts: Record<string, Slot>
   sending: Record<string, boolean>
-  uncertain: Record<string, { messageId: string; draftVersion: number }>
+  uncertain: Record<
+    string,
+    {
+      messageId: string
+      draftVersion: number | null
+      queuedMessage?: QueuedMessage
+      steerTurnId?: string | null
+      queuedSave?: boolean
+    }
+  >
   setClient(client: WakuClient | null): void
   load(): Promise<void>
   edit(task: Task, text: string): void
@@ -34,24 +46,49 @@ type DraftState = {
   save(task: Task): Promise<void>
   beginSend(taskId: string): boolean
   endSend(taskId: string): void
-  markUncertain(taskId: string, messageId: string, draftVersion: number): void
-  resolveUncertain(task: Task): void
+  markUncertain(
+    taskId: string,
+    messageId: string,
+    draftVersion: number,
+    queuedMessage?: QueuedMessage,
+    steerTurnId?: string | null,
+  ): void
+  notePendingQueueSave(taskId: string, draftVersion: number): void
+  finishQueueSave(task: Task, messageId: string): Promise<void>
+  retryQueueRecovery(): void
+  resolveUncertain(task: Task, messageId: string): Promise<void>
 }
 
 /** Owns drafts for one daemon connection; the caller owns the save cadence. */
-export function createComposerDraftStore(initialClient: WakuClient | null = null) {
+export function createComposerDraftStore(
+  initialClient: WakuClient | null = null,
+  queueSaveJournal?: QueueSaveJournal,
+) {
   let client = initialClient
   let loadGeneration = 0
   let clientGeneration = 0
   let hasLoaded = false
   let nextVersion = 0
   const saving = new Map<string, Promise<void>>()
+  const unreadQueueSaves = new Map<string, { draftVersion: number | null; messageId?: string }>()
+  const recoveryError = 'Could not read follow-up recovery state. Retrying when storage is available.'
+  const restored: DraftState['uncertain'] = {}
+  let queueRecoveryError: string | null = null
+  if (queueSaveJournal) {
+    try {
+      for (const [taskId, entry] of queueSaveJournal.read())
+        restored[taskId] = { ...entry, draftVersion: null, queuedSave: true }
+    } catch {
+      queueRecoveryError = recoveryError
+    }
+  }
   const state$ = proxy<DraftState>({
     status: 'idle',
     error: null,
+    queueRecoveryError,
     drafts: {},
     sending: {},
-    uncertain: {},
+    uncertain: restored,
     setClient,
     load,
     edit,
@@ -63,11 +100,14 @@ export function createComposerDraftStore(initialClient: WakuClient | null = null
     beginSend,
     endSend,
     markUncertain,
+    notePendingQueueSave,
+    finishQueueSave,
+    retryQueueRecovery,
     resolveUncertain,
   })
 
   function beginSend(taskId: string): boolean {
-    if (state$.sending[taskId]) return false
+    if (state$.sending[taskId] || state$.uncertain[taskId] || state$.queueRecoveryError) return false
     state$.sending[taskId] = true
     return true
   }
@@ -76,15 +116,94 @@ export function createComposerDraftStore(initialClient: WakuClient | null = null
     delete state$.sending[taskId]
   }
 
-  function markUncertain(taskId: string, messageId: string, draftVersion: number) {
-    state$.uncertain[taskId] = { messageId, draftVersion }
+  function markUncertain(
+    taskId: string,
+    messageId: string,
+    draftVersion: number,
+    queuedMessage?: QueuedMessage,
+    steerTurnId?: string | null,
+  ) {
+    state$.uncertain[taskId] = {
+      messageId,
+      draftVersion,
+      queuedMessage,
+      steerTurnId,
+      ...(queuedMessage ? { queuedSave: true } : {}),
+    }
   }
 
-  function resolveUncertain(task: Task) {
+  function notePendingQueueSave(taskId: string, draftVersion: number) {
+    if (!queueSaveJournal || state$.uncertain[taskId]) return
+    try {
+      const entry = queueSaveJournal.read().get(taskId)
+      if (entry) state$.uncertain[taskId] = { ...entry, draftVersion, queuedSave: true }
+    } catch {
+      const messageId = queueSaveJournal.attempted(taskId)
+      if (messageId) unreadQueueSaves.set(taskId, { draftVersion, messageId })
+      state$.queueRecoveryError = recoveryError
+    }
+  }
+
+  function retryQueueRecovery() {
+    if (!queueSaveJournal || !state$.queueRecoveryError) return
+    try {
+      const entries = queueSaveJournal.read()
+      for (const [taskId, pending] of unreadQueueSaves) {
+        const entry = entries.get(taskId)
+        if (!entry || (pending.messageId && pending.messageId !== entry.messageId))
+          throw new Error('The follow-up recovery state changed.')
+      }
+      for (const [taskId, entry] of entries) {
+        const current = state$.uncertain[taskId]
+        if (current && current.messageId !== entry.messageId)
+          throw new Error('A different follow-up needs recovery.')
+      }
+      for (const [taskId, entry] of entries) {
+        const current = state$.uncertain[taskId]
+        state$.uncertain[taskId] = {
+          ...entry,
+          ...current,
+          draftVersion: current ? current.draftVersion : (unreadQueueSaves.get(taskId)?.draftVersion ?? null),
+          queuedSave: true,
+        }
+      }
+      unreadQueueSaves.clear()
+      state$.queueRecoveryError = null
+    } catch {
+      // Keep every send fenced until the complete journal can be reconciled.
+    }
+  }
+
+  async function finishQueueSave(task: Task, messageId: string) {
+    if (!queueSaveJournal) return
+    let entry: QueueSaveEntry | undefined
+    try {
+      entry = queueSaveJournal.read().get(task.id)
+      if (!entry || entry.messageId !== messageId)
+        throw new Error('The follow-up recovery state changed. Check the task before continuing.')
+      await save(task)
+      if (
+        state$.status !== 'disabled' &&
+        (state$.status !== 'ready' || state$.drafts[task.id]?.dirty)
+      ) throw new Error('The draft has not been saved yet.')
+      queueSaveJournal.remove(task.id, entry.messageId)
+    } catch (cause) {
+      if (entry && !state$.uncertain[task.id])
+        state$.uncertain[task.id] = { ...entry, draftVersion: null, queuedSave: true }
+      if (!entry) {
+        unreadQueueSaves.set(task.id, { draftVersion: null, messageId })
+        state$.queueRecoveryError = recoveryError
+      }
+      throw cause
+    }
+  }
+
+  async function resolveUncertain(task: Task, messageId: string) {
     const pending = state$.uncertain[task.id]
-    if (!pending) return
-    delete state$.uncertain[task.id]
-    clearSubmitted(task, pending.draftVersion)
+    if (!pending || pending.messageId !== messageId) return
+    if (pending.draftVersion !== null) clearSubmitted(task, pending.draftVersion)
+    if (pending.queuedSave) await finishQueueSave(task, messageId)
+    if (state$.uncertain[task.id]?.messageId === messageId) delete state$.uncertain[task.id]
   }
 
   function setClient(next: WakuClient | null) {
@@ -181,7 +300,7 @@ export function createComposerDraftStore(initialClient: WakuClient | null = null
   function clearSubmitted(task: Task, version: number) {
     const slot = state$.drafts[task.id]
     if (!slot || slot.version !== version) return
-    slot.draft = { ...slot.draft, text: '', attachments: [] }
+    slot.draft = { ...slot.draft, text: '', attachments: [], annotations: [] }
     slot.version = ++nextVersion
     slot.dirty = true
     slot.error = null

@@ -11,7 +11,6 @@ import {
   type QueuedMessage,
   type WakuClient,
 } from '@waku/client'
-
 import type { AnnotationSubmission } from './annotation-submission'
 
 export class PromptDeliveryUncertainError extends Error {
@@ -21,6 +20,34 @@ export class PromptDeliveryUncertainError extends Error {
   ) {
     super(message)
   }
+}
+
+function assertRewindSendMatches(
+  expected: AgentSession,
+  current: AgentSession,
+  checkCursor: boolean,
+) {
+  const turnsMatch =
+    expected.turns.length === current.turns.length &&
+    expected.turns.every(
+      (turn, index) =>
+        current.turns[index]?.id === turn.id &&
+        current.turns[index]?.turn_count === turn.turn_count,
+    )
+  if (
+    current.id !== expected.id ||
+    (current.history_generation ?? 0) !== (expected.history_generation ?? 0) ||
+    (current.metadata_revision ?? 0) !== (expected.metadata_revision ?? 0) ||
+    current.project_id !== expected.project_id ||
+    JSON.stringify(current.workspace ?? null) !== JSON.stringify(expected.workspace ?? null) ||
+    (checkCursor &&
+      JSON.stringify(current.provider_cursor ?? null) !==
+        JSON.stringify(expected.provider_cursor ?? null)) ||
+    !sameSessionRuntimeOptions(expected, current) ||
+    current.archived_at != null ||
+    !turnsMatch
+  )
+    throw new Error('The task changed after the rewind. Check its history before sending the edit.')
 }
 
 /** Start or attach the selected task's runtime and submit an ordinary text turn. */
@@ -45,18 +72,7 @@ export function sendRemotePrompt(
   prepared?: { turnId: string; messageId: string; worktreeCreated?: (path: string) => void },
   beforePrompt?: BeforeRemotePrompt,
 ) {
-  return sendPrompt(
-    client,
-    task,
-    text,
-    observe,
-    undefined,
-    prepared,
-    attachments,
-    annotations,
-    assertConnection,
-    beforePrompt,
-  )
+  return sendPrompt(client, task, text, observe, undefined, prepared, attachments, false, undefined, annotations, assertConnection, beforePrompt)
 }
 
 async function submitPrompt(
@@ -67,10 +83,14 @@ async function submitPrompt(
   queued?: QueuedMessage,
   prepared?: { turnId: string; messageId: string; worktreeCreated?: (path: string) => void },
   attachments: MessageAttachment[] = [],
+  rewindReplacement = false,
+  replacementIdentity?: { turnId: string; messageId: string },
   annotations?: AnnotationSubmission,
   assertConnection?: () => void,
   beforePrompt?: BeforeRemotePrompt,
 ) {
+  if (rewindReplacement && (!replacementIdentity?.turnId || !replacementIdentity.messageId))
+    throw new Error('The replacement message identity is unavailable.')
   const body = queued
     ? text.trim()
     : [text.trim(), attachments.map(attachmentPromptToken).join(' ')].filter(Boolean).join(' ')
@@ -81,6 +101,7 @@ async function submitPrompt(
   const hydrated = await client.request({ type: 'hydrateSession', sessionId: selected.id })
   if (hydrated.type !== 'session' || !hydrated.session) throw new Error('Could not load the task.')
   let task = hydrated.session
+  if (rewindReplacement) assertRewindSendMatches(selected, task, true)
   if (!sameSessionRuntimeOptions(selected, task))
     throw new Error('Task settings changed. Reload the task before sending.')
   if (task.archived_at || (task.workspace?.kind === 'worktree' && task.workspace.adoptedBy))
@@ -163,43 +184,71 @@ async function submitPrompt(
   } catch {
     /* The provider can still continue without a checkpoint. */
   }
+  async function recheckRewindHistory(checkCursor: boolean) {
+    if (!rewindReplacement) return
+    const latest = await client.request({ type: 'hydrateSession', sessionId: selected.id })
+    if (latest.type !== 'session' || !latest.session)
+      throw new Error('Could not check the task after the rewind.')
+    assertRewindSendMatches(selected, latest.session, checkCursor)
+  }
+  await recheckRewindHistory(true)
   if (!runtimeId) runtimeId = await startTaskRuntime(client, task, cwd, assertConnection)
   // The daemon owns the durable prompt projection; the matching IDs let all
   // clients recognize the same message and turn when its event is delivered.
   await observe()
-  assertConnection?.()
+  await recheckRewindHistory(false)
   let response
-  const messageId = prepared?.messageId ?? queued?.id ?? crypto.randomUUID()
-  const turnId = prepared?.turnId ?? crypto.randomUUID()
+  const messageId =
+    replacementIdentity?.messageId ?? prepared?.messageId ?? queued?.id ?? crypto.randomUUID()
+  const turnId = replacementIdentity?.turnId ?? prepared?.turnId ?? crypto.randomUUID()
+  const configuration = queued?.configuration ?? promptConfigurationForSession(task)
+  const presentation = queued
+    ? {
+        content: queued.content,
+        displayContent: queued.display_content ?? null,
+        atoms: queued.atoms ?? [],
+        fromDurableQueue: true,
+      }
+    : attachments.length || annotations
+      ? {
+          content: prompt,
+          displayContent: annotations?.bubble ?? text.trim(),
+          atoms: [],
+          fromDurableQueue: false,
+        }
+      : null
+  assertConnection?.()
   if (beforePrompt && (task.incognito || task.project_id !== selected.project_id))
     throw new Error('The remote task changed before submission.')
   beforePrompt?.({ taskId: task.id, turnId, messageId })
   try {
     response = await client.request(
-      {
-        type: 'promptWithConfiguration',
-        configuration: queued?.configuration ?? promptConfigurationForSession(task),
-        prompt,
-        turnId,
-        messageId,
-        hidden: false,
-        attachments: queued?.attachments ?? attachments,
-        presentation: queued
-          ? {
-              content: queued.content,
-              displayContent: queued.display_content ?? null,
-              atoms: queued.atoms ?? [],
-              fromDurableQueue: true,
-            }
-          : attachments.length || annotations
-            ? {
-                content: prompt,
-                displayContent: annotations?.bubble ?? text.trim(),
-                atoms: [],
-                fromDurableQueue: false,
-              }
-            : null,
-      },
+      rewindReplacement
+        ? {
+            type: 'rewindReplacementPrompt',
+            configuration,
+            prompt,
+            turnId,
+            messageId,
+            attachments,
+            presentation,
+            historyGeneration: selected.history_generation ?? 0,
+            metadataRevision: selected.metadata_revision ?? 0,
+            expectedTurns: selected.turns.map((turn) => turn.id),
+            projectId: selected.project_id,
+            workspace: selected.workspace ?? { kind: 'local' },
+            cwd,
+          }
+        : {
+            type: 'promptWithConfiguration',
+            configuration,
+            prompt,
+            turnId,
+            messageId,
+            hidden: false,
+            attachments: queued?.attachments ?? attachments,
+            presentation,
+          },
       task.id,
       runtimeId,
     )

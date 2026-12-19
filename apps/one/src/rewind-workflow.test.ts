@@ -1,0 +1,451 @@
+import { expect, test } from 'bun:test'
+import { attachmentPromptToken, type AgentSession, type WakuClient } from '@waku/client'
+import {
+  createRewindWorkflow,
+  inspectRewindReplacement,
+  rewindMessageVersion,
+} from './rewind-workflow'
+
+function fixture() {
+  const data = new Map<string, string>()
+  const storage: Storage = {
+    get length() {
+      return data.size
+    },
+    clear() {
+      data.clear()
+    },
+    getItem(key) {
+      return data.get(key) ?? null
+    },
+    key(index) {
+      return [...data.keys()][index] ?? null
+    },
+    removeItem(key) {
+      data.delete(key)
+    },
+    setItem(key, value) {
+      data.set(key, value)
+    },
+  }
+  const task = {
+    id: 'task',
+    project_id: 'project',
+    status: 'idle',
+    provider: 'codex',
+    provider_cursor: { provider: 'codex', threadId: 'thread' },
+    history_generation: 3,
+    metadata_revision: 1,
+    workspace: { kind: 'worktree', path: '/work' },
+    turns: [{ id: 'turn', turn_count: 2, status: 'completed', provider_turn_started: true }],
+    messages: [{ id: 'message', turn_id: 'turn', role: 'user', content: 'old', attachments: [] }],
+  }
+  const target = {
+    taskId: 'task',
+    messageId: 'message',
+    turnId: 'turn',
+    turnCount: 2,
+    historyGeneration: 3,
+    cwd: '/work',
+  }
+  const calls: string[] = []
+  const requests: unknown[] = []
+  let rewindFails = false
+  const client = {
+    checkedRewindAvailable: true,
+    request: async (command: { type: string }) => {
+      calls.push(command.type)
+      requests.push(command)
+      if (command.type === 'hydrateSession') return { type: 'session', session: task }
+      if (command.type === 'loadTaskState')
+        return { type: 'taskState', sessions: [task], projects: [{ id: 'project', path: '/repo' }] }
+      if (command.type === 'workspace')
+        return { type: 'workspace', result: { type: 'bool', value: true } }
+      if (command.type === 'rewindSessionToMessageChecked') {
+        if (rewindFails) throw new Error('connection lost')
+        return {
+          type: 'sessionRewound',
+          session: { ...task, history_generation: 4 },
+          cleanupWarning: null,
+        }
+      }
+      throw new Error('Unexpected request')
+    },
+  } as unknown as WakuClient
+  return {
+    storage,
+    target,
+    client,
+    calls,
+    requests,
+    task,
+    version: rewindMessageVersion(task.messages[0] as AgentSession['messages'][number]),
+    failRewind: () => {
+      rewindFails = true
+    },
+  }
+}
+
+test('rewind journals the edited prompt before changing history and clears only after send', async () => {
+  const item = fixture()
+  const flow = createRewindWorkflow(item.storage, 'daemon')
+  const result = await flow.execute(
+    item.client,
+    item.target,
+    'edited',
+    item.version,
+    async (_session, text) => {
+      expect(text).toBe('edited')
+      expect(flow.pending('task')?.phase).toBe('sending')
+      expect(item.calls.at(-1)).toBe('rewindSessionToMessageChecked')
+    },
+  )
+  expect(result.kind).toBe('complete')
+  expect(item.requests.at(-1)).toEqual({
+    type: 'rewindSessionToMessageChecked',
+    turnCount: 2,
+    turnId: 'turn',
+    tipTurnId: 'turn',
+    historyGeneration: 3,
+    metadataRevision: 1,
+    provider: 'codex',
+    cwd: '/work',
+    message: item.task.messages[0],
+  })
+  expect(flow.pending('task')).toBeNull()
+})
+
+test('lost rewind acknowledgement retains the edit and fences another rewind', async () => {
+  const item = fixture()
+  item.failRewind()
+  const flow = createRewindWorkflow(item.storage, 'daemon')
+  let sent = false
+  expect(
+    (
+      await flow.execute(item.client, item.target, 'edited', item.version, async () => {
+        sent = true
+      })
+    ).kind,
+  ).toBe('uncertain')
+  expect(sent).toBe(false)
+  expect(flow.pending('task')).toMatchObject({ prompt: 'edited', phase: 'rewinding' })
+  await expect(
+    flow.execute(item.client, item.target, 'again', item.version, async () => {}),
+  ).rejects.toThrow('already pending')
+  expect(item.calls.filter((call) => call === 'rewindSessionToMessageChecked')).toHaveLength(1)
+})
+
+test('a recovery record cannot be cleared while its draft is being restored', async () => {
+  const item = fixture()
+  item.failRewind()
+  const flow = createRewindWorkflow(item.storage, 'daemon')
+  await flow.execute(item.client, item.target, 'edited', item.version, async () => {})
+  let release!: () => void
+  const waiting = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const restoring = flow.restore('task', flow.pending('task')!, async () => {
+    await waiting
+    throw new Error('draft save failed')
+  })
+  expect(() => flow.clearAfterInspection('task', flow.pending('task')!)).toThrow('still running')
+  await expect(flow.restore('task', flow.pending('task')!, async () => {})).rejects.toThrow(
+    'still running',
+  )
+  expect(flow.pending('task')?.prompt).toBe('edited')
+  release()
+  await expect(restoring).rejects.toThrow('draft save failed')
+  expect(flow.pending('task')?.prompt).toBe('edited')
+  flow.clearAfterInspection('task', flow.pending('task')!)
+  expect(flow.pending('task')).toBeNull()
+})
+
+test('an uncertain replacement send retains its journal instead of repeating the rewind', async () => {
+  const item = fixture()
+  const flow = createRewindWorkflow(item.storage, 'daemon')
+  let identity: { turnId: string; messageId: string } | undefined
+  const result = await flow.execute(
+    item.client,
+    item.target,
+    'edited',
+    item.version,
+    async (_session, _text, _attachments, replacement) => {
+      identity = replacement
+      expect(flow.pending('task')?.replacement).toEqual(replacement)
+      throw new Error('send response lost')
+    },
+  )
+  expect(result).toMatchObject({ kind: 'uncertain', phase: 'sending' })
+  expect(flow.pending('task')).toMatchObject({ prompt: 'edited', phase: 'sending' })
+  const restored = createRewindWorkflow(item.storage, 'daemon').pending('task')!
+  expect(restored.replacement).toEqual(identity)
+  const observe = (generation: number, turnId: string, role = 'user', content = 'edited') =>
+    ({
+      request: async () => ({
+        type: 'session',
+        session: {
+          id: 'task',
+          history_generation: generation,
+          messages: [{ id: identity!.messageId, turn_id: turnId, role, content }],
+        },
+      }),
+    }) as unknown as WakuClient
+  expect(await inspectRewindReplacement(observe(4, identity!.turnId), restored)).toBe('recorded')
+  expect(await inspectRewindReplacement(observe(5, identity!.turnId), restored)).toBe(
+    'not-observed',
+  )
+  expect(await inspectRewindReplacement(observe(4, 'other'), restored)).toBe('not-observed')
+  expect(await inspectRewindReplacement(observe(4, identity!.turnId, 'assistant'), restored)).toBe(
+    'not-observed',
+  )
+  expect(
+    await inspectRewindReplacement(observe(4, identity!.turnId, 'user', 'other'), restored),
+  ).toBe('not-observed')
+  const attachment = {
+    path: '/work/file',
+    mention: 'file',
+    name: 'file',
+    is_dir: false,
+    is_image: false,
+  }
+  const withAttachment = { ...restored, attachments: [attachment] }
+  const attached = (attachments: typeof withAttachment.attachments) =>
+    ({
+      request: async () => ({
+        type: 'session',
+        session: {
+          id: 'task',
+          history_generation: 4,
+          messages: [
+            {
+              id: identity!.messageId,
+              turn_id: identity!.turnId,
+              role: 'user',
+              content: `edited ${attachmentPromptToken(attachment)}`,
+              attachments,
+            },
+          ],
+        },
+      }),
+    }) as unknown as WakuClient
+  expect(await inspectRewindReplacement(attached([attachment]), withAttachment)).toBe('recorded')
+  expect(await inspectRewindReplacement(attached([]), withAttachment)).toBe('not-observed')
+  expect(item.calls.filter((call) => call === 'rewindSessionToMessageChecked')).toHaveLength(1)
+})
+
+test('rewind refuses a message changed while the editor was open', async () => {
+  const item = fixture()
+  const flow = createRewindWorkflow(item.storage, 'daemon')
+  item.task.messages[0]!.content = 'changed elsewhere'
+  await expect(
+    flow.execute(item.client, item.target, 'edited', item.version, async () => {}),
+  ).rejects.toThrow('original message changed')
+  expect(item.calls).not.toContain('rewindSessionToMessageChecked')
+  expect(flow.pending('task')).toBeNull()
+})
+
+test('legacy recovery records remain readable and malformed replacement identities fail closed', async () => {
+  const item = fixture()
+  const key = 'goddard.one.rewind.v1:daemon:task'
+  const legacy = {
+    version: 1,
+    target: item.target,
+    prompt: 'edited',
+    attachments: [],
+    phase: 'sending',
+  }
+  item.storage.setItem(key, JSON.stringify(legacy))
+  const flow = createRewindWorkflow(item.storage, 'daemon')
+  const pending = flow.pending('task')!
+  expect(pending).toEqual(legacy)
+  expect(await inspectRewindReplacement(item.client, pending)).toBe('not-observed')
+  item.storage.setItem(key, JSON.stringify({ ...legacy, replacement: null }))
+  expect(() => flow.pending('task')).toThrow('saved rewind state is invalid')
+})
+
+test('damaged recovery targets and attachments cannot be restored or replaced', async () => {
+  const item = fixture()
+  const key = 'goddard.one.rewind.v1:daemon:task'
+  const record = {
+    version: 1,
+    target: item.target,
+    prompt: 'edited',
+    attachments: [
+      {
+        path: '/work/file',
+        mention: 'file',
+        name: 'file',
+        is_dir: false,
+        is_image: false,
+        blob_reference: 'blob',
+      },
+    ],
+    phase: 'rewound',
+  }
+  const flow = createRewindWorkflow(item.storage, 'daemon')
+  item.storage.setItem(key, JSON.stringify(record))
+  expect(flow.pending('task')).toEqual(record)
+  const damaged = [
+    { ...record, target: { ...record.target, turnCount: -1 } },
+    { ...record, target: { ...record.target, historyGeneration: '3' } },
+    { ...record, target: { ...record.target, messageId: '' } },
+    { ...record, attachments: [null] },
+    { ...record, attachments: [{ ...record.attachments[0], is_dir: 'false' }] },
+    { ...record, attachments: [{ ...record.attachments[0], blob_reference: 1 }] },
+  ]
+  for (const value of damaged) {
+    item.storage.setItem(key, JSON.stringify(value))
+    expect(() => flow.pending('task')).toThrow('saved rewind state is invalid')
+    await expect(flow.restore('task', {} as never, async () => {})).rejects.toThrow(
+      'saved rewind state is invalid',
+    )
+    await expect(
+      flow.execute(item.client, item.target, 'new', item.version, async () => {}),
+    ).rejects.toThrow('saved rewind state is invalid')
+  }
+  expect(item.calls).toEqual([])
+})
+
+test('navigation before rewind dispatch prevents the history change', async () => {
+  const item = fixture()
+  const flow = createRewindWorkflow(item.storage, 'navigation')
+  await expect(
+    flow.execute(
+      item.client,
+      item.target,
+      'edited',
+      item.version,
+      async () => {},
+      () => false,
+    ),
+  ).rejects.toThrow('selected task changed')
+  expect(item.calls).not.toContain('rewindSessionToMessageChecked')
+  expect(flow.pending('task')).toBeNull()
+})
+
+test('navigation after rewind preserves the edit without dispatching the replacement', async () => {
+  const item = fixture()
+  const flow = createRewindWorkflow(item.storage, 'navigation')
+  let sent = false
+  const result = await flow.execute(
+    item.client,
+    item.target,
+    'edited',
+    item.version,
+    async () => {
+      sent = true
+    },
+    () => !item.calls.includes('rewindSessionToMessageChecked'),
+  )
+  expect(sent).toBe(false)
+  expect(result).toMatchObject({ kind: 'uncertain', phase: 'rewound' })
+  expect(flow.pending('task')).toMatchObject({ phase: 'rewound', prompt: 'edited' })
+})
+
+test('rewind refuses to change history when its recovery record is not saved', async () => {
+  const item = fixture()
+  item.storage.setItem = () => {}
+  const flow = createRewindWorkflow(item.storage, 'daemon')
+  await expect(
+    flow.execute(item.client, item.target, 'edited', item.version, async () => {}),
+  ).rejects.toThrow('verify the saved rewind')
+  expect(item.calls).not.toContain('rewindSessionToMessageChecked')
+})
+
+test('a competing recovery record is never overwritten after rewind', async () => {
+  const item = fixture()
+  const original = item.client.request.bind(item.client)
+  const competing = 'another record'
+  item.client.request = (async (...args: Parameters<WakuClient['request']>) => {
+    const result = await original(...args)
+    if (args[0].type === 'rewindSessionToMessageChecked')
+      item.storage.setItem('goddard.one.rewind.v1:daemon:task', competing)
+    return result
+  }) as WakuClient['request']
+  const flow = createRewindWorkflow(item.storage, 'daemon')
+  let sent = false
+  const result = await flow.execute(item.client, item.target, 'edited', item.version, async () => {
+    sent = true
+  })
+  expect(result.kind).toBe('uncertain')
+  expect(sent).toBe(false)
+  expect(item.storage.getItem('goddard.one.rewind.v1:daemon:task')).toBe(competing)
+})
+
+test('dismissing an older recovery notice preserves a newer saved edit', async () => {
+  const item = fixture()
+  item.failRewind()
+  const flow = createRewindWorkflow(item.storage, 'daemon')
+  await flow.execute(item.client, item.target, 'first', item.version, async () => {})
+  const inspected = flow.pending('task')!
+  item.storage.setItem(
+    'goddard.one.rewind.v1:daemon:task',
+    JSON.stringify({ ...inspected, prompt: 'newer' }),
+  )
+  expect(() => flow.clearAfterInspection('task', inspected)).toThrow('saved rewind changed')
+  expect(flow.pending('task')?.prompt).toBe('newer')
+})
+
+test('a replaced recovery record is reported during draft restoration', async () => {
+  const item = fixture()
+  item.failRewind()
+  const flow = createRewindWorkflow(item.storage, 'daemon')
+  await flow.execute(item.client, item.target, 'first', item.version, async () => {})
+  const inspected = flow.pending('task')!
+  await expect(
+    flow.restore('task', inspected, async () => {
+      item.storage.setItem(
+        'goddard.one.rewind.v1:daemon:task',
+        JSON.stringify({ ...inspected, prompt: 'newer' }),
+      )
+    }),
+  ).rejects.toThrow('changed while restoring')
+  expect(flow.pending('task')?.prompt).toBe('newer')
+  let applied = false
+  await expect(
+    flow.restore('task', inspected, async () => {
+      applied = true
+    }),
+  ).rejects.toThrow('changed')
+  expect(applied).toBe(false)
+})
+
+test('an older daemon never receives a checked rewind request', async () => {
+  const item = fixture()
+  Object.defineProperty(item.client, 'checkedRewindAvailable', { value: false })
+  const flow = createRewindWorkflow(item.storage, 'daemon')
+  await expect(
+    flow.execute(item.client, item.target, 'edited', item.version, async () => {}),
+  ).rejects.toThrow('does not support checked rewind')
+  expect(item.calls).toEqual([])
+  expect(flow.pending('task')).toBeNull()
+})
+
+test('rewind rechecks daemon support after preflight and after history changes', async () => {
+  for (const handoff of ['workspace', 'rewindSessionToMessageChecked']) {
+    const item = fixture()
+    const original = item.client.request.bind(item.client)
+    item.client.request = (async (...args: Parameters<WakuClient['request']>) => {
+      const result = await original(...args)
+      if (args[0].type === handoff)
+        Object.defineProperty(item.client, 'checkedRewindAvailable', {
+          value: false,
+          configurable: true,
+        })
+      return result
+    }) as WakuClient['request']
+    const flow = createRewindWorkflow(item.storage, 'daemon')
+    let sent = false
+    const pending = flow.execute(item.client, item.target, 'edited', item.version, async () => {
+      sent = true
+    })
+    if (handoff === 'workspace') {
+      await expect(pending).rejects.toThrow('does not support checked rewind')
+      expect(item.calls).not.toContain('rewindSessionToMessageChecked')
+    } else {
+      expect(await pending).toMatchObject({ kind: 'uncertain', phase: 'rewound' })
+      expect(flow.pending('task')).toMatchObject({ phase: 'rewound', prompt: 'edited' })
+    }
+    expect(sent).toBe(false)
+  }
+})

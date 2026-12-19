@@ -1,0 +1,39 @@
+import type { AgentSession } from '@waku/client'
+import type { createComposerDraftStore } from './composer-draft-store'
+import type { PendingRewind } from './rewind-workflow'
+
+/** Restore an edit without replacing another composer draft or clearing its recovery journal. */
+export async function restoreRewindDraft(
+  drafts: ReturnType<typeof createComposerDraftStore>,
+  task: AgentSession,
+  pending: PendingRewind,
+): Promise<boolean> {
+  if (pending.target.taskId !== task.id) throw new Error('The saved edit belongs to another task.')
+  const existing = drafts.drafts[task.id]?.draft
+  const matches =
+    existing?.text === pending.prompt &&
+    JSON.stringify(existing.attachments ?? []) === JSON.stringify(pending.attachments) &&
+    !existing.annotations?.length
+  if (
+    !matches &&
+    (existing?.text?.length || existing?.attachments?.length || existing?.annotations?.length)
+  )
+    throw new Error('Clear the composer before restoring the saved edit.')
+  if (!matches) {
+    drafts.edit(task, pending.prompt)
+    drafts.setAttachments(task, [...pending.attachments])
+  }
+  await drafts.save(task)
+  const current = drafts.drafts[task.id]?.draft
+  if (
+    current?.text !== pending.prompt ||
+    JSON.stringify(current?.attachments ?? []) !== JSON.stringify(pending.attachments) ||
+    current?.annotations?.length
+  )
+    throw new Error(
+      'The composer changed while restoring the edit. Its recovery record is still available.',
+    )
+  if (drafts.status === 'ready' && drafts.drafts[task.id]?.dirty)
+    throw new Error('The restored edit could not be saved. Its recovery record is still available.')
+  return drafts.status === 'ready'
+}
