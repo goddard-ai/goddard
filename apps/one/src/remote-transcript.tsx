@@ -1,6 +1,7 @@
 import type { AgentSession } from '@waku/client'
 import { subscribe, useSnapshot } from 'onyxia/valtio'
 import { useRef, useSyncExternalStore } from 'react'
+import type { LiveTranscript } from './live-transcript'
 import type { RemoteWorkspace } from './remote-workspace'
 import type { SavedTranscript } from './transcript-data'
 import type { TranscriptPosition } from './transcript-position'
@@ -20,6 +21,14 @@ export function RemoteTranscript({ workspace }: { workspace: RemoteWorkspace }) 
   const { hostId, sessionId, offline } = useSnapshot(selection.state)
   const store = selection.transcript
   const transcript = useSnapshot(store)
+  const runtime = useSnapshot(selection.live)
+  const live = runtime.taskId === sessionId ? (runtime.live as LiveTranscript | null) : null
+  const paging = live ? selection.live : store
+  const data: SavedTranscript | null = live
+    ? { kind: 'window', window: live.window }
+    : transcript.taskId === sessionId
+      ? (transcript.data as SavedTranscript | null)
+      : null
   const hosts = useSnapshot(workspace.remotes.state).hosts
   const positions = useRef(new WeakMap<object, Map<string, TranscriptPosition>>())
   if (!hostId || !sessionId) return null
@@ -55,22 +64,27 @@ export function RemoteTranscript({ workspace }: { workspace: RemoteWorkspace }) 
           >
             {host?.needsAuth ? 'Password required' : 'Offline'}
           </button>
-        ) : transcript.taskId === sessionId && transcript.data ? (
+        ) : data ? (
           <TranscriptView
             key={key}
             {...rewindDisabled}
             client={client}
             task={task as AgentSession}
-            data={transcript.data as SavedTranscript}
+            data={data}
+            live={live ?? undefined}
             forking={false}
             refreshing={transcript.loading}
-            loadingEarlier={transcript.loadingEarlier}
-            loadingPayload={transcript.loadingPayload}
-            error={transcript.error}
-            onRetry={() => void store.retry(client)}
-            onEarlier={() => void store.earlier(client)}
-            onMoreMessage={(id) => void store.moreMessage(client, id)}
-            onMoreActivity={(id, field) => void store.moreActivity(client, id, field)}
+            loadingEarlier={live ? runtime.loadingEarlier : transcript.loadingEarlier}
+            loadingPayload={live ? runtime.loadingPayload : transcript.loadingPayload}
+            error={runtime.error ?? transcript.error}
+            onRetry={() =>
+              runtime.error
+                ? void selection.live.open(client, task as AgentSession)
+                : void store.retry(client)
+            }
+            onEarlier={() => void paging.earlier(client)}
+            onMoreMessage={(id) => void paging.moreMessage(client, id)}
+            onMoreActivity={(id, field) => void paging.moreActivity(client, id, field)}
             initialPosition={positions.current.get(identity)?.get(sessionId)}
             onSavePosition={(position) => {
               const saved = positions.current.get(identity) ?? new Map<string, TranscriptPosition>()
