@@ -2,6 +2,7 @@ import { WTerm } from '@wterm/dom'
 import { GhosttyCore } from '@wterm/ghostty'
 import '@wterm/dom/css'
 import { shellControlKey } from './control-keys'
+import { terminalScrollback } from './scrollback'
 import { clearScrollbackSequence } from './clear-scrollback'
 import { createTerminalEscape } from './escape'
 import {
@@ -14,6 +15,7 @@ import {
 declare global {
   interface Window {
     webkit: { messageHandlers: { terminal: { postMessage(value: unknown): void } } }
+    terminalScrollback?: () => string
     terminalWrite?: (base64: string) => void
     terminalFocus?: () => void
     terminalConfigureEscape?: (docked: boolean, running: boolean, deadline: number) => void
@@ -156,7 +158,9 @@ document.addEventListener(
           ? 'close'
           : !event.shiftKey && key === 'j'
             ? 'focus'
-            : null
+            : !event.shiftKey && key === 'k'
+              ? 'palette'
+              : null
     if (!shortcut) return
     event.preventDefault()
     event.stopPropagation()
@@ -205,6 +209,7 @@ void (async () => {
       terminal.write(terminalPaletteSequence(palette))
     }
     await terminal.init()
+    window.terminalScrollback = () => terminalScrollback(core)
     clearScrollback = () => {
       const sequence = clearScrollbackSequence(core)
       if (sequence) terminal.write(sequence)

@@ -20,6 +20,7 @@ export function TerminalView({
   docked,
   running,
   escapeDeadline,
+  scrollbackActions,
   focusRequest,
   onTitle,
   onShellEvent,
@@ -38,12 +39,13 @@ export function TerminalView({
   docked: boolean
   running: boolean
   escapeDeadline: number
+  scrollbackActions: Map<string, () => void>
   focusRequest: number
   onTitle: (title: string) => void
   onShellEvent: (event: Exclude<TerminalTitleEvent, { type: 'title' }>) => void
   onExit: () => void
   onError: (message: string) => void
-  onShortcut: (shortcut: 'close' | 'cycle' | 'focus') => void
+  onShortcut: (shortcut: 'close' | 'cycle' | 'focus' | 'palette') => void
   onFocusChange: (focused: boolean) => void
   onEscape: (action: 'arm' | 'clear' | 'hide', deadline?: number) => void
   onDisposed: (closed: boolean) => void
@@ -73,6 +75,22 @@ export function TerminalView({
     onEscape,
     onDisposed,
   }
+
+  useEffect(() => {
+    if (!view || !rendererReady || !active) return
+    scrollbackActions.set(id, () => {
+      void view
+        .evaluateJavaScript('window.terminalScrollback()')
+        .then(async (text) => {
+          if (typeof text !== 'string' || !(await One.Clipboard.setString(text)))
+            throw new Error('Could not copy terminal scrollback.')
+        })
+        .catch((error) => callbacks.current.onError(String(error)))
+    })
+    return () => {
+      scrollbackActions.delete(id)
+    }
+  }, [view, rendererReady, active, id, scrollbackActions])
 
   useEffect(() => {
     if (!view || !rendererReady) return

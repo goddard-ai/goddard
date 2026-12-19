@@ -519,6 +519,8 @@ export default function Home() {
   }
   const [projectlessPending, setProjectlessPending] = useState(false)
   const [projectPickerOpen, setProjectPickerOpen] = useState(false)
+  const scrollbackActions = useRef(new Map<string, () => void>())
+  const [paletteTerminalId, setPaletteTerminalId] = useState<string | null>(null)
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false)
   const [transcriptFindOpen, setTranscriptFindOpen] = useState(false)
   const [composerFocus, setComposerFocus] = useState<{ taskId: string; sequence: number } | null>(
@@ -1845,12 +1847,13 @@ export default function Home() {
         !imageViewerOpen
       ) {
         event.preventDefault()
+        setPaletteTerminalId(focusedTerminalId)
         setCommandPaletteOpen((open) => !open)
       }
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
-  }, [projectPickerOpen, imageViewerOpen, fileFinderOpen])
+  }, [projectPickerOpen, imageViewerOpen, fileFinderOpen, focusedTerminalId])
 
   useEffect(() => {
     const onKeyDown = (raw: Event) => {
@@ -2335,7 +2338,10 @@ export default function Home() {
           <button
             type="button"
             className={styles.sidebarSearch}
-            onClick={() => setCommandPaletteOpen(true)}
+            onClick={() => {
+              setPaletteTerminalId(focusedTerminalId)
+              setCommandPaletteOpen(true)
+            }}
             aria-label="Search tasks or run a command"
           >
             <svg width="16" height="16" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
@@ -3399,6 +3405,7 @@ export default function Home() {
               escapeDeadline={
                 terminalEscapeArm?.id === terminal.id ? terminalEscapeArm.deadline : 0
               }
+              scrollbackActions={scrollbackActions.current}
               focusRequest={terminalFocusRequest}
               onFocusChange={(focused) =>
                 setFocusedTerminalId((current) =>
@@ -3460,7 +3467,10 @@ export default function Home() {
               onShortcut={(shortcut) => {
                 if (!terminalIsVisible(terminal) || terminalToClose) return
                 if (shortcut === 'close') requestCloseTerminal(terminal.id)
-                else if (shortcut === 'cycle') openTerminals()
+                else if (shortcut === 'palette') {
+                  setPaletteTerminalId(terminal.id)
+                  setCommandPaletteOpen(true)
+                } else if (shortcut === 'cycle') openTerminals()
                 else toggleTaskTerminal()
               }}
             />
@@ -3602,6 +3612,9 @@ export default function Home() {
       )}
       {commandPaletteOpen && (
         <CommandPalette
+          onCopyScrollback={
+            paletteTerminalId ? scrollbackActions.current.get(paletteTerminalId) : undefined
+          }
           tasks={taskState?.sessions ?? []}
           projects={allOrdinaryProjects}
           allProjects={projects}

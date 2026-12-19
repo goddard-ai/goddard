@@ -25,6 +25,7 @@ export function CommandPalette({
   sidebarTaskIds,
   client,
   focusedProject,
+  onCopyScrollback,
   onClose,
   onSelectTask,
   onFocusProject,
@@ -36,6 +37,7 @@ export function CommandPalette({
   sidebarTaskIds: ReadonlySet<string>
   client: WakuClient | null
   focusedProject: string | null
+  onCopyScrollback?: () => void
   onClose: () => void
   onSelectTask: (id: string, messageId?: string) => void
   onFocusProject: (id: string | null) => void
@@ -150,8 +152,9 @@ export function CommandPalette({
       detail: string | undefined,
       recency: number,
       run: () => void,
+      keywords?: string,
     ) => {
-      const rank = fuzzyScore(query, label)
+      const rank = fuzzyScore(query, label) ?? (keywords ? fuzzyScore(query, keywords) : null)
       if (rank != null) entries.push({ id, label, detail, rank, recency, run })
     }
     if (mode === 'focus') {
@@ -165,6 +168,18 @@ export function CommandPalette({
         onClose()
         onNewTask()
       })
+      if (onCopyScrollback)
+        add(
+          'terminal-scrollback',
+          'Terminal: Copy scrollback',
+          undefined,
+          0,
+          () => {
+            onClose()
+            onCopyScrollback()
+          },
+          'terminal copy scrollback history output clipboard text',
+        )
       add('focus-project', 'Focus project…', undefined, 0, () => {
         setMode('focus')
         setQuery('')
@@ -258,6 +273,7 @@ export function CommandPalette({
     normalizedNeedle,
     parsed,
     focusedProject,
+    onCopyScrollback,
     onClose,
     onSelectTask,
     onFocusProject,
@@ -266,7 +282,11 @@ export function CommandPalette({
   const matchedIndex =
     selectedId == null ? -1 : results.findIndex((entry) => entry.id === selectedId)
   const index =
-    matchedIndex >= 0 ? matchedIndex : selectedId ? 0 : Math.min(selected, Math.max(0, results.length - 1))
+    matchedIndex >= 0
+      ? matchedIndex
+      : selectedId
+        ? 0
+        : Math.min(selected, Math.max(0, results.length - 1))
   return (
     <div className={styles.overlay} onClick={onClose}>
       <section
