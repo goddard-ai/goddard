@@ -22,7 +22,7 @@ import {
   type ResponsePayload,
 } from '@waku/client'
 import { FileManager, NSURL, ProcessInfo } from 'one/macos/Foundation'
-import { NSApplication } from 'one/macos/AppKit'
+import { watchTaskRead } from './task-read.macos'
 import { One } from 'one'
 import { AlertDialog, ContextMenu } from 'one/ui'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -1264,54 +1264,7 @@ export default function Home() {
       draftTask?.id === selectedTask.id
     )
       return
-    let timer: ReturnType<typeof setTimeout> | undefined
-    let active = false
-    let focusGeneration = 0
-    let disposed = false
-    const updateVisit = (event?: Event) => {
-      if (event?.type === 'focus') {
-        focusGeneration++
-        active = true
-      } else if (event?.type === 'blur') {
-        focusGeneration++
-        active = false
-      }
-      if (timer !== undefined) clearTimeout(timer)
-      timer = undefined
-      if (!active || document.visibilityState !== 'visible') return
-      const manualVersion = unseen$.manualVersions[selectedTask.id] ?? 0
-      timer = setTimeout(
-        () => {
-          if (
-            active &&
-            document.visibilityState === 'visible' &&
-            (unseen$.manualVersions[selectedTask.id] ?? 0) === manualVersion
-          )
-            unseen$.markSeen(selectedTask)
-        },
-        Math.min(desktopPreferences.taskReadDelaySeconds * 1000, 2_147_483_647),
-      )
-    }
-    updateVisit()
-    document.addEventListener('visibilitychange', updateVisit)
-    window.addEventListener('focus', updateVisit)
-    window.addEventListener('blur', updateVisit)
-    const request = focusGeneration
-    void NSApplication.shared
-      .then((application) => application.isActive)
-      .then((isActive) => {
-        if (disposed || request !== focusGeneration) return
-        active = isActive
-        updateVisit()
-      })
-      .catch(() => {})
-    return () => {
-      disposed = true
-      if (timer !== undefined) clearTimeout(timer)
-      document.removeEventListener('visibilitychange', updateVisit)
-      window.removeEventListener('focus', updateVisit)
-      window.removeEventListener('blur', updateVisit)
-    }
+    return watchTaskRead(unseen$, selectedTask, desktopPreferences.taskReadDelaySeconds)
   }, [
     connectedClient,
     selectedTask?.id,
@@ -2777,6 +2730,7 @@ export default function Home() {
       >
         {remoteSelected && remoteWorkspace && !selectedTerminalId && (
           <RemoteTranscript
+            readDelay={desktopPreferences.taskReadDelaySeconds}
             terminalActions={terminalActions.current}
             openPalette={(id) => {
               setPaletteTerminalId(id)

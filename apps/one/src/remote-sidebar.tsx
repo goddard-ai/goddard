@@ -1,6 +1,7 @@
+import { hasUnseenReply } from './unseen-replies'
 import { sidebarTaskDormant } from './sidebar-tasks'
 import { subscribe, useSnapshot } from 'onyxia/valtio'
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { WorkspaceCatalogs } from './remote-host-settings'
 import type { remoteProjectGroups } from './remote-sidebar-groups'
 import { One } from 'one'
@@ -130,6 +131,11 @@ function RemoteTaskRow({
   onSelect: (target: Row['target']) => void
   showHost?: boolean
 }) {
+  const replies = catalogs.repliesFor(target.identity)
+  const unread = useSyncExternalStore(
+    (change) => (replies ? subscribe(replies, change) : () => {}),
+    () => !!replies && hasUnseenReply(task as AgentSession, replies.watermarks),
+  )
   const [error, setError] = useState<string | null>(null)
   const [pinPending, setPinPending] = useState(false)
   async function changePlacement(kind: 'pin' | 'restore') {
@@ -163,7 +169,11 @@ function RemoteTaskRow({
         task={task as AgentSession}
         remote={{ name, status, showHost }}
         selected={selected.hostId === target.hostId && selected.sessionId === task.id}
-        unread={false}
+        unread={unread}
+        onMarkUnread={() => {
+          if (catalogs.identityFor(target.hostId) === target.identity)
+            replies?.markUnread(task as AgentSession)
+        }}
         dormant={sidebarTaskDormant(task as AgentSession, Math.floor(now / 1000), days)}
         onRestore={() => void changePlacement('restore')}
         allPinned={task.pinned_at != null}

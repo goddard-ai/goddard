@@ -1,3 +1,5 @@
+import { createUnseenReplies } from './unseen-replies'
+import type { AgentSession } from '@waku/client'
 import { restoreDormantWorkspace } from './restore-dormant-workspace'
 import { applyTaskPin } from './task-pin'
 import type { WakuClient } from '@waku/client'
@@ -25,6 +27,9 @@ export function createDesktopWorkspaceCatalogs(
   const sidebarClientId = crypto.randomUUID()
   let generation = 0
   const placementRequests = new Set<string>()
+  const replies = new WeakMap<object, ReturnType<typeof createUnseenReplies>>()
+  const seeded = new WeakMap<object, object>()
+  const initialized = new Set<string>()
   const knownHosts = new Set<string>()
   function sync() {
     const hosts = remotes.state.hosts
@@ -40,6 +45,18 @@ export function createDesktopWorkspaceCatalogs(
         // happens to contain IDs that belonged to the previous endpoint.
         routing.removeRemote(id)
         continue
+      }
+      const identity = remotes.identityFor(id)
+      if (identity && 'type' in host.catalog && seeded.get(identity) !== host.catalog.sessions) {
+        let unseen = replies.get(identity)
+        if (!unseen) {
+          unseen = createUnseenReplies()
+          unseen.setDaemon(JSON.stringify(['remote', id]), initialized.has(id))
+          initialized.add(id)
+          replies.set(identity, unseen)
+        }
+        seeded.set(identity, host.catalog.sessions)
+        unseen.seed(host.catalog.sessions as readonly AgentSession[])
       }
       routing.replaceRemoteCatalog(
         id,
@@ -91,6 +108,7 @@ export function createDesktopWorkspaceCatalogs(
     hosts: remotes.state.hosts,
     state: remotes.state,
     identityFor: remotes.identityFor,
+    repliesFor: (identity: object) => replies.get(identity),
     applyHostEdit: remotes.applyHostEdit,
     reconnectHost: (id: string) => remotes.connect(id, true),
     // Only a taskState received this run can populate task rows. Keep that

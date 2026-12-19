@@ -445,3 +445,45 @@ test('remote restore checks the latest task before repairing its checkout and cl
   catalogs.dispose()
   await remotes.stop()
 })
+
+test('remote reply watermarks follow host identity across refreshes without leaking to replacement hosts', async () => {
+  let reply = 12
+  const remotes = createRemoteDaemons(async () => ({
+    client: {} as WakuClient,
+    load: async () =>
+      ({
+        type: 'taskState',
+        projects: [{ id: 'p' }],
+        sessions: [{ id: 'same', project_id: 'p', detail_loaded: false, last_reply_at: reply }],
+      }) as unknown as Extract<ResponsePayload, { type: 'taskState' }>,
+    close() {},
+    subscribe: () => () => {},
+  }))
+  const catalogs = createDesktopWorkspaceCatalogs(remotes, () => null)
+  const hosts = ['a', 'b'].map((id) => ({
+    id,
+    name: id,
+    transport: { kind: 'ssh' as const, destination: id },
+  }))
+  remotes.setHosts(hosts)
+  await remotes.connect('a')
+  await remotes.connect('b')
+  const store = (id: string) => catalogs.repliesFor(remotes.identityFor(id)!)!
+  const first = store('a')
+  expect(first.watermarks.same).toBe(12)
+  first.markUnread({ id: 'same' } as import('@waku/client').AgentSession)
+  expect(store('b').watermarks.same).toBe(12)
+  reply = 15
+  await remotes.connect('a')
+  expect(store('a').watermarks.same).toBe(-1)
+  remotes.setHosts([
+    { ...hosts[0]!, transport: { kind: 'ssh', destination: 'replacement' } },
+    hosts[1]!,
+  ])
+  await remotes.connect('a')
+  expect(store('a')).not.toBe(first)
+  expect(store('a').watermarks.same).toBe(15)
+  expect(store('b').watermarks.same).toBe(12)
+  catalogs.dispose()
+  await remotes.stop()
+})

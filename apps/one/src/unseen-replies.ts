@@ -5,7 +5,7 @@ const key = 'goddard.one.unseen-replies.v1'
 type State = {
   watermarks: Record<string, number>
   manualVersions: Record<string, number>
-  setDaemon(address: string): void
+  setDaemon(address: string, reset?: boolean): void
   seed(sessions: readonly AgentSession[]): void
   markAllSeen(sessions: readonly AgentSession[]): void
   markSeen(session: AgentSession): void
@@ -51,13 +51,13 @@ export function createUnseenReplies() {
       /* Keep the in-memory state. */
     }
   }
-  function setDaemon(next: string) {
+  function setDaemon(next: string, reset = false) {
     if (address === next) return
     address = next
     all = readAll(all)
     state$.manualVersions = {}
-    firstContact = !Object.prototype.hasOwnProperty.call(all, next)
-    const stored = all[next]
+    firstContact = reset || !Object.prototype.hasOwnProperty.call(all, next)
+    const stored = reset ? undefined : all[next]
     state$.watermarks =
       stored && typeof stored === 'object' && !Array.isArray(stored) ? { ...stored } : {}
   }

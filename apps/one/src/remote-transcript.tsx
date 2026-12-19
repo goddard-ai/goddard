@@ -1,3 +1,4 @@
+import { watchTaskRead } from './task-read.macos'
 import { CheckpointAlert } from './checkpoint-alert'
 import { missingTranscriptMessage } from './transcript-position'
 import {
@@ -39,6 +40,7 @@ export function useRemoteSelection(workspace: RemoteWorkspace | null) {
 
 export function RemoteTranscript({
   workspace,
+  readDelay,
   gitOpen,
   toggleGit,
   focusComposer,
@@ -47,6 +49,7 @@ export function RemoteTranscript({
   ...terminal
 }: RemoteTerminalProps & {
   workspace: RemoteWorkspace
+  readDelay: number
   gitOpen: boolean
   toggleGit: () => void
   focusComposer: React.RefObject<(() => void) | null>
@@ -65,7 +68,7 @@ export function RemoteTranscript({
   const [annotationError, setAnnotationError] = useState<string | null>(null)
   const { selection, forks } = workspace.catalogs
   const forkState = useSnapshot(forks.state)
-  const { hostId, sessionId, offline } = useSnapshot(selection.state)
+  const { hostId, sessionId, offline, connecting } = useSnapshot(selection.state)
   const client = hostId ? workspace.remotes.clientFor(hostId) : null
   // Keep the live view subscribed while the user reads an older match.
   const search = useMemo(() => createTranscriptStore(), [hostId, sessionId, client])
@@ -123,12 +126,22 @@ export function RemoteTranscript({
   useEffect(() => {
     if (activeLive) queue?.observeLive(activeLive.session)
   }, [queue, activeLive])
-  if (!hostId || !sessionId || !drafts) return null
-  const host = hosts[hostId]
+  const host = hostId ? hosts[hostId] : undefined
   const catalog = host?.catalog
   const task =
     catalog && 'type' in catalog ? catalog.sessions.find((item) => item.id === sessionId) : null
-  if (!task || !identity) return null
+  const replies = identity ? workspace.catalogs.repliesFor(identity) : undefined
+  const reading = !!data && !offline && !connecting && !searching
+  useEffect(() => {
+    if (!reading || !client || !hostId || !task || !replies) return
+    return watchTaskRead(
+      replies,
+      task as AgentSession,
+      readDelay,
+      selection.captureVisit(hostId, task.id, client),
+    )
+  }, [reading, client, hostId, task?.id, task?.last_reply_at, replies, readDelay, selection])
+  if (!hostId || !sessionId || !drafts || !task || !identity) return null
   const currentVisit = client && selection.captureVisit(hostId, sessionId, client)
   const actions = remoteComposerActions(
     client,
