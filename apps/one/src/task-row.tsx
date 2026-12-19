@@ -157,6 +157,7 @@ export function TaskRow({
   onTogglePin,
   onRowPin,
   onRowArchive,
+  onSweep,
   pinPending,
   dormant,
   onRestore,
@@ -182,6 +183,7 @@ export function TaskRow({
   onTogglePin?: () => void
   onRowPin?: () => void
   onRowArchive?: () => void
+  onSweep?: () => void
   pinPending?: boolean
   dormant?: boolean
   onRestore?: () => void
@@ -352,16 +354,20 @@ export function TaskRow({
                   option
                     ? dormant
                       ? 'Restore task'
-                      : 'Sweep unavailable'
+                      : onSweep
+                        ? 'Sweep task'
+                        : 'Sweep unavailable'
                     : task.pinned_at != null
                       ? 'Unpin task'
                       : 'Pin task'
                 }
-                disabled={pinPending || (option && !dormant)}
+                disabled={pinPending || (option && !dormant && !onSweep)}
                 onClick={(event) => {
                   event.stopPropagation()
+                  if (event.detail === 0) return onRowPin()
                   if (event.altKey || option) {
                     if (dormant) onRestore?.()
+                    else onSweep?.()
                   } else onRowPin()
                 }}
               >

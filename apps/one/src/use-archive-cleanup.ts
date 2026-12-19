@@ -68,6 +68,9 @@ export function useArchiveCleanup(
           if (!current()) continue
           const snapshot = state.current.catalog
           const row = snapshot?.sessions.find((task) => task.id === id)
+          // The catalog may still predate the acknowledged retirement intent.
+          // Wait for it to catch up instead of discarding the durable receipt.
+          if (row && (row.metadata_revision ?? 0) < (receipt.metadata_revision ?? 0)) continue
           if (
             !snapshot ||
             !row ||

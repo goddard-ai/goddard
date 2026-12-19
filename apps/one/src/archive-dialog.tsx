@@ -9,7 +9,7 @@ export function ArchiveDialog({
   warning: ArchiveWarning
   respond: (accepted: boolean) => void
 }) {
-  const { task, busy, preview } = warning
+  const { task, busy, preview, sweep } = warning
   const title = task.title.trim() || task.auto_title?.trim()
   const { files, unpushed_commits: commits } = preview
   return (
@@ -24,13 +24,27 @@ export function ArchiveDialog({
         <AlertDialog.Popup className={styles.dialog}>
           <div className={styles.header}>
             <AlertDialog.Title className={styles.title}>
-              Archive {title || 'this task'}?
+              {sweep
+                ? `Move ${title || 'this task'} to Dormant?`
+                : `Archive ${title || 'this task'}?`}
             </AlertDialog.Title>
             <AlertDialog.Description className={styles.description}>
-              {busy && 'A turn is still in progress. Archiving stops it. '}
-              {files.length || commits.length
-                ? 'This checkout still has work in progress. Archiving snapshots it before removing the worktree. Unarchiving restores it.'
-                : 'Unarchiving restores the task.'}
+              {sweep ? (
+                busy && (files.length || commits.length) ? (
+                  'A turn is still in progress and its checkout has work in progress. Moving to Dormant stops the turn, snapshots the checkout, and removes the worktree; restoring brings it back.'
+                ) : busy ? (
+                  'A turn is still in progress. Moving to Dormant stops it; restoring brings the task back.'
+                ) : (
+                  'Its checkout still has work in progress. Moving to Dormant snapshots it and removes the worktree; restoring brings it back.'
+                )
+              ) : (
+                <>
+                  {busy && 'A turn is still in progress. Archiving stops it. '}
+                  {files.length || commits.length
+                    ? 'This checkout still has work in progress. Archiving snapshots it before removing the worktree. Unarchiving restores it.'
+                    : 'Unarchiving restores the task.'}
+                </>
+              )}
             </AlertDialog.Description>
           </div>
           {(files.length > 0 || commits.length > 0) && (
@@ -57,7 +71,7 @@ export function ArchiveDialog({
           )}
           <div className={styles.buttons}>
             <button type="button" className={styles.row} onClick={() => respond(true)}>
-              Archive
+              {sweep ? 'Sweep' : 'Archive'}
             </button>
             <AlertDialog.Close className={styles.row}>Cancel</AlertDialog.Close>
           </div>

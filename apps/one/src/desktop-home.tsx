@@ -2211,7 +2211,7 @@ function DesktopWorkspace() {
     sidebarClientId.current,
     () => ++sidebarGeneration.current,
     queueArchiveCleanup,
-    (saved, undo, remote) => {
+    (saved, undo, remote, sweep) => {
       if (remote) {
         if (saved.length) showTaskToast(saved.length, undo ? 'unarchived' : 'archived')
         return
@@ -2229,13 +2229,13 @@ function DesktopWorkspace() {
         const rows = visibleSidebarIds()
         const index = rows.indexOf(selected.id)
         const next = [...rows.slice(index + 1), ...rows.slice(0, Math.max(index, 0)).reverse()]
-          .find((id) => !changed.has(id))
+          .find((id) => !changed.has(id) && (!sweep || !taskState?.sessions.some((task) => task.id === id && isDormant(task))))
         navigationVersion.current++
         if (next) setSelectedTaskId(next)
         else newTaskFromSelection()
       }
       setBatch(emptySelection)
-      showTaskToast(saved.length, undo ? 'unarchived' : 'archived')
+      if (!sweep) showTaskToast(saved.length, undo ? 'unarchived' : 'archived')
     },
   )
 
@@ -2472,8 +2472,9 @@ function DesktopWorkspace() {
         onMarkUnread={() => markUnread(targets, false)}
         onTogglePin={() => void toggleBatchPins(targets)}
         onRowPin={() => void toggleTaskPin(task)}
+        onSweep={!archive.working && archivableTask(task) ? () => archive.sweep(task, desktopPreferences.dormantAfterDays) : undefined}
         onRowArchive={!archive.working && archivableTask(task) ? () => archive.archive([task]) : undefined}
-        pinPending={batchSelected ? batchPending : pendingPins.has(task.id)}
+        pinPending={archive.working || (batchSelected ? batchPending : pendingPins.has(task.id))}
         dormant={isDormant(task)}
         onRestore={() => void restoreDormantTask(task)}
         onSelect={() => {

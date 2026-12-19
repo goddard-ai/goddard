@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import type { AgentSession, WakuClient, ArchivePreview } from '@waku/client'
 import {
   archiveTask,
+  sweepTask,
   undoTaskArchive,
   type ArchiveContext,
   type ArchiveWarning,
@@ -56,9 +57,27 @@ function fixture(worktree = false) {
         case 'cancel':
           expect([id, runtime]).toEqual(['a', 'first'])
           return { type: 'ack' }
+        case 'closeSession':
+          expect([id, runtime]).toEqual(['a', state.runtime])
+          return { type: 'ack' }
         case 'applySidebarIntent': {
           const intent = command.intent
           expect(intent.expected_revision).toBe(state.task.metadata_revision)
+          if (intent.edit.edit.type === 'placement') {
+            expect(intent.expected.edit).toEqual({
+              type: 'placement',
+              dormant_at: state.task.dormant_at ?? null,
+              dormant_exempt_until: state.task.dormant_exempt_until ?? null,
+              pinned_at: state.task.pinned_at ?? null,
+            })
+            if (state.blocked)
+              return {
+                type: 'sidebarIntent',
+                result: { type: 'blocked', reason: 'revision conflict' },
+              }
+            state.task = { ...state.task, metadata_revision: generation + 4, ...intent.edit.edit }
+            return { type: 'sidebarIntent', result: { type: 'task', session: state.task } }
+          }
           expect(intent.expected).toEqual({
             type: 'task',
             id: 'a',
@@ -94,6 +113,30 @@ function fixture(worktree = false) {
   }
   return { context, state, calls, warnings }
 }
+
+test('sweep confirms and stops the current turn before closing and moving the task to Dormant', async () => {
+  const { context, state, calls, warnings } = fixture(true)
+  state.task = { ...state.task, status: 'working', pinned_at: 10 }
+  state.preview = { files: [{ path: 'a', status: 'M' }], unpushed_commits: [] }
+  const swept = await sweepTask(context, state.task, null)
+  expect(warnings[0]?.sweep).toBe(true)
+  expect(swept?.dormant_at).toBeGreaterThan(0)
+  expect(swept?.pinned_at).toBeNull()
+  expect(calls.indexOf('cancel')).toBeLessThan(calls.indexOf('closeSession'))
+  expect(calls.indexOf('closeSession')).toBeLessThan(calls.indexOf('applySidebarIntent'))
+})
+
+test('cancelled or stale sweep does not close or mutate a task', async () => {
+  const { context, state, calls } = fixture(true)
+  state.preview = { files: [{ path: 'a', status: 'M' }], unpushed_commits: [] }
+  context.confirm = async () => false
+  expect(await sweepTask(context, state.task, null)).toBeNull()
+  await expect(sweepTask(context, { ...state.task, metadata_revision: 1 }, null)).rejects.toThrow(
+    'changed elsewhere',
+  )
+  expect(calls).not.toContain('closeSession')
+  expect(calls).not.toContain('applySidebarIntent')
+})
 
 test('local archive and undo only update metadata using successive receipts', async () => {
   const { state, calls, context, warnings } = fixture()

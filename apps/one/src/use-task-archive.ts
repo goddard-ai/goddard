@@ -2,14 +2,18 @@ import type { RemoteArchive } from './remote-archive'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { AgentSession, WakuClient } from '@waku/client'
 import { createArchiveBatch } from './archive-batch'
-import { archiveTask, undoTaskArchive, type ArchiveWarning } from './task-archive'
+import { archiveTask, sweepTask, undoTaskArchive, type ArchiveWarning } from './task-archive'
 
 export function useTaskArchive(
   client: WakuClient | null,
   clientId: string,
   generation: () => number,
-  cleanup: { record(task: AgentSession, undo: boolean): void; finishBatch(): void },
-  finish: (saved: AgentSession[], undo: boolean, remote: boolean) => void,
+  cleanup: {
+    record(task: AgentSession, undo: boolean): void
+    recordSweep(task: AgentSession): void
+    finishBatch(): void
+  },
+  finish: (saved: AgentSession[], undo: boolean, remote: boolean, sweep: boolean) => void,
 ) {
   const batch = useMemo(() => createArchiveBatch(), [client])
   const owner = useRef<typeof batch | null>(batch)
@@ -36,7 +40,12 @@ export function useTaskArchive(
     }
   }, [batch])
 
-  async function run(tasks: readonly AgentSession[], undo = false, remote?: RemoteArchive) {
+  async function run(
+    tasks: readonly AgentSession[],
+    undo = false,
+    remote?: RemoteArchive,
+    sweepDays?: { days: number | null },
+  ) {
     if (owner.current !== batch || !client || !client.connected || pending.current || !tasks.length)
       return
     pending.current = true
@@ -64,10 +73,15 @@ export function useTaskArchive(
               })
             : undo
               ? await undoTaskArchive(context, task)
-              : await archiveTask(context, task)
+              : sweepDays
+                ? await sweepTask(context, task, sweepDays.days)
+                : await archiveTask(context, task)
           if (result && context.current()) {
             saved.push(result)
-            if (!remote) cleanup.record(result, undo)
+            if (!remote) {
+              if (sweepDays) cleanup.recordSweep(result)
+              else cleanup.record(result, undo)
+            }
           }
         } catch (error) {
           failures.push(error instanceof Error ? error.message : 'Could not update the archive.')
@@ -76,11 +90,13 @@ export function useTaskArchive(
     } finally {
       if (context.current()) {
         pending.current = false
-        if (saved.length && !undo) receiptOwner.current = remote
-        batch.finish(saved, undo)
+        if (!sweepDays) {
+          if (saved.length && !undo) receiptOwner.current = remote
+          batch.finish(saved, undo)
+        }
         setWorking(false)
         setFailure([...new Set(failures)].join(' '))
-        completed.current(saved, undo, !!remote)
+        completed.current(saved, undo, !!remote, !!sweepDays)
         if (!remote) cleanup.finishBatch()
       }
     }
@@ -95,6 +111,8 @@ export function useTaskArchive(
     dismissFailure: () => setFailure(''),
     archiveRemote: (task: AgentSession, remote: RemoteArchive) => run([task], false, remote),
     archive: (tasks: readonly AgentSession[]) => void run(tasks),
+    sweep: (task: AgentSession, days: number | null) =>
+      void run([task], false, undefined, { days }),
     undo:
       receipts.length && !working && client
         ? () => {

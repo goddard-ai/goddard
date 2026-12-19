@@ -5,9 +5,14 @@ import {
   type WorkspaceContext,
 } from './workspace-restoration'
 import type { AgentSession, ArchivePreview } from '@waku/client'
-import { sidebarTaskVisible } from './sidebar-tasks'
+import { sidebarTaskDormant, sidebarTaskVisible } from './sidebar-tasks'
 
-export type ArchiveWarning = { task: AgentSession; busy: boolean; preview: ArchivePreview }
+export type ArchiveWarning = {
+  task: AgentSession
+  busy: boolean
+  preview: ArchivePreview
+  sweep?: boolean
+}
 export type ArchiveContext = WorkspaceContext & {
   confirm: (warning: ArchiveWarning) => Promise<boolean>
 }
@@ -88,9 +93,16 @@ async function runtime(context: ArchiveContext, task: AgentSession) {
   return { runtimeId: result.runtimeId, turnId }
 }
 
-export async function archiveTask(context: ArchiveContext, selected: AgentSession) {
+async function prepareRetirement(
+  context: ArchiveContext,
+  selected: AgentSession,
+  sweep: boolean,
+  days: number | null,
+) {
   let { task } = await freshTask(context, selected)
   if (!archivableTask(task)) throw new Error('This task cannot be archived here.')
+  if (sweep && sidebarTaskDormant(task, Math.floor(Date.now() / 1000), days))
+    throw new Error('The task is already dormant.')
   let preview: ArchivePreview = { files: [], unpushed_commits: [] }
   if (task.workspace?.kind === 'worktree') {
     const result = await context.client.request({
@@ -114,7 +126,10 @@ export async function archiveTask(context: ArchiveContext, selected: AgentSessio
   const active = busy(task) ? await runtime(context, task) : null
   requireConnection(context)
   if (active || preview.files.length || preview.unpushed_commits.length) {
-    if (!(await context.confirm({ task, busy: !!active, preview }))) return null
+    if (
+      !(await context.confirm({ task, busy: !!active, preview, ...(sweep ? { sweep: true } : {}) }))
+    )
+      return null
     const { task: latest } = await freshTask(context, task)
     if (busy(latest)) {
       const running = await runtime(context, latest)
@@ -131,7 +146,73 @@ export async function archiveTask(context: ArchiveContext, selected: AgentSessio
     }
     task = latest
   }
+  return task
+}
+
+export async function archiveTask(context: ArchiveContext, selected: AgentSession) {
+  const task = await prepareRetirement(context, selected, false, null)
+  if (!task) return null
   return saveArchive(context, task, Math.floor(Date.now() / 1000))
+}
+
+export async function sweepTask(
+  context: ArchiveContext,
+  selected: AgentSession,
+  days: number | null,
+) {
+  const task = await prepareRetirement(context, selected, true, days)
+  if (!task) return null
+  requireConnection(context)
+  const attached = await context.client.request({ type: 'attachSession' }, task.id)
+  if (attached.type !== 'sessionRuntime') throw new Error('Could not check the task runtime.')
+  if (attached.runtimeId) {
+    requireConnection(context)
+    const closed = await context.client.request(
+      { type: 'closeSession' },
+      task.id,
+      attached.runtimeId,
+    )
+    if (closed.type !== 'ack') throw new Error('Could not close the task runtime.')
+  }
+  requireConnection(context)
+  const placement = {
+    type: 'placement' as const,
+    dormant_at: task.dormant_at ?? null,
+    dormant_exempt_until: task.dormant_exempt_until ?? null,
+    pinned_at: task.pinned_at ?? null,
+  }
+  const now = Math.floor(Date.now() / 1000)
+  const response = await context.client.request({
+    type: 'applySidebarIntent',
+    intent: {
+      client_id: context.clientId,
+      generation: context.generation(),
+      operation_id: crypto.randomUUID(),
+      expected_revision: task.metadata_revision ?? 0,
+      expected: { type: 'task', id: task.id, edit: placement },
+      edit: {
+        type: 'task',
+        id: task.id,
+        edit: { ...placement, dormant_at: now, dormant_exempt_until: null, pinned_at: null },
+      },
+    },
+  })
+  if (response.type !== 'sidebarIntent' || response.result.type !== 'task')
+    throw new Error(
+      response.type === 'sidebarIntent' && response.result.type === 'blocked'
+        ? response.result.reason
+        : 'Could not sweep the task.',
+    )
+  const saved = response.result.session
+  if (
+    saved.id !== task.id ||
+    saved.archived_at != null ||
+    saved.dormant_at == null ||
+    saved.pinned_at != null ||
+    saved.dormant_exempt_until != null
+  )
+    throw new Error('The daemon returned a different task placement.')
+  return saved
 }
 
 export function undoTaskArchive(context: WorkspaceContext, receipt: AgentSession) {
