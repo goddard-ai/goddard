@@ -6,7 +6,9 @@ import type { VirtualListHandle } from 'one'
 import { type ExpansionDirection, type ReviewGap, type ReviewRow } from './git-review-context'
 import {
   expandDiffFile,
+  diffFilePage,
   diffStack,
+  preparePagedDiffFile,
   prepareDiffFiles,
   stickyFile,
   type DiffFile,
@@ -17,6 +19,7 @@ import styles from './git-file-diff.style'
 
 const GapButton = createButton(() => styles.gapButton)
 const GapLabel = createButton(() => styles.gapLabel)
+const PageButton = createButton(() => styles.pageButton)
 
 function FileHeader({ file }: { file: DiffFile }) {
   const { label: path, change } = file
@@ -60,7 +63,7 @@ export function WorkspaceDiff({
     source: readonly ReviewFile[]
     completeContext: boolean
     index: number
-    files: DiffFile[]
+    prepared: NonNullable<Awaited<ReturnType<typeof preparePagedDiffFile>>>
   } | null>(null)
   useEffect(() => {
     let active = true
@@ -72,11 +75,14 @@ export function WorkspaceDiff({
     }
   }, [files, completeContext])
   useEffect(() => {
-    if (result?.source !== files || !result.files[selected]?.omitted) return
+    if (result?.source === files && result.files.some((file) => file.truncated)) onTruncated?.()
+  }, [files, result, onTruncated])
+  useEffect(() => {
+    if (result?.source !== files || !result.files[selected]?.truncated) return
     let active = true
-    void prepareDiffFiles([files[selected]!], completeContext, () => active).then((parsed) => {
-      if (active && parsed)
-        setSelectedFile({ source: files, completeContext, index: selected, files: parsed })
+    void preparePagedDiffFile(files[selected]!, completeContext, () => active).then((prepared) => {
+      if (active && prepared)
+        setSelectedFile({ source: files, completeContext, index: selected, prepared })
     })
     return () => {
       active = false
@@ -84,7 +90,7 @@ export function WorkspaceDiff({
   }, [files, completeContext, result, selected])
   if (!result || result.source !== files || result.completeContext !== completeContext)
     return <p role="status">Loading diff…</p>
-  if (result.files[selected]?.omitted) {
+  if (result.files[selected]?.truncated) {
     if (
       !selectedFile ||
       selectedFile.source !== files ||
@@ -93,11 +99,10 @@ export function WorkspaceDiff({
     )
       return <p role="status">Loading diff…</p>
     return (
-      <WorkspaceRows
+      <PagedWorkspaceRows
         key={`file:${selected}`}
         onTruncated={onTruncated}
-        initial={selectedFile.files}
-        selected={0}
+        prepared={selectedFile.prepared}
         jump={jump}
       />
     )
@@ -110,6 +115,47 @@ export function WorkspaceDiff({
       selected={selected}
       jump={jump}
     />
+  )
+}
+
+function PagedWorkspaceRows({
+  prepared,
+  jump,
+  onTruncated,
+}: {
+  prepared: NonNullable<Awaited<ReturnType<typeof preparePagedDiffFile>>>
+  jump: number
+  onTruncated?: () => void
+}) {
+  const [page, setPage] = useState(0)
+  const initial = useMemo(() => [diffFilePage(prepared, page)], [prepared, page])
+  return (
+    <div className={styles.list}>
+      {prepared.pages > 1 && (
+        <div className={styles.pages} aria-label="Diff pages">
+          <PageButton type="button" disabled={page === 0} onClick={() => setPage(page - 1)}>
+            Previous
+          </PageButton>
+          <span>
+            Page {page + 1} of {prepared.pages}
+          </span>
+          <PageButton
+            type="button"
+            disabled={page + 1 === prepared.pages}
+            onClick={() => setPage(page + 1)}
+          >
+            Next
+          </PageButton>
+        </div>
+      )}
+      <WorkspaceRows
+        key={page}
+        initial={initial}
+        selected={0}
+        jump={jump}
+        onTruncated={onTruncated}
+      />
+    </div>
   )
 }
 

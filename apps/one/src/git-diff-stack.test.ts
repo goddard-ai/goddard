@@ -1,9 +1,11 @@
 import { expect, test } from 'bun:test'
 import {
   expandDiffFile,
+  diffFilePage,
   REVIEW_LINE_LIMIT,
   diffStack,
   prepareDiffFiles,
+  preparePagedDiffFile,
   stickyFile,
 } from './git-diff-stack'
 
@@ -29,6 +31,30 @@ test('workspace headers pin after scrolling and slide away as the next file arri
   expect(stickyFile(stack, frames, 2, 120)).toEqual({ index: 1, offset: 0 })
   expect(stickyFile(stack, frames, 3, 156)).toEqual({ index: 1, offset: 0 })
   expect(stickyFile(stack, frames, 2, 55)).toEqual({ index: 0, offset: 0 })
+})
+
+test('large selected files retain every diff row across bounded pages', async () => {
+  const patch = '@@ -0,0 +1,50001 @@\n' + '+line\n'.repeat(REVIEW_LINE_LIMIT + 1)
+  const prepared = (await preparePagedDiffFile({ label: 'big', patch }, true, () => true))!
+  expect(prepared.pages).toBe(2)
+  const first = diffFilePage(prepared, 0)
+  const second = diffFilePage(prepared, 1)
+  expect(first.rows).toHaveLength(REVIEW_LINE_LIMIT - 1)
+  expect(second.rows).toHaveLength(2)
+  expect([...first.rows, ...second.rows]).toEqual(prepared.file.rows)
+  expect(diffStack([first]).items).toHaveLength(REVIEW_LINE_LIMIT)
+  expect(diffFilePage(prepared, 99).rows).toEqual(second.rows)
+  expect(await preparePagedDiffFile({ label: 'big', patch }, true, () => false)).toBeNull()
+})
+
+test('unparsed file content is also available across pages', async () => {
+  const patch = Array.from({ length: REVIEW_LINE_LIMIT + 2 }, (_, i) => `raw ${i}`).join('\n')
+  const prepared = (await preparePagedDiffFile({ label: 'raw', patch }, true, () => true))!
+  expect(prepared.pages).toBe(2)
+  const first = diffFilePage(prepared, 0)
+  const second = diffFilePage(prepared, 1)
+  expect([...(first.rawLines ?? []), ...(second.rawLines ?? [])]).toEqual(patch.split('\n'))
+  expect(second.rawLines?.at(-1)).toBe(`raw ${REVIEW_LINE_LIMIT + 1}`)
 })
 test('workspace review keeps the complete ordered patch and cancels stale preparations', async () => {
   const files = ['a', 'b', 'c'].map((label) => ({

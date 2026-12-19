@@ -18,6 +18,51 @@ export type DiffFile = ReviewFile & {
   rows: ReviewRow[]
 }
 
+/** A single file can be reviewed in bounded pages when the stack is full. */
+export async function preparePagedDiffFile(
+  file: ReviewFile,
+  complete: boolean,
+  active: () => boolean,
+) {
+  const lines = await parseGitReviewDiff(file.patch, active)
+  if (!lines) return null
+  const rows = await collapseReviewContext(lines, complete, active)
+  if (!rows || !active()) return null
+  let rawLines: string[] | undefined
+  if (!rows.length) {
+    const raw = (file.patch || 'No text diff available.').replace(/\n$/, '')
+    rawLines = []
+    let start = 0
+    while (start <= raw.length) {
+      if (!active()) return null
+      const end = raw.indexOf('\n', start)
+      rawLines.push(raw.slice(start, end < 0 ? raw.length : end))
+      if (end < 0) break
+      start = end + 1
+      if (rawLines.length % 512 === 0) await new Promise<void>((resolve) => setTimeout(resolve, 0))
+    }
+  }
+  const count = rawLines?.length ?? rows.length
+  return {
+    file: { ...file, path: reviewPath(file.patch), lines, rows, rawLines },
+    pages: Math.max(1, Math.ceil(count / (REVIEW_LINE_LIMIT - 1))),
+  }
+}
+
+export function diffFilePage(
+  prepared: NonNullable<Awaited<ReturnType<typeof preparePagedDiffFile>>>,
+  page: number,
+): DiffFile {
+  const size = REVIEW_LINE_LIMIT - 1
+  const start = Math.max(0, Math.min(page, prepared.pages - 1)) * size
+  return {
+    ...prepared.file,
+    rows: prepared.file.rows.slice(start, start + size),
+    rawLines: prepared.file.rawLines?.slice(start, start + size),
+    truncated: prepared.pages > 1,
+  }
+}
+
 export async function prepareDiffFiles(
   files: readonly ReviewFile[],
   complete: boolean,
