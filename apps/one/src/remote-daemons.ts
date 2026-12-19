@@ -114,6 +114,7 @@ export function createRemoteDaemons(
   const entries = new Map<string, Entry>()
   const barriers = new Map<string, Promise<void>>()
   let stopped = false
+  let stopping: Promise<void> | undefined
   let started = false
   let interactiveTail = Promise.resolve()
 
@@ -317,18 +318,18 @@ export function createRemoteDaemons(
     return operation
   }
 
-  async function stop() {
-    if (stopped) return
+  function stop(): Promise<void> {
+    if (stopping) return stopping
     stopped = true
     for (const [id, entry] of entries) {
       fence(id, entry)
       state$.hosts[id]!.phase = 'offline'
     }
-    try {
-      await Promise.all(barriers.values())
-    } catch {
-      throw new Error('Could not close a remote connection.')
-    }
+    stopping = Promise.allSettled(barriers.values()).then((results) => {
+      if (results.some((result) => result.status === 'rejected'))
+        throw new Error('Could not close a remote connection.')
+    })
+    return stopping
   }
   return {
     state: readonly(state$),

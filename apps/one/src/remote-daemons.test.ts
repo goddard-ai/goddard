@@ -187,6 +187,7 @@ test('an unconfirmed transport cleanup blocks a new connection on the same host'
   expect(store.state.hosts[id]?.phase).toBe('error')
   expect(JSON.stringify(store.state)).not.toContain('private')
   await expect(store.stop()).rejects.toThrow('Could not close a remote connection.')
+  await expect(store.stop()).rejects.toThrow('Could not close a remote connection.')
 })
 
 test('stopping while a connection is pending closes the late link', async () => {
@@ -210,6 +211,55 @@ test('stopping while a connection is pending closes the late link', async () => 
   expect(closed).toBe(1)
   expect(store.state.hosts[id]?.phase).toBe('offline')
   expect(store.state.hosts[id]?.catalog).toBeNull()
+})
+
+test('every shutdown caller waits for the same remote cleanup result', async () => {
+  let finish!: () => void
+  const cleanup = new Promise<void>((resolve) => {
+    finish = resolve
+  })
+  const store = createRemoteDaemons(async () => ({
+    client: {} as WakuClient,
+    close: () => cleanup,
+    load: async () => catalog('remote'),
+    subscribe: () => () => {},
+  }))
+  store.setHosts([host('remote')])
+  await store.connect(id)
+  const first = store.stop()
+  let secondFinished = false
+  const second = store.stop().then(() => {
+    secondFinished = true
+  })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(secondFinished).toBe(false)
+  finish()
+  await Promise.all([first, second])
+  expect(secondFinished).toBe(true)
+})
+
+test('shutdown waits for every host even when another host fails to close', async () => {
+  const cleanup = deferred<void>()
+  const store = createRemoteDaemons(async (remote) => ({
+    client: {} as WakuClient,
+    close: () => (remote.id === id ? Promise.reject(new Error('private')) : cleanup.promise),
+    load: async () => catalog('remote'),
+    subscribe: () => () => {},
+  }))
+  const other = '00000000-0000-0000-0000-000000000002'
+  store.setHosts([host('one'), { ...host('two'), id: other }])
+  await Promise.all([store.connect(id), store.connect(other)])
+  let settled = false
+  const first = store.stop().catch((error: Error) => {
+    settled = true
+    return error.message
+  })
+  const second = store.stop().catch((error: Error) => error.message)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(settled).toBe(false)
+  cleanup.resolve()
+  expect(await first).toBe('Could not close a remote connection.')
+  expect(await second).toBe('Could not close a remote connection.')
 })
 
 test('a disconnect observed during subscription retires the link and listener', async () => {
