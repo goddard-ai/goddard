@@ -107,9 +107,9 @@ export function createManagedDaemon(
     function stdout(chunk: string) {
       if (readySettled || generation !== request) return
       line += chunk
-      if (line.length > 16384)
-        return fail(new StartupFailure('The daemon sent an invalid readiness response.'))
       const newline = line.indexOf('\n')
+      if ((newline < 0 ? line.length : newline) > 16384)
+        return fail(new StartupFailure('The daemon sent an invalid readiness response.'))
       if (newline < 0) return
       try {
         const value = JSON.parse(line.slice(0, newline)) as {
