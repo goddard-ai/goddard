@@ -147,7 +147,7 @@ export function GitPanel({
     }
   })
 
-  async function generateMessage(): Promise<string | null> {
+  async function generateMessage(): Promise<void> {
     if (
       busy.current ||
       landingBusy ||
@@ -157,13 +157,16 @@ export function GitPanel({
       !snapshot ||
       (!snapshot.staged.length && !snapshot.unstaged.length)
     )
-      return null
+      return
     busy.current = true
     setPending(true)
     setActionError(null)
     try {
+      const current = () =>
+        mounted.current && panelScope.current.client === client && client.connected
       const settings = await client.request({ type: 'getSettings' })
       if (settings.type !== 'settings') throw new Error('Could not load provider settings.')
+      if (!current()) return
       const probe = await client.request({
         type: 'probeProvider',
         provider: task.provider,
@@ -173,6 +176,7 @@ export function GitPanel({
       })
       if (probe.type !== 'providerProbe' || !probe.probe.installed || !probe.probe.path)
         throw new Error('The task provider is unavailable.')
+      if (!current()) return
       const response = await client.request({
         type: 'workspace',
         operation: {
@@ -189,16 +193,14 @@ export function GitPanel({
       })
       if (response.type !== 'workspace' || response.result.type !== 'commitMessage')
         throw new Error('Could not generate a commit message.')
-      if (!mounted.current) return null
+      if (!current()) return
       const generated = response.result.message.trim()
       if (!generated) throw new Error('The provider returned an empty commit message.')
       setMessage(generated)
-      return generated
     } catch (cause) {
       setActionError(
         cause instanceof Error ? cause.message : 'Could not generate a commit message.',
       )
-      return null
     } finally {
       busy.current = false
       setPending(false)
@@ -335,14 +337,15 @@ export function GitPanel({
     }
   }
 
-  async function commit(includeUnstaged: boolean, commitMessage = message) {
+  async function commit(includeUnstaged: boolean) {
+    const commitMessage = message.trim()
     if (
       busy.current ||
       landingBusy ||
       loading ||
       uncertain ||
       syncState ||
-      !commitMessage.trim() ||
+      !commitMessage ||
       !snapshot ||
       !mounted.current
     )
@@ -379,7 +382,7 @@ export function GitPanel({
         saveCommitIntent(
           localStorage,
           commitKey,
-          commitMessage.trim(),
+          commitMessage,
           includeUnstaged,
           Boolean(task.incognito),
           headBefore,
@@ -388,14 +391,14 @@ export function GitPanel({
         throw new Error('Could not save commit state. Check local storage and try again.')
       }
       if (!task.incognito)
-        setCommitIntent({ version: 1, message: commitMessage.trim(), includeUnstaged, headBefore })
+        setCommitIntent({ version: 1, message: commitMessage, includeUnstaged, headBefore })
       attempted = true
       const response = await client.request({
         type: 'workspace',
         operation: {
           type: 'commit',
           cwd,
-          message: commitMessage.trim(),
+          message: commitMessage,
           include_unstaged: includeUnstaged,
           push: false,
         },
@@ -415,20 +418,23 @@ export function GitPanel({
     }
   }
 
-  async function commitWithMessage(includeUnstaged: boolean) {
+  function commitWithMessage(includeUnstaged: boolean) {
     setConfirmAll(null)
     if (includeUnstaged && (!confirmAll || !matchesCommitScope(confirmAll, snapshot, true))) {
       setActionError('The branch or file list changed. Review them before committing.')
       return
     }
-    const commitMessage = message.trim() || (await generateMessage())
-    if (commitMessage && mounted.current) await commit(includeUnstaged, commitMessage)
+    void commit(includeUnstaged)
   }
 
   function submitCommit() {
     if (pending || landingBusy || loading || uncertain || syncState || confirmAll || !snapshot)
       return
-    if (snapshot.staged.length) void commitWithMessage(false)
+    if (!message.trim()) {
+      void generateMessage()
+      return
+    }
+    if (snapshot.staged.length) commitWithMessage(false)
     else if (snapshot.unstaged.length) setConfirmAll(snapshot)
   }
 
@@ -933,7 +939,7 @@ export function GitPanel({
             onValueChange={setMessage}
             onKeyDown={(event) => {
               if (
-                event.key !== 'Enter' ||
+                (event.key !== 'Enter' && event.key.toLowerCase() !== 'g') ||
                 !event.metaKey ||
                 event.altKey ||
                 event.ctrlKey ||
@@ -942,7 +948,10 @@ export function GitPanel({
               )
                 return
               event.preventDefault()
-              submitCommit()
+              event.stopPropagation()
+              if (event.repeat || confirmAll) return
+              if (event.key.toLowerCase() === 'g') void generateMessage()
+              else submitCommit()
             }}
           />
           <button
@@ -953,7 +962,7 @@ export function GitPanel({
               loading ||
               uncertain ||
               !!syncState ||
-              Boolean(message.trim()) ||
+              !!confirmAll ||
               (!snapshot.staged.length && !snapshot.unstaged.length)
             }
             onClick={() => void generateMessage()}
@@ -986,6 +995,7 @@ export function GitPanel({
               loading ||
               uncertain ||
               !!syncState ||
+              !message.trim() ||
               (!snapshot.staged.length && !snapshot.unstaged.length)
             }
             onClick={submitCommit}
@@ -1004,7 +1014,7 @@ export function GitPanel({
               <button
                 type="button"
                 disabled={pending || loading}
-                onClick={() => void commitWithMessage(true)}
+                onClick={() => commitWithMessage(true)}
               >
                 Commit all changes
               </button>
