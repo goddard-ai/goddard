@@ -6,6 +6,12 @@ export type SidebarTaskDetail = {
   worktree: boolean
 }
 
+/** Match the desktop's single-line preview of an unselected task's unsent text. */
+export function sidebarDraftPreview(text: string | undefined, selected: boolean, enabled: boolean) {
+  if (!enabled || selected || !text) return ''
+  return text.trim().split(/\s+/u).join(' ')
+}
+
 /** Match the desktop's project-or-workspace detail for ordinary task rows. */
 export function sidebarTaskDetail(
   task: Pick<AgentSession, 'workspace' | 'friend_peer_name' | 'friend_peer_id'>,

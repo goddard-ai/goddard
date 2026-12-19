@@ -33,6 +33,17 @@ export default {
   }),
   actionVisible: css({ width: '20px', opacity: 1 }),
   titleWithActions: css({ paddingRight: '52px' }),
+  draft: css({
+    display: 'flex',
+    alignItems: 'center',
+    gap: '4px',
+    minWidth: 0,
+    lineHeight: '15px',
+    fontSize: 'calc(12.5px * var(--ui-font-scale, 1))',
+  }),
+  draftSubtle: css({ color: 'var(--text-tertiary)' }),
+  draftAccent: css({ color: 'var(--accent)' }),
+  draftLoud: css({ color: 'var(--diff-remove)' }),
   row: css({
     display: 'flex',
     position: 'relative',

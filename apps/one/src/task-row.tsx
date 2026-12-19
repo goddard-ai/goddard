@@ -1,8 +1,10 @@
 import type { AgentSession, ProviderModel, WakuClient } from '@waku/client'
 import { ContextMenu, Input } from 'one/ui'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { subscribe } from 'onyxia/valtio'
+import type { createComposerDraftStore } from './composer-draft-store'
 import { TaskStatus, taskStatusLabel } from './task-status'
-import type { SidebarTaskDetail } from './sidebar-task-detail'
+import { sidebarDraftPreview, type SidebarTaskDetail } from './sidebar-task-detail'
 import styles from './desktop-home.style'
 import rowStyles from './task-row.style'
 import { useSidebarOption } from './sidebar-option'
@@ -131,6 +133,32 @@ function TaskDetail({
   )
 }
 
+function DraftPreview({ text, color }: { text: string; color: 'subtle' | 'accent' | 'loud' }) {
+  return (
+    <span
+      className={`${rowStyles.draft} ${color === 'accent' ? rowStyles.draftAccent : color === 'loud' ? rowStyles.draftLoud : rowStyles.draftSubtle}`}
+    >
+      <svg
+        className={rowStyles.detailIcon}
+        width="12"
+        height="12"
+        viewBox="0 0 14 14"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.2"
+        strokeLinecap="round"
+        aria-hidden="true"
+      >
+        <g transform="translate(1.7999 1.7996)">
+          <path d="M9.97067244,2.50249341 C10.5431945,1.93011496 10.5433109,1.00198974 9.97093243,0.4294677 C9.39855399,-0.14305434 8.47042877,-0.143170755 7.89790672,0.429207679 L0.957833635,7.3708408 C0.837097052,7.49122357 0.747808099,7.63944323 0.6978279,7.80245032 L0.010892747,10.0655402 C-0.0164882603,10.1571638 0.00863515559,10.2564227 0.0763082152,10.3239872 C0.143981275,10.3915516 0.243280439,10.4165155 0.334859893,10.3889874 L2.59846982,9.70257223 C2.76132138,9.65304179 2.90952676,9.56429712 3.03007935,9.44412653 L9.97067244,2.50249341 Z" />
+          <line x1="6.76012162" y1="1.56023263" x2="8.84016751" y2="3.64027851" />
+        </g>
+      </svg>
+      <span className={rowStyles.detailText}>{text}</span>
+    </span>
+  )
+}
+
 export function taskTitle(title: string, automaticTitle: string | null | undefined) {
   const explicitTitle = title.trim()
   if (explicitTitle && explicitTitle !== 'New task') return explicitTitle
@@ -144,6 +172,9 @@ export function TaskRow({
   remote,
   detail,
   modelClient,
+  draftStore,
+  showDraft = false,
+  draftColor = 'subtle',
   targetCount = 1,
   allPinned,
   onBatchSelect,
@@ -169,6 +200,9 @@ export function TaskRow({
   remote?: { name: string; status: string | null; showHost?: boolean }
   detail?: SidebarTaskDetail | null
   modelClient?: WakuClient | null
+  draftStore?: ReturnType<typeof createComposerDraftStore> | null
+  showDraft?: boolean
+  draftColor?: 'subtle' | 'accent' | 'loud'
   batchSelected?: boolean
   targetCount?: number
   allPinned?: boolean
@@ -195,6 +229,11 @@ export function TaskRow({
   const landConflict = task.work_activity?.land_conflict != null
   const status = taskStatusLabel(task.status, unread, landed, landConflict)
   const option = useSidebarOption()
+  const draftText = useSyncExternalStore(
+    (changed) => (draftStore && showDraft ? subscribe(draftStore, changed) : () => {}),
+    () => (showDraft && !selected ? (draftStore?.drafts[task.id]?.draft.text ?? '') : ''),
+  )
+  const draft = sidebarDraftPreview(draftText, selected, showDraft)
   const [hovered, setHovered] = useState(false)
   const [catalog, setCatalog] = useState<{
     client: WakuClient
@@ -284,6 +323,7 @@ export function TaskRow({
             landConflict={landConflict}
           />
         </span>
+        {!!draft && <DraftPreview text={draft} color={draftColor} />}
         <TaskDetail detail={detail} model={model} worktree={task.workspace?.kind === 'worktree'} />
         {renameError && <span role="alert">{renameError}</span>}
       </div>
@@ -303,7 +343,12 @@ export function TaskRow({
             data-testid="task-row"
             aria-pressed={batchSelected}
             aria-current={selected ? 'true' : undefined}
-            aria-label={[title, model?.label ?? detail?.label, remote?.status ?? status]
+            aria-label={[
+              title,
+              draft ? `Draft: ${draft}` : null,
+              model?.label ?? detail?.label,
+              remote?.status ?? status,
+            ]
               .filter(Boolean)
               .join(', ')}
             onClick={(event) => {
@@ -339,6 +384,7 @@ export function TaskRow({
                 />
               )}
             </span>
+            {!!draft && <DraftPreview text={draft} color={draftColor} />}
             <TaskDetail
               detail={detail}
               model={model}

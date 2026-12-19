@@ -1,5 +1,12 @@
 import { expect, test } from 'bun:test'
-import { sidebarTaskDetail } from './sidebar-task-detail'
+import { sidebarDraftPreview, sidebarTaskDetail } from './sidebar-task-detail'
+
+test('draft previews flatten unsent text and hide for selection or a disabled preference', () => {
+  expect(sidebarDraftPreview('  first\n\tsecond   line  ', false, true)).toBe('first second line')
+  expect(sidebarDraftPreview('  \n ', false, true)).toBe('')
+  expect(sidebarDraftPreview('unsent', true, true)).toBe('')
+  expect(sidebarDraftPreview('unsent', false, false)).toBe('')
+})
 
 test('date rows show project, chat, and remote host context', () => {
   expect(sidebarTaskDetail({}, { name: 'Goddard', projectless: false }, false)).toEqual({

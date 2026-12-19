@@ -13,6 +13,7 @@ import { isProjectlessPath } from './projectless'
 import { SidebarProjectBranch } from './sidebar-project-branch'
 import styles from './desktop-home.style'
 import { SidebarGroupHeading, SidebarOptionGroup } from './sidebar-option'
+import { remoteDraftStore } from './remote-composer'
 
 export function RemoteProjectSidebar({
   catalogs,
@@ -26,6 +27,8 @@ export function RemoteProjectSidebar({
   onSelect,
   onArchive,
   onSweep,
+  showDraft,
+  draftColor,
 }: {
   catalogs: WorkspaceCatalogs
   now: number
@@ -37,6 +40,8 @@ export function RemoteProjectSidebar({
   onReconnect: (hostId: string) => void
   onArchive?: (task: AgentSession, target: Row['target']) => void
   onSweep?: (task: AgentSession, target: Row['target']) => void
+  showDraft: boolean
+  draftColor: 'subtle' | 'accent' | 'loud'
   onSelect: (target: Parameters<WorkspaceCatalogs['selection']['select']>[0]) => void
 }) {
   const selected = useSnapshot(catalogs.selection.state)
@@ -95,7 +100,18 @@ export function RemoteProjectSidebar({
                         branch={branch}
                         now={now}
                         days={days}
-                        {...{ task, target, status, name, selected, onSelect, onArchive, onSweep }}
+                        {...{
+                          task,
+                          target,
+                          status,
+                          name,
+                          selected,
+                          onSelect,
+                          onArchive,
+                          onSweep,
+                          showDraft,
+                          draftColor,
+                        }}
                       />
                     )
                   })
@@ -133,6 +149,8 @@ export function RemoteDateRow({
   onSelect,
   onArchive,
   onSweep,
+  showDraft,
+  draftColor,
 }: {
   catalogs: WorkspaceCatalogs
   now: number
@@ -140,6 +158,8 @@ export function RemoteDateRow({
   row: Row
   onArchive?: (task: AgentSession, target: Row['target']) => void
   onSweep?: (task: AgentSession, target: Row['target']) => void
+  showDraft: boolean
+  draftColor: 'subtle' | 'accent' | 'loud'
   onSelect: (target: Row['target']) => void
 }) {
   const selected = useSnapshot(catalogs.selection.state)
@@ -154,6 +174,8 @@ export function RemoteDateRow({
       selected={selected}
       onArchive={onArchive}
       onSweep={onSweep}
+      showDraft={showDraft}
+      draftColor={draftColor}
       onSelect={onSelect}
       showHost
     />
@@ -172,6 +194,8 @@ function RemoteTaskRow({
   onSelect,
   onArchive,
   onSweep,
+  showDraft,
+  draftColor,
   showHost,
   branch,
 }: Pick<Row, 'task' | 'target' | 'status'> & {
@@ -182,6 +206,8 @@ function RemoteTaskRow({
   selected: { hostId: string | null; sessionId: string | null }
   onArchive?: (task: AgentSession, target: Row['target']) => void
   onSweep?: (task: AgentSession, target: Row['target']) => void
+  showDraft: boolean
+  draftColor: 'subtle' | 'accent' | 'loud'
   onSelect: (target: Row['target']) => void
   showHost?: boolean
   branch?: string | null
@@ -241,6 +267,9 @@ function RemoteTaskRow({
         task={task as AgentSession}
         detail={detail}
         modelClient={catalogs.clientFor(target.hostId)}
+        draftStore={showDraft ? remoteDraftStore(target.identity) : null}
+        showDraft={showDraft}
+        draftColor={draftColor}
         remote={{ name, status, showHost }}
         selected={selected.hostId === target.hostId && selected.sessionId === task.id}
         unread={unread}

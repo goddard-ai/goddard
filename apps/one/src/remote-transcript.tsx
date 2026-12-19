@@ -170,12 +170,6 @@ export function RemoteTranscript({
       if (timer !== undefined) clearTimeout(timer)
     }
   }, [workspace, hostId, identity, drafts])
-  useEffect(() => {
-    if (!drafts) return
-    drafts.setClient(client)
-    if (client) void drafts.load()
-    return () => drafts.setClient(null)
-  }, [drafts, client])
   const [binding, setBinding] = useState<{ identity: object; queue: RemoteQueue } | null>(null)
   const [, changed] = useState(0)
   const queue = binding && binding.identity === identity ? binding.queue : null

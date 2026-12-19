@@ -25,6 +25,8 @@ export function readMacDesktopPreferences(): {
   preferStarredWhenNothingUnread: boolean
   sidebarDayStartHour: number
   sidebarGroupRelatedTasks: boolean
+  sidebarComposerDrafts: boolean
+  sidebarDraftPreviewColor: 'subtle' | 'accent' | 'loud'
   dormantAfterDays: number | null
 } {
   const defaults = {
@@ -50,6 +52,8 @@ export function readMacDesktopPreferences(): {
     preferStarredWhenNothingUnread: true,
     sidebarDayStartHour: 4,
     sidebarGroupRelatedTasks: false,
+    sidebarComposerDrafts: false,
+    sidebarDraftPreviewColor: 'subtle' as const,
     dormantAfterDays: 7 as number | null,
   }
   const home = NSURL.initString(FileManager.default.homeDirectoryForCurrentUser)?.path
@@ -87,6 +91,8 @@ export function readMacDesktopPreferences(): {
       starred_idle_before_unseen?: unknown
       prefer_starred_when_nothing_unread?: unknown
       sidebar_group_related_tasks?: unknown
+      sidebar_composer_drafts?: unknown
+      sidebar_draft_preview_color?: unknown
       dormant_after_days?: unknown
       sidebar_day_start_hour?: unknown
     }
@@ -130,6 +136,12 @@ export function readMacDesktopPreferences(): {
       starredIdleBeforeUnseen: value.starred_idle_before_unseen === true,
       preferStarredWhenNothingUnread: value.prefer_starred_when_nothing_unread !== false,
       sidebarGroupRelatedTasks: value.sidebar_group_related_tasks === true,
+      sidebarComposerDrafts: value.sidebar_composer_drafts === true,
+      sidebarDraftPreviewColor:
+        value.sidebar_draft_preview_color === 'accent' ||
+        value.sidebar_draft_preview_color === 'loud'
+          ? value.sidebar_draft_preview_color
+          : 'subtle',
       dormantAfterDays:
         value.dormant_after_days === null
           ? null
