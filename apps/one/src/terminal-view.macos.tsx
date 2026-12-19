@@ -6,6 +6,7 @@ import { NSApplication, type NSResponder } from 'one/macos/AppKit'
 import { WKWebView, WKWebViewConfiguration } from 'one/macos/WebKit'
 import { useEffect, useRef, useState } from 'react'
 import type { TerminalActions } from './terminal-checkout'
+import { TerminalFind } from './terminal-find'
 import { TerminalBridge } from './terminal-bridge'
 import { readMacDesktopPreferences } from './composer-preferences.macos'
 import { terminalHtmlWithFont } from './terminal-font'
@@ -53,6 +54,15 @@ export function TerminalView({
 }) {
   const [view, setView] = useState<WKWebView | null>(null)
   const [rendererReady, setRendererReady] = useState(false)
+  const [find, setFind] = useState<{ query: string; count: string } | null>(null)
+  const [findFocus, setFindFocus] = useState(0)
+  const finding = find !== null
+  function search(text: string, step: number) {
+    if (!step) setFind({ query: text, count: text ? 'Searching…' : '' })
+    void view
+      ?.evaluateJavaScript('window.terminalFind?.(' + JSON.stringify(text) + ',' + step + ')')
+      .catch(() => callbacks.current.onError('Could not search the terminal.'))
+  }
   const currentBridge = useRef<TerminalBridge | null>(null)
   const started = useRef(false)
   const latestClient = useRef(client)
@@ -110,7 +120,7 @@ export function TerminalView({
   }, [view, rendererReady, docked, active, running, escapeDeadline])
 
   useEffect(() => {
-    if (!view || !active) return
+    if (!view || !active || finding) return
     let cancelled = false
     void NSApplication.shared
       .then(async (app) => {
@@ -124,7 +134,7 @@ export function TerminalView({
     return () => {
       cancelled = true
     }
-  }, [view, active, focusRequest])
+  }, [view, active, focusRequest, finding])
 
   useEffect(() => {
     setView(null)
@@ -199,6 +209,29 @@ export function TerminalView({
                   }
                   return
                 }
+                if (body && typeof body === 'object' && 'type' in body) {
+                  if (body.type === 'findOpen') {
+                    setFindFocus((value) => value + 1)
+                    setFind((previous) => previous ?? { query: '', count: '' })
+                    return
+                  }
+                  if (
+                    body.type === 'findResult' &&
+                    'query' in body &&
+                    'current' in body &&
+                    'total' in body &&
+                    'limited' in body
+                  ) {
+                    const count =
+                      typeof body.current === 'number' && typeof body.total === 'number'
+                        ? String(body.current + 1) + ' of ' + body.total + (body.limited ? '+' : '')
+                        : 'No results'
+                    setFind((previous) =>
+                      previous && previous.query === body.query ? { ...previous, count } : previous,
+                    )
+                    return
+                  }
+                }
                 bridge?.receive(body)
               })
               .catch((cause) => {
@@ -249,5 +282,20 @@ export function TerminalView({
     }
   }, [client, id, owner, cwd])
 
-  return view ? <macOS.AppKitView view={view} style={{ flex: 1 }} /> : null
+  return view ? (
+    <>
+      {find && (
+        <TerminalFind
+          {...find}
+          focusRequest={findFocus}
+          search={search}
+          close={() => {
+            search('', 0)
+            setFind(null)
+          }}
+        />
+      )}
+      <macOS.AppKitView key="terminal" view={view} style={{ flex: 1 }} />
+    </>
+  ) : null
 }
