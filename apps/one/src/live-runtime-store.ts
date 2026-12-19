@@ -18,6 +18,7 @@ import { readEarlierTranscript, readSavedTranscript } from './transcript-data'
 import { createTaskObserver } from './task-observer'
 import { utf8Length } from './utf8'
 import { readActivityPatch } from './reasoning-payload'
+import { invalidateTaskWorkspace } from './workspace-invalidation'
 
 type LiveState = {
   taskId: string | null
@@ -385,6 +386,11 @@ export function createLiveRuntimeStore(onSettled: () => void) {
     state$.taskId = task.id
     if (!client.taskViewsAvailable || !client.transcriptWindowsAvailable) return
 
+    function settled() {
+      invalidateTaskWorkspace(client, task.id)
+      onSettled()
+    }
+
     function recover(reason: string) {
       if (visit !== currentVisit || recoveryTimer !== undefined) return
       if (stabilityTimer !== undefined) clearTimeout(stabilityTimer)
@@ -400,7 +406,7 @@ export function createLiveRuntimeStore(onSettled: () => void) {
           .then((result) => {
             if (visit === currentVisit && result === 'idle') {
               state$.error = null
-              onSettled()
+              settled()
             }
           })
           .catch((cause) => {
@@ -451,7 +457,7 @@ export function createLiveRuntimeStore(onSettled: () => void) {
               state$.daemonRequest = null
             if (result.settledRequestId === state$.userInput?.requestId) state$.userInput = null
             if (result.error) state$.error = result.error
-            if (result.settled || result.removeRuntime) onSettled()
+            if (result.settled || result.removeRuntime) settled()
           },
           onResnapshot: invalidateSnapshot,
         })

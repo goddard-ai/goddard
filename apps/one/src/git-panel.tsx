@@ -10,6 +10,7 @@ import { readCommitHead, readCommitIntent, saveCommitIntent } from './git-commit
 import { discardGitFile, gitDiscardTarget, type GitDiscardTarget } from './git-discard'
 import { GitFilePreview } from './git-file-preview'
 import type { GitFileTarget } from './git-file-content'
+import { subscribeWorkspaceInvalidation } from './workspace-invalidation'
 
 type Snapshot = Extract<Awaited<ReturnType<WakuClient['request']>>, { type: 'workspace' }>['result']
 type GitSnapshot = Extract<Snapshot, { type: 'gitPanel' }>['snapshot']
@@ -47,6 +48,10 @@ export function GitPanel({
   } | null>(null)
   const [patch, setPatch] = useState<string | null>(null)
   const [revision, setRevision] = useState(0)
+  useEffect(
+    () => subscribeWorkspaceInvalidation(client, task.id, () => setRevision((value) => value + 1)),
+    [client, task.id],
+  )
   const [pending, setPending] = useState(false)
   const [landingBusy, setLandingBusy] = useState(false)
   const updateLandingBusy = useCallback((value: boolean) => setLandingBusy(value), [])
