@@ -46,15 +46,47 @@ func (b *WorkspaceFileBackend) Handle(ctx context.Context, request transport.Req
 	if json.Unmarshal(op["type"], &action) != nil {
 		return nil, errors.New("invalid workspace operation")
 	}
-	if action != "readTextFile" && action != "readBinaryFile" && action != "writeTextFile" && action != "listTree" && action != "browseDirectory" && action != "listProjectFiles" && action != "searchDirectories" {
+	if action != "readTextFile" && action != "readBinaryFile" && action != "writeTextFile" && action != "listTree" && action != "browseDirectory" && action != "listProjectFiles" && action != "searchDirectories" && action != "inspectBranchMetadata" && action != "inspectUpstreamStatus" && action != "inspectBranches" {
 		return b.fallback(ctx, request, agent)
 	}
 	if agent != "" {
 		return nil, errors.New("an agent credential may only run agent commands")
 	}
-	op, err = exactObject(fields["operation"], "type", "root", "relative_path", "content", "expanded_paths", "path", "cap", "listing", "roots", "max_depth")
+	op, err = exactObject(fields["operation"], "type", "root", "relative_path", "content", "expanded_paths", "path", "cap", "listing", "roots", "max_depth", "cwd", "identity_only")
 	if err != nil {
 		return nil, err
+	}
+	if action == "inspectBranchMetadata" || action == "inspectUpstreamStatus" || action == "inspectBranches" {
+		var cwd string
+		if err := requiredWorkspaceString(op, "cwd", &cwd); err != nil {
+			return nil, err
+		}
+		branchCtx, cancel := branchContext(ctx)
+		defer cancel()
+		switch action {
+		case "inspectBranchMetadata":
+			var identityOnly bool
+			if raw, ok := op["identity_only"]; ok && (string(raw) == "null" || json.Unmarshal(raw, &identityOnly) != nil) {
+				return nil, errors.New("invalid identity_only")
+			}
+			snapshot, err := inspectBranchMetadata(branchCtx, cwd, identityOnly)
+			if err != nil {
+				return nil, err
+			}
+			return workspaceResult(map[string]any{"type": "branchMetadata", "snapshot": snapshot})
+		case "inspectUpstreamStatus":
+			snapshot, err := inspectBranchUpstream(branchCtx, cwd)
+			if err != nil {
+				return nil, err
+			}
+			return workspaceResult(map[string]any{"type": "upstreamStatus", "snapshot": snapshot})
+		default:
+			snapshot, err := inspectBranches(branchCtx, cwd)
+			if err != nil {
+				return nil, err
+			}
+			return workspaceResult(map[string]any{"type": "branches", "snapshot": snapshot})
+		}
 	}
 	if action == "searchDirectories" {
 		var rawRoots []json.RawMessage

@@ -72,32 +72,59 @@ func decodeProjectListing(raw json.RawMessage) (projectListing, error) {
 // runProjectGit stops at a complete record boundary and reaps the child when
 // it reaches the cap. All subprocesses share the caller's ten-second budget.
 func runProjectGit(ctx context.Context, root string, records int, args ...string) ([]byte, bool) {
+	return runWorkspaceGit(ctx, root, records, projectOutputLimit, args...)
+}
+
+type workspaceGitResult struct {
+	stdout   []byte
+	stderr   []byte
+	exitCode int
+}
+type gitDiagnostic struct{ data []byte }
+
+func (w *gitDiagnostic) Write(p []byte) (int, error) {
+	n := len(p)
+	available := 256*1024 - len(w.data)
+	if available > 0 {
+		w.data = append(w.data, p[:min(len(p), available)]...)
+	}
+	return n, nil
+}
+
+func runWorkspaceGit(ctx context.Context, root string, records, outputLimit int, args ...string) ([]byte, bool) {
+	result, err := captureWorkspaceGit(ctx, root, records, outputLimit, args...)
+	return result.stdout, err == nil && result.exitCode == 0
+}
+
+func captureWorkspaceGit(ctx context.Context, root string, records, outputLimit int, args ...string) (workspaceGitResult, error) {
+	var result workspaceGitResult
 	if records == 0 {
-		return []byte{}, true
+		result.stdout = []byte{}
+		return result, nil
 	}
 	select {
 	case projectGitSlots <- struct{}{}:
 		defer func() { <-projectGitSlots }()
 	case <-ctx.Done():
-		return nil, false
+		return result, ctx.Err()
 	}
 	args = append([]string{"-C", root}, args...)
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
-	cmd.Stderr = io.Discard
+	diagnostic := &gitDiagnostic{}
+	cmd.Stderr = diagnostic
 	cmd.WaitDelay = time.Second
 	prepareProjectCommand(cmd)
 	out, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, false
+		return result, err
 	}
 	if err = cmd.Start(); err != nil {
-		return nil, false
+		return result, err
 	}
-	var data []byte
 	buf := make([]byte, 32*1024)
 	capped := false
-	valid := true
+	var readErr error
 	for {
 		n, e := out.Read(buf)
 		if n > 0 {
@@ -114,11 +141,11 @@ func runProjectGit(ctx context.Context, root string, records int, args ...string
 					}
 				}
 			}
-			if len(data)+len(part) > projectOutputLimit {
-				valid = false
+			if len(result.stdout)+len(part) > outputLimit {
+				readErr = errors.New("Git output exceeds the response size limit")
 				break
 			}
-			data = append(data, part...)
+			result.stdout = append(result.stdout, part...)
 			if capped {
 				break
 			}
@@ -127,18 +154,33 @@ func runProjectGit(ctx context.Context, root string, records int, args ...string
 			break
 		}
 		if e != nil {
-			valid = false
+			readErr = e
 			break
 		}
 	}
-	if capped || !valid {
+	if capped || readErr != nil {
 		killProjectCommand(cmd)
 	}
-	err = cmd.Wait()
-	if ctx.Err() != nil || !valid || (!capped && err != nil) || !utf8.Valid(data) {
-		return nil, false
+	waitErr := cmd.Wait()
+	result.stderr = diagnostic.data
+	if ctx.Err() != nil {
+		return result, ctx.Err()
 	}
-	return data, true
+	if readErr != nil {
+		return result, readErr
+	}
+	if capped {
+		return result, nil
+	}
+	if waitErr != nil {
+		var exit *exec.ExitError
+		if errors.As(waitErr, &exit) {
+			result.exitCode = exit.ExitCode()
+			return result, nil
+		}
+		return result, waitErr
+	}
+	return result, nil
 }
 
 func gitProjectRecords(ctx context.Context, root string, cap int, args ...string) ([]string, bool) {
@@ -146,7 +188,7 @@ func gitProjectRecords(ctx context.Context, root string, cap int, args ...string
 		return []string{}, true
 	}
 	data, ok := runProjectGit(ctx, root, cap, args...)
-	if !ok || (len(data) > 0 && data[len(data)-1] != 0) {
+	if !ok || !utf8.Valid(data) || (len(data) > 0 && data[len(data)-1] != 0) {
 		return nil, false
 	}
 	if len(data) == 0 {
@@ -220,7 +262,7 @@ func gitLinkedFiles(ctx context.Context, root string, cap int, paths []string) (
 			args = append(args, ":(literal)"+p)
 		}
 		raw, ok := runProjectGit(ctx, root, -1, args...)
-		if !ok {
+		if !ok || !utf8.Valid(raw) {
 			return nil, false
 		}
 		for _, p := range strings.Split(string(raw), "\x00") {

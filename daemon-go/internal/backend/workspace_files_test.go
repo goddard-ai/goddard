@@ -324,6 +324,138 @@ func TestWorkspaceFilesOverWebSocketMatchRust(t *testing.T) {
 			t.Fatalf("directory search depth %d Rust %s Go %s", depth, rustJSON, goJSON)
 		}
 	}
+	// Branch inspection is read-only, so both daemons can inspect the same
+	// isolated repository and compare exact commit IDs, timestamps and paths.
+	repo := filepath.Join(goRoot, "repo")
+	git := func(cwd string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = cwd
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %s %v", args, out, err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	branchRequest := func(conn *websocket.Conn, cwd, action string, id int, identity bool) map[string]any {
+		t.Helper()
+		requestID := fmt.Sprintf("00000000-0000-4000-8000-%012d", id)
+		op := map[string]any{"type": action, "cwd": cwd}
+		if identity {
+			op["identity_only"] = true
+		}
+		if err := conn.WriteJSON(map[string]any{"type": "request", "requestId": requestID, "sessionId": fixtureID, "runtimeId": fixtureID, "command": map[string]any{"type": "workspace", "operation": op}}); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			var reply map[string]any
+			if err := conn.ReadJSON(&reply); err != nil {
+				t.Fatal(err)
+			}
+			if reply["type"] == "response" && reply["requestId"] == requestID {
+				return reply["outcome"].(map[string]any)
+			}
+		}
+	}
+	branchID := 500
+	compareBranches := func(cwd string, identity bool) map[string]any {
+		t.Helper()
+		var last map[string]any
+		for _, action := range []string{"inspectBranchMetadata", "inspectUpstreamStatus", "inspectBranches"} {
+			branchID++
+			expected := branchRequest(rustClient, cwd, action, branchID, identity && action == "inspectBranchMetadata")
+			actual := branchRequest(goClient, cwd, action, branchID, identity && action == "inspectBranchMetadata")
+			if !reflect.DeepEqual(expected, actual) {
+				t.Fatalf("%s cwd=%q Rust %+v Go %+v", action, cwd, expected, actual)
+			}
+			last = actual
+		}
+		return last
+	}
+	compareBranches(repo, false)
+	compareBranches(filepath.Join(repo, "src"), true)
+	compareBranches(filepath.Join(goRoot, "dir"), false)
+	linked := filepath.Join(goRoot, "linked")
+	git(repo, "worktree", "add", "--quiet", linked, "main")
+	git(repo, "update-ref", "refs/remotes/origin/feature", "HEAD")
+	git(repo, "config", "remote.origin.url", "https://example.invalid/example/repo.git")
+	git(repo, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+	git(repo, "config", "branch.feature.remote", "origin")
+	git(repo, "config", "branch.feature.merge", "refs/heads/feature")
+	git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/feature")
+	compareBranches(repo, false)
+	git(linked, "checkout", "--quiet", "--detach", git(repo, "rev-parse", "HEAD"))
+	compareBranches(linked, false)
+	if err := os.WriteFile(filepath.Join(linked, "upstream.txt"), []byte("remote\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git(linked, "add", "upstream.txt")
+	git(linked, "commit", "--quiet", "-m", "upstream")
+	newHead := git(linked, "rev-parse", "HEAD")
+	git(repo, "update-ref", "refs/remotes/origin/feature", newHead)
+	for _, name := range []string{"link[1].txt", "link1.txt"} {
+		if err := os.Remove(filepath.Join(repo, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clean := compareBranches(repo, false)
+	snapshot := clean["payload"].(map[string]any)["result"].(map[string]any)["snapshot"].(map[string]any)
+	if snapshot["can_pull"] != true {
+		t.Fatalf("clean behind checkout not pullable: %+v", snapshot)
+	}
+	lockPath := filepath.Join(repo, ".git", "index.lock")
+	if err := os.WriteFile(lockPath, []byte(""), 0600); err != nil {
+		t.Fatal(err)
+	}
+	locked := compareBranches(repo, false)
+	lockedSnapshot := locked["payload"].(map[string]any)["result"].(map[string]any)["snapshot"].(map[string]any)
+	if lockedSnapshot["can_pull"] != false {
+		t.Fatalf("locked checkout pullable: %+v", lockedSnapshot)
+	}
+	if err := os.Remove(lockPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "src", "base.go"), []byte("line one\nline two\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "new-lines.txt"), []byte("one\ntwo"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("new-lines.txt", filepath.Join(repo, "symlink")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "binary.bin"), []byte{1, 0, 2, '\n'}, 0600); err != nil {
+		t.Fatal(err)
+	}
+	large, err := os.Create(filepath.Join(repo, "too-large.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = large.Truncate(8*1024*1024 + 1); err != nil {
+		t.Fatal(err)
+	}
+	if err = large.Close(); err != nil {
+		t.Fatal(err)
+	}
+	dirty := compareBranches(repo, false)
+	snapshot = dirty["payload"].(map[string]any)["result"].(map[string]any)["snapshot"].(map[string]any)
+	if snapshot["can_pull"] != false {
+		t.Fatalf("dirty checkout pullable: %+v", snapshot)
+	}
+	if snapshot["additions"] != float64(5) || snapshot["deletions"] != float64(1) {
+		t.Fatalf("dirty line counts: %+v", snapshot)
+	}
+	for _, action := range []string{"inspectBranchMetadata", "inspectUpstreamStatus", "inspectBranches"} {
+		branchID++
+		expected := branchRequest(rustClient, filepath.Join(repo, "missing"), action, branchID, false)
+		actual := branchRequest(goClient, filepath.Join(repo, "missing"), action, branchID, false)
+		if expected["status"] != "error" || actual["status"] != "error" {
+			t.Fatalf("missing cwd %s Rust %+v Go %+v", action, expected, actual)
+		}
+	}
+	unborn := t.TempDir()
+	git(unborn, "init", "--quiet", "-b", "main")
+	compareBranches(unborn, false)
 	content := "changed\nλ"
 	expected := send(rustClient, rustRoot, "writeTextFile", "dir/new.txt", 300, &content)
 	actual := send(goClient, goRoot, "writeTextFile", "dir/new.txt", 300, &content)

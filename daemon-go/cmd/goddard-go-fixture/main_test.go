@@ -239,6 +239,7 @@ func TestFixtureProcessServesCatalogAndHydration(t *testing.T) {
 	for i, operation := range []map[string]any{
 		{"type": "listProjectFiles", "root": workspace, "cap": 10},
 		{"type": "searchDirectories", "roots": []string{workspace}, "max_depth": 2, "cap": 10},
+		{"type": "inspectBranchMetadata", "cwd": workspace},
 	} {
 		id := fmt.Sprintf("00000000-0000-4000-8000-%012d", 900+i)
 		if err := ws.WriteJSON(map[string]any{"type": "request", "requestId": id, "sessionId": fixtureSession, "runtimeId": fixtureSession, "command": map[string]any{"type": "workspace", "operation": operation}}); err != nil {
@@ -258,6 +259,9 @@ func TestFixtureProcessServesCatalogAndHydration(t *testing.T) {
 		}
 		if i == 1 && result["type"] != "directories" {
 			t.Fatalf("directories: %+v", result)
+		}
+		if i == 2 && (result["type"] != "branchMetadata" || result["snapshot"] != nil) {
+			t.Fatalf("branch metadata: %+v", result)
 		}
 	}
 	for i, command := range []map[string]any{{"type": "loadTaskState"}, {"type": "hydrateSession", "sessionId": fixtureSession}} {

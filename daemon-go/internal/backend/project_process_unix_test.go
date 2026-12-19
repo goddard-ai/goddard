@@ -68,3 +68,18 @@ func TestProjectGitAdmissionHonorsDeadline(t *testing.T) {
 		t.Fatal("spawn admitted after deadline")
 	}
 }
+
+func TestBranchMetadataPropagatesGitFailures(t *testing.T) {
+	dir := t.TempDir()
+	script := "#!/bin/sh\ncase \"$3\" in\nrev-parse) printf '%s\\n' \"$2\";;\nbranch) printf 'main\\n';;\nfor-each-ref) :;;\nsymbolic-ref) echo 'injected ref failure' >&2; exit 2;;\nesac\n"
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if snapshot, err := inspectBranchMetadata(context.Background(), dir, true); err != nil || snapshot == nil {
+		t.Fatalf("identity-only: %+v %v", snapshot, err)
+	}
+	if _, err := inspectBranchMetadata(context.Background(), dir, false); err == nil || err.Error() != "injected ref failure" {
+		t.Fatalf("lost Git failure: %v", err)
+	}
+}
