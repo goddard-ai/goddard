@@ -8,26 +8,35 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
+
+func pngDataURL(payload []byte) string {
+	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(payload)
+}
 
 func TestStoreDataURLCompatibility(t *testing.T) {
 	store := NewBlobStore(t.TempDir())
-	makeURL := func(n int) string {
-		return "data:image/png;base64," + base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, n))
-	}
-	small, large := makeURL(8191), makeURL(8192)
-	for _, value := range []string{small, "https://example.invalid/a", "waku-blob:abc", "data:image/png,hello", large + "!", strings.Replace(large, ",", ",\n", 1)} {
+	small := pngDataURL(bytes.Repeat([]byte{7}, 8191))
+	large := pngDataURL(bytes.Repeat([]byte{7}, 8192))
+	for _, value := range []string{
+		small, pngDataURL([]byte("hello")), "https://example.com/a.png", "waku-blob:abc",
+		"data:image/png,hello", large + "!", strings.Replace(large, ",", ",\n", 1),
+	} {
 		if got := store.storeDataURL(value); got != value {
 			t.Fatal("changed inline or invalid URL")
 		}
 	}
-	ref := store.storeDataURL(large)
-	if !strings.HasPrefix(ref, "waku-blob:") {
-		t.Fatal("threshold payload remained inline")
-	}
-	data, err := store.Read(ref)
-	if err != nil || !bytes.Equal(data, bytes.Repeat([]byte{7}, 8192)) {
-		t.Fatalf("stored bytes: %v", err)
+	for _, size := range []int{8192, 64 * 1024} {
+		payload := bytes.Repeat([]byte{7}, size)
+		ref := store.storeDataURL(pngDataURL(payload))
+		if !strings.HasPrefix(ref, "waku-blob:") || !strings.HasSuffix(ref, ".png") {
+			t.Fatalf("expected PNG blob for %d bytes", size)
+		}
+		data, err := store.Read(ref)
+		if err != nil || !bytes.Equal(data, payload) {
+			t.Fatalf("stored bytes for size %d: %v", size, err)
+		}
 	}
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "blobs"), []byte("block"), 0o600); err != nil {
@@ -35,6 +44,63 @@ func TestStoreDataURLCompatibility(t *testing.T) {
 	}
 	if got := NewBlobStore(root).storeDataURL(large); got != large {
 		t.Fatal("storage failure did not preserve inline data")
+	}
+}
+
+func TestRepeatedDataURLSharesOneFile(t *testing.T) {
+	store := NewBlobStore(t.TempDir())
+	url := pngDataURL(bytes.Repeat([]byte{3}, 32*1024))
+	first := store.storeDataURL(url)
+	if store.storeDataURL(url) != first {
+		t.Fatal("same data URL produced different references")
+	}
+	path, err := store.PathFor(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil || len(entries) != 1 || entries[0].Name() != filepath.Base(path) {
+		t.Fatalf("expected just the referenced blob in its shard: %v %v", entries, err)
+	}
+}
+
+func TestBlobSweepOnlyRemovesUnreferencedBytesBeforeCutoff(t *testing.T) {
+	store := NewBlobStore(t.TempDir())
+	const size = 16 * 1024
+	dropped := store.storeDataURL(pngDataURL(bytes.Repeat([]byte{2}, size)))
+	path, err := store.PathFor(dropped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Use the filesystem's timestamp so equality is tested even on coarse clocks.
+	cutoff := info.ModTime()
+	if err := sweepBlobs(store.root, nil, cutoff); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := store.Read(dropped); err != nil || len(data) != size {
+		t.Fatalf("blob at cutoff must survive: %v", err)
+	}
+	kept := store.storeDataURL(pngDataURL(bytes.Repeat([]byte{1}, size)))
+	keptPath, err := store.PathFor(kept)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := cutoff.Add(-time.Hour)
+	if err := os.Chtimes(keptPath, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := sweepBlobs(store.root, map[string]struct{}{kept: {}}, cutoff.Add(time.Nanosecond)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("expected old unreferenced blob to be removed: %v", err)
+	}
+	if data, err := store.Read(kept); err != nil || !bytes.Equal(data, bytes.Repeat([]byte{1}, size)) {
+		t.Fatalf("referenced blob must survive: %v", err)
 	}
 }
 

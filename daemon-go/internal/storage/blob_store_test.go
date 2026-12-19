@@ -15,11 +15,22 @@ func TestBlobStoreConcurrentWritesAndLease(t *testing.T) {
 	const count = 12
 	refs := make(chan string, count)
 	errs := make(chan error, count)
-	var wg sync.WaitGroup
+	var ready, wg sync.WaitGroup
+	ready.Add(count)
+	start := make(chan struct{})
 	for i := 0; i < count; i++ {
 		wg.Add(1)
-		go func() { defer wg.Done(); ref, _, err := store.Store("image/png", payload); refs <- ref; errs <- err }()
+		go func() {
+			defer wg.Done()
+			ready.Done()
+			<-start
+			ref, _, err := store.Store("image/png", payload)
+			refs <- ref
+			errs <- err
+		}()
 	}
+	ready.Wait()
+	close(start)
 	wg.Wait()
 	close(refs)
 	close(errs)
@@ -67,7 +78,10 @@ func TestBlobStoreConcurrentWritesAndLease(t *testing.T) {
 
 func TestBlobStoreRejectsInvalidReferences(t *testing.T) {
 	store := NewBlobStore(t.TempDir())
-	for _, ref := range []string{"", "waku-blob:", "waku-blob:a", "waku-blob:../x", "waku-blob:aa/x", "other:abcdef", "waku-blob:😀abc"} {
+	for _, ref := range []string{
+		"", "waku-blob:", "waku-blob:a", "waku-blob:../x", "waku-blob:aa/x",
+		"waku-blob:../../etc/passwd", "data:image/png;base64,AAAA", "other:abcdef", "waku-blob:😀abc",
+	} {
 		if _, err := store.PathFor(ref); err == nil {
 			t.Fatalf("accepted %q", ref)
 		}
