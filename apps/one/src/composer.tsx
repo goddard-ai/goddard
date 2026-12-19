@@ -20,6 +20,7 @@ import { PromptDeliveryUncertainError } from './send-prompt'
 import { importPastedFiles } from './attachments'
 import { clipboardFilePaths, importClipboardFiles } from './clipboard.macos'
 import { prepareAnnotationSubmission, type AnnotationSubmission } from './annotation-submission'
+import { isIncognitoSubmission } from './command-submission'
 import { composerDraftTarget } from './composer-drafts'
 import { QueuedPromptSaveUncertainError } from './follow-up-store'
 
@@ -265,6 +266,10 @@ export function Composer({
       return
     const version = slot.version
     const text = slot.draft.text ?? ''
+    if (isIncognitoSubmission(text)) {
+      setSendError('Temporary chat is not available in this app yet. Your draft was kept.')
+      return
+    }
     if (
       consumeLandSubmission(text, store, draftTarget, version, () => {
         setSendError(null)

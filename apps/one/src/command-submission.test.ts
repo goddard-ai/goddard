@@ -4,9 +4,22 @@ import { prepareAnnotationSubmission } from './annotation-submission'
 import { newTask, prepareNewTask } from './new-task'
 import {
   commandPresentation,
+  isIncognitoSubmission,
   resolveAnnotatedCommand,
   resolveCommandSubmission,
 } from './command-submission'
+
+test('the reserved incognito command cannot be forwarded as an ordinary or annotated prompt', () => {
+  for (const text of ['/incognito', '  /incognito private text  ', '/incognito\nmessage']) {
+    expect(isIncognitoSubmission(text)).toBe(true)
+    expect(() => commandPresentation(text)).toThrow('Temporary chat is not available')
+    expect(() => commandPresentation(text, prepareAnnotationSubmission([], text))).toThrow(
+      'Temporary chat is not available',
+    )
+  }
+  for (const text of ['/incognito-extra', '/Incognito', 'please use /incognito'])
+    expect(isIncognitoSubmission(text)).toBe(false)
+})
 
 const command = (
   name: string,

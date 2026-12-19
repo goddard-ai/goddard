@@ -46,7 +46,14 @@ export function resolveCommandSubmission(
   return !consumed && args ? `${expanded}\n\n${args}` : expanded
 }
 
+/** Reserved by the desktop; do not send it as ordinary provider text. */
+export function isIncognitoSubmission(text: string) {
+  return /^\/incognito(?:\s|$)/u.test(text.trim())
+}
+
 export function commandPresentation(text: string, annotations?: AnnotationSubmission) {
+  if (isIncognitoSubmission(text))
+    throw new Error('Temporary chat is not available in this app yet. Your draft was kept.')
   if (annotations) return annotations
   const typed = text.trim()
   return typed.startsWith('/') || typed.includes('[skill ')

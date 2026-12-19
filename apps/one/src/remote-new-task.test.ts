@@ -31,6 +31,36 @@ test('opening a project draft does not attach, save or send and host replacement
     selection.dispose()
   }
 })
+
+test('a reserved incognito command cannot start a regular remote task', async () => {
+  const calls: string[] = []
+  const client = {
+    connected: true,
+    request: async ({ type }: { type: string }) => {
+      calls.push(type)
+      if (type === 'loadTaskState')
+        return { type: 'taskState', projects: [{ id: 'p', path: '/repo' }], sessions: [] }
+      throw new Error('unexpected request')
+    },
+  } as unknown as WakuClient
+  let claimed = false
+  await expect(
+    startRemoteTask(
+      client,
+      () => true,
+      newTask('p'),
+      '/repo',
+      '/incognito secret',
+      [],
+      undefined,
+      () => {
+        claimed = true
+      },
+    ),
+  ).rejects.toThrow('Temporary chat is not available')
+  expect(claimed).toBe(false)
+  expect(calls).toEqual(['loadTaskState'])
+})
 function fixture(switchAt = '', loseAck = false, worktree = false) {
   const calls: string[] = []
   let saved: AgentSession | undefined
