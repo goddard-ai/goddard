@@ -16,6 +16,8 @@ export function TerminalView({
   owner,
   cwd,
   active,
+  docked,
+  running,
   focusRequest,
   onTitle,
   onShellEvent,
@@ -23,6 +25,7 @@ export function TerminalView({
   onError,
   onShortcut,
   onFocusChange,
+  onEscape,
   onDisposed,
 }: {
   client: WakuClient
@@ -30,6 +33,8 @@ export function TerminalView({
   owner?: string
   cwd: string
   active: boolean
+  docked: boolean
+  running: boolean
   focusRequest: number
   onTitle: (title: string) => void
   onShellEvent: (event: Exclude<TerminalTitleEvent, { type: 'title' }>) => void
@@ -37,9 +42,11 @@ export function TerminalView({
   onError: (message: string) => void
   onShortcut: (shortcut: 'close' | 'cycle' | 'focus') => void
   onFocusChange: (focused: boolean) => void
+  onEscape: (action: 'arm' | 'clear' | 'hide') => void
   onDisposed: (closed: boolean) => void
 }) {
   const [view, setView] = useState<WKWebView | null>(null)
+  const [rendererReady, setRendererReady] = useState(false)
   const started = useRef(false)
   const latestClient = useRef(client)
   latestClient.current = client
@@ -50,6 +57,7 @@ export function TerminalView({
     onError,
     onShortcut,
     onFocusChange,
+    onEscape,
     onDisposed,
   })
   callbacks.current = {
@@ -59,8 +67,16 @@ export function TerminalView({
     onError,
     onShortcut,
     onFocusChange,
+    onEscape,
     onDisposed,
   }
+
+  useEffect(() => {
+    if (!view || !rendererReady) return
+    void view
+      .evaluateJavaScript(`window.terminalConfigureEscape?.(${docked && active}, ${running})`)
+      .catch(() => {})
+  }, [view, rendererReady, docked, active, running])
 
   useEffect(() => {
     if (!view || !active) return
@@ -81,6 +97,7 @@ export function TerminalView({
 
   useEffect(() => {
     setView(null)
+    setRendererReady(false)
     let disposed = false
     let controller: Awaited<WKWebViewConfiguration['userContentController']> | undefined
     let bridge: TerminalBridge | undefined
@@ -113,11 +130,13 @@ export function TerminalView({
           error: (message) => callbacks.current.onError(message),
           shortcut: (shortcut) => callbacks.current.onShortcut(shortcut),
           focus: (focused) => callbacks.current.onFocusChange(focused),
+          escape: (action) => callbacks.current.onEscape(action),
           reset: async () => {
             await webview.evaluateJavaScript('window.terminalReset?.()')
           },
           started: () => {
             started.current = true
+            setRendererReady(true)
           },
         },
         started.current,

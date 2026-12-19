@@ -455,6 +455,7 @@ export default function Home() {
   const [terminalToClose, setTerminalToClose] = useState<string | null>(null)
   const [terminalPanelVisible, setTerminalPanelVisible] = useState(false)
   const [focusedTerminalId, setFocusedTerminalId] = useState<string | null>(null)
+  const [terminalEscapeArmedId, setTerminalEscapeArmedId] = useState<string | null>(null)
   const [terminalFocusRequest, setTerminalFocusRequest] = useState(0)
   const [terminalByTask, setTerminalByTask] = useState<Record<string, string>>({})
   const terminalHomeGeneration = useRef(0)
@@ -3105,7 +3106,10 @@ export default function Home() {
               imageViewerOpen ||
               projectPickerOpen ||
               commandPaletteOpen ||
-              transcriptFindOpen,
+              transcriptFindOpen ||
+              terminals.some(
+                (terminal) => terminal.id === focusedTerminalId && terminalIsVisible(terminal),
+              ),
             )}
             key={selectedTask.id}
             task={selectedTask}
@@ -3273,20 +3277,27 @@ export default function Home() {
                   <button
                     type="button"
                     aria-label="Close terminal"
+                    className={
+                      terminalEscapeArmedId === terminal.id ? styles.terminalEscapeArmed : undefined
+                    }
                     onClick={() => requestCloseTerminal(terminal.id)}
                   >
-                    <svg
-                      width="14"
-                      height="14"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      aria-hidden="true"
-                    >
-                      <path d="m6 6 12 12M18 6 6 18" />
-                    </svg>
+                    {terminalEscapeArmedId === terminal.id ? (
+                      'Esc'
+                    ) : (
+                      <svg
+                        width="14"
+                        height="14"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        aria-hidden="true"
+                      >
+                        <path d="m6 6 12 12M18 6 6 18" />
+                      </svg>
+                    )}
                   </button>
                 </div>
               ) : (
@@ -3312,12 +3323,35 @@ export default function Home() {
               owner={terminal.owner}
               cwd={terminal.cwd}
               active={terminalIsVisible(terminal)}
+              docked={Boolean(
+                !selectedTerminalId &&
+                terminal.owner &&
+                !terminal.detached &&
+                terminalIsVisible(terminal),
+              )}
+              running={terminal.shell.running}
               focusRequest={terminalFocusRequest}
               onFocusChange={(focused) =>
                 setFocusedTerminalId((current) =>
                   focused ? terminal.id : current === terminal.id ? null : current,
                 )
               }
+              onEscape={(action) => {
+                if (action === 'clear') {
+                  setTerminalEscapeArmedId((current) => (current === terminal.id ? null : current))
+                  return
+                }
+                if (selectedTerminalId || !terminal.owner || !terminalIsVisible(terminal)) return
+                if (action === 'arm') setTerminalEscapeArmedId(terminal.id)
+                else {
+                  setTerminalEscapeArmedId(null)
+                  setTerminalPanelVisible(false)
+                  setComposerFocus((current) => ({
+                    taskId: terminal.owner!,
+                    sequence: (current?.sequence ?? 0) + 1,
+                  }))
+                }
+              }}
               onDisposed={(closed) => {
                 if (!terminalCloseIntents.current.delete(terminal.id)) return
                 if (closed) terminalCloseQueue.confirm(terminal.id)

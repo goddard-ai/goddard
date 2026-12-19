@@ -2,6 +2,7 @@ import { WTerm } from '@wterm/dom'
 import { GhosttyCore } from '@wterm/ghostty'
 import '@wterm/dom/css'
 import { shellControlKey } from './control-keys'
+import { createTerminalEscape } from './escape'
 import {
   activeTerminalPalette,
   terminalPaletteSequence,
@@ -14,6 +15,7 @@ declare global {
     webkit: { messageHandlers: { terminal: { postMessage(value: unknown): void } } }
     terminalWrite?: (base64: string) => void
     terminalFocus?: () => void
+    terminalConfigureEscape?: (docked: boolean, running: boolean) => void
     terminalReset?: () => void
     terminalWasm: string
     terminalFont?: { family: string | null; size: number }
@@ -23,12 +25,49 @@ declare global {
 }
 
 const send = (value: unknown) => window.webkit.messageHandlers.terminal.postMessage(value)
+const escape = createTerminalEscape()
+let escapeTimer: ReturnType<typeof setTimeout> | undefined
+window.terminalConfigureEscape = (docked, running) => {
+  escape.configure(docked, running)
+  if (!docked || !running) {
+    if (escapeTimer !== undefined) clearTimeout(escapeTimer)
+    escapeTimer = undefined
+    send({ type: 'escape', action: 'clear' })
+  }
+}
 const container = document.querySelector<HTMLElement>('#terminal')!
 document.addEventListener('focusin', () => send({ type: 'focus', focused: true }))
 document.addEventListener('focusout', () => send({ type: 'focus', focused: false }))
 document.addEventListener(
   'keydown',
   (event) => {
+    if (
+      event.key === 'Escape' &&
+      !event.repeat &&
+      !event.isComposing &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      !event.shiftKey
+    ) {
+      const action = escape.press(Date.now())
+      if (action === 'hide') {
+        if (escapeTimer !== undefined) clearTimeout(escapeTimer)
+        escapeTimer = undefined
+        event.preventDefault()
+        event.stopImmediatePropagation()
+        send({ type: 'escape', action: 'hide' })
+        return
+      }
+      if (action === 'arm') {
+        send({ type: 'escape', action: 'arm' })
+        if (escapeTimer !== undefined) clearTimeout(escapeTimer)
+        escapeTimer = setTimeout(() => {
+          if (escape.expire(Date.now())) send({ type: 'escape', action: 'clear' })
+          escapeTimer = undefined
+        }, 3000)
+      }
+    }
     const control = shellControlKey(event)
     if (control) {
       event.preventDefault()

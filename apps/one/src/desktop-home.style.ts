@@ -20,6 +20,13 @@ export default {
     overflowX: 'auto',
     width: '100%',
   }),
+  terminalEscapeArmed: css({
+    background: 'var(--text)',
+    color: 'var(--raised)',
+    borderRadius: '8px',
+    fontSize: '12px',
+    fontWeight: '600',
+  }),
   terminalGroupHeader: css({ display: 'flex', alignItems: 'center' }),
   terminalRow: css({ display: 'flex', alignItems: 'center', gap: '6px' }),
   terminalRowTitle: css({ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }),

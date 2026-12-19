@@ -73,6 +73,7 @@ test('terminal shortcut messages are restricted and ignored after close', async 
   const client = {} as WakuClient
   const shortcuts: string[] = []
   const focus: boolean[] = []
+  const escapes: string[] = []
   const bridge = new TerminalBridge(client, 'terminal', undefined, '/work', {
     write: async () => {},
     title() {},
@@ -80,6 +81,7 @@ test('terminal shortcut messages are restricted and ignored after close', async 
     error() {},
     shortcut: (shortcut) => shortcuts.push(shortcut),
     focus: (focused) => focus.push(focused),
+    escape: (action) => escapes.push(action),
   })
   bridge.receive({ type: 'shortcut', shortcut: 'close' })
   bridge.receive({ type: 'shortcut', shortcut: 'cycle' })
@@ -87,11 +89,16 @@ test('terminal shortcut messages are restricted and ignored after close', async 
   bridge.receive({ type: 'shortcut', shortcut: 'other' })
   bridge.receive({ type: 'focus', focused: true })
   bridge.receive({ type: 'focus', focused: 'yes' })
+  bridge.receive({ type: 'escape', action: 'arm' })
+  bridge.receive({ type: 'escape', action: 'hide' })
+  bridge.receive({ type: 'escape', action: 'other' })
   await bridge.close()
   bridge.receive({ type: 'shortcut', shortcut: 'close' })
   bridge.receive({ type: 'focus', focused: false })
+  bridge.receive({ type: 'escape', action: 'clear' })
   expect(shortcuts).toEqual(['close', 'cycle', 'focus'])
   expect(focus).toEqual([true])
+  expect(escapes).toEqual(['arm', 'hide'])
 })
 
 test('terminal output reports titles while forwarding the original bytes', async () => {
