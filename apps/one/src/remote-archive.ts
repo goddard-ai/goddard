@@ -105,7 +105,8 @@ export function createRemoteArchives(
               beforeRemoval: journal.consume,
             })
           } catch {
-            if (current() && client.connected) journal.forget(id)
+            // Removal consumes the journal before dispatch. If it is still
+            // pending, failure happened earlier and a later retry is safe.
             if (!disposed && remotes.identityFor(hostId) === identity)
               reports.get(identity)?.(
                 'Could not confirm remote workspace cleanup. Check the host before retrying.',

@@ -295,3 +295,25 @@ test('saved terminals on another remote host do not hold this host worktree', as
     await f.stop()
   }
 })
+
+test('a temporary saved-layout read failure leaves archive cleanup retryable', async () => {
+  const f = await fixture()
+  const descriptor = Object.getOwnPropertyDescriptor(localStorage, 'length')!
+  try {
+    await f.archive()
+    Object.defineProperty(localStorage, 'length', {
+      configurable: true,
+      get() {
+        throw Error('unavailable')
+      },
+    })
+    await f.catalogs.archives.drain()
+    expect(f.calls).not.toContain('removeWorktree')
+    Object.defineProperty(localStorage, 'length', descriptor)
+    await f.catalogs.archives.drain()
+    expect(f.calls.filter((op) => op === 'removeWorktree')).toHaveLength(1)
+  } finally {
+    Object.defineProperty(localStorage, 'length', descriptor)
+    await f.stop()
+  }
+})
