@@ -37,6 +37,10 @@ func TestConvertTranscriptIsAtomicAndConcurrent(t *testing.T) {
 	if _, err = conn.ExecContext(ctx, "COMMIT"); err != nil {
 		t.Fatal(err)
 	}
+	req := TranscriptWindowRequest{SessionID: columns.ID, Target: TranscriptWindowTarget{Kind: "latest"}}
+	if page, err := ReadTranscriptWindow(ctx, conn, req); err != nil || page != nil {
+		t.Fatalf("unindexed session should require conversion: %v", err)
+	}
 	if _, err = conn.ExecContext(ctx, `CREATE TRIGGER fail_convert BEFORE INSERT ON transcript_heads BEGIN SELECT RAISE(ABORT,'index failure'); END`); err != nil {
 		t.Fatal(err)
 	}
@@ -74,6 +78,15 @@ func TestConvertTranscriptIsAtomicAndConcurrent(t *testing.T) {
 	var revision, entries int
 	if err := db.QueryRowContext(ctx, `SELECT revision,entry_count FROM transcript_heads WHERE session_id=?`, columns.ID).Scan(&revision, &entries); err != nil || revision != 1 || entries != 1 {
 		t.Fatalf("conversion head %d/%d: %v", revision, entries, err)
+	}
+	reader, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	page, err := ReadTranscriptWindow(ctx, reader, req)
+	if err != nil || page == nil || len(page.Entries) != 1 || page.Entries[0].Data.Message["content"] != "hello" {
+		t.Fatalf("converted window lost the legacy message: %v", err)
 	}
 }
 
