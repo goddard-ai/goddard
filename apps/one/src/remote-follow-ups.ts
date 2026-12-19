@@ -92,7 +92,9 @@ export function createRemoteFollowUps(
         probing = client
         void recover(client, catalog.sessions as readonly AgentSession[])
       }
-      const tasks = catalog.sessions.filter((task) => tracked.has(task.id)) as AgentSession[]
+      const tasks = catalog.sessions.filter(
+        (task) => tracked.has(task.id) || !!task.thread_goal?.managedId,
+      ) as AgentSession[]
       checkpoints.observe(tasks)
       queue.scan(tasks)
     }

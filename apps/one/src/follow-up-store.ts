@@ -1,3 +1,4 @@
+import { settleManagedGoal } from './managed-goal'
 import type { AnnotationSubmission } from './annotation-submission'
 import {
   promptConfigurationForSession,
@@ -57,6 +58,7 @@ export function createFollowUpStore(
   const running = new Map<string, number>()
   const pending = new Set<string>()
   const signatures = new Map<string, string>()
+  const activeTurns = new Set<string>()
   const paused = new Set<string>()
   const steeringTasks = new Map<string, string>()
   const steeringRequests = new Set<string>()
@@ -84,6 +86,7 @@ export function createFollowUpStore(
     client = next
     generation++
     signatures.clear()
+    activeTurns.clear()
     paused.clear()
     running.clear()
     pending.clear()
@@ -99,6 +102,8 @@ export function createFollowUpStore(
   function scan(tasks: readonly AgentSession[]) {
     for (const task of tasks) {
       if (task.archived_at || task.incognito || task.boss_managed) continue
+      if (['connecting', 'working', 'waiting', 'background'].includes(task.status))
+        activeTurns.add(task.id)
       const signature = `${task.status}:${task.updated_at}`
       if (signatures.get(task.id) === signature) continue
       signatures.set(task.id, signature)
@@ -179,6 +184,28 @@ export function createFollowUpStore(
       }
       const turn = task.turns.at(-1)
       const busy = ['connecting', 'working', 'waiting', 'background'].includes(task.status)
+      // Only settle a turn this connection saw running. Opening history must never launch work.
+      if (busy) activeTurns.add(taskId)
+      else if (activeTurns.delete(taskId) && task.thread_goal?.managedId && !queue.length) {
+        const valid = () =>
+          request === generation && client === current && current.connected
+        void settleManagedGoal(
+          current,
+          task,
+          valid,
+          () => beforeDispatch(taskId),
+          () => observe(task),
+        ).then(
+          (changed) => {
+            if (changed && valid()) onChange()
+          },
+          (cause) => {
+            if (valid())
+              state$.errors[taskId] =
+                cause instanceof Error ? cause.message : 'Could not update the goal.'
+          },
+        )
+      }
       for (const [id, entry] of deferred) {
         if (entry.taskId !== taskId) continue
         if (!busy || task.archived_at || !queue.some((item) => item.id === id)) {
