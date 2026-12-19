@@ -3,9 +3,10 @@ import {
   selectedPassage,
   pinPassage,
   appendPassageToDraft,
+  selectedFilePassage,
   type TranscriptSelection,
 } from './transcript-annotation'
-import { annotationQuote } from './annotation-submission'
+import { annotationQuote, prepareAnnotationSubmission } from './annotation-submission'
 import { createComposerDraftStore } from './composer-draft-store'
 import type { WakuClient } from '@waku/client'
 
@@ -36,6 +37,27 @@ test('pins only one assistant row and retains the exact selected UTF-8 bytes acr
       ),
     ).toBeNull()
   }
+})
+
+test('file selections retain UTF-8 offsets, lines and prompt provenance', () => {
+  const passage = selectedFilePassage('src/example.ts', 'α\n😀x\nend', 2, 6)!
+  expect(passage.text).toBe('😀x\n')
+  expect(passage.file).toEqual({
+    path: 'src/example.ts',
+    start: 3,
+    end: 9,
+    start_line: 2,
+    end_line: 3,
+  })
+  const annotation = pinPassage([], passage, 'check this')
+  expect(annotation.spans[0]?.row).toBe('file:src/example.ts')
+  expect(annotationQuote(annotation)).toBe('😀x\n')
+  expect(prepareAnnotationSubmission([annotation], 'Please check').providerPrefix).toContain(
+    '@src/example.ts\n> [Selected lines 2-3]',
+  )
+  expect(selectedFilePassage('x', '😀', 1, 2)).toBeNull()
+  expect(selectedFilePassage('x', 'abc', 0, 4)).toBeNull()
+  expect(selectedFilePassage('x', 'abc', 1, 1)).toBeNull()
 })
 
 test('adding a passage preserves the draft and keeps private annotations in memory', async () => {

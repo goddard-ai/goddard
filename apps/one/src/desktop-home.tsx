@@ -79,7 +79,7 @@ import { FinderProjectSwitcher, type FinderProject } from './finder-project-swit
 import type { DaemonOwner } from './daemon-routing'
 import { TranscriptFind } from './transcript-find'
 import { AnnotationOffer } from './annotation-offer'
-import { appendPassageToDraft } from './transcript-annotation'
+import { appendPassageToDraft, type AnnotationPassage } from './transcript-annotation'
 import { GitPanel } from './git-panel'
 import { GitFilePreview } from './git-file-preview'
 import gitPanelStyles from './git-panel.style'
@@ -1813,6 +1813,15 @@ function DesktopWorkspace() {
     desktopPreferences.taskReadDelaySeconds,
   ])
   selectedTaskRef.current = selectedTask
+  function annotateLocalFile(passage: AnnotationPassage, comment: string) {
+    const current = selectedTaskRef.current
+    if (
+      !selectedTask || !connectedClient || connectedClientRef.current !== connectedClient ||
+      current?.id !== selectedTask.id || !!current.incognito !== !!selectedTask.incognito
+    )
+      throw new Error('The task changed. Select the passage again.')
+    void appendPassageToDraft(drafts$, current, passage, comment).catch(() => {})
+  }
   useEffect(() => {
     const task = selectedTaskRef.current
     if (!connectedClient || !task || phase !== 'connected' || draftTask?.id === task.id) {
@@ -4608,6 +4617,7 @@ function DesktopWorkspace() {
           treeScope={primaryTreeScope}
           treeOwner={daemonIdentity}
           task={selectedTask}
+          onAnnotateFile={annotateLocalFile}
           openFile={
             fileToOpen?.plannedBase === undefined &&
             fileToOpen?.taskId === selectedTask.id &&

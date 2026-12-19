@@ -2,6 +2,7 @@ import type { AgentSession } from '@waku/client'
 import { useSnapshot } from 'onyxia/valtio'
 import { GitPanel } from './git-panel'
 import { remoteDraftStore } from './remote-composer'
+import { appendPassageToDraft } from './transcript-annotation'
 import { remoteCheckoutCurrent, remoteGitPanelKey, remoteGitTarget } from './remote-git'
 import type { RemoteWorkspace } from './remote-workspace'
 import { useRemoteTreeScope } from './workspace-tree-persistence'
@@ -106,6 +107,12 @@ export function RemoteGitPanel({
       client={client}
       checkoutCurrent={current}
       task={task}
+      onAnnotateFile={(passage, comment) => {
+        if (!current()) throw new Error('The task changed. Select the passage again.')
+        void appendPassageToDraft(remoteDraftStore(git.identity), task, passage, comment).catch(
+          () => {},
+        )
+      }}
       onWorkspaceChanged={() => {
         if (!current()) return
         void workspace.catalogs.selection.transcript.retry(client)

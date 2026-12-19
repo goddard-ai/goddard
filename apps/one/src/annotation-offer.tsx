@@ -1,11 +1,15 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { createButton } from 'onyxia/pandacss'
 import { TextArea } from 'one/ui'
-import { selectedPassage, type TranscriptSelection } from './transcript-annotation'
+import {
+  selectedPassage,
+  type AnnotationPassage,
+  type TranscriptSelection,
+} from './transcript-annotation'
 import styles from './annotation-offer.style'
 
 const Offer = createButton(() => styles.offer)
-type Passage = NonNullable<ReturnType<typeof selectedPassage>>
+type Passage = AnnotationPassage
 type Anchor = { passage: Passage; left: number; top: number }
 function selection() {
   return (
@@ -18,10 +22,14 @@ export function AnnotationOffer({
   owner,
   commit,
   focus,
+  read,
+  clear,
 }: {
   owner: RefObject<HTMLDivElement | null>
   commit: (passage: Passage, comment: string) => void
   focus: () => void
+  read?: (event: Event) => Passage | null
+  clear?: () => void
 }) {
   const [offer, setOffer] = useState<Anchor | null>(null)
   const [editor, setEditor] = useState<Anchor | null>(null)
@@ -31,14 +39,15 @@ export function AnnotationOffer({
     setComment('')
     setEditor(anchor)
     setOffer(null)
-    selection()?.removeAllRanges()
+    if (clear) clear()
+    else selection()?.removeAllRanges()
   }
   useEffect(() => {
     if (editor) return
     function update(event: Event) {
       const root = owner.current
       if (!root) return
-      const passage = selectedPassage(selection(), root)
+      const passage = read ? read(event) : selectedPassage(selection(), root)
       if (!passage) return setOffer(null)
       const bounds = root.getBoundingClientRect()
       const pointer = event as PointerEvent
@@ -72,7 +81,7 @@ export function AnnotationOffer({
       document.removeEventListener('keydown', key, true)
       document.removeEventListener('scroll', hide, true)
     }
-  }, [editor, owner])
+  }, [editor, owner, read, clear])
   useEffect(() => {
     if (!editor) return
     const outside = (event: Event) => {

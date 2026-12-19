@@ -22,6 +22,7 @@ import {
 } from './git-commit-journal'
 import { discardGitFile, prepareDiscard, type GitDiscardTarget } from './git-discard'
 import { GitFilePreview } from './git-file-preview'
+import type { AnnotationPassage } from './transcript-annotation'
 import { GitFileHover } from './git-file-hover'
 import { gitRevealPath } from './git-reveal'
 import { revealWorkspacePath } from './workspace-tree-actions.macos'
@@ -50,6 +51,7 @@ type GitPanelProps = {
   onFileOpenConsumed?: () => void
   onWorkspaceChanged: () => void
   onResolveConflict: (prompt: string) => Promise<void>
+  onAnnotateFile?: (passage: AnnotationPassage, comment: string) => void
   onClose: () => void
 }
 
@@ -102,6 +104,7 @@ function ReadyGitPanel({
   onFileOpenConsumed,
   onWorkspaceChanged,
   onResolveConflict,
+  onAnnotateFile,
   onClose,
 }: GitPanelProps & { checkout: string }) {
   const { view, dispatch } = useCommitOverview()
@@ -695,6 +698,12 @@ function ReadyGitPanel({
           taskId={task.id}
           workspaceRevision={revision}
           target={fileTarget}
+          onAnnotate={onAnnotateFile
+            ? (passage, comment) => {
+                if (!activeCheckout()) throw new Error('The checkout changed. Select the passage again.')
+                onAnnotateFile(passage, comment)
+              }
+            : undefined}
           onOpen={setFileTarget}
           onClose={() => {
             setFileTarget(null)

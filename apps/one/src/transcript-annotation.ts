@@ -1,7 +1,16 @@
-import type { AgentSession, ComposerDraftAnnotation } from '@waku/client'
+import type {
+  AgentSession,
+  ComposerDraftAnnotation,
+  ComposerDraftFileAnnotation,
+} from '@waku/client'
 import type { createComposerDraftStore } from './composer-draft-store'
 
 type Endpoint = Element & { parentElement: Element | null }
+export type AnnotationPassage = {
+  messageId: string
+  text: string
+  file?: ComposerDraftFileAnnotation
+}
 export type TranscriptSelection = {
   anchorNode: Endpoint | null
   focusNode: Endpoint | null
@@ -29,7 +38,7 @@ export function selectedPassage(selection: TranscriptSelection | null, owner: HT
 
 export function pinPassage(
   existing: readonly ComposerDraftAnnotation[],
-  passage: { messageId: string; text: string },
+  passage: AnnotationPassage,
   comment: string,
 ): ComposerDraftAnnotation {
   const id = existing.reduce((next, item) => Math.max(next, item.id + 1), 1)
@@ -38,9 +47,10 @@ export function pinPassage(
     id,
     message_id: passage.messageId,
     comment,
+    ...(passage.file ? { file: passage.file } : {}),
     spans: [
       {
-        row: 'message-' + passage.messageId,
+        row: passage.file ? 'file:' + passage.file.path : 'message-' + passage.messageId,
         index: 0,
         start: 0,
         end: new TextEncoder().encode(passage.text).length,
@@ -51,11 +61,53 @@ export function pinPassage(
   }
 }
 
+/** Convert a native text field's UTF-16 selection to the desktop's UTF-8 file range. */
+export function selectedFilePassage(
+  path: string,
+  text: string,
+  start: number,
+  end: number,
+): AnnotationPassage | null {
+  const splitsSurrogate = (at: number) =>
+    at > 0 &&
+    at < text.length &&
+    text.charCodeAt(at - 1) >= 0xd800 &&
+    text.charCodeAt(at - 1) <= 0xdbff &&
+    text.charCodeAt(at) >= 0xdc00 &&
+    text.charCodeAt(at) <= 0xdfff
+  if (
+    !path ||
+    !Number.isSafeInteger(start) ||
+    !Number.isSafeInteger(end) ||
+    start < 0 ||
+    end <= start ||
+    end > text.length ||
+    splitsSurrogate(start) ||
+    splitsSurrogate(end)
+  )
+    return null
+  const selected = text.slice(start, end)
+  const encoder = new TextEncoder()
+  const byteStart = encoder.encode(text.slice(0, start)).length
+  const startLine = 1 + (text.slice(0, start).match(/\n/g)?.length ?? 0)
+  return {
+    messageId: '00000000-0000-0000-0000-000000000000',
+    text: selected,
+    file: {
+      path,
+      start: byteStart,
+      end: byteStart + encoder.encode(selected).length,
+      start_line: startLine,
+      end_line: startLine + (selected.match(/\n/g)?.length ?? 0),
+    },
+  }
+}
+
 /** Add the selected quote to the owning task's existing draft. */
 export function appendPassageToDraft(
   store: ReturnType<typeof createComposerDraftStore>,
   task: Pick<AgentSession, 'id' | 'incognito'>,
-  passage: { messageId: string; text: string },
+  passage: AnnotationPassage,
   comment: string,
 ) {
   const existing = (store.drafts[task.id]?.draft.annotations ?? []).map((item) => ({

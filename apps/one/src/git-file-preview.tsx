@@ -9,6 +9,8 @@ import { WorkspaceTree } from './workspace-tree'
 import { fileTreeParents } from './workspace-tree-data'
 import { workspaceTreeState } from './workspace-tree-state'
 import { useWorkspaceTreePersistence } from './workspace-tree-persistence'
+import { AnnotationOffer } from './annotation-offer'
+import { selectedFilePassage, type AnnotationPassage } from './transcript-annotation'
 import styles from './git-file-preview.style'
 
 const editors = new Map<string, ReturnType<typeof createGitFileEditor>>()
@@ -25,6 +27,7 @@ export function GitFilePreview({
   target,
   onOpen,
   onClose,
+  onAnnotate,
 }: {
   client: WakuClient
   cwd: string
@@ -37,6 +40,7 @@ export function GitFilePreview({
   target: GitFileTarget
   onOpen: (target: GitFileTarget) => void
   onClose: () => void
+  onAnnotate?: (passage: AnnotationPassage, comment: string) => void
 }) {
   const key = JSON.stringify([daemon, cwd, target.path, target.source, target.root ?? null])
   const editor = useMemo(() => {
@@ -84,6 +88,7 @@ export function GitFilePreview({
   }, [tree, cwd, repository, target.path, target.root])
   const input = useRef<HTMLTextAreaElement | null>(null)
   const body = useRef<HTMLDivElement | null>(null)
+  const [annotationError, setAnnotationError] = useState<string | null>(null)
   const [panelWidth, setPanelWidth] = useState(0)
   useEffect(() => {
     const element = body.current
@@ -186,6 +191,55 @@ export function GitFilePreview({
               )}
             </div>
           )}
+          {onAnnotate &&
+            target.source === 'worktree' &&
+            state.root === cwd &&
+            state.base !== null && (
+              <AnnotationOffer
+                key={JSON.stringify([daemon, cwd, taskId, target.path, privateTask])}
+                owner={body}
+                read={(event) => {
+                  const field = input.current
+                  if (
+                    !field ||
+                    document.activeElement !== field ||
+                    (event.type === 'pointerup' &&
+                      event.target !== field &&
+                      !field.contains(event.target as Node))
+                  )
+                    return null
+                  const text = editor.getSnapshot().text
+                  if (
+                    field.value !== text ||
+                    field.selectionStart == null ||
+                    field.selectionEnd == null
+                  )
+                    return null
+                  return selectedFilePassage(
+                    target.path,
+                    text,
+                    field.selectionStart,
+                    field.selectionEnd,
+                  )
+                }}
+                clear={() => {
+                  const field = input.current
+                  if (field) field.setSelectionRange(field.selectionEnd, field.selectionEnd)
+                }}
+                focus={() => input.current?.focus()}
+                commit={(passage, comment) => {
+                  try {
+                    onAnnotate(passage, comment)
+                    setAnnotationError(null)
+                  } catch (cause) {
+                    setAnnotationError(
+                      cause instanceof Error ? cause.message : 'Could not add annotation.',
+                    )
+                  }
+                }}
+              />
+            )}
+          {annotationError && <p role="alert">{annotationError}</p>}
           {state.loading ? (
             <p role="status">Loading file…</p>
           ) : state.base === null ? (
