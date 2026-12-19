@@ -2,6 +2,23 @@ use super::*;
 
 use crate::ui::ActivationExt;
 
+fn time_sidebar_peek_paint(entered: Instant, render_started: Instant, cx: &App) {
+    let painted = Instant::now();
+    if !cfg!(debug_assertions) && painted - entered < Duration::from_millis(50) {
+        return;
+    }
+    let at = std::time::SystemTime::now();
+    cx.background_executor()
+        .spawn(async move {
+            crate::diagnostics::record_sidebar_peek_frame(
+                at,
+                render_started - entered,
+                painted - render_started,
+            );
+        })
+        .detach();
+}
+
 fn should_render_empty_state(session: Option<&AgentSession>) -> bool {
     // Turns count as content even before any message exists: a
     // provider-initiated turn (Codex goal continuation) reasons for a while
@@ -363,9 +380,11 @@ impl Waku {
         {
             return;
         }
-        self.sidebar_peek = SidebarPeek::Shown {
-            entered: Instant::now(),
-        };
+        let entered = Instant::now();
+        if matches!(self.sidebar_peek, SidebarPeek::Hidden) {
+            self.sidebar_peek_first_frame = Some(entered);
+        }
+        self.sidebar_peek = SidebarPeek::Shown { entered };
         self.sidebar_peek_action_hold = false;
         cx.notify();
     }
@@ -645,6 +664,10 @@ impl Waku {
 
 impl Render for Waku {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let sidebar_peek_first_frame = self
+            .sidebar_peek_first_frame
+            .take()
+            .map(|entered| (entered, Instant::now()));
         // Panel geometry first: the browser sync right below reads whether a
         // panel is mid-slide, and settling here rather than at the point of
         // use keeps the pane islands and the transcript on one set of widths.
@@ -1331,6 +1354,21 @@ impl Render for Waku {
                             self.sidebar_pane
                                 .clone()
                                 .cached(StyleRefinement::default().size_full()),
+                        )
+                        .when_some(
+                            sidebar_peek_first_frame,
+                            |overlay, (entered, render_started)| {
+                                overlay.child(
+                                    canvas(
+                                        |_, _, _| (),
+                                        move |_, _, _, cx| {
+                                            time_sidebar_peek_paint(entered, render_started, cx);
+                                        },
+                                    )
+                                    .absolute()
+                                    .inset_0(),
+                                )
+                            },
                         )
                         // The hover surface is a probe painted last: a
                         // topmost Normal hitbox spanning the panel stays

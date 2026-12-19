@@ -1,0 +1,1 @@
+- Keep the desktop responsive during task updates by writing routine window and sidebar state in the background.

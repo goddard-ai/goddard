@@ -216,7 +216,7 @@ fn offline_remote_submissions_survive_local_checkpoint_and_restart() {
 #[test]
 fn offline_remote_checkpoint_rejects_write_failure_and_excludes_incognito() {
     let local = DaemonFixture::new();
-    let mut fixture = StoreFixture::new(&local);
+    let fixture = StoreFixture::new(&local);
     let mut state = PersistedState::empty();
     let mut session = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
     session.incognito = true;
@@ -238,10 +238,18 @@ fn offline_remote_checkpoint_rejects_write_failure_and_excludes_incognito() {
     let bytes = fs::read_to_string(&fixture.store.app_state_path).unwrap();
     assert!(!bytes.contains("private fixture text"));
     // An unwritable destination must report failure, never claim durability.
-    fixture.store.app_state_path = fixture.root.join("blocked");
+    fs::remove_file(&fixture.store.app_state_path).unwrap();
     fs::create_dir(&fixture.store.app_state_path).unwrap();
     state.selected_project = Some(Uuid::new_v4());
     assert!(fixture.store.save_app_state(&state).is_err());
+    fs::remove_dir(&fixture.store.app_state_path).unwrap();
+    fixture.store.save_app_state(&state).unwrap();
+    assert_eq!(
+        read_app_state_file(&fixture.store.app_state_path)
+            .unwrap()
+            .selected_project,
+        state.selected_project
+    );
     assert!(local.requests.is_empty());
 }
 

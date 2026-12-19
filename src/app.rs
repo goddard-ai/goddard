@@ -3764,6 +3764,8 @@ pub struct Waku {
     right_panel_content_width: f32,
     /// The closed sidebar's hover-peek overlay — see [`SidebarPeek`].
     sidebar_peek: SidebarPeek,
+    /// Edge entry awaiting the overlay's first paint.
+    sidebar_peek_first_frame: Option<Instant>,
     /// A hover exit the peek overlay deferred because a menu card — or the
     /// root-mounted dock, which occludes the exit probe — held the pointer.
     /// Settled once neither does by re-checking the pointer.
@@ -8136,6 +8138,7 @@ impl Waku {
                     0.0
                 },
                 sidebar_peek: SidebarPeek::Hidden,
+                sidebar_peek_first_frame: None,
                 sidebar_peek_exit_hold: false,
                 sidebar_peek_action_hold: false,
                 sidebar_hovered_session: None,

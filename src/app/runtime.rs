@@ -5532,6 +5532,10 @@ impl Waku {
     }
 
     pub(super) fn save(&mut self) -> bool {
+        self.save_with_app_files(true)
+    }
+
+    fn save_with_app_files(&mut self, wait_for_app_files: bool) -> bool {
         self.state.sync_auto_favorite();
         self.capture_ui_state();
         self.last_stream_save = Instant::now();
@@ -5562,9 +5566,13 @@ impl Waku {
         let pending_metadata = self
             .sidebar_intents
             .strip_pending_task_metadata(&mut self.state);
+        let save = if wait_for_app_files {
+            StateStore::save
+        } else {
+            StateStore::save_deferred_app_files
+        };
         let app_error = if self.friend_sessions.is_empty() {
-            self.store
-                .save(&mut self.state)
+            save(&self.store, &mut self.state)
                 .err()
                 .map(|error| error.to_string())
         } else {
@@ -5576,9 +5584,7 @@ impl Waku {
                 .drain(..)
                 .partition(|session| !self.friend_sessions.contains_key(&session.id));
             self.state.sessions = kept;
-            let result = self
-                .store
-                .save(&mut self.state)
+            let result = save(&self.store, &mut self.state)
                 .err()
                 .map(|error| error.to_string());
             self.state.sessions.extend(watched);
@@ -10794,7 +10800,7 @@ impl Waku {
         if self.stream_state_dirty
             && (force_save || self.last_stream_save.elapsed() >= STREAM_SAVE_INTERVAL)
         {
-            self.save();
+            self.save_with_app_files(false);
         }
         if detail_released {
             // Wait for the daemon's ordered hide snapshot before releasing data:
