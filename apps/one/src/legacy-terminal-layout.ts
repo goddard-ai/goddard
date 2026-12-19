@@ -108,6 +108,7 @@ export function importLegacyTerminals(
       error: null,
       resume: true,
       deferred: true,
+      legacyScrollbackId: record.id,
       shell: { workingDirectory: directory, running: false, lastExit: null },
     }
     records.set(record.id, { record, item })

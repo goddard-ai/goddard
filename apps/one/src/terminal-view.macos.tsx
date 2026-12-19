@@ -7,6 +7,7 @@ import { WKWebView, WKWebViewConfiguration } from 'one/macos/WebKit'
 import { useEffect, useRef, useState } from 'react'
 import type { TerminalActions } from './terminal-checkout'
 import { restoredDirectory } from './terminal-relaunch'
+import { readMacLegacyScrollback } from './legacy-terminal-state.macos'
 import { TerminalFind } from './terminal-find'
 import { TerminalBridge } from './terminal-bridge'
 import { readMacDesktopPreferences } from './composer-preferences.macos'
@@ -23,6 +24,7 @@ export function TerminalView({
   focusPane,
   resume,
   savedDirectory,
+  legacyScrollbackId,
   retain,
   docked,
   running,
@@ -46,6 +48,7 @@ export function TerminalView({
   active: boolean
   focusPane: boolean
   savedDirectory: string
+  legacyScrollbackId?: string
   resume: boolean
   retain: () => boolean
   docked: boolean
@@ -262,6 +265,27 @@ export function TerminalView({
                     )
                     return
                   }
+                }
+                if (
+                  legacyScrollbackId &&
+                  !started.current &&
+                  body &&
+                  typeof body === 'object' &&
+                  'type' in body &&
+                  body.type === 'ready'
+                ) {
+                  // Render history before opening the new PTY. Never send it
+                  // through the bridge's input or shell-integration parser.
+                  try {
+                    const history = readMacLegacyScrollback(legacyScrollbackId)
+                    if (history)
+                      await webview.evaluateJavaScript(
+                        'window.terminalRestore(' + JSON.stringify(history) + ')',
+                      )
+                  } catch {
+                    // Missing or unreadable history must not block launch.
+                  }
+                  if (disposed) return
                 }
                 bridge?.receive(body)
               })

@@ -16,6 +16,7 @@ export type DesktopTerminal = {
   detached?: DetachedTerminalReason
   resume?: boolean
   deferred?: boolean
+  legacyScrollbackId?: string
 }
 export type Layout = {
   terminals: DesktopTerminal[]
@@ -91,13 +92,25 @@ export function encodeTerminalLayout(layout: Layout, sessions: readonly Owner[])
     (item) => !item.exited && (!item.owner || owners.has(item.owner)),
   )
   const terminals = live.map(
-    ({ id, cwd, owner, pinned, customTitle, shell, detached, deferred }) => ({
+    ({
+      id,
+      cwd,
+      owner,
+      pinned,
+      customTitle,
+      shell,
+      detached,
+      deferred,
+      legacyScrollbackId,
+      resume,
+    }) => ({
       id,
       cwd,
       owner,
       pinned,
       customTitle,
       directory: shell.workingDirectory,
+      legacyScrollbackId: resume ? legacyScrollbackId : undefined,
       deferred,
       detached,
     }),
@@ -151,6 +164,8 @@ export function readTerminalLayout(
       exited: false,
       resume: true,
       deferred: item.deferred === true,
+      legacyScrollbackId:
+        typeof item.legacyScrollbackId === 'string' ? item.legacyScrollbackId : undefined,
       shell: {
         workingDirectory: directory(item.directory) ? item.directory : item.cwd,
         running: false,

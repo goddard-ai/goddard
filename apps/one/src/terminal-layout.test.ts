@@ -158,3 +158,19 @@ test('an existing One layout including an empty one suppresses legacy import', (
   expect(read().terminals).toEqual([])
   expect(reads).toBe(1)
 })
+
+test('a deferred legacy pane retains its sidecar reference until the new shell takes over', () => {
+  const { layout, read, save } = fixture()
+  const legacy = crypto.randomUUID()
+  layout.terminals[0] = {
+    ...layout.terminals[0],
+    legacyScrollbackId: legacy,
+    deferred: true,
+    resume: true,
+  }
+  save()
+  expect(read().terminals[0].legacyScrollbackId).toBe(legacy)
+  layout.terminals[0] = { ...layout.terminals[0], deferred: false, resume: false }
+  save()
+  expect(read().terminals[0].legacyScrollbackId).toBeUndefined()
+})

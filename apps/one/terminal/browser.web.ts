@@ -18,6 +18,7 @@ declare global {
     webkit: { messageHandlers: { terminal: { postMessage(value: unknown): void } } }
     terminalFind?: (text: string, step?: number) => void
     terminalMode?: () => string
+    terminalRestore?: (text: string) => void
     terminalScrollback?: () => string
     terminalWrite?: (base64: string) => void
     terminalFocus?: () => void
@@ -242,6 +243,7 @@ void (async () => {
     window.terminalFind = installTerminalFind(container, send)
     window.terminalMode = () =>
       core.usingAltScreen() ? 'alternate' : core.bracketedPaste() ? 'bracketed' : 'plain'
+    window.terminalRestore = (text) => terminal.write(text)
     window.terminalScrollback = () => terminalScrollback(core)
     clearScrollback = () => {
       const sequence = clearScrollbackSequence(core)

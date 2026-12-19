@@ -3231,6 +3231,7 @@ export default function Home() {
                   id={terminal.id}
                   owner={terminal.owner}
                   cwd={terminal.launchDirectory ?? terminal.cwd}
+                  legacyScrollbackId={daemonConfig.kind === 'external' ? undefined : terminal.legacyScrollbackId}
                   resume={!!terminal.resume}
                   savedDirectory={terminal.shell.workingDirectory}
                   onMissing={(workingDirectory) => restoreMissingTerminal({
