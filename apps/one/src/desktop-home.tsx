@@ -1,3 +1,4 @@
+import { composerGoal } from './goal-command'
 import { saveModelSettings } from './model-settings'
 import { renameDraft } from './rename-submission'
 import { terminalHistory } from './terminal-history.macos'
@@ -1288,6 +1289,7 @@ export default function Home() {
     if (!cwd) return null
     return {
       client, task, cwd, notify, draft: task.id === draftTask?.id,
+      goalChanged: followUps$.observeGoal,
       draftGoal: task.id === draftTask?.id ? {
         current: () => selectedTaskRef.current === task && !preparedDrafts.current.has(task.id),
         created: (saved) => {
@@ -3547,6 +3549,7 @@ export default function Home() {
         )}
         {selectedTask && (
           <Composer
+            goalState={composerGoal(selectedTask, followUps.goals[selectedTask.id], activeLive?.session)}
             compact={compactTarget()}
             onLand={landFromComposer}
             onRename={async (title) => {

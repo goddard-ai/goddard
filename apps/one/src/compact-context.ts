@@ -17,6 +17,7 @@ export type CompactTarget = {
   draftGoal?: GoalDraftOwner
   current: () => boolean
   observe: (task: AgentSession) => Promise<void>
+  goalChanged?: (session: AgentSession) => void
   saveTier?: (next: AgentSession) => Promise<void>
   notify: (message: string) => void
 }

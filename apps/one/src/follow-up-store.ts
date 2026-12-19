@@ -20,6 +20,8 @@ class SteerDeliveryUncertainError extends Error {}
 const uncertainMessage = 'Steer delivery could not be confirmed. Check the task before retrying.'
 
 type State = {
+  goals: Record<string, AgentSession['thread_goal']>
+  observeGoal(task: AgentSession): void
   queues: Record<string, QueuedMessage[]>
   previews: Record<string, QueuedMessage[]>
   errors: Record<string, string | undefined>
@@ -66,6 +68,8 @@ export function createFollowUpStore(
   const deferred = new Map<string, { taskId: string; turnId: string | null }>()
   const liveReadiness = new Map<string, string>()
   const state$ = proxy<State>({
+    goals: {},
+    observeGoal,
     queues: {},
     previews: {},
     errors: {},
@@ -95,6 +99,7 @@ export function createFollowUpStore(
     steeringRequests.clear()
     deferred.clear()
     liveReadiness.clear()
+    state$.goals = {}
     state$.queues = {}
     state$.errors = {}
     state$.steering = {}
@@ -110,6 +115,12 @@ export function createFollowUpStore(
       signatures.set(task.id, signature)
       void refresh(task.id)
     }
+  }
+
+  function observeGoal(task: AgentSession) {
+    const goal = task.thread_goal ?? null
+    if (!goal && !state$.goals[task.id]) return
+    state$.goals[task.id] = goal
   }
 
   function observeLive(task: AgentSession) {
@@ -156,6 +167,7 @@ export function createFollowUpStore(
         throw new Error('Could not load queued messages.')
       const task = response.session
       if (task.id !== taskId) throw new Error('Could not confirm the queued task.')
+      observeGoal(task)
       reconcilePreviews(task)
       const queue = (task.queued_messages ?? []).filter(
         (entry) =>
@@ -199,7 +211,10 @@ export function createFollowUpStore(
           () => observe(task),
         ).then(
           (changed) => {
-            if (changed && valid()) onChange()
+            if (changed && valid()) {
+              onChange()
+              void refresh(taskId)
+            }
           },
           (cause) => {
             if (valid())

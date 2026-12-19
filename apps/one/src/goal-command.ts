@@ -21,6 +21,17 @@ export type GoalEditor = {
   replace: boolean
 }
 
+export function composerGoal(
+  task: AgentSession,
+  hydrated: AgentSession['thread_goal'],
+  live?: AgentSession,
+) {
+  if (hydrated?.managedId) return hydrated
+  if (live?.id === task.id && live.thread_goal !== undefined && !live.thread_goal?.managedId)
+    return live.thread_goal
+  return hydrated === undefined ? task.thread_goal : hydrated
+}
+
 export function terminalGoal(goal: ThreadGoal) {
   return goal.status === 'complete' || goal.status === 'budgetLimited'
 }
@@ -155,6 +166,7 @@ async function saveManagedOperation(
     throw new Error(
       'The goal was saved but its reminder was not queued. Resume it after this turn.',
     )
+  target.goalChanged?.(confirmed)
   if (!prompt || park) return null
   return { prompt, session: confirmed }
 }
@@ -249,8 +261,7 @@ function tokens(value: number) {
   return String(Math.max(0, value))
 }
 
-export function goalUsage(goal: ThreadGoal) {
-  const seconds = goal.timeUsedSeconds
+function elapsed(seconds: number) {
   const minutes = Math.floor(seconds / 60)
   const hours = Math.floor(minutes / 60)
   const parts: string[] = []
@@ -259,6 +270,31 @@ export function goalUsage(goal: ThreadGoal) {
   else if (hours) parts.push(hours + 'h' + (minutes % 60 ? ' ' + (minutes % 60) + 'm' : ''))
   else if (minutes) parts.push(minutes + 'm')
   else if (seconds > 0) parts.push(seconds + 's')
+  return parts[0] ?? ''
+}
+
+const goalLabels = {
+  active: 'Pursuing goal',
+  paused: 'Goal paused',
+  blocked: 'Goal stalled',
+  usageLimited: 'Goal hit usage limits',
+  budgetLimited: 'Goal unmet',
+  complete: 'Goal achieved',
+}
+
+export function goalChipLabel(goal: ThreadGoal, liveSeconds: number) {
+  const label = goalLabels[goal.status]
+  if (goal.status !== 'active' && !terminalGoal(goal)) return label
+  if (goal.tokenBudget != null)
+    return label + ' (' + tokens(goal.tokensUsed) + ' / ' + tokens(goal.tokenBudget) + ')'
+  if (goal.status === 'budgetLimited') return label
+  const time = elapsed(goal.timeUsedSeconds + (goal.status === 'active' ? liveSeconds : 0))
+  return time ? label + ' (' + time + ')' : label
+}
+
+export function goalUsage(goal: ThreadGoal) {
+  const parts = []
+  if (goal.timeUsedSeconds > 0) parts.push(elapsed(goal.timeUsedSeconds))
   if (goal.tokenBudget != null)
     parts.push(tokens(goal.tokensUsed) + ' / ' + tokens(goal.tokenBudget) + ' tokens')
   else if (goal.tokensUsed > 0) parts.push(tokens(goal.tokensUsed) + ' tokens')

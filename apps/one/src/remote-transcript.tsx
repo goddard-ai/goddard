@@ -1,3 +1,4 @@
+import { composerGoal } from './goal-command'
 import type { CompactTarget } from './compact-context'
 import { watchTaskRead } from './task-read.macos'
 import { CheckpointAlert } from './checkpoint-alert'
@@ -396,7 +397,8 @@ export function RemoteTranscript({
         />
         {annotationError && <div role="alert">{annotationError}</div>}
         <Composer
-          compact={compact}
+          goalState={composerGoal(task as AgentSession, queue?.goals[sessionId], activeLive?.session)}
+          compact={compact && { ...compact, goalChanged: queue?.observeGoal }}
           onLand={onLand}
           onRename={(title) =>
             workspace.catalogs.renameRemoteTask(

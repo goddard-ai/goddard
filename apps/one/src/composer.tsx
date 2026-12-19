@@ -1,3 +1,4 @@
+import { GoalChip } from './goal-chip'
 import { GoalDialog } from './goal-dialog'
 import { submitGoal, type GoalEditor } from './goal-command'
 import { fastCommand, toggleFast } from './fast-mode'
@@ -26,6 +27,7 @@ export function Composer({
   task,
   store,
   compact,
+  goalState,
   onLand,
   onRename,
   send,
@@ -43,6 +45,7 @@ export function Composer({
   store: Store
   allowAnnotations?: boolean
   compact: CompactTarget | null
+  goalState?: AgentSession['thread_goal']
   onRename: (title: string) => Promise<void>
   onLand: (task: AgentSession, client: WakuClient) => void
   send: (
@@ -503,6 +506,22 @@ export function Composer({
           </div>
         )}
         <div className={styles.actions}>
+          {goalState && compact && compact.client === client && compact.task.id === task.id && (
+            <GoalChip
+              goal={goalState}
+              busy={busy}
+              open={() => {
+                if (!compact.current()) return
+                setGoalEditor({
+                  target: compact,
+                  goal: goalState,
+                  objective: goalState.objective,
+                  replace: false,
+                  managed: !!goalState.managedId || task.provider !== 'codex',
+                })
+              }}
+            />
+          )}
           <SendButton
             type="button"
             aria-label="Attach files"

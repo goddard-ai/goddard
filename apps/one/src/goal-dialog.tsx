@@ -27,11 +27,11 @@ const paths = {
   resume: 'M12 20V4m-7 7 7-7 7 7',
   clear: 'M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7',
 }
-function Icon({ name }: { name: keyof typeof paths }) {
+export function GoalIcon({ name, size = 15 }: { name: keyof typeof paths; size?: number }) {
   return (
     <svg
-      width="15"
-      height="15"
+      width={size}
+      height={size}
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
@@ -103,7 +103,7 @@ export function GoalDialog({ editor, onClose }: { editor: GoalEditor; onClose: (
           }}
         >
           <AlertDialog.Title className={styles.header}>
-            <Icon name="target" />
+            <GoalIcon name="target" />
             Goal
             {goal && (
               <>
@@ -136,7 +136,7 @@ export function GoalDialog({ editor, onClose }: { editor: GoalEditor; onClose: (
           <div className={styles.include} />
           <div className={styles.actions}>
             <button type="button" className={styles.action} disabled={!canSave} onClick={save}>
-              <Icon name="save" />
+              <GoalIcon name="save" />
               {replace ? 'Replace goal' : goal ? 'Save goal' : 'Set goal'}
               <kbd>⌘↩</kbd>
             </button>
@@ -147,7 +147,7 @@ export function GoalDialog({ editor, onClose }: { editor: GoalEditor; onClose: (
                 disabled={pending}
                 onClick={() => void apply(goalStatus(pause ? 'paused' : 'active'))}
               >
-                <Icon name={pause ? 'pause' : 'resume'} />
+                <GoalIcon name={pause ? 'pause' : 'resume'} />
                 {pause ? 'Pause goal' : 'Resume goal'}
               </button>
             )}
@@ -158,7 +158,7 @@ export function GoalDialog({ editor, onClose }: { editor: GoalEditor; onClose: (
                 disabled={pending}
                 onClick={() => void apply({ kind: 'clear' })}
               >
-                <Icon name="clear" />
+                <GoalIcon name="clear" />
                 Clear goal
               </button>
             )}
