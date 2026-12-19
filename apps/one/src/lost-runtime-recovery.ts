@@ -177,15 +177,19 @@ export function createLostRuntimeRecovery(delay: Wait = wait) {
           stoppedTurns.get(id) !== turn.id
         ) {
           attempts.set(id, (attempts.get(id) ?? 0) + 1)
+          let dispatched = false
           try {
             await resumeLostTask(
               client,
               result.session,
               () =>
                 connected() && !work.stopped && stoppedTurns.get(id) !== turn.id,
+              () => {
+                dispatched = true
+              },
             )
           } catch {
-            if (connected() && !work.stopped && stoppedTurns.get(id) !== turn.id)
+            if ((connected() || dispatched) && !work.stopped && stoppedTurns.get(id) !== turn.id)
               unconfirmed(result.session)
           }
         }

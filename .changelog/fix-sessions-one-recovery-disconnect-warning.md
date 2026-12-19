@@ -1,0 +1,1 @@
+- In the One desktop preview, a recovery warning remains available if the daemon disconnects while acknowledging a continuation.

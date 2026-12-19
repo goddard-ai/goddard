@@ -12,6 +12,7 @@ export function resumeLostTask(
   client: WakuClient,
   settled: AgentSession,
   current: () => boolean,
+  onDispatch: () => void = () => {},
 ) {
   return withWorkspaceUse(settled.id, async () => {
     function checkConnection() {
@@ -75,6 +76,7 @@ export function resumeLostTask(
     checkConnection()
     task = await loadTask()
     checkConnection()
+    onDispatch()
     const result = await client.request(
       {
         type: 'resumeLostTurnPrompt',

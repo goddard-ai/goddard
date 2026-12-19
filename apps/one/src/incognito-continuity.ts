@@ -330,14 +330,18 @@ export function createIncognitoContinuity(clock: Clock = defaultClock) {
               session.id,
               (resumeAttempts.get(session.id) ?? 0) + 1,
             )
+            let dispatched = false
             try {
               await resumeLostTask(
                 client,
                 response.session,
                 () => connected() && stoppedTurns.get(session.id) !== turn.id,
+                () => {
+                  dispatched = true
+                },
               )
             } catch {
-              if (connected() && stoppedTurns.get(session.id) !== turn.id)
+              if ((connected() || dispatched) && stoppedTurns.get(session.id) !== turn.id)
                 unconfirmed(response.session)
             }
           }

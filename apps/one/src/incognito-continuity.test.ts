@@ -931,76 +931,86 @@ test('Stop while provider startup is pending prevents the continuation prompt', 
   continuity.disconnect()
 })
 
-test('an unconfirmed temporary continuation reports the task without replaying', async () => {
-  const running = {
-    ...task('private'),
-    status: 'working' as const,
-    provider_cursor: { provider: 'codex', threadId: 'thread' },
-    turns: [{ id: 'turn', status: 'running', provider_turn_started: true }],
-  } as unknown as AgentSession
-  const settled = {
-    ...running,
-    status: 'idle' as const,
-    turns: [
-      {
-        ...running.turns[0]!,
-        status: 'interrupted' as const,
-        interruption: 'daemon' as const,
+test.each([false, true])(
+  'an unconfirmed temporary continuation reports without replay (disconnected: %s)',
+  async (disconnected) => {
+    const running = {
+      ...task('private'),
+      status: 'working' as const,
+      provider_cursor: { provider: 'codex', threadId: 'thread' },
+      turns: [{ id: 'turn', status: 'running', provider_turn_started: true }],
+    } as unknown as AgentSession
+    const settled = {
+      ...running,
+      status: 'idle' as const,
+      turns: [
+        {
+          ...running.turns[0]!,
+          status: 'interrupted' as const,
+          interruption: 'daemon' as const,
+        },
+      ],
+    }
+    const continuity = createIncognitoContinuity({ schedule: () => () => {} })
+    let resident = running
+    let prompts = 0
+    let rejectPrompt!: (error: Error) => void
+    const warnings: string[] = []
+    const client = {
+      async request(command: any) {
+        switch (command.type) {
+          case 'checkLostTurnRecovery':
+            return { type: 'ack' }
+          case 'hydrateSession':
+            return { type: 'session', session: resident }
+          case 'saveTaskState':
+            resident = command.sessions[0]
+            return { type: 'taskStateSaved', sessions: [resident] }
+          case 'loadTaskState':
+            return catalog([resident])
+          case 'settleLostTurn':
+            resident = settled
+            return { type: 'session', session: settled }
+          case 'getSettings':
+            return {
+              type: 'settings',
+              settings: { provider_binary_overrides: {} },
+            }
+          case 'probeProvider':
+            return {
+              type: 'providerProbe',
+              probe: { installed: true, path: '/provider' },
+            }
+          case 'startIfAbsent':
+            return { type: 'started' }
+          case 'resumeLostTurnPrompt':
+            prompts++
+            return await new Promise((_, reject) => {
+              rejectPrompt = reject
+            })
+          default:
+            throw new Error(command.type)
+        }
       },
-    ],
-  }
-  const continuity = createIncognitoContinuity({ schedule: () => () => {} })
-  let resident = running
-  let prompts = 0
-  const warnings: string[] = []
-  const client = {
-    async request(command: any) {
-      switch (command.type) {
-        case 'checkLostTurnRecovery':
-          return { type: 'ack' }
-        case 'hydrateSession':
-          return { type: 'session', session: resident }
-        case 'saveTaskState':
-          resident = command.sessions[0]
-          return { type: 'taskStateSaved', sessions: [resident] }
-        case 'loadTaskState':
-          return catalog([resident])
-        case 'settleLostTurn':
-          resident = settled
-          return { type: 'session', session: settled }
-        case 'getSettings':
-          return {
-            type: 'settings',
-            settings: { provider_binary_overrides: {} },
-          }
-        case 'probeProvider':
-          return {
-            type: 'providerProbe',
-            probe: { installed: true, path: '/provider' },
-          }
-        case 'startIfAbsent':
-          return { type: 'started' }
-        case 'resumeLostTurnPrompt':
-          prompts++
-          throw new Error('acknowledgement lost')
-        default:
-          throw new Error(command.type)
-      }
-    },
-  } as unknown as WakuClient
-  await continuity.reconcile(client, catalog([running]), false, () => true)
-  await tick()
-  await continuity.reconcile(
-    client,
-    catalog([]),
-    true,
-    () => true,
-    () => {},
-    () => true,
-    (session) => warnings.push(session.id),
-  )
-  await tick()
-  expect(warnings).toEqual(['private'])
-  expect(prompts).toBe(1)
-  continuity.disconnect()
-})
+    } as unknown as WakuClient
+    await continuity.reconcile(client, catalog([running]), false, () => true)
+    await tick()
+    await continuity.reconcile(
+      client,
+      catalog([]),
+      true,
+      () => true,
+      () => {},
+      () => true,
+      (session) => warnings.push(session.id),
+    )
+    await tick()
+    expect(prompts).toBe(1)
+    if (disconnected) continuity.disconnect()
+    rejectPrompt(new Error('acknowledgement lost'))
+    await tick()
+    expect(warnings).toEqual(['private'])
+    expect(prompts).toBe(1)
+    continuity.disconnect()
+  },
+)

@@ -41,10 +41,12 @@ function setup() {
     failSettle: false,
     losePrompt: false,
     deferredAttach: false,
+    deferredPrompt: false,
     supportsRecovery: true,
   }
   const calls: any[] = []
   let finishAttach!: (response: unknown) => void
+  let rejectPrompt!: (error: Error) => void
   const client = {
     connected: true,
     subscribeConnectionState: () => () => {},
@@ -94,6 +96,8 @@ function setup() {
         case 'startIfAbsent':
           return { type: 'started' }
         case 'resumeLostTurnPrompt':
+          if (state.deferredPrompt)
+            return await new Promise((_, reject) => { rejectPrompt = reject })
           if (state.losePrompt) throw new Error('lost acknowledgement')
           return { type: 'ack' }
         default:
@@ -127,6 +131,7 @@ function setup() {
     changes: () => changes,
     warnings,
     finish: (response: unknown) => finishAttach(response),
+    rejectPrompt: () => rejectPrompt(new Error('disconnected')),
   }
 }
 
@@ -326,5 +331,35 @@ test('a completed turn resets the consecutive recovery budget', async () => {
   expect(
     f.calls.filter((call) => call.command.type === 'startIfAbsent'),
   ).toHaveLength(4)
+  f.recovery.disconnect()
+})
+
+test('a lost acknowledgement after dispatch warns across disconnect without replay', async () => {
+  const f = setup()
+  f.state.deferredPrompt = true
+  f.observe()
+  await tick()
+  expect(
+    f.calls.filter((call) => call.command.type === 'resumeLostTurnPrompt'),
+  ).toHaveLength(1)
+  f.recovery.disconnect()
+  f.state.current = false
+  f.rejectPrompt()
+  await tick()
+  expect(f.warnings).toEqual(['task'])
+  expect(
+    f.calls.filter((call) => call.command.type === 'resumeLostTurnPrompt'),
+  ).toHaveLength(1)
+})
+
+test('a user Stop suppresses the warning for an in-flight continuation', async () => {
+  const f = setup()
+  f.state.deferredPrompt = true
+  f.observe()
+  await tick()
+  expect(stopTaskRecovery(f.client, 'task')).toBe(true)
+  f.rejectPrompt()
+  await tick()
+  expect(f.warnings).toEqual([])
   f.recovery.disconnect()
 })

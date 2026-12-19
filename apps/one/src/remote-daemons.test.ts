@@ -547,3 +547,86 @@ test('unconfirmed recovery is reported with its owning remote host and task', as
   expect(await warning).toBe(`${id}:task`)
   await store.stop()
 })
+
+test('a replaced remote does not receive an old recovery warning', async () => {
+  const { newTask } = await import('./new-task')
+  const running = {
+    ...newTask('project'),
+    id: 'task',
+    status: 'working' as const,
+    provider_cursor: { provider: 'codex', threadId: 'thread' },
+    turns: [{ id: 'turn', status: 'running', provider_turn_started: true }],
+  } as unknown as import('@waku/client').AgentSession
+  const settled = {
+    ...running,
+    status: 'idle' as const,
+    turns: [
+      {
+        ...running.turns[0]!,
+        status: 'interrupted' as const,
+        interruption: 'daemon' as const,
+      },
+    ],
+  }
+  let resident = running
+  const warnings: string[] = []
+  let dispatched!: () => void
+  let rejectPrompt!: (error: Error) => void
+  const sent = new Promise<void>((resolve) => {
+    dispatched = resolve
+  })
+  const client = {
+    request: async (command: any) => {
+      switch (command.type) {
+        case 'attachSession':
+          return { type: 'sessionRuntime', runtimeId: null }
+        case 'hydrateSession':
+          return { type: 'session', session: resident }
+        case 'checkLostTurnRecovery':
+          return { type: 'ack' }
+        case 'settleLostTurn':
+          resident = settled
+          return { type: 'session', session: settled }
+        case 'loadTaskState':
+          return { ...catalog('project'), sessions: [resident] }
+        case 'getSettings':
+          return {
+            type: 'settings',
+            settings: { provider_binary_overrides: {} },
+          }
+        case 'probeProvider':
+          return {
+            type: 'providerProbe',
+            probe: { installed: true, path: '/provider' },
+          }
+        case 'startIfAbsent':
+          return { type: 'started' }
+        case 'resumeLostTurnPrompt':
+          dispatched()
+          return await new Promise((_, reject) => {
+            rejectPrompt = reject
+          })
+        default:
+          throw new Error(command.type)
+      }
+    },
+  } as unknown as WakuClient
+  const store = createRemoteDaemons(
+    async () => ({
+      client,
+      close: () => {},
+      load: async () => ({ ...catalog('project'), sessions: [running] }),
+      subscribe: () => () => {},
+    }),
+    undefined,
+    (owner, task) => warnings.push(`${owner.id}:${task.id}`),
+  )
+  store.setHosts([host('original')])
+  await store.connect(id)
+  await sent
+  store.setHosts([host('replacement')])
+  rejectPrompt(new Error('disconnected'))
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(warnings).toEqual([])
+  await store.stop()
+})

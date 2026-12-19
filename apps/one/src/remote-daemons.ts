@@ -251,7 +251,9 @@ export function createRemoteDaemons(
               void refresh(id, entry, generation)
           },
           () => !stopped && entries.get(id) === entry && entry.generation === generation && entry.link === link,
-          (task) => unconfirmed(entry.host, task),
+          (task) => {
+            if (!stopped && entries.get(id) === entry) unconfirmed(entry.host, task)
+          },
         )
         if (
           stopped || entries.get(id) !== entry || entry.generation !== generation || entry.link !== link
@@ -269,7 +271,9 @@ export function createRemoteDaemons(
             if (!stopped && entries.get(id) === entry && entry.generation === generation && entry.link === link)
               void refresh(id, entry, generation)
           },
-          (task) => unconfirmed(entry.host, task),
+          (task) => {
+            if (!stopped && entries.get(id) === entry) unconfirmed(entry.host, task)
+          },
         )
         // Cache failures must never take a live workspace offline.
         try {

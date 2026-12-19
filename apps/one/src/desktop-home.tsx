@@ -893,7 +893,9 @@ function DesktopWorkspace() {
                     if (current() && client.connected) void refresh()
                   },
                   () => current() && client.connected,
-                  (task) => reportUnconfirmedRecovery(task),
+                  (task) => {
+                    if (active) reportUnconfirmedRecovery(task)
+                  },
                 )
                 if (current() && requestNumber === latestRefresh) {
                   const firstCatalog = fresh
@@ -908,7 +910,9 @@ function DesktopWorkspace() {
                     () => {
                       if (current() && client.connected) void refresh()
                     },
-                    (task) => reportUnconfirmedRecovery(task),
+                    (task) => {
+                      if (active) reportUnconfirmedRecovery(task)
+                    },
                   )
                 }
               } catch (cause) {
