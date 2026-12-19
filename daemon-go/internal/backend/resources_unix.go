@@ -119,17 +119,7 @@ func (b *ResourcesBackend) Handle(ctx context.Context, request transport.Request
 			if complete {
 				title = "Resources: " + row.Purpose
 			} else {
-				label := "desktop input"
-				if row.Resources.ResidentDevices > 0 {
-					label = strings.Join(row.Resources.Exclusive, ", ")
-				} else if row.Resources.NativeBuilds > 0 {
-					label = "native build"
-				}
-				reason := "queued for host capacity"
-				if row.WaitingOn != nil {
-					reason = *row.WaitingOn
-				}
-				title = "Waiting for " + label + "—" + reason
+				title = resourceWaitingTitle(row)
 			}
 			break
 		}
@@ -137,4 +127,18 @@ func (b *ResourcesBackend) Handle(ctx context.Context, request transport.Request
 		b.Hub.Emit(task, request.RuntimeID, transport.DriverEvent{Kind: "activity", Payload: payload}, true)
 	}
 	return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "agentResources", "status": status}})
+}
+
+func resourceWaitingTitle(row resourcebroker.Reservation) string {
+	label := "desktop input"
+	if row.Resources.ResidentDevices > 0 {
+		label = strings.Join(row.Resources.Exclusive, ", ")
+	} else if row.Resources.NativeBuilds > 0 {
+		label = "native build"
+	}
+	reason := "queued for host capacity"
+	if row.WaitingOn != nil {
+		reason = *row.WaitingOn
+	}
+	return "Waiting for " + label + "—" + reason
 }

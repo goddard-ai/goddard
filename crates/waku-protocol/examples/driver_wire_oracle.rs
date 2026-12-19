@@ -66,6 +66,35 @@ fn client_fixtures() -> anyhow::Result<()> {
     Ok(())
 }
 
+fn resource_fixtures() -> anyhow::Result<()> {
+    use serde_json::{Value, json};
+    use waku_protocol::resources::{Reservation, ResourceOperation, ResourceStatus};
+    use waku_protocol::{Command, ResponsePayload};
+
+    let (operations, rows): (Vec<Value>, Vec<Reservation>) =
+        serde_json::from_reader(io::stdin().lock())?;
+    // Invalid inputs are expected. Compare rejection separately from the
+    // outer RPC error wording.
+    let decoded: Vec<_> = operations
+        .into_iter()
+        .map(|value| serde_json::from_value::<ResourceOperation>(value).ok())
+        .collect();
+    let titles: Vec<_> = rows.iter().map(Reservation::waiting_title).collect();
+    let command = Command::AgentResources {
+        operation: ResourceOperation::Status { id: None },
+    };
+    let payload = ResponsePayload::AgentResources {
+        status: ResourceStatus::default(),
+    };
+    serde_json::to_writer(
+        io::stdout().lock(),
+        &json!({
+            "decoded": decoded, "titles": titles, "command": command, "payload": payload
+        }),
+    )?;
+    Ok(())
+}
+
 fn main() -> anyhow::Result<()> {
     let events: Vec<WireDriverEvent> = match std::env::args().nth(1).as_deref() {
         Some("exchanges") => {
@@ -84,6 +113,7 @@ fn main() -> anyhow::Result<()> {
             serde_json::to_writer(io::stdout().lock(), &pairs)?;
             return Ok(());
         }
+        Some("resources") => return resource_fixtures(),
         Some("client") => return client_fixtures(),
         Some("targeted") => {
             let mut session = AgentSession::new(Uuid::from_u128(9), ProviderKind::Codex);
@@ -112,7 +142,7 @@ fn main() -> anyhow::Result<()> {
                 .collect::<anyhow::Result<_>>()?
         }
         Some("events") => serde_json::from_reader(io::stdin().lock())?,
-        _ => anyhow::bail!("expected client, exchanges, events, messages or targeted"),
+        _ => anyhow::bail!("expected client, resources, exchanges, events, messages or targeted"),
     };
     let restored = events
         .into_iter()
