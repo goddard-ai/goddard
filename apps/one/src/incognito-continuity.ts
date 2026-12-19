@@ -92,9 +92,39 @@ export function createIncognitoContinuity(clock: Clock = defaultClock) {
     )
     const pending = new Set<string>()
     const inFlight = new Set<string>()
+    const busy = new Set(
+      catalog.sessions
+        .filter((task) => task.incognito && isBusy(task.status))
+        .map((task) => task.id),
+    )
+    const pollTimers = new Map<string, () => void>()
     let cancelTimer: (() => void) | undefined
 
+    function isBusy(status: AgentSession['status']) {
+      return (
+        status === 'connecting' ||
+        status === 'working' ||
+        status === 'waiting' ||
+        status === 'background'
+      )
+    }
+    function pollLater(id: string) {
+      pollTimers.get(id)?.()
+      pollTimers.delete(id)
+      if (!valid() || !busy.has(id)) return
+      pollTimers.set(
+        id,
+        clock.schedule(() => {
+          pollTimers.delete(id)
+          if (!valid() || !busy.has(id)) return
+          if (inFlight.has(id)) pending.add(id)
+          else void capture(id)
+        }, 10_000),
+      )
+    }
     async function capture(id: string) {
+      pollTimers.get(id)?.()
+      pollTimers.delete(id)
       inFlight.add(id)
       try {
         const reply = await client.request({
@@ -110,13 +140,19 @@ export function createIncognitoContinuity(clock: Clock = defaultClock) {
           (session.messages.length > 0 ||
             session.turns.length > 0 ||
             session.provider_cursor != null)
-        )
+        ) {
           snapshots.set(id, session)
+          if (isBusy(session.status)) busy.add(id)
+          else busy.delete(id)
+        } else if (!session || session.id !== id || !session.incognito) {
+          busy.delete(id)
+        }
       } catch {
-        // The next catalog refresh or runtime activity retries a failed capture.
+        // Busy tasks retry on the next poll; other tasks retry on activity or refresh.
       } finally {
         inFlight.delete(id)
         if (valid() && pending.has(id)) schedule()
+        else pollLater(id)
       }
     }
     function schedule() {
@@ -144,6 +180,8 @@ export function createIncognitoContinuity(clock: Clock = defaultClock) {
     listeners.add(listener)
     unbind = () => {
       cancelTimer?.()
+      for (const cancel of pollTimers.values()) cancel()
+      pollTimers.clear()
       listeners.delete(listener)
       if (!listeners.size) activityListeners.delete(client)
     }

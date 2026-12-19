@@ -268,3 +268,81 @@ test('selected temporary runtime events request a fresh recovery snapshot', asyn
   live.clear()
   continuity.invalidate()
 })
+
+test('background temporary tasks refresh while busy and stop polling once settled', async () => {
+  const running = { ...task('private'), status: 'working' as const }
+  const completed = {
+    ...running,
+    status: 'idle' as const,
+    title: 'finished in background',
+  }
+  const timers: Array<{ fire: () => void; delay: number; canceled: boolean }> =
+    []
+  const continuity = createIncognitoContinuity({
+    schedule(fire, delay) {
+      const timer = { fire, delay, canceled: false }
+      timers.push(timer)
+      return () => {
+        timer.canceled = true
+      }
+    },
+  })
+  let source = running
+  let saves: AgentSession[] = []
+  let hydrations = 0
+  const client = {
+    async request(request: any) {
+      if (request.type === 'hydrateSession') {
+        hydrations++
+        return { type: 'session', session: source }
+      }
+      if (request.type === 'saveTaskState') {
+        saves = request.sessions
+        return { type: 'taskStateSaved', sessions: saves }
+      }
+      if (request.type === 'loadTaskState') return catalog(saves)
+      throw new Error(request.type)
+    },
+  } as unknown as WakuClient
+  await continuity.reconcile(client, catalog([running]), false, () => true)
+  await tick()
+  expect(timers.map((timer) => timer.delay)).toEqual([10_000])
+  source = completed
+  timers[0]!.fire()
+  await tick()
+  expect(hydrations).toBe(2)
+  expect(timers).toHaveLength(1)
+  await continuity.reconcile(client, catalog([]), true, () => true)
+  expect(saves[0]?.title).toBe('finished in background')
+  continuity.invalidate()
+})
+
+test('disconnect cancels background polling and failed captures retry while busy', async () => {
+  const running = { ...task('private'), status: 'working' as const }
+  const timers: Array<{ fire: () => void; canceled: boolean }> = []
+  const continuity = createIncognitoContinuity({
+    schedule(fire) {
+      const timer = { fire, canceled: false }
+      timers.push(timer)
+      return () => {
+        timer.canceled = true
+      }
+    },
+  })
+  let calls = 0
+  const client = {
+    async request() {
+      if (++calls === 1) throw new Error('temporary failure')
+      return { type: 'session', session: running }
+    },
+  } as unknown as WakuClient
+  await continuity.reconcile(client, catalog([running]), false, () => true)
+  await tick()
+  expect(timers).toHaveLength(1)
+  timers[0]!.fire()
+  await tick()
+  expect(calls).toBe(2)
+  expect(timers).toHaveLength(2)
+  continuity.invalidate()
+  expect(timers[1]!.canceled).toBe(true)
+})
