@@ -46,15 +46,35 @@ func (b *WorkspaceFileBackend) Handle(ctx context.Context, request transport.Req
 	if json.Unmarshal(op["type"], &action) != nil {
 		return nil, errors.New("invalid workspace operation")
 	}
-	if action != "readTextFile" && action != "readBinaryFile" && action != "writeTextFile" && action != "listTree" && action != "browseDirectory" {
+	if action != "readTextFile" && action != "readBinaryFile" && action != "writeTextFile" && action != "listTree" && action != "browseDirectory" && action != "listProjectFiles" && action != "searchDirectories" {
 		return b.fallback(ctx, request, agent)
 	}
 	if agent != "" {
 		return nil, errors.New("an agent credential may only run agent commands")
 	}
-	op, err = exactObject(fields["operation"], "type", "root", "relative_path", "content", "expanded_paths", "path")
+	op, err = exactObject(fields["operation"], "type", "root", "relative_path", "content", "expanded_paths", "path", "cap", "listing", "roots", "max_depth")
 	if err != nil {
 		return nil, err
+	}
+	if action == "searchDirectories" {
+		var rawRoots []json.RawMessage
+		if raw, ok := op["roots"]; !ok || json.Unmarshal(raw, &rawRoots) != nil || rawRoots == nil {
+			return nil, errors.New("invalid workspace roots")
+		}
+		roots := make([]string, len(rawRoots))
+		for i, raw := range rawRoots {
+			if string(raw) == "null" || json.Unmarshal(raw, &roots[i]) != nil {
+				return nil, errors.New("invalid workspace root")
+			}
+		}
+		var depth, cap uint64
+		for name, dest := range map[string]*uint64{"max_depth": &depth, "cap": &cap} {
+			raw, ok := op[name]
+			if !ok || string(raw) == "null" || json.Unmarshal(raw, dest) != nil {
+				return nil, fmt.Errorf("invalid workspace %s", name)
+			}
+		}
+		return workspaceResult(map[string]any{"type": "directories", "paths": searchWorkspaceDirectories(ctx, roots, depth, cap)})
 	}
 	if action == "browseDirectory" {
 		var path *string
@@ -66,6 +86,18 @@ func (b *WorkspaceFileBackend) Handle(ctx context.Context, request transport.Req
 	var root, relative string
 	if err = requiredWorkspaceString(op, "root", &root); err != nil {
 		return nil, err
+	}
+	if action == "listProjectFiles" {
+		var cap uint64
+		raw, ok := op["cap"]
+		if !ok || string(raw) == "null" || json.Unmarshal(raw, &cap) != nil {
+			return nil, errors.New("invalid workspace cap")
+		}
+		listing, err := decodeProjectListing(op["listing"])
+		if err != nil {
+			return nil, err
+		}
+		return workspaceResult(map[string]any{"type": "projectFiles", "entries": listProjectFiles(ctx, root, int(min(cap, projectFileCap)), listing)})
 	}
 	if action == "listTree" {
 		var entries []json.RawMessage

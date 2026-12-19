@@ -236,6 +236,30 @@ func TestFixtureProcessServesCatalogAndHydration(t *testing.T) {
 	if workspaceReply["requestId"] != workspaceRequest || outcome["status"] != "ok" || outcome["payload"].(map[string]any)["result"].(map[string]any)["content"] != "fixture workspace" {
 		t.Fatalf("workspace response: %+v", workspaceReply)
 	}
+	for i, operation := range []map[string]any{
+		{"type": "listProjectFiles", "root": workspace, "cap": 10},
+		{"type": "searchDirectories", "roots": []string{workspace}, "max_depth": 2, "cap": 10},
+	} {
+		id := fmt.Sprintf("00000000-0000-4000-8000-%012d", 900+i)
+		if err := ws.WriteJSON(map[string]any{"type": "request", "requestId": id, "sessionId": fixtureSession, "runtimeId": fixtureSession, "command": map[string]any{"type": "workspace", "operation": operation}}); err != nil {
+			t.Fatal(err)
+		}
+		var reply map[string]any
+		if err := ws.ReadJSON(&reply); err != nil {
+			t.Fatal(err)
+		}
+		outcome := reply["outcome"].(map[string]any)
+		if reply["requestId"] != id || outcome["status"] != "ok" {
+			t.Fatalf("workspace search: %+v", reply)
+		}
+		result := outcome["payload"].(map[string]any)["result"].(map[string]any)
+		if i == 0 && (result["type"] != "projectFiles" || len(result["entries"].([]any)) != 1 || result["entries"].([]any)[0].(map[string]any)["path"] != "note.txt") {
+			t.Fatalf("project files: %+v", result)
+		}
+		if i == 1 && result["type"] != "directories" {
+			t.Fatalf("directories: %+v", result)
+		}
+	}
 	for i, command := range []map[string]any{{"type": "loadTaskState"}, {"type": "hydrateSession", "sessionId": fixtureSession}} {
 		requestID := "00000000-0000-4000-8000-00000000000" + string(rune('4'+i))
 		if err := ws.WriteJSON(map[string]any{"type": "request", "requestId": requestID, "sessionId": fixtureSession, "runtimeId": fixtureSession, "command": command}); err != nil {

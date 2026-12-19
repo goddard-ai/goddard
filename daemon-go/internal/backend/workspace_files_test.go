@@ -19,6 +19,8 @@ import (
 )
 
 func TestWorkspaceFilesOverWebSocketMatchRust(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	binary := os.Getenv("GODDARD_COMPAT_DAEMON")
 	if binary == "" {
 		t.Skip("set GODDARD_COMPAT_DAEMON to Rust daemon")
@@ -206,6 +208,120 @@ func TestWorkspaceFilesOverWebSocketMatchRust(t *testing.T) {
 		got := strings.ReplaceAll(strings.ReplaceAll(string(goJSON), goResolved, "ROOT"), goHome, "HOME")
 		if want != got {
 			t.Fatalf("browse %q Rust %s Go %s", suffix, want, got)
+		}
+	}
+	// Both repositories have the same base commit, a later committed file,
+	// ignored content and literal metacharacters in untracked filenames.
+	for _, root := range []string{goRoot, rustRoot} {
+		repo := filepath.Join(root, "repo")
+		if err := os.Mkdir(repo, 0700); err != nil {
+			t.Fatal(err)
+		}
+		git := func(args ...string) {
+			t.Helper()
+			cmd := exec.Command("git", args...)
+			cmd.Dir = repo
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %s %v", args, out, err)
+			}
+		}
+		git("init", "--quiet", "-b", "main")
+		git("config", "user.email", "fixture@example.invalid")
+		git("config", "user.name", "Fixture")
+		git("config", "commit.gpgsign", "false")
+		if err := os.Mkdir(filepath.Join(repo, "src"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		for name, data := range map[string]string{".gitignore": "ignored*\n", "src/base.go": "base", "root.txt": "root"} {
+			if err := os.WriteFile(filepath.Join(repo, name), []byte(data), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		git("add", ".")
+		git("commit", "--quiet", "-m", "base")
+		git("checkout", "--quiet", "-b", "feature")
+		if err := os.WriteFile(filepath.Join(repo, "added.txt"), []byte("new"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		git("add", "added.txt")
+		git("commit", "--quiet", "-m", "later")
+		for _, name := range []string{"link[1].txt", "link1.txt", "ignored.txt"} {
+			if err := os.WriteFile(filepath.Join(repo, name), []byte(name), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	list := func(conn *websocket.Conn, root string, cap int, listing any, id int) map[string]any {
+		t.Helper()
+		requestID := fmt.Sprintf("00000000-0000-4000-8000-%012d", id)
+		op := map[string]any{"type": "listProjectFiles", "root": root, "cap": cap}
+		if listing != nil {
+			op["listing"] = listing
+		}
+		if err := conn.WriteJSON(map[string]any{"type": "request", "requestId": requestID, "sessionId": fixtureID, "runtimeId": fixtureID, "command": map[string]any{"type": "workspace", "operation": op}}); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			var reply map[string]any
+			if err := conn.ReadJSON(&reply); err != nil {
+				t.Fatal(err)
+			}
+			if reply["type"] == "response" && reply["requestId"] == requestID {
+				return reply["outcome"].(map[string]any)
+			}
+		}
+	}
+	for i, tc := range []struct {
+		cap     int
+		listing any
+		subdir  string
+	}{
+		{0, nil, "repo"}, {1, nil, "repo"}, {100, nil, "repo"},
+		{100, map[string]any{"kind": "baseRef", "base_ref": "main"}, "repo"},
+		{100, map[string]any{"kind": "baseRef", "base_ref": nil}, "repo"},
+		{100, map[string]any{"kind": "baseRef", "base_ref": "missing"}, "repo"},
+		{100, map[string]any{"kind": "baseRef", "base_ref": "main"}, "repo/src"},
+		{2, map[string]any{"kind": "baseRefWithUntracked", "base_ref": "main", "paths": []string{"link[1].txt", "ignored.txt", "link[1].txt"}}, "repo"},
+		{100, map[string]any{"kind": "baseRefWithUntracked", "base_ref": "main", "paths": []string{"link[1].txt", "ignored.txt", "link1.txt"}}, "repo"},
+		{100, map[string]any{"kind": "baseRefWithUntracked", "base_ref": "missing", "paths": []string{"link[1].txt", "bad\x00path"}}, "repo"},
+		{100, map[string]any{"kind": "baseRefWithUntracked", "base_ref": "main", "paths": []string{"src/not-here"}}, "repo/src"},
+		{100, nil, "dir"},
+	} {
+		expected := list(rustClient, filepath.Join(rustRoot, tc.subdir), tc.cap, tc.listing, 400+i)
+		actual := list(goClient, filepath.Join(goRoot, tc.subdir), tc.cap, tc.listing, 400+i)
+		if !reflect.DeepEqual(expected, actual) {
+			t.Fatalf("project listing %d: Rust %+v Go %+v", i, expected, actual)
+		}
+	}
+	for i, listing := range []any{map[string]any{"kind": "invalid"}, map[string]any{"kind": "baseRefWithUntracked", "paths": nil}, map[string]any{"kind": "baseRefWithUntracked", "paths": []any{nil}}} {
+		expected, actual := list(rustClient, filepath.Join(rustRoot, "repo"), 100, listing, 430+i), list(goClient, filepath.Join(goRoot, "repo"), 100, listing, 430+i)
+		if expected["status"] != "error" || actual["status"] != "error" {
+			t.Fatalf("invalid listing Rust %+v Go %+v", expected, actual)
+		}
+	}
+	search := func(conn *websocket.Conn, root string, depth, cap, id int) map[string]any {
+		t.Helper()
+		requestID := fmt.Sprintf("00000000-0000-4000-8000-%012d", id)
+		op := map[string]any{"type": "searchDirectories", "roots": []string{filepath.Join(root, "dir"), root, root}, "max_depth": depth, "cap": cap}
+		if err := conn.WriteJSON(map[string]any{"type": "request", "requestId": requestID, "sessionId": fixtureID, "runtimeId": fixtureID, "command": map[string]any{"type": "workspace", "operation": op}}); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			var reply map[string]any
+			if err := conn.ReadJSON(&reply); err != nil {
+				t.Fatal(err)
+			}
+			if reply["type"] == "response" && reply["requestId"] == requestID {
+				return reply["outcome"].(map[string]any)
+			}
+		}
+	}
+	for i, depth := range []int{0, 1, 2, 3} {
+		expected, actual := search(rustClient, rustRoot, depth, 100, 450+i), search(goClient, goRoot, depth, 100, 450+i)
+		rustJSON, _ := json.Marshal(expected)
+		goJSON, _ := json.Marshal(actual)
+		if strings.ReplaceAll(string(rustJSON), rustRoot, "ROOT") != strings.ReplaceAll(string(goJSON), goRoot, "ROOT") {
+			t.Fatalf("directory search depth %d Rust %s Go %s", depth, rustJSON, goJSON)
 		}
 	}
 	content := "changed\nλ"
