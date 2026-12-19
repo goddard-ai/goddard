@@ -571,8 +571,19 @@ function appendText(session: AgentSession, delta: string, clock: ReducerClock) {
   if (!delta) return
   completeReasoning(session)
   const previous = session.messages.at(-1)
-  if (previous?.role === 'assistant' && previous.streaming) {
+  const turnId = activeTurn(session)?.id ?? null
+  const lastBlock = session.transcript_blocks.at(-1)
+  const boundary = lastBlock?.turn_id === turnId && lastBlock?.after_message === session.messages.length
+  let rejoins = false
+  if (boundary && previous?.role === 'assistant' && previous.turn_id === turnId) {
+    const lastCharacter = Array.from(previous.content.trimEnd().slice(-2)).at(-1)
+    const firstCharacter = Array.from(delta.slice(0, 2))[0]
+    rejoins = !!lastCharacter && !'.!?:…'.includes(lastCharacter) &&
+      !!firstCharacter && !/^\p{Uppercase}$/u.test(firstCharacter)
+  }
+  if (previous?.role === 'assistant' && previous.turn_id === turnId && (!boundary || rejoins)) {
     previous.content += delta
+    previous.streaming = true
   } else {
     session.messages.push({
       id: clock.randomUUID(),

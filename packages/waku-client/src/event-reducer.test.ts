@@ -38,6 +38,31 @@ test('a remote Stop stays interrupted through its settle and the next prompt str
   expect(session.messages.at(-1)).toMatchObject({ content: 'next answer', turn_id: SUBMISSION.turnId })
 })
 
+test('live text follows the daemon across activity and turn boundaries', () => {
+  function acrossActivity(first: string, next: string) {
+    let session = apply(runningSession(), 'textDelta', first)
+    session = apply(session, 'activity', { id: 'tool', title: 'Read', complete: true })
+    return apply(session, 'textDelta', next)
+  }
+  const continued = acrossActivity('Working on', ' the file')
+  expect(continued.messages.map((message) => message.content)).toEqual(['Go', 'Working on the file'])
+  expect(continued.messages.at(-1)?.streaming).toBe(true)
+  expect(continued.transcript_blocks[0]?.after_message).toBe(2)
+  expect(acrossActivity('Done.', ' more').messages.map((message) => message.content))
+    .toEqual(['Go', 'Done.', ' more'])
+  expect(acrossActivity('Working', 'Éclair').messages.map((message) => message.content))
+    .toEqual(['Go', 'Working', 'Éclair'])
+
+  const parked = apply(apply(runningSession(), 'textDelta', 'Starting'), 'turnParked', null)
+  expect(apply(parked, 'textDelta', ' again').messages.map((message) => message.content))
+    .toEqual(['Go', 'Starting again'])
+  const previousTurn = runningSession()
+  previousTurn.messages.push({ id: 'old', turn_id: 'old-turn', role: 'assistant',
+    content: 'Earlier', created_at: 100, streaming: false })
+  expect(apply(previousTurn, 'textDelta', 'new').messages.map((message) => message.content))
+    .toEqual(['Go', 'Earlier', 'new'])
+})
+
 describe('promptSubmitted', () => {
   test('an employee submission preserves its reference checkout in the live projection', () => {
     const origin = { projectRoot: '/employee-project', worktree: '/employee-worktree' }

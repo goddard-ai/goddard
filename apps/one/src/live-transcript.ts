@@ -78,7 +78,15 @@ export function applyLiveTranscriptEvent(
   if (event.sessionId !== current.session.id)
     throw new Error('The runtime event belongs to another task.')
   const previous = current.session.messages.at(-1)
-  if (event.event.kind === 'textDelta' && previous?.role === 'assistant' && previous.streaming) {
+  const turn = current.session.turns.at(-1)
+  const delta = event.event.kind === 'textDelta' ? event.event.payload : null
+  const lastBlock = current.session.transcript_blocks.at(-1)
+  const boundary = lastBlock?.turn_id === turn?.id &&
+    lastBlock?.after_message === current.session.messages.length
+  const firstCharacter = typeof delta === 'string' ? Array.from(delta.slice(0, 2))[0] : undefined
+  if (firstCharacter && !(boundary && /^\p{Uppercase}$/u.test(firstCharacter)) &&
+    previous?.role === 'assistant' &&
+    turn?.status === 'running' && previous.turn_id === turn.id) {
     const content = current.payloads
       .get(previous.id)
       ?.find((payload) => payload.field === 'content')
