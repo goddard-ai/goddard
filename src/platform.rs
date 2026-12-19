@@ -1674,7 +1674,7 @@ fn app_icon_for_application_path(
     let bytes = unsafe { png_data.as_bytes_unchecked() };
     (!bytes.is_empty()).then(|| {
         std::sync::Arc::new(gpui::Image::from_bytes(
-            gpui::ImageFormat::Png,
+            gpui::ImageFormat::PNG,
             bytes.to_vec(),
         ))
     })

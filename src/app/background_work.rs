@@ -1923,7 +1923,7 @@ impl Waku {
                                 .max_h(px(320.0))
                                 .overflow_y_scroll()
                                 .track_scroll(&output_viewport.scroll_handle)
-                                .on_scroll_wheel({
+                                .on_scroll({
                                     let scroll = output_viewport.scroll_handle.clone();
                                     move |_, _, cx| contain_scroll(&scroll, cx)
                                 })

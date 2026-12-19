@@ -268,7 +268,10 @@ mod tests {
 
     #[test]
     fn common_diagrams_rasterize_and_invalid_or_oversized_input_falls_back() {
-        let renderer = SvgRenderer::new(Arc::new(()));
+        let renderer = SvgRenderer::new(
+            Arc::new(()),
+            Arc::new(gpui::TextSystem::new(Arc::new(gpui::NoopTextSystem))),
+        );
         for source in [
             "flowchart TD\n A[Start] --> B{Ready?}\n B -->|Yes| C[Done]",
             "sequenceDiagram\n Alice->>Bob: Hello\n Bob-->>Alice: Hi",

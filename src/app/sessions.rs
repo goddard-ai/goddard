@@ -5801,7 +5801,7 @@ impl Waku {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if event.keystroke.key != "v" || event.keystroke.modifiers != Modifiers::secondary_key() {
+        if event.keystroke.key != "v" || event.keystroke.modifiers != Modifiers::secondary_key(cx) {
             return;
         }
         // The same reach as Enter outside the composer: a page that unmounts
@@ -5861,7 +5861,7 @@ impl Waku {
         if event.keystroke.key != "enter" {
             return;
         }
-        let steer = event.keystroke.modifiers == Modifiers::secondary_key();
+        let steer = event.keystroke.modifiers == Modifiers::secondary_key(cx);
         if !steer && event.keystroke.modifiers != Modifiers::none() {
             return;
         }

@@ -318,6 +318,8 @@ impl Waku {
         cx: &mut Context<Self>,
     ) {
         let id = record.session_id;
+        let project_id = record.project_id;
+        self.qa_pending_projects.insert(project_id);
         let qa = QaWindow {
             record,
             parent: cx.entity().downgrade(),
@@ -342,12 +344,20 @@ impl Waku {
             },
             move |window, cx| Waku::new_window(window, cx, daemon, Some(qa)),
         );
-        match result {
-            Ok(handle) => {
-                self.qa_windows.insert(id, handle);
-            }
-            Err(error) => self.show_toast(format!("{error:#}")),
-        }
+        cx.spawn(async move |this, cx| {
+            let result = result.await;
+            let _ = this.update(cx, |this, cx| {
+                this.qa_pending_projects.remove(&project_id);
+                cx.notify();
+                match result {
+                    Ok(handle) => {
+                        this.qa_windows.insert(id, handle);
+                    }
+                    Err(error) => this.show_toast(format!("{error:#}")),
+                }
+            });
+        })
+        .detach();
     }
 
     pub(super) fn initialize_qa_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {

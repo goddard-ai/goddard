@@ -332,7 +332,7 @@ fn query_terms(query: &str) -> Vec<&str> {
 /// "shift" finds every `*-shift-*` binding and "command p" finds
 /// `cmd-p`, regardless of the order the user typed.
 fn stroke_matches_terms(stroke: &str, terms: &[&str]) -> bool {
-    let parts = match gpui::Keystroke::parse(stroke) {
+    let parts = match gpui::Keystroke::parse_native(stroke) {
         Ok(keystroke) => stroke_parts(&keystroke),
         Err(_) => vec![stroke.to_string()],
     };
@@ -388,7 +388,7 @@ fn modifier_codes(modifiers: gpui::Modifiers) -> impl Iterator<Item = &'static s
 fn highlight_codes(sequence: &str, layout: &KeyboardLayout) -> HashSet<&'static str> {
     let mut codes = HashSet::new();
     for stroke in sequence.split_whitespace() {
-        if let Ok(keystroke) = gpui::Keystroke::parse(stroke) {
+        if let Ok(keystroke) = gpui::Keystroke::parse_native(stroke) {
             codes.extend(modifier_codes(keystroke.modifiers));
             if let Some(code) = layout.physical_for_logical(&keystroke.key) {
                 codes.insert(code);

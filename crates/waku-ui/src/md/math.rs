@@ -351,7 +351,10 @@ mod tests {
 
     #[test]
     fn native_raster_is_visible_and_theme_changes_preserve_geometry() {
-        let renderer = SvgRenderer::new(Arc::new(()));
+        let renderer = SvgRenderer::new(
+            Arc::new(()),
+            Arc::new(gpui::TextSystem::new(Arc::new(gpui::NoopTextSystem))),
+        );
         let key = Key::new(
             Arc::from(r"\frac{x^2+1}{\sqrt{y}}"),
             true,
@@ -447,7 +450,10 @@ mod tests {
     #[test]
     #[ignore = "manual performance measurement"]
     fn benchmark_native_math_cache() {
-        let renderer = SvgRenderer::new(Arc::new(()));
+        let renderer = SvgRenderer::new(
+            Arc::new(()),
+            Arc::new(gpui::TextSystem::new(Arc::new(gpui::NoopTextSystem))),
+        );
         let started = std::time::Instant::now();
         let key = Key::new(
             Arc::from(r"\frac{-b\pm\sqrt{b^2-4ac}}{2a}"),

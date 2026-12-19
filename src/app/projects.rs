@@ -251,6 +251,11 @@ fn apply_row_select(
     key: ProjectsRowKey,
     modifiers: gpui::Modifiers,
 ) {
+    let secondary = if cfg!(target_os = "macos") {
+        modifiers.platform
+    } else {
+        modifiers.control
+    };
     if modifiers.shift {
         if let Some(anchor_key) = anchor.clone()
             && let (Some(from), Some(to)) = (
@@ -268,7 +273,7 @@ fn apply_row_select(
         selection.clear();
         selection.insert(key.clone());
         *anchor = Some(key);
-    } else if modifiers.secondary() {
+    } else if secondary {
         if !selection.remove(&key) {
             selection.insert(key.clone());
         }

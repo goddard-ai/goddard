@@ -143,7 +143,7 @@ pub fn current_entries() -> impl Iterator<Item = &'static CatalogEntry> {
 /// Build the GPUI `KeyBinding` list the catalog describes, in catalog order
 /// (which is registration order, which is precedence order).
 ///
-/// Uses the same `KeyBinding::load` path `KeyBinding::new` uses — dummy
+/// Uses the same `KeyBinding::load_native` path `KeyBinding::new` uses — dummy
 /// keyboard mapper, no key equivalents — so generated bindings are identical
 /// to the hand-written ones they replace.
 // Only exercised by the parity test until `bind_catalog_keys` is wired in.
@@ -156,7 +156,7 @@ pub fn generate_key_bindings() -> Vec<KeyBinding> {
                 .context
                 .and_then(|context| KeyBindingContextPredicate::parse(context).ok())
                 .map(std::rc::Rc::from);
-            KeyBinding::load(
+            KeyBinding::load_native(
                 entry.sequence,
                 (command.action)(),
                 predicate,
@@ -169,7 +169,7 @@ pub fn generate_key_bindings() -> Vec<KeyBinding> {
         .collect()
 }
 
-/// Rebuild the live keymap from a resolved snapshot — same `KeyBinding::load`
+/// Rebuild the live keymap from a resolved snapshot — same `KeyBinding::load_native`
 /// path as `generate_key_bindings`, but over the effective (default+override)
 /// list. The caller clears the keymap first; ordering is the snapshot's
 /// precedence order.
@@ -185,7 +185,7 @@ pub fn snapshot_key_bindings(snapshot: &crate::keybindings::KeymapSnapshot) -> V
                 .as_deref()
                 .and_then(|context| KeyBindingContextPredicate::parse(context).ok())
                 .map(std::rc::Rc::from);
-            KeyBinding::load(
+            KeyBinding::load_native(
                 &binding.sequence,
                 (command.action)(),
                 predicate,
@@ -318,7 +318,7 @@ mod tests {
                 continue;
             }
             assert!(
-                gpui::Keystroke::parse(
+                gpui::Keystroke::parse_native(
                     entry
                         .sequence
                         .split_whitespace()
@@ -349,7 +349,11 @@ mod tests {
                     binding
                         .keystrokes()
                         .iter()
-                        .map(|keystroke| keystroke.unparse())
+                        .map(|keystroke| keystroke.unparse(if cfg!(target_os = "macos") {
+                            gpui::OperatingSystem::Mac
+                        } else {
+                            gpui::OperatingSystem::Linux
+                        }))
                         .collect::<Vec<_>>()
                         .join(" "),
                     binding.action().name(),
@@ -382,7 +386,7 @@ mod tests {
         let (bindings, _) = cx.update(|cx| {
             cx.key_bindings()
                 .borrow()
-                .bindings_for_input(&[gpui::Keystroke::parse("escape").unwrap()], &stack)
+                .bindings_for_input(&[gpui::Keystroke::parse_native("escape").unwrap()], &stack)
         });
         let position = |action: &dyn gpui::Action| {
             bindings
@@ -404,7 +408,7 @@ mod tests {
         // eats the keystroke as a no-op and the hold's Escape is dead.
         let (bindings, _) = cx.update(|cx| {
             cx.key_bindings().borrow().bindings_for_input(
-                &[gpui::Keystroke::parse("secondary-escape").unwrap()],
+                &[gpui::Keystroke::parse_native("secondary-escape").unwrap()],
                 &stack,
             )
         });
@@ -433,7 +437,7 @@ mod tests {
             let (bindings, _) = cx.update(|cx| {
                 cx.key_bindings()
                     .borrow()
-                    .bindings_for_input(&[gpui::Keystroke::parse("escape").unwrap()], &stack)
+                    .bindings_for_input(&[gpui::Keystroke::parse_native("escape").unwrap()], &stack)
             });
             let dismiss = bindings
                 .iter()
@@ -477,7 +481,7 @@ mod tests {
             let (bindings, _) = cx.update(|cx| {
                 cx.key_bindings()
                     .borrow()
-                    .bindings_for_input(&[gpui::Keystroke::parse("escape").unwrap()], &stack)
+                    .bindings_for_input(&[gpui::Keystroke::parse_native("escape").unwrap()], &stack)
             });
             let position = |action: &dyn gpui::Action| {
                 bindings
@@ -516,9 +520,10 @@ mod tests {
                 .map(|part| gpui::KeyContext::parse(part).unwrap())
                 .collect::<Vec<_>>();
             let (bindings, _) = cx.update(|cx| {
-                cx.key_bindings()
-                    .borrow()
-                    .bindings_for_input(&[gpui::Keystroke::parse("secondary-j").unwrap()], &stack)
+                cx.key_bindings().borrow().bindings_for_input(
+                    &[gpui::Keystroke::parse_native("secondary-j").unwrap()],
+                    &stack,
+                )
             });
             assert_eq!(
                 bindings.len(),
@@ -537,7 +542,7 @@ mod tests {
     fn maximize_terminal_chord_routes_by_focused_surface(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| crate::bind_keys(cx));
 
-        let chord = [gpui::Keystroke::parse("secondary-shift-enter").unwrap()];
+        let chord = [gpui::Keystroke::parse_native("secondary-shift-enter").unwrap()];
         for (context, expected, expected_count) in [
             (
                 "Workspace StandaloneTerminal Terminal",

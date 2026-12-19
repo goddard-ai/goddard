@@ -27,12 +27,13 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    App, Context, Div, Entity, FocusHandle, Focusable, HitboxBehavior, IntoElement, ObjectFit,
-    Render, SharedString, Stateful, Subscription, WeakFocusHandle, Window, canvas, div, img,
-    prelude::*, px,
+    App, Context, Div, Entity, FocusHandle, Focusable, IntoElement, Render, SharedString, Stateful,
+    Subscription, WeakFocusHandle, Window, div, prelude::*, px,
 };
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use gpui::{AsyncApp, ForegroundExecutor, WeakEntity};
+#[cfg(not(target_os = "macos"))]
+use gpui::{HitboxBehavior, ObjectFit, canvas, img};
 
 use crate::input::{InputEvent, TextInput};
 use crate::theme::{Theme, hairline, sp};
@@ -143,11 +144,10 @@ fn display_url(url: &str) -> &str {
 
 #[cfg(target_os = "macos")]
 mod host {
-    use std::cell::Cell;
     use std::ffi::c_void;
     use std::ptr::null_mut;
 
-    use gpui::{Bounds, Pixels};
+    use gpui::{App, NativeView, Window};
     use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
     use objc2::{AllocAnyThread, DefinedClass, define_class, msg_send};
@@ -159,7 +159,6 @@ mod host {
     };
     use objc2_web_kit::WKWebView;
     use wry::WebViewExtMacOS;
-    use wry::dpi::{LogicalPosition, LogicalSize};
 
     /// Whether AppKit is currently dispatching (or just dispatched) a mouse
     /// press — the discriminator between a user's click handing the page the
@@ -245,32 +244,41 @@ mod host {
         }
     }
 
-    /// The wry webview plus deduplication state, so per-frame syncs only call
-    /// into AppKit when geometry or visibility actually changed.
     pub(super) struct WebviewHost {
+        // Detach GPUI's view before Wry releases its WKWebView.
+        pub native: NativeView,
         pub webview: wry::WebView,
         wk: Retained<WKWebView>,
-        last_bounds: Cell<Option<(i32, i32, i32, i32)>>,
-        visible: Cell<bool>,
         /// Watches the window's first responder; dropped (and unregistered)
         /// with the host.
         _responder_observer: Option<Retained<ResponderObserver>>,
     }
 
     impl WebviewHost {
-        pub fn new(webview: wry::WebView, on_responder_change: Box<dyn Fn(bool)>) -> Self {
+        pub fn new(
+            webview: wry::WebView,
+            on_responder_change: Box<dyn Fn(bool)>,
+            window: &mut Window,
+            cx: &mut App,
+        ) -> anyhow::Result<Self> {
             let wk: Retained<WKWebView> = Retained::into_super(webview.webview());
-            lower_below_scene_overlay(&wk);
             let responder_observer = wk
                 .window()
                 .map(|window| ResponderObserver::new(window, on_responder_change));
-            Self {
+            wk.removeFromSuperview();
+            // SAFETY: Wry created this live NSView on the main thread. It is
+            // detached above and GPUI owns layout and visibility from here.
+            let native =
+                unsafe { NativeView::new(std::ptr::NonNull::from(&*wk).cast(), window, cx)? };
+            native.reserve_action::<super::FocusBrowserAddress>();
+            native.reserve_action::<super::BrowserReload>();
+            native.reserve_action::<super::BrowserHardReload>();
+            Ok(Self {
+                native,
                 webview,
                 wk,
-                last_bounds: Cell::new(None),
-                visible: Cell::new(false),
                 _responder_observer: responder_observer,
-            }
+            })
         }
 
         pub fn wk(&self) -> &WKWebView {
@@ -279,38 +287,6 @@ mod host {
 
         pub fn ns_view(&self) -> &NSView {
             &self.wk
-        }
-
-        /// GPUI window coordinates are top-left-origin logical points, which is
-        /// exactly wry's child-bounds convention. Wry quantizes the native
-        /// frame to whole points, and panel drags produce fractional layouts —
-        /// left un-rounded, the frame can land a point off and expose a sliver
-        /// of background along an edge. Round each edge (not origin + size) so
-        /// every side stays within half a point of the layout rect, and
-        /// deduplicate on the rounded rect so per-frame syncs are free.
-        /// AppKit lays the view out in the same logical points GPUI uses, so
-        /// the scale factor is only of interest to the Windows host.
-        pub fn sync_bounds(&self, bounds: Bounds<Pixels>, _scale: f32) {
-            let left = f32::from(bounds.origin.x).round() as i32;
-            let top = f32::from(bounds.origin.y).round() as i32;
-            let right = f32::from(bounds.origin.x + bounds.size.width).round() as i32;
-            let bottom = f32::from(bounds.origin.y + bounds.size.height).round() as i32;
-            if self.last_bounds.get() == Some((left, top, right, bottom)) {
-                return;
-            }
-            self.last_bounds.set(Some((left, top, right, bottom)));
-            let _ = self.webview.set_bounds(wry::Rect {
-                position: LogicalPosition::new(f64::from(left), f64::from(top)).into(),
-                size: LogicalSize::new(f64::from(right - left), f64::from(bottom - top)).into(),
-            });
-        }
-
-        pub fn set_visible(&self, visible: bool) {
-            if self.visible.get() == visible {
-                return;
-            }
-            self.visible.set(visible);
-            let _ = self.webview.set_visible(visible);
         }
 
         /// Whether the native first responder is the webview (or one of its
@@ -340,29 +316,6 @@ mod host {
             // Wry removes the view after this runs. AppKit would otherwise
             // fall back to the window itself, bypassing GPUI's key handler.
             self.release_native_focus();
-        }
-    }
-
-    /// GPUI's scene-overlay view — the transparent plane its menus and
-    /// tooltips composite on — is added to the window before this webview
-    /// existed, and AppKit stacks later siblings on top. Left alone, a fresh
-    /// webview would cover the overlay and every menu with it; re-anchor the
-    /// webview just beneath the overlay plane.
-    fn lower_below_scene_overlay(view: &NSView) {
-        use objc2_app_kit::NSWindowOrderingMode;
-
-        let Some(superview) = (unsafe { view.superview() }) else {
-            return;
-        };
-        for sibling in superview.subviews().iter() {
-            if sibling.class().name() == c"GPUIOverlayView" {
-                superview.addSubview_positioned_relativeTo(
-                    view,
-                    NSWindowOrderingMode::Below,
-                    Some(&sibling),
-                );
-                return;
-            }
         }
     }
 }
@@ -395,7 +348,7 @@ mod host {
     //! menus, tooltips and dialogs, with the portal's rectangle clip handling
     //! the panel edge. The visual comes from GPUI's own `IDCompositionDevice`,
     //! which is what `SetRootVisualTarget` requires, and gpui and
-    //! webview2-com are both built against `windows` 0.61, so the handle
+    //! webview2-com are both built against `windows` 0.62, so the handle
     //! crosses untouched.
     //!
     //! An ordinary `ICoreWebView2Controller` cannot be upgraded to a
@@ -438,8 +391,8 @@ mod host {
         PermissionRequestedEventHandler, SourceChangedEventHandler, WebMessageReceivedEventHandler,
         take_pwstr,
     };
-    use windows::Win32::Foundation::{E_FAIL, E_NOINTERFACE, HWND, POINT, RECT};
-    use windows::core::{BOOL, HSTRING, IUnknown, Interface, PCWSTR, PWSTR};
+    use windows::Win32::Foundation::{E_FAIL, HWND, POINT, RECT};
+    use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR};
 
     use super::PageLoad;
 
@@ -943,11 +896,9 @@ mod host {
         composition: ICoreWebView2CompositionController,
         callbacks: Callbacks,
     ) -> windows::core::Result<Rc<WebviewHost>> {
-        let visual = surface
-            .platform_handle()
-            .downcast::<IUnknown>()
-            .map_err(|_| windows::core::Error::from(E_NOINTERFACE))?;
-        unsafe { composition.SetRootVisualTarget(&*visual) }?;
+        let visual = surface.platform_handle()?;
+        // SAFETY: The portal and WebView2 controller live on this UI thread.
+        unsafe { composition.SetRootVisualTarget(&visual) }?;
 
         let controller: ICoreWebView2Controller = composition.cast()?;
         // The page starts hidden and empty; the surface shows it once its tab
@@ -1484,7 +1435,6 @@ impl BrowserView {
     #[cfg(target_os = "macos")]
     fn build_webview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use wry::dpi::{LogicalPosition, LogicalSize};
-
         let deferred = Deferred {
             executor: cx.foreground_executor().clone(),
             cx: cx.to_async(),
@@ -1580,9 +1530,10 @@ impl BrowserView {
         let built = builder.build_as_child(window);
 
         match built {
-            Ok(webview) => {
-                self.host = Some(Rc::new(WebviewHost::new(webview, on_responder_change)))
-            }
+            Ok(webview) => match WebviewHost::new(webview, on_responder_change, window, cx) {
+                Ok(host) => self.host = Some(Rc::new(host)),
+                Err(error) => self.host_error = Some(error.to_string()),
+            },
             Err(error) => self.host_error = Some(error.to_string()),
         }
     }
@@ -1613,6 +1564,11 @@ impl BrowserView {
             if address_focused && !user_gesture {
                 self.reclaim_native_keyboard(cx);
             } else {
+                #[cfg(target_os = "macos")]
+                if let Some(host) = self.host.as_ref() {
+                    window.focus(&host.native.focus_handle(cx), cx);
+                }
+                #[cfg(not(target_os = "macos"))]
                 window.focus(&self.focus_handle, cx);
             }
         }
@@ -1945,6 +1901,7 @@ impl BrowserView {
                 self.reclaim_native_keyboard(cx);
             }
         }
+        #[cfg(not(target_os = "macos"))]
         host.set_visible(show);
     }
 
@@ -2009,9 +1966,15 @@ impl BrowserView {
         let window_focus = window.focused(cx);
         let native_became_focused = natively_focused && !self.was_natively_focused;
         let window_focus_changed = window_focus != self.last_window_focus;
-        let focus_on_gpui_control = window_focus
-            .as_ref()
-            .is_some_and(|focus| *focus != self.focus_handle);
+        #[cfg(target_os = "macos")]
+        let page_focus = self.host.as_ref().map(|host| host.native.focus_handle(cx));
+        let focus_on_gpui_control = window_focus.as_ref().is_some_and(|focus| {
+            #[cfg(target_os = "macos")]
+            if page_focus.as_ref() == Some(focus) {
+                return false;
+            }
+            *focus != self.focus_handle
+        });
 
         if self.preview_html.is_some() {
             if window_focus_changed && focus_on_gpui_control {
@@ -2028,6 +1991,11 @@ impl BrowserView {
                 // address bar mid-typing — the keyboard comes back instead.
                 self.reclaim_native_keyboard(cx);
             } else {
+                #[cfg(target_os = "macos")]
+                if let Some(host) = self.host.as_ref() {
+                    window.focus(&host.native.focus_handle(cx), cx);
+                }
+                #[cfg(not(target_os = "macos"))]
                 window.focus(&self.focus_handle, cx);
             }
         }
@@ -2448,7 +2416,7 @@ impl BrowserView {
         hitbox: gpui::Hitbox,
         window: &mut Window,
     ) {
-        use gpui::{DispatchPhase, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollWheelEvent};
+        use gpui::{DispatchPhase, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollEvent};
 
         // The page's own cursor, applied the way every other GPUI element
         // applies one, so it survives GPUI reasserting its cursor per frame.
@@ -2512,11 +2480,23 @@ impl BrowserView {
             }
         });
 
-        window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, _| {
+        window.on_mouse_event(move |event: &ScrollEvent, phase, window, _| {
             if phase == DispatchPhase::Bubble && hitbox.should_handle_scroll(window) {
                 host.scroll(event.position, event.delta, event.modifiers);
             }
         });
+    }
+
+    /// NativeView manages WKWebView geometry, visibility and stacking.
+    #[cfg(target_os = "macos")]
+    fn render_page_area(&self, theme: Theme) -> Div {
+        div()
+            .flex_1()
+            .min_h_0()
+            .bg(theme.surface)
+            .when_some(self.host.as_ref(), |page, host| {
+                page.child(host.native.clone())
+            })
     }
 
     /// The page area: a canvas that mirrors its layout into the native view's
@@ -2526,6 +2506,7 @@ impl BrowserView {
     /// only while a fallback snapshot is still being captured. The panel's
     /// resize handle keeps itself entirely left of this area, so the page owns
     /// the full width.
+    #[cfg(not(target_os = "macos"))]
     fn render_page_area(&self, theme: Theme) -> Div {
         let host = self.host.clone();
         #[cfg(target_os = "windows")]

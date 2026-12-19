@@ -530,15 +530,15 @@ pub(super) fn image_format_for_name(name: &str) -> Option<gpui::ImageFormat> {
         .and_then(|extension| extension.to_str())?
         .to_ascii_lowercase();
     match extension.as_str() {
-        "png" => Some(gpui::ImageFormat::Png),
-        "jpg" | "jpeg" => Some(gpui::ImageFormat::Jpeg),
-        "webp" => Some(gpui::ImageFormat::Webp),
-        "gif" => Some(gpui::ImageFormat::Gif),
-        "svg" => Some(gpui::ImageFormat::Svg),
-        "bmp" => Some(gpui::ImageFormat::Bmp),
-        "tif" | "tiff" => Some(gpui::ImageFormat::Tiff),
-        "ico" => Some(gpui::ImageFormat::Ico),
-        "pnm" | "pbm" | "pgm" | "ppm" => Some(gpui::ImageFormat::Pnm),
+        "png" => Some(gpui::ImageFormat::PNG),
+        "jpg" | "jpeg" => Some(gpui::ImageFormat::JPEG),
+        "webp" => Some(gpui::ImageFormat::WEBP),
+        "gif" => Some(gpui::ImageFormat::GIF),
+        "svg" => Some(gpui::ImageFormat::SVG),
+        "bmp" => Some(gpui::ImageFormat::BMP),
+        "tif" | "tiff" => Some(gpui::ImageFormat::TIFF),
+        "ico" => Some(gpui::ImageFormat::ICO),
+        "pnm" | "pbm" | "pgm" | "ppm" => Some(gpui::ImageFormat::PNM),
         _ => None,
     }
 }
@@ -549,7 +549,7 @@ mod tests {
 
     fn image(bytes: usize) -> RemoteImageState {
         RemoteImageState::Ready(Arc::new(gpui::Image::from_bytes(
-            gpui::ImageFormat::Png,
+            gpui::ImageFormat::PNG,
             vec![0u8; bytes],
         )))
     }
@@ -620,7 +620,7 @@ mod tests {
         .unwrap();
         let outcomes = Rc::new(RefCell::new(Vec::new()));
         let (_view, cx) = cx.add_window_view(|_, _| Probe {
-            image: Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Svg, bytes)),
+            image: Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::SVG, bytes)),
             outcomes: outcomes.clone(),
         });
         for _ in 0..5 {

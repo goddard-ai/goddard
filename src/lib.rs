@@ -491,7 +491,7 @@ pub fn run() {
         .detach();
 
         let (window_bounds, display_id) = restored_window_placement(cx);
-        let window = cx
+        let opening = cx
             .open_window(
                 WindowOptions {
                     titlebar: Some(TitlebarOptions {
@@ -535,102 +535,107 @@ pub fn run() {
                     window.focus(&composer_focus, cx);
                     waku
                 },
-            )
-            .expect("failed to open Goddard window");
+            );
+        let on_open = move |window: gpui::WindowHandle<Waku>, cx: &mut App| {
+            cx.spawn(async move |cx| {
+                while let Ok(url) = deep_link_receiver.recv().await {
+                    cx.update(|cx| {
+                        // Resolve the window per link: a closed one invalidates
+                        // any handle captured at launch.
+                        let Some(window) = cx.windows().into_iter().next() else {
+                            return;
+                        };
+                        window
+                            .update(cx, |root, window, cx| {
+                                let handled = root
+                                    .downcast::<Waku>()
+                                    .ok()
+                                    .map(|waku| {
+                                        waku.update(cx, |waku, cx| {
+                                            waku.handle_deep_link(&url, window, cx)
+                                        })
+                                    })
+                                    .unwrap_or(false);
+                                if handled {
+                                    window.activate_window();
+                                    cx.activate(true);
+                                }
+                            })
+                            .ok();
+                    });
+                }
+            })
+            .detach();
 
-        cx.spawn(async move |cx| {
-            while let Ok(url) = deep_link_receiver.recv().await {
-                cx.update(|cx| {
-                    // Resolve the window per link: a closed one invalidates
-                    // any handle captured at launch.
-                    let Some(window) = cx.windows().into_iter().next() else {
+            cx.on_system_notification_response({
+                let window = window;
+                move |response, cx| {
+                    let Some(session_id) = crate::app::task_id_from_notification_tag(&response.tag)
+                    else {
                         return;
                     };
                     window
-                        .update(cx, |root, window, cx| {
-                            let handled = root
-                                .downcast::<Waku>()
-                                .ok()
-                                .map(|waku| {
-                                    waku.update(cx, |waku, cx| {
-                                        waku.handle_deep_link(&url, window, cx)
-                                    })
-                                })
-                                .unwrap_or(false);
-                            if handled {
-                                window.activate_window();
-                                cx.activate(true);
-                            }
+                        .update(cx, |waku, window, cx| {
+                            waku.open_task_from_notification(session_id, cx);
+                            window.activate_window();
+                            cx.activate(true);
                         })
                         .ok();
-                });
-            }
-        })
-        .detach();
+                    cx.dismiss_system_notification(&response.tag).detach();
+                }
+            });
 
-        cx.on_system_notification_response({
-            let window = window;
-            move |response, cx| {
-                let Some(session_id) = crate::app::task_id_from_notification_tag(&response.tag)
-                else {
-                    return;
-                };
-                window
-                    .update(cx, |waku, window, cx| {
-                        waku.open_task_from_notification(session_id, cx);
-                        window.activate_window();
-                        cx.activate(true);
-                    })
-                    .ok();
-                cx.dismiss_system_notification(&response.tag);
-            }
-        });
-
-        window
-            .update(cx, |waku, window, cx| {
-                let theme = crate::theme::Theme::current(cx);
-                crate::platform::configure_sidebar_material(
-                    window,
-                    theme.sidebar_drag_background,
-                    theme.is_dark,
-                    waku.sidebar_transparency(),
-                );
-                cx.activate(true);
-            })
-            .ok();
-
-        if migration.failed() {
-            let paths = migration
-                .failures
-                .iter()
-                .map(|failure| {
-                    format!(
-                        "• {} → {}",
-                        failure.legacy.display(),
-                        failure.destination.display()
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
             window
-                .update(cx, move |_, window, cx| {
-                    let _ = window.prompt(
-                        gpui::PromptLevel::Warning,
-                        "Some of your previous Goddard data could not be copied",
-                        Some(&format!(
-                            "Goddard moved its data to a new location and the copy did not finish:\n\n{paths}\n\nYour old data was left untouched and the app is running with fresh state. Restart Goddard to retry the copy."
-                        )),
-                        &["OK"],
-                        cx,
+                .update(cx, |waku, window, cx| {
+                    let theme = crate::theme::Theme::current(cx);
+                    crate::platform::configure_sidebar_material(
+                        window,
+                        theme.sidebar_drag_background,
+                        theme.is_dark,
+                        waku.sidebar_transparency(),
                     );
+                    cx.activate(true);
                 })
                 .ok();
-        }
 
-        set_app_menus(cx, updater_available);
-        // A Linux handoff retains the previous prefix until this freshly
-        // relaunched build has successfully opened its main window.
-        crate::updater::signal_relaunch_ready();
+            if migration.failed() {
+                let paths = migration
+                    .failures
+                    .iter()
+                    .map(|failure| {
+                        format!(
+                            "• {} → {}",
+                            failure.legacy.display(),
+                            failure.destination.display()
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                window
+                    .update(cx, move |_, window, cx| {
+                        let _ = window.prompt(
+                            gpui::PromptLevel::Warning,
+                            "Some of your previous Goddard data could not be copied",
+                            Some(&format!(
+                                "Goddard moved its data to a new location and the copy did not finish:\n\n{paths}\n\nYour old data was left untouched and the app is running with fresh state. Restart Goddard to retry the copy."
+                            )),
+                            &["OK"],
+                            cx,
+                        );
+                    })
+                    .ok();
+            }
+
+            set_app_menus(cx, updater_available);
+            // A Linux handoff retains the previous prefix until this freshly
+            // relaunched build has successfully opened its main window.
+            crate::updater::signal_relaunch_ready();
+        };
+        cx.spawn(async move |cx| {
+            let window = opening.await.expect("failed to open Goddard window");
+            cx.update(move |cx| on_open(window, cx));
+        })
+        .detach();
     });
 }
 

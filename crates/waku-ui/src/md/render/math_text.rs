@@ -437,13 +437,6 @@ struct MathText {
     block_break: bool,
 }
 
-impl IntoElement for MathText {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for MathText {
     type RequestLayoutState = Vec<Option<Arc<math::Rendered>>>;
     type PrepaintState = ();

@@ -68,7 +68,7 @@ mod implementation {
         // carries a `DivInspectorState` — which is where gpui records the
         // element's bounds and declared style each frame. Rendering the label
         // as the state's inspector element anchors it to those bounds.
-        cx.register_inspector_element(inspector_label);
+        cx.register_inspector_element(|_, _| inspector_label);
         // Picking bypasses element mouse handlers but not key dispatch, so
         // cancelling needs an interceptor to outrank a focused field's own
         // Escape binding.

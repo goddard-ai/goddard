@@ -10116,7 +10116,7 @@ impl Waku {
     fn file_viewer_modes(&self, relative_path: &str, deliverable_page: bool) -> FileViewerModes {
         let is_markdown = self.display_file_language(relative_path) == "markdown";
         let is_svg =
-            image_preview::image_format_for_name(relative_path) == Some(gpui::ImageFormat::Svg);
+            image_preview::image_format_for_name(relative_path) == Some(gpui::ImageFormat::SVG);
         let is_wireframe =
             self.state.wireframes_experiment_enabled && is_wireframe_document(relative_path);
         let image_mode = self
@@ -11686,10 +11686,10 @@ impl Waku {
                     .size_full()
                     .overflow_hidden()
                     .cursor_default()
-                    .on_scroll_wheel({
+                    .on_scroll({
                         let path = path.clone();
                         let weak = weak.clone();
-                        move |event: &gpui::ScrollWheelEvent, _, cx| {
+                        move |event: &gpui::ScrollEvent, _, cx| {
                             let _ = weak.update(cx, |this, cx| {
                                 this.handle_file_image_scroll(entity_id, &path, event, cx)
                             });
@@ -11795,7 +11795,7 @@ impl Waku {
         &mut self,
         entity_id: EntityId,
         relative_path: &str,
-        event: &gpui::ScrollWheelEvent,
+        event: &gpui::ScrollEvent,
         cx: &mut App,
     ) {
         cx.stop_propagation();

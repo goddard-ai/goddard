@@ -379,27 +379,25 @@ fn open_waku_fixture(cx: &mut gpui::TestAppContext) -> (WakuFixture, &mut gpui::
             boss1_employee_managed.clone(),
             boss2_employee_managed.clone(),
         ];
-        let daemon = FixtureDaemon::start((
-            vec![project.clone()],
-            sessions,
-            data_dir.clone(),
-        ));
+        let daemon = FixtureDaemon::start((vec![project.clone()], sessions, data_dir.clone()));
         let supervisor = daemon.connect();
 
         cx.update(|cx| install_test_app(cx));
         // `Waku::new` builds its own entity, so `add_window_view`'s
         // `Context<V>` closure does not fit — open the window through `App`
         // the way `lib.rs` does and bind a `VisualTestContext` to it.
-        let window = cx
-            .update(|cx| {
-                cx.open_window(
-                    gpui::WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(Bounds::maximized(None, cx))),
-                        ..Default::default()
-                    },
-                    |window, cx| Waku::new(window, cx, supervisor),
-                )
-            })
+        let window = cx.update(|cx| {
+            cx.open_window(
+                gpui::WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::maximized(None, cx))),
+                    ..Default::default()
+                },
+                |window, cx| Waku::new(window, cx, supervisor),
+            )
+        });
+        cx.run_until_parked();
+        let window = futures::FutureExt::now_or_never(window)
+            .expect("window opening stalled")
             .unwrap();
         let view = window.root(cx).unwrap();
         use std::ops::Deref as _;
@@ -1334,7 +1332,7 @@ fn sidebar_keeps_latest_unpinned_task_at_bottom_while_pinned_overflows(
     }
 
     let position = session_row_center(cx, created);
-    cx.simulate_event(gpui::ScrollWheelEvent {
+    cx.simulate_event(gpui::ScrollEvent {
         position,
         delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(-4000.0))),
         ..Default::default()

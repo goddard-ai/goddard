@@ -6424,17 +6424,17 @@ impl Waku {
             // opens the deliverable's task page.
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 let modifiers = event.modifiers();
-                if modifiers.secondary() {
+                if modifiers.secondary(cx) {
                     // Selection owns the next keyboard action, even when a
                     // native preview held the keyboard before this click.
                     window.focus(&row_focus, cx);
                 }
-                if modifiers.secondary() && modifiers.shift {
+                if modifiers.secondary(cx) && modifiers.shift {
                     this.extend_sidebar_multi_selection(
                         sidebar::SidebarSelection::Deliverable(key, deliverable_id),
                         cx,
                     );
-                } else if modifiers.secondary() {
+                } else if modifiers.secondary(cx) {
                     this.toggle_sidebar_multi_selection(
                         sidebar::SidebarSelection::Deliverable(key, deliverable_id),
                         cx,

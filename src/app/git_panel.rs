@@ -4534,7 +4534,7 @@ impl Waku {
                         .min_h_0()
                         .overflow_y_scroll()
                         .track_scroll(&scroll)
-                        .on_scroll_wheel(move |_, _, cx| contain_scroll(&wheel, cx))
+                        .on_scroll(move |_, _, cx| contain_scroll(&wheel, cx))
                         .child(inner),
                 )
                 .child(scrollbar::edge_fade(
@@ -4923,7 +4923,7 @@ impl Waku {
                     .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&scroll)
-                    .on_scroll_wheel(move |_, _, cx| contain_scroll(&wheel, cx))
+                    .on_scroll(move |_, _, cx| contain_scroll(&wheel, cx))
                     .child(list),
             )
             .child(scrollbar::vertical(&scroll, &modal.tree_scrollbar))
@@ -5374,7 +5374,7 @@ impl Waku {
                                 .max_h(px(GIT_PANEL_DIFF_MAX_HEIGHT - GIT_PANEL_DIFF_CARD_RADIUS))
                                 .overflow_y_scroll()
                                 .track_scroll(&scroll)
-                                .on_scroll_wheel(move |_, _, cx| contain_scroll(&wheel, cx))
+                                .on_scroll(move |_, _, cx| contain_scroll(&wheel, cx))
                                 .child(rows),
                         )
                         // The bar rides a layer that ends at the scroll
@@ -5879,7 +5879,7 @@ impl Waku {
                     .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&scroll)
-                    .on_scroll_wheel(move |_, _, cx| contain_scroll(&wheel, cx))
+                    .on_scroll(move |_, _, cx| contain_scroll(&wheel, cx))
                     .when(active, |viewport| {
                         viewport
                             .flex()
@@ -6623,7 +6623,7 @@ impl Waku {
                             .max_h(px(160.0))
                             .overflow_y_scroll()
                             .track_scroll(&scroll)
-                            .on_scroll_wheel(move |_, _, cx| contain_scroll(&wheel, cx))
+                            .on_scroll(move |_, _, cx| contain_scroll(&wheel, cx))
                             .child(files),
                     )
                     .child(scrollbar::vertical(
@@ -6905,7 +6905,7 @@ impl Waku {
                                 .max_h(px(84.0))
                                 .overflow_y_scroll()
                                 .track_scroll(&scroll)
-                                .on_scroll_wheel(move |_, _, cx| contain_scroll(&wheel, cx))
+                                .on_scroll(move |_, _, cx| contain_scroll(&wheel, cx))
                                 .child(
                                     div()
                                         .px(px(14.0))

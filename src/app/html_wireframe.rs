@@ -709,7 +709,7 @@ impl Waku {
         cx: &mut Context<Self>,
     ) {
         let target = target
-            .filter(|target| window.is_action_available_in(&FocusComposer, target))
+            .filter(|target| window.is_action_available_in(&FocusComposer, target, cx))
             .unwrap_or_else(|| self.composer.read(cx).focus());
         window.focus(&target, cx);
     }

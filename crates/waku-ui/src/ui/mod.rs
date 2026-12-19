@@ -276,14 +276,6 @@ impl Element for RemScale {
     }
 }
 
-impl IntoElement for RemScale {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 /// Add conventional mouse and keyboard activation to a focusable element.
 pub trait ActivationExt: Sized {
     fn on_activation<E>(

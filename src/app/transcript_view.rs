@@ -1350,7 +1350,7 @@ impl Render for ConversationNavigationRail {
             // Its list handles the wheel first; stop the same gesture here so
             // it never falls through to the transcript, including when the
             // rail is already at either end.
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(tick_list)
             .when(show_top_fade, |rail| {
                 rail.child(
@@ -3855,9 +3855,7 @@ impl Waku {
                                     .track_scroll(&scroll_handle)
                                     .flex()
                                     .flex_col()
-                                    .on_scroll_wheel(move |_, _, cx| {
-                                        contain_scroll(&wheel_scroll, cx)
-                                    })
+                                    .on_scroll(move |_, _, cx| contain_scroll(&wheel_scroll, cx))
                                     .child(rows),
                             )
                             // Overlays ride a layer that ends at the scroll
@@ -5175,7 +5173,7 @@ impl Waku {
                                 .px(px(12.0))
                                 .py(px(8.0))
                                 .children(markdown)
-                                .on_scroll_wheel(move |_, window, cx| {
+                                .on_scroll(move |_, window, cx| {
                                     contain_scroll(&wheel_scroll, cx);
                                     let scroll = wheel_scroll.clone();
                                     let follow_tail = wheel_follow_tail.clone();
@@ -5376,7 +5374,7 @@ impl Waku {
                                                 theme.text_secondary,
                                                 &ctx,
                                             ))
-                                            .on_scroll_wheel(move |_, window, cx| {
+                                            .on_scroll(move |_, window, cx| {
                                                 contain_scroll(&wheel_scroll, cx);
                                                 let scroll = wheel_scroll.clone();
                                                 let follow_tail = wheel_follow_tail.clone();
@@ -6035,7 +6033,7 @@ impl Waku {
             .font_family(crate::fonts::current(cx).code)
             .text_size(px(diff_mono_size))
             .line_height(px(diff_mono_line))
-            .on_scroll_wheel(move |_, _, cx| contain_scroll(&wheel_scroll, cx));
+            .on_scroll(move |_, _, cx| contain_scroll(&wheel_scroll, cx));
         for (index, line) in diff.snapshot.lines.iter().enumerate() {
             rows = rows.child(self.render_activity_diff_row(
                 id,
@@ -6530,8 +6528,8 @@ fn decode_activity_image(image_url: &str) -> Option<std::sync::Arc<gpui::Image>>
 #[cfg(test)]
 mod navigation_rail_scroll_tests {
     use gpui::{
-        Context, Entity, IntoElement, ListAlignment, ListState, Render, ScrollDelta,
-        ScrollWheelEvent, TestAppContext, Window, div, list, point, px,
+        Context, Entity, IntoElement, ListAlignment, ListState, Render, ScrollDelta, ScrollEvent,
+        TestAppContext, Window, div, list, point, px,
     };
 
     use super::*;
@@ -6598,7 +6596,7 @@ mod navigation_rail_scroll_tests {
         let rail = cx.read_entity(&harness, |harness, _| harness.rail.clone());
         let transcript_offset = transcript.logical_scroll_top();
 
-        cx.simulate_event(ScrollWheelEvent {
+        cx.simulate_event(ScrollEvent {
             position: point(px(20.0), px(300.0)),
             delta: ScrollDelta::Pixels(point(px(0.0), px(60.0))),
             ..Default::default()
@@ -6612,7 +6610,7 @@ mod navigation_rail_scroll_tests {
             "a gesture at the rail boundary must not move the transcript",
         );
 
-        cx.simulate_event(ScrollWheelEvent {
+        cx.simulate_event(ScrollEvent {
             position: point(px(20.0), px(300.0)),
             delta: ScrollDelta::Pixels(point(px(0.0), px(-60.0))),
             ..Default::default()

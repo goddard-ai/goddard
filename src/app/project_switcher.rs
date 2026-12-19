@@ -391,7 +391,7 @@ impl Waku {
     ) {
         if self.project_switcher.open
             && (!self.project_switcher.searching || self.project_switcher.cycling)
-            && !event.secondary()
+            && !event.secondary(cx)
         {
             self.finish_project_switcher(false, window, cx);
         }
@@ -406,7 +406,7 @@ impl Waku {
         if self.project_switcher.open {
             if self.project_switcher.searching
                 && !self.project_switcher.cycling
-                && window.modifiers().secondary()
+                && window.modifiers().secondary(cx)
             {
                 self.project_switcher.cycling = true;
                 self.project_switcher.ordered_project_ids = picker_ids(

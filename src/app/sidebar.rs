@@ -1,7 +1,5 @@
 use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone, Timelike, Utc};
-use gpui::{
-    AvailableSpace, ContentMask, DispatchPhase, KeyBinding, ScrollWheelEvent, Task, actions,
-};
+use gpui::{AvailableSpace, ContentMask, DispatchPhase, KeyBinding, ScrollEvent, Task, actions};
 
 use super::*;
 use crate::ui::ActivationExt;
@@ -899,7 +897,7 @@ fn dock_glyph_image(path: &'static str, color: Hsla, cx: &App) -> Option<Arc<gpu
         .replace("fill=\"black\"", &fill)
         .replace("fill=\"#000000\"", &fill);
     Some(Arc::new(gpui::Image::from_bytes(
-        gpui::ImageFormat::Svg,
+        gpui::ImageFormat::SVG,
         source.into_bytes(),
     )))
 }
@@ -4037,7 +4035,7 @@ impl Waku {
             .child(
                 div()
                     .id("sidebar-scroll")
-                    .on_scroll_wheel(cx.listener(|this, _, _, _| {
+                    .on_scroll(cx.listener(|this, _, _, _| {
                         this.transcript_preloads.cancel_hover();
                     }))
                     // Leaving the history region ends a mouse-activated
@@ -4521,10 +4519,10 @@ impl Waku {
         }
         self.sidebar_shortcut_hint_generation =
             self.sidebar_shortcut_hint_generation.wrapping_add(1);
-        if !event.modifiers.secondary() {
+        if !event.modifiers.secondary(cx) {
             self.sidebar_shortcut_hint_chord_used = false;
         }
-        if event.modifiers != gpui::Modifiers::secondary_key()
+        if event.modifiers != gpui::Modifiers::secondary_key(cx)
             || !self.state.sidebar_shortcut_tags
             || !self.sidebar_multi_selection.is_empty()
         {
@@ -4564,7 +4562,7 @@ impl Waku {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !event.keystroke.modifiers.secondary() {
+        if !event.keystroke.modifiers.secondary(cx) {
             return;
         }
         self.sidebar_shortcut_hint_chord_used = true;
@@ -5784,7 +5782,7 @@ impl Waku {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if event.button == MouseButton::Left && !event.modifiers.secondary() {
+        if event.button == MouseButton::Left && !event.modifiers.secondary(cx) {
             self.clear_sidebar_multi_selection(cx);
         }
     }
@@ -7080,7 +7078,7 @@ impl Waku {
                     }
                     record::<MouseDownEvent>(window, &last_input);
                     record::<MouseMoveEvent>(window, &last_input);
-                    record::<ScrollWheelEvent>(window, &last_input);
+                    record::<ScrollEvent>(window, &last_input);
                 },
             )
             .absolute()
@@ -7679,12 +7677,12 @@ impl Waku {
                     }))
                     .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                         let modifiers = event.modifiers();
-                        if modifiers.secondary() && modifiers.shift {
+                        if modifiers.secondary(cx) && modifiers.shift {
                             this.extend_sidebar_multi_selection(
                                 SidebarSelection::Session(session_id),
                                 cx,
                             );
-                        } else if modifiers.secondary() {
+                        } else if modifiers.secondary(cx) {
                             this.toggle_sidebar_multi_selection(
                                 SidebarSelection::Session(session_id),
                                 cx,

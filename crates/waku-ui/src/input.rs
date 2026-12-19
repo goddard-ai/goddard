@@ -4001,14 +4001,6 @@ fn push_text_run_boundary(text: &str, boundaries: &mut Vec<usize>, offset: usize
     }
 }
 
-impl IntoElement for InputElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for InputElement {
     type RequestLayoutState = InputLayoutState;
     type PrepaintState = PrepaintState;
@@ -6270,7 +6262,7 @@ mod tests {
     #[test]
     fn image_and_file_first_clipboards_become_attachments() {
         let image = Image {
-            format: ImageFormat::Png,
+            format: ImageFormat::PNG,
             bytes: vec![1, 2, 3],
             id: 7,
         };
@@ -6299,7 +6291,7 @@ mod tests {
             entries: vec![
                 ClipboardEntry::from("keep this text".to_owned()),
                 ClipboardEntry::Image(Image {
-                    format: ImageFormat::Png,
+                    format: ImageFormat::PNG,
                     bytes: vec![1, 2, 3],
                     id: 8,
                 }),

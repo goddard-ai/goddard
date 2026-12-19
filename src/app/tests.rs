@@ -9599,8 +9599,11 @@ mod live_employee_approvals {
                 },
                 |window, cx| Waku::new(window, cx, supervisor),
             )
-            .unwrap()
         });
+        cx.run_until_parked();
+        let window = futures::FutureExt::now_or_never(window)
+            .expect("window opening stalled")
+            .unwrap();
         let view = window.root(cx).unwrap();
         (view, VisualTestContext::from_window(*window, cx).into_mut())
     }

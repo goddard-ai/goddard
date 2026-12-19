@@ -407,7 +407,7 @@ fn validate_overrides(overrides: &[UserOverride]) -> Result<(), CommitError> {
             }
             for stroke in sequence {
                 let spelling = stroke.join("-");
-                gpui::Keystroke::parse(&spelling).map_err(|_| {
+                gpui::Keystroke::parse_native(&spelling).map_err(|_| {
                     CommitError::Invalid(format!("unparseable stroke {spelling:?}"))
                 })?;
             }
