@@ -346,3 +346,70 @@ test('disconnect cancels background polling and failed captures retry while busy
   continuity.invalidate()
   expect(timers[1]!.canceled).toBe(true)
 })
+
+test('an idle temporary task retries a failed initial snapshot with bounded backoff', async () => {
+  const privateTask = task('private')
+  const timers: Array<{ fire: () => void; delay: number; canceled: boolean }> =
+    []
+  const continuity = createIncognitoContinuity({
+    schedule(fire, delay) {
+      const timer = { fire, delay, canceled: false }
+      timers.push(timer)
+      return () => {
+        timer.canceled = true
+      }
+    },
+  })
+  let captures = 0
+  let saved: AgentSession[] = []
+  const client = {
+    async request(request: any) {
+      if (request.type === 'hydrateSession') {
+        if (++captures < 3) throw new Error('temporary failure')
+        return { type: 'session', session: privateTask }
+      }
+      if (request.type === 'saveTaskState') {
+        saved = request.sessions
+        return { type: 'taskStateSaved', sessions: saved }
+      }
+      if (request.type === 'loadTaskState') return catalog(saved)
+      throw new Error(request.type)
+    },
+  } as unknown as WakuClient
+  await continuity.reconcile(client, catalog([privateTask]), false, () => true)
+  await tick()
+  expect(timers[0]?.delay).toBe(2000)
+  timers[0]!.fire()
+  await tick()
+  expect(timers[1]?.delay).toBe(4000)
+  timers[1]!.fire()
+  await tick()
+  expect(captures).toBe(3)
+  expect(timers).toHaveLength(2)
+  await continuity.reconcile(client, catalog([]), true, () => true)
+  expect(saved[0]?.id).toBe(privateTask.id)
+  continuity.invalidate()
+})
+
+test('a confirmed missing temporary session clears its old recovery snapshot', async () => {
+  const privateTask = task('private')
+  let found = true
+  let saves = 0
+  const client = {
+    async request(request: any) {
+      if (request.type === 'hydrateSession')
+        return { type: 'session', session: found ? privateTask : null }
+      if (request.type === 'saveTaskState') saves++
+      throw new Error('unexpected save')
+    },
+  } as unknown as WakuClient
+  const continuity = createIncognitoContinuity()
+  await continuity.reconcile(client, catalog([privateTask]), false, () => true)
+  await tick()
+  found = false
+  await continuity.reconcile(client, catalog([privateTask]), false, () => true)
+  await tick()
+  await continuity.reconcile(client, catalog([]), true, () => true)
+  expect(saves).toBe(0)
+  continuity.invalidate()
+})

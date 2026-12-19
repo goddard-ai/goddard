@@ -98,6 +98,7 @@ export function createIncognitoContinuity(clock: Clock = defaultClock) {
         .map((task) => task.id),
     )
     const pollTimers = new Map<string, () => void>()
+    const failures = new Map<string, number>()
     let cancelTimer: (() => void) | undefined
 
     function isBusy(status: AgentSession['status']) {
@@ -111,15 +112,20 @@ export function createIncognitoContinuity(clock: Clock = defaultClock) {
     function pollLater(id: string) {
       pollTimers.get(id)?.()
       pollTimers.delete(id)
-      if (!valid() || !busy.has(id)) return
+      const attempts = failures.get(id) ?? 0
+      if (!valid() || (!busy.has(id) && attempts === 0)) return
+      const delay =
+        attempts > 0
+          ? Math.min(30_000, 2000 * 2 ** Math.min(attempts - 1, 4))
+          : 10_000
       pollTimers.set(
         id,
         clock.schedule(() => {
           pollTimers.delete(id)
-          if (!valid() || !busy.has(id)) return
+          if (!valid() || (!busy.has(id) && !failures.has(id))) return
           if (inFlight.has(id)) pending.add(id)
           else void capture(id)
-        }, 10_000),
+        }, delay),
       )
     }
     async function capture(id: string) {
@@ -131,8 +137,13 @@ export function createIncognitoContinuity(clock: Clock = defaultClock) {
           type: 'hydrateSession',
           sessionId: id,
         })
-        if (!valid() || reply.type !== 'session') return
+        if (!valid()) return
+        if (reply.type !== 'session')
+          throw new Error('Invalid temporary task response.')
         const session = reply.session
+        if (session && (session.id !== id || session.detail_loaded === false))
+          throw new Error('Incomplete temporary task response.')
+        failures.delete(id)
         if (
           session?.id === id &&
           session.incognito &&
@@ -146,9 +157,10 @@ export function createIncognitoContinuity(clock: Clock = defaultClock) {
           else busy.delete(id)
         } else if (!session || session.id !== id || !session.incognito) {
           busy.delete(id)
+          snapshots.delete(id)
         }
       } catch {
-        // Busy tasks retry on the next poll; other tasks retry on activity or refresh.
+        if (valid()) failures.set(id, (failures.get(id) ?? 0) + 1)
       } finally {
         inFlight.delete(id)
         if (valid() && pending.has(id)) schedule()
