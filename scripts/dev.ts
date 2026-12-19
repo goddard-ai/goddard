@@ -2,6 +2,7 @@
 
 import { $ } from "bun";
 import { requestIdleShutdown } from "./dev-idle-shutdown";
+import { checkDaemonPort } from "./dev-daemon-port";
 import { stripVTControlCharacters } from "node:util";
 import { parseCargoProgress, readBuildLines } from "./dev-build-output";
 import { DevTerminal } from "./dev-terminal";
@@ -258,7 +259,7 @@ $.cwd(root);
 let app: ReturnType<typeof Bun.spawn> | undefined;
 let daemon: ReturnType<typeof Bun.spawn> | undefined;
 let serve: DevServe | undefined;
-let daemonBind: string | undefined;
+let daemonPort: number | undefined;
 let daemonAddress: string | undefined;
 let daemonRestartPending = false;
 let daemonRestarting = false;
@@ -996,9 +997,10 @@ function clearDaemonConnection(): void {
 }
 
 async function spawnDaemon(
-  bind: string,
+  port: number,
   preserveProtocolDirty = false,
 ): Promise<void> {
+  await checkDaemonPort(daemonBindHost, port);
   const lane = laned ? latestLane : undefined;
   if (laned && lane === undefined) {
     throw new Error("No completed runtime to start the daemon from.");
@@ -1007,7 +1009,7 @@ async function spawnDaemon(
     process.env.GODDARD_DAEMON_PATH ||
       (lane !== undefined ? laneDaemonPath(lane) : daemonPath),
     "--bind",
-    bind,
+    `${daemonBindHost}:${port}`,
     "--parent-pid",
     String(process.pid),
   ];
@@ -1037,7 +1039,7 @@ async function spawnDaemon(
   }
   daemon = child;
   runningDaemonLane = lane;
-  daemonBind = bind;
+  daemonPort = port;
   daemonAddress = ready.address;
   writeDaemonInfo();
   // Launching the current runtime clears this warning. An in-progress build
@@ -1174,10 +1176,7 @@ async function ensureDaemon(preserveProtocolDirty = false): Promise<void> {
   let lastError: unknown;
   for (let offset = 0; offset < daemonPortScanLimit; offset++) {
     try {
-      await spawnDaemon(
-        `${daemonBindHost}:${daemonPortBase + offset}`,
-        preserveProtocolDirty,
-      );
+      await spawnDaemon(daemonPortBase + offset, preserveProtocolDirty);
       console.log(
         `[goddard-dev] Daemon listening on ${daemonAddress}; it stays up across app relaunches.`,
       );
@@ -1263,7 +1262,7 @@ async function restartDaemon(
   preserveProtocolDirty = false,
 ): Promise<boolean> {
   if (daemonRestarting || stopping || idleActivationInFlight) return false;
-  if (daemonBind === undefined) {
+  if (daemonPort === undefined) {
     if (daemonAddress === undefined) {
       // The daemon never came up — e.g. a serve run whose initial build
       // failed — so 'd' retries the spawn instead of reporting an external
@@ -1299,7 +1298,7 @@ async function restartDaemon(
     await stopDaemon();
     if (stopping) return false;
     try {
-      await spawnDaemon(daemonBind, preserveProtocolDirty);
+      await spawnDaemon(daemonPort, preserveProtocolDirty);
       daemonRestartPending = false;
       console.log(`[goddard-dev] Daemon restarted on ${daemonAddress}.`);
       return (
@@ -1348,7 +1347,7 @@ async function pollForDaemonIdle(): Promise<void> {
         !building && queuedBuild === undefined && debouncedBuild === undefined &&
         !daemonRestarting && !stopping && daemonRestartPending &&
         daemonChangeRevision === revision;
-      if (ready() && daemonAddress && daemon && daemonBind) {
+      if (ready() && daemonAddress && daemon && daemonPort) {
         const child = daemon;
         idleActivationInFlight = true;
         try {
@@ -1361,7 +1360,7 @@ async function pollForDaemonIdle(): Promise<void> {
             if (stopping) return;
             runningDaemonLane = undefined;
             clearDaemonConnection();
-            await spawnDaemon(daemonBind);
+            await spawnDaemon(daemonPort);
             daemonRestartPending = false;
             if (relaunchAfterBuild && !stopping) {
               relaunchAfterBuild = false;
@@ -1568,7 +1567,7 @@ async function handleCommand(command: string): Promise<void> {
             console.log(
               "[goddard-dev] Restarted the daemon from the last completed build; will relaunch the app once the current build finishes.",
             );
-          } else if (daemonBind === undefined && daemonAddress !== undefined) {
+          } else if (daemonPort === undefined && daemonAddress !== undefined) {
             console.log(
               "[goddard-dev] The daemon is externally managed; will relaunch the app once the current build finishes.",
             );
