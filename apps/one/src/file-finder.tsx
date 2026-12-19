@@ -1,7 +1,7 @@
 import type { AgentSession, FileEntry, WakuClient } from '@waku/client'
 import { Input } from 'one/ui'
-import { useEffect, useRef, useState } from 'react'
-import { fileFinderTarget, rankFileFinderResults } from './file-finder-search'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { fileFinderMatchRanges, fileFinderTarget, rankFileFinderResults } from './file-finder-search'
 import { readFileFinderWorkspace } from './file-finder-data'
 import { fileFinderSelection } from './file-finder-navigation'
 import { transcriptFinderLinks } from './file-finder-links'
@@ -9,6 +9,30 @@ import { splitFilePosition } from './file-position'
 import type { GitFileTarget } from './git-file-content'
 import styles from './file-finder.style'
 import { FileTypeIcon } from './file-type-icon-view'
+
+function highlightedSegment(
+  path: string,
+  start: number,
+  end: number,
+  ranges: readonly [number, number][],
+): ReactNode[] {
+  const parts: ReactNode[] = []
+  let cursor = start
+  for (const [rangeStart, rangeEnd] of ranges) {
+    const from = Math.max(start, rangeStart)
+    const to = Math.min(end, rangeEnd)
+    if (from >= to) continue
+    if (cursor < from) parts.push(path.slice(cursor, from))
+    parts.push(
+      <span key={from} className={styles.match}>
+        {path.slice(from, to)}
+      </span>,
+    )
+    cursor = to
+  }
+  if (cursor < end) parts.push(path.slice(cursor, end))
+  return parts
+}
 
 export function FileFinder({
   client,
@@ -112,6 +136,13 @@ export function FileFinder({
     }
   }, [entries, parsed.path])
   const visible = ranked?.entries === entries && ranked.query === parsed.path ? results : []
+  const highlights = useMemo(
+    () =>
+      ranked?.entries === entries && ranked.query === parsed.path
+        ? results.map((entry) => fileFinderMatchRanges(entry.path, parsed.path))
+        : [],
+    [ranked, entries, results, parsed.path],
+  )
   const index = Math.min(selected, Math.max(0, visible.length - 1))
   useEffect(() => {
     if (ranked?.entries === entries && ranked.query === parsed.path && results.length)
@@ -199,8 +230,19 @@ export function FileFinder({
                 onClick={() => select(position)}
               >
                 <FileTypeIcon name={name} />
-                <span className={styles.name}>{name}</span>
-                {parent && <span className={styles.parent}>{parent}</span>}
+                <span className={styles.name}>
+                  {highlightedSegment(
+                    entry.path,
+                    separator + 1,
+                    entry.path.length,
+                    highlights[position]!,
+                  )}
+                </span>
+                {parent && (
+                  <span className={styles.parent}>
+                    {highlightedSegment(entry.path, 0, separator, highlights[position]!)}
+                  </span>
+                )}
               </button>
             )
           })}

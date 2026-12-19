@@ -32,6 +32,47 @@ export function fileFinderTarget(
   return { path, source: 'worktree', root: cwd }
 }
 
+/** Return UTF-16 ranges matching the same contiguous-first search used for ranking. */
+export function fileFinderMatchRanges(path: string, query: string): Array<[number, number]> {
+  const needle = query.trim().toLocaleLowerCase()
+  if (!needle) return []
+  let lowered = ''
+  const offsets: Array<[number, number]> = []
+  for (let start = 0; start < path.length; ) {
+    const character = String.fromCodePoint(path.codePointAt(start)!)
+    const end = start + character.length
+    const lower = character.toLocaleLowerCase()
+    lowered += lower
+    for (let index = 0; index < lower.length; index++) offsets.push([start, end])
+    start = end
+  }
+  // Some locales apply context-sensitive case folding. Avoid highlighting
+  // the wrong characters when per-character offsets cannot represent it.
+  if (lowered !== path.toLocaleLowerCase()) return []
+  const positions: number[] = []
+  const contiguous = lowered.indexOf(needle)
+  if (contiguous >= 0) {
+    for (let index = 0; index < needle.length; index++) positions.push(contiguous + index)
+  } else {
+    let index = 0
+    for (let position = 0; position < lowered.length && index < needle.length; position++) {
+      if (lowered[position] === needle[index]) {
+        positions.push(position)
+        index++
+      }
+    }
+    if (index !== needle.length) return []
+  }
+  const ranges: Array<[number, number]> = []
+  for (const position of positions) {
+    const next = offsets[position]!
+    const last = ranges.at(-1)
+    if (last && next[0] <= last[1]) last[1] = Math.max(last[1], next[1])
+    else ranges.push([...next])
+  }
+  return ranges
+}
+
 /** Rank in bounded batches so a large project does not block input. */
 export async function rankFileFinderResults(
   entries: readonly FileEntry[],

@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { fileFinderTarget, rankFileFinderResults } from './file-finder-search'
+import { fileFinderMatchRanges, fileFinderTarget, rankFileFinderResults } from './file-finder-search'
 
 test('keeps project scope while mapping paths to the Git editor', () => {
   expect(fileFinderTarget('/repo/subdir', '/repo', 'src/a.ts')).toEqual({
@@ -42,4 +42,17 @@ test('bounds results and stops an obsolete search', async () => {
   expect((await rankFileFinderResults(entries, 'file', () => true))?.length).toBe(60)
   let calls = 0
   expect(await rankFileFinderResults(entries, 'file', () => ++calls < 2)).toBeNull()
+})
+
+test('highlights the same contiguous or fuzzy path characters used by ranking', () => {
+  const path = 'src/main.ts'
+  const fragments = (query: string) =>
+    fileFinderMatchRanges(path, query).map(([start, end]) => path.slice(start, end))
+  expect(fragments('MAIN')).toEqual(['main'])
+  expect(fragments('smain')).toEqual(['s', 'main'])
+  expect(fragments('missing')).toEqual([])
+  expect(fragments('')).toEqual([])
+  const unicode = 'src/😀-file.ts'
+  const ranges = fileFinderMatchRanges(unicode, '😀f')
+  expect(ranges.map(([start, end]) => unicode.slice(start, end))).toEqual(['😀', 'f'])
 })
