@@ -35,6 +35,7 @@ export function createRemoteFollowUps(
     let stopped = false
     async function recover(client: WakuClient, tasks: readonly AgentSession[]) {
       const active = () => !stopped && current() === client && probing === client
+      let retry = false
       for (const task of tasks) {
         if (!active()) return
         if (
@@ -75,9 +76,11 @@ export function createRemoteFollowUps(
           sync()
         } catch {
           // A removed or unreadable task must not block recovery of later tasks.
-          // Explicit selection still uses the normal hydration path.
+          // Retry on a later catalog update without spinning on a broken task.
+          retry = true
         }
       }
+      if (retry && active()) probing = null
     }
     function sync() {
       const client = current()
