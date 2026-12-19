@@ -138,6 +138,12 @@ export default {
     _hover: { background: 'var(--selected)' },
     _focusVisible: { outline: '2px solid var(--accent)' },
   }),
+  fileMenuIcon: css({
+    width: '14px',
+    height: '14px',
+    marginRight: '8px',
+    verticalAlign: 'middle',
+  }),
   discardDialog: css({
     width: '460px',
     maxWidth: '90%',
