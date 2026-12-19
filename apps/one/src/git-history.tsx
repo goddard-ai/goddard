@@ -1,6 +1,7 @@
 import type { CommitSearchScope, UpstreamStatus, WakuClient } from '@waku/client'
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { ReviewFiles } from './review-files'
+import { GitHistoryRow, type CommitLane } from './git-history-row'
 import { readCommitReview, splitReviewPatch, type ReviewFile } from './workspace-review-data'
 import styles from './git-panel.style'
 
@@ -20,6 +21,7 @@ export function GitHistory({
   searchBase,
   branch,
   upstream,
+  mergeBase,
 }: {
   client: WakuClient
   cwd: string
@@ -29,6 +31,7 @@ export function GitHistory({
   searchBase: boolean
   branch: string
   upstream: UpstreamStatus | null
+  mergeBase: string | null
 }) {
   const historySource = JSON.stringify([cwd, revision, searchBase, baseBranch])
   const historyGeneration = useRef({ source: historySource, value: 0 })
@@ -274,6 +277,14 @@ export function GitHistory({
     review?.client === client && review.cwd === cwd && review.sha === selectedCommit?.sha
       ? review
       : null
+  const mergeBaseIndex = currentHistory?.entries.findIndex((entry) => entry.sha === mergeBase) ?? -1
+  function laneFor(index: number): CommitLane {
+    if (searchBase) return index === 0 ? 'baseHead' : 'base'
+    if (mergeBaseIndex === 0 && index === 0) return 'baseHead'
+    if (mergeBaseIndex > 0 && index === mergeBaseIndex) return 'firstBase'
+    if (mergeBaseIndex >= 0 && index > mergeBaseIndex) return 'base'
+    return index === 0 ? 'head' : 'worktree'
+  }
 
   return (
     <section>
@@ -433,15 +444,12 @@ export function GitHistory({
           {upstreamExpanded && (
             <div>
               {currentUpstream?.entries.map((entry) => (
-                <button
-                  type="button"
-                  className={styles.row}
+                <GitHistoryRow
                   key={entry.sha}
-                  onClick={() => setSelectedCommit(entry)}
-                >
-                  <span>{entry.short_sha}</span>
-                  <span>{entry.subject}</span>
-                </button>
+                  commit={entry}
+                  selected={selectedCommit?.sha === entry.sha}
+                  onOpen={() => setSelectedCommit(entry)}
+                />
               ))}
               {(!currentUpstream || currentUpstream.loading) && (
                 <p role="status">Loading upstream commits…</p>
@@ -472,31 +480,16 @@ export function GitHistory({
       )}
       {(activeSearch ? (currentSearch?.entries ?? []) : (currentHistory?.entries ?? [])).map(
         (commit, index) => (
-          <button
-            className={styles.row}
-            type="button"
+          <GitHistoryRow
             key={commit.sha}
-            aria-current={activeSearch && selectedIndex === index ? 'true' : undefined}
-            onClick={() => setSelectedCommit(commit)}
-          >
-            <span>{commit.short_sha}</span>
-            <span>{commit.subject}</span>
-            {!activeSearch && !searchBase && index < (upstream?.ahead ?? 0) && (
-              <svg
-                width="10"
-                height="10"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-label="Unpushed commit"
-              >
-                <path d="M12 19V5M5 12l7-7 7 7" />
-              </svg>
-            )}
-          </button>
+            commit={commit}
+            lane={activeSearch ? undefined : laneFor(index)}
+            selected={
+              (activeSearch && selectedIndex === index) || selectedCommit?.sha === commit.sha
+            }
+            unpushed={!activeSearch && !searchBase && index < (upstream?.ahead ?? 0)}
+            onOpen={() => setSelectedCommit(commit)}
+          />
         ),
       )}
       {activeSearch && (!currentSearch || currentSearch.loading) && (

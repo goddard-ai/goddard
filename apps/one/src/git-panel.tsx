@@ -922,6 +922,7 @@ export function GitPanel({
         searchRef={historySearch}
         branch={snapshot?.branch ?? 'Current branch'}
         upstream={snapshot?.upstream ?? null}
+        mergeBase={snapshot?.merge_base ?? null}
         baseBranch={
           task.workspace?.kind === 'newWorktree' || task.workspace?.kind === 'worktree'
             ? (task.workspace.baseBranch ?? null)
