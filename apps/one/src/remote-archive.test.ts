@@ -279,3 +279,19 @@ test('a saved remote terminal holds its worktree after an app restart', async ()
     await f.stop()
   }
 })
+
+test('saved terminals on another remote host do not hold this host worktree', async () => {
+  const f = await fixture()
+  try {
+    const scope = JSON.stringify(['remote-terminal-v1:another-host', 'other', '/branch/subdir'])
+    const saved = remoteDock({}, 'other', '/branch/subdir')
+    saved.open()
+    saved.state.panes[0]!.started = true
+    saved.saveLayout(localStorage, scope)
+    await f.archive()
+    await f.catalogs.archives.drain()
+    expect(f.calls.filter((op) => op === 'removeWorktree')).toHaveLength(1)
+  } finally {
+    await f.stop()
+  }
+})
