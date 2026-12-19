@@ -3,8 +3,8 @@ import type { WakuClient } from '@waku/client'
 import { baseChoices } from './git-base'
 import { runGitSync, syncDetails } from './git-sync'
 
-function fixture() {
-  const target = { taskId: 'a', branch: 'topic', original: 'main', destination: 'dev' }
+function fixture(destination = 'dev') {
+  const target = { taskId: 'a', branch: 'topic', original: 'main', destination }
   const task = {
     id: 'a',
     status: 'idle',
@@ -29,7 +29,7 @@ function fixture() {
   let stopped = false
   const operations: any[] = []
   const edits: any[] = []
-  const state = { conflict: false, blocked: false, head: 'abc', branch: 'topic' }
+  const state = { dirty: false, conflict: false, blocked: false, head: 'abc', branch: 'topic' }
   const client = {
     connected: true,
     async request({ type, intent, operation }: any) {
@@ -64,6 +64,8 @@ function fixture() {
                   })),
                 },
           })
+        case 'inspectCheckoutStatus':
+          return reply({ type: 'checkoutStatus', status: { uncommitted_changes: state.dirty } })
         case 'inspectGitPanel':
           return reply({ type: 'gitPanel', snapshot: { branch: 'topic', upstream: null } })
         case 'abortSync':
@@ -76,8 +78,8 @@ function fixture() {
           return reply({
             type: 'rebase',
             outcome: state.conflict
-              ? { conflict: { base: 'dev', files: ['a'], in_progress: 'rebase' } }
-              : { rebased: { base: 'dev' } },
+              ? { conflict: { base: operation.base, files: ['a'], in_progress: 'rebase' } }
+              : { rebased: { base: operation.base } },
           })
         default:
           throw new Error(operation.type)
@@ -161,4 +163,33 @@ test('retry saves only remaining tasks and cannot abort or replay completed Git 
   expect(f.edits.map((edit) => edit.edit.id)).toEqual(['a', 'b'])
   expect(f.operations).toHaveLength(1)
   expect(f.record()).toBeNull()
+})
+
+test('rebase current base checks dirty files before journaling and lets Git find the fork point', async () => {
+  const f = fixture('main')
+  f.state.dirty = true
+  await expect(f.run()).rejects.toThrow('uncommitted changes')
+  expect(f.record()).toBeNull()
+  expect(f.operations).toHaveLength(0)
+  f.state.dirty = false
+  expect(await f.run()).toBe('Rebased onto main')
+  expect(f.operations).toEqual([
+    { type: 'rebaseOnto', cwd: '/wt', base: 'main', onto: null, strategy: 'rebase' },
+  ])
+  expect(f.edits).toHaveLength(0)
+  expect(f.record()).toBeNull()
+})
+test('retrying a worktree rebase as merge retains its base and leaves task metadata alone', async () => {
+  const f = fixture('main')
+  f.state.conflict = true
+  expect(await f.run()).toBeNull()
+  f.state.conflict = false
+  expect(await f.run(true)).toBe('Rebased onto main')
+  expect(f.operations.at(-1)).toMatchObject({
+    type: 'rebaseOnto',
+    base: 'main',
+    onto: null,
+    strategy: 'merge',
+  })
+  expect(f.edits).toHaveLength(0)
 })

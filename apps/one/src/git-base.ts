@@ -6,16 +6,17 @@ export type BaseTarget = {
   original: string | null
   taskId: string
 }
-export function eligibleWorktree(task: AgentSession) {
+export function eligibleWorktree(task: AgentSession, rebaseCurrent = false) {
   const workspace = task.workspace
   return workspace?.kind === 'worktree' &&
     !workspace.adoptedBy &&
     task.archived_at == null &&
-    (task.status === 'idle' || task.status === 'failed') &&
-    (!task.detail_loaded ||
-      task.turns.length ||
-      task.messages.length ||
-      task.provider_cursor != null)
+    (rebaseCurrent ||
+      ((task.status === 'idle' || task.status === 'failed') &&
+        (!task.detail_loaded ||
+          task.turns.length ||
+          task.messages.length ||
+          task.provider_cursor != null)))
     ? workspace
     : null
 }
@@ -47,7 +48,7 @@ export async function baseChoices(client: WakuClient, cwd: string, base: string 
 export async function checkBaseOwner(client: WakuClient, cwd: string, target: BaseTarget) {
   const state = await client.request({ type: 'loadTaskState' })
   const task = state.type === 'taskState' && state.sessions.find((row) => row.id === target.taskId)
-  const workspace = task && eligibleWorktree(task)
+  const workspace = task && eligibleWorktree(task, target.original === target.destination)
   if (
     !workspace ||
     workspace.path !== cwd ||

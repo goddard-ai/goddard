@@ -199,6 +199,20 @@ export async function runGitSync(
     if (action.kind === 'merge') update(null)
     throw new Error('The branch or upstream changed. Review the checkout before syncing.')
   }
+  const rebaseCurrent = change !== null && change.original === change.destination
+  if (rebaseCurrent && action.kind === 'base') {
+    const status = await client.request({
+      type: 'workspace',
+      operation: { type: 'inspectCheckoutStatus', cwd, base: null },
+    })
+    requireCurrent()
+    if (status.type !== 'workspace' || status.result.type !== 'checkoutStatus')
+      throw new Error('Could not check worktree status.')
+    if (status.result.status?.uncommitted_changes)
+      throw new Error(
+        'This worktree has uncommitted changes. Commit or discard them before rebasing.',
+      )
+  }
   const attempt = crypto.randomUUID()
   update(JSON.stringify({ attempt, target }))
   requireCurrent()
@@ -210,7 +224,7 @@ export async function runGitSync(
           type: 'rebaseOnto',
           cwd,
           base: change.destination,
-          onto: strategy === 'merge' ? null : change.original,
+          onto: strategy === 'merge' || rebaseCurrent ? null : change.original,
           strategy,
         }
       : { type: 'pullUpstream', cwd, strategy },
@@ -239,6 +253,10 @@ export async function runGitSync(
       outcome.rebased.base !== change.destination
     )
       throw new Error('Unexpected rebase result.')
+    if (rebaseCurrent) {
+      update(null)
+      return 'Rebased onto ' + change.destination
+    }
     // Once Git confirms the change, even an interrupted metadata save must never offer abort.
     update(JSON.stringify({ attempt, target: change, completedHead: null }))
     const completedHead = await readCommitHead(client, cwd)

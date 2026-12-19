@@ -12,10 +12,12 @@ export function baseCommand(
   notify: (message: string) => void,
   refresh: (conflict: boolean) => void,
 ) {
-  const workspace = task && eligibleWorktree(task)
+  const workspace = task && eligibleWorktree(task, true)
   if (!workspace || !task || !client?.connected) return null
   const cwd = workspace.path
   const base = workspace.baseBranch ?? null
+  const canChange = !!eligibleWorktree(task)
+  if (!canChange && !base) return null
   const checkout = JSON.stringify([daemon, cwd])
   const key = 'goddard.one.pending-sync:' + checkout
   function available() {
@@ -34,43 +36,63 @@ export function baseCommand(
     }
   }
   if (!available()) return null
+  async function rebase(destination: string, reviewedBranch?: string) {
+    if (!current() || !client || !task) return
+    const finish = available() && beginGitOperation(checkout)
+    if (!finish) return notify('Another Git operation needs attention.')
+    const panel = gitPanelFor(checkout)
+    panel?.changing(true)
+    notify('Rebasing onto ' + destination + '…')
+    try {
+      let branch = reviewedBranch
+      if (!branch) {
+        const identity = await client.request({
+          type: 'workspace',
+          operation: { type: 'inspectBranchMetadata', cwd, identity_only: true },
+        })
+        if (
+          identity.type !== 'workspace' ||
+          identity.result.type !== 'branchMetadata' ||
+          !identity.result.snapshot?.current
+        )
+          throw new Error('Check out a branch before rebasing.')
+        branch = identity.result.snapshot.current
+      }
+      const result = await runGitSync(
+        client,
+        cwd,
+        base,
+        { kind: 'base', target: { branch, destination, original: base, taskId: task.id } },
+        localStorage,
+        key,
+        current,
+      )
+      if (current()) {
+        if (result) notify(result)
+        else notify('Conflict rebasing onto ' + destination)
+        refresh(!result)
+      }
+    } catch (error) {
+      if (current()) {
+        notify(error instanceof Error ? error.message : 'Could not change base.')
+        refresh(localStorage.getItem(key) !== null)
+      }
+    } finally {
+      finish()
+      panel?.changing(false)
+    }
+  }
   return {
     base,
     client,
+    canChange,
     id: JSON.stringify([checkout, task.id, base]),
     load: () => baseChoices(client, cwd, base),
-    async choose(branch: string, destination: string) {
-      if (!current()) return
+    rebaseCurrent: () => (base ? rebase(base) : undefined),
+    choose(branch: string, destination: string) {
+      if (!current() || !canChange) return
       if (destination === base) return notify('Already based on ' + base)
-      const finish = available() && beginGitOperation(checkout)
-      if (!finish) return notify('Another Git operation needs attention.')
-      const panel = gitPanelFor(checkout)
-      panel?.changing(true)
-      notify('Rebasing onto ' + destination + '…')
-      try {
-        const result = await runGitSync(
-          client,
-          cwd,
-          base,
-          { kind: 'base', target: { branch, destination, original: base, taskId: task.id } },
-          localStorage,
-          key,
-          current,
-        )
-        if (current()) {
-          if (result) notify(result)
-          else notify('Conflict rebasing onto ' + destination)
-          refresh(!result)
-        }
-      } catch (error) {
-        if (current()) {
-          notify(error instanceof Error ? error.message : 'Could not change base.')
-          refresh(localStorage.getItem(key) !== null)
-        }
-      } finally {
-        finish()
-        panel?.changing(false)
-      }
+      return rebase(destination, branch)
     },
   }
 }

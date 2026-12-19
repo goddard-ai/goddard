@@ -76,7 +76,11 @@ export function CommandPalette({
   useEffect(() => {
     if (mode !== 'base' || !picker) return
     const command = picker.command
-    if (command.id !== changeBase?.id || command.client !== changeBase.client) {
+    if (
+      !changeBase?.canChange ||
+      command.id !== changeBase.id ||
+      command.client !== changeBase.client
+    ) {
       setMode('main')
       setQuery('')
       return
@@ -97,7 +101,7 @@ export function CommandPalette({
     return () => {
       active = false
     }
-  }, [mode, picker?.command, changeBase?.id, changeBase?.client])
+  }, [mode, picker?.command, changeBase?.canChange, changeBase?.id, changeBase?.client])
   const [selected, setSelected] = useState(0)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [matches, setMatches] = useState<SessionMessageMatch[]>([])
@@ -228,11 +232,23 @@ export function CommandPalette({
           onClose()
         })
     } else {
-      if (changeBase)
+      if (changeBase?.base)
+        add(
+          'rebase-worktree',
+          'Rebase worktree',
+          'based on ' + changeBase.base,
+          0,
+          () => {
+            onClose()
+            void changeBase.rebaseCurrent()
+          },
+          'rebase worktree onto base branch replay commits git',
+        )
+      if (changeBase?.canChange)
         add(
           'change-base',
           'Change base branch…',
-          changeBase.base ? 'Based on ' + changeBase.base : undefined,
+          changeBase.base ? 'based on ' + changeBase.base : undefined,
           0,
           () => {
             setMode('base')
