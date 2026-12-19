@@ -29,6 +29,11 @@ func TestCodexItemPresentationMatchesRust(t *testing.T) {
 		{"fallback title", "completed", `{"type":"mcpToolCall","server":"goddard_js_repl","tool":"js","arguments":{"code":"cua.list_apps()"}}`},
 		{"file read", "started", `{"id":"read-1","type":"mcpToolCall","server":"filesystem","tool":"read_file","arguments":{"path":"/tmp/waku/src/model.rs"},"status":"inProgress"}`},
 		{"mixed content", "completed", `{"type":"mcpToolCall","result":{"content":[{"type":"text","text":"Screenshot captured."},{"type":"image","mimeType":"image/png","data":"aGVsbG8="}]}}`},
+		{"command description", "completed", `{"id":"command-desc","type":"commandExecution","command":"go test ./...","description":"  Run  unit tests  ","status":"completed"}`},
+		{"nested command description", "started", `{"id":"command-desc","type":"commandExecution","command":"go test ./...","metadata":{"description":"  Check  tests  "},"status":"inProgress"}`},
+		{"argument description", "completed", `{"id":"command-desc","type":"commandExecution","command":"go test ./...","input":{"description":"  Run  tests  "},"status":"completed"}`},
+		{"empty description", "completed", `{"id":"command-desc","type":"commandExecution","command":"go test ./...","description":"   ","status":"completed"}`},
+		{"classified description", "completed", `{"id":"command-desc","type":"commandExecution","command":"cat README.md","description":"Show the readme","commandActions":[{"type":"read","path":"README.md"}],"status":"completed"}`},
 		{"command read", "completed", `{"id":"command-1","type":"commandExecution","cwd":"/tmp/waku","command":"sed -n '12,20p' crates/waku-core/src/driver/codex.rs","commandActions":[{"type":"read","command":"sed -n '12,20p' crates/waku-core/src/driver/codex.rs","name":"codex.rs","path":"/tmp/waku/crates/waku-core/src/driver/codex.rs"}],"status":"completed"}`},
 		{"command list", "completed", `{"id":"command-1","type":"commandExecution","cwd":"/tmp/waku","command":"rg --files crates/waku-core/src","commandActions":[{"type":"listFiles","command":"rg --files crates/waku-core/src","path":"crates/waku-core/src"}],"status":"completed"}`},
 		{"command search", "completed", `{"id":"command-1","type":"commandExecution","cwd":"/tmp/waku","command":"rg commandActions crates/waku-core/src","commandActions":[{"type":"search","command":"rg commandActions crates/waku-core/src","query":"commandActions","path":"crates/waku-core/src"}],"status":"completed"}`},
@@ -71,7 +76,7 @@ func TestCodexItemPresentationMatchesRust(t *testing.T) {
 			if err := json.Unmarshal(encoded, &got); err != nil {
 				t.Fatal(err)
 			}
-			for _, field := range []string{"kind", "title", "source_id", "complete", "tool_name", "mcp_server", "display_target", "file_changes", "detail", "output", "image_urls"} {
+			for _, field := range []string{"kind", "title", "source_id", "complete", "tool_name", "mcp_server", "display_target", "display_description", "file_changes", "detail", "output", "image_urls"} {
 				if !reflect.DeepEqual(got[field], rust[field]) {
 					t.Errorf("%s: Go %#v Rust %#v", field, got[field], rust[field])
 				}

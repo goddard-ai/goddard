@@ -51,3 +51,36 @@ func TestCodexCommandOutputDeltaIsEphemeralAndFiltered(t *testing.T) {
 		t.Fatalf("output delta: %+v %v", events, err)
 	}
 }
+
+func TestCodexCommandDescriptionDoesNotInterruptReplay(t *testing.T) {
+	thread := "thread"
+	state := StableProjectionState{CodexThread: &thread}
+	session := map[string]json.RawMessage{"turns": json.RawMessage(`[{"id":"00000000-0000-4000-8000-000000000002","turn_count":1,"status":"running","started_at":1}]`), "messages": json.RawMessage(`[]`), "transcript_blocks": json.RawMessage(`[]`)}
+	pages := []json.RawMessage{
+		json.RawMessage(`{"event":{"kind":"turnDelta","delta":{"method":"item/started","params":{"threadId":"thread","item":{"type":"commandExecution","id":"one","command":"go test ./...","description":"Run unit tests"}}}}}`),
+		json.RawMessage(`{"event":{"kind":"turnDelta","delta":{"method":"item/agentMessage/delta","params":{"threadId":"thread","itemId":"answer","delta":"done"}}}}`),
+	}
+	var events []StableDriverEvent
+	_, _, err := projectStablePage(SessionColumns{Provider: "codex"}, session, pages, 4, 4000, func() (string, error) { return "00000000-0000-4000-8000-000000000001", nil }, &state, &events, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var activity, text bool
+	for _, event := range events {
+		if event.Kind == "richActivity" {
+			var payload struct {
+				Description string `json:"display_description"`
+			}
+			if err := json.Unmarshal(event.Payload, &payload); err != nil {
+				t.Fatal(err)
+			}
+			activity = payload.Description == "Run unit tests"
+		}
+		if event.Kind == "textDelta" && string(event.Payload) == `"done"` {
+			text = true
+		}
+	}
+	if !activity || !text {
+		t.Fatalf("description or subsequent text missing: %+v", events)
+	}
+}

@@ -40,9 +40,6 @@ func codexCommandActivity(raw json.RawMessage, complete bool, nowMillis uint64) 
 			}
 		}
 	}
-	if classified == nil && item["description"] != nil {
-		return nil, nil, errors.New("command description projection is not yet supported")
-	}
 	var patchChanges []map[string]any
 	if classified == nil {
 		patchChanges = codexShellPatch(strings.TrimSpace(command))
@@ -102,6 +99,11 @@ func codexCommandActivity(raw json.RawMessage, complete bool, nowMillis uint64) 
 		}
 	}
 	activity := map[string]any{"source_id": id, "kind": kind, "title": title, "detail": detail, "failed": failed, "complete": complete}
+	if kind == "command" {
+		if description := codexFindActivityString(item, []string{"description"}, 0); description != "" {
+			activity["display_description"] = compactCodexTarget(description)
+		}
+	}
 	if classified == nil {
 		activity["arguments"] = strings.TrimSpace(command)
 		if len(patchChanges) > 0 {
