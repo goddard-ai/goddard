@@ -129,3 +129,39 @@ func TestUnsupportedSteerRetainsSubmissionAndReportsRejection(t *testing.T) {
 		t.Fatal("stale runtime accepted")
 	}
 }
+
+func TestUnsupportedSteerRejectsArchivedTask(t *testing.T) {
+	ctx := context.Background()
+	db := seedHydrationDB(t, t.TempDir(), true, false, false, false)
+	defer db.Close()
+	if _, err := db.ExecContext(ctx, `UPDATE sessions SET archived_at=20 WHERE id=?`, fixtureID); err != nil {
+		t.Fatal(err)
+	}
+	live, err := storage.LoadLiveSessions(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub, err := transport.NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub, err := hub.Subscribe(transport.Admission{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hub.Unsubscribe(sub)
+	const runtime = "00000000-0000-4000-8000-000000000050"
+	b := &StableRuntimeBackend{Hub: hub, Sessions: live, NewID: func() (string, error) { return "00000000-0000-4000-8000-000000000051", nil }}
+	if err = b.Bind(fixtureID, runtime, &stopFixture{task: fixtureID}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = b.Handle(ctx, transport.Request{SessionID: fixtureID, RuntimeID: runtime, Command: json.RawMessage(`{"type":"steer","prompt":"archived"}`)}, "")
+	if err == nil || !strings.Contains(err.Error(), "archived") {
+		t.Fatalf("archived steer: %v", err)
+	}
+	select {
+	case msg := <-sub.Messages:
+		t.Fatalf("archived steer emitted %+v", msg)
+	default:
+	}
+}
