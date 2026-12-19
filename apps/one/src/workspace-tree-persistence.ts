@@ -1,4 +1,5 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
+import type { createRemoteDaemons } from './remote-daemons'
 import type { TreeState, WorkspaceTreeState } from './workspace-tree-state'
 
 type Entry = TreeState & { root: string }
@@ -97,4 +98,39 @@ export function useWorkspaceTreePersistence(
       // The current panel remains usable without local storage.
     }
   }, [tree, scope, task, root, privateTask])
+}
+
+/** Resolve a stable remote owner and retry transient scope failures. */
+export function useRemoteTreeScope(
+  remotes: ReturnType<typeof createRemoteDaemons> | null,
+  hostId: string | null,
+  identity: object | null,
+) {
+  const [saved, setSaved] = useState<{ identity: object; hostId: string; scope: string } | null>(null)
+  useEffect(() => {
+    if (!remotes || !hostId || !identity) return
+    const remote = remotes
+    const host = hostId
+    const owner = identity
+    let active = true
+    let timer: ReturnType<typeof setTimeout> | undefined
+    async function resolve() {
+      try {
+        const scope = await remote.terminalScopeFor(host, owner)
+        if (!active || remote.identityFor(host) !== owner) return
+        if (scope) {
+          setSaved({ identity: owner, hostId: host, scope: JSON.stringify(['remote', scope]) })
+          return
+        }
+      } catch {}
+      if (active && remote.identityFor(host) === owner)
+        timer = setTimeout(() => void resolve(), 5000)
+    }
+    void resolve()
+    return () => {
+      active = false
+      if (timer !== undefined) clearTimeout(timer)
+    }
+  }, [remotes, hostId, identity])
+  return saved?.identity === identity && saved.hostId === hostId ? saved.scope : null
 }

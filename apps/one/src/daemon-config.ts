@@ -24,3 +24,17 @@ export function externalDaemonConfig(
     }
   return { kind: 'unconfigured' }
 }
+
+/** Scope browser-only UI state without exposing an external daemon credential. */
+export async function daemonTreeScope(config: DaemonConfig): Promise<string | null> {
+  if (config.kind === 'invalid') return null
+  if (config.kind === 'unconfigured') return 'local'
+  const data = new TextEncoder().encode(
+    JSON.stringify(['one-files-tree-v1', config.address, config.token]),
+  )
+  const digest = await crypto.subtle.digest('SHA-256', data)
+  return (
+    'external-tree-v1:' +
+    Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
+  )
+}

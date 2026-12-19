@@ -40,7 +40,7 @@ import { applyTerminalShellEvent } from './terminal-shell-state'
 import { TerminalSidebarRow } from './terminal-sidebar-row'
 import { confirmedTerminalRow, terminalRows, withoutTerminal } from './terminal-sidebar'
 import { createDaemonConnection } from './daemon-connection'
-import { externalDaemonConfig } from './daemon-config'
+import { daemonTreeScope, externalDaemonConfig } from './daemon-config'
 import { restoreDormantWorkspace } from './restore-dormant-workspace'
 import {
   sidebarDateGroup,
@@ -342,6 +342,20 @@ function DesktopWorkspace() {
   const [paletteTerminalId, setPaletteTerminalId] = useState<string | null>(null)
   const workspaceCatalogs = useRef<WorkspaceCatalogs | null>(null)
   const [remoteWorkspace, setRemoteWorkspace] = useState<RemoteWorkspace | null>(null)
+  const [primaryTreeScope, setPrimaryTreeScope] = useState<string | null>(
+    daemonConfig.kind === 'unconfigured' ? 'local' : null,
+  )
+  useEffect(() => {
+    let active = true
+    void daemonTreeScope(daemonConfig)
+      .then((scope) => {
+        if (active) setPrimaryTreeScope(scope)
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [])
   const remoteSelected = useRemoteSelection(remoteWorkspace)
   useEffect(
     () =>
@@ -3758,6 +3772,8 @@ function DesktopWorkspace() {
           cwd={gitCwd}
           base={gitBase}
           daemon={daemonIdentity}
+          treeScope={primaryTreeScope}
+          treeOwner={daemonIdentity}
           task={selectedTask}
           openFile={
             fileToOpen?.plannedBase === undefined &&
@@ -3806,7 +3822,8 @@ function DesktopWorkspace() {
               cwd={finderCwd}
               daemon={daemonIdentity}
               taskId={selectedTask.id}
-              treeScope={daemonIdentity === 'local' ? 'local' : null}
+              treeScope={primaryTreeScope}
+              treeOwner={daemonIdentity}
               privateTask={!!selectedTask.incognito}
               workspaceRevision={0}
               target={fileToOpen.target}
