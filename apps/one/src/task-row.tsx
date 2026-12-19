@@ -1,10 +1,42 @@
-import type { AgentSession } from '@waku/client'
+import type { AgentSession, ProviderModel, WakuClient } from '@waku/client'
 import { ContextMenu, Input } from 'one/ui'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { TaskStatus, taskStatusLabel } from './task-status'
 import type { SidebarTaskDetail } from './sidebar-task-detail'
 import styles from './desktop-home.style'
 import rowStyles from './task-row.style'
+import { useSidebarOption } from './sidebar-option'
+import { sidebarModelDetail, sidebarProviderModels } from './sidebar-model-detail'
+import { providerMarks } from './provider-marks'
+
+const marks: Record<
+  string,
+  {
+    viewBox: string
+    paths: readonly {
+      d: string
+      fillRule?: 'nonzero' | 'evenodd'
+      clipRule?: 'nonzero' | 'evenodd'
+      fillOpacity?: string
+    }[]
+  }
+> = providerMarks
+
+function ProviderMark({ name }: { name: keyof typeof providerMarks }) {
+  const mark = marks[name]!
+  return (
+    <svg
+      className={rowStyles.providerIcon}
+      viewBox={mark.viewBox}
+      fill="currentColor"
+      aria-hidden="true"
+    >
+      {mark.paths.map((path, index) => (
+        <path key={index} {...path} />
+      ))}
+    </svg>
+  )
+}
 
 function DetailIcon({ icon }: { icon: SidebarTaskDetail['icon'] | 'fork' }) {
   if (icon === 'folder')
@@ -72,17 +104,26 @@ function DetailIcon({ icon }: { icon: SidebarTaskDetail['icon'] | 'fork' }) {
 function TaskDetail({
   detail,
   worktree,
+  model,
 }: {
   detail?: SidebarTaskDetail | null
   worktree: boolean
+  model?: { label: string; icon: keyof typeof providerMarks }
 }) {
   return (
     <span className={rowStyles.detail}>
-      {detail && (
+      {model ? (
         <>
-          <DetailIcon icon={detail.icon} />
-          <span className={rowStyles.detailText}>{detail.label}</span>
+          <ProviderMark name={model.icon} />
+          <span className={rowStyles.detailText}>{model.label}</span>
         </>
+      ) : (
+        detail && (
+          <>
+            <DetailIcon icon={detail.icon} />
+            <span className={rowStyles.detailText}>{detail.label}</span>
+          </>
+        )
       )}
       <span className={rowStyles.spacer} />
       {worktree && <DetailIcon icon="fork" />}
@@ -102,6 +143,7 @@ export function TaskRow({
   batchSelected,
   remote,
   detail,
+  modelClient,
   targetCount = 1,
   allPinned,
   onBatchSelect,
@@ -123,6 +165,7 @@ export function TaskRow({
   selected: boolean
   remote?: { name: string; status: string | null; showHost?: boolean }
   detail?: SidebarTaskDetail | null
+  modelClient?: WakuClient | null
   batchSelected?: boolean
   targetCount?: number
   allPinned?: boolean
@@ -145,6 +188,32 @@ export function TaskRow({
   const landed = task.work_activity?.landed ?? false
   const landConflict = task.work_activity?.land_conflict != null
   const status = taskStatusLabel(task.status, unread, landed, landConflict)
+  const option = useSidebarOption()
+  const [catalog, setCatalog] = useState<{
+    client: WakuClient
+    provider: AgentSession['provider']
+    models: ProviderModel[]
+  } | null>(null)
+  useEffect(() => {
+    if (!option || !modelClient) return
+    let active = true
+    void sidebarProviderModels(modelClient, task.provider, () => active)
+      .then((models) => {
+        if (active) setCatalog({ client: modelClient, provider: task.provider, models })
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [option, modelClient, task.provider])
+  const model = option
+    ? sidebarModelDetail(
+        task,
+        catalog && catalog.client === modelClient && catalog.provider === task.provider
+          ? catalog.models
+          : [],
+      )
+    : undefined
   const [editing, setEditing] = useState(false)
   const [value, setValue] = useState('')
   const [saving, setSaving] = useState(false)
@@ -208,7 +277,7 @@ export function TaskRow({
             landConflict={landConflict}
           />
         </span>
-        <TaskDetail detail={detail} worktree={task.workspace?.kind === 'worktree'} />
+        <TaskDetail detail={detail} model={model} worktree={task.workspace?.kind === 'worktree'} />
         {renameError && <span role="alert">{renameError}</span>}
       </div>
     )
@@ -221,7 +290,9 @@ export function TaskRow({
           data-testid="task-row"
           aria-pressed={batchSelected}
           aria-current={selected ? 'true' : undefined}
-          aria-label={[title, detail?.label, remote?.status ?? status].filter(Boolean).join(', ')}
+          aria-label={[title, model?.label ?? detail?.label, remote?.status ?? status]
+            .filter(Boolean)
+            .join(', ')}
           onClick={(event) => {
             if (event.metaKey && onBatchSelect) return onBatchSelect(event.shiftKey)
             if (event.shiftKey && onShiftPin) return onShiftPin()
@@ -253,7 +324,11 @@ export function TaskRow({
               landConflict={landConflict}
             />
           </span>
-          <TaskDetail detail={detail} worktree={task.workspace?.kind === 'worktree'} />
+          <TaskDetail
+            detail={detail}
+            model={model}
+            worktree={task.workspace?.kind === 'worktree'}
+          />
         </button>
       </ContextMenu.Trigger>
       <ContextMenu.Popup className={styles.taskMenu}>

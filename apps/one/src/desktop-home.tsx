@@ -123,6 +123,7 @@ import { ambientGitCheckout, paletteGit, paletteTaskCheckout, sameGitTaskPrivacy
 import { RemoteGitPanel } from './remote-git-panel'
 import { sidebarTaskDetail } from './sidebar-task-detail'
 import { SidebarProjectBranch } from './sidebar-project-branch'
+import { SidebarOptionProvider } from './sidebar-option'
 import { remoteGitTarget } from './remote-git'
 import { useRemoteGitOwner } from './remote-git-owner'
 import { GitPanelToggle } from './git-panel-toggle'
@@ -2450,6 +2451,7 @@ function DesktopWorkspace() {
         key={task.id}
         task={task}
         detail={detail}
+        modelClient={connectedClient}
         selected={!selectedTerminalId && selectedTaskId === task.id}
         batchSelected={batchSelected}
         targetCount={targets.length}
@@ -3173,7 +3175,7 @@ function DesktopWorkspace() {
 
   return (
     <main className="workspace">
-      <aside className="sidebar" aria-label="Workspace">
+      <SidebarOptionProvider><aside className="sidebar" aria-label="Workspace">
         <header className="sidebar-heading">
           <span>Goddard</span>
           <span className="connection-state">{connectionLabel}</span>
@@ -3582,7 +3584,7 @@ function DesktopWorkspace() {
             <div className="error-message">No projects are available in this daemon.</div>
           )}
         </div>
-      </aside>
+      </aside></SidebarOptionProvider>
 
       <TaskOrCommit>
         {remoteSelected && remoteWorkspace && !selectedTerminalId && (

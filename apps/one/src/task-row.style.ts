@@ -30,5 +30,10 @@ export default {
   }),
   detailText: css({ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }),
   detailIcon: css({ flexShrink: 0 }),
+  providerIcon: css({
+    width: '12.5px',
+    height: '12.5px',
+    flexShrink: 0,
+  }),
   spacer: css({ flex: 1 }),
 }

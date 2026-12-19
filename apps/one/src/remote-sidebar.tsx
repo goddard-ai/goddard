@@ -232,6 +232,7 @@ function RemoteTaskRow({
       <TaskRow
         task={task as AgentSession}
         detail={detail}
+        modelClient={catalogs.clientFor(target.hostId)}
         remote={{ name, status, showHost }}
         selected={selected.hostId === target.hostId && selected.sessionId === task.id}
         unread={unread}
