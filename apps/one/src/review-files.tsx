@@ -10,6 +10,9 @@ import {
   reviewCursorIndex,
   reviewTreeRows,
   selectReviewFile,
+  reviewSelectionIndex,
+  reviewTreeKey,
+  reviewRowAlignment,
   type ReviewTreeRow,
 } from './review-tree'
 import type { ReviewFile } from './workspace-review-data'
@@ -31,12 +34,16 @@ export function ReviewFiles({
   const directories = useMemo(() => reviewDirectories(files), [files])
   const previousDirectories = useRef(directories)
   const [expanded, setExpanded] = useState(() => new Set(directories))
-  const [selected, setSelected] = useState<string | null>(() =>
-    selectReviewFile(files, initialPath),
-  )
+  const commit = !!onSelectFile
+  const [selected, setSelected] = useState(() => ({
+    label: selectReviewFile(files, initialPath),
+    index: 0,
+  }))
   const [jump, setJump] = useState(0)
   const [filter, setFilter] = useState('')
   const list = useRef<VirtualListHandle>(null)
+  const viewport = useRef({ y: 0, height: 0 })
+  const rowHeight = commit ? 26 : 30
   const clicking = useRef(false)
   const tree = useRef<HTMLDivElement>(null)
   const [cursor, setCursor] = useState<string | null>(null)
@@ -46,11 +53,12 @@ export function ReviewFiles({
     setExpanded((current) => reconcileReviewDirectories(previous, current, directories))
     previousDirectories.current = directories
   }, [directories])
+  const selectedIndex = reviewSelectionIndex(files, selected)
   useEffect(() => {
-    setSelected((current) => selectReviewFile(files, current))
-  }, [files])
-  const selectedIndex = files.findIndex((file) => file.label === selected)
-  const file = files[selectedIndex < 0 ? 0 : selectedIndex]
+    const label = files[selectedIndex]?.label ?? null
+    if (selected.index !== selectedIndex || selected.label !== label)
+      setSelected({ label, index: selectedIndex })
+  }, [files, selected, selectedIndex])
   const rows = useMemo(() => reviewTreeRows(files, expanded, filter), [files, expanded, filter])
   function toggle(path: string) {
     setExpanded((current) => {
@@ -71,12 +79,13 @@ export function ReviewFiles({
     const row = rows[index]
     if (!row) return
     setCursor(row.key)
-    list.current?.scrollToIndex({ index, animated: false })
+    const viewPosition = reviewRowAlignment(index, rowHeight, viewport.current)
+    if (viewPosition !== null) list.current?.scrollToIndex({ index, animated: false, viewPosition })
   }
   function activate(row: ReviewTreeRow) {
     if (row.kind === 'directory') toggle(row.path)
     else {
-      setSelected(files[row.index]!.label)
+      setSelected({ label: files[row.index]!.label, index: row.index })
       setJump((value) => value + 1)
       onSelectFile?.(row.index)
     }
@@ -86,27 +95,12 @@ export function ReviewFiles({
     row: ReviewTreeRow,
     index: number,
   ) {
-    let target: number | undefined
-    if (event.key === 'Enter' || event.key === ' ') activate(row)
-    else if (event.key === 'ArrowUp') target = Math.max(0, index - 1)
-    else if (event.key === 'ArrowDown') target = Math.min(rows.length - 1, index + 1)
-    else if (event.key === 'Home') target = 0
-    else if (event.key === 'End') target = rows.length - 1
-    else if (event.key === 'ArrowLeft') {
-      if (row.kind === 'directory' && row.expanded && !filter.trim()) toggle(row.path)
-      else
-        for (let i = index - 1; i >= 0; i--)
-          if (rows[i]!.kind === 'directory' && rows[i]!.depth < row.depth) {
-            target = i
-            break
-          }
-    } else if (event.key === 'ArrowRight') {
-      if (row.kind === 'directory' && !row.expanded) toggle(row.path)
-      else if (row.kind === 'directory' && rows[index + 1]?.depth > row.depth) target = index + 1
-    } else return
+    const target = reviewTreeKey(rows, index, event.key, !!filter.trim())
+    if (target === null) return
+    if (target === 'activate') activate(row)
     event.preventDefault()
     event.stopPropagation()
-    if (target !== undefined) focusRow(target)
+    if (typeof target === 'number') focusRow(target)
   }
   if (!files.length) return <p>No changes.</p>
   return (
@@ -125,13 +119,34 @@ export function ReviewFiles({
         {initialPath && !files.some((item) => item.label === initialPath) && (
           <p role="status">The selected file is no longer in this review.</p>
         )}
-        <Input
-          className={styles.filter}
-          aria-label="Filter files"
-          placeholder="Filter files…"
-          value={filter}
-          onValueChange={setFilter}
-        />
+        {commit ? (
+          <div className={styles.label}>Files</div>
+        ) : (
+          <div className={styles.filterBar}>
+            <div className={styles.field}>
+              <svg
+                width="13"
+                height="13"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                aria-hidden="true"
+              >
+                <circle cx="11" cy="11" r="8" />
+                <path d="m21 21-4.35-4.35" />
+              </svg>
+              <Input
+                className={styles.filter}
+                aria-label="Filter files"
+                placeholder="Filter files…"
+                value={filter}
+                onValueChange={setFilter}
+              />
+            </div>
+          </div>
+        )}
         <div
           className={onSelectFile ? styles.files : styles.workspaceFiles}
           role="tree"
@@ -155,66 +170,91 @@ export function ReviewFiles({
             ref={list}
             items={rows}
             itemKey={(row) => row.key}
-            estimatedRowHeight={30}
+            estimatedRowHeight={rowHeight}
+            onViewportLayout={(size) => {
+              viewport.current.height = size.height
+            }}
+            onScroll={(event) => {
+              viewport.current.y = event.offset.y
+            }}
             style={styles.virtualList}
             renderItem={(row, index) => (
-              <ReviewTreeButton
-                id={`review-tree-${encodeURIComponent(row.key)}`}
-                tabIndex={-1}
-                data-cursor={focused && index === cursorIndex ? 'true' : undefined}
-                type="button"
-                role="treeitem"
-                aria-level={row.depth + 1}
-                aria-expanded={row.kind === 'directory' ? row.expanded : undefined}
-                aria-selected={
-                  row.kind === 'file' ? file?.label === files[row.index]?.label : undefined
-                }
-                aria-label={
-                  row.kind === 'file' && files[row.index]?.change
-                    ? `${row.name}, ${files[row.index]!.change!.status}`
-                    : undefined
-                }
-                style={{ paddingLeft: `${8 + row.depth * 14}px` }}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => {
-                  clicking.current = true
-                  tree.current?.focus()
-                  clicking.current = false
-                  setCursor(row.key)
-                  activate(row)
-                }}
-              >
-                {row.kind === 'directory' ? (
-                  <svg
-                    width="10"
-                    height="10"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    aria-hidden="true"
-                  >
-                    <path d={row.expanded ? 'm6 9 6 6 6-6' : 'm9 6 6 6-6 6'} />
-                  </svg>
-                ) : (
-                  <FileTypeIcon name={row.name} />
-                )}
-                <span className={styles.name}>{row.name}</span>
-                {row.kind === 'file' && files[row.index]?.change && (
-                  <span
-                    aria-hidden="true"
-                    className={`${styles.status} ${styles[files[row.index]!.change!.status]}`}
-                  >
-                    {
-                      { added: 'A', deleted: 'D', modified: 'M', binary: 'B' }[
-                        files[row.index]!.change!.status
-                      ]
-                    }
-                  </span>
-                )}
-              </ReviewTreeButton>
+              <div className={commit ? styles.commitSlot : styles.slot}>
+                <ReviewTreeButton
+                  data-commit={commit ? 'true' : undefined}
+                  id={`review-tree-${encodeURIComponent(row.key)}`}
+                  tabIndex={-1}
+                  data-cursor={focused && index === cursorIndex ? 'true' : undefined}
+                  type="button"
+                  role="treeitem"
+                  aria-level={row.depth + 1}
+                  aria-expanded={row.kind === 'directory' ? row.expanded : undefined}
+                  aria-selected={row.kind === 'file' ? selectedIndex === row.index : undefined}
+                  aria-label={
+                    row.kind === 'file' && files[row.index]?.change
+                      ? `${row.name}, ${files[row.index]!.change!.status}`
+                      : undefined
+                  }
+                  style={{
+                    paddingLeft: `${(commit ? 10 : 7) + (row.kind === 'file' ? 16 : 0) + row.depth * 14}px`,
+                  }}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => {
+                    clicking.current = true
+                    tree.current?.focus()
+                    clicking.current = false
+                    setCursor(row.key)
+                    activate(row)
+                  }}
+                >
+                  {row.kind === 'directory' ? (
+                    <>
+                      <svg
+                        width="10"
+                        height="10"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d={row.expanded ? 'm6 9 6 6 6-6' : 'm9 6 6 6-6 6'} />
+                      </svg>
+                      <svg
+                        className={styles.folder}
+                        width={commit ? 12 : 13}
+                        height={commit ? 12 : 13}
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d="M20 20H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h5l3 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2Z" />
+                      </svg>
+                    </>
+                  ) : (
+                    <FileTypeIcon name={row.name} size={commit ? 12 : 13} />
+                  )}
+                  <span className={styles.name}>{row.name}</span>
+                  {row.kind === 'file' && files[row.index]?.change && (
+                    <span
+                      aria-hidden="true"
+                      className={`${commit ? styles.commitStatus : styles.status} ${styles[!commit && files[row.index]!.change!.status === 'binary' ? 'modified' : files[row.index]!.change!.status]}`}
+                    >
+                      {
+                        { added: 'A', deleted: 'D', modified: 'M', binary: 'B' }[
+                          files[row.index]!.change!.status
+                        ]
+                      }
+                    </span>
+                  )}
+                </ReviewTreeButton>
+              </div>
             )}
           />
         </div>

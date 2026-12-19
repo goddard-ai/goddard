@@ -92,3 +92,59 @@ export function reviewCursorIndex(
   const file = rows.findIndex((row) => row.kind === 'file' && row.index === selected)
   return file >= 0 ? file : rows.length ? 0 : -1
 }
+
+export function reviewSelectionIndex(
+  files: readonly ReviewFile[],
+  selected: { label: string | null; index: number },
+) {
+  if (files[selected.index]?.label === selected.label) return selected.index
+  const found = files.findIndex((file) => file.label === selected.label)
+  return found >= 0 ? found : files.length ? 0 : -1
+}
+
+export function reviewTreeKey(
+  rows: readonly ReviewTreeRow[],
+  index: number,
+  key: string,
+  filtering: boolean,
+) {
+  const row = rows[index]
+  if (!row) return null
+  switch (key) {
+    case 'Enter':
+    case ' ':
+      return 'activate'
+    case 'ArrowUp':
+      return Math.max(0, index - 1)
+    case 'ArrowDown':
+      return Math.min(rows.length - 1, index + 1)
+    case 'Home':
+      return 0
+    case 'End':
+      return rows.length - 1
+    case 'ArrowLeft':
+      if (row.kind === 'directory' && row.expanded && !filtering) return 'activate'
+      for (let i = index - 1; i >= 0; i--) {
+        const parent = rows[i]!
+        if (parent.kind === 'directory' && parent.depth < row.depth) return i
+      }
+      return 'stay'
+    case 'ArrowRight':
+      if (row.kind !== 'directory') return 'stay'
+      if (!row.expanded) return 'activate'
+      return rows[index + 1]?.depth > row.depth ? index + 1 : 'stay'
+    default:
+      return null
+  }
+}
+
+export function reviewRowAlignment(
+  index: number,
+  rowHeight: number,
+  viewport: { y: number; height: number },
+) {
+  const top = index * rowHeight
+  if (viewport.height <= 0 || top < viewport.y) return 0
+  if (top + rowHeight > viewport.y + viewport.height) return 1
+  return null
+}

@@ -3,6 +3,9 @@ import {
   reconcileReviewDirectories,
   reviewDirectories,
   reviewCursorIndex,
+  reviewTreeKey,
+  reviewRowAlignment,
+  reviewSelectionIndex,
   reviewTreeRows,
   selectReviewFile,
 } from './review-tree'
@@ -63,4 +66,44 @@ test('cursor survives reordered diffs and falls back to the selected file or fir
   expect(reviewCursorIndex(folded, key, 0)).toBe(0)
   expect(reviewCursorIndex(folded, key, 2)).toBe(0)
   expect(reviewCursorIndex([], key, 2)).toBe(-1)
+})
+
+test('duplicate file sections jump independently and refresh falls back by path', () => {
+  const duplicate = [files[0]!, files[1]!, files[0]!]
+  const selected = { label: 'README.md', index: 2 }
+  expect(reviewSelectionIndex(duplicate, selected)).toBe(2)
+  expect(reviewSelectionIndex(duplicate.slice(1), selected)).toBe(1)
+  expect(reviewSelectionIndex([files[1]!], selected)).toBe(0)
+  expect(reviewSelectionIndex([], selected)).toBe(-1)
+})
+test('tree navigation keeps the cursor distinct from activation and respects filter expansion', () => {
+  const rows = reviewTreeRows(files, reviewDirectories(files), '')
+  const key = (index: number, value: string) => reviewTreeKey(rows, index, value, false)
+  expect(key(0, 'ArrowUp')).toBe(0)
+  expect(key(1, 'ArrowRight')).toBe(2)
+  expect(key(2, 'ArrowLeft')).toBe('activate')
+  expect(key(4, 'ArrowLeft')).toBe(2)
+  expect(key(4, 'ArrowRight')).toBe('stay')
+  expect(key(4, 'Home')).toBe(0)
+  expect(key(4, 'End')).toBe(rows.length - 1)
+  expect(key(rows.length - 1, 'ArrowDown')).toBe(rows.length - 1)
+  expect(key(3, 'Enter')).toBe('activate')
+  expect(key(3, ' ')).toBe('activate')
+  expect(key(3, 'Tab')).toBeNull()
+  expect(reviewTreeKey(rows, 2, 'ArrowLeft', true)).toBe(1)
+  expect(reviewTreeKey(reviewTreeRows(files, new Set(), ''), 1, 'ArrowRight', false)).toBe(
+    'activate',
+  )
+  expect(reviewTreeKey([], 0, 'ArrowDown', false)).toBeNull()
+})
+
+test('moving the tree cursor scrolls only far enough to reveal a clipped row', () => {
+  for (const height of [26, 30]) {
+    const viewport = { y: height * 2, height: height * 4 }
+    expect(reviewRowAlignment(1, height, viewport)).toBe(0)
+    expect(reviewRowAlignment(2, height, viewport)).toBeNull()
+    expect(reviewRowAlignment(5, height, viewport)).toBeNull()
+    expect(reviewRowAlignment(6, height, viewport)).toBe(1)
+    expect(reviewRowAlignment(2, height, { ...viewport, y: viewport.y + 1 })).toBe(0)
+  }
 })
