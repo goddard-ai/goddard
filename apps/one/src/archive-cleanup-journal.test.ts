@@ -57,6 +57,25 @@ test('restart uses fresh daemon data and isolates daemon scopes', () => {
   expect(recover([fresh]).pending.get('a')?.receipt).toBe(fresh)
 })
 
+test('sweep cleanup survives restart only while its exact dormancy receipt remains current', () => {
+  const swept = { ...task, archived_at: null, dormant_at: 50, updated_at: 50, pinned_at: null }
+  const storage = memoryStorage()
+  const journal = createArchiveCleanupJournal(storage, 'dev')
+  journal.stage({ receipt: swept, projectPath: '/repo', retirement: 'sweep' }, null)
+  const catalog = (row: AgentSession) =>
+    ({ sessions: [row], projects: [{ id: 'p', path: '/repo' }] }) as unknown as Extract<
+      ResponsePayload,
+      { type: 'taskState' }
+    >
+  const recovered = createArchiveCleanupJournal(storage, 'dev')
+  recovered.recover(catalog(swept))
+  expect(recovered.pending.get('a')?.retirement).toBe('sweep')
+  const woke = createArchiveCleanupJournal(storage, 'dev')
+  woke.recover(catalog({ ...swept, updated_at: 51 }))
+  expect(woke.pending.size).toBe(0)
+  expect(storage.length).toBe(0)
+})
+
 test('undo, moved workspaces and changed ownership invalidate the receipt permanently', () => {
   for (const change of [
     { archived_at: null },

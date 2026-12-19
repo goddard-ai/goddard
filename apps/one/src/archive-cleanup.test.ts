@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { AgentSession, WakuClient } from '@waku/client'
-import { cleanupArchivedWorkspace } from './archive-cleanup'
+import { cleanupArchivedWorkspace, cleanupSweptWorkspace } from './archive-cleanup'
 import { withWorkspaceUse } from './workspace-use'
 
 function fixture(chat = false) {
@@ -80,8 +80,8 @@ function fixture(chat = false) {
       }
     },
   } as unknown as WakuClient
-  const cleanup = () =>
-    cleanupArchivedWorkspace(client, task, {
+  const cleanup = (sweep = false) =>
+    (sweep ? cleanupSweptWorkspace : cleanupArchivedWorkspace)(client, task, {
       projectPath,
       recovered: () => state.recovered,
       beforeRemoval: state.beforeRemoval,
@@ -94,6 +94,51 @@ function fixture(chat = false) {
     })
   return { state, calls, task, cleanup }
 }
+
+test('sweep cleanup requires an explicit current dormancy receipt and no live sibling', async () => {
+  const { task, state, cleanup, calls } = fixture()
+  task.archived_at = null
+  task.dormant_at = 125
+  task.updated_at = 125
+  task.pinned_at = null
+  state.sessions.push({ ...task, id: 'second', dormant_at: null })
+  expect(await cleanup(true)).toBe(false)
+  expect(calls).not.toContain('removeWorktree')
+  state.sessions[1] = { ...task, id: 'second' }
+  expect(await cleanup(true)).toBe(true)
+  expect(calls.at(-1)).toBe('removeWorktree')
+})
+
+test('restoring or waking a swept task prevents its worktree removal', async () => {
+  for (const change of ['restore', 'activity', 'pin']) {
+    const { task, state, cleanup, calls } = fixture()
+    task.archived_at = null
+    task.dormant_at = 125
+    task.updated_at = 125
+    task.pinned_at = null
+    state.afterVerify = () => {
+      state.sessions = [
+        {
+          ...task,
+          dormant_at: change === 'restore' ? null : task.dormant_at,
+          updated_at: change === 'activity' ? 126 : task.updated_at,
+          pinned_at: change === 'pin' ? 126 : null,
+        },
+      ]
+    }
+    expect(await cleanup(true)).toBe(false)
+    expect(calls).not.toContain('removeWorktree')
+  }
+})
+
+test('sweep never archives a projectless local workspace', async () => {
+  const { task, calls, cleanup } = fixture(true)
+  task.archived_at = null
+  task.dormant_at = 125
+  task.updated_at = 125
+  expect(await cleanup(true)).toBe(false)
+  expect(calls).toEqual([])
+})
 
 test('all siblings must retire before capturing and verifying each archive ref', async () => {
   const { state, calls, task, cleanup } = fixture()

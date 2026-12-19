@@ -1,7 +1,7 @@
 import { createArchiveCleanupJournal } from './archive-cleanup-journal'
 import { useEffect, useRef } from 'react'
 import type { AgentSession, ResponsePayload, WakuClient } from '@waku/client'
-import { cleanupArchivedWorkspace, insideWorkspace } from './archive-cleanup'
+import { cleanupArchivedWorkspace, cleanupSweptWorkspace, insideWorkspace } from './archive-cleanup'
 import { isProjectlessPath } from './projectless'
 
 type Terminal = {
@@ -72,6 +72,7 @@ export function useArchiveCleanup(
             !snapshot ||
             !row ||
             row.archived_at !== receipt.archived_at ||
+            (entry.retirement === 'sweep' && row.dormant_at !== receipt.dormant_at) ||
             row.metadata_revision !== receipt.metadata_revision
           ) {
             forget(id)
@@ -107,17 +108,21 @@ export function useArchiveCleanup(
           if (held([id], worktree?.path ?? project.path)) continue
           let dispatched = false
           try {
-            await cleanupArchivedWorkspace(owner, receipt, {
-              projectPath,
-              recovered: (id) => !!entry.recovered || !!pending.get(id)?.recovered,
-              beforeRemoval: (ids) => {
-                journal.consume(ids)
-                dispatched = true
+            await (entry.retirement === 'sweep' ? cleanupSweptWorkspace : cleanupArchivedWorkspace)(
+              owner,
+              receipt,
+              {
+                projectPath,
+                recovered: (id) => !!entry.recovered || !!pending.get(id)?.recovered,
+                beforeRemoval: (ids) => {
+                  journal.consume(ids)
+                  dispatched = true
+                },
+                current,
+                held,
+                checkpoint: state.current.checkpoint,
               },
-              current,
-              held,
-              checkpoint: state.current.checkpoint,
-            })
+            )
           } catch (cause) {
             if (stopped || state.current.client !== owner || (!dispatched && !current())) continue
             if (!dispatched && owner.connected) forget(id)
@@ -144,6 +149,23 @@ export function useArchiveCleanup(
     wake.current()
   }, [selected, terminals])
   return {
+    recordSweep(task: AgentSession) {
+      const journal = journalRef.current
+      const snapshot = state.current.catalog
+      if (!journal || !snapshot) return
+      try {
+        const projectPath = snapshot.projects.find(
+          (project) => project.id === task.project_id,
+        )?.path
+        if (projectPath)
+          journal.stage(
+            { receipt: task, projectPath, retirement: 'sweep' },
+            snapshot.projectlessRoot,
+          )
+      } catch {
+        state.current.report('Could not save pending workspace cleanup.')
+      }
+    },
     record(task: AgentSession, undo: boolean) {
       const journal = journalRef.current
       const snapshot = state.current.catalog

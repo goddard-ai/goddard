@@ -1,19 +1,32 @@
 import type { AgentSession, ResponsePayload } from '@waku/client'
 import { isProjectlessPath } from './projectless'
+import { explicitlySwept } from './archive-cleanup'
 
 export type CleanupEntry = {
   receipt: AgentSession
   projectPath: string
+  retirement?: 'sweep'
   recovered?: boolean
 }
 
 type Catalog = Extract<ResponsePayload, { type: 'taskState' }>
 
-function eligible(task: AgentSession, projectPath: string, root: string | null) {
-  if (task.archived_at == null || task.boss_managed || task.friend_peer_id || task.side_chat_of)
+function eligible(
+  task: AgentSession,
+  projectPath: string,
+  root: string | null,
+  retirement?: 'sweep',
+) {
+  if (
+    (retirement === 'sweep' ? !explicitlySwept(task) : task.archived_at == null) ||
+    task.boss_managed ||
+    task.friend_peer_id ||
+    task.side_chat_of
+  )
     return false
   const workspace = task.workspace
   if (workspace?.kind === 'worktree') return !workspace.borrowed && !workspace.adoptedBy
+  if (retirement === 'sweep') return false
   return (
     (!workspace || workspace.kind === 'local') &&
     !!root &&
@@ -24,7 +37,7 @@ function eligible(task: AgentSession, projectPath: string, root: string | null) 
 
 // Never deserialize paths or task data into a cleanup request. Rebuild it from
 // the daemon catalog and require an exact match to the original receipt.
-function identity({ receipt, projectPath }: CleanupEntry) {
+function identity({ receipt, projectPath, retirement }: CleanupEntry) {
   const workspace = receipt.workspace
   return JSON.stringify([
     receipt.id,
@@ -34,6 +47,7 @@ function identity({ receipt, projectPath }: CleanupEntry) {
     receipt.metadata_revision,
     workspace?.kind ?? 'local',
     workspace?.kind === 'worktree' ? workspace.path : null,
+    ...(retirement === 'sweep' ? ['sweep', receipt.dormant_at, receipt.updated_at] : []),
   ])
 }
 
@@ -44,7 +58,7 @@ export function createArchiveCleanupJournal(storage: Storage | null, scope: stri
   const durable = new Set<string>()
   function stage(entry: CleanupEntry, root: string | null) {
     const { receipt, projectPath } = entry
-    if (!eligible(receipt, projectPath, root)) return
+    if (!eligible(receipt, projectPath, root, entry.retirement)) return
     const id = receipt.id
     pending.delete(id)
     staged.set(id, entry)
@@ -68,15 +82,16 @@ export function createArchiveCleanupJournal(storage: Storage | null, scope: stri
       const id = key.slice(prefix.length)
       const receipt = sessions.get(id)
       const projectPath = receipt && projects.get(receipt.project_id)
+      const retirement = receipt?.archived_at == null ? ('sweep' as const) : undefined
       if (
         receipt &&
         projectPath &&
         !receipt.incognito &&
         receipt.metadata_revision != null &&
-        eligible(receipt, projectPath, catalog.projectlessRoot) &&
-        storage.getItem(key) === identity({ receipt, projectPath })
+        eligible(receipt, projectPath, catalog.projectlessRoot, retirement) &&
+        storage.getItem(key) === identity({ receipt, projectPath, retirement })
       ) {
-        pending.set(id, { receipt, projectPath, recovered: true })
+        pending.set(id, { receipt, projectPath, retirement, recovered: true })
         durable.add(id)
       } else storage.removeItem(key)
     }

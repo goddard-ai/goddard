@@ -7,7 +7,7 @@ type Target = {
   kind: 'worktree' | 'chat'
   path: string
   project: string
-  versions: Array<[string, number, number]>
+  versions: Array<[string, number, number | null, number | null, number]>
 }
 export type CleanupGuard = {
   projectPath: string
@@ -28,13 +28,25 @@ export function insideWorkspace(path: string, root: string) {
   return child === parent || child.startsWith(parent + '/')
 }
 
-/** Only a confirmed archive can authorize cleanup. Never infer ownership from a folder name. */
-function targetFor(catalog: Catalog, receipt: AgentSession): Target | null {
+type Retirement = 'archive' | 'sweep'
+
+export function explicitlySwept(task: AgentSession) {
+  return (
+    task.archived_at == null &&
+    task.dormant_at != null &&
+    task.dormant_at >= task.updated_at &&
+    task.pinned_at == null
+  )
+}
+
+/** Only a confirmed retirement can authorize cleanup. Never infer ownership from a folder name. */
+function targetFor(catalog: Catalog, receipt: AgentSession, retirement: Retirement): Target | null {
   const task = catalog.sessions.find((row) => row.id === receipt.id)
   if (
     !task ||
-    task.archived_at == null ||
+    (retirement === 'archive' ? task.archived_at == null : !explicitlySwept(task)) ||
     task.archived_at !== receipt.archived_at ||
+    (retirement === 'sweep' && task.dormant_at !== receipt.dormant_at) ||
     task.metadata_revision !== receipt.metadata_revision ||
     task.project_id !== receipt.project_id ||
     JSON.stringify(task.workspace) !== JSON.stringify(receipt.workspace)
@@ -43,6 +55,8 @@ function targetFor(catalog: Catalog, receipt: AgentSession): Target | null {
   const project = catalog.projects.find((row) => row.id === task.project_id)
   if (!project) return null
   const worktree = task.workspace?.kind === 'worktree' ? task.workspace : null
+  // Sweeping never archives a projectless chat or removes a user's checkout.
+  if (retirement === 'sweep' && !worktree) return null
   const path = worktree?.path ?? project.path
   if (
     !path ||
@@ -75,7 +89,7 @@ function targetFor(catalog: Catalog, receipt: AgentSession): Target | null {
     !siblings.length ||
     siblings.some(
       (row) =>
-        row.archived_at == null ||
+        (row.archived_at == null && (retirement === 'archive' || !explicitlySwept(row))) ||
         row.boss_managed ||
         row.friend_peer_id ||
         row.side_chat_of ||
@@ -94,10 +108,12 @@ function targetFor(catalog: Catalog, receipt: AgentSession): Target | null {
     path,
     project: project.path,
     versions: siblings
-      .map((row): [string, number, number] => [
+      .map((row): [string, number, number | null, number | null, number] => [
         row.id,
         row.metadata_revision ?? 0,
-        row.archived_at!,
+        row.archived_at ?? null,
+        row.dormant_at ?? null,
+        row.updated_at,
       ])
       .sort(([left], [right]) => left.localeCompare(right)),
   }
@@ -108,12 +124,29 @@ export async function cleanupArchivedWorkspace(
   receipt: AgentSession,
   guard: CleanupGuard,
 ) {
+  return cleanupRetiredWorkspace(client, receipt, guard, 'archive')
+}
+
+export async function cleanupSweptWorkspace(
+  client: WakuClient,
+  receipt: AgentSession,
+  guard: CleanupGuard,
+) {
+  return cleanupRetiredWorkspace(client, receipt, guard, 'sweep')
+}
+
+async function cleanupRetiredWorkspace(
+  client: WakuClient,
+  receipt: AgentSession,
+  guard: CleanupGuard,
+  retirement: Retirement,
+) {
   const current = () => guard.current() && client.connected
   async function inspect() {
     if (!current()) return null
     const state = await client.request({ type: 'loadTaskState' })
     if (state.type !== 'taskState') throw new Error('Could not check workspace ownership.')
-    return targetFor(state, receipt)
+    return targetFor(state, receipt, retirement)
   }
   const target = await inspect()
   if (!target || target.project !== guard.projectPath) return false
