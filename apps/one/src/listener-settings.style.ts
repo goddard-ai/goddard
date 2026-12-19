@@ -1,0 +1,51 @@
+import { css } from '../styled-system/css/index.mjs'
+const input = {
+  minWidth: 0,
+  height: '30px',
+  paddingInline: '10px',
+  borderRadius: '9px',
+  background: 'var(--composer)',
+  border: '1px solid var(--hairline)',
+  fontSize: '13px',
+  _focusVisible: { outline: '2px solid var(--accent)' },
+} as const
+export default {
+  status: css({
+    marginLeft: '7px',
+    padding: '2px 6px',
+    borderRadius: '999px',
+    background: 'var(--selected)',
+    fontSize: '12.5px',
+    color: 'var(--text-secondary)',
+  }),
+  access: css({ padding: '15px 20px', borderRadius: '16px', background: 'var(--raised)' }),
+  row: css({
+    display: 'flex',
+    alignItems: 'center',
+    marginTop: '14px',
+    gap: '24px',
+    '& svg': { width: '20px', color: 'var(--text-tertiary)' },
+  }),
+  label: css({ fontSize: '12.5px', fontWeight: 500 }),
+  hint: css({
+    fontSize: '12.5px',
+    lineHeight: '14px',
+    color: 'var(--text-tertiary)',
+    marginTop: '3px',
+  }),
+  field: css({ display: 'flex', flex: 1, minWidth: 0, justifyContent: 'flex-end' }),
+  port: css({ ...input, width: '150px', maxWidth: '100%' }),
+  origins: css({ ...input, width: '100%', maxWidth: '360px' }),
+  actions: css({ display: 'flex', marginTop: '13px', justifyContent: 'flex-end' }),
+  apply: css({
+    height: '27px',
+    paddingInline: '10px',
+    border: '1px solid var(--hairline)',
+    borderRadius: '8px',
+    fontSize: '12.5px',
+    _disabled: { opacity: 0.5 },
+    _focusVisible: { outline: '2px solid var(--accent)' },
+    _hover: { background: 'var(--selected)' },
+  }),
+  error: css({ fontSize: '12px', marginTop: '6px', color: 'var(--diff-remove)' }),
+}

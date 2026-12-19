@@ -24,6 +24,11 @@ export function daemonSections(query: string, external: boolean) {
   const matches = (text: string) =>
     terms.every((term) => ('daemon settings ' + text).includes(term))
   return {
+    listener:
+      !external &&
+      matches(
+        'expose managed daemon listener access port allowed browser origins websocket network',
+      ),
     hosts: matches('remote hosts projects tasks connect ssh server websocket'),
     external:
       external && matches('external daemon managed outside goddard listener browser origins token'),

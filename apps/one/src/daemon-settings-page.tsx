@@ -1,3 +1,5 @@
+import { ListenerSettings } from './listener-settings'
+import type { ManagedListener } from './managed-listener'
 import type { WakuClient } from '@waku/client'
 import { AlertDialog, Input } from 'one/ui'
 import { useEffect, useRef, useState } from 'react'
@@ -78,12 +80,14 @@ export function DaemonSettingsPage({
   catalogs,
   client,
   external,
+  listener,
   add,
   close,
 }: {
   catalogs: WorkspaceCatalogs
   client: WakuClient | null
   external: boolean
+  listener: ManagedListener | null
   add: boolean
   close(): void
 }) {
@@ -147,6 +151,9 @@ export function DaemonSettingsPage({
           <div className={styles.content}>
             <div className={styles.inner}>
               <AlertDialog.Title className={styles.title}>Daemon</AlertDialog.Title>
+              {sections.listener && listener && (
+                <ListenerSettings listener={listener} client={client} searching={!!query.trim()} />
+              )}
               <div hidden={!sections.hosts}>
                 <RemoteHostSettings catalogs={catalogs} add={add} />
               </div>

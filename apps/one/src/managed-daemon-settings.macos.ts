@@ -84,6 +84,7 @@ export async function readMacDaemonSettings(): Promise<ManagedDaemonSettings> {
     throw new ManagedDaemonHostError('The daemon exposure port is invalid.')
   return {
     token: value.token,
+    listenerPort: port,
     allowedOrigins: origins,
     exposure: value.enabled ? { port, allowedOrigins: origins, token: value.token } : null,
   }

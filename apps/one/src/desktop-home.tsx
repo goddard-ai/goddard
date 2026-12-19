@@ -86,6 +86,7 @@ import {
 } from './sidebar-selection'
 import type { RemoteWorkspace } from './remote-workspace'
 import { mountMacRemoteWorkspace } from './remote-workspace.macos'
+import { createMacManagedListener } from './managed-listener.macos'
 import { DaemonSettingsPage } from './daemon-settings-page'
 import type { WorkspaceCatalogs } from './remote-host-settings'
 import { SshPrompt } from './ssh-prompt'
@@ -604,6 +605,7 @@ export default function Home() {
       ),
     [],
   )
+  const listener = useMemo(createMacManagedListener, [])
   const [daemonSettings, setDaemonSettings] = useState<'hosts' | 'add' | null>(null)
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false)
   const [transcriptFindOpen, setTranscriptFindOpen] = useState(false)
@@ -929,14 +931,8 @@ export default function Home() {
           },
           onConnected: () => {
             void (async () => {
-              if ('exposure' in endpoint && endpoint.exposure) {
-                const response = await client.request({
-                  type: 'setDaemonExposure',
-                  exposure: endpoint.exposure,
-                })
-                if (response.type !== 'exposure')
-                  throw new Error('Could not apply daemon exposure settings.')
-              }
+              if (!current()) return
+              if ('allowedOrigins' in endpoint && !(await listener.restore(client, endpoint))) return
               if (current() && client.connected) {
                 if (stabilityTimer !== undefined) clearTimeout(stabilityTimer)
                 stabilityTimer = setTimeout(() => {
@@ -3973,6 +3969,7 @@ export default function Home() {
       {daemonSettings && workspaceCatalogs.current && (
         <DaemonSettingsPage
           client={connectedClient}
+          listener={daemonConfig.kind === 'unconfigured' ? listener : null}
           external={daemonConfig.kind === 'external'}
           add={daemonSettings === 'add'}
           catalogs={workspaceCatalogs.current}

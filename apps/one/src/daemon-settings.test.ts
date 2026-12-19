@@ -3,9 +3,20 @@ import type { WakuClient } from '@waku/client'
 import { daemonSections, keepAwake } from './daemon-settings'
 
 test('daemon search filters the available cards and respects external ownership', () => {
-  expect(daemonSections('daemon', true)).toEqual({ hosts: true, external: true, awake: true })
+  expect(daemonSections('daemon', true)).toEqual({
+    listener: false,
+    hosts: true,
+    external: true,
+    awake: true,
+  })
   expect(daemonSections('browser origins', false).external).toBe(false)
-  expect(daemonSections('SSH', true)).toEqual({ hosts: true, external: false, awake: false })
+  expect(daemonSections('SSH', true)).toEqual({
+    listener: false,
+    hosts: true,
+    external: false,
+    awake: false,
+  })
+  expect(daemonSections('browser origins', false).listener).toBe(true)
   expect(daemonSections('keep awake', false).awake).toBe(true)
 })
 

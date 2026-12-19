@@ -4,6 +4,7 @@ import { createMachine, interpret, state, transition } from 'onyxia/robot'
 export type ManagedDaemonSettings = {
   token: string
   allowedOrigins: string[]
+  listenerPort?: number
   exposure?: { port: number; allowedOrigins: string[]; token: string } | null
 }
 type OwnedChild = { pid: number; isAlive(): boolean; terminate(): Promise<void> }
@@ -18,7 +19,7 @@ export type ManagedDaemonHost = {
     onExit: () => void
   }): Promise<OwnedChild>
 }
-type Endpoint = { address: string; token: string; exposure?: ManagedDaemonSettings['exposure'] }
+type Endpoint = { address: string } & ManagedDaemonSettings
 class StartupFailure extends Error {}
 /** A host error whose message contains no child output or credential data. */
 export class ManagedDaemonHostError extends Error {}
@@ -203,7 +204,7 @@ export function createManagedDaemon(
         const value = await bounded(ready)
         if (value.pid !== spawned.pid || !spawned.isAlive())
           throw new StartupFailure('The daemon exited before it was ready.')
-        endpoint = { address: value.address, token: settings.token, exposure: settings.exposure }
+        endpoint = { address: value.address, ...settings }
         service.send('ready')
         return endpoint
       } catch (cause) {
