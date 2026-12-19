@@ -1,0 +1,131 @@
+package backend
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
+	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
+)
+
+func TestUnsupportedSteerRetainsSubmissionAndReportsRejection(t *testing.T) {
+	ctx := context.Background()
+	db := seedHydrationDB(t, t.TempDir(), true, false, false, false)
+	defer db.Close()
+	live, err := storage.LoadLiveSessions(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub, err := transport.NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub, err := hub.Subscribe(transport.Admission{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hub.Unsubscribe(sub)
+	const runtime = "00000000-0000-4000-8000-000000000050"
+	const id = "00000000-0000-4000-8000-000000000051"
+	b := &StableRuntimeBackend{Hub: hub, Sessions: live, Now: func() uint64 { return 99 }, NewID: func() (string, error) { return id, nil }}
+	if err := b.Bind(fixtureID, runtime, &stopFixture{task: fixtureID}); err != nil {
+		t.Fatal(err)
+	}
+	call := func(command string) error {
+		t.Helper()
+		out, err := b.Handle(ctx, transport.Request{SessionID: fixtureID, RuntimeID: runtime, Command: json.RawMessage(command)}, "")
+		if err == nil && string(out) != `{"status":"ok","payload":{"type":"ack"}}` {
+			t.Fatalf("outcome %s", out)
+		}
+		return err
+	}
+	expect := func(kind string) transport.HubMessage {
+		t.Helper()
+		select {
+		case msg := <-sub.Messages:
+			if msg.Type != kind {
+				t.Fatalf("message %+v, want %s", msg, kind)
+			}
+			return msg
+		default:
+			t.Fatalf("missing %s", kind)
+			return transport.HubMessage{}
+		}
+	}
+	if err := call(`{"type":"steer","prompt":"keep going"}`); err != nil {
+		t.Fatal(err)
+	}
+	expect("taskStateChanged")
+	event := expect("event")
+	if event.Event.Kind != "steerRejected" {
+		t.Fatalf("event %+v", event)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(event.Event.Payload, &payload); err != nil || payload["submissionId"] != id || payload["message"] != "keep going" || payload["hidden"] != false || payload["reason"] != "the stable runtime adapter cannot steer an executing turn" {
+		t.Fatalf("rejection %s %v", event.Event.Payload, err)
+	}
+	restarted, err := storage.LoadLiveSessions(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, _, err := restarted.BeginSessionUpdate(ctx, fixtureID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(snapshot["queued_messages"]), id) || !strings.Contains(string(snapshot["queued_messages"]), "keep going") {
+		t.Fatalf("missing persisted submission: %s", snapshot["queued_messages"])
+	}
+	// Reusing an identity with different content is rejected without events.
+	if err := call(`{"type":"steer","prompt":"different","queuedMessage":{"id":"` + id + `","content":"different","created_at":99}}`); err == nil {
+		t.Fatal("accepted conflicting steer identity")
+	}
+	select {
+	case msg := <-sub.Messages:
+		t.Fatalf("failed steer emitted %+v", msg)
+	default:
+	}
+	// Hidden context injections never create a user queue entry.
+	if err := call(`{"type":"steer","prompt":"context","hidden":true}`); err != nil {
+		t.Fatal(err)
+	}
+	event = expect("event")
+	if json.Unmarshal(event.Event.Payload, &payload) != nil || payload["submissionId"] != nil || payload["hidden"] != true {
+		t.Fatalf("hidden rejection %s", event.Event.Payload)
+	}
+	if err := call(`{"type":"steer","prompt":"context","hidden":true,"queuedMessage":{"id":"invalid"}}`); err == nil {
+		t.Fatal("accepted malformed hidden queued message")
+	}
+	select {
+	case msg := <-sub.Messages:
+		t.Fatalf("unexpected event %+v", msg)
+	default:
+	}
+	// A submission already recorded in a turn is settled without another rejection.
+	if err := call(`{"type":"steer","prompt":"visible prompt","queuedMessage":{"id":"00000000-0000-4000-8000-000000000012","content":"visible prompt","created_at":5}}`); err != nil {
+		t.Fatal(err)
+	}
+	expect("taskStateChanged")
+	select {
+	case msg := <-sub.Messages:
+		t.Fatalf("settled steer emitted %+v", msg)
+	default:
+	}
+	// Failed persistence must not claim a rejected delivery or publish a change.
+	if _, err = db.ExecContext(ctx, `CREATE TRIGGER reject_steer_write BEFORE UPDATE ON transcript_heads BEGIN SELECT RAISE(ABORT,'injected'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err = call(`{"type":"steer","prompt":"write failure","queuedMessage":{"id":"00000000-0000-4000-8000-000000000052","content":"write failure","created_at":99}}`); err == nil {
+		t.Fatal("steer succeeded despite failed persistence")
+	}
+	select {
+	case msg := <-sub.Messages:
+		t.Fatalf("failed persistence emitted %+v", msg)
+	default:
+	}
+	_, err = b.Handle(ctx, transport.Request{SessionID: fixtureID, RuntimeID: "00000000-0000-4000-8000-000000000053", Command: json.RawMessage(`{"type":"steer","prompt":"stale"}`)}, "")
+	if err == nil {
+		t.Fatal("stale runtime accepted")
+	}
+}

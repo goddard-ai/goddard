@@ -234,6 +234,44 @@ func TestStablePromptWebSocketThroughRustRuntime(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	// The current stable host cannot steer. The daemon retains the exact
+	// submission and tells the client the provider did not accept it.
+	steerID := "00000000-0000-4000-8000-000000000034"
+	steerRequest := "00000000-0000-4000-8000-000000000035"
+	if err = client.WriteJSON(map[string]any{"type": "request", "requestId": steerRequest, "sessionId": fixtureID, "runtimeId": runtime, "command": map[string]any{"type": "steer", "prompt": "follow-up", "queuedMessage": map[string]any{"id": steerID, "content": "follow-up", "created_at": 12}}}); err != nil {
+		t.Fatal(err)
+	}
+	steerResponse, steerEvent, stateChanged := false, false, false
+	for !steerResponse || !steerEvent || !stateChanged {
+		var item map[string]any
+		if err = client.ReadJSON(&item); err != nil {
+			t.Fatal(err)
+		}
+		switch item["type"] {
+		case "taskStateChanged":
+			stateChanged = true
+		case "response":
+			if item["requestId"] != steerRequest || item["outcome"].(map[string]any)["status"] != "ok" {
+				t.Fatalf("steer response: %+v", item)
+			}
+			steerResponse = true
+		case "event":
+			event := item["event"].(map[string]any)
+			if event["kind"] == "configActivated" || event["kind"] == "connected" {
+				continue
+			}
+			if event["kind"] != "steerRejected" || event["payload"].(map[string]any)["submissionId"] != steerID {
+				t.Fatalf("steer event: %+v", item)
+			}
+			steerEvent = true
+		default:
+			t.Fatalf("unexpected steer message: %+v", item)
+		}
+	}
+	queuedSession, _, err := live.BeginSessionUpdate(ctx, fixtureID)
+	if err != nil || !strings.Contains(string(queuedSession["queued_messages"]), steerID) {
+		t.Fatalf("retained steer: %s %v", queuedSession["queued_messages"], err)
+	}
 	hidden, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/v1", nil)
 	if err != nil {
 		t.Fatal(err)

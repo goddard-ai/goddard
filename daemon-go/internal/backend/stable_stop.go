@@ -167,7 +167,7 @@ func (b *StableRuntimeBackend) Handle(ctx context.Context, request transport.Req
 		}
 		return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil
 	}
-	if kind != "applyOptions" && kind != "cancel" && kind != "prompt" && kind != "promptWithConfiguration" && kind != "respond" && kind != "respondUserInput" && kind != "cancelUserInput" {
+	if kind != "applyOptions" && kind != "cancel" && kind != "prompt" && kind != "promptWithConfiguration" && kind != "steer" && kind != "respond" && kind != "respondUserInput" && kind != "cancelUserInput" {
 		if b.Fallback == nil {
 			return nil, errors.New("command is not implemented")
 		}
@@ -239,6 +239,9 @@ func (b *StableRuntimeBackend) Handle(ctx context.Context, request transport.Req
 		return b.handleConfiguredPrompt(ctx, task, runtime, route, request)
 	}
 	defer route.mu.Unlock()
+	if kind == "steer" {
+		return b.rejectUnsupportedSteer(ctx, task, runtime, request.Command)
+	}
 	if kind == "respond" || kind == "respondUserInput" || kind == "cancelUserInput" {
 		return b.handleStableResponse(ctx, route, request, kind)
 	}

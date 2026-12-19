@@ -65,6 +65,12 @@ func decodeQueuedSource(raw []byte) (any, bool) {
 	return map[string]any{"agent": agent}, true
 }
 
+// ValidQueuedMessage reports whether a queued message can be decoded by the fixture.
+func ValidQueuedMessage(raw []byte) bool {
+	_, ok := decodeQueuedMessage(raw)
+	return ok
+}
+
 func decodeQueuedMessage(raw []byte) (map[string]any, bool) {
 	fields, err := strictFields(raw, "id", "content", "configuration", "display_content", "attachments", "atoms", "hidden", "report_trigger", "outcome_reminder", "source", "durable", "created_at")
 	if err != nil {
