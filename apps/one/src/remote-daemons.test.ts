@@ -414,3 +414,53 @@ test('durable terminal scope follows the transport without exposing its credenti
   store.setHosts([])
   expect(await store.terminalScopeFor(id, identity)).toBeNull()
 })
+
+test('reconnect restores private tasks only to the same remote host identity', async () => {
+  const { newTask } = await import('./new-task')
+  const privateTask = {
+    ...newTask('project'),
+    id: 'private',
+    incognito: true,
+    messages: [{ id: 'message', content: 'private' }],
+  } as unknown as import('@waku/client').AgentSession
+  let disconnect = () => {}
+  let connections = 0
+  const saves: string[] = []
+  const store = createRemoteDaemons(async (record) => {
+    const initial = ++connections === 1
+    const replacement = record.transport.kind === 'direct' && record.transport.address === 'replacement'
+    const state = initial ? [privateTask] : []
+    const client = {
+      async request(command: any) {
+        if (command.type === 'hydrateSession') return { type: 'session', session: privateTask }
+        if (command.type === 'saveTaskState') {
+          saves.push(replacement ? 'replacement' : 'original')
+          state.push(...command.sessions)
+          return { type: 'taskStateSaved', sessions: command.sessions }
+        }
+        if (command.type === 'loadTaskState') return { ...catalog('project'), sessions: state }
+        throw new Error(command.type)
+      },
+    } as unknown as WakuClient
+    return {
+      client,
+      close: () => {},
+      load: async () => ({ ...catalog('project'), sessions: state }),
+      subscribe: (_change, onDisconnect) => {
+        disconnect = onDisconnect
+        return () => {}
+      },
+    }
+  })
+  store.setHosts([host('original')])
+  await store.connect(id)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  disconnect()
+  await store.connect(id)
+  expect(saves).toEqual(['original'])
+  expect(store.state.hosts[id]?.catalog?.sessions.map((session) => session.id)).toEqual(['private'])
+  store.setHosts([host('replacement')])
+  await store.connect(id)
+  expect(saves).toEqual(['original'])
+  await store.stop()
+})

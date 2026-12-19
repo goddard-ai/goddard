@@ -41,6 +41,7 @@ import { applyTerminalShellEvent, successfulTerminalCompletion } from './termina
 import { TerminalSidebarRow } from './terminal-sidebar-row'
 import { confirmedTerminalRow, terminalRows, withoutTerminal } from './terminal-sidebar'
 import { createDaemonConnection } from './daemon-connection'
+import { createIncognitoContinuity } from './incognito-continuity'
 import { daemonTreeScope, externalDaemonConfig } from './daemon-config'
 import { useRemoteTreeScope } from './workspace-tree-persistence'
 import { useForkRecovery } from './use-fork-recovery'
@@ -599,6 +600,7 @@ function DesktopWorkspace() {
   const [workspaceError, setWorkspaceError] = useState<string | null>(null)
   const positions = useRef(new Map<string, TranscriptPosition>())
   const refreshWorkspace = useRef<(() => void) | null>(null)
+  const continuity = useRef(createIncognitoContinuity()).current
   const selectedTaskRef = useRef<AgentSession | undefined>(undefined)
   const connectedClientRef = useRef<WakuClient | null>(null)
   connectedClientRef.current = connectedClient
@@ -811,6 +813,7 @@ function DesktopWorkspace() {
       if (stabilityTimer !== undefined) clearTimeout(stabilityTimer)
       stabilityTimer = undefined
       connectionGeneration++
+      continuity.invalidate()
       latestRefresh++
       unsubscribeTaskState?.()
       unsubscribeTaskState = undefined
@@ -853,6 +856,7 @@ function DesktopWorkspace() {
         })
         let refreshing = false
         let refreshPending = false
+        let fresh = true
         const refresh = async () => {
           if (refreshing) {
             refreshPending = true
@@ -864,8 +868,15 @@ function DesktopWorkspace() {
               refreshPending = false
               const requestNumber = ++latestRefresh
               try {
-                const next = await readTaskState(client)
+                let next = await readTaskState(client)
+                next = await continuity.reconcile(
+                  client,
+                  next,
+                  fresh,
+                  () => current() && client.connected && requestNumber === latestRefresh,
+                )
                 if (current() && requestNumber === latestRefresh) {
+                  fresh = false
                   setTaskState(next)
                   setWorkspaceError(null)
                 }
@@ -898,6 +909,7 @@ function DesktopWorkspace() {
               if (!current()) return
               if ('allowedOrigins' in endpoint && !(await listener.restore(client, endpoint))) return
               if (current() && client.connected) {
+                fresh = true
                 if (stabilityTimer !== undefined) clearTimeout(stabilityTimer)
                 stabilityTimer = setTimeout(() => {
                   stabilityTimer = undefined
@@ -918,6 +930,7 @@ function DesktopWorkspace() {
               if (stabilityTimer !== undefined) clearTimeout(stabilityTimer)
               stabilityTimer = undefined
               latestRefresh++
+              continuity.invalidate()
               setConnectedClient(null)
             }
           },
@@ -935,6 +948,7 @@ function DesktopWorkspace() {
     void connect()
     return () => {
       active = false
+      continuity.invalidate()
       if (recoveryTimer !== undefined) clearTimeout(recoveryTimer)
       if (stabilityTimer !== undefined) clearTimeout(stabilityTimer)
       refreshWorkspace.current = null

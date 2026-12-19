@@ -2,6 +2,7 @@ import type { OfflineCatalog, RemoteCatalogCache } from './remote-catalog-cache'
 import { WakuClient, type ResponsePayload } from '@waku/client'
 import { proxy, readonly } from 'onyxia/valtio'
 import type { RemoteHost } from './remote-hosts'
+import { createIncognitoContinuity } from './incognito-continuity'
 
 type Catalog = Extract<ResponsePayload, { type: 'taskState' }>
 type Link = {
@@ -27,6 +28,8 @@ type Entry = {
   verified?: boolean
   host: RemoteHost
   identity: object
+  continuity: ReturnType<typeof createIncognitoContinuity>
+  fresh: boolean
   generation: number
   link?: Link
   unsubscribe?: () => void
@@ -137,6 +140,7 @@ export function createRemoteDaemons(
   let interactiveTail = Promise.resolve()
 
   function retire(entry: Entry): Promise<void> {
+    entry.continuity.invalidate()
     const pending = entry.connecting
     const link = entry.link
     entry.generation++
@@ -186,6 +190,8 @@ export function createRemoteDaemons(
           host: saved,
           saveCatalog: cache?.save,
           identity: {},
+          continuity: createIncognitoContinuity(),
+          fresh: true,
           generation: (existing?.generation ?? 0) + 1,
           pending: false,
           failures: 0,
@@ -222,9 +228,21 @@ export function createRemoteDaemons(
     try {
       do {
         entry.pending = false
-        const catalog = await entry.link!.load()
+        const link = entry.link!
+        let catalog = await link.load()
         if (stopped || entries.get(id) !== entry || entry.generation !== generation || !entry.link)
           return
+        catalog = await entry.continuity.reconcile(
+          link.client,
+          catalog,
+          entry.fresh,
+          () => !stopped && entries.get(id) === entry && entry.generation === generation && entry.link === link,
+        )
+        if (
+          stopped || entries.get(id) !== entry || entry.generation !== generation || entry.link !== link
+        )
+          return
+        entry.fresh = false
         entry.verified = true
         state$.hosts[id]!.catalog = catalog
         // Cache failures must never take a live workspace offline.
@@ -301,6 +319,7 @@ export function createRemoteDaemons(
       return pending
     }
     const generation = ++entry.generation
+    entry.fresh = true
     const abort = new AbortController()
     entry.abort = abort
     entry.interactive = wantsInteractive
