@@ -64,3 +64,25 @@ test('rejects invalid replies and files too large for the preview', async () => 
     ),
   ).rejects.toThrow('too large')
 })
+
+test('reads non-Git project files from the explicit workspace root', async () => {
+  const requests: unknown[] = []
+  const client = {
+    request: async (request: unknown) => {
+      requests.push(request)
+      return { type: 'workspace', result: { type: 'textFile', content: 'hello' } }
+    },
+  } as unknown as WakuClient
+  expect(
+    await readGitFile(client, '/project', { path: 'a.txt', source: 'worktree', root: '/project' }),
+  ).toBe('hello')
+  expect(requests).toEqual([
+    {
+      type: 'workspace',
+      operation: { type: 'readTextFile', root: '/project', relative_path: 'a.txt' },
+    },
+  ])
+  await expect(
+    readGitFile(client, '/project', { path: 'a.txt', source: 'worktree', root: '/other' }),
+  ).rejects.toThrow('different workspace')
+})

@@ -1,0 +1,42 @@
+import { expect, test } from 'bun:test'
+import { fileFinderTarget, rankFileFinderResults } from './file-finder-search'
+
+test('keeps project scope while mapping paths to the Git editor', () => {
+  expect(fileFinderTarget('/repo/subdir', '/repo', 'src/a.ts')).toEqual({
+    path: 'subdir/src/a.ts',
+    source: 'worktree',
+  })
+  expect(fileFinderTarget('C:\\repo\\subdir', 'C:\\repo', 'a.ts')).toEqual({
+    path: 'subdir/a.ts',
+    source: 'worktree',
+  })
+  expect(fileFinderTarget('/project', null, 'a.ts')).toEqual({
+    path: 'a.ts',
+    source: 'worktree',
+    root: '/project',
+  })
+  expect(fileFinderTarget('/repo-other', '/repo', 'a.ts').root).toBe('/repo-other')
+})
+
+test('finds files by fuzzy path while excluding directories', async () => {
+  const entries = [
+    { path: 'src/', is_dir: true },
+    { path: 'src/main.ts', is_dir: false },
+    { path: 'docs/main.md', is_dir: false },
+    { path: 'src/migration.ts', is_dir: false },
+  ]
+  const found = await rankFileFinderResults(entries, 'smain', () => true)
+  expect(found?.map((entry) => entry.path)).toContain('src/main.ts')
+  expect(found?.every((entry) => !entry.is_dir)).toBe(true)
+  expect(await rankFileFinderResults(entries, 'no such file', () => true)).toEqual([])
+})
+
+test('bounds results and stops an obsolete search', async () => {
+  const entries = Array.from({ length: 3000 }, (_, i) => ({
+    path: `src/file-${i}.ts`,
+    is_dir: false,
+  }))
+  expect((await rankFileFinderResults(entries, 'file', () => true))?.length).toBe(60)
+  let calls = 0
+  expect(await rankFileFinderResults(entries, 'file', () => ++calls < 2)).toBeNull()
+})

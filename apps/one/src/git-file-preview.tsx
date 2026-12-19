@@ -20,7 +20,7 @@ export function GitFilePreview({
   target: GitFileTarget
   onClose: () => void
 }) {
-  const key = JSON.stringify([daemon, cwd, target.path, target.source])
+  const key = JSON.stringify([daemon, cwd, target.path, target.source, target.root ?? null])
   const editor = useMemo(() => {
     let existing = editors.get(key)
     if (!existing) {
@@ -104,6 +104,7 @@ export function GitFilePreview({
       ) : (
         <>
           <TextArea
+            autoFocus
             aria-label={`Edit ${target.path}`}
             className={styles.input}
             value={state.text}

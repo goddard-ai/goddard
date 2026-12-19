@@ -1,6 +1,6 @@
 import type { WakuClient } from '@waku/client'
 
-export type GitFileTarget = { path: string; source: 'worktree' | 'head' }
+export type GitFileTarget = { path: string; source: 'worktree' | 'head'; root?: string }
 
 async function gitRoot(client: WakuClient, cwd: string): Promise<string> {
   const identity = await client.request({
@@ -22,7 +22,9 @@ export async function openGitFile(
   cwd: string,
   target: GitFileTarget,
 ): Promise<{ root: string; content: string }> {
-  const root = await gitRoot(client, cwd)
+  if (target.root && (target.source !== 'worktree' || target.root !== cwd))
+    throw new Error('The file belongs to a different workspace.')
+  const root = target.root ?? (await gitRoot(client, cwd))
   const response = await client.request({
     type: 'workspace',
     operation:

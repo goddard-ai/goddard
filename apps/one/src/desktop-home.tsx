@@ -52,8 +52,10 @@ import { activateNewTask, newTask, prepareNewTask } from './new-task'
 import { createProjectlessProject, isProjectlessPath } from './projectless'
 import { ProjectPicker } from './project-picker'
 import { CommandPalette } from './command-palette'
+import { FileFinder } from './file-finder'
 import { TranscriptFind } from './transcript-find'
 import { GitPanel } from './git-panel'
+import type { GitFileTarget } from './git-file-content'
 import { WorktreeBasePicker } from './worktree-base-picker'
 import { addProject } from './projects'
 import { createCheckpointCoordinator } from './checkpoint-coordinator'
@@ -355,6 +357,15 @@ function TaskRow({
 
 export default function Home() {
   const [gitPanelOpen, setGitPanelOpen] = useState(false)
+  const [fileFinderOpen, setFileFinderOpen] = useState(false)
+  const fileFinderPreviousFocus = useRef<HTMLElement | null>(null)
+  const [fileToOpen, setFileToOpen] = useState<{
+    id: string
+    taskId: string
+    cwd: string
+    daemon: string
+    target: GitFileTarget
+  } | null>(null)
   const [desktopPreferences, setDesktopPreferences] = useState({
     enterSteers: false,
     taskReadDelaySeconds: 4,
@@ -1242,6 +1253,12 @@ export default function Home() {
       : selectedTask?.workspace?.kind === 'newWorktree'
         ? null
         : (projects.find((project) => project.id === selectedTask?.project_id)?.path ?? null)
+  const gitCwdRef = useRef(gitCwd)
+  gitCwdRef.current = gitCwd
+  useEffect(() => {
+    if (fileFinderOpen && (!selectedTask || !gitCwd || !connectedClient || phase !== 'connected'))
+      setFileFinderOpen(false)
+  }, [fileFinderOpen, selectedTask, gitCwd, connectedClient, phase])
   const gitBase =
     selectedTask?.workspace?.kind === 'worktree'
       ? (selectedTask.workspace.baseBranch ?? null)
@@ -1764,6 +1781,7 @@ export default function Home() {
         selectedTaskId &&
         connectedClient &&
         !commandPaletteOpen &&
+        !fileFinderOpen &&
         !projectPickerOpen &&
         !imageViewerOpen
       ) {
@@ -1773,7 +1791,14 @@ export default function Home() {
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
-  }, [selectedTaskId, connectedClient, commandPaletteOpen, projectPickerOpen, imageViewerOpen])
+  }, [
+    selectedTaskId,
+    connectedClient,
+    commandPaletteOpen,
+    fileFinderOpen,
+    projectPickerOpen,
+    imageViewerOpen,
+  ])
 
   useEffect(() => {
     const onKeyDown = (raw: Event) => {
@@ -1785,6 +1810,7 @@ export default function Home() {
         !event.shiftKey &&
         event.key.toLowerCase() === 'k' &&
         !event.isComposing &&
+        !fileFinderOpen &&
         !projectPickerOpen &&
         !imageViewerOpen
       ) {
@@ -1794,7 +1820,52 @@ export default function Home() {
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
-  }, [projectPickerOpen, imageViewerOpen])
+  }, [projectPickerOpen, imageViewerOpen, fileFinderOpen])
+
+  useEffect(() => {
+    const onKeyDown = (raw: Event) => {
+      const event = raw as unknown as KeyboardEvent
+      if (
+        !event.metaKey ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.shiftKey ||
+        event.isComposing ||
+        event.key.toLowerCase() !== 'p' ||
+        !selectedTask ||
+        !gitCwd ||
+        !connectedClient ||
+        phase !== 'connected' ||
+        projectPickerOpen ||
+        imageViewerOpen
+      )
+        return
+      if (
+        !fileFinderOpen &&
+        document.querySelector('[role="dialog"], [role="menu"]') &&
+        !commandPaletteOpen
+      )
+        return
+      event.preventDefault()
+      if (!fileFinderOpen)
+        fileFinderPreviousFocus.current = commandPaletteOpen
+          ? null
+          : (document.activeElement as HTMLElement | null)
+      setCommandPaletteOpen(false)
+      setFileFinderOpen((open) => !open)
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [
+    selectedTask,
+    gitCwd,
+    connectedClient,
+    phase,
+    projectPickerOpen,
+    imageViewerOpen,
+    fileFinderOpen,
+    commandPaletteOpen,
+  ])
 
   useEffect(() => {
     const onKeyDown = (raw: Event) => {
@@ -3332,6 +3403,16 @@ export default function Home() {
           base={gitBase}
           daemon={daemonIdentity}
           task={selectedTask}
+          openFile={
+            fileToOpen?.taskId === selectedTask.id &&
+            fileToOpen.cwd === gitCwd &&
+            fileToOpen.daemon === daemonIdentity
+              ? fileToOpen
+              : null
+          }
+          onFileOpenConsumed={() => {
+            setFileToOpen((current) => (current?.id === fileToOpen?.id ? null : current))
+          }}
           onWorkspaceChanged={() => {
             refreshWorkspace.current?.()
             if (selectedTaskRef.current?.id === selectedTask.id)
@@ -3349,6 +3430,38 @@ export default function Home() {
             }))
           }}
           onClose={() => setGitPanelOpen(false)}
+        />
+      )}
+      {fileFinderOpen && selectedTask && gitCwd && connectedClient && phase === 'connected' && (
+        <FileFinder
+          key={JSON.stringify([daemonIdentity, selectedTask.id, gitCwd])}
+          client={connectedClient}
+          root={gitCwd}
+          previousFocus={fileFinderPreviousFocus.current}
+          canRestoreFocus={() =>
+            selectedTaskRef.current?.id === selectedTask.id &&
+            connectedClientRef.current === connectedClient &&
+            gitCwdRef.current === gitCwd
+          }
+          onClose={() => setFileFinderOpen(false)}
+          onSelect={(target) => {
+            if (
+              selectedTaskRef.current?.id !== selectedTask.id ||
+              connectedClientRef.current !== connectedClient ||
+              gitCwdRef.current !== gitCwd
+            )
+              return
+            setFileToOpen({
+              id: crypto.randomUUID(),
+              taskId: selectedTask.id,
+              cwd: gitCwd,
+              daemon: daemonIdentity,
+              target,
+            })
+            setSelectedTerminalId(null)
+            setGitPanelOpen(true)
+            setFileFinderOpen(false)
+          }}
         />
       )}
       {commandPaletteOpen && (

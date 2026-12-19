@@ -20,6 +20,8 @@ export function GitPanel({
   base,
   daemon,
   task,
+  openFile,
+  onFileOpenConsumed,
   onWorkspaceChanged,
   onResolveConflict,
   onClose,
@@ -29,6 +31,8 @@ export function GitPanel({
   base: string | null
   daemon: string
   task: AgentSession
+  openFile?: { id: string; target: GitFileTarget } | null
+  onFileOpenConsumed?: () => void
   onWorkspaceChanged: () => void
   onResolveConflict: (prompt: string) => Promise<void>
   onClose: () => void
@@ -77,6 +81,11 @@ export function GitPanel({
   const [confirmAll, setConfirmAll] = useState(false)
   const [discardTarget, setDiscardTarget] = useState<GitDiscardTarget | null>(null)
   const [fileTarget, setFileTarget] = useState<GitFileTarget | null>(null)
+  useEffect(() => {
+    if (!openFile) return
+    setFileTarget(openFile.target)
+    onFileOpenConsumed?.()
+  }, [openFile?.id])
   const [notice, setNotice] = useState<string | null>(null)
   const [uncertain, setUncertain] = useState(() => {
     try {
