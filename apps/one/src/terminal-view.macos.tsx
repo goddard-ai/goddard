@@ -1,3 +1,4 @@
+import { One } from 'one'
 import type { WakuClient } from '@waku/client'
 import { macOS } from 'one/macos'
 import { Bundle, FileManager, ProcessInfo } from 'one/macos/Foundation'
@@ -145,6 +146,7 @@ export function TerminalView({
         },
         started.current,
       )
+      const preferences = readMacDesktopPreferences()
       await controller.addName(
         {
           userContentControllerDidReceive: (_controller, message) => {
@@ -152,7 +154,25 @@ export function TerminalView({
               .then(async () => {
                 if (disposed || !(await (await message.frameInfo).isMainFrame)) return
                 const body = await message.body
-                if (!disposed) bridge?.receive(body)
+                if (disposed) return
+                if (
+                  body &&
+                  typeof body === 'object' &&
+                  'type' in body &&
+                  body.type === 'copySelection'
+                ) {
+                  if (
+                    preferences.terminalCopyOnSelect &&
+                    'text' in body &&
+                    typeof body.text === 'string' &&
+                    body.text &&
+                    !(await One.Clipboard.setString(body.text))
+                  ) {
+                    throw new Error('Could not copy to clipboard.')
+                  }
+                  return
+                }
+                bridge?.receive(body)
               })
               .catch((cause) => {
                 if (!disposed)
@@ -169,7 +189,6 @@ export function TerminalView({
         return
       }
       setView(webview)
-      const preferences = readMacDesktopPreferences()
       const html = terminalHtmlWithFont(
         new TextDecoder().decode(data),
         { family: preferences.codeFontFamily, size: preferences.terminalFontSize },

@@ -12,6 +12,7 @@ export function readMacDesktopPreferences(): {
   codeFontFamily: string | null
   uiFontSize: number
   codeFontSize: number
+  terminalCopyOnSelect: boolean
   terminalFontSize: number
   notifyTurnFinished: boolean
   notifyWaitingInput: boolean
@@ -35,6 +36,7 @@ export function readMacDesktopPreferences(): {
     codeFontFamily: null,
     uiFontSize: 14,
     codeFontSize: 13,
+    terminalCopyOnSelect: true,
     terminalFontSize: 13,
     notifyTurnFinished: true,
     notifyWaitingInput: true,
@@ -71,6 +73,7 @@ export function readMacDesktopPreferences(): {
       code_font_family?: unknown
       ui_font_size?: unknown
       code_font_size?: unknown
+      terminal_copy_on_select?: unknown
       terminal_font_size?: unknown
       notify_turn_finished?: unknown
       notify_waiting_input?: unknown
@@ -107,6 +110,7 @@ export function readMacDesktopPreferences(): {
       themeMode,
       uiFontSize: fontSize(value.ui_font_size, 14),
       codeFontSize: fontSize(value.code_font_size, 13),
+      terminalCopyOnSelect: value.terminal_copy_on_select !== false,
       terminalFontSize: terminalFont(value).size,
       notifyTurnFinished: value.notify_turn_finished !== false,
       notifyWaitingInput: value.notify_waiting_input !== false,

@@ -47,6 +47,34 @@ window.terminalConfigureEscape = (docked, running, deadline) => {
 }
 const container = document.querySelector<HTMLElement>('#terminal')!
 let clearScrollback: (() => void) | undefined
+let selecting = false
+window.addEventListener('mousedown', (event) => {
+  selecting =
+    event.isTrusted &&
+    event.button === 0 &&
+    !event.defaultPrevented &&
+    event.target instanceof Element &&
+    !!event.target.closest('.term-grid')
+})
+window.addEventListener('blur', () => {
+  selecting = false
+})
+window.addEventListener('mouseup', (event) => {
+  if (!selecting || !event.isTrusted || event.button !== 0) return
+  selecting = false
+  const grid = container.querySelector('.term-grid')
+  const selection = window.getSelection()
+  if (
+    !selection ||
+    selection.isCollapsed ||
+    !grid?.contains(selection.anchorNode) ||
+    !grid.contains(selection.focusNode)
+  )
+    return
+  const text = selection.toString()
+  if (text) send({ type: 'copySelection', text })
+})
+
 function clearOutputSelection() {
   const selection = window.getSelection()
   if (selection && !selection.isCollapsed && container.contains(selection.anchorNode))
