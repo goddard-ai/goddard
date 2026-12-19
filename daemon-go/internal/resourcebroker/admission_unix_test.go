@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -69,9 +70,15 @@ func TestAdmissionCompatibility(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer reopened.close()
-			var persisted []json.RawMessage
+			var persisted []reservation
 			if err = json.Unmarshal(reopened.fields["reservations"], &persisted); err != nil || len(persisted) != c.Count {
 				t.Fatal("admission state not persisted")
+			}
+			granted := func(row reservation) bool {
+				return row.ID == c.ID && row.GrantedAt != nil
+			}
+			if slices.ContainsFunc(rows, granted) != c.Granted || slices.ContainsFunc(persisted, granted) != c.Granted {
+				t.Fatalf("admission %s: want granted=%v in returned and persisted reservations", c.ID, c.Granted)
 			}
 		})
 	}
