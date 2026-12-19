@@ -72,6 +72,7 @@ import { WorktreeBasePicker } from './worktree-base-picker'
 import { addProject } from './projects'
 import { createCheckpointCoordinator } from './checkpoint-coordinator'
 import { createUnseenReplies, hasUnseenReply } from './unseen-replies'
+import { applyTaskPin } from './task-pin'
 import { TaskRow, taskTitle } from './task-row'
 import { pickMacAttachments } from './attachment-picker.macos'
 import { createManagedDaemon } from './managed-daemon'
@@ -912,11 +913,11 @@ export default function Home() {
       desktopPreferences.dormantAfterDays, desktopPreferences.sidebarGroupRelatedTasks],
   )
   const mergeDateRows = (key: string, tasks: AgentSession[]) =>
-    sidebarGrouping === 'date' && !focusedProject && remoteWorkspace
+    (sidebarGrouping === 'date' || key === 'pinned') && !focusedProject && remoteWorkspace
       ? remoteDates.merge(key, tasks, sidebarOrdering)
       : tasks
   const mixedDates = sidebarGrouping === 'date' && !focusedProject && remoteRows.length > 0
-  const displayedPinFold = mixedDates
+  const displayedPinFold = !focusedProject && remoteRows.length > 0
     ? sidebarOlderTasks(mergeDateRows('pinned', allPinnedTasks), sidebarOrdering,
         Math.floor(sidebarNow / 1000), olderExpanded.pinned, 5)
     : pinnedFold
@@ -1089,7 +1090,7 @@ export default function Home() {
             ...(!dormantCollapsed ? displayedDormant.map((task) => task.id) : []),
           ]
         : [
-            ...(collapsedGroups.has('pinned') ? [] : pinnedTasks.map((task) => task.id)),
+            ...(collapsedGroups.has('pinned') ? [] : displayedPins.map((task) => task.id)),
             ...ordinaryProjects.flatMap((project) =>
               collapsedGroups.has(`project:${project.id}`)
                 ? []
@@ -1188,7 +1189,7 @@ export default function Home() {
     imageViewerOpen,
     projectPickerOpen,
     commandPaletteOpen,
-    pinnedTasks,
+    displayedPins,
     sidebarGrouping,
     remoteProjects,
     remoteDates,
@@ -1448,37 +1449,8 @@ export default function Home() {
     if (!client?.connected || pinRequests.current.has(task.id)) return
     pinRequests.current.add(task.id)
     setPendingPins((current) => new Set(current).add(task.id))
-    const placement = {
-      type: 'placement' as const,
-      dormant_at: task.dormant_at ?? null,
-      dormant_exempt_until: task.dormant_exempt_until ?? null,
-      pinned_at: task.pinned_at ?? null,
-    }
     try {
-      const response = await client.request({
-        type: 'applySidebarIntent',
-        intent: {
-          client_id: sidebarClientId.current,
-          generation: ++sidebarGeneration.current,
-          operation_id: crypto.randomUUID(),
-          expected_revision: task.metadata_revision ?? 0,
-          expected: { type: 'task', id: task.id, edit: placement },
-          edit: {
-            type: 'task',
-            id: task.id,
-            edit: {
-              ...placement,
-              pinned_at: task.pinned_at == null ? Math.floor(Date.now() / 1000) : null,
-            },
-          },
-        },
-      })
-      if (response.type !== 'sidebarIntent' || response.result.type !== 'task')
-        throw new Error(
-          response.type === 'sidebarIntent' && response.result.type === 'blocked'
-            ? response.result.reason
-            : 'Could not update the task pin.',
-        )
+      await applyTaskPin(client, task, sidebarClientId.current, ++sidebarGeneration.current)
       if (refresh && connectedClientRef.current === client) refreshWorkspace.current?.()
       return true
     } catch (cause) {

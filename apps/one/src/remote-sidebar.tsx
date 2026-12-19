@@ -114,6 +114,19 @@ function RemoteTaskRow({
   showHost?: boolean
 }) {
   const [error, setError] = useState<string | null>(null)
+  const [pinPending, setPinPending] = useState(false)
+  async function togglePin() {
+    if (status || pinPending) return
+    setPinPending(true)
+    setError(null)
+    try {
+      await catalogs.toggleRemotePin(target, task.metadata_revision ?? 0)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not update the task pin.')
+    } finally {
+      setPinPending(false)
+    }
+  }
   async function copyDirectory() {
     setError(null)
     const path = catalogs.remoteTaskDirectory(target)
@@ -130,6 +143,10 @@ function RemoteTaskRow({
         remote={{ name, status, showHost }}
         selected={selected.hostId === target.hostId && selected.sessionId === task.id}
         unread={false}
+        allPinned={task.pinned_at != null}
+        pinPending={pinPending || !!status}
+        onShiftPin={() => void togglePin()}
+        onTogglePin={() => void togglePin()}
         onSelect={() => onSelect(target)}
         onRename={(title) => catalogs.renameRemoteTask(target, title)}
         onCopyDirectory={() => void copyDirectory()}

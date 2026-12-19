@@ -302,3 +302,68 @@ test('sidebar rename and directory copy stay with the original host even when ta
   catalogs.dispose()
   await remotes.stop()
 })
+
+test('remote pins preserve placement, move out of project rows and reject stale actions', async () => {
+  const calls: unknown[] = []
+  let revision = 4
+  let pinned: number | null = null
+  const remotes = createRemoteDaemons(async () => ({
+    client: {
+      connected: true,
+      async request(command: { intent: { edit: { edit: { pinned_at: number | null } } } }) {
+        calls.push(command)
+        pinned = command.intent.edit.edit.pinned_at
+        revision++
+        return { type: 'sidebarIntent', result: { type: 'task' } }
+      },
+    } as unknown as WakuClient,
+    load: async () =>
+      ({
+        type: 'taskState',
+        projects: [{ id: 'p', path: '/p' }],
+        sessions: [
+          {
+            id: 't',
+            project_id: 'p',
+            detail_loaded: false,
+            metadata_revision: revision,
+            pinned_at: pinned,
+            dormant_exempt_until: 101,
+            updated_at: 100,
+            created_at: 100,
+          },
+        ],
+      }) as unknown as Extract<ResponsePayload, { type: 'taskState' }>,
+    close() {},
+    subscribe: () => () => {},
+  }))
+  const catalogs = createDesktopWorkspaceCatalogs(remotes, () => null)
+  remotes.setHosts([
+    { id: 'host', name: 'Remote', transport: { kind: 'ssh', destination: 'host' } },
+  ])
+  await remotes.connect('host')
+  const target = catalogs.remoteSidebarTasks()[0]!.target
+  const projects = () =>
+    visibleRemoteProjects(
+      remoteProjectGroups(catalogs.remoteSidebarTasks(), catalogs.hosts, 'last_updated'),
+      new Set(),
+    )
+  expect(projects()).toHaveLength(1)
+  await Promise.all([catalogs.toggleRemotePin(target, 4), catalogs.toggleRemotePin(target, 4)])
+  expect(calls).toHaveLength(1)
+  expect(calls[0]).toMatchObject({
+    type: 'applySidebarIntent',
+    intent: {
+      expected_revision: 4,
+      expected: { id: 't', edit: { pinned_at: null } },
+      edit: { id: 't', edit: { pinned_at: expect.any(Number), dormant_exempt_until: 101 } },
+    },
+  })
+  expect(projects()).toHaveLength(0)
+  await expect(catalogs.toggleRemotePin(target, 4)).rejects.toThrow('changed')
+  await catalogs.toggleRemotePin(target, 5)
+  expect(calls).toHaveLength(2)
+  expect(projects()).toHaveLength(1)
+  catalogs.dispose()
+  await remotes.stop()
+})

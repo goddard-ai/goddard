@@ -1,3 +1,4 @@
+import { applyTaskPin } from './task-pin'
 import type { WakuClient } from '@waku/client'
 import { subscribe } from 'onyxia/valtio'
 import { createRemoteForks } from './remote-forks'
@@ -20,6 +21,9 @@ export function createDesktopWorkspaceCatalogs(
   localClient: () => WakuClient | null,
 ) {
   const routing = createDaemonRouting({ local: localClient, remote: remotes.clientFor })
+  const sidebarClientId = crypto.randomUUID()
+  let generation = 0
+  const pinRequests = new Set<string>()
   const knownHosts = new Set<string>()
   function sync() {
     const hosts = remotes.state.hosts
@@ -123,6 +127,24 @@ export function createDesktopWorkspaceCatalogs(
           (project) => project.id === target.projectId,
         )?.path ?? null
       )
+    },
+    async toggleRemotePin(target: RemoteTaskTarget, expectedRevision: number) {
+      const row = currentTask(target)
+      if (!row?.client?.connected) throw new Error('The remote task is unavailable.')
+      if ((row.task.metadata_revision ?? 0) !== expectedRevision)
+        throw new Error('The task changed. Try again.')
+      const key = JSON.stringify([target.hostId, target.sessionId])
+      if (pinRequests.has(key)) return
+      pinRequests.add(key)
+      try {
+        await applyTaskPin(row.client, row.task, sidebarClientId, ++generation)
+      } finally {
+        try {
+          if (currentTask(target)?.client === row.client) await remotes.connect(target.hostId)
+        } finally {
+          pinRequests.delete(key)
+        }
+      }
     },
     async renameRemoteTask(target: RemoteTaskTarget, title: string) {
       const row = currentTask(target)

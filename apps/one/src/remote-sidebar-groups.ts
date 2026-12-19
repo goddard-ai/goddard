@@ -18,6 +18,9 @@ export function remoteProjectGroups(
   const timestamp = ({ task }: Row) =>
     ordering === 'last_created' ? task.created_at : (task.last_reply_at ?? task.created_at)
   for (const row of [...tasks].sort((a, b) => timestamp(b) - timestamp(a))) {
+    // Explicitly dormant pins stay in the project until restored.
+    const { pinned_at, dormant_at, updated_at } = row.task
+    if (pinned_at != null && !(dormant_at != null && dormant_at >= updated_at)) continue
     const id = JSON.stringify([row.target.hostId, row.target.projectId])
     const key = 'remote:' + id
     const name = projects.get(id)
