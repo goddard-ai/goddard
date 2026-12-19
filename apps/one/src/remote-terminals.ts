@@ -1,3 +1,4 @@
+import { terminalRows } from './terminal-sidebar'
 import { insideWorkspace } from './archive-cleanup'
 import type { AgentSession, Project } from '@waku/client'
 import { relaunchTerminal, replacePaneId } from './terminal-relaunch'
@@ -119,9 +120,24 @@ function createDock(owner: string, cwd: string) {
     }
   }
   function cycle() {
-    if (!state.panes.length) return open()
-    const index = state.panes.findIndex((item) => item.id === state.selected)
-    select(state.panes[(index + 1) % state.panes.length]!.id)
+    if (!state.panes.length) {
+      open()
+      return false
+    }
+    const rows = terminalRows(
+      state.panes.filter((pane) => !pane.closing),
+      state.groups,
+    )
+    if (!rows.length) return false
+    const index = rows.findIndex((row) => row.members.some((pane) => pane.id === state.selected))
+    if (!state.visible) {
+      select(index < 0 ? rows.at(-1)!.anchor.id : state.selected)
+    } else if (index >= 0 && rows.length === 1) {
+      return true
+    } else {
+      select(rows[index < 0 ? rows.length - 1 : (index + 1) % rows.length]!.anchor.id)
+    }
+    return false
   }
   return {
     owner,

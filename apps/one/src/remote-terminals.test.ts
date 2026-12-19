@@ -97,3 +97,26 @@ test('hidden, stale and closing remote panes cannot seed a new split', () => {
   expect(dock.state.panes).toHaveLength(2)
   expect(dock.state.groups).toEqual([])
 })
+
+test('cycling visits terminal groups and folds a lone group', () => {
+  const dock = remoteDock({}, 'task', '/repo')
+  dock.open()
+  const first = dock.state.selected
+  dock.open(first)
+  const split = dock.state.selected
+  expect(dock.cycle()).toBe(true)
+  dock.open()
+  const separate = dock.state.selected
+  expect(dock.cycle()).toBe(false)
+  expect(dock.state.selected).toBe(first)
+  dock.select(split)
+  dock.cycle()
+  expect(dock.state.selected).toBe(separate)
+  dock.state.panes.find((pane) => pane.id === separate)!.closing = true
+  dock.select(split)
+  expect(dock.cycle()).toBe(true)
+  dock.state.visible = false
+  expect(dock.cycle()).toBe(false)
+  expect(dock.state.selected).toBe(split)
+  expect(dock.state.visible).toBe(true)
+})
