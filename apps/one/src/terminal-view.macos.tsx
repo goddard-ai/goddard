@@ -1,3 +1,5 @@
+import { useSnapshot } from 'onyxia/valtio'
+import { applyFontAction, desktopFonts } from './desktop-font-store'
 import { One } from 'one'
 import type { WakuClient } from '@waku/client'
 import { macOS } from 'one/macos'
@@ -80,6 +82,13 @@ export function TerminalView({
 }) {
   const [view, setView] = useState<WKWebView | null>(null)
   const [rendererReady, setRendererReady] = useState(false)
+  const { terminalFontSize } = useSnapshot(desktopFonts)
+  useEffect(() => {
+    if (!view || !rendererReady) return
+    void view
+      .evaluateJavaScript('window.terminalSetFontSize?.(' + terminalFontSize + ')')
+      .catch(() => callbacks.current.onError('Could not resize terminal text.'))
+  }, [view, rendererReady, terminalFontSize])
   const [find, setFind] = useState<{ query: string; count: string } | null>(null)
   const [findFocus, setFindFocus] = useState(0)
   const finding = find !== null
@@ -266,6 +275,12 @@ export function TerminalView({
                   return
                 }
                 if (body && typeof body === 'object' && 'type' in body) {
+                  if (body.type === 'fontSize' && 'action' in body) {
+                    const action = body.action
+                    if (action === 'increase' || action === 'decrease' || action === 'reset')
+                      applyFontAction(action)
+                    return
+                  }
                   if (body.type === 'historyChanged') {
                     history?.changed()
                     return
@@ -334,7 +349,7 @@ export function TerminalView({
       setView(webview)
       const html = terminalHtmlWithFont(
         new TextDecoder().decode(data),
-        { family: preferences.codeFontFamily, size: preferences.terminalFontSize },
+        { family: preferences.codeFontFamily, size: desktopFonts.terminalFontSize },
         {
           mode: preferences.themeMode,
           light: preferences.lightPalette,

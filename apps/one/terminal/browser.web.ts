@@ -1,3 +1,4 @@
+import { fontAction } from '../src/desktop-font'
 import { installTerminalFind } from './find.web'
 import { WTerm } from '@wterm/dom'
 import { GhosttyCore } from '@wterm/ghostty'
@@ -27,6 +28,7 @@ declare global {
     terminalConfigureEscape?: (docked: boolean, running: boolean, deadline: number) => void
     terminalReset?: () => void
     terminalWasm: string
+    terminalSetFontSize?: (size: number) => void
     terminalFont?: { family: string | null; size: number }
     terminalTheme?: TerminalTheme | null
     terminalPalettes: Record<string, TerminalPalette>
@@ -121,6 +123,13 @@ document.addEventListener(
         send({ type: 'escape', action: 'arm', deadline })
         scheduleEscapeExpiry(deadline)
       }
+    }
+    const font = fontAction(event)
+    if (font) {
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      send({ type: 'fontSize', action: font })
+      return
     }
     const control = shellControlKey(event)
     if (control) {
@@ -242,6 +251,32 @@ void (async () => {
       terminal.write(terminalPaletteSequence(palette))
     }
     await terminal.init()
+    // WTerm observes container resizes, but a font change leaves its box unchanged.
+    window.terminalSetFontSize = (size) => {
+      if (container.style.getPropertyValue('--term-font-size') === size + 'px') return
+      container.style.setProperty('--term-font-size', size + 'px')
+      container.style.setProperty('--term-row-height', (size * 18) / 12.5 + 'px')
+      const row = document.createElement('div')
+      row.className = 'term-row'
+      row.style.cssText = 'position:absolute;visibility:hidden'
+      const probe = document.createElement('span')
+      probe.textContent = 'W'
+      row.appendChild(probe)
+      container.appendChild(row)
+      const width = probe.getBoundingClientRect().width
+      const height = row.getBoundingClientRect().height
+      row.remove()
+      const style = getComputedStyle(container)
+      const availableWidth =
+        container.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+      const availableHeight =
+        container.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)
+      if (width <= 0 || height <= 0 || availableWidth <= 0 || availableHeight <= 0) return
+      const cols = Math.max(1, Math.floor(availableWidth / width))
+      const rows = Math.max(1, Math.floor(availableHeight / height))
+      if (cols !== terminal.cols || rows !== terminal.rows) terminal.resize(cols, rows)
+    }
+
     window.terminalFind = installTerminalFind(container, send)
     window.terminalMode = () =>
       core.usingAltScreen() ? 'alternate' : core.bracketedPaste() ? 'bracketed' : 'plain'

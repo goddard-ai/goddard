@@ -1,3 +1,4 @@
+import { desktopFonts, installFontShortcuts } from './desktop-font-store'
 import { CommitOverviewProvider, TaskOrCommit } from './git-commit-overview'
 import { composerGoal } from './goal-command'
 import { saveModelSettings } from './model-settings'
@@ -410,6 +411,7 @@ function DesktopWorkspace() {
   const [workspaceError, setWorkspaceError] = useState<string | null>(null)
   const transcript$ = useMemo(createTranscriptStore, [])
   const drafts$ = useMemo(() => createComposerDraftStore(), [])
+  const fonts = useSnapshot(desktopFonts)
   const transcript = useSnapshot(transcript$)
   const positions = useRef(new Map<string, TranscriptPosition>())
   const refreshWorkspace = useRef<(() => void) | null>(null)
@@ -437,11 +439,14 @@ function DesktopWorkspace() {
   const followUps = useSnapshot(followUps$)
 
   useEffect(() => {
-    setDesktopPreferences(readMacDesktopPreferences())
+    const preferences = readMacDesktopPreferences()
+    setDesktopPreferences(preferences)
+    const disposeFonts = installFontShortcuts(preferences)
     const sidebar = readMacSidebarPreferences()
     setSidebarOrdering(sidebar.ordering)
     setSidebarGrouping(sidebar.grouping)
     setCollapsedGroups(new Set(readSidebarFolds(daemonIdentity, sidebar.collapsedGroups)))
+    return disposeFonts
   }, [])
 
   useEffect(() => {
@@ -512,9 +517,9 @@ function DesktopWorkspace() {
   useEffect(() => {
     const style = document.documentElement?.style
     if (!style) return
-    style.setProperty('--ui-font-scale', String(desktopPreferences.uiFontSize / 14))
-    style.setProperty('--code-font-size', `${desktopPreferences.codeFontSize}px`)
-  }, [desktopPreferences.uiFontSize, desktopPreferences.codeFontSize])
+    style.setProperty('--ui-font-scale', String(fonts.uiFontSize / 14))
+    style.setProperty('--code-font-size', `${fonts.codeFontSize}px`)
+  }, [fonts.uiFontSize, fonts.codeFontSize])
 
   useEffect(() => {
     checkpoints.setClient(connectedClient)
