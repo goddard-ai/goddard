@@ -8082,3 +8082,13 @@ boss.decision_blocker:
   en: "Blocker · %{blocker}"
 boss.decision_instruction:
   en: "Instruction sent · %{instruction}"
+transcript.mcp_unavailable:
+  en: "%{name} is unavailable"
+transcript.mcp_details:
+  en: View details
+transcript.mcp_open_sketch:
+  en: Open Sketch
+transcript.mcp_retry:
+  en: Retry
+transcript.mcp_connected:
+  en: "%{name} connected"

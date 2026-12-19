@@ -148,6 +148,10 @@ impl DriverHandle {
         self.inner.cancel_computer_use();
     }
 
+    pub fn reload_mcp_servers(&self) {
+        self.inner.reload_mcp_servers();
+    }
+
     pub fn refresh_background_work(&self) {
         self.inner.refresh_background_work();
     }
@@ -256,6 +260,8 @@ pub trait DriverControl: Send + Sync {
     }
     fn cancel(&self);
     fn cancel_computer_use(&self) {}
+    fn reload_mcp_servers(&self) {}
+
     fn refresh_background_work(&self) {}
     fn stop_background_work(&self, _key: BackgroundWorkKey, _control_id: String) {}
     fn respond(&self, request_id: String, option_id: String);

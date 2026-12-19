@@ -5570,6 +5570,11 @@ pub struct ActivityItem {
 }
 
 impl ActivityItem {
+    /// A session-wide integration status can change between turns.
+    pub fn mcp_status_server(&self) -> Option<&str> {
+        self.source_id.as_deref()?.strip_prefix("codex-mcp-status:")
+    }
+
     pub fn new(
         source_id: Option<String>,
         kind: ActivityKind,

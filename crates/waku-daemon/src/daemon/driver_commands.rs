@@ -74,6 +74,7 @@ pub(super) fn handle_driver_command(
         Command::CancelUserInput { request_id } => driver.cancel_user_input(request_id),
         Command::Cancel => driver.cancel(),
         Command::CancelComputerUse => driver.cancel_computer_use(),
+        Command::ReloadMcpServers => driver.reload_mcp_servers(),
         Command::RefreshBackgroundWork => driver.refresh_background_work(),
         Command::StopBackgroundWork { key, control_id } => {
             driver.stop_background_work(

@@ -1649,6 +1649,10 @@ impl crate::driver::DriverControl for RotationObservedDriver {
         self.inner.computer_use_available()
     }
 
+    fn reload_mcp_servers(&self) {
+        self.inner.reload_mcp_servers();
+    }
+
     fn refresh_background_work(&self) {
         self.inner.refresh_background_work();
     }

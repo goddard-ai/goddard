@@ -4320,6 +4320,7 @@ fn command_targets_runtime(command: &Command) -> bool {
             | Command::Steer { .. }
             | Command::Cancel
             | Command::CancelComputerUse
+            | Command::ReloadMcpServers
             | Command::RefreshBackgroundWork
             | Command::StopBackgroundWork { .. }
             | Command::Respond { .. }
@@ -4780,6 +4781,7 @@ fn command_kind(command: &Command) -> &'static str {
         Command::Compact => "compact",
         Command::Cancel => "cancel",
         Command::CancelComputerUse => "cancelComputerUse",
+        Command::ReloadMcpServers => "reloadMcpServers",
         Command::RefreshBackgroundWork => "refreshBackgroundWork",
         Command::StopBackgroundWork { .. } => "stopBackgroundWork",
         Command::Respond { .. } => "respond",

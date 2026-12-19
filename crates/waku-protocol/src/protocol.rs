@@ -312,6 +312,7 @@ pub enum Command {
     Compact,
     Cancel,
     CancelComputerUse,
+    ReloadMcpServers,
     RefreshBackgroundWork,
     StopBackgroundWork {
         key: Value,

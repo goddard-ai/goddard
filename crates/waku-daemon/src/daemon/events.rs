@@ -293,7 +293,9 @@ pub(super) fn record_event_with_prompt(
             ));
         }
         DriverEvent::RichActivity(item) => {
-            if let Some(message) = session.messages.last_mut() {
+            if item.mcp_status_server().is_none()
+                && let Some(message) = session.messages.last_mut()
+            {
                 message.streaming = false;
             }
             activity = Some(item.clone());
@@ -371,7 +373,7 @@ pub(super) fn record_event_with_prompt(
             session
                 .transcript_blocks
                 .iter_mut()
-                .filter(|block| block.turn_id == turn)
+                .filter(|block| block.turn_id == turn || item.mcp_status_server().is_some())
                 .flat_map(|block| &mut block.activities)
                 .find(|stored| stored.source_id.as_ref() == Some(id))
         });

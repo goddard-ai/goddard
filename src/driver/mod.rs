@@ -439,6 +439,10 @@ impl DriverControl for RemoteDriverControl {
         self.notify(waku_client::Command::CancelComputerUse);
     }
 
+    fn reload_mcp_servers(&self) {
+        self.notify(waku_client::Command::ReloadMcpServers);
+    }
+
     fn refresh_background_work(&self) {
         self.notify(waku_client::Command::RefreshBackgroundWork);
     }

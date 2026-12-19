@@ -4868,9 +4868,20 @@ impl Waku {
             } else {
                 activity_preview(activity)
             };
-            let action_label = activity_action_label(activity);
+            let mcp_status = activity.mcp_status_server();
+            let unavailable = mcp_status.filter(|_| activity.failed);
+            let action_label = if let Some(server) = unavailable {
+                tr!("transcript.mcp_unavailable", name = server.to_owned()).to_string()
+            } else if let Some(server) = mcp_status {
+                tr!("transcript.mcp_connected", name = server.to_owned()).to_string()
+            } else {
+                activity_action_label(activity)
+            };
             let mut row_detail = activity_row_detail(activity, reasoning_live);
-            if row_detail.trim().is_empty() {
+            if unavailable.is_some() {
+                // Transport diagnostics belong only in the expandable output.
+                row_detail = tr!("transcript.mcp_details").to_string();
+            } else if row_detail.trim().is_empty() {
                 row_detail = preview;
             }
             let file_change_stats = activity_file_change_stats(activity);
@@ -4985,6 +4996,60 @@ impl Waku {
                             )
                         })
                         .children(background_badge)
+                        .when_some(unavailable, |element, server| {
+                            let mut element = element;
+                            let sketch =
+                                cfg!(target_os = "macos") && server.eq_ignore_ascii_case("sketch");
+                            for open in [true, false] {
+                                if (open && !sketch)
+                                    || (!open && !self.runtimes.contains_key(&session_id))
+                                {
+                                    continue;
+                                }
+                                let key = format!("mcp-{id}-{open}");
+                                let focus = self.transcript_control_focus(key.clone(), cx);
+                                let label = if open {
+                                    tr!("transcript.mcp_open_sketch")
+                                } else {
+                                    tr!("transcript.mcp_retry")
+                                };
+                                element = element.child(
+                                    div()
+                                        .id(SharedString::from(key))
+                                        .track_focus(&focus)
+                                        .tab_index(0)
+                                        .flex_none()
+                                        .px(px(6.0))
+                                        .rounded(px(5.0))
+                                        .bg(theme.inset)
+                                        .hover(|style| style.bg(theme.overlay))
+                                        .focus_visible(|style| style.bg(theme.focus_highlight()))
+                                        .child(label)
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation()
+                                        })
+                                        .on_activation(cx, move |this, _, cx| {
+                                            cx.stop_propagation();
+                                            if open {
+                                                cx.background_executor()
+                                                    .spawn(async {
+                                                        let _ = std::process::Command::new(
+                                                            "/usr/bin/open",
+                                                        )
+                                                        .args(["-b", "com.bohemiancoding.sketch3"])
+                                                        .status();
+                                                    })
+                                                    .detach();
+                                            } else if let Some(runtime) =
+                                                this.runtimes.get(&session_id)
+                                            {
+                                                runtime.driver.reload_mcp_servers();
+                                            }
+                                        }),
+                                );
+                            }
+                            element
+                        })
                         .children(open_file_button)
                         .when(has_detail, |element| {
                             element.child(icon(

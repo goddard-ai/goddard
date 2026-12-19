@@ -1115,6 +1115,10 @@ impl driver::DriverControl for PlanGate {
     fn cancel_computer_use(&self) {
         self.driver.cancel_computer_use();
     }
+    fn reload_mcp_servers(&self) {
+        self.driver.reload_mcp_servers();
+    }
+
     fn refresh_background_work(&self) {
         self.driver.refresh_background_work();
     }

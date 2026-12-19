@@ -753,7 +753,13 @@ impl Waku {
                     Some(crate::model::BOSS_SUMMON_TOOL_NAME)
                         | Some(crate::model::MEMORY_RECORD_TOOL_NAME)
                 );
-                if transcript_card || self.accepts_turn_output(session_id) {
+                // A retry can settle while idle. Only update an existing status
+                // in that case, never append new output to a finished turn.
+                if item.mcp_status_server().is_some() && !self.accepts_turn_output(session_id) {
+                    if let Some(session) = self.state.session_mut(session_id) {
+                        let _ = update_transcript_activity(session, item);
+                    }
+                } else if transcript_card || self.accepts_turn_output(session_id) {
                     let refresh_branch =
                         should_refresh_branch_after_activity(item.kind, item.complete)
                             && self.state.selected_session == Some(session_id);
