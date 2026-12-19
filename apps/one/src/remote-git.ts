@@ -18,3 +18,12 @@ export function remoteGitTarget(
     daemon: JSON.stringify(['remote', hostId, project.id]),
   }
 }
+
+export function remoteCheckoutCurrent(
+  target: NonNullable<ReturnType<typeof remoteGitTarget>>,
+  live: ReturnType<typeof remoteGitTarget>,
+) {
+  return (
+    !!live && live.daemon === target.daemon && live.cwd === target.cwd && live.base === target.base
+  )
+}

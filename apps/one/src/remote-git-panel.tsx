@@ -2,7 +2,7 @@ import type { AgentSession } from '@waku/client'
 import { useSnapshot } from 'onyxia/valtio'
 import { GitPanel } from './git-panel'
 import { remoteDraftStore } from './remote-composer'
-import { remoteGitTarget } from './remote-git'
+import { remoteCheckoutCurrent, remoteGitTarget } from './remote-git'
 import type { RemoteWorkspace } from './remote-workspace'
 
 export function useRemoteGit(workspace: RemoteWorkspace) {
@@ -17,9 +17,25 @@ export function useRemoteGit(workspace: RemoteWorkspace) {
   const client = workspace.remotes.clientFor(hostId)
   const identity = workspace.remotes.identityFor(hostId)
   if (!task || !client || !identity) return null
-  const current = selection.captureVisit(hostId, sessionId, client)
+  const visiting = selection.captureVisit(hostId, sessionId, client)
   const target = remoteGitTarget(hostId, task, catalog.projects)
-  if (!target || !current()) return null
+  if (!target || !visiting()) return null
+  const current = () => {
+    if (
+      !visiting() ||
+      workspace.remotes.identityFor(hostId) !== identity ||
+      workspace.remotes.clientFor(hostId) !== client
+    )
+      return false
+    const live = workspace.remotes.state.hosts[hostId]
+    if (live?.phase !== 'connected' || !live.catalog || !('type' in live.catalog)) return false
+    const row = live.catalog.sessions.find((item) => item.id === sessionId)
+    return (
+      !!row &&
+      row.archived_at == null &&
+      remoteCheckoutCurrent(target, remoteGitTarget(hostId, row, live.catalog.projects))
+    )
+  }
   return { hostId, task, client, identity, current, target, projects: catalog.projects }
 }
 
@@ -40,6 +56,7 @@ export function RemoteGitPanel({
       key={JSON.stringify([target.daemon, task.id, target.cwd, target.base])}
       {...target}
       client={client}
+      checkoutCurrent={current}
       task={task}
       onWorkspaceChanged={() => {
         if (!current()) return

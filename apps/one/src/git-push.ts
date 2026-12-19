@@ -1,5 +1,16 @@
 import type { GitPanelSnapshot, WakuClient } from '@waku/client'
 
+type PushTarget = Pick<GitPanelSnapshot, 'branch' | 'origin_url' | 'upstream' | 'can_push'>
+
+export function samePushTarget(reviewed: PushTarget, next: PushTarget) {
+  return (
+    next.branch === reviewed.branch &&
+    next.can_push === reviewed.can_push &&
+    next.origin_url === reviewed.origin_url &&
+    next.upstream?.name === reviewed.upstream?.name
+  )
+}
+
 /** A standalone push publishes existing commits, independent of index and working tree edits. */
 export async function pushReviewedBranch(
   client: WakuClient,
@@ -14,13 +25,7 @@ export async function pushReviewedBranch(
   })
   const next =
     result.type === 'workspace' && result.result.type === 'gitPanel' ? result.result.snapshot : null
-  if (
-    !current() ||
-    !next?.can_push ||
-    next.branch !== reviewed.branch ||
-    next.origin_url !== reviewed.origin_url ||
-    next.upstream?.name !== reviewed.upstream?.name
-  )
+  if (!current() || !next?.can_push || !samePushTarget(reviewed, next))
     throw new Error('Could not confirm the same push target. Review the branch and remote.')
   try {
     const response = await client.request({ type: 'workspace', operation: { type: 'push', cwd } })

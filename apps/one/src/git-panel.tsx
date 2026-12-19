@@ -3,7 +3,7 @@ import { AlertDialog, ContextMenu, TextArea } from 'one/ui'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import styles from './git-panel.style'
 import { beginGitOperation, pendingGitOperation } from './git-operation'
-import { pushReviewedBranch } from './git-push'
+import { pushReviewedBranch, samePushTarget } from './git-push'
 import { matchesCommitScope } from './git-commit-scope'
 import { GitHistory } from './git-history'
 import { GitBranchPicker } from './git-branch-picker'
@@ -27,6 +27,7 @@ type GitSnapshot = Extract<Snapshot, { type: 'gitPanel' }>['snapshot']
 
 type GitPanelProps = {
   client: WakuClient
+  checkoutCurrent?: () => boolean
   cwd: string
   base: string | null
   daemon: string
@@ -74,6 +75,7 @@ export function GitPanel(props: GitPanelProps) {
 
 function ReadyGitPanel({
   checkout,
+  checkoutCurrent,
   client,
   cwd,
   base,
@@ -117,6 +119,13 @@ function ReadyGitPanel({
   const busy = useRef(false)
   const historySearch = useRef<HTMLInputElement>(null)
   const mounted = useRef(true)
+  const activeCheckout = () =>
+    mounted.current &&
+    client.connected &&
+    panelScope.current.client === client &&
+    panelScope.current.cwd === cwd &&
+    panelScope.current.daemon === daemon &&
+    (checkoutCurrent?.() ?? true)
   const incognito = useRef(Boolean(task.incognito))
   incognito.current = Boolean(task.incognito)
   useEffect(() => {
@@ -202,11 +211,9 @@ function ReadyGitPanel({
     setPending(true)
     setActionError(null)
     try {
-      const current = () =>
-        mounted.current && panelScope.current.client === client && client.connected
       const settings = await client.request({ type: 'getSettings' })
       if (settings.type !== 'settings') throw new Error('Could not load provider settings.')
-      if (!current()) return
+      if (!activeCheckout()) return
       const probe = await client.request({
         type: 'probeProvider',
         provider: task.provider,
@@ -216,7 +223,7 @@ function ReadyGitPanel({
       })
       if (probe.type !== 'providerProbe' || !probe.probe.installed || !probe.probe.path)
         throw new Error('The task provider is unavailable.')
-      if (!current()) return
+      if (!activeCheckout()) return
       const response = await client.request({
         type: 'workspace',
         operation: {
@@ -233,7 +240,7 @@ function ReadyGitPanel({
       })
       if (response.type !== 'workspace' || response.result.type !== 'commitMessage')
         throw new Error('Could not generate a commit message.')
-      if (!current()) return
+      if (!activeCheckout()) return
       const generated = response.result.message.trim()
       if (!generated) throw new Error('The provider returned an empty commit message.')
       setMessage(generated)
@@ -248,6 +255,7 @@ function ReadyGitPanel({
   }
 
   async function sync() {
+    if (!activeCheckout()) return
     if (
       busy.current ||
       landingBusy ||
@@ -302,6 +310,7 @@ function ReadyGitPanel({
   }
 
   async function abortSync() {
+    if (!activeCheckout()) return
     if (busy.current || !syncState) return
     const finish = beginGitOperation(checkout)
     if (!finish) return
@@ -344,13 +353,7 @@ function ReadyGitPanel({
     setActionError(null)
     setNotice(null)
     try {
-      await pushReviewedBranch(
-        client,
-        cwd,
-        base,
-        snapshot,
-        () => mounted.current && panelScope.current.client === client && client.connected,
-      )
+      await pushReviewedBranch(client, cwd, base, snapshot, activeCheckout)
       setNotice('Push completed.')
     } catch (cause) {
       setActionError(
@@ -366,6 +369,7 @@ function ReadyGitPanel({
   }
 
   async function fetchUpstream() {
+    if (!activeCheckout()) return
     if (busy.current || landingBusy || loading || !snapshot?.upstream) return
     busy.current = true
     setPending(true)
@@ -398,7 +402,7 @@ function ReadyGitPanel({
       syncState ||
       !commitMessage ||
       !snapshot ||
-      !mounted.current
+      !activeCheckout()
     )
       return
     const reviewed = includeUnstaged ? confirmAll?.reviewed : snapshot
@@ -426,9 +430,13 @@ function ReadyGitPanel({
           'Could not confirm the same branch and changes. Review them before committing.',
         )
       }
-      if (panelScope.current.client !== client || !client.connected)
-        throw new Error('The daemon connection changed. Review the changes before committing.')
-      if (!mounted.current) return
+      if (!activeCheckout())
+        throw new Error('The selected checkout changed. Review the changes before committing.')
+      if (
+        pushAfter &&
+        (!status.result.snapshot || !samePushTarget(reviewed, status.result.snapshot))
+      )
+        throw new Error('The push target changed. Review the branch and remote before committing.')
       if (incognito.current !== Boolean(task.incognito))
         throw new Error('Task privacy changed. Review the commit and try again.')
       try {
@@ -566,6 +574,7 @@ function ReadyGitPanel({
   }, [])
 
   async function changeStage(path: string, staged: boolean) {
+    if (!activeCheckout()) return
     if (busy.current || landingBusy || loading || uncertain || syncState || !snapshot) return
     const files = staged ? snapshot.staged : snapshot.unstaged
     if (!files.some((file) => file.path === path)) return
@@ -596,7 +605,7 @@ function ReadyGitPanel({
     setActionError(null)
     setDiscardTarget(null)
     try {
-      await discardGitFile(client, cwd, base, target, () => mounted.current && client.connected)
+      await discardGitFile(client, cwd, base, target, activeCheckout)
       onWorkspaceChanged()
     } catch (cause) {
       setActionError(cause instanceof Error ? cause.message : 'Could not discard changes.')
@@ -608,6 +617,7 @@ function ReadyGitPanel({
   }
 
   async function ignoreFile(path: string) {
+    if (!activeCheckout()) return
     if (busy.current || landingBusy || loading || uncertain || syncState || !snapshot) return
     if (![...snapshot.staged, ...snapshot.unstaged].some((file) => file.path === path)) return
     busy.current = true

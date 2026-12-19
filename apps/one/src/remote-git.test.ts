@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { remoteGitTarget } from './remote-git'
+import { remoteCheckoutCurrent, remoteGitTarget } from './remote-git'
 
 const projects = [
   { id: 'other', path: '/other' },
@@ -31,4 +31,29 @@ test('missing projects, pending and adopted worktrees never fall back to another
   expect(
     remoteGitTarget('east', { ...task, workspace: { ...worktree, adoptedBy: 'next' } }, projects),
   ).toBeNull()
+})
+
+test('pending remote actions require the original project, path, base and ownership', () => {
+  const selected = { ...task, workspace: worktree }
+  const target = remoteGitTarget('east', selected, projects)!
+  expect(remoteCheckoutCurrent(target, remoteGitTarget('east', selected, projects))).toBe(true)
+  for (const changed of [
+    { ...worktree, path: '/other' },
+    { ...worktree, baseBranch: 'main' },
+    { ...worktree, adoptedBy: 'successor' },
+  ]) {
+    expect(
+      remoteCheckoutCurrent(
+        target,
+        remoteGitTarget('east', { ...task, workspace: changed }, projects),
+      ),
+    ).toBe(false)
+  }
+  expect(
+    remoteCheckoutCurrent(
+      target,
+      remoteGitTarget('east', { ...selected, project_id: 'other' }, projects),
+    ),
+  ).toBe(false)
+  expect(remoteCheckoutCurrent(target, remoteGitTarget('west', selected, projects))).toBe(false)
 })

@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { GitPanelSnapshot, WakuClient } from '@waku/client'
-import { pushReviewedBranch } from './git-push'
+import { pushReviewedBranch, samePushTarget } from './git-push'
 
 test('push checks branch ownership and never stages edits or retries an uncertain push', async () => {
   const reviewed = {
@@ -29,4 +29,18 @@ test('push checks branch ownership and never stages edits or retries an uncertai
   await expect(push(false)).rejects.toThrow('push target')
   await expect(push()).rejects.toThrow('Check the remote')
   expect(calls.filter((type) => type !== 'inspectGitPanel')).toEqual(['push'])
+})
+
+test('commit and push requires the reviewed destination even when the file list is unchanged', () => {
+  const upstream = { name: 'origin/topic', ahead: 1, behind: 0 }
+  const reviewed = { branch: 'topic', origin_url: 'original', can_push: true, upstream }
+  for (const changed of [
+    { origin_url: 'replacement' },
+    { branch: 'other' },
+    { can_push: false },
+    { upstream: null },
+    { upstream: { ...upstream, name: 'other/topic' } },
+  ])
+    expect(samePushTarget(reviewed, { ...reviewed, ...changed })).toBe(false)
+  expect(samePushTarget(reviewed, { ...reviewed, upstream: { ...upstream, ahead: 2 } })).toBe(true)
 })
