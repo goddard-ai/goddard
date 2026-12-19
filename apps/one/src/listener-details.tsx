@@ -1,7 +1,8 @@
 import type { WakuClient } from '@waku/client'
 import { One } from 'one'
 import { pairingCode, pairingAddress } from './listener-qr'
-import { Host, ProcessInfo } from 'one/macos/Foundation'
+import { pairingEndpoint } from './listener-route.macos'
+import { ProcessInfo } from 'one/macos/Foundation'
 import { useEffect, useRef, useState } from 'react'
 import type { ManagedListener } from './managed-listener'
 import shared from './daemon-settings-page.style'
@@ -58,20 +59,26 @@ export function ListenerDetails({
 }) {
   const [code, setCode] = useState<ReturnType<typeof pairingCode> | null>(null)
   const [qrError, setQrError] = useState(false)
-  function toggleCode() {
+  const route = useRef<AbortController | null>(null)
+  const [lookingUp, setLookingUp] = useState(false)
+  async function toggleCode() {
     setQrError(false)
     if (code) {
       setCode(null)
       return
     }
+    if (route.current) return
+    const request = new AbortController()
+    route.current = request
+    setLookingUp(true)
+    const endpoint = await pairingEndpoint(request.signal).catch(() => null)
+    if (request.signal.aborted) return
+    route.current = null
+    setLookingUp(false)
     const token = listener.credential(client)
     if (!token) return
-    let addresses: string[] = []
     try {
-      addresses = Host.current().addresses
-    } catch {}
-    try {
-      setCode(pairingCode(pairingAddress(hostname, addresses, port), hostname, token))
+      setCode(pairingCode(pairingAddress(hostname, endpoint, port), hostname, token))
     } catch {
       setQrError(true)
     }
@@ -84,6 +91,8 @@ export function ListenerDetails({
     setHostname(ProcessInfo.processInfo.hostName.trim() || 'this-mac')
     return () => {
       attempt.current++
+      route.current?.abort()
+      route.current = null
     }
   }, [])
   useEffect(() => {
@@ -192,7 +201,7 @@ export function ListenerDetails({
             type="button"
             className={styles.button}
             aria-expanded={!!code}
-            disabled={!hostname}
+            disabled={!hostname || lookingUp}
             onClick={toggleCode}
           >
             {code ? 'Hide' : 'Show QR code'}

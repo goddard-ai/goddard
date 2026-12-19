@@ -1,18 +1,14 @@
 import { toQR } from 'toqr'
 
-export function pairingAddress(hostname: string, addresses: string[], port: string) {
-  const candidates = addresses.filter((address) => {
-    const parts = address.split('.')
-    return (
-      parts.length === 4 &&
-      parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255) &&
-      (parts[0] === '10' ||
-        (parts[0] === '192' && parts[1] === '168') ||
-        (parts[0] === '172' && Number(parts[1]) >= 16 && Number(parts[1]) <= 31))
-    )
-  })
-  // With multiple networks, avoid guessing which interface reaches the phone.
-  return 'ws://' + (candidates.length === 1 ? candidates[0] : hostname) + ':' + port
+export function pairingAddress(hostname: string, endpoint: string | null, port: string) {
+  // One exposes NWEndpoint's description but not its Swift hostPort enum payload.
+  const address = endpoint?.match(/^(\d{1,3}(?:\.\d{1,3}){3})(?:%[a-zA-Z0-9._-]+)?:\d+$/)?.[1]
+  const valid =
+    address &&
+    address.split('.').every((part) => Number(part) <= 255 && String(Number(part)) === part) &&
+    !address.startsWith('127.') &&
+    address !== '0.0.0.0'
+  return 'ws://' + (valid ? address : hostname) + ':' + port
 }
 
 export function pairingCode(address: string, name: string, token: string, encode = toQR) {

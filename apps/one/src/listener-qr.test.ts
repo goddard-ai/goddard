@@ -16,11 +16,21 @@ test('the desktop payload survives the mobile scanner parser without losing rese
   })
   expect(matched).toBe(true)
 })
-test('only a single unambiguous LAN address replaces the hostname', () => {
-  const pick = (...addresses: string[]) => pairingAddress('studio.local', addresses, '1234')
-  expect(pick('127.0.0.1', '::1', '10.0.1.2')).toBe('ws://10.0.1.2:1234')
-  expect(pick('192.168.1.1', '172.16.0.1')).toBe('ws://studio.local:1234')
-  expect(pick()).toBe('ws://studio.local:1234')
+test('the routed endpoint uses the listener port, ignoring interface and ephemeral source port', () => {
+  const pick = (endpoint: string | null) => pairingAddress('studio.local', endpoint, '1234')
+  expect(pick('10.0.1.2:50120')).toBe('ws://10.0.1.2:1234')
+  expect(pick('192.168.1.9%en0:51111')).toBe('ws://192.168.1.9:1234')
+  expect(pick('100.64.2.3:123')).toBe('ws://100.64.2.3:1234')
+  for (const invalid of [
+    null,
+    '127.0.0.1:123',
+    '0.0.0.0:0',
+    '[::1]:32',
+    '333.2.1.4:404',
+    '<redacted>',
+    '10.0.1.2:3/path',
+  ])
+    expect(pick(invalid)).toBe('ws://studio.local:1234')
 })
 test('pairing produces only numeric SVG geometry', () => {
   const result = pairingCode('ws://studio.local:34123', 'Studio', crypto.randomUUID())
