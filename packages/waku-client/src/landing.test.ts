@@ -27,7 +27,7 @@ class Daemon {
           result = { type: 'landingJob', job: this.snapshot.jobs[0] };
           break;
         }
-        const job: LandingJob = { id: operation.id, sequence: this.sequence, queueId: 'queue', taskId: 'task', cwd: '/repo', kind: 'land', base: 'main', strategy: 'rebase', state: 'queued', position: 2, result: null };
+        const job: LandingJob = { id: operation.id, sequence: this.sequence, queueId: 'queue', taskId: 'task', cwd: '/repo', kind: 'land', base: operation.base, strategy: operation.strategy, state: 'queued', position: 2, result: null };
         this.snapshot.jobs = [...this.snapshot.jobs, job];
         if (this.startReply) await this.startReply.promise;
         result = { type: 'landingJob', job };
@@ -54,6 +54,20 @@ async function flush() { for (let i = 0; i < 12; i++) await Promise.resolve(); }
 function setup() { const daemon = new Daemon(); const store = new LandingStore(daemon as unknown as WakuClient); return { daemon, store }; }
 
 describe('landing projection', () => {
+  test('a merge retry gets a new job and retains the resolved conflict base', async () => {
+    const { daemon, store } = setup();
+    const initial = store.land('task', '/repo', null);
+    await flush();
+    expect(daemon.snapshot.jobs[0]?.strategy).toBe('rebase');
+    daemon.update('finished', { type: 'land', outcome: { conflict: { base: 'dev', in_progress: 'rebase', files: [] } } });
+    await initial;
+    const retry = store.land('task', '/repo', 'dev', 'merge');
+    await flush();
+    expect(daemon.snapshot.jobs.at(-1)).toMatchObject({ id: 'job-2', base: 'dev', strategy: 'merge' });
+    daemon.update('finished', { type: 'land', outcome: { alreadyLanded: { base: 'dev' } } });
+    await expect(retry).resolves.toEqual({ alreadyLanded: { base: 'dev' } });
+  });
+
   test('deduplicates starts, survives navigation, and cancellation loses truthfully to execution', async () => {
     const { daemon, store } = setup();
     const unsubscribe = store.subscribe('task', '/repo', () => {});

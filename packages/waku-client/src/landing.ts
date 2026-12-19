@@ -158,7 +158,7 @@ export class LandingStore {
       }
     } catch (cause) { this.unavailable(context, asError(cause)); }
   }
-  land(task: string, cwd: string, base: string | null): Promise<LandOutcome> {
+  land(task: string, cwd: string, base: string | null, strategy: LandingJob['strategy'] = 'rebase'): Promise<LandOutcome> {
     const context = this.context(task, cwd);
     if (context.pending) return context.pending;
     const existing = context.view.job;
@@ -169,7 +169,7 @@ export class LandingStore {
     const id = this.client.createOperationId();
     context.id = id;
     this.publish(context, { job: null, phase: 'submitting', error: null });
-    void this.request({ type: 'startLanding', id, cwd, base, strategy: 'rebase' }, task).then(async result => {
+    void this.request({ type: 'startLanding', id, cwd, base, strategy }, task).then(async result => {
       if (result.type !== 'landingJob' || !result.job) throw new Error('The daemon did not admit the landing');
       if (!context.view.job) this.accept(context, result.job);
       await this.refresh(result.job.queueId);

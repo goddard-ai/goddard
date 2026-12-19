@@ -1,3 +1,9 @@
+import {
+  checkLandingQueue,
+  legacyConflict,
+  mergeLandingInstead,
+  ownsLandingConflict,
+} from './git-landing-recovery'
 import { landingStore, type WakuClient } from '@waku/client'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 
@@ -9,6 +15,7 @@ type Props = {
   daemon: string
   base: string | null
   target: string | null
+  current: () => boolean
   disabled: boolean
   onChanged: () => void
   onBusyChange: (busy: boolean) => void
@@ -50,6 +57,7 @@ function QueuedLanding({
   base,
   target,
   disabled,
+  current,
   onChanged,
   onBusyChange,
   onResolveConflict,
@@ -129,12 +137,46 @@ function QueuedLanding({
     return () => onBusyChange(false)
   }, [busy, aborting, view.phase, conflict, onBusyChange])
 
-  async function abortLanding() {
-    if (abortInFlight.current || !conflict) return
+  const owned = view.phase === 'known' && ownsLandingConflict(view.job, taskId, cwd)
+  async function abortLanding(merge = false) {
+    if (
+      abortInFlight.current ||
+      !conflict ||
+      !owned ||
+      !current() ||
+      !outcome ||
+      !('conflict' in outcome)
+    )
+      return
+    const stillCurrent = () => {
+      const latest = store.get(taskId, cwd)
+      return (
+        current() &&
+        latest.phase === 'known' &&
+        latest.job?.id === jobId &&
+        ownsLandingConflict(latest.job, taskId, cwd)
+      )
+    }
+    if (!view.job || !stillCurrent()) return
     abortInFlight.current = true
     setAborting(true)
     setActionError(null)
     try {
+      await checkLandingQueue(client, view.job)
+      if (!stillCurrent()) return
+      if (merge) {
+        const result = await mergeLandingInstead(
+          client,
+          taskId,
+          cwd,
+          outcome.conflict,
+          stillCurrent,
+          acknowledgeConflict,
+          (resolved) => store.land(taskId, cwd, resolved, 'merge'),
+        )
+        if ('landed' in result) await saveReceipt(result.landed)
+        return
+      }
       const response = await client.request(
         { type: 'workspace', operation: { type: 'abortSync', cwd } },
         taskId,
@@ -149,6 +191,7 @@ function QueuedLanding({
     } finally {
       abortInFlight.current = false
       setAborting(false)
+      onChanged()
     }
   }
   return (
@@ -159,6 +202,7 @@ function QueuedLanding({
           disabled={
             disabled ||
             !!busy ||
+            aborting ||
             conflict ||
             view.phase === 'unavailable' ||
             !client.landingQueueAvailable
@@ -179,9 +223,10 @@ function QueuedLanding({
           <p>Land this worktree’s commits onto {target}?</p>
           <button
             type="button"
-            disabled={disabled || !!busy}
+            disabled={disabled || !!busy || aborting || conflict}
             onClick={() => {
               setConfirming(false)
+              if (!current()) return
               void store
                 .land(taskId, cwd, base)
                 .then(async (result) => {
@@ -250,7 +295,16 @@ function QueuedLanding({
           >
             Resolve in chat
           </button>
-          <button type="button" disabled={aborting} onClick={() => void abortLanding()}>
+          {owned && outcome.conflict.in_progress === 'rebase' && (
+            <button
+              type="button"
+              disabled={aborting || disabled}
+              onClick={() => void abortLanding(true)}
+            >
+              Merge instead
+            </button>
+          )}
+          <button type="button" disabled={aborting || !owned} onClick={() => void abortLanding()}>
             {aborting ? 'Aborting…' : 'Abort landing'}
           </button>
           <button type="button" disabled={aborting} onClick={acknowledgeConflict}>
@@ -271,6 +325,7 @@ function LegacyLanding({
   base,
   target,
   disabled,
+  current,
   onChanged,
   onBusyChange,
   onResolveConflict,
@@ -292,8 +347,9 @@ function LegacyLanding({
     onBusyChange(pending || !!state)
     return () => onBusyChange(false)
   }, [pending, state, onBusyChange])
-  function clearState() {
+  function clearState(expected = state) {
     try {
+      if (localStorage.getItem(key) !== expected) throw new Error()
       localStorage.removeItem(key)
       setState(null)
       onChanged()
@@ -301,12 +357,22 @@ function LegacyLanding({
       setError('Could not update landing state.')
     }
   }
-  async function land() {
-    if (busy.current || state || disabled) return
+  const stopped = legacyConflict(state, taskId)
+  const description = stopped
+    ? `Landing onto ${stopped.base} stopped on conflicts. Resolve the ${stopped.in_progress} and finish landing. ${stopped.files.join(', ')}`
+    : state?.startsWith('Landing onto ')
+      ? state
+      : null
+  async function land(merge = false) {
+    if (busy.current || disabled || !current() || (merge ? !stopped : !!state)) return
+    const marker = 'pending:' + crypto.randomUUID()
     try {
-      localStorage.setItem(key, 'pending')
-      setState('pending')
-      onChanged()
+      if (localStorage.getItem(key) !== state) throw new Error()
+      if (!merge) {
+        localStorage.setItem(key, marker)
+        setState(marker)
+        onChanged()
+      }
     } catch {
       setError('Could not save landing state.')
       return
@@ -315,19 +381,42 @@ function LegacyLanding({
     setPending(true)
     setError(null)
     try {
-      const response = await client.request(
-        { type: 'workspace', operation: { type: 'land', cwd, base, strategy: 'rebase' } },
-        taskId,
-      )
-      if (response.type !== 'workspace' || response.result.type !== 'land')
-        throw new Error('Could not confirm the landing.')
-      const outcome = response.result.outcome
+      const submit = async (resolved: string | null) => {
+        const response = await client.request(
+          {
+            type: 'workspace',
+            operation: { type: 'land', cwd, base: resolved, strategy: merge ? 'merge' : 'rebase' },
+          },
+          taskId,
+        )
+        if (response.type !== 'workspace' || response.result.type !== 'land')
+          throw new Error('Could not confirm the landing.')
+        return response.result.outcome
+      }
+      let expected = state
+      const outcome =
+        merge && stopped
+          ? await mergeLandingInstead(
+              client,
+              taskId,
+              cwd,
+              stopped,
+              () => current() && localStorage.getItem(key) === expected,
+              () => {
+                expected = marker
+                localStorage.setItem(key, expected)
+                setState(expected)
+              },
+              submit,
+            )
+          : await submit(base)
+      if (localStorage.getItem(key) !== marker) throw new Error('The pending landing changed.')
       if ('conflict' in outcome) {
-        const description = `Landing onto ${outcome.conflict.base} stopped on conflicts. Resolve the ${outcome.conflict.in_progress} and finish landing. ${outcome.conflict.files.join(', ')}`
-        localStorage.setItem(key, description)
-        setState(description)
+        const record = JSON.stringify({ taskId, marker, conflict: outcome.conflict })
+        localStorage.setItem(key, record)
+        setState(record)
       } else {
-        clearState()
+        clearState(marker)
         setNotice('Landing completed.')
       }
     } catch (cause) {
@@ -341,10 +430,12 @@ function LegacyLanding({
     }
   }
   async function abort() {
-    if (busy.current || !state) return
+    if (busy.current || !state || !current()) return
     busy.current = true
     setPending(true)
     try {
+      if (localStorage.getItem(key) !== state || (state.startsWith('{') && !stopped))
+        throw new Error('The pending landing changed.')
       const response = await client.request(
         { type: 'workspace', operation: { type: 'abortSync', cwd } },
         taskId,
@@ -393,15 +484,15 @@ function LegacyLanding({
       {state && !pending && (
         <div role="alert">
           <p>
-            {state === 'pending' || state === 'unknown'
+            {state.startsWith('pending') || state === 'unknown'
               ? 'The landing outcome is unknown. Check the checkout before continuing.'
-              : state}
+              : (description ?? 'Check the checkout before continuing.')}
           </p>
-          {state.startsWith('Landing onto ') && (
+          {description && (
             <button
               type="button"
               onClick={() =>
-                void onResolveConflict(state).catch((cause) =>
+                void onResolveConflict(description).catch((cause) =>
                   setError(
                     cause instanceof Error ? cause.message : 'Could not prepare resolution prompt.',
                   ),
@@ -411,10 +502,15 @@ function LegacyLanding({
               Resolve in chat
             </button>
           )}
+          {stopped?.in_progress === 'rebase' && (
+            <button type="button" disabled={disabled} onClick={() => void land(true)}>
+              Merge instead
+            </button>
+          )}
           <button type="button" onClick={() => void abort()}>
             Abort landing
           </button>
-          <button type="button" onClick={clearState}>
+          <button type="button" onClick={() => clearState()}>
             I checked the checkout
           </button>
         </div>

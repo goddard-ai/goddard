@@ -815,6 +815,7 @@ function ReadyGitPanel({
       )}
       {task.workspace?.kind === 'worktree' && (
         <GitLanding
+          current={activeCheckout}
           client={client}
           taskId={task.id}
           historyGeneration={task.history_generation ?? 0}
