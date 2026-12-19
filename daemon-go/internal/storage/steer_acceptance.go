@@ -1,0 +1,125 @@
+package storage
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"math"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
+)
+
+// RecordAcceptedUserSteer consumes a queued user submission only after the
+// caller has verified provider acceptance and fenced runtime ownership.
+// A false result leaves the queue intact when no turn is active.
+func (s *LiveSessions) RecordAcceptedUserSteer(ctx context.Context, task, submissionID, message string, now, millis uint64) (bool, error) {
+	id, err := wireuuid.Normalize(submissionID)
+	if err != nil || id == "00000000-0000-0000-0000-000000000000" {
+		return false, errors.New("invalid steer submission identity")
+	}
+	snapshot, columns, err := s.BeginSessionUpdate(ctx, task)
+	if err != nil {
+		return false, err
+	}
+	if !sessionDetailLoaded(snapshot) {
+		return false, errors.New("task detail is unavailable")
+	}
+	var turns, messages []map[string]json.RawMessage
+	if json.Unmarshal(snapshot["turns"], &turns) != nil || json.Unmarshal(snapshot["messages"], &messages) != nil {
+		return false, errors.New("invalid task transcript")
+	}
+	if len(turns) == 0 || jsonString(turns[len(turns)-1]["status"]) != "running" {
+		return false, nil
+	}
+	turn, err := wireuuid.Normalize(jsonString(turns[len(turns)-1]["id"]))
+	if err != nil {
+		return false, errors.New("invalid active turn identity")
+	}
+	queue, err := savedQueue(snapshot)
+	if err != nil {
+		return false, err
+	}
+	var selected map[string]any
+	kept := make([]json.RawMessage, 0, len(queue))
+	for _, item := range queue {
+		if item.id == id {
+			if selected == nil {
+				selected, _ = decodeQueuedMessage(item.raw)
+			}
+			continue
+		}
+		kept = append(kept, item.raw)
+	}
+	candidate := cloneSession(snapshot)
+	candidate["queued_messages"], err = json.Marshal(kept)
+	if err != nil {
+		return false, err
+	}
+	matching := -1
+	for i, stored := range messages {
+		if jsonString(stored["id"]) == id {
+			matching = i
+			break
+		}
+	}
+	already := matching >= 0 && jsonString(messages[matching]["turn_id"]) == turn && jsonString(messages[matching]["content"]) == message
+	if !already {
+		var target map[string]json.RawMessage
+		if matching >= 0 {
+			target = messages[matching]
+		} else {
+			target = map[string]json.RawMessage{}
+			target["id"], _ = json.Marshal(id)
+			target["created_at"], _ = json.Marshal(now)
+			messages = append(messages, target)
+		}
+		target["role"], _ = json.Marshal("user")
+		target["content"], _ = json.Marshal(message)
+		target["turn_id"], _ = json.Marshal(turn)
+		target["streaming"] = json.RawMessage("false")
+		if selected != nil {
+			for _, key := range []string{"display_content", "attachments", "atoms"} {
+				if value, ok := selected[key]; ok {
+					target[key], _ = json.Marshal(value)
+				} else {
+					delete(target, key)
+				}
+			}
+		}
+		candidate["messages"], err = json.Marshal(messages)
+		if err != nil {
+			return false, err
+		}
+		columns.UpdatedAt = now
+		columns.LastReplyAt = &now
+		candidate["updated_at"], _ = json.Marshal(now)
+		candidate["last_reply_at"], _ = json.Marshal(now)
+		var activity *taskWorkActivity
+		if saveNonNull(snapshot["work_activity"]) {
+			activity = decodeWorkActivity(string(snapshot["work_activity"]))
+			if activity == nil {
+				return false, errors.New("invalid work activity")
+			}
+		}
+		if activity == nil || activity.LandConflict == nil {
+			at := millis
+			if activity != nil {
+				next := activity.At
+				if next < math.MaxUint64 {
+					next++
+				}
+				if next > at {
+					at = next
+				}
+			}
+			raw, _ := json.Marshal(map[string]any{"at": at, "landed": false})
+			candidate["work_activity"] = raw
+			value := string(raw)
+			columns.WorkActivity = &value
+		}
+	}
+	if err = s.ApplySessionUpdates(ctx, []LiveSessionChange{{Expected: snapshot, Candidate: candidate, Columns: columns}}); err != nil {
+		return false, err
+	}
+	return true, nil
+}
