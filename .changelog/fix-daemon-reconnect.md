@@ -1,1 +1,1 @@
-- Messages waiting for a task to reconnect can now send automatically after a brief daemon disconnect. Choose Reconnect in the banner to retry immediately.
+- Messages waiting for a task to reconnect can now send automatically after a brief daemon disconnect.

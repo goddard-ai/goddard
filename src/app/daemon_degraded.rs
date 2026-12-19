@@ -1,5 +1,5 @@
-//! Degraded-daemon surface: a persistent banner while the local daemon
-//! stays alive but unreachable, and the confirmation that explains the
+//! Degraded-daemon surface: a floating notice after repeated
+//! connection failures, and the confirmation that explains the
 //! restart's blast radius — running tasks and terminals stop — before the
 //! only action that still kills a live daemon.
 
@@ -82,14 +82,15 @@ impl Waku {
         cx.notify();
     }
 
-    /// Offer an immediate retry throughout recovery. Only a live daemon
-    /// that repeatedly failed to reconnect needs a forced restart option.
-    pub(super) fn daemon_degraded_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The supervisor keeps transient failures in Recovering until its retry threshold.
+    pub(super) fn daemon_outage_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         use waku_client::DaemonStatus;
+        let message = match self.local_daemon_status {
+            DaemonStatus::Connected | DaemonStatus::Recovering => return None,
+            DaemonStatus::Unreachable => tr!("daemon.unreachable_notice"),
+            DaemonStatus::Degraded => tr!("daemon.degraded_notice"),
+        };
         let degraded = self.local_daemon_status == DaemonStatus::Degraded;
-        if self.local_daemon_status == DaemonStatus::Connected {
-            return None;
-        }
         let theme = Theme::current(cx);
         let pending = self.daemon_restart_pending;
         let label = if pending {
@@ -99,30 +100,29 @@ impl Waku {
         };
         Some(
             div()
-                .flex_none()
-                .px(px(12.0))
-                .h(px(28.0))
+                .id("daemon-outage")
+                .occlude()
+                .max_w(px(560.0))
+                .min_w_0()
+                .px(px(10.0))
+                .py(px(7.0))
+                .rounded(px(12.0))
+                .border(hairline())
+                .border_color(theme.border_subtle)
+                .bg(theme.raised)
+                .shadow_lg()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap(px(8.0))
-                .bg(theme.inset)
-                .border_b(hairline())
-                .border_color(theme.border)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(sp(11.5))
-                        .text_color(theme.text_secondary)
-                        .child(if degraded {
-                            tr!("daemon.degraded_banner")
-                        } else {
-                            tr!("daemon.recovering_banner")
-                        }),
-                )
+                .text_size(sp(12.5))
+                .line_height(sp(16.0))
+                .text_color(theme.text)
+                .child(div().min_w_0().whitespace_normal().child(message))
                 .child(
                     div()
                         .id("daemon-reconnect")
+                        .debug_selector(|| "daemon-reconnect".into())
                         .tab_index(0)
                         .px(px(8.0))
                         .rounded(px(6.0))
@@ -147,6 +147,7 @@ impl Waku {
                     row.child(
                         div()
                             .id("daemon-restart")
+                            .debug_selector(|| "daemon-restart".into())
                             .tab_index(0)
                             .px(px(8.0))
                             .h(px(20.0))

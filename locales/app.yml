@@ -1646,10 +1646,10 @@ daemon.restart:
   en: Restart daemon
 daemon.restart_pending:
   en: Restarting…
-daemon.recovering_banner:
-  en: Reconnecting to the daemon…
-daemon.degraded_banner:
-  en: The daemon is alive but not answering — Goddard keeps trying to reach it, so running tasks are left alone.
+daemon.unreachable_notice:
+  en: Can’t reach the daemon. Retrying…
+daemon.degraded_notice:
+  en: Daemon isn’t responding. Retrying…
 daemon.restart_confirm_title:
   en: Restart the daemon?
 daemon.restart_confirm_body:

@@ -735,7 +735,7 @@ impl Render for Waku {
             let goal_dialog = self.render_goal_dialog(window, cx);
             let send_file_dialog = self.render_send_file_dialog(cx);
             let ssh_prompt = self.render_ssh_prompt(window, cx);
-            let toast = self.render_active_toast(window, cx);
+            let notifications = self.render_notifications(window, cx);
             let content = div()
                 .relative()
                 .size_full()
@@ -822,7 +822,7 @@ impl Render for Waku {
                             },
                         ),
                 )
-                .children(toast)
+                .children(notifications)
                 .children(command_palette)
                 .children(qa_setup)
                 .children(file_finder)
@@ -909,7 +909,7 @@ impl Render for Waku {
         let ssh_prompt = self.render_ssh_prompt(window, cx);
         let sync_branch_modal = self.render_sync_branch(window, cx);
         let git_panel_overlays = self.render_git_panel_overlays(window, cx);
-        let toast = self.render_active_toast(window, cx);
+        let notifications = self.render_notifications(window, cx);
         let workspace_context = match (
             composer_mounted,
             self.state.big_picture_enabled,
@@ -1167,7 +1167,6 @@ impl Render for Waku {
                         ))
                     })
                     .children(self.friend_watch_banner(cx))
-                    .children(self.daemon_degraded_banner(cx))
                     // The docked terminal card sits in flow at the top of
                     // the column — whatever surface is active below it
                     // shifts down to make room.
@@ -1251,7 +1250,7 @@ impl Render for Waku {
                         }
                     })
                     .relative()
-                    .children(toast)
+                    .children(notifications)
                     .when(self.sidebar_visible, |element| {
                         element.child(self.render_panel_resize_handle(
                             "sidebar-resize-handle",
@@ -1571,15 +1570,18 @@ mod tests {
 }
 
 impl Waku {
-    /// Arm the dismiss timer and build the floating toast layer, if a toast
-    /// is active. Every full-window surface (workspace and settings alike)
-    /// must include this, or a toast raised there stays invisible until the
-    /// user navigates away.
-    pub(super) fn render_active_toast(
+    /// Stack persistent notices and timed toasts outside the workspace layout.
+    pub(super) fn render_notifications(
         &mut self,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        // The QA window does not host the restart confirmation dialog.
+        let notice = if self.qa_window.is_none() {
+            self.daemon_outage_notice(cx)
+        } else {
+            None
+        };
         self.start_toast_dismiss_timer(cx);
         let toast = self.toast.as_ref().map(|toast| {
             (
@@ -1590,10 +1592,28 @@ impl Waku {
                 toast.id,
             )
         });
-        toast.map(|(message, detail, tone, action, generation)| {
+        if notice.is_none() && toast.is_none() {
+            return None;
+        }
+        let toast = toast.map(|(message, detail, tone, action, generation)| {
             self.render_toast(message, detail, tone, action, generation, window, cx)
                 .into_any_element()
-        })
+        });
+        Some(
+            div()
+                .absolute()
+                .left_0()
+                .top(px(56.0))
+                .w_full()
+                .px(px(20.0))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(8.0))
+                .children(notice)
+                .children(toast)
+                .into_any_element(),
+        )
     }
 
     fn render_toast(
@@ -1827,14 +1847,9 @@ impl Waku {
 
         div()
             .id(SharedString::from(format!("toast-layer-{generation}")))
-            .absolute()
-            .left_0()
-            .top(px(56.0))
             .w_full()
-            .px(px(20.0))
             .flex()
             .justify_center()
-            // Keep the toast top-centered just beneath Goddard's 48px header.
             .child(motion::surface_enter(
                 SharedString::from(format!("toast-enter-{generation}")),
                 div()

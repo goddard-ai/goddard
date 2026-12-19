@@ -1,0 +1,1 @@
+- Brief daemon disconnects no longer flash a banner or shift the workspace. If retries keep failing, a floating notice offers Reconnect.

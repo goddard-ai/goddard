@@ -1188,7 +1188,7 @@ impl Waku {
             .children(self.render_computer_use_overlay(window, cx))
             .children(self.render_provider_switch_dialog(cx))
             .children(self.render_terminal_close_dialog(cx))
-            .children(self.render_active_toast(window, cx));
+            .children(self.render_notifications(window, cx));
         self.render_window_frame(content.into_any_element(), window, cx)
     }
 }

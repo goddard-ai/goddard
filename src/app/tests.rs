@@ -13745,6 +13745,43 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
+    fn daemon_recovery_keeps_transcript_bounds_and_only_surfaces_outages(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use waku_client::DaemonStatus;
+
+        let (_env, _daemon, view, vcx, _supervisor, ids) = two_employee_app(cx);
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.state.selected_project = Some(ids.project.id);
+            waku.state.selected_session = Some(ids.first);
+            waku.reset_visible_state();
+            waku.reset_transcript_rows(waku.transcript_row_count());
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        let bounds = vcx.debug_bounds("task-transcript").unwrap();
+        for (status, reconnect, restart) in [
+            (DaemonStatus::Recovering, false, false),
+            (DaemonStatus::Unreachable, true, false),
+            (DaemonStatus::Degraded, true, true),
+            (DaemonStatus::Connected, false, false),
+        ] {
+            update_app(vcx, &view, |waku, _, cx| {
+                waku.local_daemon_status = status;
+                cx.notify();
+            });
+            vcx.run_until_parked();
+            assert_eq!(
+                vcx.debug_bounds("task-transcript"),
+                Some(bounds),
+                "{status:?}"
+            );
+            assert_eq!(vcx.debug_bounds("daemon-reconnect").is_some(), reconnect);
+            assert_eq!(vcx.debug_bounds("daemon-restart").is_some(), restart);
+        }
+    }
+
+    #[gpui::test]
     fn rush_task_page_answers_the_foreground_task_and_restores_the_covered_draft(
         cx: &mut gpui::TestAppContext,
     ) {

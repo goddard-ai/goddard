@@ -3293,13 +3293,13 @@ pub struct Waku {
     daemon_status_tx: Sender<(waku_client::DaemonKey, waku_client::DaemonStatus)>,
     daemon_status_events: Receiver<(waku_client::DaemonKey, waku_client::DaemonStatus)>,
     /// The local daemon's latest announced reachability — mirrors the
-    /// supervisor's status for the banner.
+    /// supervisor's status for the outage notice.
     local_daemon_status: waku_client::DaemonStatus,
     /// The restart confirmation is open — the only path that replaces a
     /// still-alive daemon.
     daemon_restart_dialog: Option<daemon_degraded::DaemonRestartDialogState>,
     /// A confirmed restart is spawning its replacement on a background
-    /// thread — the banner action goes inert until it lands.
+    /// thread — the restart action goes inert until it lands.
     daemon_restart_pending: bool,
     /// `friendsChanged` broadcasts forwarded by the task-state sync worker:
     /// the authoritative daemon document each time a friend request, offer,
