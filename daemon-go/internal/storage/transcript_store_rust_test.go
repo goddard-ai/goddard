@@ -14,10 +14,38 @@ import (
 )
 
 type rustMaintenance struct {
-	Pending          []string
-	Before, After    *TranscriptWindow
-	Range, Payload   *TranscriptPayload
-	Pruned, Repeated int
+	Pending               []string
+	Before, After, Around *TranscriptWindow
+	Range, Payload        *TranscriptPayload
+	Pruned, Repeated      int
+}
+
+func TestRustStoreMatchesGoOversizedAroundAnchor(t *testing.T) {
+	for _, withDisplay := range []bool{false, true} {
+		t.Run(fmt.Sprintf("display=%t", withDisplay), func(t *testing.T) {
+			f := newSavedTranscript(t, 1)
+			f.messages[0]["content"] = strings.Repeat("🙂\"\\<&>\u2028", 3000)
+			if withDisplay {
+				f.messages[0]["display_content"] = strings.Repeat("文字<&>\u2028", 1600)
+			}
+			f.save(t)
+			_, _, rust := maintainTranscriptCopy(t, f.reader, f.ids[1], f.ids[0])
+			limit, budget := uint32(1), uint32(4096)
+			goWindow := f.window(t, TranscriptWindowRequest{Target: TranscriptWindowTarget{Kind: "around", EntryID: &f.ids[0]}, MaxEntries: &limit, MaxBytes: &budget, DeferNavigation: true})
+			if rust.Around == nil || len(rust.Around.Entries) != 1 || len(goWindow.Entries) != 1 {
+				t.Fatal("missing around anchor")
+			}
+			got, want := goWindow.Entries[0].Data, rust.Around.Entries[0].Data
+			for _, field := range []string{"content", "display_content"} {
+				if got.Message[field] != want.Message[field] {
+					t.Fatalf("%s inline prefix differs: Go %d bytes, Rust %d bytes", field, len(fmt.Sprint(got.Message[field])), len(fmt.Sprint(want.Message[field])))
+				}
+			}
+			if !reflect.DeepEqual(got.ContentWindow, want.ContentWindow) || !reflect.DeepEqual(got.Payloads, want.Payloads) {
+				t.Fatal("range descriptors differ")
+			}
+		})
+	}
 }
 
 func maintainTranscriptCopy(t *testing.T, conn *sql.Conn, activity ...string) (*sql.DB, *sql.Conn, rustMaintenance) {

@@ -15,6 +15,7 @@ fn main() -> anyhow::Result<()> {
             .ok_or_else(|| anyhow::anyhow!("missing task ID"))?,
     )?;
     let activity = args.next().map(|id| Uuid::parse_str(&id)).transpose()?;
+    let anchor = args.next().map(|id| Uuid::parse_str(&id)).transpose()?;
     let path = std::env::current_dir()?.join("maintained.db");
     let mut copy = File::create_new(&path)?;
     io::copy(&mut io::stdin().lock(), &mut copy)?;
@@ -35,6 +36,19 @@ fn main() -> anyhow::Result<()> {
         None => Ok(None),
     };
     let before = window()?;
+    let around = anchor
+        .map(|entry_id| {
+            store.read_transcript_window_with_options(
+                task,
+                &TranscriptWindowTarget::Around { entry_id },
+                1,
+                4096,
+                None,
+                true,
+            )
+        })
+        .transpose()?
+        .flatten();
     let range = payload(10, 20)?;
     let pending = store.unconverted_transcripts(10)?;
     let boss_project = Uuid::parse_str("00000000-0000-4000-8000-000000000009")?;
@@ -46,6 +60,7 @@ fn main() -> anyhow::Result<()> {
         serde_json::json!({
             "pending": pending,
             "before": before,
+            "around": around,
             "range": range,
             "after": window()?,
             "payload": payload(0, 10)?,

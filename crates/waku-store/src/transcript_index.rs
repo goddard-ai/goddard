@@ -1060,6 +1060,122 @@ fn entry_wire_bytes(entry: &TranscriptEntry) -> usize {
     base + 96
 }
 
+// Count using Go's JSON escaping, which is at least as large as serde's and
+// keeps both implementations' decisions aligned for HTML-sensitive text.
+fn anchor_wire_bytes(entry: &TranscriptEntry) -> io::Result<usize> {
+    let json = serde_json::to_vec(entry).map_err(to_io_error)?;
+    let mut size = json.len();
+    for &byte in &json {
+        if matches!(byte, b'<' | b'>' | b'&') {
+            size = size.saturating_add(5);
+        }
+    }
+    for sequence in json.windows(3) {
+        if matches!(sequence, [0xe2, 0x80, 0xa8 | 0xa9]) {
+            size = size.saturating_add(3);
+        }
+    }
+    Ok(size)
+}
+
+fn set_anchor_text(entry: &mut TranscriptEntry, display: bool, text: &str, total: u64) {
+    if let TranscriptEntryData::Message {
+        message,
+        content_window,
+        ..
+    } = &mut entry.data
+    {
+        if display {
+            message.display_content = Some(text.to_owned());
+        } else {
+            message.content = text.to_owned();
+            *content_window = ((text.len() as u64) < total).then_some(PayloadWindow {
+                offset: 0,
+                len: text.len() as u64,
+                total,
+            });
+        }
+    }
+}
+
+fn fit_anchor_text(
+    entry: &mut TranscriptEntry,
+    display: bool,
+    text: &str,
+    total: u64,
+    budget: usize,
+) -> io::Result<()> {
+    set_anchor_text(entry, display, text, total);
+    if anchor_wire_bytes(entry)?.saturating_add(2) <= budget {
+        return Ok(());
+    }
+    set_anchor_text(entry, display, "", total);
+    let (mut lo, mut hi) = (0, text.len());
+    while lo < hi {
+        let mid = lo + (hi - lo + 1) / 2;
+        let mut end = mid;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        set_anchor_text(entry, display, &text[..end], total);
+        if anchor_wire_bytes(entry)?.saturating_add(2) <= budget {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    while !text.is_char_boundary(lo) {
+        lo -= 1;
+    }
+    set_anchor_text(entry, display, &text[..lo], total);
+    Ok(())
+}
+
+fn fit_around_anchor(entry: &mut TranscriptEntry, budget: usize) -> io::Result<()> {
+    if anchor_wire_bytes(entry)?.saturating_add(2) <= budget {
+        return Ok(());
+    }
+    let TranscriptEntryData::Message {
+        message, payloads, ..
+    } = &entry.data
+    else {
+        return Err(io::Error::other(
+            "transcript anchor metadata exceeds the byte budget",
+        ));
+    };
+    let content = message.content.clone();
+    let display = message.display_content.clone();
+    let total = payloads
+        .iter()
+        .find(|payload| payload.field == TranscriptPayloadField::Content)
+        .filter(|payload| payload.available)
+        .map(|payload| payload.bytes)
+        .filter(|total| *total >= content.len() as u64)
+        .ok_or_else(|| io::Error::other("invalid transcript anchor descriptor"))?;
+    if let Some(display) = &display
+        && !payloads.iter().any(|payload| {
+            payload.field == TranscriptPayloadField::DisplayContent
+                && payload.available
+                && payload.bytes >= display.len() as u64
+        })
+    {
+        return Err(io::Error::other("invalid transcript anchor descriptor"));
+    }
+    set_anchor_text(entry, false, "", total);
+    if display.is_some() {
+        set_anchor_text(entry, true, "", total);
+    }
+    if anchor_wire_bytes(entry)?.saturating_add(2) > budget {
+        return Err(io::Error::other(
+            "transcript anchor metadata exceeds the byte budget",
+        ));
+    }
+    if let Some(display) = display {
+        fit_anchor_text(entry, true, &display, total, budget)?;
+    }
+    fit_anchor_text(entry, false, &content, total, budget)
+}
+
 fn read_window_session_header(
     connection: &Connection,
     session_id: &str,
@@ -1300,11 +1416,20 @@ pub(crate) fn read_transcript_window(
             | TranscriptWindowTarget::Around { .. }
     );
     let assembled = assemble_entries(connection, &sid, &rows)?;
+    let around = matches!(target, TranscriptWindowTarget::Around { .. });
     let mut sized: Vec<(usize, TranscriptEntry)> = assembled
         .into_iter()
-        .map(|entry| (entry_wire_bytes(&entry), entry))
-        .collect();
-    let mut total: usize = sized.iter().map(|(bytes, _)| *bytes).sum();
+        .map(|entry| {
+            let size = if around {
+                anchor_wire_bytes(&entry)?.saturating_add(1)
+            } else {
+                entry_wire_bytes(&entry)
+            };
+            Ok((size, entry))
+        })
+        .collect::<io::Result<_>>()?;
+    let mut total: usize =
+        sized.iter().map(|(bytes, _)| *bytes).sum::<usize>() + usize::from(around);
     while total > byte_limit && !sized.is_empty() {
         let (bytes, _) = if trim_front {
             sized.remove(0)
@@ -1316,10 +1441,13 @@ pub(crate) fn read_transcript_window(
     if let TranscriptWindowTarget::Around { entry_id } = target {
         // The anchor must survive trimming: restore a front-trimmed window
         // ending at it before losing the reveal target entirely.
-        if !sized.is_empty() && sized.iter().all(|(_, entry)| entry.entry_id() != *entry_id) {
+        if sized.iter().all(|(_, entry)| entry.entry_id() != *entry_id) {
             let anchor = rows.iter().position(|row| row.entry_id == *entry_id);
             if let Some(index) = anchor {
-                let reassembled = assemble_entries(connection, &sid, &rows[index..=index])?;
+                let mut reassembled = assemble_entries(connection, &sid, &rows[index..=index])?;
+                if let Some(entry) = reassembled.first_mut() {
+                    fit_around_anchor(entry, byte_limit)?;
+                }
                 sized = reassembled
                     .into_iter()
                     .map(|entry| (entry_wire_bytes(&entry), entry))
@@ -2640,6 +2768,79 @@ mod tests {
             })
             .unwrap();
         assert!(waku_protocol::blob::is_reference(&activity.image_urls[0]));
+        std::fs::remove_dir_all(directory).ok();
+    }
+
+    #[test]
+    fn around_window_retains_oversized_anchor_with_ranged_content() {
+        let directory = temporary_directory();
+        let store = store_in(&directory);
+        let mut state = PersistedState::fresh(PathBuf::from("/tmp/project"));
+        let session = &mut state.sessions[0];
+        let session_id = session.id;
+        let content = "🙂\"\\A<&>\u{2028}".repeat(2400);
+        let display = "文字".repeat(1600);
+        session.begin_turn(content.clone());
+        let message = session.messages.last_mut().unwrap();
+        message.display_content = Some(display.clone());
+        let entry_id = message.id;
+        store.save(&mut state).unwrap();
+
+        let window = store
+            .read_transcript_window_with_options(
+                session_id,
+                &TranscriptWindowTarget::Around { entry_id },
+                1,
+                4096,
+                None,
+                true,
+            )
+            .unwrap()
+            .unwrap();
+        assert!(!window.invalid_cursor);
+        assert_eq!(window.entries.len(), 1);
+        let entry = &window.entries[0];
+        assert_eq!(entry.entry_id(), entry_id);
+        assert!(serde_json::to_vec(entry).unwrap().len() + 2 <= 4096);
+        let TranscriptEntryData::Message {
+            message,
+            content_window,
+            ..
+        } = &entry.data
+        else {
+            panic!("expected message entry");
+        };
+        let inline = &message.content;
+        let inline_display = message.display_content.as_ref().unwrap();
+        assert!(content.starts_with(inline));
+        assert!(display.starts_with(inline_display));
+        let continuation = content_window.as_ref().expect("content continuation");
+        assert_eq!(continuation.len, inline.len() as u64);
+        assert_eq!(continuation.total, content.len() as u64);
+        for (field, prefix, expected) in [
+            (TranscriptPayloadField::Content, inline, &content),
+            (
+                TranscriptPayloadField::DisplayContent,
+                inline_display,
+                &display,
+            ),
+        ] {
+            let tail = store
+                .read_transcript_payload(
+                    session_id,
+                    entry_id,
+                    field,
+                    Some(entry.revision),
+                    prefix.len() as u64,
+                    65536,
+                )
+                .unwrap()
+                .unwrap();
+            assert!(!tail.stale && tail.unavailable.is_none() && tail.complete);
+            assert_eq!(format!("{prefix}{}", tail.content), *expected);
+        }
+        let mut oversized_metadata = entry.clone();
+        assert!(fit_around_anchor(&mut oversized_metadata, 1).is_err());
         std::fs::remove_dir_all(directory).ok();
     }
 

@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestTranscriptWindowOmitsHeaderFromOldHistoryGeneration(t *testing.T) {
@@ -44,6 +46,74 @@ func TestTranscriptWindowOmitsHeaderFromOldHistoryGeneration(t *testing.T) {
 	window, err := ReadTranscriptWindow(ctx, conn, TranscriptWindowRequest{SessionID: cols.ID, Target: TranscriptWindowTarget{Kind: "latest"}})
 	if err != nil || window == nil || window.SessionHeader != nil || len(window.Entries) != 1 {
 		t.Fatalf("stale header window: %+v %v", window, err)
+	}
+}
+
+func TestAroundWindowRetainsOversizedAnchorWithRangedContent(t *testing.T) {
+	ctx := context.Background()
+	db, conn := sqliteConn(t, filepath.Join(t.TempDir(), "app.db"))
+	defer db.Close()
+	defer conn.Close()
+	if _, err := ApplyMigrations(ctx, conn, repositoryMigrations(t)); err != nil {
+		t.Fatal(err)
+	}
+	cols := SessionColumns{ID: "00000000-0000-4000-8000-000000000001", ProjectID: "00000000-0000-4000-8000-000000000002", Title: "task", Provider: "codex", Status: "idle", CreatedAt: 1, UpdatedAt: 2}
+	value, err := ProjectSession(cols)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(value, "detail_loaded")
+	const entryID = "00000000-0000-4000-8000-000000000003"
+	content := strings.Repeat("🙂\"\\A<&>\u2028", 2400)
+	display := strings.Repeat("文字", 1600)
+	value["messages"] = []any{map[string]any{"id": entryID, "role": "user", "content": content, "display_content": display, "created_at": 3, "streaming": false}}
+	raw, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var session map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &session); err != nil {
+		t.Fatal(err)
+	}
+	write, err := PrepareIndexedNewSessionWrite(cols, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	if err := write.Write(ctx, conn); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+		t.Fatal(err)
+	}
+	anchor, limit, budget := entryID, uint32(1), uint32(4096)
+	window, err := ReadTranscriptWindow(ctx, conn, TranscriptWindowRequest{SessionID: cols.ID, Target: TranscriptWindowTarget{Kind: "around", EntryID: &anchor}, MaxEntries: &limit, MaxBytes: &budget, DeferNavigation: true})
+	if err != nil || window == nil || window.InvalidCursor || len(window.Entries) != 1 {
+		t.Fatalf("oversized anchor: %+v %v", window, err)
+	}
+	entry := window.Entries[0]
+	wire, err := json.Marshal(entry)
+	if err != nil || len(wire)+2 > int(budget) {
+		t.Fatalf("anchor exceeds entry budget: %d %v", len(wire)+2, err)
+	}
+	inline, ok := entry.Data.Message["content"].(string)
+	if !ok || !utf8.ValidString(inline) || !strings.HasPrefix(content, inline) || entry.Data.ContentWindow == nil || entry.Data.ContentWindow["len"] != uint64(len(inline)) || entry.Data.ContentWindow["total"] != uint64(len(content)) {
+		t.Fatalf("invalid inline content or continuation: %+v", entry.Data.ContentWindow)
+	}
+	inlineDisplay, ok := entry.Data.Message["display_content"].(string)
+	if !ok || !utf8.ValidString(inlineDisplay) || !strings.HasPrefix(display, inlineDisplay) {
+		t.Fatal("invalid inline display content")
+	}
+	for _, tc := range []struct{ field, prefix, expected string }{{"content", inline, content}, {"displayContent", inlineDisplay, display}} {
+		payload, err := ReadTranscriptPayload(ctx, conn, TranscriptPayloadRequest{SessionID: cols.ID, EntryID: entryID, Field: tc.field, ExpectedRevision: &entry.Revision, Offset: uint64(len(tc.prefix)), Limit: 65536})
+		if err != nil || payload == nil || payload.Stale || payload.Unavailable != nil || !payload.Complete || tc.prefix+payload.Content != tc.expected {
+			t.Fatalf("%s continuation did not recover original: %v", tc.field, err)
+		}
+	}
+	if err := fitAroundAnchor(&entry, 1); err == nil {
+		t.Fatal("expected an error when non-text metadata exceeds the budget")
 	}
 }
 

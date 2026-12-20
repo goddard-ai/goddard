@@ -353,8 +353,18 @@ func readTranscriptWindow(ctx context.Context, conn *sql.Conn, req TranscriptWin
 		return nil, err
 	}
 	total := 0
-	for _, e := range assembled {
-		total += e.size
+	if req.Target.Kind == "around" {
+		total = 1 // enclosing array bracket; each row contributes a separator
+	}
+	for i := range assembled {
+		if req.Target.Kind == "around" {
+			encoded, err := json.Marshal(assembled[i])
+			if err != nil {
+				return nil, err
+			}
+			assembled[i].size = len(encoded) + 1
+		}
+		total += assembled[i].size
 	}
 	front := req.Target.Kind == "latest" || req.Target.Kind == "before" || req.Target.Kind == "around"
 	for total > byteLimit && len(assembled) > 0 {
@@ -367,7 +377,7 @@ func readTranscriptWindow(ctx context.Context, conn *sql.Conn, req TranscriptWin
 			assembled = assembled[:last]
 		}
 	}
-	if req.Target.Kind == "around" && len(assembled) > 0 {
+	if req.Target.Kind == "around" {
 		found := false
 		for _, e := range assembled {
 			if e.id == *req.Target.EntryID {
@@ -380,6 +390,11 @@ func readTranscriptWindow(ctx context.Context, conn *sql.Conn, req TranscriptWin
 					assembled, err = assembleWindowEntries(ctx, conn, req.SessionID, []windowRow{row})
 					if err != nil {
 						return nil, err
+					}
+					if len(assembled) == 1 {
+						if err = fitAroundAnchor(&assembled[0], byteLimit); err != nil {
+							return nil, err
+						}
 					}
 					break
 				}
