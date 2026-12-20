@@ -9,7 +9,7 @@ import { InboxIcon as Icon } from './github-inbox-icons'
 import { githubNotificationReasons as reasons } from './github-inbox-reasons'
 import { loadInboxDetail, readInboxDetail, resolveInboxProjects, type InboxDetail } from './github-inbox-detail-data'
 import { GithubInboxDetail } from './github-inbox-detail'
-import { findInboxPullRequestOwner } from './github-inbox-owner'
+import { discoverInboxOwnedPullRequests, findInboxPullRequestOwner } from './github-inbox-owner'
 
 function subjectIcon(type: NotificationThread['subjectType']) {
   switch (type) {
@@ -102,22 +102,66 @@ export function GithubInboxPage({ close, client, projects, tasks, owner, startTa
   const request = useRef(0)
   const [detail, setDetail] = useState<{ thread: NotificationThread; result: InboxDetail | null; error: string | null } | null>(null)
   const [refreshError, setRefreshError] = useState<string | null>(null)
-  const [repoProjects, setRepoProjects] = useState<Map<string, Project[]> | null>(null)
+  const [repoState, setRepoState] = useState<{
+    client: WakuClient; projectKey: string; repos: Map<string, Project[]>
+  } | null>(null)
+  const [ownedState, setOwnedState] = useState<{
+    client: WakuClient | null; scope: string; keys: Set<string>
+  }>(() => ({ client: null, scope: '', keys: new Set() }))
   const [fixing, setFixing] = useState<string | null>(null)
   const fixingRef = useRef<number | null>(null)
   const [fixError, setFixError] = useState<string | null>(null)
   const projectKey = JSON.stringify(projects.map((project) => [project.id, project.path, project.kind]))
+  const repoProjects =
+    repoState?.client === client && repoState.projectKey === projectKey ? repoState.repos : null
+  const taskKey = JSON.stringify(
+    tasks.map((task) => [
+      task.id, task.project_id, task.workspace, task.archived_at, task.boss_managed, task.incognito,
+      task.status, task.last_reply_at, task.history_generation, task.detail_loaded,
+      task.turns[0]?.started_at, task.turns.at(-1)?.completed_at,
+    ]),
+  )
+  const currentKeys = useRef({ projectKey, taskKey })
+  currentKeys.current = { projectKey, taskKey }
   useEffect(() => {
     setDetail(null)
     setFixing(null)
     fixingRef.current = null
     return () => { request.current++ }
   }, [client, projectKey])
+  const unmatchedKeys = JSON.stringify(
+    [...new Set(snapshot.threads.flatMap((thread) =>
+      thread.subjectType === 'pullRequest' && thread.number != null &&
+      repoProjects && !repoProjects.has(thread.repo.toLowerCase())
+        ? [`${thread.repo.toLowerCase()}#${thread.number}`] : [],
+    ))].sort(),
+  )
+  const discoveryScope = JSON.stringify([projectKey, taskKey, unmatchedKeys])
+  const ownedPullRequests =
+    ownedState.client === client && ownedState.scope === discoveryScope
+      ? ownedState.keys : new Set<string>()
   useEffect(() => {
     let active = true
-    setRepoProjects(null)
+    setOwnedState({ client, scope: discoveryScope, keys: new Set() })
+    const wanted = new Set<string>(JSON.parse(unmatchedKeys))
+    if (client && wanted.size)
+      void discoverInboxOwnedPullRequests(
+        client, tasks, projects, wanted,
+        () => active && client.connected && currentKeys.current.projectKey === projectKey &&
+          currentKeys.current.taskKey === taskKey,
+        (key) => setOwnedState((current) =>
+          current.client === client && current.scope === discoveryScope
+            ? { client, scope: discoveryScope, keys: new Set([...current.keys, key]) }
+            : current,
+        ),
+      )
+    return () => { active = false }
+  }, [client, projectKey, taskKey, unmatchedKeys])
+  useEffect(() => {
+    let active = true
+    setRepoState(null)
     if (client) void resolveInboxProjects(client, projects, () => active && client.connected)
-      .then((repos) => { if (active && client.connected) setRepoProjects(repos) })
+      .then((repos) => { if (active && client.connected) setRepoState({ client, projectKey, repos }) })
     return () => { active = false }
   }, [client, projectKey])
   useEffect(() => {
@@ -132,19 +176,25 @@ export function GithubInboxPage({ close, client, projects, tasks, owner, startTa
   const unread = snapshot.threads.filter((thread) => thread.unread).length
   const fixNotification = (thread: NotificationThread) => {
     const matches = repoProjects?.get(thread.repo.toLowerCase())
-    if (!client || !matches?.length || thread.number == null || fixingRef.current !== null) return
+    const key = `${thread.repo.toLowerCase()}#${thread.number}`
+    if (
+      !client || (!matches?.length && !ownedPullRequests.has(key)) ||
+      thread.number == null || fixingRef.current !== null
+    ) return
     setFixing(thread.id)
     setFixError(null)
     const visit = ++request.current
     fixingRef.current = visit
-    const current = () => request.current === visit && client.connected
+    const current = () => request.current === visit && client.connected &&
+      currentKeys.current.projectKey === projectKey && currentKeys.current.taskKey === taskKey
     void (async () => {
-      const owned = await findInboxPullRequestOwner(client, tasks, matches, thread, current)
+      const owned = await findInboxPullRequestOwner(client, tasks, projects, thread, current)
       if (!current()) return
       if (owned) {
         fixOwnedTask(owned.task, owned.summary, owned.projectPath)
         return
       }
+      if (!matches?.length) throw new Error('The task no longer owns this pull request.')
       const item = await readInboxDetail(client, matches[matches.length - 1]!, 'pullRequest', thread.number!, current)
       if (item && current()) await fixTask(item, thread.repo, current)
     })().catch((cause) => {
@@ -369,7 +419,8 @@ export function GithubInboxPage({ close, client, projects, tasks, owner, startTa
                     <span className={styles.age}>{age(thread.updatedAt)}</span>
                     <span className={styles.actions}>
                       {thread.subjectType === 'pullRequest' && thread.number != null &&
-                        !!repoProjects?.get(thread.repo.toLowerCase())?.length && (
+                        (!!repoProjects?.get(thread.repo.toLowerCase())?.length ||
+                          ownedPullRequests.has(`${thread.repo.toLowerCase()}#${thread.number}`)) && (
                         <button type="button" className={styles.action} disabled={fixing !== null}
                           aria-label={`Fix ${thread.title}`} onClick={() => fixNotification(thread)}>
                           <Icon name="wrench" /> {fixing === thread.id ? 'Preparing…' : 'Fix'}

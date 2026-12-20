@@ -8,6 +8,47 @@ import type {
 import { pullRequestNotificationKey } from './github-notification-key'
 import { readSidebarPullRequest } from './sidebar-pull-request'
 
+function checkout(task: AgentSession, paths: Map<string, string>) {
+  if (task.archived_at != null || task.boss_managed || !paths.has(task.project_id)) return null
+  if (task.detail_loaded !== false && task.turns.length === 0) return null
+  const workspace = task.workspace
+  return workspace?.kind === 'worktree'
+    ? workspace.adoptedBy
+      ? null
+      : workspace.path
+    : workspace?.kind === 'newWorktree'
+      ? null
+      : (paths.get(task.project_id) ?? null)
+}
+
+/** Discover only requested PR keys, sharing the sidebar's serialized host cache. */
+export async function discoverInboxOwnedPullRequests(
+  client: WakuClient,
+  tasks: readonly AgentSession[],
+  projects: readonly Project[],
+  wanted: ReadonlySet<string>,
+  current: () => boolean,
+  found: (key: string) => void,
+) {
+  const paths = new Map(projects.map((project) => [project.id, project.path]))
+  const remaining = new Set(wanted)
+  for (const task of tasks) {
+    if (!current() || !remaining.size) return
+    const cwd = checkout(task, paths)
+    if (!cwd) continue
+    try {
+      const badge = await readSidebarPullRequest(client, task, cwd, current)
+      if (!current()) return
+      for (const url of badge?.urls ?? []) {
+        const key = pullRequestNotificationKey(url)
+        if (key && remaining.delete(key)) found(key)
+      }
+    } catch {
+      // One unavailable checkout must not hide ownership from other tasks.
+    }
+  }
+}
+
 /** Find the first unarchived task whose attributed PR matches the notification. */
 export async function findInboxPullRequestOwner(
   client: WakuClient,
@@ -19,20 +60,19 @@ export async function findInboxPullRequestOwner(
   if (thread.subjectType !== 'pullRequest' || thread.number == null) return null
   const expected = `${thread.repo.toLowerCase()}#${thread.number}`
   const paths = new Map(projects.map((project) => [project.id, project.path]))
+  let failed = false
   for (const task of tasks) {
     if (!current()) return null
-    if (task.archived_at != null || !paths.has(task.project_id)) continue
-    const workspace = task.workspace
-    const cwd =
-      workspace?.kind === 'worktree'
-        ? workspace.adoptedBy
-          ? null
-          : workspace.path
-        : workspace?.kind === 'newWorktree'
-          ? null
-          : paths.get(task.project_id)
+    const cwd = checkout(task, paths)
     if (!cwd) continue
-    const badge = await readSidebarPullRequest(client, task, cwd, current)
+    let badge: Awaited<ReturnType<typeof readSidebarPullRequest>>
+    try {
+      badge = await readSidebarPullRequest(client, task, cwd, current)
+    } catch {
+      if (!current()) return null
+      failed = true
+      continue
+    }
     if (!current()) return null
     if (!badge?.urls.some((url) => pullRequestNotificationKey(url) === expected)) continue
     // The shared sidebar cache can be minutes old. Recheck the actual branch
@@ -80,5 +120,6 @@ export async function findInboxPullRequestOwner(
     )
     if (summary) return { task, summary, projectPath: paths.get(task.project_id)! }
   }
+  if (failed) throw new Error('Could not check every task for this pull request.')
   return null
 }

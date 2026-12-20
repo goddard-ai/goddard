@@ -1,0 +1,1 @@
+- In the One desktop preview, GitHub inbox Fix can find a task whose worktree points to a different repository from its project.
