@@ -1,0 +1,1 @@
+- In the One desktop preview, open issue and pull request notifications for local projects to read their GitHub details in the app.

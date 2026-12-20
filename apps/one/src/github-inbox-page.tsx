@@ -1,12 +1,14 @@
-import type { NotificationThread } from '@waku/client'
+import type { NotificationThread, Project, WakuClient } from '@waku/client'
 import { NSWorkspace } from 'one/macos/AppKit'
 import { AlertDialog, Input } from 'one/ui'
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useGithubInbox } from './github-inbox'
 import styles from './github-inbox-page.style'
 import dialog from './archive-dialog.style'
 import { InboxIcon as Icon } from './github-inbox-icons'
 import { githubNotificationReasons as reasons } from './github-inbox-reasons'
+import { loadInboxDetail, type InboxDetail } from './github-inbox-detail-data'
+import { GithubInboxDetail } from './github-inbox-detail'
 
 function subjectIcon(type: NotificationThread['subjectType']) {
   switch (type) {
@@ -80,19 +82,56 @@ export function GithubInboxSidebar({ open, toggle }: { open: boolean; toggle(): 
   )
 }
 
-export function GithubInboxPage({ close }: { close(): void }) {
+export function GithubInboxPage({ close, client, projects }: {
+  close(): void
+  client: WakuClient | null
+  projects: readonly Project[]
+}) {
   const { store, snapshot } = useGithubInbox()
   const [query, setQuery] = useState('')
   const [confirmDone, setConfirmDone] = useState<NotificationThread | null>(null)
   const rows = useRef(new Map<string, HTMLButtonElement>())
+  const filter = useRef<HTMLInputElement>(null)
+  const returnFocus = useRef<string | null>(null)
+  const request = useRef(0)
+  const [detail, setDetail] = useState<{ thread: NotificationThread; result: InboxDetail | null; error: string | null } | null>(null)
+  const projectKey = JSON.stringify(projects.map((project) => [project.id, project.path, project.kind]))
+  useEffect(() => {
+    setDetail(null)
+    return () => { request.current++ }
+  }, [client, projectKey])
+  useEffect(() => {
+    if (!detail && returnFocus.current) {
+      const target = rows.current.get(returnFocus.current) ?? filter.current
+      target?.focus()
+      returnFocus.current = null
+    }
+  }, [detail])
   const groups = useMemo(() => inboxGroups(snapshot.threads, query), [snapshot.threads, query])
   const ids = groups.flatMap(([, threads]) => threads.map((thread) => thread.id))
   const unread = snapshot.threads.filter((thread) => thread.unread).length
   const open = (thread: NotificationThread) => {
     if (thread.unread) void store?.markRead(thread.id)
     const url = thread.url ?? thread.repoUrl
-    if (url) NSWorkspace.shared.open(url)
+    if (!client || thread.number == null || !['issue', 'pullRequest'].includes(thread.subjectType)) {
+      if (url) NSWorkspace.shared.open(url)
+      return
+    }
+    const current = ++request.current
+    returnFocus.current = thread.id
+    setDetail({ thread, result: null, error: null })
+    void loadInboxDetail(client, projects, thread, () => request.current === current).then((result) => {
+      if (request.current !== current) return
+      if (!result) {
+        setDetail(null)
+        if (url) NSWorkspace.shared.open(url)
+      } else setDetail({ thread, result, error: null })
+    }).catch(() => {
+      if (request.current === current)
+        setDetail({ thread, result: null, error: 'Could not load GitHub detail.' })
+    })
   }
+  if (detail) return <GithubInboxDetail {...detail} back={() => { request.current++; setDetail(null) }} />
   return (
     <section
       className={styles.page}
@@ -121,6 +160,7 @@ export function GithubInboxPage({ close }: { close(): void }) {
       <div className={styles.content}>
         <div className={styles.toolbar}>
           <Input
+            ref={filter}
             className={styles.filter}
             autoFocus
             aria-label="Filter notifications"
