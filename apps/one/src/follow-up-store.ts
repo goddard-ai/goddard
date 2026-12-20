@@ -674,6 +674,8 @@ export function createFollowUpStore(
           item.id === id && item.durable && (item.source === undefined || item.source === 'user'),
       )
       if (!message) throw new Error('The follow-up is no longer queued.')
+      const providerPrompt = await expandKnownTaskWorkItems(current, task, message.content)
+      if (client !== current || request !== generation) throw new Error('The daemon connection changed.')
       const attached = await current.request({ type: 'attachSession' }, taskId)
       if (request !== generation) throw new Error('The daemon connection changed.')
       if (
@@ -690,7 +692,7 @@ export function createFollowUpStore(
       let result
       try {
         result = await current.request(
-          { type: 'steer', prompt: expandKnownTaskWorkItems(current, task, message.content), hidden: false, queuedMessage: message },
+          { type: 'steer', prompt: providerPrompt, hidden: false, queuedMessage: message },
           taskId,
           attached.runtimeId,
         )

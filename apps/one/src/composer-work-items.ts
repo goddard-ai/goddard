@@ -1,5 +1,6 @@
 import type { AgentSession, IssueSummary, PullRequestSummary, WakuClient } from '@waku/client'
 import { fuzzyScore } from '@waku/client/fuzzy-search'
+import { proxy } from 'onyxia/valtio'
 
 export type ComposerWorkItem = {
   kind: 'issue' | 'pullRequest'
@@ -118,26 +119,20 @@ export async function searchComposerWorkItems(
 }
 
 const workspaces = new WeakMap<WakuClient, Map<string, Map<number, ComposerWorkItem>>>()
-const taskWorkspaces = new WeakMap<WakuClient, Map<string, { identity: string; cwd: string }>>()
-
-function taskIdentity(task: AgentSession) {
-  return JSON.stringify([task.project_id, task.workspace ?? null])
-}
+export const composerWorkItemRevision = proxy({ value: 0 })
 
 export function rememberComposerWorkItems(
   client: WakuClient,
-  task: AgentSession,
   cwd: string,
   items: readonly ComposerWorkItem[],
 ) {
+  if (!items.length) return
   let paths = workspaces.get(client)
   if (!paths) workspaces.set(client, (paths = new Map()))
   let known = paths.get(cwd)
   if (!known) paths.set(cwd, (known = new Map()))
   for (const item of items) known.set(item.number, item)
-  let tasks = taskWorkspaces.get(client)
-  if (!tasks) taskWorkspaces.set(client, (tasks = new Map()))
-  tasks.set(task.id, { identity: taskIdentity(task), cwd })
+  composerWorkItemRevision.value++
 }
 
 export function expandKnownComposerWorkItems(client: WakuClient, cwd: string, prompt: string) {
@@ -145,11 +140,69 @@ export function expandKnownComposerWorkItems(client: WakuClient, cwd: string, pr
   return known ? expandComposerWorkItems(prompt, known) : prompt
 }
 
-export function expandKnownTaskWorkItems(client: WakuClient, task: AgentSession, prompt: string) {
-  const binding = taskWorkspaces.get(client)?.get(task.id)
-  return binding?.identity === taskIdentity(task)
-    ? expandKnownComposerWorkItems(client, binding.cwd, prompt)
-    : prompt
+/** Resolve a task's current workspace on its own daemon; never borrow another host's cache. */
+export async function expandKnownTaskWorkItems(
+  client: WakuClient,
+  task: AgentSession,
+  prompt: string,
+) {
+  if (!prompt.includes('#') || !workspaces.get(client)?.size) return prompt
+  if (task.workspace?.kind === 'worktree')
+    return expandKnownComposerWorkItems(client, task.workspace.path, prompt)
+  if (task.workspace?.kind === 'newWorktree') return prompt
+  const state = await client.request({ type: 'loadTaskState' })
+  if (state.type !== 'taskState')
+    throw new Error('Could not check the task workspace. The follow-up remains queued.')
+  const latest = state.sessions.find((item) => item.id === task.id)
+  if (
+    !latest ||
+    latest.project_id !== task.project_id ||
+    latest.archived_at != null ||
+    JSON.stringify(latest.workspace ?? null) !== JSON.stringify(task.workspace ?? null)
+  )
+    throw new Error('The task workspace changed. The follow-up remains queued.')
+  const project = state.projects.find((item) => item.id === task.project_id)
+  if (!project) throw new Error('The task project is unavailable. The follow-up remains queued.')
+  return expandKnownComposerWorkItems(client, project.path, prompt)
+}
+
+/** A newly created worktree belongs to the same repository as its planned base. */
+export function copyComposerWorkItems(client: WakuClient, from: string, to: string) {
+  if (from === to) return
+  const source = workspaces.get(client)?.get(from)
+  if (source) rememberComposerWorkItems(client, to, [...source.values()])
+}
+
+/** Match the desktop's first-use order and never invent details for unknown numbers. */
+export function knownComposerWorkItems(
+  client: WakuClient | null,
+  cwd: string | null | undefined,
+  text: string,
+) {
+  const known = client && cwd ? workspaces.get(client)?.get(cwd) : undefined
+  if (!known || !text.includes('#')) return []
+  const items: ComposerWorkItem[] = []
+  const seen = new Set<number>()
+  let rest = text
+  for (let index = rest.indexOf('#'); index !== -1; index = rest.indexOf('#')) {
+    const previous = Array.from(rest.slice(0, index)).at(-1)
+    const digits = /^\d*/.exec(rest.slice(index + 1))![0]
+    const next = Array.from(rest.slice(index + 1 + digits.length))[0]
+    const number = Number(digits)
+    if (
+      (!previous || /\s/u.test(previous)) &&
+      digits.length &&
+      (!next || !/[\p{Alphabetic}\p{Number}]/u.test(next)) &&
+      Number.isSafeInteger(number) &&
+      !seen.has(number)
+    ) {
+      seen.add(number)
+      const item = known.get(number)
+      if (item) items.push(item)
+    }
+    rest = rest.slice(index + 1 + digits.length)
+  }
+  return items
 }
 
 export function workItemMentionTrigger(text: string, cursor: number) {

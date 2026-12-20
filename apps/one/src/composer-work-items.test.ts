@@ -3,7 +3,10 @@ import type { WakuClient } from '@waku/client'
 import { githubReferencesEnabled } from './github-reference-preference'
 import {
   expandComposerWorkItems,
+  copyComposerWorkItems,
+  knownComposerWorkItems,
   insertWorkItemMention,
+  rememberComposerWorkItems,
   searchComposerWorkItems,
   workItemMentionTrigger,
 } from './composer-work-items'
@@ -53,6 +56,26 @@ test('numeric searches use the owning daemon and direct lookup when list search 
   expect(operations.every((operation) => operation.cwd === '/remote/repo')).toBe(true)
   expect(operations.map((operation) => operation.type)).toContain('getIssue')
   expect(await searchComposerWorkItems(client, '/remote/repo', '42', () => false)).toBeNull()
+})
+
+test('transcript references are deduplicated and isolated by daemon and workspace', () => {
+  const client = {} as WakuClient
+  const anotherClient = {} as WakuClient
+  const reference = {
+    kind: 'issue' as const,
+    number: 42,
+    title: issue.title,
+    url: issue.url,
+    state: 'open' as const,
+  }
+  rememberComposerWorkItems(client, '/repo', [reference])
+  expect(knownComposerWorkItems(client, '/repo', 'Fix #42 and #42, skip #99 and x#42')).toEqual([
+    reference,
+  ])
+  expect(knownComposerWorkItems(client, '/other', 'Fix #42')).toEqual([])
+  expect(knownComposerWorkItems(anotherClient, '/repo', 'Fix #42')).toEqual([])
+  copyComposerWorkItems(client, '/repo', '/worktree')
+  expect(knownComposerWorkItems(client, '/worktree', 'Fix #42')).toEqual([reference])
 })
 
 test('only known standalone numbers expand, without changing the displayed prompt', () => {

@@ -33,6 +33,8 @@ import type { AgentSession } from '@waku/client'
 import { forkableTurns, supportsConversationHistoryEditing } from './response-fork'
 import { RewindEditor } from './rewind-editor'
 import { watchRewindableTurns, type RewindTarget } from './rewind-preflight'
+import { WorkItemReferenceChips } from './work-item-reference-chips'
+import { composerWorkItemRevision } from './composer-work-items'
 
 const CopyButton = createButton(styles.copyButton)
 
@@ -107,6 +109,7 @@ export function TranscriptView({
   revealActivityId,
   revealActivityRow,
   workspacePath,
+  referencePath,
   landingPath,
   landingCurrent,
   landingCheckout,
@@ -153,6 +156,7 @@ export function TranscriptView({
   revealActivityId?: string
   revealActivityRow?: string
   workspacePath?: string | null
+  referencePath?: string | null
   landingPath?: string | null
   landingCurrent?: () => boolean
   landingCheckout?: string
@@ -177,6 +181,7 @@ export function TranscriptView({
   onRestoreRewind: () => void
 }) {
   const [previewError, setPreviewError] = useState<string | null>(null)
+  const referenceRevision = useSnapshot(composerWorkItemRevision).value
   const progress = useSnapshot(landingProgress(client, task))
   const landingMessage = progress.message
   const rows = useMemo(() => {
@@ -605,6 +610,9 @@ export function TranscriptView({
                 content={responseCopies.get(row.message.id) ?? messageCopyText(row.message)}
               />
             )}
+          {row.message.role === 'user' && (
+            <WorkItemReferenceChips client={client} cwd={referencePath ?? workspacePath} content={content} />
+          )}
           {!rewindEdit &&
             row.message.role === 'user' &&
             row.message.turn_id &&
@@ -702,6 +710,8 @@ export function TranscriptView({
       progress,
       client,
       workspacePath,
+      referencePath,
+      referenceRevision,
       landingPath,
       landingCurrent,
       landingCheckout,

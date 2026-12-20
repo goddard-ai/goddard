@@ -391,6 +391,7 @@ export function RemoteTranscript({
             revealActivityRow={landingActivityId ? landingRowKey : undefined}
             {...rewindDisabled}
             landingPath={git?.target.cwd ?? null}
+            referencePath={git?.target.cwd ?? null}
             landingCheckout={landingCheckout ?? undefined}
             landingCurrent={() => {
               try {

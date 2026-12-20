@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import type { AgentSession, QueuedMessage, WakuClient } from '@waku/client'
 import { createFollowUpStore } from './follow-up-store'
 import { newTask } from './new-task'
-import { rememberComposerWorkItems } from './composer-work-items'
+import { expandKnownTaskWorkItems, rememberComposerWorkItems } from './composer-work-items'
 import { sendPrompt } from './send-prompt'
 
 const item = {
@@ -29,7 +29,7 @@ test('direct and queued delivery expand provider text while retaining the origin
       throw new Error(`Unexpected ${command.type}`)
     },
   } as unknown as WakuClient
-  rememberComposerWorkItems(client, task, '/repo', [item])
+  rememberComposerWorkItems(client, '/repo', [item])
   await sendPrompt(client, task, 'Fix #42', async () => {})
   expect(calls.find((call) => call.type === 'promptWithConfiguration')).toMatchObject({
     prompt: expanded,
@@ -59,7 +59,7 @@ test('direct and queued delivery expand provider text while retaining the origin
   })
 })
 
-test('steers keep the durable queue text and expand only for the matching task workspace', async () => {
+test('steers use references learned by another task in the same workspace and keep durable text', async () => {
   const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
   const values = new Map<string, string>()
   Object.defineProperty(globalThis, 'localStorage', {
@@ -85,6 +85,12 @@ test('steers keep the durable queue text and expand only for the matching task w
         }
         if (command.type === 'hydrateSession')
           return { type: 'session', session: { ...task, queued_messages: saved ? [saved] : [] } }
+        if (command.type === 'loadTaskState')
+          return {
+            type: 'taskState',
+            projects: [{ id: 'project', path: '/repo' }],
+            sessions: [task],
+          }
         if (command.type === 'attachSession')
           return { type: 'sessionRuntime', runtimeId: 'runtime', supportsSteer: true }
         if (command.type === 'steer') {
@@ -94,7 +100,7 @@ test('steers keep the durable queue text and expand only for the matching task w
         throw new Error(`Unexpected ${command.type}`)
       },
     } as unknown as WakuClient
-    rememberComposerWorkItems(client, task, '/repo', [item])
+    rememberComposerWorkItems(client, '/repo', [item])
     const store = createFollowUpStore(
       () => {},
       async () => {},
@@ -109,4 +115,19 @@ test('steers keep the durable queue text and expand only for the matching task w
     if (originalStorage) Object.defineProperty(globalThis, 'localStorage', originalStorage)
     else Reflect.deleteProperty(globalThis, 'localStorage')
   }
+})
+
+test('a task moved during workspace resolution cannot use stale references', async () => {
+  const task = newTask('project')
+  const client = {
+    request: async () => ({
+      type: 'taskState',
+      projects: [{ id: 'project', path: '/repo' }],
+      sessions: [{ ...task, workspace: { kind: 'worktree', path: '/other' } }],
+    }),
+  } as unknown as WakuClient
+  rememberComposerWorkItems(client, '/repo', [item])
+  await expect(expandKnownTaskWorkItems(client, task, 'Fix #42')).rejects.toThrow(
+    'workspace changed',
+  )
 })
