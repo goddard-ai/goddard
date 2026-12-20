@@ -3,6 +3,7 @@ import { registerRecoveryStop } from './recovery-stop'
 import { resumeLostTask } from './resume-lost-task'
 import type { RecoveryDispatchJournal } from './recovery-dispatch-journal'
 import { registerMissingRuntime } from './missing-runtime'
+import { watchBackgroundRuntimes } from './background-runtime-watch'
 
 type Catalog = Extract<ResponsePayload, { type: 'taskState' }>
 type Wait = (ms: number) => Promise<void>
@@ -13,7 +14,7 @@ const busy = (task: AgentSession) =>
 type Recovery = { connection: number; stopped: boolean; turnId?: string }
 
 /** Recover ordinary tasks independently for each daemon owner. */
-export function createLostRuntimeRecovery(delay: Wait = wait) {
+export function createLostRuntimeRecovery(delay: Wait = wait, watchIntervalMs = 15_000) {
   const attempts = new Map<string, number>()
   const stoppedTurns = new Map<string, string>()
   const running = new Map<string, Recovery>()
@@ -22,6 +23,7 @@ export function createLostRuntimeRecovery(delay: Wait = wait) {
   let observation = 0
   let binding: { client: WakuClient; unbind: () => void } | undefined
   let capability: { client: WakuClient; result: Promise<boolean> } | undefined
+  let watcher: ReturnType<typeof watchBackgroundRuntimes> | undefined
   let latest: {
     client: WakuClient
     catalog: Catalog
@@ -33,6 +35,8 @@ export function createLostRuntimeRecovery(delay: Wait = wait) {
 
   function disconnect() {
     connection++
+    watcher?.stop()
+    watcher = undefined
     binding?.unbind()
     binding = undefined
     capability = undefined
@@ -42,6 +46,33 @@ export function createLostRuntimeRecovery(delay: Wait = wait) {
   function bind(client: WakuClient) {
     if (binding?.client === client) return
     binding?.unbind()
+    watcher?.stop()
+    const epoch = connection
+    watcher = watchBackgroundRuntimes({
+      intervalMs: watchIntervalMs,
+      targets: () => {
+        const state = latest
+        if (connection !== epoch || !state || state.client !== client ||
+            !client.connected || !state.current()) return []
+        return state.catalog.sessions.filter((task) =>
+          !task.incognito && !task.boss_managed && !task.side_chat_of &&
+          task.archived_at == null && busy(task) && running.get(task.id)?.connection !== epoch,
+        ).map((task) => task.id)
+      },
+      probe: async (id) => {
+        const result = await client.request({ type: 'attachSession' }, id, undefined, {
+          timeoutMs: 5000,
+        })
+        if (result.type !== 'sessionRuntime') throw new Error('Invalid task attachment.')
+        return Boolean(result.runtimeId)
+      },
+      missing: (id) => {
+        const state = latest
+        if (state?.client === client && state.current())
+          observe(client, state.catalog, false, state.current, state.changed,
+            state.unconfirmed, state.journal, id)
+      },
+    })
     const unbindStop = registerRecoveryStop(client, (id) => {
       const work = running.get(id)
       if (!work || work.connection !== connection) return false

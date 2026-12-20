@@ -1,0 +1,1 @@
+- Detect lost runtimes for background tasks while the daemon remains connected.

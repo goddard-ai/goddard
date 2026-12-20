@@ -9,7 +9,7 @@ import { reportMissingRuntime } from './missing-runtime'
 
 type Catalog = Extract<ResponsePayload, { type: 'taskState' }>
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
-function setup() {
+function setup(watchIntervalMs = 15_000) {
   const running = {
     ...newTask('project'),
     id: 'task',
@@ -108,7 +108,7 @@ function setup() {
       }
     },
   } as unknown as WakuClient
-  const recovery = createLostRuntimeRecovery(async () => {})
+  const recovery = createLostRuntimeRecovery(async () => {}, watchIntervalMs)
   let changes = 0
   let journal: RecoveryDispatchJournal | null | undefined
   const warnings: string[] = []
@@ -140,6 +140,47 @@ function setup() {
     rejectPrompt: () => rejectPrompt(new Error('disconnected')),
   }
 }
+
+test('a busy background task losing its runtime enters guarded recovery without reconnect', async () => {
+  const f = setup(5)
+  f.state.runtimeAt = 1
+  f.observe(true)
+  try {
+    await tick()
+    expect(f.calls.some((call) => call.command.type === 'settleLostTurn')).toBe(false)
+    f.state.runtimeAt = 0
+    const deadline = Date.now() + 500
+    while (!f.calls.some((call) => call.command.type === 'resumeLostTurnPrompt') && Date.now() < deadline)
+      await new Promise((resolve) => setTimeout(resolve, 5))
+    expect(f.calls.filter((call) => call.command.type === 'settleLostTurn')).toHaveLength(1)
+    expect(f.calls.filter((call) => call.command.type === 'resumeLostTurnPrompt')).toHaveLength(1)
+  } finally {
+    f.recovery.disconnect()
+  }
+})
+
+test('background checks never resume a task whose provider exit already failed the turn', async () => {
+  const f = setup(5)
+  f.state.runtimeAt = 1
+  f.observe(true)
+  try {
+    await tick()
+    f.state.runtimeAt = 0
+    f.state.session = {
+      ...f.running,
+      status: 'failed',
+      turns: [{ ...f.running.turns[0]!, status: 'interrupted', interruption: 'provider' }],
+    }
+    const deadline = Date.now() + 500
+    while (!f.calls.some((call) => call.command.type === 'hydrateSession') && Date.now() < deadline)
+      await new Promise((resolve) => setTimeout(resolve, 5))
+    expect(f.calls.some((call) => call.command.type === 'hydrateSession')).toBe(true)
+    expect(f.calls.some((call) => call.command.type === 'settleLostTurn')).toBe(false)
+    expect(f.calls.some((call) => call.command.type === 'resumeLostTurnPrompt')).toBe(false)
+  } finally {
+    f.recovery.disconnect()
+  }
+})
 
 test('a confirmed ordinary task resumes only after four missing runtime observations', async () => {
   const f = setup()
