@@ -474,7 +474,7 @@ export function createFollowUpStore(
       id: crypto.randomUUID(),
       content:
         `${annotations?.providerPrefix ?? ''}${annotations?.providerBody ?? [text.trim(), attachments.map(attachmentPromptToken).join(' ')].filter(Boolean).join(' ')}`.trimEnd(),
-      display_content: annotations?.bubble ?? (attachments.length ? text.trim() : null),
+      display_content: annotations?.bubble ?? text.trim(),
       attachments,
       configuration: promptConfigurationForSession(task),
       source: 'user',
@@ -674,7 +674,13 @@ export function createFollowUpStore(
           item.id === id && item.durable && (item.source === undefined || item.source === 'user'),
       )
       if (!message) throw new Error('The follow-up is no longer queued.')
-      const providerPrompt = await expandKnownTaskWorkItems(current, task, message.content)
+      // Older queue entries may not have a separate display representation.
+      // The daemon cannot amend a durable entry, so keep their original prompt
+      // until delivery rather than exposing an expanded reference in the chat.
+      const providerPrompt =
+        message.display_content == null
+          ? message.content
+          : await expandKnownTaskWorkItems(current, task, message.content)
       if (client !== current || request !== generation) throw new Error('The daemon connection changed.')
       const attached = await current.request({ type: 'attachSession' }, taskId)
       if (request !== generation) throw new Error('The daemon connection changed.')
@@ -691,8 +697,18 @@ export function createFollowUpStore(
         throw new Error('Could not save steer delivery state. The follow-up remains queued.')
       let result
       try {
+        // The daemon validates the steer payload against the submitted prompt,
+        // then resolves the durable queue entry by ID for its original text.
+        const submittedMessage =
+          providerPrompt === message.content
+            ? message
+            : {
+                ...message,
+                content: providerPrompt,
+                display_content: message.display_content ?? message.content,
+              }
         result = await current.request(
-          { type: 'steer', prompt: providerPrompt, hidden: false, queuedMessage: message },
+          { type: 'steer', prompt: providerPrompt, hidden: false, queuedMessage: submittedMessage },
           taskId,
           attached.runtimeId,
         )

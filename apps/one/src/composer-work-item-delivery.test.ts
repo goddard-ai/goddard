@@ -94,6 +94,10 @@ test('steers use references learned by another task in the same workspace and ke
         if (command.type === 'attachSession')
           return { type: 'sessionRuntime', runtimeId: 'runtime', supportsSteer: true }
         if (command.type === 'steer') {
+          if (command.queuedMessage.content !== command.prompt)
+            throw new Error('a steer must carry a visible user submission')
+          if (!saved?.durable || command.queuedMessage.id !== saved.id)
+            throw new Error('the saved follow-up no longer exists')
           sent = command
           return { type: 'ack' }
         }
@@ -109,7 +113,18 @@ test('steers use references learned by another task in the same workspace and ke
     )
     store.setClient(client)
     await store.enqueueSteer(task, 'Fix #42')
-    expect(sent).toMatchObject({ prompt: expanded, queuedMessage: { content: 'Fix #42' } })
+    expect(saved).toMatchObject({ content: 'Fix #42', display_content: 'Fix #42', durable: true })
+    expect(sent).toMatchObject({
+      prompt: expanded,
+      queuedMessage: { id: saved?.id, content: expanded, display_content: 'Fix #42' },
+    })
+    saved = { ...saved!, id: 'legacy', display_content: null }
+    sent = undefined
+    await store.steer(task.id, 'legacy')
+    expect(sent).toMatchObject({
+      prompt: 'Fix #42',
+      queuedMessage: { id: 'legacy', content: 'Fix #42', display_content: null },
+    })
     store.setClient(null)
   } finally {
     if (originalStorage) Object.defineProperty(globalThis, 'localStorage', originalStorage)
