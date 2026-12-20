@@ -23,16 +23,15 @@ function session(): AgentSession {
 
 test('legacy search follows transcript order, including tool output across chunks', async () => {
   const result = await findLegacyTranscript(session(), 'FiNd', () => true)
-  expect(result).toEqual({
-    matches: [
-      { entryId: 'first' },
-      { entryId: 'first' },
-      { entryId: 'tool' },
-      { entryId: 'tool' },
-      { entryId: 'last' },
-    ],
-    complete: true,
-  })
+  expect(result?.matches.map(({ entryId }) => entryId)).toEqual([
+    'first',
+    'first',
+    'tool',
+    'tool',
+    'last',
+  ])
+  expect(result?.matches.map(({ offset }) => offset)).toEqual([0, 5, 65534, 65543, 0])
+  expect(result?.complete).toBe(true)
 })
 
 test('legacy search cancels and reports capped results accurately', async () => {
@@ -45,4 +44,11 @@ test('legacy search cancels and reports capped results accurately', async () => 
   const result = await findLegacyTranscript(long, 'find', () => active)
   expect(result?.matches).toHaveLength(500)
   expect(result?.complete).toBe(false)
+})
+
+test('legacy byte offsets remain correct when a chunk boundary splits an emoji', async () => {
+  const current = session()
+  current.messages[0]!.content = `${'x'.repeat(65535)}🌱find`
+  const result = await findLegacyTranscript(current, 'find', () => true)
+  expect(result?.matches.find((match) => match.entryId === 'first')?.offset).toBe(65539)
 })

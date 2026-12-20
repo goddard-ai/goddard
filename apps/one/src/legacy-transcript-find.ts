@@ -1,5 +1,7 @@
 import type { AgentSession } from '@waku/client'
 import { transcriptRows } from './transcript-rows'
+import type { FindMatch } from './live-transcript-find'
+import { utf8Length } from './utf8'
 
 const CHUNK_SIZE = 64 * 1024
 const MAX_MATCHES = 500
@@ -14,33 +16,60 @@ export async function findLegacyTranscript(
   session: AgentSession,
   query: string,
   active: () => boolean,
-): Promise<{ matches: { entryId: string }[]; complete: boolean } | null> {
+): Promise<{ matches: FindMatch[]; complete: boolean } | null> {
   const needle = foldAscii(query)
   if (!needle) return { matches: [], complete: true }
-  const matches: { entryId: string }[] = []
+  const queryBytes = utf8Length(query)
+  const matches: FindMatch[] = []
   const rows = transcriptRows({ kind: 'legacy', session })
   let work = 0
+  let seq = 0
   for (const row of rows) {
     const fields =
       row.kind === 'message'
-        ? [{ entryId: row.message.id, text: row.message.content }]
+        ? [{ entryId: row.message.id, text: row.message.content, field: 'content' as const }]
         : row.kind === 'activity-group'
-          ? row.items.map(({ activity }) => ({ entryId: activity.id, text: activity.output ?? '' }))
+          ? row.items.map(({ activity }) => ({
+              entryId: activity.id,
+              text: activity.output ?? '',
+              field: 'output' as const,
+            }))
           : []
-    for (const { entryId, text } of fields) {
+    for (const { entryId, text, field } of fields) {
+      const entrySeq = seq++
       let next = 0
-      for (let start = 0; start < text.length; start += CHUNK_SIZE) {
-        const end = Math.min(text.length, start + CHUNK_SIZE)
+      let baseBytes = 0
+      for (let start = 0; start < text.length;) {
+        let end = Math.min(text.length, start + CHUNK_SIZE)
+        if (
+          end < text.length &&
+          /[\uD800-\uDBFF]/.test(text[end - 1]!) &&
+          /[\uDC00-\uDFFF]/.test(text[end]!)
+        )
+          end--
         const folded = foldAscii(text.slice(start, Math.min(text.length, end + needle.length - 1)))
         let offset = Math.max(0, next - start)
+        let measuredChars = 0
+        let measuredBytes = 0
         while (offset < folded.length) {
           const found = folded.indexOf(needle, offset)
           if (found < 0 || start + found >= end) break
           if (matches.length === MAX_MATCHES) return { matches, complete: false }
-          matches.push({ entryId })
+          measuredBytes += utf8Length(text.slice(start + measuredChars, start + found))
+          matches.push({
+            entryId,
+            field,
+            seq: entrySeq,
+            offset: baseBytes + measuredBytes,
+            len: queryBytes,
+          })
+          measuredBytes += queryBytes
+          measuredChars = found + needle.length
           next = start + found + needle.length
           offset = next - start
         }
+        baseBytes += utf8Length(text.slice(start, end))
+        start = end
         if (++work % 8 === 0) {
           await new Promise<void>((resolve) => setTimeout(resolve, 0))
           if (!active()) return null

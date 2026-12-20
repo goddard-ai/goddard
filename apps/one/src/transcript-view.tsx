@@ -108,6 +108,7 @@ export function TranscriptView({
   onRemovePreview,
   revealActivityId,
   revealActivityRow,
+  liveFindLanding,
   workspacePath,
   referencePath,
   landingPath,
@@ -155,6 +156,7 @@ export function TranscriptView({
   onRemovePreview?: (id: string) => Promise<void>
   revealActivityId?: string
   revealActivityRow?: string
+  liveFindLanding?: { key: string; rowKey: string; activityId?: string } | null
   workspacePath?: string | null
   referencePath?: string | null
   landingPath?: string | null
@@ -358,6 +360,43 @@ export function TranscriptView({
           : [],
       ),
   )
+  const lastLiveFindLanding = useRef<string | null>(null)
+  const liveFindTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const liveFindRows = useRef(rows)
+  liveFindRows.current = rows
+  useEffect(() => () => {
+    if (liveFindTimer.current !== undefined) clearTimeout(liveFindTimer.current)
+  }, [])
+  useEffect(() => {
+    if (!live || !liveFindLanding) {
+      lastLiveFindLanding.current = null
+      if (liveFindTimer.current !== undefined) clearTimeout(liveFindTimer.current)
+      liveFindTimer.current = undefined
+      return
+    }
+    if (lastLiveFindLanding.current === liveFindLanding.key) return
+    const findRow = (items: TranscriptRow[]) => items.findIndex((row) =>
+      liveFindLanding.activityId
+        ? row.kind === 'activity-group' &&
+          row.items.some(({ activity }) => activity.id === liveFindLanding.activityId)
+        : row.key === liveFindLanding.rowKey,
+    )
+    const index = findRow(rows)
+    if (index < 0 || !list.current) return
+    lastLiveFindLanding.current = liveFindLanding.key
+    if (liveFindLanding.activityId) {
+      const activityId = liveFindLanding.activityId
+      setExpanded((previous) => new Set([...previous, rows[index]!.key, `item-${activityId}`]))
+    }
+    setFollowTail(false)
+    if (liveFindTimer.current !== undefined) clearTimeout(liveFindTimer.current)
+    liveFindTimer.current = setTimeout(() => {
+      liveFindTimer.current = undefined
+      if (lastLiveFindLanding.current !== liveFindLanding.key) return
+      const next = findRow(liveFindRows.current)
+      if (next >= 0) list.current?.scrollToIndex({ index: next, animated: false, viewOffset: 0 })
+    }, 0)
+  }, [live, liveFindLanding, rows])
   const attemptedActivityPayloads = useRef(new Set<string>())
   useEffect(() => {
     if (disablePaging || refreshing || loadingPayload !== null) return

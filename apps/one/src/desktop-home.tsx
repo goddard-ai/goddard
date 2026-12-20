@@ -474,6 +474,10 @@ function DesktopWorkspace() {
     key: string
   } | null>(null)
   const activeLanding = searchLanding?.taskId === selectedTaskId ? searchLanding : null
+  const [liveFindLanding, setLiveFindLanding] = useState<{
+    taskId: string; key: string; rowKey: string; activityId?: string
+  } | null>(null)
+  useEffect(() => setLiveFindLanding(null), [selectedTaskId, connectedClient])
   const [notificationTarget, setNotificationTarget] = useState<{
     taskId: string
     identifier: string
@@ -562,6 +566,9 @@ function DesktopWorkspace() {
   const commandPaletteOpen = Boolean(paletteMode)
   const syncPreviousFocus = useRef<HTMLElement | null>(null)
   const [transcriptFindOpen, setTranscriptFindOpen] = useState(false)
+  useEffect(() => {
+    if (!transcriptFindOpen) setLiveFindLanding(null)
+  }, [transcriptFindOpen])
   const [composerFocus, setComposerFocus] = useState<{ taskId: string; sequence: number } | null>(
     null,
   )
@@ -4361,13 +4368,20 @@ function DesktopWorkspace() {
             taskId={selectedTask.id}
             liveChange={activeLive}
             onClose={() => setTranscriptFindOpen(false)}
-            onFind={(match) =>
+            onFind={(match) => {
+              if (match.live) {
+                if (activeLive?.session.id !== selectedTask.id) return
+                setSearchLanding(null)
+                setLiveFindLanding({ taskId: selectedTask.id, key: crypto.randomUUID(), ...match.live })
+                return
+              }
+              setLiveFindLanding(null)
               setSearchLanding({
                 taskId: selectedTask.id,
                 messageId: match.entryId,
                 key: crypto.randomUUID(),
               })
-            }
+            }}
           />
         )}
         {selectedTask &&
@@ -4478,6 +4492,7 @@ function DesktopWorkspace() {
                 : (transcript.data as SavedTranscript)
             }
             live={visibleLive ?? undefined}
+            liveFindLanding={liveFindLanding?.taskId === selectedTask.id ? liveFindLanding : null}
             revealActivityId={landingActivityId}
             revealActivityRow={landingActivityId ? landingRowKey : undefined}
             steerPreviews={steerPreviews}

@@ -105,6 +105,13 @@ export function RemoteTranscript({
   const search = useMemo(() => createTranscriptStore(), [hostId, sessionId, client])
   const result = useSnapshot(search)
   const [visit, setVisit] = useState(0)
+  const [liveFindLanding, setLiveFindLanding] = useState<{
+    taskId: string; key: string; rowKey: string; activityId?: string
+  } | null>(null)
+  useEffect(() => setLiveFindLanding(null), [hostId, sessionId, client])
+  useEffect(() => {
+    if (!findOpen) setLiveFindLanding(null)
+  }, [findOpen])
   const searching = !!result.targetMessage
   const store = searching ? search : selection.transcript
   const transcript = useSnapshot(store)
@@ -358,7 +365,14 @@ export function RemoteTranscript({
             taskId={sessionId}
             liveChange={activeLive}
             onClose={closeFind}
-            onFind={({ entryId }) => {
+            onFind={({ entryId, live: liveMatch }) => {
+              if (liveMatch) {
+                if (activeLive?.session.id !== sessionId) return
+                search.clear()
+                setLiveFindLanding({ taskId: sessionId, key: crypto.randomUUID(), ...liveMatch })
+                return
+              }
+              setLiveFindLanding(null)
               setVisit((n) => n + 1)
               void search.open(client, sessionId, entryId)
             }}
@@ -403,6 +417,7 @@ export function RemoteTranscript({
             task={task as AgentSession}
             data={data}
             live={live ?? undefined}
+            liveFindLanding={liveFindLanding?.taskId === sessionId ? liveFindLanding : null}
             forking={!!forkState.pending[forkKey] || !forkRecovery.ready || !!forkRecovery.pending}
             forkNotice={forkRecoveryMessage ?? forkState.notices[forkKey]}
             forkRecoveryPending={!!forkRecovery.pending}

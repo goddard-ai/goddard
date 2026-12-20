@@ -1,8 +1,15 @@
-import type { TranscriptFindCursor, TranscriptFindMatch, WakuClient } from '@waku/client'
+import type { TranscriptFindCursor, WakuClient } from '@waku/client'
 import { Input } from 'one/ui'
 import { useEffect, useRef, useState } from 'react'
 import { findLegacyTranscript } from './legacy-transcript-find'
 import { createTranscriptFindRefresh, retainedTranscriptMatch } from './transcript-find-refresh'
+import type { LiveTranscript } from './live-transcript'
+import {
+  findLiveTranscript,
+  mergeLiveTranscriptMatches,
+  type FindMatch,
+  type LiveFindSnapshot,
+} from './live-transcript-find'
 import styles from './transcript-find.style'
 
 /** Search the daemon's retained transcript without loading its full history. */
@@ -15,24 +22,51 @@ export function TranscriptFind({
 }: {
   client: WakuClient
   taskId: string
-  liveChange?: unknown
-  onFind: (match: Pick<TranscriptFindMatch, 'entryId'>) => void
+  liveChange?: LiveTranscript | null
+  onFind: (match: FindMatch) => void
   onClose: () => void
 }) {
   const [query, setQuery] = useState('')
-  const [matches, setMatches] = useState<Pick<TranscriptFindMatch, 'entryId'>[]>([])
+  const [matches, setMatches] = useState<FindMatch[]>([])
   const [selected, setSelected] = useState(0)
   const [loading, setLoading] = useState(false)
   const [complete, setComplete] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const find = useRef(onFind)
   find.current = onFind
-  const currentMatches = useRef<Pick<TranscriptFindMatch, 'entryId'>[]>([])
+  const currentMatches = useRef<FindMatch[]>([])
   const currentSelected = useRef(0)
   const refresh = useRef<ReturnType<typeof createTranscriptFindRefresh> | null>(null)
+  const liveRefresh = useRef<ReturnType<typeof createTranscriptFindRefresh> | null>(null)
+  const liveLatest = useRef(liveChange)
+  liveLatest.current = liveChange
+  const savedMatches = useRef<FindMatch[]>([])
+  const savedComplete = useRef(false)
+  const liveMatches = useRef<LiveFindSnapshot | null>(null)
+  const firstReveal = useRef(true)
+  function publish() {
+    const all = mergeLiveTranscriptMatches(savedMatches.current, liveMatches.current)
+    const merged = all.slice(0, 500)
+    const index = retainedTranscriptMatch(currentMatches.current, currentSelected.current, merged)
+    currentMatches.current = merged
+    currentSelected.current = index
+    setMatches(merged)
+    setSelected(index)
+    setComplete(
+      savedComplete.current && (liveMatches.current?.complete ?? true) && all.length <= 500,
+    )
+    if (firstReveal.current && merged.length) {
+      firstReveal.current = false
+      find.current(merged[0]!)
+    }
+  }
   useEffect(() => {
     let active = true
     let initial = true
+    savedMatches.current = []
+    savedComplete.current = false
+    liveMatches.current = null
+    firstReveal.current = true
     currentMatches.current = []
     currentSelected.current = 0
     setMatches([])
@@ -46,8 +80,9 @@ export function TranscriptFind({
     setLoading(true)
     const coordinator = createTranscriptFindRefresh(async () => {
       const firstScan = initial
-      let found: Pick<TranscriptFindMatch, 'entryId'>[] = []
+      let found: FindMatch[] = []
       let scanComplete = false
+      let capped = false
       try {
         setError(null)
         if (!client.transcriptWindowsAvailable) {
@@ -80,15 +115,14 @@ export function TranscriptFind({
             if (revision != null && result.revision !== revision)
               throw new Error('The transcript changed. Search again.')
             revision = result.revision
-            const first = found.length === 0
+            capped ||= found.length + result.matches.length > 500
             found = [...found, ...result.matches].slice(0, 500)
             if (firstScan) {
-              currentMatches.current = found
-              setMatches(found)
-              if (first && found.length) find.current(found[0]!)
+              savedMatches.current = found
+              publish()
             }
             if (result.complete || found.length >= 500 || !result.cursor) {
-              scanComplete = result.complete && result.indexComplete
+              scanComplete = result.complete && result.indexComplete && !capped
               break
             }
             const nextCursor = JSON.stringify(result.cursor)
@@ -99,17 +133,9 @@ export function TranscriptFind({
           }
         }
         if (!active) return
-        const index = retainedTranscriptMatch(
-          currentMatches.current,
-          currentSelected.current,
-          found,
-        )
-        if (firstScan && !client.transcriptWindowsAvailable && found.length) find.current(found[0]!)
-        currentMatches.current = found
-        currentSelected.current = index
-        setMatches(found)
-        setSelected(index)
-        setComplete(scanComplete)
+        savedMatches.current = found
+        savedComplete.current = scanComplete
+        publish()
         initial = false
       } catch (cause) {
         if (active) {
@@ -129,7 +155,35 @@ export function TranscriptFind({
     }
   }, [client, taskId, query])
   useEffect(() => {
+    let active = true
+    if (!query) return
+    const coordinator = createTranscriptFindRefresh(async () => {
+      const snapshot = liveLatest.current
+      if (!snapshot || snapshot.session.id !== taskId) {
+        liveMatches.current = null
+        if (active) publish()
+        return
+      }
+      const result = await findLiveTranscript(
+        snapshot,
+        query,
+        () => active && liveLatest.current === snapshot,
+      )
+      if (!active || !result || liveLatest.current !== snapshot) return
+      liveMatches.current = result
+      publish()
+    }, 250)
+    liveRefresh.current = coordinator
+    coordinator.schedule(90)
+    return () => {
+      active = false
+      coordinator.stop()
+      if (liveRefresh.current === coordinator) liveRefresh.current = null
+    }
+  }, [client, taskId, query])
+  useEffect(() => {
     refresh.current?.schedule()
+    liveRefresh.current?.schedule(250)
   }, [liveChange])
   function move(delta: number) {
     if (!matches.length) return
