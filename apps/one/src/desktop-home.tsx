@@ -105,7 +105,9 @@ import { createTaskNotifications } from './task-notifications.macos'
 import { GithubInboxProvider } from './github-inbox'
 import { createMacGithubInboxDelivery } from './github-inbox-alerts.macos'
 import { GithubInboxPage, GithubInboxSidebar } from './github-inbox-page'
-import { githubTaskPrompt, seedGithubTaskDraft } from './github-task-draft'
+import { githubTaskPrompt, seedGithubFixDraft, seedGithubTaskDraft } from './github-task-draft'
+import { githubFixPrompt } from './github-fix-prompt'
+import { fetchGithubFixBranch } from './github-fix-fetch'
 import {
   applySidebarPins,
   emptySelection,
@@ -1983,19 +1985,29 @@ function DesktopWorkspace() {
     error: 'Connection failed',
   }[phase]
 
-  function startDraft(projectId: string, focus = false, prompt?: string) {
-    const existing = Object.values(draftTasks).find((draft) => draft.project_id === projectId)
+  function startDraft(projectId: string, focus = false, prompt?: string, fixBranch?: string | null) {
+    const existing = Object.values(localCatalog.current.draftTasks).find(
+      (draft) => draft.project_id === projectId,
+    )
+    if (fixBranch !== undefined && existing && preparedDrafts.current.has(existing.id))
+      throw new Error('The project draft has already started.')
     const preferences = existing
       ? null
       : readComposerPreferences(browserComposerPreferenceStorage(), daemonIdentity)
-    const draft = existing ?? {
+    const draftBase = existing ?? {
       ...newTask(projectId, preferences!.lastProvider),
       model: preferences!.lastModel,
       reasoning_effort: preferences!.lastReasoningEffort,
       service_tier: preferences!.lastServiceTier,
       context_window: preferences!.lastContextWindow,
     }
-    if (prompt) seedGithubTaskDraft(drafts$, draft, prompt)
+    const draft = fixBranch
+      ? { ...draftBase, workspace: { kind: 'newWorktree' as const, baseBranch: fixBranch } }
+      : draftBase
+    if (prompt) {
+      if (fixBranch !== undefined) seedGithubFixDraft(drafts$, draft, prompt)
+      else seedGithubTaskDraft(drafts$, draft, prompt)
+    }
     if (sidebarGrouping === 'project')
       setGroupCollapsed(
         projectlessProjects.some((project) => project.id === projectId)
@@ -2005,6 +2017,19 @@ function DesktopWorkspace() {
       )
     navigationVersion.current++
     if (existing) {
+      if (fixBranch)
+        setDraftTasks((current) => {
+          const latest = current[existing.id]
+          return latest && !preparedDrafts.current.has(existing.id)
+            ? {
+                ...current,
+                [existing.id]: {
+                  ...latest,
+                  workspace: { kind: 'newWorktree', baseBranch: fixBranch },
+                },
+              }
+            : current
+        })
       setSelectedTaskId(existing.id)
       if (focus)
         setComposerFocus((current) => ({
@@ -3857,6 +3882,28 @@ function DesktopWorkspace() {
             if (!connectedClient?.connected || !project || project.path !== item.cwd)
               throw new Error('The project or daemon connection changed.')
             startDraft(project.id, true, githubTaskPrompt(item, fixChecks))
+          }}
+          fixTask={async (item, repo, current) => {
+            const client = connectedClient
+            const projectCurrent = () => {
+              const project = localCatalog.current.taskState?.projects.find(
+                (candidate) => candidate.id === item.projectId,
+              )
+              return current() && !!client?.connected &&
+                connectedClientRef.current === client && project?.path === item.cwd
+            }
+            if (!client || !projectCurrent())
+              throw new Error('The project or daemon connection changed.')
+            if (!['ready', 'disabled'].includes(drafts$.status))
+              throw new Error('The project draft is still loading.')
+            if (item.kind !== 'pullRequest') throw new Error('This is not a pull request.')
+            const prompt = githubFixPrompt(item.detail)
+            const fetched = await fetchGithubFixBranch(client, item, repo, projectCurrent)
+            if (!projectCurrent()) return
+            const note = fetched.error
+              ? `\n\nNote: ${fetched.error}; checking out the pull request branch was left to you (\`gh pr checkout ${item.detail.summary.number}\`).`
+              : ''
+            startDraft(item.projectId, true, prompt + note, fetched.branch)
           }}
         />
       )}

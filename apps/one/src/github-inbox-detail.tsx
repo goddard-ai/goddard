@@ -2,7 +2,7 @@ import type { NotificationThread, WakuClient } from '@waku/client'
 import { NSWorkspace } from 'one/macos/AppKit'
 import { Markdown } from 'one/markdown'
 import { TextArea } from 'one/ui'
-import { useMemo, useState, useSyncExternalStore } from 'react'
+import { useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { InboxIcon as Icon } from './github-inbox-icons'
 import type { InboxDetail } from './github-inbox-detail-data'
 import styles from './github-inbox-detail.style'
@@ -23,6 +23,7 @@ export function GithubInboxDetail({
   refresh,
   refreshError,
   startTask,
+  fixTask,
 }: {
   thread: NotificationThread
   result: InboxDetail | null
@@ -34,8 +35,11 @@ export function GithubInboxDetail({
   refresh(item: InboxDetail): void
   refreshError: string | null
   startTask(item: InboxDetail, fixChecks: boolean): void
+  fixTask(item: InboxDetail): Promise<void>
 }) {
   const [actionError, setActionError] = useState<string | null>(null)
+  const [fixing, setFixing] = useState(false)
+  const fixingRef = useRef(false)
   const comment = useMemo(
     () => (owner && result ? githubCommentStore(owner, result) : null),
     [owner, result?.projectId, result?.cwd, result?.kind, result?.detail.summary.number],
@@ -83,6 +87,32 @@ export function GithubInboxDetail({
               }}
             >
               <Icon name="plus" /> Start task
+            </button>
+          )}
+          {result?.kind === 'pullRequest' && result.detail.summary.state === 'open' && (
+            <button
+              type="button"
+              className={styles.action}
+              disabled={fixing}
+              onClick={() => {
+                if (fixingRef.current) return
+                fixingRef.current = true
+                setFixing(true)
+                setActionError(null)
+                void fixTask(result)
+                  .catch((cause) => {
+                    if (current())
+                      setActionError(
+                        cause instanceof Error ? cause.message : 'Could not prepare the task.',
+                      )
+                  })
+                  .finally(() => {
+                    fixingRef.current = false
+                    setFixing(false)
+                  })
+              }}
+            >
+              <Icon name="wrench" /> {fixing ? 'Preparing…' : 'Fix'}
             </button>
           )}
           {result?.kind === 'pullRequest' && result.detail.summary.checkStatus === 'failing' && (

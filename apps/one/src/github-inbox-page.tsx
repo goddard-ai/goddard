@@ -82,12 +82,13 @@ export function GithubInboxSidebar({ open, toggle }: { open: boolean; toggle(): 
   )
 }
 
-export function GithubInboxPage({ close, client, projects, owner, startTask }: {
+export function GithubInboxPage({ close, client, projects, owner, startTask, fixTask }: {
   close(): void
   client: WakuClient | null
   projects: readonly Project[]
   owner: string | null
   startTask(item: InboxDetail, fixChecks: boolean): void
+  fixTask(item: InboxDetail, repo: string, current: () => boolean): Promise<void>
 }) {
   const { store, snapshot } = useGithubInbox()
   const [query, setQuery] = useState('')
@@ -145,6 +146,7 @@ export function GithubInboxPage({ close, client, projects, owner, startTask }: {
         owner={owner}
         current={current}
         startTask={startTask}
+        fixTask={(item) => fixTask(item, detail.thread.repo, current)}
         refreshError={refreshError}
         refresh={(item) => {
           if (!client) return

@@ -23,3 +23,17 @@ export function seedGithubTaskDraft(
   store.edit(target, prompt)
   void store.save(target).catch(() => {})
 }
+
+/** Fix keeps an existing draft as a trailing addendum, as the desktop does. */
+export function seedGithubFixDraft(
+  store: ReturnType<typeof createComposerDraftStore>,
+  task: AgentSession,
+  prompt: string,
+) {
+  if (!['ready', 'disabled'].includes(store.status))
+    throw new Error('The project draft is still loading.')
+  const target = composerDraftTarget(task, task.project_id)
+  const existing = store.drafts[target.id]?.draft.text ?? ''
+  store.edit(target, existing.trim() ? `${prompt}\n\n${existing.trimEnd()}` : prompt)
+  void store.save(target).catch(() => {})
+}

@@ -1,0 +1,1 @@
+- In the One desktop preview, prepare a worktree task from a pull request's review findings using Fix.
