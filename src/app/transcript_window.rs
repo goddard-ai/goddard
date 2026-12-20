@@ -542,6 +542,67 @@ pub(super) fn apply_transcript_payload(
     payload.complete
 }
 
+/// Assemble a field only while every range belongs to the same revision.
+fn read_transcript_payload_chunks(
+    mut request: waku_protocol::transcript::TranscriptPayloadRequest,
+    mut read: impl FnMut(
+        waku_protocol::transcript::TranscriptPayloadRequest,
+    ) -> anyhow::Result<waku_protocol::transcript::TranscriptPayload>,
+) -> anyhow::Result<waku_protocol::transcript::TranscriptPayload> {
+    let mut assembled: Option<waku_protocol::transcript::TranscriptPayload> = None;
+    loop {
+        let mut chunk = read(request.clone())?;
+        anyhow::ensure!(
+            chunk.entry_id == request.entry_id && chunk.field == request.field,
+            "transcript payload response did not match the request"
+        );
+        if chunk.stale || chunk.unavailable.is_some() {
+            return Ok(chunk);
+        }
+        if request
+            .expected_revision
+            .is_some_and(|revision| revision != chunk.revision)
+        {
+            chunk.stale = true;
+            return Ok(chunk);
+        }
+        anyhow::ensure!(
+            chunk.offset == request.offset,
+            "transcript payload range is not contiguous"
+        );
+        let end = chunk
+            .offset
+            .checked_add(chunk.content.len() as u64)
+            .ok_or_else(|| anyhow::anyhow!("transcript payload range overflow"))?;
+        anyhow::ensure!(
+            end <= chunk.total_bytes,
+            "transcript payload range exceeds its total"
+        );
+        anyhow::ensure!(
+            chunk.complete == (end == chunk.total_bytes)
+                && (chunk.complete || !chunk.content.is_empty()),
+            "transcript payload range did not make progress"
+        );
+        request.offset = end;
+        request.expected_revision = Some(chunk.revision);
+        let complete = chunk.complete;
+        match &mut assembled {
+            None => assembled = Some(chunk),
+            Some(acc) => {
+                anyhow::ensure!(
+                    acc.total_bytes == chunk.total_bytes,
+                    "transcript payload total changed within a revision"
+                );
+                acc.complete = complete;
+                acc.content.push_str(&chunk.content);
+            }
+        }
+        if complete {
+            return Ok(assembled.expect("a complete chunk was assembled"));
+        }
+    }
+}
+
 /// Newer turn data replaces the stored copy; window pages add turns the
 /// slice hasn't seen.
 pub(super) fn merge_turns(turns: &mut Vec<AgentTurn>, arriving: &[AgentTurn]) {
@@ -1294,10 +1355,7 @@ impl Waku {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    // Chained range reads assemble the whole field: the
-                    // daemon may cap below `limit`, so keep reading while
-                    // chunks land and `complete` stays false.
-                    let mut request = waku_protocol::transcript::TranscriptPayloadRequest {
+                    let request = waku_protocol::transcript::TranscriptPayloadRequest {
                         session_id,
                         entry_id,
                         field,
@@ -1305,27 +1363,9 @@ impl Waku {
                         offset,
                         limit,
                     };
-                    let mut assembled: Option<waku_protocol::transcript::TranscriptPayload> = None;
-                    loop {
-                        let chunk = client.read_transcript_payload(request.clone())?;
-                        let done = chunk.complete
-                            || chunk.unavailable.is_some()
-                            || chunk.stale
-                            || chunk.content.is_empty();
-                        request.offset = chunk.offset + chunk.content.len() as u64;
-                        match &mut assembled {
-                            None => assembled = Some(chunk),
-                            Some(acc) => {
-                                acc.complete = chunk.complete;
-                                acc.total_bytes = chunk.total_bytes;
-                                acc.content.push_str(&chunk.content);
-                            }
-                        }
-                        if done {
-                            break;
-                        }
-                    }
-                    Ok::<_, anyhow::Error>(assembled.unwrap())
+                    read_transcript_payload_chunks(request, |request| {
+                        client.read_transcript_payload(request)
+                    })
                 })
                 .await;
             let _ = waku.update(cx, |waku, cx| {
@@ -1664,6 +1704,64 @@ mod tests {
             current_request
         ));
         assert_eq!(session.messages[0].content, "headtail");
+    }
+
+    #[test]
+    fn payload_chunks_pin_revision_and_preserve_later_failures() {
+        use waku_protocol::transcript::{TranscriptPayload, TranscriptPayloadRequest};
+
+        let entry_id = Uuid::new_v4();
+        let request = TranscriptPayloadRequest {
+            session_id: Uuid::new_v4(),
+            entry_id,
+            field: TranscriptPayloadField::Output,
+            expected_revision: None,
+            offset: 0,
+            limit: 4,
+        };
+        let chunk = |offset, text: &str, revision, complete| TranscriptPayload {
+            entry_id,
+            field: TranscriptPayloadField::Output,
+            revision,
+            stale: false,
+            total_bytes: 8,
+            offset,
+            content: text.to_owned(),
+            complete,
+            unavailable: None,
+        };
+        let mut requests = Vec::new();
+        let mut chunks = vec![chunk(0, "head", 1, false), chunk(4, "tail", 1, true)].into_iter();
+        let complete = read_transcript_payload_chunks(request.clone(), |request| {
+            requests.push(request);
+            Ok(chunks.next().unwrap())
+        })
+        .unwrap();
+        assert_eq!(complete.content, "headtail");
+        assert_eq!(requests[1].expected_revision, Some(1));
+        assert_eq!(requests[1].offset, 4);
+
+        for outcome in ["stale", "unavailable", "changed"] {
+            let mut later = chunk(4, "new!", 2, true);
+            if outcome == "unavailable" {
+                later.unavailable = Some("payload was pruned".to_owned());
+            } else if outcome == "stale" {
+                later.stale = true;
+            }
+            let mut chunks = vec![chunk(0, "head", 1, false), later].into_iter();
+            let result =
+                read_transcript_payload_chunks(request.clone(), |_| Ok(chunks.next().unwrap()))
+                    .unwrap();
+            if outcome == "unavailable" {
+                assert_eq!(result.unavailable.as_deref(), Some("payload was pruned"));
+            } else {
+                assert!(result.stale);
+            }
+            assert_ne!(result.content, "headnew!");
+        }
+
+        let mut chunks = vec![chunk(0, "head", 1, false), chunk(5, "tail", 1, true)].into_iter();
+        assert!(read_transcript_payload_chunks(request, |_| Ok(chunks.next().unwrap())).is_err());
     }
 
     #[test]
