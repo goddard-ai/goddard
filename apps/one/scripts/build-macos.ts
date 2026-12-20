@@ -1,9 +1,10 @@
 import { spawnSync } from 'node:child_process'
-import { chmodSync, copyFileSync, existsSync, mkdirSync } from 'node:fs'
+import { copyFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { daemonBuildProfile } from './daemon-build-profile'
 import { writeSshResource } from './ssh-resource'
+import { bundleExecutables } from './bundle-executables'
 
 const appDirectory = fileURLToPath(new URL('../', import.meta.url))
 const repository = fileURLToPath(new URL('../../../', import.meta.url))
@@ -28,8 +29,6 @@ if (metadata.error || metadata.status !== 0)
   )
 const targetDirectory = (JSON.parse(metadata.stdout) as { target_directory: string })
   .target_directory
-const daemon = join(targetDirectory, profile.directory, 'goddard-daemon')
-const agent = join(targetDirectory, profile.directory, 'goddard-agent')
 const cargo = Bun.which('mbx') ?? 'cargo'
 run(cargo, [
   'build',
@@ -41,11 +40,12 @@ run(cargo, [
   'waku-agent',
   '--bin',
   'goddard-agent',
+  '--package',
+  'waku-runtime-host',
+  '--bin',
+  'waku-runtime-host',
   ...profile.cargoArgs,
 ])
-for (const executable of [daemon, agent]) {
-  if (!existsSync(executable)) throw new Error(`Cargo did not produce ${executable}`)
-}
 
 const identity = process.env.GODDARD_ONE_CODESIGN_IDENTITY || '-'
 run(
@@ -61,15 +61,13 @@ copyFileSync(
   join(repository, 'temp/one-terminal/index.html'),
   join(terminalResources, 'index.html'),
 )
-const bundledDaemon = join(bundle, 'Contents/MacOS/goddard-daemon')
-const bundledAgent = join(bundle, 'Contents/Resources/goddard-agent')
-copyFileSync(daemon, bundledDaemon)
-copyFileSync(agent, bundledAgent)
-chmodSync(bundledDaemon, 0o755)
-chmodSync(bundledAgent, 0o755)
+const [bundledDaemon, bundledAgent, bundledRuntimeHost] = bundleExecutables(
+  targetDirectory, profile.directory, bundle,
+)
 const signingFlags = ['--force', '--sign', identity]
 if (identity !== '-') signingFlags.push('--options', 'runtime', '--timestamp')
 run('codesign', [...signingFlags, '--identifier', 'ai.goddard.desktop.daemon', bundledDaemon])
 run('codesign', [...signingFlags, '--identifier', 'ai.goddard.desktop.agent', bundledAgent])
+run('codesign', [...signingFlags, '--identifier', 'ai.goddard.desktop.runtime-host', bundledRuntimeHost])
 // One supplies the app entitlements during its initial signature.
 run('codesign', [...signingFlags, '--preserve-metadata=entitlements,requirements,flags', bundle])
