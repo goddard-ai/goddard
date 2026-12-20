@@ -89,6 +89,20 @@ test('terminal opening time survives a layout restart without persisting command
   expect(restored.openedAt).toBe(a.openedAt)
   expect(restored.commandStartedAt).toBeUndefined()
 })
+test('a saved split keeps panes from different tasks and checkouts', () => {
+  const { a, b, layout, save, read } = fixture()
+  b.owner = undefined
+  b.cwd = '/another-checkout'
+  layout.terminals = [a, b]
+  layout.groups = [{ first: a.id, second: b.id, down: false }]
+  save()
+  const restored = read()
+  expect(restored.groups).toEqual(layout.groups)
+  expect(restored.terminals.map((item) => [item.owner, item.cwd])).toEqual([
+    ['task', '/repo'],
+    [undefined, '/another-checkout'],
+  ])
+})
 test('restores scoped terminal identities and nested geometry without saving output or private sessions', () => {
   const { storage, a, b, c, group, layout, save, read } = fixture()
   const hidden = terminal('private')

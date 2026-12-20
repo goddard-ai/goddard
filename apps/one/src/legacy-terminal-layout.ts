@@ -120,26 +120,33 @@ export function importLegacyTerminals(
     records.set(record.id, { record, item })
   }
   const groups: PaneTree[] = []
+  const groupedMembers = new Map<string, string[]>()
   const claimed = new Set<string>()
   for (const [id, { record, item }] of records) {
     if (record.pane_of != null || !Array.isArray(record.panes)) continue
     const members = new Map([[id, item.id]])
     for (const child of record.panes) {
       const pane = records.get(child)
-      if (
-        !pane ||
-        pane.record.pane_of !== id ||
-        pane.item.owner !== item.owner ||
-        pane.item.cwd !== item.cwd ||
-        claimed.has(child) ||
-        members.size >= paneLimit
-      )
+      if (!pane || pane.record.pane_of !== id || claimed.has(child) || members.size >= paneLimit)
         continue
       members.set(child, pane.item.id)
       claimed.add(child)
     }
-    if (members.size > 1) groups.push(restoreTree(record.pane_layout, members))
+    if (members.size > 1) {
+      groups.push(restoreTree(record.pane_layout, members))
+      groupedMembers.set(item.id, [...members.values()].slice(1))
+    }
   }
+  // A dragged terminal may have been created before its new anchor. Keep the
+  // anchor first in the One list so the sidebar and close actions retain it.
+  const all = [...records.values()].map((entry) => entry.item)
+  const byId = new Map(all.map((item) => [item.id, item]))
+  const children = new Set([...groupedMembers.values()].flat())
+  const terminals = all.flatMap((item) =>
+    children.has(item.id)
+      ? []
+      : [item, ...(groupedMembers.get(item.id) ?? []).flatMap((id) => byId.get(id) ?? [])],
+  )
   const selected =
     typeof state.selected_terminal === 'string'
       ? records.get(state.selected_terminal)?.item.id
@@ -149,7 +156,7 @@ export function importLegacyTerminals(
     state.sidebar_collapsed_groups.includes('terminals')
   )
   return {
-    terminals: [...records.values()].map((entry) => entry.item),
+    terminals,
     groups,
     selected: selected ?? null,
     expanded: expanded && records.size > 0,

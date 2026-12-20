@@ -76,7 +76,6 @@ function repair(groups: unknown, items: DesktopTerminal[]) {
   for (const group of groups) {
     const members = new Set<string>()
     let invalid = false
-    let anchor: DesktopTerminal | undefined
     function read(node: unknown, depth: number): PaneTree | null {
       if (depth >= paneLimit) {
         invalid = true
@@ -85,14 +84,7 @@ function repair(groups: unknown, items: DesktopTerminal[]) {
       if (typeof node === 'string') {
         const item = records.get(node)
         if (!item) return null
-        anchor ??= item
-        if (
-          used.has(node) ||
-          members.has(node) ||
-          members.size >= paneLimit ||
-          anchor.owner !== item.owner ||
-          anchor.cwd !== item.cwd
-        ) {
+        if (used.has(node) || members.has(node) || members.size >= paneLimit) {
           invalid = true
           return null
         }
