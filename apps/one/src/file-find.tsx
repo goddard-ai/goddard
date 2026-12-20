@@ -21,6 +21,7 @@ import {
 } from './file-regex-worker'
 import styles from './file-find.style'
 import type { FileFindMemory } from './file-find-memory'
+import { fileFindOptionShortcut } from './file-find-shortcut'
 
 const Button = createButton(styles.button)
 
@@ -75,6 +76,12 @@ export function FileFind({
     operation.current++
     setReplacing(false)
     setReplaceError(null)
+  }
+  function toggleOption(option: 'case' | 'word' | 'regex') {
+    cancelReplacement()
+    if (option === 'case') setMatchCase((value) => !value)
+    else if (option === 'word') setWholeWord((value) => !value)
+    else setUseRegex((value) => !value)
   }
   useLayoutEffect(() => {
     alive.current = true
@@ -256,8 +263,15 @@ export function FileFind({
   useEffect(() => {
     const navigate = (raw: Event) => {
       const event = raw as unknown as KeyboardEvent
+      if (event.target !== field.current) return
+      const option = fileFindOptionShortcut(event)
+      if (option) {
+        event.preventDefault()
+        event.stopPropagation()
+        toggleOption(option)
+        return
+      }
       if (
-        event.target !== field.current ||
         event.isComposing ||
         !event.metaKey ||
         event.altKey ||
@@ -406,6 +420,7 @@ export function FileFind({
       aria-label="Find in file"
       onKeyDown={(event) => {
         if (event.nativeEvent.isComposing) return
+        const option = fileFindOptionShortcut(event.nativeEvent)
         if (event.key === 'Escape') {
           event.preventDefault()
           event.stopPropagation()
@@ -419,36 +434,10 @@ export function FileFind({
           event.preventDefault()
           event.stopPropagation()
           move(event.shiftKey ? -1 : 1)
-        } else if (
-          event.metaKey &&
-          event.altKey &&
-          !event.ctrlKey &&
-          event.key.toLowerCase() === 'c'
-        ) {
+        } else if (option) {
           event.preventDefault()
           event.stopPropagation()
-          cancelReplacement()
-          setMatchCase(!matchCase)
-        } else if (
-          event.metaKey &&
-          event.altKey &&
-          !event.ctrlKey &&
-          event.key.toLowerCase() === 'w'
-        ) {
-          event.preventDefault()
-          event.stopPropagation()
-          cancelReplacement()
-          setWholeWord(!wholeWord)
-        } else if (
-          event.metaKey &&
-          event.altKey &&
-          !event.ctrlKey &&
-          event.key.toLowerCase() === 'r'
-        ) {
-          event.preventDefault()
-          event.stopPropagation()
-          cancelReplacement()
-          setUseRegex(!useRegex)
+          toggleOption(option)
         } else if (
           event.metaKey &&
           event.altKey &&

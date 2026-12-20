@@ -1,0 +1,1 @@
+- Keep file Find option shortcuts available while the editor has focus.
