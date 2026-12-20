@@ -836,6 +836,11 @@ pub enum WorkspaceOperation {
         #[ts(type = "string")]
         path: PathBuf,
     },
+    /// The nearest named package in the terminal's directory ancestry.
+    InspectTerminalPackage {
+        #[ts(type = "string")]
+        cwd: PathBuf,
+    },
     /// Branch names and checkout identity without worktree or history scans.
     InspectBranchMetadata {
         #[ts(type = "string")]
@@ -1586,6 +1591,9 @@ pub enum WorkspaceResult {
     ProjectlessWorkspace {
         #[ts(type = "string")]
         cwd: PathBuf,
+    },
+    TerminalPackage {
+        name: Option<String>,
     },
     BranchMetadata {
         snapshot: Option<BranchMetadata>,

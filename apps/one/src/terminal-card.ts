@@ -32,6 +32,39 @@ export function terminalCardLocation(
 }
 export type TerminalRepository = { root: string; name: string | null }
 
+/** Resolve the nearest package on the same daemon that owns the terminal. */
+export function watchTerminalPackage(
+  client: WakuClient,
+  cwd: string,
+  publish: (name: string | null) => void,
+) {
+  let generation = 0
+  let stopped = false
+  const unsubscribe = client.subscribeConnectionState(() => {
+    const current = ++generation
+    publish(null)
+    if (!client.connected) return
+    void client
+      .request({
+        type: 'workspace',
+        operation: { type: 'inspectTerminalPackage', cwd },
+      })
+      .then((response) => {
+        if (stopped || current !== generation || !client.connected) return
+        if (response.type === 'workspace' && response.result.type === 'terminalPackage')
+          publish(response.result.name)
+      })
+      .catch(() => {
+        // Older daemons do not know this optional workspace operation.
+      })
+  })
+  return () => {
+    stopped = true
+    generation++
+    unsubscribe()
+  }
+}
+
 function worktreeName(root: string) {
   const parts = root.split('/').filter(Boolean)
   const leaf = parts.at(-1)

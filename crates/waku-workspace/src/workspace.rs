@@ -223,6 +223,9 @@ pub fn execute(operation: WorkspaceOperation, qa_branch: &str) -> anyhow::Result
             crate::projectless::remove_workspace(&path)?;
             WorkspaceResult::Ack
         }
+        WorkspaceOperation::InspectTerminalPackage { cwd } => WorkspaceResult::TerminalPackage {
+            name: crate::terminal_package::nearest_package_name(&cwd),
+        },
         WorkspaceOperation::InspectBranchMetadata { cwd, identity_only } => {
             WorkspaceResult::BranchMetadata {
                 snapshot: if identity_only {

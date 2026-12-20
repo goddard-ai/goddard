@@ -10,5 +10,6 @@ pub(crate) use waku_vcs::{
 };
 
 pub mod composer_complete;
+mod terminal_package;
 pub mod skills;
 pub mod workspace;

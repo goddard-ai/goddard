@@ -12020,6 +12020,7 @@ dependencies = [
  "dunce",
  "nucleo-matcher",
  "serde_json",
+ "toml 0.8.23",
  "trash",
  "uuid",
  "waku-base",

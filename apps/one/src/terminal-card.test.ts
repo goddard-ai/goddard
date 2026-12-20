@@ -3,11 +3,46 @@ import type { WakuClient } from '@waku/client'
 import {
   terminalCardHeight,
   terminalCardLocation,
+  watchTerminalPackage,
   watchTerminalRepository,
   type TerminalRepository,
 } from './terminal-card'
 test('card uses the Rust viewport fraction and bounds', () => {
   expect([400, 550, 700, 850, 1300].map(terminalCardHeight)).toEqual([220, 220, 280, 340, 340])
+})
+test('package lookup refreshes on reconnect and discards the old daemon reply', async () => {
+  let listener = () => {}
+  const replies: Array<(value: unknown) => void> = []
+  const requests: unknown[] = []
+  const client = {
+    connected: true,
+    subscribeConnectionState(callback: () => void) {
+      listener = callback
+      callback()
+      return () => {}
+    },
+    request(request: unknown) {
+      requests.push(request)
+      return new Promise((resolve) => replies.push(resolve))
+    },
+  }
+  const seen: Array<string | null> = []
+  const stop = watchTerminalPackage(client as unknown as WakuClient, '/project/src', (name) =>
+    seen.push(name),
+  )
+  client.connected = false
+  listener()
+  client.connected = true
+  listener()
+  replies[0]!({ type: 'workspace', result: { type: 'terminalPackage', name: 'old' } })
+  replies[1]!({ type: 'workspace', result: { type: 'terminalPackage', name: '@scope/new' } })
+  await Bun.sleep(0)
+  expect(requests[0]).toEqual({
+    type: 'workspace',
+    operation: { type: 'inspectTerminalPackage', cwd: '/project/src' },
+  })
+  expect(seen).toEqual([null, null, null, '@scope/new'])
+  stop()
 })
 test('location uses the deepest project, folds long ancestors and excludes sibling prefixes', () => {
   const projects = [

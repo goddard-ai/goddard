@@ -17,7 +17,7 @@ export type WorkspaceOperation = { "type": "recoverTaskWorkspace", session_id: s
  * `WorkingTree` when absent, so peers from before the field existed
  * keep their checkout listing.
  */
-listing?: ProjectFilesListing, } | { "type": "searchDirectories", roots: string[], max_depth: number, cap: number, } | { "type": "discoverSlashCommands", provider: ProviderKind, project_root: string, binary_override?: string | null, } | { "type": "createProjectlessWorkspace", prompt: string | null, } | { "type": "migrateProjectlessWorkspace", path: string, } | { "type": "archiveProjectlessWorkspace", path: string, } | { "type": "restoreProjectlessWorkspace", path: string, } | { "type": "deleteProjectlessWorkspace", path: string, } | { "type": "inspectBranchMetadata", cwd: string,
+listing?: ProjectFilesListing, } | { "type": "searchDirectories", roots: string[], max_depth: number, cap: number, } | { "type": "discoverSlashCommands", provider: ProviderKind, project_root: string, binary_override?: string | null, } | { "type": "createProjectlessWorkspace", prompt: string | null, } | { "type": "migrateProjectlessWorkspace", path: string, } | { "type": "archiveProjectlessWorkspace", path: string, } | { "type": "restoreProjectlessWorkspace", path: string, } | { "type": "deleteProjectlessWorkspace", path: string, } | { "type": "inspectTerminalPackage", cwd: string, } | { "type": "inspectBranchMetadata", cwd: string,
 /**
  * Only repository, current branch, and detached HEAD are needed.
  */
