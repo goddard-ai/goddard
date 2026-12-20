@@ -11,6 +11,7 @@ import {
   type WireTranslation,
 } from "./generated";
 import type { Translator } from "./transcript-presentation";
+import { UnfilteredAttention } from "./unfiltered-attention";
 
 const NIL_UUID = "00000000-0000-0000-0000-000000000000";
 const OPEN = 1;
@@ -60,6 +61,8 @@ export interface WakuClientOptions {
   receiveRuntimeEvents?: boolean;
   /** Disable replay buffering for runtimes that have no local subscriber. */
   bufferUnsubscribedRuntimeEvents?: boolean;
+  /** Retain bounded pending controls when a daemon lacks task-view snapshots. */
+  retainUnfilteredAttention?: boolean;
   webSocketFactory?: (url: string) => WebSocketLike;
   randomUUID?: () => string;
   now?: () => number;
@@ -140,6 +143,7 @@ export class WakuClient {
   private readonly connectTimeoutMs: number;
   private readonly receiveRuntimeEvents: boolean;
   private readonly bufferUnsubscribedRuntimeEvents: boolean;
+  private readonly retainUnfilteredAttention: boolean;
   private readonly socketFactory: (url: string) => WebSocketLike;
   private readonly randomUUID: () => string;
   private readonly now: () => number;
@@ -149,6 +153,8 @@ export class WakuClient {
   private subscriptions = new Map<string, Set<EventListener>>();
   private runtimeControlListeners = new Set<EventListener>();
   private pendingEvents = new Map<string, SequencedEvent[]>();
+  private unfilteredAttention = new UnfilteredAttention();
+  private replayUnfilteredFromStart = false;
   private taskStateListeners = new Set<(revision: number) => void>();
   private settingsListeners = new Set<(settings: DaemonSettings) => void>();
   private pairingListeners = new Set<(state: PairingState) => void>();
@@ -178,6 +184,7 @@ export class WakuClient {
     this.connectTimeoutMs = options.connectTimeoutMs ?? 15_000;
     this.receiveRuntimeEvents = options.receiveRuntimeEvents ?? true;
     this.bufferUnsubscribedRuntimeEvents = options.bufferUnsubscribedRuntimeEvents ?? true;
+    this.retainUnfilteredAttention = options.retainUnfilteredAttention ?? false;
     this.socketFactory =
       options.webSocketFactory ??
       ((url) => {
@@ -301,7 +308,7 @@ export class WakuClient {
           protocolVersion: PROTOCOL_VERSION,
           token: this.token,
           clientId: this.clientId,
-          resumeFrom: this.replayCursors(),
+          resumeFrom: this.replayUnfilteredFromStart ? [] : this.replayCursors(),
         };
         socket.send(JSON.stringify(hello));
       });
@@ -309,8 +316,11 @@ export class WakuClient {
         if (generation !== this.connectionGeneration) return;
         this.receivedAt = this.now();
         let message: ServerMessage;
+        let wireLength: number;
         try {
-          message = JSON.parse(String(event.data)) as ServerMessage;
+          const wire = String(event.data);
+          wireLength = wire.length;
+          message = JSON.parse(wire) as ServerMessage;
         } catch {
           failHandshake(
             new WakuConnectionError("handshake", "Goddard daemon sent invalid JSON"),
@@ -338,6 +348,7 @@ export class WakuClient {
             this.supportsCheckedResponseFork = message.checkedResponseForkAvailable ?? false;
             this.supportsResponseForkReceipts = message.responseForkReceiptsAvailable ?? false;
             this.supportsTaskViews = message.taskViewsAvailable ?? false;
+            this.replayUnfilteredFromStart = false;
             this.daemonCommit = message.daemonCommit;
             handshakeSettled = true;
             established = true;
@@ -361,7 +372,7 @@ export class WakuClient {
           socket.close(1002, "invalid handshake");
           return;
         }
-        this.handleMessage(message);
+        this.handleMessage(message, wireLength);
       });
       socket.addEventListener("error", () => {
         // React Native puts the useful native network error on the close
@@ -451,6 +462,12 @@ export class WakuClient {
       this.subscriptions.set(key, listeners);
     }
     listeners.add(listener);
+    if (
+      this.retainUnfilteredAttention && !this.supportsTaskViews &&
+      !this.bufferUnsubscribedRuntimeEvents
+    ) {
+      for (const event of this.unfilteredAttention.forRuntime(key)) listener(event);
+    }
     const buffered = this.pendingEvents.get(key);
     if (buffered) {
       this.pendingEvents.delete(key);
@@ -547,7 +564,7 @@ export class WakuClient {
     return this.socket;
   }
 
-  private handleMessage(message: ServerMessage): void {
+  private handleMessage(message: ServerMessage, wireLength: number): void {
     if (message.type === "response") {
       const pending = this.pending.get(message.requestId);
       if (!pending) return;
@@ -565,10 +582,15 @@ export class WakuClient {
     }
     if (message.type === "event") {
       if (!this.receiveRuntimeEvents) return;
+      const key = subscriptionKey(message.sessionId, message.runtimeId);
+      if (
+        this.retainUnfilteredAttention && !this.supportsTaskViews &&
+        !this.bufferUnsubscribedRuntimeEvents
+      )
+        this.unfilteredAttention.observe(key, message, wireLength);
       if (["permission", "requestSettled", "processExited"].includes(message.event.kind)) {
         for (const listener of this.runtimeControlListeners) listener(message);
       }
-      const key = subscriptionKey(message.sessionId, message.runtimeId);
       const listeners = this.subscriptions.get(key);
       if (!listeners?.size && !this.bufferUnsubscribedRuntimeEvents) return;
       const previous = this.sequences.get(key);
@@ -637,6 +659,12 @@ export class WakuClient {
    * listener that reconnects on the spot works against a consistent client. */
   private markDisconnected(error: Error): void {
     this.socket = undefined;
+    if (this.retainUnfilteredAttention && !this.supportsTaskViews) {
+      this.unfilteredAttention.clear();
+      // Rebuild pending controls from the bounded server journal. Keep the
+      // local sequence filter so existing subscribers do not replay deltas.
+      this.replayUnfilteredFromStart = true;
+    }
     const pending = [...this.pending.values()];
     this.pending.clear();
     for (const request of pending) {

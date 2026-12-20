@@ -2,9 +2,15 @@ import type {
   AgentSession,
   PendingPermission,
   PendingUserInput,
+  RuntimeEventCursor,
   SequencedEvent,
   UserInputAnswer,
   WakuClient,
+} from '@waku/client'
+import {
+  AGENT_ARCHIVE_REQUEST_PREFIX,
+  AGENT_RENAME_REQUEST_PREFIX,
+  PLAN_FINALIZE_REQUEST_PREFIX,
 } from '@waku/client'
 import { proxy, readonly, ref } from 'onyxia/valtio'
 import {
@@ -431,6 +437,8 @@ export function createLiveRuntimeStore(onSettled: () => void) {
       state$.userInput = null
       const request = ++snapshotGeneration
       let invalidated = false
+      let snapshotCursor: RuntimeEventCursor | null = null
+      let snapshotWaiting = false
       function invalidateSnapshot(reason: string) {
         if (visit !== currentVisit || request !== snapshotGeneration || invalidated) return
         invalidated = true
@@ -449,6 +457,21 @@ export function createLiveRuntimeStore(onSettled: () => void) {
       const nextHandoff = createRuntimeHandoff(task.id, runtimeId, {
         onEvent: (next) => {
           if (visit !== currentVisit || request !== snapshotGeneration || !state$.live) return
+          if (
+            !client.taskViewsAvailable && snapshotCursor && next.epoch === snapshotCursor.epoch &&
+            next.sequence <= snapshotCursor.sequence && !snapshotWaiting &&
+            (next.event.kind === 'permission' || next.event.kind === 'userInputRequested')
+          ) {
+            const payload = next.event.payload
+            const id =
+              payload && typeof payload === 'object' && 'requestId' in payload &&
+              typeof payload.requestId === 'string' ? payload.requestId : ''
+            const daemonRequest = next.event.kind === 'permission' &&
+              (id.startsWith(AGENT_RENAME_REQUEST_PREFIX) ||
+                id.startsWith(AGENT_ARCHIVE_REQUEST_PREFIX) ||
+                id.startsWith(PLAN_FINALIZE_REQUEST_PREFIX))
+            if (!daemonRequest) return
+          }
           const { transcript, result } = applyLiveTranscriptEvent(state$.live, next)
           state$.live = ref(transcript)
           if (result.permission !== undefined) state$.permission = result.permission
@@ -469,6 +492,8 @@ export function createLiveRuntimeStore(onSettled: () => void) {
           if (visit !== currentVisit || request !== snapshotGeneration || invalidated) return
           if (data.kind !== 'window')
             throw new Error('A bounded transcript is required for live output.')
+          snapshotCursor = data.window.eventCursor ?? null
+          snapshotWaiting = (data.window.sessionHeader ?? task).status === 'waiting'
           state$.live = ref(materializeLiveTranscript(task, data.window))
           state$.error = null
           nextHandoff.install(data.window.eventCursor)

@@ -9,7 +9,7 @@ test('unfiltered runtime attaches across the bounded snapshot cursor without dup
   const task = {
     ...newTask('project'),
     id: 'task',
-    status: 'working',
+    status: 'waiting',
     turns: [{ id: 'turn', turn_count: 1, status: 'running' }],
   } as AgentSession
   let listener!: (event: SequencedEvent) => void
@@ -47,6 +47,16 @@ test('unfiltered runtime attaches across the bounded snapshot cursor without dup
     epoch: 'epoch',
     sequence,
     event: { kind: 'textDelta', payload },
+  })
+  listener({
+    sessionId: 'task',
+    runtimeId: 'runtime',
+    epoch: 'epoch',
+    sequence: 3,
+    event: {
+      kind: 'permission',
+      payload: { requestId: 'approval', title: 'Approve', options: [] },
+    },
   })
   listener(event(5, 'already included'))
   listener(event(6, ' world'))
@@ -86,6 +96,7 @@ test('unfiltered runtime attaches across the bounded snapshot cursor without dup
   })
   await tick()
   expect(live.live?.session.messages[0]?.content).toBe('hello world')
+  expect(live.permission?.requestId).toBe('approval')
   expect(live.supportsSteer).toBe(true)
   expect(commands.filter((command) => command === 'setTaskView')).toHaveLength(0)
   live.clear()
@@ -118,6 +129,89 @@ test('unfiltered runtime never guesses a missing snapshot cursor', async () => {
   await tick()
   expect(live.live).toBeNull()
   expect(live.error).toContain('no matching runtime cursor')
+  live.clear()
+})
+
+test('a historical control is not restored when the snapshot is no longer waiting', async () => {
+  const task = {
+    ...newTask('project'),
+    id: 'task',
+    status: 'working',
+    turns: [{ id: 'turn', turn_count: 1, status: 'running' }],
+  } as AgentSession
+  const client = {
+    connected: true,
+    runtimeEventsEnabled: true,
+    taskViewsAvailable: false,
+    transcriptWindowsAvailable: true,
+    subscribe(_task: string, _runtime: string, next: (event: SequencedEvent) => void) {
+      next({
+        sessionId: 'task',
+        runtimeId: 'runtime',
+        epoch: 'epoch',
+        sequence: 3,
+        event: { kind: 'permission', payload: { requestId: 'old' } },
+      })
+      return () => {}
+    },
+    request: async (command: any) =>
+      command.type === 'attachSession'
+        ? { type: 'sessionRuntime', runtimeId: 'runtime' }
+        : {
+            type: 'transcriptWindow',
+            window: {
+              sessionId: 'task',
+              entries: [],
+              turns: task.turns,
+              queuedMessages: [],
+              sessionHeader: task,
+              eventCursor: { runtime_id: 'runtime', epoch: 'epoch', sequence: 5 },
+            },
+          },
+  } as unknown as WakuClient
+  const live = createLiveRuntimeStore(() => {})
+  await live.open(client, task)
+  await tick()
+  expect(live.permission).toBeNull()
+  live.clear()
+})
+
+test('a daemon-owned permission can outlive the turn in an idle snapshot', async () => {
+  const task = { ...newTask('project'), id: 'task', status: 'idle' } as AgentSession
+  const client = {
+    connected: true,
+    runtimeEventsEnabled: true,
+    taskViewsAvailable: false,
+    transcriptWindowsAvailable: true,
+    subscribe(_task: string, _runtime: string, next: (event: SequencedEvent) => void) {
+      next({
+        sessionId: 'task',
+        runtimeId: 'runtime',
+        epoch: 'epoch',
+        sequence: 3,
+        event: { kind: 'permission', payload: { requestId: 'agent-rename-123' } },
+      })
+      return () => {}
+    },
+    request: async (command: any) =>
+      command.type === 'attachSession'
+        ? { type: 'sessionRuntime', runtimeId: 'runtime' }
+        : {
+            type: 'transcriptWindow',
+            window: {
+              sessionId: 'task',
+              entries: [],
+              turns: [],
+              queuedMessages: [],
+              sessionHeader: task,
+              eventCursor: { runtime_id: 'runtime', epoch: 'epoch', sequence: 5 },
+            },
+          },
+  } as unknown as WakuClient
+  const live = createLiveRuntimeStore(() => {})
+  await live.open(client, task)
+  await tick()
+  expect(live.daemonRequest?.requestId).toBe('agent-rename-123')
   live.clear()
 })
 

@@ -1,0 +1,1 @@
+- In the One desktop preview, recover pending approval and input controls from older daemons that provide transcript cursors without task views.

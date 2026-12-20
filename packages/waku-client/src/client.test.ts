@@ -287,6 +287,87 @@ describe("WakuClient", () => {
     expect(received).toEqual([1, 2]);
   });
 
+  test("retains only unresolved unfiltered controls for later attachment", async () => {
+    const { client, sockets } = fixture({ bufferUnsubscribedRuntimeEvents: false, retainUnfilteredAttention: true });
+    const socket = await connect(client, sockets);
+    const send = (sequence: number, kind: string, payload: unknown) => socket.receive({
+      type: "event", sessionId: "session", runtimeId: "runtime", epoch: "epoch", sequence,
+      event: { kind, payload },
+    });
+    send(1, "permission", { requestId: "settled" });
+    send(2, "requestSettled", { requestId: "settled" });
+    send(3, "textDelta", "not buffered");
+    send(4, "permission", { requestId: "pending" });
+    send(5, "userInputRequested", { requestId: "question" });
+    const seen: string[] = [];
+    const unsubscribe = client.subscribe("session", "runtime", (event) => seen.push(event.event.kind));
+    expect(seen).toEqual(["permission", "userInputRequested"]);
+    send(6, "requestSettled", { requestId: "pending" });
+    unsubscribe();
+    const next: string[] = [];
+    client.subscribe("session", "runtime", (event) => next.push(event.event.kind));
+    expect(next).toEqual(["userInputRequested"]);
+    client.disconnect();
+  });
+
+  test("unfiltered reconnect clears cached controls and requests a fresh journal replay", async () => {
+    const { client, sockets } = fixture({ bufferUnsubscribedRuntimeEvents: false, retainUnfilteredAttention: true });
+    const first = await connect(client, sockets);
+    first.receive({ type: "event", sessionId: "s", runtimeId: "r", epoch: "old", sequence: 1,
+      event: { kind: "permission", payload: { requestId: "old" } } });
+    first.emitClose();
+    const pending = client.connect();
+    const second = sockets.at(-1)!;
+    second.open();
+    expect(JSON.parse(second.sent[0]!).resumeFrom).toEqual([]);
+    second.receive({ type: "hello", protocolVersion: PROTOCOL_VERSION, daemonVersion: "test" });
+    await pending;
+    const seen: string[] = [];
+    client.subscribe("s", "r", (event) => seen.push(event.event.kind));
+    expect(seen).toEqual([]);
+    client.disconnect();
+  });
+
+  test("task-view daemons continue to restore controls through their snapshot", async () => {
+    const { client, sockets } = fixture({ bufferUnsubscribedRuntimeEvents: false, retainUnfilteredAttention: true });
+    const pending = client.connect();
+    const socket = sockets[0]!;
+    socket.open();
+    socket.receive({ type: "hello", protocolVersion: PROTOCOL_VERSION, daemonVersion: "test", taskViewsAvailable: true });
+    await pending;
+    socket.receive({ type: "event", sessionId: "s", runtimeId: "r", epoch: "e", sequence: 1,
+      event: { kind: "permission", payload: { requestId: "p" } } });
+    const seen: string[] = [];
+    client.subscribe("s", "r", (event) => seen.push(event.event.kind));
+    expect(seen).toEqual([]);
+    client.disconnect();
+  });
+
+  test("unfiltered replay rebuilds controls without repeating subscribed output", async () => {
+    const { client, sockets } = fixture({ bufferUnsubscribedRuntimeEvents: false, retainUnfilteredAttention: true });
+    const first = await connect(client, sockets);
+    const seen: string[] = [];
+    const unsubscribe = client.subscribe("s", "r", (event) => seen.push(event.event.kind));
+    first.receive({ type: "event", sessionId: "s", runtimeId: "r", epoch: "e", sequence: 10,
+      event: { kind: "textDelta", payload: "live" } });
+    first.emitClose();
+    const pending = client.connect();
+    const second = sockets.at(-1)!;
+    second.open();
+    second.receive({ type: "hello", protocolVersion: PROTOCOL_VERSION, daemonVersion: "test" });
+    await pending;
+    second.receive({ type: "event", sessionId: "s", runtimeId: "r", epoch: "e", sequence: 1,
+      event: { kind: "permission", payload: { requestId: "p" } } });
+    second.receive({ type: "event", sessionId: "s", runtimeId: "r", epoch: "e", sequence: 9,
+      event: { kind: "textDelta", payload: "old" } });
+    expect(seen).toEqual(["textDelta"]);
+    unsubscribe();
+    const restored: string[] = [];
+    client.subscribe("s", "r", (event) => restored.push(event.event.kind));
+    expect(restored).toEqual(["permission"]);
+    client.disconnect();
+  });
+
   test("RPC-only clients discard runtime events but still handle responses and broadcasts", async () => {
     const { client, sockets } = fixture({ receiveRuntimeEvents: false });
     const socket = await connect(client, sockets);

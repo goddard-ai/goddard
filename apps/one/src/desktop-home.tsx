@@ -877,6 +877,7 @@ function DesktopWorkspace() {
           address: endpoint.address,
           token: endpoint.token,
           bufferUnsubscribedRuntimeEvents: false,
+          retainUnfilteredAttention: true,
         })
         const recoveryJournal = daemonTreeScope(daemonConfig)
           .then((scope) =>

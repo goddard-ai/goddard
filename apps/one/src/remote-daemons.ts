@@ -70,6 +70,7 @@ export const openDirectRemote: RemoteLinkFactory = async (host, _interactive, si
     address: host.transport.address,
     token: host.transport.token,
     bufferUnsubscribedRuntimeEvents: false,
+    retainUnfilteredAttention: true,
   })
   const abort = () => client.disconnect()
   if (signal.aborted) throw new Error('Remote connection cancelled.')
