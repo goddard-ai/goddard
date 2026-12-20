@@ -385,6 +385,7 @@ pub(super) fn apply_transcript_payload(
     view: &mut TranscriptViewState,
     payload: &waku_protocol::transcript::TranscriptPayload,
     request_id: Uuid,
+    message_snapshot: Option<Option<&str>>,
 ) -> bool {
     let entry_id = payload.entry_id;
     let field = payload.field;
@@ -395,7 +396,8 @@ pub(super) fn apply_transcript_payload(
         return false;
     }
     lazy.loading = None;
-    if let Some(cached) = lazy.content.as_deref() {
+    let message_snapshot = message_snapshot.or_else(|| lazy.content.as_deref().map(Some));
+    if let Some(expected) = message_snapshot {
         let current = match field {
             TranscriptPayloadField::Content => session
                 .messages
@@ -407,9 +409,9 @@ pub(super) fn apply_transcript_payload(
                 .iter()
                 .find(|message| message.id == entry_id)
                 .and_then(|message| message.display_content.as_deref()),
-            _ => Some(cached),
+            _ => expected,
         };
-        if current != Some(cached) {
+        if current != expected {
             lazy.unavailable = Some("message changed while loading".to_owned());
             return false;
         }
@@ -441,12 +443,15 @@ pub(super) fn apply_transcript_payload(
             .and_then(|message| message.display_content.clone()),
         _ => None,
     };
-    let mut bytes = lazy
-        .content
-        .clone()
-        .or(seed)
-        .unwrap_or_default()
-        .into_bytes();
+    let mut bytes = if payload.offset == 0 {
+        Vec::new()
+    } else {
+        lazy.content
+            .clone()
+            .or(seed)
+            .unwrap_or_default()
+            .into_bytes()
+    };
     let offset = payload.offset as usize;
     let need = offset + payload.content.len();
     if offset > bytes.len() {
@@ -1351,6 +1356,28 @@ impl Waku {
         let expected_revision = (lazy.descriptor.revision != 0).then_some(lazy.descriptor.revision);
         let remaining = lazy.descriptor.bytes.saturating_sub(offset);
         let limit = remaining.min(1 << 20).max(1);
+        // After a stale response the cached prefix is cleared. Preserve the
+        // current message separately so a retry still detects live edits.
+        let message_snapshot = if lazy.content.is_none() {
+            match field {
+                TranscriptPayloadField::Content | TranscriptPayloadField::DisplayContent => {
+                    let message = self.state.session_mut(session_id).and_then(|session| {
+                        session
+                            .messages
+                            .iter()
+                            .find(|message| message.id == entry_id)
+                    });
+                    Some(message.and_then(|message| match field {
+                        TranscriptPayloadField::Content => Some(message.content.clone()),
+                        TranscriptPayloadField::DisplayContent => message.display_content.clone(),
+                        _ => None,
+                    }))
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
         cx.spawn(async move |waku, cx| {
             let result = cx
                 .background_executor()
@@ -1374,7 +1401,13 @@ impl Waku {
                         if let Some(session) = waku.state.session_mut(session_id)
                             && let Some(view) = waku.transcript_views.get_mut(&session_id)
                         {
-                            apply_transcript_payload(session, view, &payload, request_id);
+                            apply_transcript_payload(
+                                session,
+                                view,
+                                &payload,
+                                request_id,
+                                message_snapshot.as_ref().map(|text| text.as_deref()),
+                            );
                         }
                     }
                     Err(_) => {
@@ -1678,7 +1711,8 @@ mod tests {
             &mut session,
             &mut view,
             &payload,
-            old_request
+            old_request,
+            None
         ));
         assert_eq!(session.messages[0].content, "head");
         assert_eq!(view.payloads[&key].loading, Some(current_request));
@@ -1688,7 +1722,8 @@ mod tests {
             &mut session,
             &mut view,
             &payload,
-            current_request
+            current_request,
+            None
         ));
         assert_eq!(session.messages[0].content, "head with newer live text");
         assert_eq!(view.payloads[&key].loading, None);
@@ -1701,9 +1736,42 @@ mod tests {
             &mut session,
             &mut view,
             &payload,
-            current_request
+            current_request,
+            None
         ));
         assert_eq!(session.messages[0].content, "headtail");
+
+        let lazy = view.payloads.get_mut(&key).unwrap();
+        lazy.content = None;
+        lazy.loading = Some(current_request);
+        session.messages[0].content = "newer text after stale retry".to_owned();
+        assert!(!apply_transcript_payload(
+            &mut session,
+            &mut view,
+            &payload,
+            current_request,
+            Some(Some("headtail")),
+        ));
+        assert_eq!(session.messages[0].content, "newer text after stale retry");
+
+        session.messages[0].content = "old longer message".to_owned();
+        let lazy = view.payloads.get_mut(&key).unwrap();
+        lazy.unavailable = None;
+        lazy.loading = Some(current_request);
+        let replacement = waku_protocol::transcript::TranscriptPayload {
+            offset: 0,
+            content: "new".to_owned(),
+            total_bytes: 3,
+            ..payload
+        };
+        assert!(apply_transcript_payload(
+            &mut session,
+            &mut view,
+            &replacement,
+            current_request,
+            Some(Some("old longer message")),
+        ));
+        assert_eq!(session.messages[0].content, "new");
     }
 
     #[test]
