@@ -18,6 +18,15 @@ export default {
     fontSize: 'calc(11px * var(--ui-font-scale, 1))',
     marginRight: 'auto',
   }),
+  worktree: css({
+    minWidth: 0,
+    maxWidth: '140px',
+    overflow: 'hidden',
+    whiteSpace: 'nowrap',
+    textOverflow: 'ellipsis',
+    color: 'var(--text-tertiary)',
+    fontSize: 'calc(12px * var(--ui-font-scale, 1))',
+  }),
   button: cva({
     base: {
       display: 'flex',

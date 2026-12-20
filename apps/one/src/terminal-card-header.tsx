@@ -1,7 +1,11 @@
 import { createButton } from 'onyxia/pandacss'
 import type { WakuClient } from '@waku/client'
 import { useEffect, useState } from 'react'
-import { terminalCardLocation, watchTerminalRepository } from './terminal-card'
+import {
+  terminalCardLocation,
+  watchTerminalRepository,
+  type TerminalRepository,
+} from './terminal-card'
 import styles from './terminal-card-header.style'
 const Button = createButton(styles.button)
 export function TerminalCardHeader({
@@ -26,17 +30,22 @@ export function TerminalCardHeader({
   const [repository, setRepository] = useState<{
     client: WakuClient
     cwd: string
-    root: string | null
+    value: TerminalRepository | null
   } | null>(null)
   useEffect(
-    () => watchTerminalRepository(client, cwd, (root) => setRepository({ client, cwd, root })),
+    () => watchTerminalRepository(client, cwd, (value) => setRepository({ client, cwd, value })),
     [client, cwd],
   )
   const location = terminalCardLocation(
     cwd,
     projects,
-    repository?.client === client && repository.cwd === cwd ? repository.root : null,
+    repository?.client === client && repository.cwd === cwd
+      ? (repository.value?.root ?? null)
+      : null,
   )
+  const worktree =
+    repository?.client === client && repository.cwd === cwd ? repository.value?.name : null
+  const showWorktree = worktree && worktree !== cwd.split('/').filter(Boolean).at(-1)
   return (
     <>
       <svg
@@ -54,6 +63,26 @@ export function TerminalCardHeader({
         <path d="M3 6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
       </svg>
       <span className={styles.title}>{title || 'Terminal'}</span>
+      {showWorktree && (
+        <>
+          <svg
+            width="12"
+            height="12"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M6 3v12m12-6a9 9 0 0 1-9 9" />
+            <circle cx="18" cy="6" r="3" />
+            <circle cx="6" cy="18" r="3" />
+          </svg>
+          <span className={styles.worktree}>{worktree}</span>
+        </>
+      )}
       <svg
         width="13"
         height="13"

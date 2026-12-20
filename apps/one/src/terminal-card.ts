@@ -30,11 +30,21 @@ export function terminalCardLocation(
   }
   return [root, '…', ...parts].join('/')
 }
-/** Refresh the repository for this directory on every daemon connection. */
+export type TerminalRepository = { root: string; name: string | null }
+
+function worktreeName(root: string) {
+  const parts = root.split('/').filter(Boolean)
+  const leaf = parts.at(-1)
+  if (!leaf) return null
+  const managed = parts.length >= 4 && parts.at(-4) === 'worktrees' && parts.at(-3) === leaf
+  return (managed ? parts.at(-2) : leaf)?.trim() || null
+}
+
+/** Refresh the repository and worktree label on every daemon connection. */
 export function watchTerminalRepository(
   client: WakuClient,
   cwd: string,
-  publish: (repository: string | null) => void,
+  publish: (repository: TerminalRepository | null) => void,
 ) {
   let generation = 0
   let stopped = false
@@ -47,10 +57,29 @@ export function watchTerminalRepository(
         type: 'workspace',
         operation: { type: 'inspectBranchMetadata', cwd, identity_only: true },
       })
-      .then((response) => {
+      .then(async (response) => {
         if (stopped || current !== generation || !client.connected) return
-        if (response.type === 'workspace' && response.result.type === 'branchMetadata')
-          publish(response.result.snapshot?.repository ?? null)
+        if (response.type !== 'workspace' || response.result.type !== 'branchMetadata') return
+        const metadata = response.result.snapshot
+        if (!metadata) return
+        const fallback = metadata.current?.trim() || null
+        publish({ root: metadata.repository, name: fallback })
+        try {
+          const listing = await client.request({
+            type: 'workspace',
+            operation: { type: 'listWorktrees', cwd, skip_status: true },
+          })
+          if (stopped || current !== generation || !client.connected) return
+          if (listing.type !== 'workspace' || listing.result.type !== 'repoWorktrees') return
+          const root = metadata.repository.replace(/\/+$/, '') || '/'
+          const entry = listing.result.entries?.find(
+            (item) => (item.path.replace(/\/+$/, '') || '/') === root,
+          )
+          if (entry && !entry.isMain)
+            publish({ root: metadata.repository, name: worktreeName(root) ?? fallback })
+        } catch {
+          // Older daemons may not support listing worktrees; retain the branch label.
+        }
       })
       .catch(() => {})
   })
