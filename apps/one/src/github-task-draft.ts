@@ -1,0 +1,25 @@
+import type { AgentSession } from '@waku/client'
+import type { createComposerDraftStore } from './composer-draft-store'
+import { composerDraftTarget } from './composer-drafts'
+import type { InboxDetail } from './github-inbox-detail-data'
+
+export function githubTaskPrompt(item: InboxDetail, fixChecks: boolean) {
+  const kind = item.kind === 'issue' ? 'issue' : 'pull request'
+  const prefix = fixChecks ? 'Fix the failing checks on' : 'Work on'
+  const { number, title, url } = item.detail.summary
+  return `${prefix} ${kind} #${number}: ${title}\n${url}`
+}
+
+/** Seed only an empty new-task draft, preserving existing text and attachments. */
+export function seedGithubTaskDraft(
+  store: ReturnType<typeof createComposerDraftStore>,
+  task: AgentSession,
+  prompt: string,
+) {
+  if (!['ready', 'disabled'].includes(store.status))
+    throw new Error('The project draft is still loading.')
+  const target = composerDraftTarget(task, task.project_id)
+  if ((store.drafts[target.id]?.draft.text ?? '').trim()) return
+  store.edit(target, prompt)
+  void store.save(target).catch(() => {})
+}

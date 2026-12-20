@@ -2,7 +2,7 @@ import type { NotificationThread, WakuClient } from '@waku/client'
 import { NSWorkspace } from 'one/macos/AppKit'
 import { Markdown } from 'one/markdown'
 import { TextArea } from 'one/ui'
-import { useMemo, useSyncExternalStore } from 'react'
+import { useMemo, useState, useSyncExternalStore } from 'react'
 import { InboxIcon as Icon } from './github-inbox-icons'
 import type { InboxDetail } from './github-inbox-detail-data'
 import styles from './github-inbox-detail.style'
@@ -22,6 +22,7 @@ export function GithubInboxDetail({
   current,
   refresh,
   refreshError,
+  startTask,
 }: {
   thread: NotificationThread
   result: InboxDetail | null
@@ -32,7 +33,9 @@ export function GithubInboxDetail({
   current(): boolean
   refresh(item: InboxDetail): void
   refreshError: string | null
+  startTask(item: InboxDetail, fixChecks: boolean): void
 }) {
+  const [actionError, setActionError] = useState<string | null>(null)
   const comment = useMemo(
     () => (owner && result ? githubCommentStore(owner, result) : null),
     [owner, result?.projectId, result?.cwd, result?.kind, result?.detail.summary.number],
@@ -66,6 +69,38 @@ export function GithubInboxDetail({
             </>
           )}
           <span className={styles.spacer} />
+          {result && (
+            <button
+              type="button"
+              className={styles.action}
+              onClick={() => {
+                try {
+                  if (!current()) throw new Error('The daemon connection changed.')
+                  startTask(result, false)
+                } catch (cause) {
+                  setActionError(cause instanceof Error ? cause.message : 'Could not start a task.')
+                }
+              }}
+            >
+              <Icon name="plus" /> Start task
+            </button>
+          )}
+          {result?.kind === 'pullRequest' && result.detail.summary.checkStatus === 'failing' && (
+            <button
+              type="button"
+              className={styles.action}
+              onClick={() => {
+                try {
+                  if (!current()) throw new Error('The daemon connection changed.')
+                  startTask(result, true)
+                } catch (cause) {
+                  setActionError(cause instanceof Error ? cause.message : 'Could not start a task.')
+                }
+              }}
+            >
+              <Icon name="hammer" /> Fix checks
+            </button>
+          )}
           <button
             type="button"
             className={styles.action}
@@ -74,6 +109,11 @@ export function GithubInboxDetail({
             <Icon name="external" /> Open in GitHub
           </button>
         </div>
+        {actionError && (
+          <div className={styles.error} role="alert">
+            {actionError}
+          </div>
+        )}
         {error ? (
           <div role="alert" className={styles.error}>
             {error}

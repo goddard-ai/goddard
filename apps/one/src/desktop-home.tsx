@@ -105,6 +105,7 @@ import { createTaskNotifications } from './task-notifications.macos'
 import { GithubInboxProvider } from './github-inbox'
 import { createMacGithubInboxDelivery } from './github-inbox-alerts.macos'
 import { GithubInboxPage, GithubInboxSidebar } from './github-inbox-page'
+import { githubTaskPrompt, seedGithubTaskDraft } from './github-task-draft'
 import {
   applySidebarPins,
   emptySelection,
@@ -1982,7 +1983,19 @@ function DesktopWorkspace() {
     error: 'Connection failed',
   }[phase]
 
-  function startDraft(projectId: string, focus = false) {
+  function startDraft(projectId: string, focus = false, prompt?: string) {
+    const existing = Object.values(draftTasks).find((draft) => draft.project_id === projectId)
+    const preferences = existing
+      ? null
+      : readComposerPreferences(browserComposerPreferenceStorage(), daemonIdentity)
+    const draft = existing ?? {
+      ...newTask(projectId, preferences!.lastProvider),
+      model: preferences!.lastModel,
+      reasoning_effort: preferences!.lastReasoningEffort,
+      service_tier: preferences!.lastServiceTier,
+      context_window: preferences!.lastContextWindow,
+    }
+    if (prompt) seedGithubTaskDraft(drafts$, draft, prompt)
     if (sidebarGrouping === 'project')
       setGroupCollapsed(
         projectlessProjects.some((project) => project.id === projectId)
@@ -1991,7 +2004,6 @@ function DesktopWorkspace() {
         false,
       )
     navigationVersion.current++
-    const existing = Object.values(draftTasks).find((draft) => draft.project_id === projectId)
     if (existing) {
       setSelectedTaskId(existing.id)
       if (focus)
@@ -2000,14 +2012,6 @@ function DesktopWorkspace() {
           sequence: (current?.sequence ?? 0) + 1,
         }))
       return
-    }
-    const preferences = readComposerPreferences(browserComposerPreferenceStorage(), daemonIdentity)
-    const draft = {
-      ...newTask(projectId, preferences.lastProvider),
-      model: preferences.lastModel,
-      reasoning_effort: preferences.lastReasoningEffort,
-      service_tier: preferences.lastServiceTier,
-      context_window: preferences.lastContextWindow,
     }
     setDraftTask(draft)
     setSelectedTaskId(draft.id)
@@ -3841,7 +3845,20 @@ function DesktopWorkspace() {
       </aside></SidebarOptionProvider>
 
       {inboxOpen && desktopPreferences.githubInbox && (
-        <GithubInboxPage close={closeInbox} client={connectedClient} projects={taskState?.projects ?? []} owner={primaryTreeScope} />
+        <GithubInboxPage
+          close={closeInbox}
+          client={connectedClient}
+          projects={taskState?.projects ?? []}
+          owner={primaryTreeScope}
+          startTask={(item, fixChecks) => {
+            const project = localCatalog.current.taskState?.projects.find(
+              (candidate) => candidate.id === item.projectId,
+            )
+            if (!connectedClient?.connected || !project || project.path !== item.cwd)
+              throw new Error('The project or daemon connection changed.')
+            startDraft(project.id, true, githubTaskPrompt(item, fixChecks))
+          }}
+        />
       )}
       <TaskOrCommit hidden={inboxOpen && desktopPreferences.githubInbox}>
         {remoteSelected && remoteWorkspace && !selectedTerminalId && (
