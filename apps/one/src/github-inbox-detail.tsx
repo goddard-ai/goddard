@@ -1,21 +1,46 @@
-import type { NotificationThread } from '@waku/client'
+import type { NotificationThread, WakuClient } from '@waku/client'
 import { NSWorkspace } from 'one/macos/AppKit'
 import { Markdown } from 'one/markdown'
+import { TextArea } from 'one/ui'
+import { useMemo, useSyncExternalStore } from 'react'
 import { InboxIcon as Icon } from './github-inbox-icons'
 import type { InboxDetail } from './github-inbox-detail-data'
 import styles from './github-inbox-detail.style'
+import { githubCommentStore } from './github-comment-store'
+
+const empty = { draft: '', posting: false, error: null } as const
+const emptySnapshot = () => empty
+const emptySubscribe = () => () => {}
 
 export function GithubInboxDetail({
   thread,
   result,
   error,
   back,
+  client,
+  owner,
+  current,
+  refresh,
+  refreshError,
 }: {
   thread: NotificationThread
   result: InboxDetail | null
   error: string | null
   back(): void
+  client: WakuClient | null
+  owner: string | null
+  current(): boolean
+  refresh(item: InboxDetail): void
+  refreshError: string | null
 }) {
+  const comment = useMemo(
+    () => (owner && result ? githubCommentStore(owner, result) : null),
+    [owner, result?.projectId, result?.cwd, result?.kind, result?.detail.summary.number],
+  )
+  const commentState = useSyncExternalStore(
+    comment?.subscribe ?? emptySubscribe,
+    comment?.getSnapshot ?? emptySnapshot,
+  )
   const detail = result?.detail
   const summary = detail?.summary
   return (
@@ -100,6 +125,40 @@ export function GithubInboxDetail({
                     </div>
                   </div>
                 ))}
+              </div>
+            )}
+            <div className={styles.composer}>
+              <TextArea
+                className={styles.input}
+                aria-label="Comment"
+                placeholder="Write a comment…"
+                value={commentState.draft}
+                onValueChange={(value) => comment?.edit(value)}
+                readOnly={!comment}
+              />
+              <button
+                type="button"
+                className={styles.send}
+                aria-label="Post comment"
+                disabled={!comment || !client || commentState.posting || !commentState.draft.trim()}
+                onClick={() => {
+                  if (!comment || !client || !result) return
+                  void comment.post(client, result, thread.repo, current).then((posted) => {
+                    if (posted && current()) refresh(result)
+                  })
+                }}
+              >
+                <Icon name="send" />
+              </button>
+            </div>
+            {commentState.error && (
+              <div className={styles.error} role="alert">
+                {commentState.error}
+              </div>
+            )}
+            {refreshError && (
+              <div className={styles.error} role="alert">
+                {refreshError}
               </div>
             )}
           </>

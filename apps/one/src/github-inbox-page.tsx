@@ -7,7 +7,7 @@ import styles from './github-inbox-page.style'
 import dialog from './archive-dialog.style'
 import { InboxIcon as Icon } from './github-inbox-icons'
 import { githubNotificationReasons as reasons } from './github-inbox-reasons'
-import { loadInboxDetail, type InboxDetail } from './github-inbox-detail-data'
+import { loadInboxDetail, readInboxDetail, type InboxDetail } from './github-inbox-detail-data'
 import { GithubInboxDetail } from './github-inbox-detail'
 
 function subjectIcon(type: NotificationThread['subjectType']) {
@@ -82,10 +82,11 @@ export function GithubInboxSidebar({ open, toggle }: { open: boolean; toggle(): 
   )
 }
 
-export function GithubInboxPage({ close, client, projects }: {
+export function GithubInboxPage({ close, client, projects, owner }: {
   close(): void
   client: WakuClient | null
   projects: readonly Project[]
+  owner: string | null
 }) {
   const { store, snapshot } = useGithubInbox()
   const [query, setQuery] = useState('')
@@ -95,6 +96,7 @@ export function GithubInboxPage({ close, client, projects }: {
   const returnFocus = useRef<string | null>(null)
   const request = useRef(0)
   const [detail, setDetail] = useState<{ thread: NotificationThread; result: InboxDetail | null; error: string | null } | null>(null)
+  const [refreshError, setRefreshError] = useState<string | null>(null)
   const projectKey = JSON.stringify(projects.map((project) => [project.id, project.path, project.kind]))
   useEffect(() => {
     setDetail(null)
@@ -119,6 +121,7 @@ export function GithubInboxPage({ close, client, projects }: {
     }
     const current = ++request.current
     returnFocus.current = thread.id
+    setRefreshError(null)
     setDetail({ thread, result: null, error: null })
     void loadInboxDetail(client, projects, thread, () => request.current === current).then((result) => {
       if (request.current !== current) return
@@ -131,7 +134,41 @@ export function GithubInboxPage({ close, client, projects }: {
         setDetail({ thread, result: null, error: 'Could not load GitHub detail.' })
     })
   }
-  if (detail) return <GithubInboxDetail {...detail} back={() => { request.current++; setDetail(null) }} />
+  if (detail) {
+    const visit = request.current
+    const current = () => request.current === visit && !!client?.connected
+    return (
+      <GithubInboxDetail
+        {...detail}
+        client={client}
+        owner={owner}
+        current={current}
+        refreshError={refreshError}
+        refresh={(item) => {
+          if (!client) return
+          setRefreshError(null)
+          void readInboxDetail(
+            client,
+            { id: item.projectId, path: item.cwd },
+            item.kind,
+            item.detail.summary.number,
+            current,
+          )
+            .then((result) => {
+              if (result && current())
+                setDetail((previous) => (previous ? { ...previous, result } : previous))
+            })
+            .catch(() => {
+              if (current()) setRefreshError('Comment posted, but the detail could not refresh.')
+            })
+        }}
+        back={() => {
+          request.current++
+          setDetail(null)
+        }}
+      />
+    )
+  }
   return (
     <section
       className={styles.page}

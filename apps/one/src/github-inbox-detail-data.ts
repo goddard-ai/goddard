@@ -6,8 +6,32 @@ import type {
   WakuClient,
 } from '@waku/client'
 
-export type InboxDetail =
+export type InboxDetail = (
   { kind: 'issue'; detail: IssueDetail } | { kind: 'pullRequest'; detail: PullRequestDetail }
+) & { projectId: string; cwd: string }
+
+export async function readInboxDetail(
+  client: WakuClient,
+  project: Pick<Project, 'id' | 'path'>,
+  kind: InboxDetail['kind'],
+  number: number,
+  current: () => boolean,
+): Promise<InboxDetail | null> {
+  const operation =
+    kind === 'issue'
+      ? { type: 'getIssue' as const, cwd: project.path, number }
+      : { type: 'getPullRequest' as const, cwd: project.path, number }
+  const response = await client.request({ type: 'workspace', operation }, undefined, undefined, {
+    timeoutMs: 15000,
+  })
+  if (!current()) return null
+  if (response.type !== 'workspace') throw new Error('Could not load GitHub detail.')
+  if (response.result.type === 'issue' && response.result.detail && kind === 'issue')
+    return { kind, detail: response.result.detail, projectId: project.id, cwd: project.path }
+  if (response.result.type === 'pullRequest' && response.result.detail && kind === 'pullRequest')
+    return { kind, detail: response.result.detail, projectId: project.id, cwd: project.path }
+  throw new Error('Could not load GitHub detail.')
+}
 
 /** Resolve the local checkout that owns an inbox subject, then load its detail. */
 export async function loadInboxDetail(
@@ -53,22 +77,5 @@ export async function loadInboxDetail(
   if (!current()) return null
   const index = resolved.lastIndexOf(true)
   if (index < 0) return null
-  const operation =
-    thread.subjectType === 'issue'
-      ? { type: 'getIssue' as const, cwd: candidates[index]!.path, number: thread.number }
-      : { type: 'getPullRequest' as const, cwd: candidates[index]!.path, number: thread.number }
-  const response = await client.request({ type: 'workspace', operation }, undefined, undefined, {
-    timeoutMs: 15000,
-  })
-  if (!current()) return null
-  if (response.type !== 'workspace') throw new Error('Could not load GitHub detail.')
-  if (response.result.type === 'issue' && response.result.detail && operation.type === 'getIssue')
-    return { kind: 'issue', detail: response.result.detail }
-  if (
-    response.result.type === 'pullRequest' &&
-    response.result.detail &&
-    operation.type === 'getPullRequest'
-  )
-    return { kind: 'pullRequest', detail: response.result.detail }
-  throw new Error('Could not load GitHub detail.')
+  return readInboxDetail(client, candidates[index]!, thread.subjectType, thread.number, current)
 }

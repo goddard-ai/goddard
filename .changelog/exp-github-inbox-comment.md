@@ -1,0 +1,1 @@
+- In the One desktop preview, write comments on issues and pull requests opened from the GitHub inbox.

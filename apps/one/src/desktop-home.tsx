@@ -3841,7 +3841,7 @@ function DesktopWorkspace() {
       </aside></SidebarOptionProvider>
 
       {inboxOpen && desktopPreferences.githubInbox && (
-        <GithubInboxPage close={closeInbox} client={connectedClient} projects={taskState?.projects ?? []} />
+        <GithubInboxPage close={closeInbox} client={connectedClient} projects={taskState?.projects ?? []} owner={primaryTreeScope} />
       )}
       <TaskOrCommit hidden={inboxOpen && desktopPreferences.githubInbox}>
         {remoteSelected && remoteWorkspace && !selectedTerminalId && (
