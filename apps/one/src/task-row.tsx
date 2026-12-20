@@ -1,5 +1,5 @@
 import type { AgentSession, ProviderModel, WakuClient } from '@waku/client'
-import { ContextMenu, Input } from 'one/ui'
+import { ContextMenu, Input, Tooltip } from 'one/ui'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { subscribe } from 'onyxia/valtio'
 import type { createComposerDraftStore } from './composer-draft-store'
@@ -13,6 +13,7 @@ import { providerMarks } from './provider-marks'
 import {
   invalidateSidebarPullRequests,
   readSidebarPullRequest,
+  sidebarPullRequestTooltip,
   type SidebarPullRequestBadge,
 } from './sidebar-pull-request'
 import { subscribeWorkspaceInvalidation } from './workspace-invalidation'
@@ -192,69 +193,78 @@ function PullRequestBadge({ badge }: { badge: SidebarPullRequestBadge }) {
     </svg>
   )
   return (
-    <span className={`${rowStyles.pullRequest} ${color}`} aria-hidden="true">
-      {unread && <span className={rowStyles.pullUnread} />}
-      <svg
-        width="12"
-        height="12"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
+    <Tooltip.Root>
+      <Tooltip.Trigger
+        render={<span />}
+        className={`${rowStyles.pullRequest} ${color}`}
         aria-hidden="true"
       >
-        <circle cx="18" cy="18" r="3" />
-        <circle cx="6" cy="6" r="3" />
-        {badge.state === 'open' ? (
-          <>
-            <path d="M13 6h3a2 2 0 0 1 2 2v7" />
-            <path d="M6 9v12" />
-          </>
-        ) : badge.state === 'draft' ? (
-          <>
-            <path d="M18 6V5M18 11v-1M6 9v12" />
-          </>
-        ) : badge.state === 'merged' ? (
-          <path d="M6 21V9a9 9 0 0 0 9 9" />
-        ) : (
-          <>
-            <path d="m15.5 3.5 5 5m-5 0 5-5M18 11.62V15M6 9v12" />
-          </>
-        )}
-      </svg>
-      <span>
-        #{badge.number}
-        {badge.others ? ` +${badge.others}` : ''}
-      </span>
-      {badge.checkStatus &&
-        mark(
-          badge.checkStatus === 'passing'
-            ? 'check'
-            : badge.checkStatus === 'pending'
-              ? 'pending'
-              : 'failure',
-          badge.checkStatus === 'passing'
-            ? rowStyles.checkPassing
-            : badge.checkStatus === 'pending'
-              ? rowStyles.checkPending
-              : rowStyles.checkFailing,
-        )}
-      {badge.reviewDecision &&
-        mark(
-          badge.reviewDecision === 'approved'
-            ? 'check'
-            : badge.reviewDecision === 'changesRequested'
-              ? 'changes'
-              : 'review',
-          badge.reviewDecision === 'approved'
-            ? rowStyles.checkPassing
-            : badge.reviewDecision === 'changesRequested'
-              ? rowStyles.checkFailing
-              : rowStyles.checkPending,
-        )}
-    </span>
+        {unread && <span className={rowStyles.pullUnread} />}
+        <svg
+          width="12"
+          height="12"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <circle cx="18" cy="18" r="3" />
+          <circle cx="6" cy="6" r="3" />
+          {badge.state === 'open' ? (
+            <>
+              <path d="M13 6h3a2 2 0 0 1 2 2v7" />
+              <path d="M6 9v12" />
+            </>
+          ) : badge.state === 'draft' ? (
+            <>
+              <path d="M18 6V5M18 11v-1M6 9v12" />
+            </>
+          ) : badge.state === 'merged' ? (
+            <path d="M6 21V9a9 9 0 0 0 9 9" />
+          ) : (
+            <>
+              <path d="m15.5 3.5 5 5m-5 0 5-5M18 11.62V15M6 9v12" />
+            </>
+          )}
+        </svg>
+        <span>
+          #{badge.number}
+          {badge.others ? ` +${badge.others}` : ''}
+        </span>
+        {badge.checkStatus &&
+          mark(
+            badge.checkStatus === 'passing'
+              ? 'check'
+              : badge.checkStatus === 'pending'
+                ? 'pending'
+                : 'failure',
+            badge.checkStatus === 'passing'
+              ? rowStyles.checkPassing
+              : badge.checkStatus === 'pending'
+                ? rowStyles.checkPending
+                : rowStyles.checkFailing,
+          )}
+        {badge.reviewDecision &&
+          mark(
+            badge.reviewDecision === 'approved'
+              ? 'check'
+              : badge.reviewDecision === 'changesRequested'
+                ? 'changes'
+                : 'review',
+            badge.reviewDecision === 'approved'
+              ? rowStyles.checkPassing
+              : badge.reviewDecision === 'changesRequested'
+                ? rowStyles.checkFailing
+                : rowStyles.checkPending,
+          )}
+      </Tooltip.Trigger>
+      <Tooltip.Popup className={rowStyles.pullTooltip} side="bottom" sideOffset={6}>
+        {sidebarPullRequestTooltip(badge, unread)}
+      </Tooltip.Popup>
+    </Tooltip.Root>
   )
 }
 

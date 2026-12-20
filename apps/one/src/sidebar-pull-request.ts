@@ -11,6 +11,24 @@ export type SidebarPullRequestBadge = {
   reviewDecision: PullRequestSummary['reviewDecision']
 }
 
+/** The desktop's full badge description, including optional status and inbox activity. */
+export function sidebarPullRequestTooltip(badge: SidebarPullRequestBadge, unread: boolean) {
+  const state = { open: 'Open', draft: 'Draft', merged: 'Merged', closed: 'Closed' }[badge.state]
+  let text = `PR #${badge.number} — ${state}: ${badge.title}`
+  if (badge.others) text += ` (+${badge.others} more)`
+  if (badge.checkStatus) text += ` · checks ${badge.checkStatus}`
+  if (badge.reviewDecision) {
+    const review = {
+      approved: 'approved',
+      changesRequested: 'changes requested',
+      reviewRequired: 'review required',
+    }[badge.reviewDecision]
+    text += ` · ${review}`
+  }
+  if (unread) text += ' · new activity'
+  return text
+}
+
 function requestClass(entry: PullRequestSummary): SidebarPullRequestState {
   return entry.state === 'open' && entry.isDraft ? 'draft' : entry.state
 }

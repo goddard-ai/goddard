@@ -1,6 +1,10 @@
 import { expect, test } from 'bun:test'
 import type { AgentSession, PullRequestSummary, WakuClient } from '@waku/client'
-import { readSidebarPullRequest, sidebarPullRequestBadge } from './sidebar-pull-request'
+import {
+  readSidebarPullRequest,
+  sidebarPullRequestBadge,
+  sidebarPullRequestTooltip,
+} from './sidebar-pull-request'
 
 const entry = (
   number: number,
@@ -24,6 +28,25 @@ const task = {
   detail_loaded: true,
   turns: [{ started_at: 100, completed_at: 200 }],
 } as AgentSession
+
+test('pull request tooltip includes desktop state, aggregate, checks, review and unread details', () => {
+  const badge = sidebarPullRequestBadge(
+    [
+      { ...entry(3, 'open'), checkStatus: 'failing', reviewDecision: 'changesRequested' },
+      entry(4, 'merged'),
+    ],
+    task,
+  )!
+  expect(sidebarPullRequestTooltip(badge, true)).toBe(
+    'PR #3 — Open: PR 3 (+1 more) · checks failing · changes requested · new activity',
+  )
+  expect(
+    sidebarPullRequestTooltip(
+      { ...badge, state: 'draft', others: 0, checkStatus: null, reviewDecision: null },
+      false,
+    ),
+  ).toBe('PR #3 — Draft: PR 3')
+})
 
 test('badge attributes only requests created during task turns and aggregates state', () => {
   expect(
