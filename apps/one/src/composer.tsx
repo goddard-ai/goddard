@@ -18,6 +18,7 @@ import type { createComposerDraftStore } from './composer-draft-store'
 import { AttachmentPreview } from './attachment-preview'
 import { PromptDeliveryUncertainError } from './send-prompt'
 import { importPastedFiles } from './attachments'
+import { createAttachmentVisit, importComposerAttachments } from './composer-attachment-import'
 import { clipboardFilePaths, importClipboardFiles } from './clipboard.macos'
 import { prepareAnnotationSubmission, type AnnotationSubmission } from './annotation-submission'
 import { composerDraftTarget } from './composer-drafts'
@@ -133,6 +134,12 @@ export function Composer({
     }
   }, [focusRequest])
   const draftTarget = composerDraftTarget(task, draftProjectId)
+  const attachmentVisit = useRef(createAttachmentVisit()).current
+  attachmentVisit.update(
+    JSON.stringify([draftOwner, task.id, task.project_id, draftTarget.id, !!task.incognito, task.workspace ?? null]),
+    client,
+    store,
+  )
   const slot = state.drafts[draftTarget.id]
   const uncertain = state.uncertain[task.id]
   useEffect(() => setRecoveryNotFound(false), [task.id, uncertain?.messageId])
@@ -454,20 +461,15 @@ export function Composer({
   }
   function attachPasted(load: (client: WakuClient) => Promise<MessageAttachment[]>) {
     if (!editable || !client?.connected || picking) return
-    const currentClient = client
+    const visit = attachmentVisit.capture()
+    const current = () => mounted.current && visit() && !transitioningRef.current
     setPicking(true)
     setSendError(null)
-    void load(currentClient)
-      .then((attachments) => {
-        if (!currentClient.connected) throw new Error('The daemon connection changed.')
-        const current = store.drafts[draftTarget.id]?.draft.attachments ?? []
-        store.setAttachments(draftTarget, [...current, ...attachments])
-        void store.save(draftTarget).catch(() => {})
+    void importComposerAttachments(client, store, draftTarget, current, load)
+      .catch((cause) => {
+        if (current()) setSendError(cause instanceof Error ? cause.message : 'Could not attach files.')
       })
-      .catch((cause) =>
-        setSendError(cause instanceof Error ? cause.message : 'Could not attach files.'),
-      )
-      .finally(() => setPicking(false))
+      .finally(() => { if (mounted.current) setPicking(false) })
   }
   return (
     <div className={styles.root}>
@@ -757,19 +759,7 @@ export function Composer({
             disabled={!editable || !client?.connected || picking}
             onClick={() => {
               if (!client?.connected) return
-              setPicking(true)
-              setSendError(null)
-              void pick()
-                .then((attachments) => {
-                  if (!attachments.length) return
-                  const current = store.drafts[draftTarget.id]?.draft.attachments ?? []
-                  store.setAttachments(draftTarget, [...current, ...attachments])
-                  void store.save(draftTarget).catch(() => {})
-                })
-                .catch((cause) =>
-                  setSendError(cause instanceof Error ? cause.message : 'Could not attach files.'),
-                )
-                .finally(() => setPicking(false))
+              attachPasted(() => pick())
             }}
           >
             <svg

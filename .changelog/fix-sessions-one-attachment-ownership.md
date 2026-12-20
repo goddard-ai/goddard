@@ -1,0 +1,1 @@
+- Keep delayed file picks and pastes from attaching to a changed task or connection.
