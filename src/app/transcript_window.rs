@@ -38,7 +38,9 @@ pub(super) struct LazyPayload {
     /// range read is still open. `None` until the first chunk lands; message
     /// `Content`/`DisplayContent` fields seed from the inline head.
     pub content: Option<String>,
-    pub loading: bool,
+    /// Identifies the in-flight read so a reply from a replaced window cannot
+    /// modify or clear a newer read of the same entry.
+    pub loading: Option<Uuid>,
     /// The descriptor's revision changed or the daemon reported the field
     /// unavailable (pruned) — expansion shows the tombstone, never a stale
     /// read.
@@ -359,7 +361,7 @@ fn register_payloads(
                     *payload = LazyPayload {
                         descriptor: descriptor.clone(),
                         content: None,
-                        loading: false,
+                        loading: None,
                         unavailable: (!descriptor.available)
                             .then(|| "payload was pruned".to_owned()),
                     };
@@ -368,7 +370,7 @@ fn register_payloads(
             .or_insert_with(|| LazyPayload {
                 descriptor: descriptor.clone(),
                 content: None,
-                loading: false,
+                loading: None,
                 unavailable: (!descriptor.available).then(|| "payload was pruned".to_owned()),
             });
     }
@@ -382,13 +384,36 @@ pub(super) fn apply_transcript_payload(
     session: &mut AgentSession,
     view: &mut TranscriptViewState,
     payload: &waku_protocol::transcript::TranscriptPayload,
+    request_id: Uuid,
 ) -> bool {
     let entry_id = payload.entry_id;
     let field = payload.field;
     let Some(lazy) = view.payloads.get_mut(&(entry_id, field)) else {
         return false;
     };
-    lazy.loading = false;
+    if lazy.loading != Some(request_id) {
+        return false;
+    }
+    lazy.loading = None;
+    if let Some(cached) = lazy.content.as_deref() {
+        let current = match field {
+            TranscriptPayloadField::Content => session
+                .messages
+                .iter()
+                .find(|message| message.id == entry_id)
+                .map(|message| message.content.as_str()),
+            TranscriptPayloadField::DisplayContent => session
+                .messages
+                .iter()
+                .find(|message| message.id == entry_id)
+                .and_then(|message| message.display_content.as_deref()),
+            _ => Some(cached),
+        };
+        if current != Some(cached) {
+            lazy.unavailable = Some("message changed while loading".to_owned());
+            return false;
+        }
+    }
     if let Some(reason) = &payload.unavailable {
         lazy.unavailable = Some(reason.clone());
         return true;
@@ -1247,10 +1272,10 @@ impl Waku {
                 available: true,
             },
             content: None,
-            loading: false,
+            loading: None,
             unavailable: None,
         });
-        if lazy.loading
+        if lazy.loading.is_some()
             || lazy.unavailable.is_some()
             || lazy
                 .content
@@ -1259,7 +1284,8 @@ impl Waku {
         {
             return;
         }
-        lazy.loading = true;
+        let request_id = Uuid::new_v4();
+        lazy.loading = Some(request_id);
         let offset = lazy.content.as_ref().map_or(0, |c| c.len() as u64);
         let expected_revision = (lazy.descriptor.revision != 0).then_some(lazy.descriptor.revision);
         let remaining = lazy.descriptor.bytes.saturating_sub(offset);
@@ -1308,14 +1334,16 @@ impl Waku {
                         if let Some(session) = waku.state.session_mut(session_id)
                             && let Some(view) = waku.transcript_views.get_mut(&session_id)
                         {
-                            apply_transcript_payload(session, view, &payload);
+                            apply_transcript_payload(session, view, &payload, request_id);
                         }
                     }
                     Err(_) => {
                         if let Some(view) = waku.transcript_views.get_mut(&session_id)
                             && let Some(lazy) = view.payloads.get_mut(&key)
                         {
-                            lazy.loading = false;
+                            if lazy.loading == Some(request_id) {
+                                lazy.loading = None;
+                            }
                         }
                     }
                 }
@@ -1569,6 +1597,73 @@ mod tests {
 
     fn session() -> AgentSession {
         AgentSession::new(Uuid::new_v4(), ProviderKind::Codex)
+    }
+
+    #[test]
+    fn payload_reply_cannot_overwrite_a_new_window_or_live_message() {
+        let session_id = Uuid::new_v4();
+        let mut entry = message_entry(0, "head", 0);
+        let entry_id = entry.entry_id();
+        if let TranscriptEntryData::Message { payloads, .. } = &mut entry.data {
+            payloads.push(PayloadDescriptor {
+                field: TranscriptPayloadField::Content,
+                revision: 1,
+                bytes: 8,
+                truncated: false,
+                available: true,
+            });
+        }
+        let mut session = session();
+        let mut view = materialize_session(
+            &mut session,
+            &window(session_id, vec![entry], 0, false, false),
+        );
+        let key = (entry_id, TranscriptPayloadField::Content);
+        let old_request = Uuid::new_v4();
+        let current_request = Uuid::new_v4();
+        view.payloads.get_mut(&key).unwrap().loading = Some(current_request);
+        let payload = waku_protocol::transcript::TranscriptPayload {
+            entry_id,
+            field: TranscriptPayloadField::Content,
+            revision: 1,
+            stale: false,
+            total_bytes: 8,
+            offset: 4,
+            content: "tail".to_owned(),
+            complete: true,
+            unavailable: None,
+        };
+
+        assert!(!apply_transcript_payload(
+            &mut session,
+            &mut view,
+            &payload,
+            old_request
+        ));
+        assert_eq!(session.messages[0].content, "head");
+        assert_eq!(view.payloads[&key].loading, Some(current_request));
+
+        session.messages[0].content = "head with newer live text".to_owned();
+        assert!(!apply_transcript_payload(
+            &mut session,
+            &mut view,
+            &payload,
+            current_request
+        ));
+        assert_eq!(session.messages[0].content, "head with newer live text");
+        assert_eq!(view.payloads[&key].loading, None);
+
+        session.messages[0].content = "head".to_owned();
+        let lazy = view.payloads.get_mut(&key).unwrap();
+        lazy.unavailable = None;
+        lazy.loading = Some(current_request);
+        assert!(apply_transcript_payload(
+            &mut session,
+            &mut view,
+            &payload,
+            current_request
+        ));
+        assert_eq!(session.messages[0].content, "headtail");
     }
 
     #[test]
