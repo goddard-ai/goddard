@@ -31,12 +31,39 @@ export function terminalCardLocation(
   return [root, '…', ...parts].join('/')
 }
 export type TerminalRepository = { root: string; name: string | null }
+export type TerminalPackageInfo = { name: string | null; shell: string | null; home: string | null }
+
+/** Match the desktop's abbreviated home and whole-component path folding. */
+export function terminalFallbackLocation(cwd: string, shell: string | null, home: string | null) {
+  const normalizedHome = home?.replace(/\/+$/, '') || (home === '/' ? '/' : null)
+  const path =
+    normalizedHome && cwd === normalizedHome
+      ? '~'
+      : normalizedHome && cwd.startsWith(normalizedHome === '/' ? '/' : normalizedHome + '/')
+        ? '~' + (normalizedHome === '/' ? cwd : cwd.slice(normalizedHome.length))
+        : cwd
+  const prefix = shell?.trim() || ''
+  const budget = Math.max(0, 32 - (prefix ? Array.from(prefix).length + 1 : 0))
+  const parts = path.split('/').filter(Boolean)
+  let shortened = path
+  if (Array.from(path).length > budget && parts.length > 1) {
+    shortened = '…/' + parts.at(-1)
+    for (let dropped = 1; dropped < parts.length; dropped++) {
+      const candidate = '…/' + parts.slice(dropped).join('/')
+      if (Array.from(candidate).length <= budget) {
+        shortened = candidate
+        break
+      }
+    }
+  }
+  return prefix ? `${prefix} ${shortened}` : shortened
+}
 
 /** Resolve the nearest package on the same daemon that owns the terminal. */
 export function watchTerminalPackage(
   client: WakuClient,
   cwd: string,
-  publish: (name: string | null) => void,
+  publish: (info: TerminalPackageInfo | null) => void,
 ) {
   let generation = 0
   let stopped = false
@@ -52,7 +79,11 @@ export function watchTerminalPackage(
       .then((response) => {
         if (stopped || current !== generation || !client.connected) return
         if (response.type === 'workspace' && response.result.type === 'terminalPackage')
-          publish(response.result.name)
+          publish({
+            name: response.result.name,
+            shell: response.result.shell ?? null,
+            home: response.result.home ?? null,
+          })
       })
       .catch(() => {
         // Older daemons do not know this optional workspace operation.

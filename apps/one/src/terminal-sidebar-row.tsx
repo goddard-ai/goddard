@@ -5,9 +5,11 @@ import { TerminalActivity } from './terminal-activity'
 import { terminalSidebarAge } from './terminal-sidebar'
 import {
   terminalCardLocation,
+  terminalFallbackLocation,
   watchTerminalPackage,
   watchTerminalRepository,
   type TerminalRepository,
+  type TerminalPackageInfo,
 } from './terminal-card'
 import styles from './desktop-home.style'
 import rowStyles from './terminal-sidebar-row.style'
@@ -62,9 +64,11 @@ export function TerminalSidebarRow({
     cwd: string
     value: TerminalRepository | null
   } | null>(null)
-  const [pkg, setPkg] = useState<{ client: WakuClient; cwd: string; value: string | null } | null>(
-    null,
-  )
+  const [pkg, setPkg] = useState<{
+    client: WakuClient
+    cwd: string
+    value: TerminalPackageInfo | null
+  } | null>(null)
   useEffect(() => {
     if (!client) return
     return watchTerminalRepository(client, cwd, (value) => setRepository({ client, cwd, value }))
@@ -74,11 +78,14 @@ export function TerminalSidebarRow({
     return watchTerminalPackage(client, cwd, (value) => setPkg({ client, cwd, value }))
   }, [client, cwd])
   const repo = repository?.client === client && repository.cwd === cwd ? repository.value : null
-  const packageName = pkg?.client === client && pkg.cwd === cwd ? pkg.value : null
+  const packageInfo = pkg?.client === client && pkg.cwd === cwd ? pkg.value : null
+  const packageName = packageInfo?.name
   const leaf = cwd.split('/').filter(Boolean).at(-1)
   const worktree = repo?.name && repo.name !== leaf ? repo.name : null
   const packageLabel = packageName && packageName !== leaf ? packageName : null
-  const detail = repo?.root ? terminalCardLocation(cwd, projects, repo.root) : cwd
+  const detail = repo?.root
+    ? terminalCardLocation(cwd, projects, repo.root)
+    : terminalFallbackLocation(cwd, packageInfo?.shell ?? null, packageInfo?.home ?? null)
   const age = terminalSidebarAge(startedAt, now)
   const done = useRef(false)
   const pointer = useRef<{ id: number; x: number; y: number; dragging: boolean } | null>(null)

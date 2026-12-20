@@ -225,6 +225,11 @@ pub fn execute(operation: WorkspaceOperation, qa_branch: &str) -> anyhow::Result
         }
         WorkspaceOperation::InspectTerminalPackage { cwd } => WorkspaceResult::TerminalPackage {
             name: crate::terminal_package::nearest_package_name(&cwd),
+            shell: crate::command_env::default_terminal_shell()
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map(str::to_owned),
+            home: dirs::home_dir().and_then(|path| path.to_str().map(str::to_owned)),
         },
         WorkspaceOperation::InspectBranchMetadata { cwd, identity_only } => {
             WorkspaceResult::BranchMetadata {

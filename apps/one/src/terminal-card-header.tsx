@@ -6,6 +6,7 @@ import {
   watchTerminalPackage,
   watchTerminalRepository,
   type TerminalRepository,
+  type TerminalPackageInfo,
 } from './terminal-card'
 import styles from './terminal-card-header.style'
 const Button = createButton(styles.button)
@@ -36,7 +37,7 @@ export function TerminalCardHeader({
   const [packageName, setPackageName] = useState<{
     client: WakuClient
     cwd: string
-    name: string | null
+    name: TerminalPackageInfo | null
   } | null>(null)
   useEffect(
     () => watchTerminalRepository(client, cwd, (value) => setRepository({ client, cwd, value })),
@@ -57,7 +58,7 @@ export function TerminalCardHeader({
     repository?.client === client && repository.cwd === cwd ? repository.value?.name : null
   const showWorktree = worktree && worktree !== cwd.split('/').filter(Boolean).at(-1)
   const packageLabel =
-    packageName?.client === client && packageName.cwd === cwd ? packageName.name : null
+    packageName?.client === client && packageName.cwd === cwd ? packageName.name?.name : null
   const showPackage = packageLabel && packageLabel !== cwd.split('/').filter(Boolean).at(-1)
   return (
     <>

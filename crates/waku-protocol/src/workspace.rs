@@ -1594,6 +1594,10 @@ pub enum WorkspaceResult {
     },
     TerminalPackage {
         name: Option<String>,
+        #[serde(default)]
+        shell: Option<String>,
+        #[serde(default)]
+        home: Option<String>,
     },
     BranchMetadata {
         snapshot: Option<BranchMetadata>,

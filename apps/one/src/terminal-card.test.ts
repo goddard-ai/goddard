@@ -3,9 +3,11 @@ import type { WakuClient } from '@waku/client'
 import {
   terminalCardHeight,
   terminalCardLocation,
+  terminalFallbackLocation,
   watchTerminalPackage,
   watchTerminalRepository,
   type TerminalRepository,
+  type TerminalPackageInfo,
 } from './terminal-card'
 test('card uses the Rust viewport fraction and bounds', () => {
   expect([400, 550, 700, 850, 1300].map(terminalCardHeight)).toEqual([220, 220, 280, 340, 340])
@@ -26,7 +28,7 @@ test('package lookup refreshes on reconnect and discards the old daemon reply', 
       return new Promise((resolve) => replies.push(resolve))
     },
   }
-  const seen: Array<string | null> = []
+  const seen: Array<TerminalPackageInfo | null> = []
   const stop = watchTerminalPackage(client as unknown as WakuClient, '/project/src', (name) =>
     seen.push(name),
   )
@@ -35,13 +37,50 @@ test('package lookup refreshes on reconnect and discards the old daemon reply', 
   client.connected = true
   listener()
   replies[0]!({ type: 'workspace', result: { type: 'terminalPackage', name: 'old' } })
-  replies[1]!({ type: 'workspace', result: { type: 'terminalPackage', name: '@scope/new' } })
+  replies[1]!({
+    type: 'workspace',
+    result: { type: 'terminalPackage', name: '@scope/new', shell: 'zsh', home: '/home/new' },
+  })
   await Bun.sleep(0)
   expect(requests[0]).toEqual({
     type: 'workspace',
     operation: { type: 'inspectTerminalPackage', cwd: '/project/src' },
   })
-  expect(seen).toEqual([null, null, null, '@scope/new'])
+  expect(seen).toEqual([null, null, null, { name: '@scope/new', shell: 'zsh', home: '/home/new' }])
+  stop()
+})
+test('non-repository terminal labels use the owning host home and fold complete ancestors', () => {
+  expect(terminalFallbackLocation('/Users/alec/work', 'zsh', '/Users/alec')).toBe('zsh ~/work')
+  expect(terminalFallbackLocation('/Users/alec-other/work', 'zsh', '/Users/alec')).toBe(
+    'zsh /Users/alec-other/work',
+  )
+  expect(
+    terminalFallbackLocation(
+      '/Users/alec/a-very-long-ancestor-name/project',
+      'bash',
+      '/Users/alec',
+    ),
+  ).toBe('bash …/project')
+  expect(terminalFallbackLocation('/var/log', null, '/')).toBe('~/var/log')
+  expect(terminalFallbackLocation('/outside', null, null)).toBe('/outside')
+})
+test('package responses from an older daemon have no invented shell or home', async () => {
+  const client = {
+    connected: true,
+    subscribeConnectionState(callback: () => void) {
+      callback()
+      return () => {}
+    },
+    async request() {
+      return { type: 'workspace', result: { type: 'terminalPackage', name: 'pkg' } }
+    },
+  }
+  const seen: Array<TerminalPackageInfo | null> = []
+  const stop = watchTerminalPackage(client as unknown as WakuClient, '/remote', (value) =>
+    seen.push(value),
+  )
+  await Bun.sleep(0)
+  expect(seen.at(-1)).toEqual({ name: 'pkg', shell: null, home: null })
   stop()
 })
 test('location uses the deepest project, folds long ancestors and excludes sibling prefixes', () => {
