@@ -1,11 +1,12 @@
 import { expect, test } from 'bun:test'
 import {
   confirmedTerminalRow,
+  moveTerminalGroupAfter,
   terminalRows,
   terminalSidebarAge,
   withoutTerminal,
 } from './terminal-sidebar'
-import { splitPane } from './terminal-panes'
+import { joinPaneGroups, splitPane } from './terminal-panes'
 const item = (id: string, pinned = false, running = false, lastExit: number | null = null) => ({
   id,
   pinned,
@@ -19,6 +20,40 @@ test('terminal age uses desktop thresholds and tolerates unknown or future start
   ).toEqual(['just now', '1m', '1h', '1d'])
   expect(terminalSidebarAge(start, start - 1000)).toBe('just now')
   expect(terminalSidebarAge(undefined, start)).toBeNull()
+})
+test('joining an older group keeps the destination as its sidebar anchor', () => {
+  const items = [
+    item('source'),
+    item('outside'),
+    item('target'),
+    item('target-child'),
+    item('source-child'),
+  ]
+  const moved = moveTerminalGroupAfter(
+    items,
+    ['source', 'source-child'],
+    ['target', 'target-child'],
+  )
+  expect(moved.map((entry) => entry.id)).toEqual([
+    'outside',
+    'target',
+    'target-child',
+    'source',
+    'source-child',
+  ])
+  const joined = joinPaneGroups(
+    [
+      { first: 'target', second: 'target-child', down: true },
+      { first: 'source', second: 'source-child', down: false },
+    ],
+    'target',
+    'source',
+    9,
+  )!
+  expect(terminalRows(moved, joined).find((row) => row.members.length === 4)?.anchor.id).toBe(
+    'target',
+  )
+  expect(moveTerminalGroupAfter(items, ['missing'], ['target'])).toBe(items)
 })
 test('one row per group with stable pinned ordering and aggregate shell activity', () => {
   const items = [

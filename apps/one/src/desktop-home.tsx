@@ -12,7 +12,7 @@ import { readMacDesktopState, readMacLegacyTerminals } from './legacy-terminal-s
 import { relaunchTerminal, replacePaneId } from './terminal-relaunch'
 import { readTerminalLayout, writeTerminalLayout, type DesktopTerminal } from './terminal-layout'
 import { TerminalPaneMenu } from './terminal-pane-menu'
-import { paneFrames, paneGroup, paneIds, paneLimit, removePane, splitPane, type PaneTree } from './terminal-panes'
+import { joinPaneGroups, paneFrames, paneGroup, paneIds, paneLimit, removePane, splitPane, type PaneTree } from './terminal-panes'
 import { TerminalCardHeader } from './terminal-card-header'
 import { terminalHistoryAllowed } from './terminal-history-store'
 import { terminalCardHeight } from './terminal-card'
@@ -39,7 +39,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { subscribe, useSnapshot } from 'onyxia/valtio'
 import { applyTerminalShellEvent, successfulTerminalCompletion } from './terminal-shell-state'
 import { TerminalSidebarRow } from './terminal-sidebar-row'
-import { confirmedTerminalRow, terminalRows, withoutTerminal } from './terminal-sidebar'
+import { confirmedTerminalRow, moveTerminalGroupAfter, terminalRows, withoutTerminal } from './terminal-sidebar'
 import { createDaemonConnection } from './daemon-connection'
 import { createIncognitoContinuity } from './incognito-continuity'
 import { stopTaskRecovery } from './recovery-stop'
@@ -415,6 +415,13 @@ function DesktopWorkspace() {
     return () => window.removeEventListener('resize', resize)
   }, [])
   const [paneGroups, setPaneGroups] = useState<PaneTree[]>([])
+  const [terminalDrop, setTerminalDrop] = useState<string | null>(null)
+  const [terminalDragRevision, setTerminalDragRevision] = useState(0)
+  const terminalDrag = useRef<{
+    source: string; members: string[]; navigation: number; preview: string | null
+    selected: string | null; dock: string | null; panel: boolean; zoom: string | null; focus: string | null
+    previousFocus: HTMLElement | null
+  } | null>(null)
   const [paneZoom, setPaneZoom] = useState<string | null>(null)
   const [paneFocus, setPaneFocus] = useState<string | null>(null)
   const [standaloneDock, setStandaloneDock] = useState<string | null>(null)
@@ -1091,7 +1098,7 @@ function DesktopWorkspace() {
   }, [terminalStorage, taskState, connectedClient, terminalCloseQueue, terminals.length])
 
   useEffect(() => {
-    if (!terminalStorage || !taskState || !connectedClient) return
+    if (!terminalStorage || !taskState || !connectedClient || terminalDrag.current) return
     try {
       retainedTerminals.current = writeTerminalLayout(terminalStorage, terminalCloseScope, {
         terminals, groups: paneGroups, selected: selectedTerminalId, expanded: terminalsExpanded,
@@ -1099,7 +1106,7 @@ function DesktopWorkspace() {
     } catch {
       setWorkspaceError('Could not save the terminal layout.')
     }
-  }, [terminalStorage, taskState, connectedClient, terminals, paneGroups, selectedTerminalId, terminalsExpanded])
+  }, [terminalStorage, taskState, connectedClient, terminals, paneGroups, selectedTerminalId, terminalsExpanded, terminalDragRevision])
 
   const projects = taskState?.projects ?? []
   useEffect(() => {
@@ -3248,6 +3255,91 @@ function DesktopWorkspace() {
   const visibleIds = visibleGroup ? paneIds(visibleGroup) : []
   const zoomed = selectedTerminalId && paneZoom && visibleIds.includes(paneZoom) ? paneZoom : null
   const frames = visibleGroup ? paneFrames(zoomed ?? visibleGroup) : new Map<string, never>()
+  function terminalDropAt(x: number, y: number) {
+    for (const element of document.querySelectorAll('[data-terminal-drop]')) {
+      const bounds = element.getBoundingClientRect()
+      if (x >= bounds.left && x < bounds.right && y >= bounds.top && y < bounds.bottom)
+        return element.getAttribute('data-terminal-drop')
+    }
+    return null
+  }
+  function startTerminalDrag(id: string) {
+    const row = sidebarTerminals.find(({ anchor }) => anchor.id === id)
+    if (!row || terminalToClose || !connectedClient?.connected) return false
+    terminalDrag.current = {
+      source: id, members: row.members.map((item) => item.id), navigation: navigationVersion.current,
+      preview: null, selected: selectedTerminalId, dock: standaloneDock,
+      panel: terminalPanelVisible, zoom: paneZoom, focus: paneFocus,
+      previousFocus: document.activeElement as HTMLElement | null,
+    }
+    return true
+  }
+  function moveTerminalDrag(x: number, y: number) {
+    const drag = terminalDrag.current
+    if (!drag || drag.navigation !== navigationVersion.current) return
+    const hovered = document.elementFromPoint(x, y)?.closest('[data-terminal-row]')
+      ?.getAttribute('data-terminal-row')
+    if (hovered && hovered !== drag.source && hovered !== drag.preview) {
+      const target = sidebarTerminals.find(({ anchor }) => anchor.id === hovered)
+      if (target && !target.members.some((item) => drag.members.includes(item.id))) {
+        drag.preview = hovered
+        setSelectedTerminalId(null)
+        setStandaloneDock(hovered)
+        setTerminalPanelVisible(false)
+        setPaneZoom(null)
+        setPaneFocus(hovered)
+      }
+    }
+    const hit = terminalDropAt(x, y)
+    const target = sidebarTerminals.find(({ members }) => members.some((item) => item.id === hit))
+    const limit = selectedTerminalId || standaloneDock ? paneLimit : 3
+    const valid = target && joinPaneGroups(paneGroups, target.anchor.id, drag.source, limit) ? hit : null
+    setTerminalDrop((current) => current === valid ? current : valid)
+  }
+  function endTerminalDrag(x: number, y: number, cancel: boolean) {
+    const drag = terminalDrag.current
+    terminalDrag.current = null
+    setTerminalDrop(null)
+    if (!drag) return
+    setTerminalDragRevision((value) => value + 1)
+    const current = drag.navigation === navigationVersion.current
+    const source = sidebarTerminals.find(({ anchor }) => anchor.id === drag.source)
+    const targetId = !cancel && current ? terminalDropAt(x, y) : null
+    const target = sidebarTerminals.find(({ members }) => members.some((item) => item.id === targetId))
+    const limit = selectedTerminalId || standaloneDock ? paneLimit : 3
+    const unchanged = source && JSON.stringify(source.members.map((item) => item.id)) === JSON.stringify(drag.members)
+    const joined = source && target && unchanged && !terminalToClose && connectedClient?.connected
+      ? joinPaneGroups(paneGroups, target.anchor.id, source.anchor.id, limit)
+      : null
+    if (joined && source && target) {
+      setTerminals((items) => moveTerminalGroupAfter(items, drag.members, target.members.map((item) => item.id)))
+      setPaneGroups(joined)
+      setPaneZoom(null)
+      setPaneFocus(drag.source)
+      setTerminalFocusRequest((value) => value + 1)
+      return
+    }
+    if (!cancel && current && source && target &&
+      !target.members.some((item) => drag.members.includes(item.id)) &&
+      source.members.length + target.members.length > limit)
+      setWorkspaceError(`A terminal group can have up to ${limit} panes.`)
+    if (drag.preview && current) {
+      setSelectedTerminalId(drag.selected)
+      setStandaloneDock(drag.dock)
+      setTerminalPanelVisible(drag.panel)
+      setPaneZoom(drag.zoom)
+      setPaneFocus(drag.focus)
+    }
+    if (current) requestAnimationFrame(() => {
+      if (navigationVersion.current === drag.navigation) drag.previousFocus?.focus()
+    })
+  }
+  function keyboardTerminalJoin(id: string) {
+    const element = document.querySelector('[data-terminal-drop]')
+    if (!element || !startTerminalDrag(id)) return
+    const bounds = element.getBoundingClientRect()
+    endTerminalDrag(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2, false)
+  }
   useEffect(() => {
     if (!visibleIds.length) return
     setTerminals((items) => {
@@ -3541,6 +3633,8 @@ function DesktopWorkspace() {
                   {sidebarTerminals.filter(({ anchor }) => terminalsExpanded || anchor.pinned).map(({ anchor, members, running, lastExit, unread }) => (
                     <TerminalSidebarRow
                       key={anchor.id}
+                      id={anchor.id}
+                      drag={{ start: startTerminalDrag, move: moveTerminalDrag, end: endTerminalDrag, keyboard: keyboardTerminalJoin }}
                       client={terminalClient.current}
                       cwd={anchor.shell.workingDirectory}
                       projects={projects}
@@ -4019,7 +4113,11 @@ function DesktopWorkspace() {
             <section
               key={terminal.id}
               aria-label="Terminal"
-              style={split ? frames.get(terminal.id) : !selectedTerminalId ? { height: cardHeight } : undefined}
+              data-terminal-drop={terminalIsVisible(terminal) ? terminal.id : undefined}
+              style={{
+                ...(split ? frames.get(terminal.id) : !selectedTerminalId ? { height: cardHeight } : undefined),
+                ...(terminalDrop === terminal.id ? { outline: '2px solid var(--accent)', outlineOffset: '-2px' } : undefined),
+              }}
               className={
                 terminalIsVisible(terminal)
                   ? split ? styles.splitPane : !selectedTerminalId ? styles.terminalPanel : styles.paneGroup

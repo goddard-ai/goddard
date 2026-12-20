@@ -1,5 +1,12 @@
 import { test, expect } from 'bun:test'
-import { paneFrames, paneGroup, paneIds, removePane, splitPane } from './terminal-panes'
+import {
+  joinPaneGroups,
+  paneFrames,
+  paneGroup,
+  paneIds,
+  removePane,
+  splitPane,
+} from './terminal-panes'
 test('split the focused pane and promote survivors without flattening nested axes', () => {
   const pair = splitPane([], 'a', 'b', false)
   const group = splitPane(pair, 'b', 'c', true)
@@ -15,6 +22,17 @@ test('split the focused pane and promote survivors without flattening nested axe
   })
   expect(removePane(promoted, 'b')).toEqual([])
   expect(removePane(group, 'c')).toEqual(pair)
+})
+test('joining terminal groups preserves both trees and rejects overlap or overflow', () => {
+  let groups = splitPane([], 'target', 'target-child', true)
+  groups = splitPane(groups, 'source', 'source-child', false)
+  const target = paneGroup(groups, 'target')
+  const source = paneGroup(groups, 'source')
+  expect(joinPaneGroups(groups, 'target', 'source', 9)).toEqual([
+    { first: target, second: source, down: false },
+  ])
+  expect(joinPaneGroups(groups, 'target', 'source', 3)).toBeNull()
+  expect(joinPaneGroups(groups, 'target', 'target-child', 9)).toBeNull()
 })
 test('limit includes anchor and rejects extra panes without disturbing unrelated shells', () => {
   let groups = splitPane([], 'x', 'y', true)

@@ -29,6 +29,8 @@ export function TerminalSidebarRow({
   projects,
   startedAt,
   now,
+  id,
+  drag,
 }: {
   title: string
   selected: boolean
@@ -46,6 +48,13 @@ export function TerminalSidebarRow({
   projects: readonly { path: string; name: string }[]
   startedAt?: number
   now: number
+  id: string
+  drag: {
+    start(id: string): boolean
+    move(x: number, y: number): void
+    end(x: number, y: number, cancel: boolean): void
+    keyboard(id: string): void
+  }
 }) {
   const [edit, setEdit] = useState<string | null>(null)
   const [repository, setRepository] = useState<{
@@ -72,6 +81,8 @@ export function TerminalSidebarRow({
   const detail = repo?.root ? terminalCardLocation(cwd, projects, repo.root) : cwd
   const age = terminalSidebarAge(startedAt, now)
   const done = useRef(false)
+  const pointer = useRef<{ id: number; x: number; y: number; dragging: boolean } | null>(null)
+  const suppressClick = useRef(false)
   function finish(cancel = false) {
     if (done.current) return
     done.current = true
@@ -103,9 +114,67 @@ export function TerminalSidebarRow({
         <div
           role="button"
           tabIndex={0}
+          aria-label={`${title}. Press Option Shift G to join the active terminal.`}
+          data-terminal-row={id}
           className={`task-row ${rowStyles.row}`}
           aria-current={selected ? 'true' : undefined}
-          onClick={select}
+          onClick={() => {
+            if (suppressClick.current) {
+              suppressClick.current = false
+              return
+            }
+            select()
+          }}
+          onPointerDown={(event) => {
+            if (event.button !== 0 || (event.target as Element).closest('button')) return
+            pointer.current = {
+              id: event.pointerId,
+              x: event.clientX,
+              y: event.clientY,
+              dragging: false,
+            }
+          }}
+          onPointerMove={(event) => {
+            const current = pointer.current
+            if (!current || current.id !== event.pointerId) return
+            if (
+              !current.dragging &&
+              Math.hypot(event.clientX - current.x, event.clientY - current.y) >= 5
+            ) {
+              current.dragging = drag.start(id)
+              if (current.dragging) {
+                suppressClick.current = true
+                event.currentTarget.setPointerCapture(event.pointerId)
+                event.currentTarget.focus()
+              }
+            }
+            if (current.dragging) drag.move(event.clientX, event.clientY)
+          }}
+          onPointerUp={(event) => {
+            const current = pointer.current
+            pointer.current = null
+            if (current?.id === event.pointerId && current.dragging) {
+              drag.end(event.clientX, event.clientY, false)
+              setTimeout(() => {
+                suppressClick.current = false
+              }, 0)
+            }
+          }}
+          onPointerCancel={(event) => {
+            const current = pointer.current
+            pointer.current = null
+            if (current?.id === event.pointerId && current.dragging)
+              drag.end(event.clientX, event.clientY, true)
+            suppressClick.current = false
+          }}
+          onLostPointerCapture={(event) => {
+            const current = pointer.current
+            pointer.current = null
+            if (current?.id === event.pointerId && current.dragging) {
+              drag.end(event.clientX, event.clientY, true)
+              suppressClick.current = false
+            }
+          }}
           onKeyDown={(event) => {
             if (
               event.target !== event.currentTarget ||
@@ -113,6 +182,31 @@ export function TerminalSidebarRow({
               event.repeat
             )
               return
+            if (event.key === 'Escape' && pointer.current?.dragging) {
+              const current = pointer.current
+              pointer.current = null
+              drag.end(0, 0, true)
+              if (event.currentTarget.hasPointerCapture(current.id))
+                event.currentTarget.releasePointerCapture(current.id)
+              setTimeout(() => {
+                suppressClick.current = false
+              }, 0)
+              event.preventDefault()
+              event.stopPropagation()
+              return
+            }
+            if (
+              event.altKey &&
+              event.shiftKey &&
+              !event.metaKey &&
+              !event.ctrlKey &&
+              (event.code === 'KeyG' || event.key.toLowerCase() === 'g')
+            ) {
+              event.preventDefault()
+              event.stopPropagation()
+              drag.keyboard(id)
+              return
+            }
             if (event.key === 'Enter' || event.key === ' ') {
               event.preventDefault()
               select()

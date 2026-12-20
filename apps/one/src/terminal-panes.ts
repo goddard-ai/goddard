@@ -6,6 +6,19 @@ export function paneIds(tree: PaneTree): string[] {
 export function paneGroup(groups: PaneTree[], id: string) {
   return groups.find((group) => paneIds(group).includes(id)) ?? id
 }
+/** Join complete groups without changing either group's pane identities or geometry. */
+export function joinPaneGroups(groups: PaneTree[], target: string, source: string, limit: number) {
+  const targetTree = paneGroup(groups, target)
+  const sourceTree = paneGroup(groups, source)
+  const targetIds = paneIds(targetTree)
+  const sourceIds = paneIds(sourceTree)
+  if (targetIds.some((id) => sourceIds.includes(id)) || targetIds.length + sourceIds.length > limit)
+    return null
+  return [
+    ...groups.filter((group) => group !== targetTree && group !== sourceTree),
+    { first: targetTree, second: sourceTree, down: limit === 3 },
+  ]
+}
 export function splitPane(groups: PaneTree[], target: string, id: string, down: boolean) {
   const tree = paneGroup(groups, target)
   if (

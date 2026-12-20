@@ -50,6 +50,21 @@ export function terminalRows<T extends Member>(items: T[], groups: PaneTree[]) {
     .sort((a, b) => Number(!!b.anchor.pinned) - Number(!!a.anchor.pinned))
 }
 
+/** Preserve the destination anchor even when the incoming group is older. */
+export function moveTerminalGroupAfter<T extends Member>(
+  items: T[],
+  incoming: readonly string[],
+  target: readonly string[],
+) {
+  const moved = new Set(incoming)
+  const targetIds = new Set(target)
+  const selected = items.filter((item) => moved.has(item.id))
+  const rest = items.filter((item) => !moved.has(item.id))
+  const lastTarget = rest.findLastIndex((item) => targetIds.has(item.id))
+  if (selected.length !== moved.size || lastTarget < 0) return items
+  return [...rest.slice(0, lastTarget + 1), ...selected, ...rest.slice(lastTarget + 1)]
+}
+
 export function withoutTerminal<T extends Member>(
   items: T[],
   members: T[],
