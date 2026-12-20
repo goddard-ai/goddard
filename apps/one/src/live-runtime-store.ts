@@ -27,6 +27,7 @@ import { utf8Length } from './utf8'
 import { readActivityPatch } from './reasoning-payload'
 import { invalidateTaskWorkspace } from './workspace-invalidation'
 import { noteIncognitoActivity } from './incognito-continuity'
+import { watchRuntimePresence } from './runtime-presence'
 
 type LiveState = {
   taskId: string | null
@@ -56,13 +57,14 @@ type LiveState = {
 }
 
 /** Selected-task runtime state; snapshots and deltas are scoped to one visit. */
-export function createLiveRuntimeStore(onSettled: () => void) {
+export function createLiveRuntimeStore(onSettled: () => void, presenceIntervalMs = 15_000) {
   let visit = 0
   let snapshotGeneration = 0
   let observer: ReturnType<typeof createTaskObserver> | undefined
   let handoff: ReturnType<typeof createRuntimeHandoff> | undefined
   let recoveryTimer: ReturnType<typeof setTimeout> | undefined
   let stabilityTimer: ReturnType<typeof setTimeout> | undefined
+  let presence: ReturnType<typeof watchRuntimePresence> | undefined
   let connection: { client: WakuClient; taskId: string; runtimeId: string } | undefined
   const state$ = proxy<LiveState>({
     taskId: null,
@@ -364,6 +366,8 @@ export function createLiveRuntimeStore(onSettled: () => void) {
 
   function clear() {
     visit++
+    presence?.stop()
+    presence = undefined
     snapshotGeneration++
     if (recoveryTimer !== undefined) clearTimeout(recoveryTimer)
     recoveryTimer = undefined
@@ -556,6 +560,25 @@ export function createLiveRuntimeStore(onSettled: () => void) {
       onError: (error) => {
         if (visit === currentVisit) state$.error = error.message
       },
+    })
+    presence = watchRuntimePresence({
+      intervalMs: presenceIntervalMs,
+      current: () => {
+        const live = state$.live?.session
+        return visit === currentVisit && client.connected && live &&
+          ['connecting', 'working', 'waiting', 'background'].includes(live.status)
+          ? connection?.runtimeId ?? null
+          : null
+      },
+      probe: async () => {
+        const response = await client.request({ type: 'attachSession' }, task.id, undefined, {
+          timeoutMs: 5000,
+        })
+        if (response.type !== 'sessionRuntime') throw new Error('Invalid runtime attachment.')
+        return response.runtimeId
+      },
+      missing: () => reportMissingRuntime(client, task.id),
+      replaced: () => recover('The task runtime changed. Reconnecting…'),
     })
     try {
       const result = await observer.select(task.id)

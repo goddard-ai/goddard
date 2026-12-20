@@ -1,0 +1,1 @@
+- Detect when an active task loses its runtime even if the daemon connection remains open.

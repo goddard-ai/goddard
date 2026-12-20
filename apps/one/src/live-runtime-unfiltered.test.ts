@@ -2,8 +2,47 @@ import { expect, test } from 'bun:test'
 import type { AgentSession, SequencedEvent, WakuClient } from '@waku/client'
 import { createLiveRuntimeStore } from './live-runtime-store'
 import { newTask } from './new-task'
+import { registerMissingRuntime } from './missing-runtime'
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+test('a selected busy runtime that disappears is reported without a reconnect', async () => {
+  const task = {
+    ...newTask('project'), id: 'task', status: 'working',
+    turns: [{ id: 'turn', turn_count: 1, status: 'running' }],
+  } as AgentSession
+  let runtime: string | null = 'runtime'
+  let missing = 0
+  const client = {
+    connected: true,
+    runtimeEventsEnabled: true,
+    taskViewsAvailable: false,
+    transcriptWindowsAvailable: true,
+    subscribe: () => () => {},
+    request: async (command: any) => command.type === 'attachSession'
+      ? { type: 'sessionRuntime', runtimeId: runtime }
+      : { type: 'transcriptWindow', window: {
+          sessionId: 'task', revision: 1, entries: [], entryCount: 0,
+          messageBase: 0, messageCount: 0, hasMoreBefore: false, hasMoreAfter: false,
+          turns: task.turns, queuedMessages: [], sessionHeader: task,
+          eventCursor: { runtime_id: 'runtime', epoch: 'epoch', sequence: 0 },
+        } },
+  } as unknown as WakuClient
+  const unregister = registerMissingRuntime(client, (id) => { if (id === task.id) missing++ })
+  const live = createLiveRuntimeStore(() => {}, 5)
+  try {
+    await live.open(client, task)
+    await tick()
+    expect(live.live?.session.status).toBe('working')
+    runtime = null
+    const deadline = Date.now() + 500
+    while (!missing && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5))
+    expect(missing).toBeGreaterThan(0)
+  } finally {
+    live.clear()
+    unregister()
+  }
+})
 
 test('unfiltered runtime attaches across the bounded snapshot cursor without duplicating deltas', async () => {
   const task = {
