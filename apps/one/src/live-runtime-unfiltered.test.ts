@@ -1,0 +1,161 @@
+import { expect, test } from 'bun:test'
+import type { AgentSession, SequencedEvent, WakuClient } from '@waku/client'
+import { createLiveRuntimeStore } from './live-runtime-store'
+import { newTask } from './new-task'
+
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+test('unfiltered runtime attaches across the bounded snapshot cursor without duplicating deltas', async () => {
+  const task = {
+    ...newTask('project'),
+    id: 'task',
+    status: 'working',
+    turns: [{ id: 'turn', turn_count: 1, status: 'running' }],
+  } as AgentSession
+  let listener!: (event: SequencedEvent) => void
+  let resolveWindow!: (value: unknown) => void
+  const commands: string[] = []
+  const client = {
+    connected: true,
+    runtimeEventsEnabled: true,
+    taskViewsAvailable: false,
+    transcriptWindowsAvailable: true,
+    subscribe(_task: string, _runtime: string, next: typeof listener) {
+      listener = next
+      return () => {}
+    },
+    request(command: any) {
+      commands.push(command.type)
+      if (command.type === 'attachSession')
+        return Promise.resolve({
+          type: 'sessionRuntime',
+          runtimeId: 'runtime',
+          supportsSteer: true,
+        })
+      if (command.type === 'readTranscriptWindow')
+        return new Promise((resolve) => {
+          resolveWindow = resolve
+        })
+      throw new Error(command.type)
+    },
+  } as unknown as WakuClient
+  const live = createLiveRuntimeStore(() => {})
+  await live.open(client, task)
+  const event = (sequence: number, payload: string): SequencedEvent => ({
+    sessionId: 'task',
+    runtimeId: 'runtime',
+    epoch: 'epoch',
+    sequence,
+    event: { kind: 'textDelta', payload },
+  })
+  listener(event(5, 'already included'))
+  listener(event(6, ' world'))
+  resolveWindow({
+    type: 'transcriptWindow',
+    window: {
+      sessionId: 'task',
+      revision: 1,
+      entries: [
+        {
+          seq: 1,
+          afterMessage: 0,
+          turnId: 'turn',
+          data: {
+            kind: 'message',
+            message: {
+              id: 'message',
+              turn_id: 'turn',
+              role: 'assistant',
+              content: 'hello',
+              streaming: true,
+            },
+            payloads: [],
+          },
+        },
+      ],
+      entryCount: 1,
+      messageBase: 0,
+      messageCount: 1,
+      hasMoreBefore: false,
+      hasMoreAfter: false,
+      turns: task.turns,
+      queuedMessages: [],
+      sessionHeader: task,
+      eventCursor: { runtime_id: 'runtime', epoch: 'epoch', sequence: 5 },
+    },
+  })
+  await tick()
+  expect(live.live?.session.messages[0]?.content).toBe('hello world')
+  expect(live.supportsSteer).toBe(true)
+  expect(commands.filter((command) => command === 'setTaskView')).toHaveLength(0)
+  live.clear()
+})
+
+test('unfiltered runtime never guesses a missing snapshot cursor', async () => {
+  const task = { ...newTask('project'), id: 'task', status: 'working' } as AgentSession
+  const client = {
+    connected: true,
+    runtimeEventsEnabled: true,
+    taskViewsAvailable: false,
+    transcriptWindowsAvailable: true,
+    subscribe: () => () => {},
+    request: async (command: any) =>
+      command.type === 'attachSession'
+        ? { type: 'sessionRuntime', runtimeId: 'runtime' }
+        : {
+            type: 'transcriptWindow',
+            window: {
+              sessionId: 'task',
+              entries: [],
+              turns: [],
+              queuedMessages: [],
+              eventCursor: null,
+            },
+          },
+  } as unknown as WakuClient
+  const live = createLiveRuntimeStore(() => {})
+  await live.open(client, task)
+  await tick()
+  expect(live.live).toBeNull()
+  expect(live.error).toContain('no matching runtime cursor')
+  live.clear()
+})
+
+test('a retired unfiltered runtime cannot install a late transcript snapshot', async () => {
+  const task = { ...newTask('project'), id: 'task', status: 'working' } as AgentSession
+  let attaches = 0
+  let resolveWindow!: (value: unknown) => void
+  const client = {
+    connected: true,
+    runtimeEventsEnabled: true,
+    taskViewsAvailable: false,
+    transcriptWindowsAvailable: true,
+    subscribe: () => () => {},
+    request(command: any) {
+      if (command.type === 'attachSession')
+        return Promise.resolve({
+          type: 'sessionRuntime',
+          runtimeId: ++attaches === 1 ? 'runtime' : null,
+        })
+      return new Promise((resolve) => {
+        resolveWindow = resolve
+      })
+    },
+  } as unknown as WakuClient
+  const live = createLiveRuntimeStore(() => {})
+  await live.open(client, task)
+  resolveWindow({
+    type: 'transcriptWindow',
+    window: {
+      sessionId: 'task',
+      entries: [],
+      turns: [],
+      queuedMessages: [],
+      eventCursor: { runtime_id: 'runtime', epoch: 'epoch', sequence: 5 },
+    },
+  })
+  await tick()
+  expect(live.live).toBeNull()
+  expect(live.runtimeId).toBeNull()
+  live.clear()
+})

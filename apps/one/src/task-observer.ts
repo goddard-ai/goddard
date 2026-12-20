@@ -5,6 +5,7 @@ type ObserverOptions = {
   onError: (error: Error) => void
   onRuntimeRetired?: () => void
   onRuntime?: (runtimeId: string, supportsUserInputActions: boolean, supportsSteer: boolean) => void
+  allowUnfiltered?: boolean
 }
 
 const owners = new WeakMap<WakuClient, { stop: () => void }>()
@@ -58,7 +59,7 @@ export function createTaskObserver(client: WakuClient, options: ObserverOptions)
     const request = ++selection
     release()
     if (!task) return 'idle'
-    if (!client.taskViewsAvailable) return 'unsupported'
+    if (!client.taskViewsAvailable && !options.allowUnfiltered) return 'unsupported'
     let response
     try {
       response = await client.request({ type: 'attachSession' }, task, undefined, {
@@ -84,17 +85,19 @@ export function createTaskObserver(client: WakuClient, options: ObserverOptions)
       return 'superseded'
     }
     try {
-      const payloads = client.transcriptWindowsAvailable
-        ? { kind: 'compact' as const }
-        : { kind: 'all' as const }
-      const result = await client.request(
-        { type: 'setTaskView', detail: true, generation: nextGeneration(), payloads },
-        task,
-        entry.runtime,
-        { timeoutMs: 5000 },
-      )
-      if (request !== selection || active !== entry) return 'superseded'
-      if (result.type !== 'ack') throw new Error('The daemon rejected task view setup.')
+      if (client.taskViewsAvailable) {
+        const payloads = client.transcriptWindowsAvailable
+          ? { kind: 'compact' as const }
+          : { kind: 'all' as const }
+        const result = await client.request(
+          { type: 'setTaskView', detail: true, generation: nextGeneration(), payloads },
+          task,
+          entry.runtime,
+          { timeoutMs: 5000 },
+        )
+        if (request !== selection || active !== entry) return 'superseded'
+        if (result.type !== 'ack') throw new Error('The daemon rejected task view setup.')
+      }
       // SetTaskView may acknowledge after the runtime has already retired.
       const current = await client.request({ type: 'attachSession' }, task, undefined, {
         timeoutMs: 5000,

@@ -1,0 +1,1 @@
+- In the One desktop preview, live task output can attach to daemons that support transcript cursors without task-view negotiation.

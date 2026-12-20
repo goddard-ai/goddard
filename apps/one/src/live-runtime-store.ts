@@ -386,7 +386,7 @@ export function createLiveRuntimeStore(onSettled: () => void) {
     const currentVisit = visit
     let recoveryAttempts = 0
     state$.taskId = task.id
-    if (!client.taskViewsAvailable || !client.transcriptWindowsAvailable) return
+    if (!client.transcriptWindowsAvailable) return
 
     function settled() {
       invalidateTaskWorkspace(client, task.id)
@@ -420,83 +420,88 @@ export function createLiveRuntimeStore(onSettled: () => void) {
       }, delay)
     }
 
+    function beginSnapshot(runtimeId: string) {
+      handoff?.stop()
+      state$.loadingEarlier = false
+      state$.loadingPayload = null
+      connection = { client, taskId: task.id, runtimeId }
+      state$.runtimeId = runtimeId
+      state$.permission = null
+      state$.daemonRequest = null
+      state$.userInput = null
+      const request = ++snapshotGeneration
+      let invalidated = false
+      function invalidateSnapshot(reason: string) {
+        if (visit !== currentVisit || request !== snapshotGeneration || invalidated) return
+        invalidated = true
+        connection = undefined
+        state$.runtimeId = null
+        state$.live = null
+        state$.permission = null
+        state$.daemonRequest = null
+        state$.userInput = null
+        state$.loadingEarlier = false
+        state$.loadingPayload = null
+        state$.supportsUserInputActions = false
+        state$.supportsSteer = false
+        recover(reason)
+      }
+      const nextHandoff = createRuntimeHandoff(task.id, runtimeId, {
+        onEvent: (next) => {
+          if (visit !== currentVisit || request !== snapshotGeneration || !state$.live) return
+          const { transcript, result } = applyLiveTranscriptEvent(state$.live, next)
+          state$.live = ref(transcript)
+          if (result.permission !== undefined) state$.permission = result.permission
+          if (result.daemonRequest !== undefined) state$.daemonRequest = result.daemonRequest
+          if (result.userInput !== undefined) state$.userInput = result.userInput
+          if (result.settledRequestId === state$.permission?.requestId) state$.permission = null
+          if (result.settledRequestId === state$.daemonRequest?.requestId)
+            state$.daemonRequest = null
+          if (result.settledRequestId === state$.userInput?.requestId) state$.userInput = null
+          if (result.error) state$.error = result.error
+          if (result.settled || result.removeRuntime) settled()
+        },
+        onResnapshot: invalidateSnapshot,
+      })
+      handoff = nextHandoff
+      void readSavedTranscript(client, task.id)
+        .then((data) => {
+          if (visit !== currentVisit || request !== snapshotGeneration || invalidated) return
+          if (data.kind !== 'window')
+            throw new Error('A bounded transcript is required for live output.')
+          state$.live = ref(materializeLiveTranscript(task, data.window))
+          state$.error = null
+          nextHandoff.install(data.window.eventCursor)
+          if (!invalidated) {
+            if (stabilityTimer !== undefined) clearTimeout(stabilityTimer)
+            stabilityTimer = setTimeout(() => {
+              stabilityTimer = undefined
+              if (visit === currentVisit && request === snapshotGeneration && state$.live)
+                recoveryAttempts = 0
+            }, 30_000)
+          }
+        })
+        .catch((cause) => {
+          if (visit !== currentVisit || request !== snapshotGeneration) return
+          nextHandoff.stop()
+          invalidateSnapshot(
+            cause instanceof Error ? cause.message : 'Could not load live output.',
+          )
+        })
+    }
+
     function handleEvent(event: SequencedEvent) {
       if (visit !== currentVisit || event.sessionId !== task.id) return
       if (task.incognito) noteIncognitoActivity(client, task.id)
       if (event.event.kind === 'taskViewSnapshot') {
-        handoff?.stop()
-        state$.loadingEarlier = false
-        state$.loadingPayload = null
-        connection = { client, taskId: task.id, runtimeId: event.runtimeId }
-        state$.runtimeId = event.runtimeId
-        state$.permission = null
-        state$.daemonRequest = null
-        state$.userInput = null
-        const request = ++snapshotGeneration
-        let invalidated = false
-        function invalidateSnapshot(reason: string) {
-          if (visit !== currentVisit || request !== snapshotGeneration || invalidated) return
-          invalidated = true
-          connection = undefined
-          state$.runtimeId = null
-          state$.live = null
-          state$.permission = null
-          state$.daemonRequest = null
-          state$.userInput = null
-          state$.loadingEarlier = false
-          state$.loadingPayload = null
-          state$.supportsUserInputActions = false
-          state$.supportsSteer = false
-          recover(reason)
-        }
-        const nextHandoff = createRuntimeHandoff(task.id, event.runtimeId, {
-          onEvent: (next) => {
-            if (visit !== currentVisit || request !== snapshotGeneration || !state$.live) return
-            const { transcript, result } = applyLiveTranscriptEvent(state$.live, next)
-            state$.live = ref(transcript)
-            if (result.permission !== undefined) state$.permission = result.permission
-            if (result.daemonRequest !== undefined) state$.daemonRequest = result.daemonRequest
-            if (result.userInput !== undefined) state$.userInput = result.userInput
-            if (result.settledRequestId === state$.permission?.requestId) state$.permission = null
-            if (result.settledRequestId === state$.daemonRequest?.requestId)
-              state$.daemonRequest = null
-            if (result.settledRequestId === state$.userInput?.requestId) state$.userInput = null
-            if (result.error) state$.error = result.error
-            if (result.settled || result.removeRuntime) settled()
-          },
-          onResnapshot: invalidateSnapshot,
-        })
-        handoff = nextHandoff
-        void readSavedTranscript(client, task.id)
-          .then((data) => {
-            if (visit !== currentVisit || request !== snapshotGeneration || invalidated) return
-            if (data.kind !== 'window')
-              throw new Error('A bounded transcript is required for live output.')
-            state$.live = ref(materializeLiveTranscript(task, data.window))
-            state$.error = null
-            nextHandoff.install(data.window.eventCursor)
-            if (!invalidated) {
-              if (stabilityTimer !== undefined) clearTimeout(stabilityTimer)
-              stabilityTimer = setTimeout(() => {
-                stabilityTimer = undefined
-                if (visit === currentVisit && request === snapshotGeneration && state$.live)
-                  recoveryAttempts = 0
-              }, 30_000)
-            }
-          })
-          .catch((cause) => {
-            if (visit !== currentVisit || request !== snapshotGeneration) return
-            nextHandoff.stop()
-            invalidateSnapshot(
-              cause instanceof Error ? cause.message : 'Could not load live output.',
-            )
-          })
+        beginSnapshot(event.runtimeId)
         return
       }
       handoff?.accept(event)
     }
 
     observer = createTaskObserver(client, {
+      allowUnfiltered: true,
       onEvent: handleEvent,
       onRuntimeRetired: () => {
         if (visit !== currentVisit) return
@@ -516,9 +521,11 @@ export function createLiveRuntimeStore(onSettled: () => void) {
       },
       onRuntime: (runtimeId, supports, supportsSteer) => {
         if (visit !== currentVisit) return
+        if (!client.taskViewsAvailable && connection?.runtimeId !== runtimeId)
+          beginSnapshot(runtimeId)
         if (connection?.runtimeId === runtimeId || !connection) {
-          state$.supportsUserInputActions = supports
-          state$.supportsSteer = supportsSteer
+          state$.supportsUserInputActions = Boolean(supports)
+          state$.supportsSteer = Boolean(supportsSteer)
         }
       },
       onError: (error) => {

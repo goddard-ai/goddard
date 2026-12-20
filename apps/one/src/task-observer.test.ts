@@ -103,6 +103,37 @@ test('requires runtime events and does not send task-view commands to older daem
   observer.stop()
 })
 
+test('unfiltered attachment subscribes and checks runtime ownership without task-view commands', async () => {
+  const commands: string[] = []
+  const delivered: string[] = []
+  let listener!: (event: SequencedEvent) => void
+  let released = false
+  const client = {
+    connected: true,
+    runtimeEventsEnabled: true,
+    taskViewsAvailable: false,
+    subscribe(_task: string, _runtime: string, next: typeof listener) {
+      listener = next
+      return () => { released = true }
+    },
+    async request(command: { type: string }) {
+      commands.push(command.type)
+      return { type: 'sessionRuntime', runtimeId: 'runtime', supportsSteer: true }
+    },
+  } as unknown as WakuClient
+  const observer = createTaskObserver(client, {
+    allowUnfiltered: true,
+    onEvent: (event) => delivered.push(event.event.kind),
+    onError: () => {},
+  })
+  expect(await observer.select('task')).toBe('attached')
+  listener({ sessionId: 'task', runtimeId: 'runtime', epoch: 'e', sequence: 1, event: { kind: 'textDelta', payload: 'x' } })
+  expect(delivered).toEqual(['textDelta'])
+  observer.stop()
+  expect(released).toBe(true)
+  expect(commands).toEqual(['attachSession', 'attachSession'])
+})
+
 test('ignores a late attachment failure after the selection changes', async () => {
   let rejectAttach!: (error: Error) => void
   const client = {
