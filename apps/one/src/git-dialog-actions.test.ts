@@ -46,7 +46,10 @@ function fixture() {
         case 'inspectCommit':
           return reply({
             type: 'commitSnapshot',
-            snapshot: { branch: 'topic', has_staged: true, staged_additions: 1, additions: 3 },
+            snapshot: {
+              branch: 'topic', has_staged: true, has_unstaged: false, can_push: true,
+              staged_additions: 1, additions: 3,
+            },
           })
         case 'inspectGitPanel':
           return reply({ type: 'gitPanel', snapshot: state.next })
@@ -77,6 +80,20 @@ function fixture() {
     runCommitAction(context, reviewed, action, message, false, storage)
   return { context, state, run, calls, values }
 }
+
+test('commit dialog rejects a summary captured for a different checkout state', async () => {
+  const f = fixture()
+  const original = f.state.next
+  for (const change of [
+    { branch: 'other' },
+    { staged: [] },
+    { unstaged: [{ path: 'new', status: '??', untracked: true, additions: 0, deletions: 0 }] },
+    { can_push: false },
+  ]) {
+    f.state.next = { ...original, ...change }
+    await expect(loadCommitReview(f.context)).rejects.toThrow('Reopen the dialog')
+  }
+})
 
 test('blank confirm generates a reviewable subject without committing or pushing', async () => {
   const f = fixture()

@@ -35,9 +35,12 @@ export async function loadCommitReview(context: CommitContext) {
     result.type !== 'workspace' ||
     result.result.type !== 'commitSnapshot' ||
     !result.result.snapshot ||
-    result.result.snapshot.branch !== reviewed.branch
+    result.result.snapshot.branch !== reviewed.branch ||
+    result.result.snapshot.has_staged !== (reviewed.staged.length > 0) ||
+    result.result.snapshot.has_unstaged !== (reviewed.unstaged.length > 0) ||
+    result.result.snapshot.can_push !== reviewed.can_push
   )
-    throw new Error('Could not confirm the branch and changes.')
+    throw new Error('The branch or changes could not be confirmed. Reopen the dialog to review them.')
   return { reviewed, counts: result.result.snapshot }
 }
 
