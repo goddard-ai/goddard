@@ -1,4 +1,4 @@
-import { chmodSync, copyFileSync, existsSync } from 'node:fs'
+import { accessSync, chmodSync, constants, copyFileSync, existsSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
 /** Install the daemon's companion executables at the paths it resolves. */
@@ -17,4 +17,18 @@ export function bundleExecutables(targetDirectory: string, profile: string, bund
     chmodSync(binary.destination, 0o755)
   }
   return [binaries[0]!.destination, binaries[1]!.destination, binaries[2]!.destination] as const
+}
+
+/** Match the desktop release bundle's optional sandbox runner location. */
+export function bundleSandboxRunner(source: string, bundle: string): string | null {
+  try {
+    accessSync(source, constants.X_OK)
+    if (!statSync(source).isFile()) return null
+  } catch {
+    return null
+  }
+  const destination = join(bundle, 'Contents/Resources/shuru')
+  copyFileSync(source, destination)
+  chmodSync(destination, 0o755)
+  return destination
 }

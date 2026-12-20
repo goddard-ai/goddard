@@ -1,8 +1,8 @@
 import { expect, test } from 'bun:test'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { bundleExecutables } from './bundle-executables'
+import { bundleExecutables, bundleSandboxRunner } from './bundle-executables'
 
 test('bundles the runtime host beside the daemon and rejects incomplete builds', () => {
   const root = mkdtempSync(join(tmpdir(), 'goddard-one-bundle-'))
@@ -23,6 +23,27 @@ test('bundles the runtime host beside the daemon and rejects incomplete builds',
     expect(readFileSync(daemon, 'utf8')).toBe('goddard-daemon')
     expect(readFileSync(agent, 'utf8')).toBe('goddard-agent')
     expect(statSync(host).mode & 0o111).toBe(0o111)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('the optional sandbox runner is copied to the daemon resource path only when executable', () => {
+  const root = mkdtempSync(join(tmpdir(), 'goddard-one-sandbox-'))
+  try {
+    const bundle = join(root, 'Goddard.app')
+    const source = join(root, 'shuru')
+    mkdirSync(join(bundle, 'Contents/Resources'), { recursive: true })
+    expect(bundleSandboxRunner(source, bundle)).toBeNull()
+    writeFileSync(source, 'sandbox fixture')
+    chmodSync(source, 0o644)
+    expect(bundleSandboxRunner(source, bundle)).toBeNull()
+    chmodSync(source, 0o700)
+    const destination = bundleSandboxRunner(source, bundle)
+    expect(destination).toBe(join(bundle, 'Contents/Resources/shuru'))
+    expect(readFileSync(destination!, 'utf8')).toBe('sandbox fixture')
+    expect(statSync(destination!).mode & 0o111).toBe(0o111)
+    expect(statSync(source).mode & 0o777).toBe(0o700)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

@@ -1,0 +1,1 @@
+- Include the sandbox runner in One macOS release builds when it is available.

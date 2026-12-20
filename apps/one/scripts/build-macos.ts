@@ -1,10 +1,11 @@
 import { spawnSync } from 'node:child_process'
 import { copyFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { daemonBuildProfile } from './daemon-build-profile'
 import { writeSshResource } from './ssh-resource'
-import { bundleExecutables } from './bundle-executables'
+import { bundleExecutables, bundleSandboxRunner } from './bundle-executables'
 
 const appDirectory = fileURLToPath(new URL('../', import.meta.url))
 const repository = fileURLToPath(new URL('../../../', import.meta.url))
@@ -64,10 +65,23 @@ copyFileSync(
 const [bundledDaemon, bundledAgent, bundledRuntimeHost] = bundleExecutables(
   targetDirectory, profile.directory, bundle,
 )
+let bundledSandbox: string | null = null
+if (profile.directory === 'release') {
+  const source = process.env.GODDARD_SHURU_BIN || join(homedir(), '.local/bin/shuru')
+  bundledSandbox = bundleSandboxRunner(source, bundle)
+  if (!bundledSandbox)
+    console.warn(`No sandbox runner at ${source}; sandboxed tasks will need a local installation.`)
+}
 const signingFlags = ['--force', '--sign', identity]
 if (identity !== '-') signingFlags.push('--options', 'runtime', '--timestamp')
 run('codesign', [...signingFlags, '--identifier', 'ai.goddard.desktop.daemon', bundledDaemon])
 run('codesign', [...signingFlags, '--identifier', 'ai.goddard.desktop.agent', bundledAgent])
 run('codesign', [...signingFlags, '--identifier', 'ai.goddard.desktop.runtime-host', bundledRuntimeHost])
+if (bundledSandbox && identity !== '-')
+  run('codesign', [
+    ...signingFlags,
+    '--entitlements', join(repository, 'scripts/shuru.entitlements'),
+    '--identifier', 'ai.goddard.desktop.shuru', bundledSandbox,
+  ])
 // One supplies the app entitlements during its initial signature.
 run('codesign', [...signingFlags, '--preserve-metadata=entitlements,requirements,flags', bundle])
