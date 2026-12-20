@@ -16,6 +16,7 @@ import (
 type rustMaintenance struct {
 	Pending               []string
 	Before, After, Around *TranscriptWindow
+	LatestBounded         *TranscriptWindow `json:"latestBounded"`
 	Range, Payload        *TranscriptPayload
 	Pruned, Repeated      int
 }
@@ -25,24 +26,32 @@ func TestRustStoreMatchesGoOversizedAroundAnchor(t *testing.T) {
 		t.Run(fmt.Sprintf("display=%t", withDisplay), func(t *testing.T) {
 			f := newSavedTranscript(t, 1)
 			f.messages[0]["content"] = strings.Repeat("🙂\"\\<&>\u2028", 3000)
+			f.messages[1]["content"] = f.messages[0]["content"]
 			if withDisplay {
 				f.messages[0]["display_content"] = strings.Repeat("文字<&>\u2028", 1600)
+				f.messages[1]["display_content"] = f.messages[0]["display_content"]
 			}
 			f.save(t)
 			_, _, rust := maintainTranscriptCopy(t, f.reader, f.ids[1], f.ids[0])
 			limit, budget := uint32(1), uint32(4096)
-			goWindow := f.window(t, TranscriptWindowRequest{Target: TranscriptWindowTarget{Kind: "around", EntryID: &f.ids[0]}, MaxEntries: &limit, MaxBytes: &budget, DeferNavigation: true})
-			if rust.Around == nil || len(rust.Around.Entries) != 1 || len(goWindow.Entries) != 1 {
-				t.Fatal("missing around anchor")
-			}
-			got, want := goWindow.Entries[0].Data, rust.Around.Entries[0].Data
-			for _, field := range []string{"content", "display_content"} {
-				if got.Message[field] != want.Message[field] {
-					t.Fatalf("%s inline prefix differs: Go %d bytes, Rust %d bytes", field, len(fmt.Sprint(got.Message[field])), len(fmt.Sprint(want.Message[field])))
+			for _, test := range []struct {
+				name   string
+				target TranscriptWindowTarget
+				rust   *TranscriptWindow
+			}{{"around", TranscriptWindowTarget{Kind: "around", EntryID: &f.ids[0]}, rust.Around}, {"latest", TranscriptWindowTarget{Kind: "latest"}, rust.LatestBounded}} {
+				goWindow := f.window(t, TranscriptWindowRequest{Target: test.target, MaxEntries: &limit, MaxBytes: &budget, DeferNavigation: true})
+				if test.rust == nil || len(test.rust.Entries) != 1 || len(goWindow.Entries) != 1 {
+					t.Fatalf("missing %s anchor", test.name)
 				}
-			}
-			if !reflect.DeepEqual(got.ContentWindow, want.ContentWindow) || !reflect.DeepEqual(got.Payloads, want.Payloads) {
-				t.Fatal("range descriptors differ")
+				got, want := goWindow.Entries[0].Data, test.rust.Entries[0].Data
+				for _, field := range []string{"content", "display_content"} {
+					if got.Message[field] != want.Message[field] {
+						t.Fatalf("%s %s inline prefix differs: Go %d bytes, Rust %d bytes", test.name, field, len(fmt.Sprint(got.Message[field])), len(fmt.Sprint(want.Message[field])))
+					}
+				}
+				if !reflect.DeepEqual(got.ContentWindow, want.ContentWindow) || !reflect.DeepEqual(got.Payloads, want.Payloads) || !reflect.DeepEqual(goWindow.Previous, test.rust.Previous) {
+					t.Fatalf("%s range descriptors or previous cursor differ", test.name)
+				}
 			}
 		})
 	}

@@ -112,8 +112,27 @@ func TestAroundWindowRetainsOversizedAnchorWithRangedContent(t *testing.T) {
 			t.Fatalf("%s continuation did not recover original: %v", tc.field, err)
 		}
 	}
-	if err := fitAroundAnchor(&entry, 1); err == nil {
+	if err := fitWindowAnchor(&entry, 1); err == nil {
 		t.Fatal("expected an error when non-text metadata exceeds the budget")
+	}
+	latest, err := ReadTranscriptWindow(ctx, conn, TranscriptWindowRequest{SessionID: cols.ID, Target: TranscriptWindowTarget{Kind: "latest"}, MaxEntries: &limit, MaxBytes: &budget, DeferNavigation: true})
+	if err != nil || latest == nil || len(latest.Entries) != 1 || latest.Entries[0].id != entryID {
+		t.Fatalf("latest window lost its oversized last entry: %v", err)
+	}
+	wire, err = json.Marshal(latest.Entries[0])
+	if err != nil || len(wire)+2 > int(budget) {
+		t.Fatalf("latest entry exceeds budget: %d %v", len(wire)+2, err)
+	}
+	latestEntry := latest.Entries[0]
+	for _, tc := range []struct{ field, key, expected string }{{"content", "content", content}, {"displayContent", "display_content", display}} {
+		prefix, ok := latestEntry.Data.Message[tc.key].(string)
+		if !ok || !utf8.ValidString(prefix) || !strings.HasPrefix(tc.expected, prefix) {
+			t.Fatalf("invalid latest %s prefix", tc.field)
+		}
+		payload, err := ReadTranscriptPayload(ctx, conn, TranscriptPayloadRequest{SessionID: cols.ID, EntryID: entryID, Field: tc.field, ExpectedRevision: &latestEntry.Revision, Offset: uint64(len(prefix)), Limit: 65536})
+		if err != nil || payload == nil || payload.Stale || payload.Unavailable != nil || !payload.Complete || prefix+payload.Content != tc.expected {
+			t.Fatalf("latest %s continuation did not recover original: %v", tc.field, err)
+		}
 	}
 }
 

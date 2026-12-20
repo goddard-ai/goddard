@@ -5,9 +5,9 @@ import (
 	"errors"
 )
 
-// fitAroundAnchor preserves a requested message and its range descriptors
+// fitWindowAnchor preserves a requested message and its range descriptors
 // while keeping its serialized entry within the requested entry budget.
-func fitAroundAnchor(entry *windowEntry, budget int) error {
+func fitWindowAnchor(entry *windowEntry, budget int) error {
 	fits := func() bool {
 		encoded, err := json.Marshal(entry)
 		return err == nil && len(encoded)+2 <= budget // enclosing array brackets

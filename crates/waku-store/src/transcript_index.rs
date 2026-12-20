@@ -1131,7 +1131,7 @@ fn fit_anchor_text(
     Ok(())
 }
 
-fn fit_around_anchor(entry: &mut TranscriptEntry, budget: usize) -> io::Result<()> {
+fn fit_window_anchor(entry: &mut TranscriptEntry, budget: usize) -> io::Result<()> {
     if anchor_wire_bytes(entry)?.saturating_add(2) <= budget {
         return Ok(());
     }
@@ -1416,11 +1416,14 @@ pub(crate) fn read_transcript_window(
             | TranscriptWindowTarget::Around { .. }
     );
     let assembled = assemble_entries(connection, &sid, &rows)?;
-    let around = matches!(target, TranscriptWindowTarget::Around { .. });
+    let exact_size = matches!(
+        target,
+        TranscriptWindowTarget::Around { .. } | TranscriptWindowTarget::Latest
+    );
     let mut sized: Vec<(usize, TranscriptEntry)> = assembled
         .into_iter()
         .map(|entry| {
-            let size = if around {
+            let size = if exact_size {
                 anchor_wire_bytes(&entry)?.saturating_add(1)
             } else {
                 entry_wire_bytes(&entry)
@@ -1429,7 +1432,7 @@ pub(crate) fn read_transcript_window(
         })
         .collect::<io::Result<_>>()?;
     let mut total: usize =
-        sized.iter().map(|(bytes, _)| *bytes).sum::<usize>() + usize::from(around);
+        sized.iter().map(|(bytes, _)| *bytes).sum::<usize>() + usize::from(exact_size);
     while total > byte_limit && !sized.is_empty() {
         let (bytes, _) = if trim_front {
             sized.remove(0)
@@ -1446,7 +1449,7 @@ pub(crate) fn read_transcript_window(
             if let Some(index) = anchor {
                 let mut reassembled = assemble_entries(connection, &sid, &rows[index..=index])?;
                 if let Some(entry) = reassembled.first_mut() {
-                    fit_around_anchor(entry, byte_limit)?;
+                    fit_window_anchor(entry, byte_limit)?;
                 }
                 sized = reassembled
                     .into_iter()
@@ -1454,6 +1457,18 @@ pub(crate) fn read_transcript_window(
                     .collect();
             }
         }
+    }
+    if matches!(target, TranscriptWindowTarget::Latest) && sized.is_empty() && !rows.is_empty() {
+        // Keep the newest message and its range descriptors even when its
+        // inline text alone would otherwise empty the latest page.
+        let mut reassembled = assemble_entries(connection, &sid, &rows[rows.len() - 1..])?;
+        if let Some(entry) = reassembled.first_mut() {
+            fit_window_anchor(entry, byte_limit)?;
+        }
+        sized = reassembled
+            .into_iter()
+            .map(|entry| (entry_wire_bytes(&entry), entry))
+            .collect();
     }
     let entries: Vec<TranscriptEntry> = sized.into_iter().map(|(_, entry)| entry).collect();
     if !entries.is_empty() {
@@ -2840,7 +2855,38 @@ mod tests {
             assert_eq!(format!("{prefix}{}", tail.content), *expected);
         }
         let mut oversized_metadata = entry.clone();
-        assert!(fit_around_anchor(&mut oversized_metadata, 1).is_err());
+        assert!(fit_window_anchor(&mut oversized_metadata, 1).is_err());
+        let latest = store
+            .read_transcript_window_with_options(
+                session_id,
+                &TranscriptWindowTarget::Latest,
+                1,
+                4096,
+                None,
+                true,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(latest.entries.len(), 1, "latest must retain its last entry");
+        assert_eq!(latest.entries[0].entry_id(), entry_id);
+        assert!(serde_json::to_vec(&latest.entries[0]).unwrap().len() + 2 <= 4096);
+        let TranscriptEntryData::Message {
+            message: latest_message,
+            content_window: latest_content_window,
+            ..
+        } = &latest.entries[0].data
+        else {
+            panic!("expected latest message entry");
+        };
+        assert_eq!(latest_message.content, *inline);
+        assert_eq!(
+            latest_message.display_content.as_ref(),
+            Some(inline_display)
+        );
+        assert_eq!(
+            latest_content_window.as_ref().unwrap().len,
+            continuation.len
+        );
         std::fs::remove_dir_all(directory).ok();
     }
 

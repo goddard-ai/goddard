@@ -49,6 +49,18 @@ fn main() -> anyhow::Result<()> {
         })
         .transpose()?
         .flatten();
+    let latest_bounded = if anchor.is_some() {
+        store.read_transcript_window_with_options(
+            task,
+            &TranscriptWindowTarget::Latest,
+            1,
+            4096,
+            None,
+            true,
+        )?
+    } else {
+        None
+    };
     let range = payload(10, 20)?;
     let pending = store.unconverted_transcripts(10)?;
     let boss_project = Uuid::parse_str("00000000-0000-4000-8000-000000000009")?;
@@ -61,6 +73,7 @@ fn main() -> anyhow::Result<()> {
             "pending": pending,
             "before": before,
             "around": around,
+            "latestBounded": latest_bounded,
             "range": range,
             "after": window()?,
             "payload": payload(0, 10)?,

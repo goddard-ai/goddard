@@ -177,6 +177,23 @@ func TestSavedTranscriptPromptNavigation(t *testing.T) {
 	}
 }
 
+func TestLatestOversizedMessageKeepsPreviousCursor(t *testing.T) {
+	f := newSavedTranscript(t, 1)
+	f.messages[1]["content"] = strings.Repeat("🙂\\\"", 12000)
+	f.save(t)
+	limit, budget := uint32(10), uint32(4096)
+	request := TranscriptWindowRequest{Target: TranscriptWindowTarget{Kind: "latest"}, MaxEntries: &limit, MaxBytes: &budget, DeferNavigation: true}
+	latest := f.window(t, request)
+	if len(latest.Entries) != 1 || latest.Entries[0].id != f.ids[2] || !latest.HasMoreBefore || latest.Previous == nil || latest.Previous.EntryID != f.ids[2] {
+		t.Fatal("latest window lost the oversized tail or its previous cursor")
+	}
+	request.Target = TranscriptWindowTarget{Kind: "before", Cursor: latest.Previous}
+	previous := f.window(t, request)
+	if previous.InvalidCursor || len(previous.Entries) == 0 || previous.Entries[len(previous.Entries)-1].id != f.ids[1] {
+		t.Fatal("previous page skipped the preceding activity")
+	}
+}
+
 func TestSavedTranscriptLatestWindow(t *testing.T) {
 	f := newSavedTranscript(t, 3)
 	f.save(t)

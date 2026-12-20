@@ -353,11 +353,12 @@ func readTranscriptWindow(ctx context.Context, conn *sql.Conn, req TranscriptWin
 		return nil, err
 	}
 	total := 0
-	if req.Target.Kind == "around" {
+	exactSize := req.Target.Kind == "around" || req.Target.Kind == "latest"
+	if exactSize {
 		total = 1 // enclosing array bracket; each row contributes a separator
 	}
 	for i := range assembled {
-		if req.Target.Kind == "around" {
+		if exactSize {
 			encoded, err := json.Marshal(assembled[i])
 			if err != nil {
 				return nil, err
@@ -392,12 +393,25 @@ func readTranscriptWindow(ctx context.Context, conn *sql.Conn, req TranscriptWin
 						return nil, err
 					}
 					if len(assembled) == 1 {
-						if err = fitAroundAnchor(&assembled[0], byteLimit); err != nil {
+						if err = fitWindowAnchor(&assembled[0], byteLimit); err != nil {
 							return nil, err
 						}
 					}
 					break
 				}
+			}
+		}
+	}
+	if req.Target.Kind == "latest" && len(assembled) == 0 && len(rows) > 0 {
+		// The newest entry is the useful starting point even when its text is
+		// larger than the page budget. Keep its range descriptors for the rest.
+		assembled, err = assembleWindowEntries(ctx, conn, req.SessionID, rows[len(rows)-1:])
+		if err != nil {
+			return nil, err
+		}
+		if len(assembled) == 1 {
+			if err = fitWindowAnchor(&assembled[0], byteLimit); err != nil {
+				return nil, err
 			}
 		}
 	}
