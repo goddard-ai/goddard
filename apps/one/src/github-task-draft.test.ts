@@ -3,7 +3,12 @@ import type { WakuClient } from '@waku/client'
 import { createComposerDraftStore } from './composer-draft-store'
 import { composerDraftTarget } from './composer-drafts'
 import type { InboxDetail } from './github-inbox-detail-data'
-import { githubTaskPrompt, seedGithubFixDraft, seedGithubTaskDraft } from './github-task-draft'
+import {
+  githubTaskPrompt,
+  seedExistingGithubFixDraft,
+  seedGithubFixDraft,
+  seedGithubTaskDraft,
+} from './github-task-draft'
 import { newTask } from './new-task'
 
 const item = {
@@ -72,6 +77,24 @@ test('Fix prepends findings and preserves an existing draft as an addendum', asy
   store.edit(target, 'my draft  \n')
   seedGithubFixDraft(store, task, 'findings')
   expect(store.drafts[target.id]?.draft.text).toBe('findings\n\nmy draft')
+})
+
+test('Fix on an existing task keeps its project new-task draft separate', async () => {
+  const client = {
+    request: async () => ({
+      type: 'settings',
+      settings: { composer_drafts_experiment_enabled: false },
+    }),
+  } as unknown as WakuClient
+  const store = createComposerDraftStore(client)
+  await store.load()
+  const task = newTask('project')
+  const projectTarget = composerDraftTarget(task, 'project')
+  store.edit(projectTarget, 'project draft')
+  store.edit(task, 'task draft')
+  seedExistingGithubFixDraft(store, task, 'findings')
+  expect(store.drafts[task.id]?.draft.text).toBe('findings\n\ntask draft')
+  expect(store.drafts[projectTarget.id]?.draft.text).toBe('project draft')
 })
 
 test('a saved project draft is preserved and a new prompt is saved to its project', async () => {

@@ -1,4 +1,4 @@
-import type { NotificationThread, Project, WakuClient } from '@waku/client'
+import type { AgentSession, NotificationThread, Project, PullRequestSummary, WakuClient } from '@waku/client'
 import { NSWorkspace } from 'one/macos/AppKit'
 import { AlertDialog, Input } from 'one/ui'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -7,8 +7,9 @@ import styles from './github-inbox-page.style'
 import dialog from './archive-dialog.style'
 import { InboxIcon as Icon } from './github-inbox-icons'
 import { githubNotificationReasons as reasons } from './github-inbox-reasons'
-import { loadInboxDetail, readInboxDetail, type InboxDetail } from './github-inbox-detail-data'
+import { loadInboxDetail, readInboxDetail, resolveInboxProjects, type InboxDetail } from './github-inbox-detail-data'
 import { GithubInboxDetail } from './github-inbox-detail'
+import { findInboxPullRequestOwner } from './github-inbox-owner'
 
 function subjectIcon(type: NotificationThread['subjectType']) {
   switch (type) {
@@ -82,13 +83,15 @@ export function GithubInboxSidebar({ open, toggle }: { open: boolean; toggle(): 
   )
 }
 
-export function GithubInboxPage({ close, client, projects, owner, startTask, fixTask }: {
+export function GithubInboxPage({ close, client, projects, tasks, owner, startTask, fixTask, fixOwnedTask }: {
   close(): void
   client: WakuClient | null
   projects: readonly Project[]
+  tasks: readonly AgentSession[]
   owner: string | null
   startTask(item: InboxDetail, fixChecks: boolean): void
   fixTask(item: InboxDetail, repo: string, current: () => boolean): Promise<void>
+  fixOwnedTask(task: AgentSession, summary: PullRequestSummary, projectPath: string): void
 }) {
   const { store, snapshot } = useGithubInbox()
   const [query, setQuery] = useState('')
@@ -99,10 +102,23 @@ export function GithubInboxPage({ close, client, projects, owner, startTask, fix
   const request = useRef(0)
   const [detail, setDetail] = useState<{ thread: NotificationThread; result: InboxDetail | null; error: string | null } | null>(null)
   const [refreshError, setRefreshError] = useState<string | null>(null)
+  const [repoProjects, setRepoProjects] = useState<Map<string, Project[]> | null>(null)
+  const [fixing, setFixing] = useState<string | null>(null)
+  const fixingRef = useRef<number | null>(null)
+  const [fixError, setFixError] = useState<string | null>(null)
   const projectKey = JSON.stringify(projects.map((project) => [project.id, project.path, project.kind]))
   useEffect(() => {
     setDetail(null)
+    setFixing(null)
+    fixingRef.current = null
     return () => { request.current++ }
+  }, [client, projectKey])
+  useEffect(() => {
+    let active = true
+    setRepoProjects(null)
+    if (client) void resolveInboxProjects(client, projects, () => active && client.connected)
+      .then((repos) => { if (active && client.connected) setRepoProjects(repos) })
+    return () => { active = false }
   }, [client, projectKey])
   useEffect(() => {
     if (!detail && returnFocus.current) {
@@ -114,14 +130,42 @@ export function GithubInboxPage({ close, client, projects, owner, startTask, fix
   const groups = useMemo(() => inboxGroups(snapshot.threads, query), [snapshot.threads, query])
   const ids = groups.flatMap(([, threads]) => threads.map((thread) => thread.id))
   const unread = snapshot.threads.filter((thread) => thread.unread).length
+  const fixNotification = (thread: NotificationThread) => {
+    const matches = repoProjects?.get(thread.repo.toLowerCase())
+    if (!client || !matches?.length || thread.number == null || fixingRef.current !== null) return
+    setFixing(thread.id)
+    setFixError(null)
+    const visit = ++request.current
+    fixingRef.current = visit
+    const current = () => request.current === visit && client.connected
+    void (async () => {
+      const owned = await findInboxPullRequestOwner(client, tasks, matches, thread, current)
+      if (!current()) return
+      if (owned) {
+        fixOwnedTask(owned.task, owned.summary, owned.projectPath)
+        return
+      }
+      const item = await readInboxDetail(client, matches[matches.length - 1]!, 'pullRequest', thread.number!, current)
+      if (item && current()) await fixTask(item, thread.repo, current)
+    })().catch((cause) => {
+      if (current()) setFixError(cause instanceof Error ? cause.message : 'Could not prepare the task.')
+    }).finally(() => {
+      if (fixingRef.current === visit) {
+        fixingRef.current = null
+        setFixing(null)
+      }
+    })
+  }
   const open = (thread: NotificationThread) => {
+    fixingRef.current = null
+    setFixing(null)
+    const current = ++request.current
     if (thread.unread) void store?.markRead(thread.id)
     const url = thread.url ?? thread.repoUrl
     if (!client || thread.number == null || !['issue', 'pullRequest'].includes(thread.subjectType)) {
       if (url) NSWorkspace.shared.open(url)
       return
     }
-    const current = ++request.current
     returnFocus.current = thread.id
     setRefreshError(null)
     setDetail({ thread, result: null, error: null })
@@ -232,6 +276,7 @@ export function GithubInboxPage({ close, client, projects, owner, startTask, fix
             {snapshot.error}
           </div>
         )}
+        {fixError && <div role="alert" className={styles.error}>{fixError}</div>}
         {groups.length === 0 ? (
           <div className={styles.empty}>
             {snapshot.availability === 'missingCli'
@@ -323,6 +368,13 @@ export function GithubInboxPage({ close, client, projects, owner, startTask, fix
                     <span className={styles.reason}>{reasons[thread.reason] ?? 'Activity'}</span>
                     <span className={styles.age}>{age(thread.updatedAt)}</span>
                     <span className={styles.actions}>
+                      {thread.subjectType === 'pullRequest' && thread.number != null &&
+                        !!repoProjects?.get(thread.repo.toLowerCase())?.length && (
+                        <button type="button" className={styles.action} disabled={fixing !== null}
+                          aria-label={`Fix ${thread.title}`} onClick={() => fixNotification(thread)}>
+                          <Icon name="wrench" /> {fixing === thread.id ? 'Preparing…' : 'Fix'}
+                        </button>
+                      )}
                       <button
                         type="button"
                         className={styles.action}

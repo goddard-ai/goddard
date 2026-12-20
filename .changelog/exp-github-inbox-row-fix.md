@@ -1,0 +1,1 @@
+- In the One desktop preview, use Fix directly from a pull-request notification to continue its owning task or prepare a new worktree task.

@@ -33,20 +33,14 @@ export async function readInboxDetail(
   throw new Error('Could not load GitHub detail.')
 }
 
-/** Resolve the local checkout that owns an inbox subject, then load its detail. */
-export async function loadInboxDetail(
+/** Resolve project repositories off the render path, preserving project order. */
+export async function resolveInboxProjects(
   client: WakuClient,
   projects: readonly Project[],
-  thread: NotificationThread,
   current: () => boolean,
-): Promise<InboxDetail | null> {
-  if (
-    (thread.subjectType !== 'issue' && thread.subjectType !== 'pullRequest') ||
-    thread.number == null
-  )
-    return null
+): Promise<Map<string, Project[]>> {
   const candidates = projects.filter((project) => project.kind !== 'friends' && project.path)
-  const resolved: boolean[] = []
+  const resolved: Array<string | undefined> = []
   let next = 0
   async function worker() {
     while (current()) {
@@ -64,18 +58,41 @@ export async function loadInboxDetail(
         )
         if (!current()) return
         const result = response.type === 'workspace' ? response.result : null
-        resolved[index] =
-          result?.type === 'gitHubRepo' &&
-          !!result.repo &&
-          `${result.repo.owner}/${result.repo.name}`.toLowerCase() === thread.repo.toLowerCase()
+        if (result?.type === 'gitHubRepo' && result.repo)
+          resolved[index] = `${result.repo.owner}/${result.repo.name}`.toLowerCase()
       } catch {
         // A checkout that cannot resolve GitHub does not prevent another match.
       }
     }
   }
   await Promise.all(Array.from({ length: Math.min(4, candidates.length) }, worker))
+  const repos = new Map<string, Project[]>()
+  if (!current()) return repos
+  for (const [index, key] of resolved.entries()) {
+    if (!key) continue
+    const group = repos.get(key) ?? []
+    group.push(candidates[index]!)
+    repos.set(key, group)
+  }
+  return repos
+}
+
+/** Resolve the local checkout that owns an inbox subject, then load its detail. */
+export async function loadInboxDetail(
+  client: WakuClient,
+  projects: readonly Project[],
+  thread: NotificationThread,
+  current: () => boolean,
+): Promise<InboxDetail | null> {
+  if (
+    (thread.subjectType !== 'issue' && thread.subjectType !== 'pullRequest') ||
+    thread.number == null
+  )
+    return null
+  const repos = await resolveInboxProjects(client, projects, current)
   if (!current()) return null
-  const index = resolved.lastIndexOf(true)
-  if (index < 0) return null
-  return readInboxDetail(client, candidates[index]!, thread.subjectType, thread.number, current)
+  const project = repos.get(thread.repo.toLowerCase())?.at(-1)
+  return project
+    ? readInboxDetail(client, project, thread.subjectType, thread.number, current)
+    : null
 }

@@ -105,7 +105,7 @@ import { createTaskNotifications } from './task-notifications.macos'
 import { GithubInboxProvider } from './github-inbox'
 import { createMacGithubInboxDelivery } from './github-inbox-alerts.macos'
 import { GithubInboxPage, GithubInboxSidebar } from './github-inbox-page'
-import { githubTaskPrompt, seedGithubFixDraft, seedGithubTaskDraft } from './github-task-draft'
+import { githubTaskPrompt, seedExistingGithubFixDraft, seedGithubFixDraft, seedGithubTaskDraft } from './github-task-draft'
 import { githubFixPrompt } from './github-fix-prompt'
 import { fetchGithubFixBranch } from './github-fix-fetch'
 import {
@@ -3874,6 +3874,7 @@ function DesktopWorkspace() {
           close={closeInbox}
           client={connectedClient}
           projects={taskState?.projects ?? []}
+          tasks={taskState?.sessions ?? []}
           owner={primaryTreeScope}
           startTask={(item, fixChecks) => {
             const project = localCatalog.current.taskState?.projects.find(
@@ -3904,6 +3905,34 @@ function DesktopWorkspace() {
               ? `\n\nNote: ${fetched.error}; checking out the pull request branch was left to you (\`gh pr checkout ${item.detail.summary.number}\`).`
               : ''
             startDraft(item.projectId, true, prompt + note, fetched.branch)
+          }}
+          fixOwnedTask={(task, summary, projectPath) => {
+            const latest = localCatalog.current.taskState?.sessions.find(
+              (candidate) => candidate.id === task.id,
+            )
+            const project = localCatalog.current.taskState?.projects.find(
+              (candidate) => candidate.id === task.project_id,
+            )
+            if (
+              !connectedClient?.connected || connectedClientRef.current !== connectedClient ||
+              !project || project.path !== projectPath || !latest || latest.archived_at != null ||
+              latest.project_id !== task.project_id ||
+              JSON.stringify(latest.workspace) !== JSON.stringify(task.workspace) ||
+              (latest.history_generation ?? 0) !== (task.history_generation ?? 0) ||
+              !!latest.incognito !== !!task.incognito ||
+              latest.last_reply_at !== task.last_reply_at || latest.status !== task.status
+            )
+              throw new Error('The task or daemon connection changed.')
+            const prompt = githubFixPrompt({
+              summary, body: null, comments: [], reviewComments: [], checks: [], commits: [], files: [],
+            })
+            seedExistingGithubFixDraft(drafts$, latest, prompt)
+            navigationVersion.current++
+            setSelectedTaskId(latest.id)
+            setComposerFocus((current) => ({
+              taskId: latest.id,
+              sequence: (current?.sequence ?? 0) + 1,
+            }))
           }}
         />
       )}

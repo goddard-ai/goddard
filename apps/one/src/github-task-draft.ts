@@ -37,3 +37,16 @@ export function seedGithubFixDraft(
   store.edit(target, existing.trim() ? `${prompt}\n\n${existing.trimEnd()}` : prompt)
   void store.save(target).catch(() => {})
 }
+
+export function seedExistingGithubFixDraft(
+  store: ReturnType<typeof createComposerDraftStore>,
+  task: AgentSession,
+  prompt: string,
+) {
+  if (!['ready', 'disabled'].includes(store.status))
+    throw new Error('The task draft is still loading.')
+  const target = composerDraftTarget(task)
+  const existing = store.drafts[target.id]?.draft.text ?? ''
+  store.edit(target, existing.trim() ? `${prompt}\n\n${existing.trimEnd()}` : prompt)
+  void store.save(target).catch(() => {})
+}

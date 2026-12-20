@@ -9,16 +9,9 @@ import {
 } from 'react'
 import { createGithubInboxStore, unreadNotificationSubjects } from './github-inbox-store'
 import { createGithubInboxAlerts } from './github-inbox-alerts-core'
+import { pullRequestNotificationKey } from './github-notification-key'
 export { unreadNotificationSubjects } from './github-inbox-store'
-
-/** Match the desktop inbox's host-independent owner/repository and PR number key. */
-export function pullRequestNotificationKey(url: string): string | null {
-  const match = /^[^:]+:\/\/[^/]+\/([^/]+)\/([^/]+)\/pull\/(\d+)(?:[/?#]|$)/.exec(url)
-  if (!match) return null
-  const number = Number(match[3])
-  if (!Number.isSafeInteger(number)) return null
-  return `${match[1]!.toLowerCase()}/${match[2]!.toLowerCase()}#${number}`
-}
+export { pullRequestNotificationKey } from './github-notification-key'
 
 export function usePullRequestUnread(urls: readonly string[] | undefined): boolean {
   const { snapshot } = useGithubInbox()

@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { NotificationThread, Project, WakuClient } from '@waku/client'
-import { loadInboxDetail } from './github-inbox-detail-data'
+import { loadInboxDetail, resolveInboxProjects } from './github-inbox-detail-data'
 
 const project = (id: string, path: string) => ({ id, path }) as Project
 const thread = {
@@ -102,4 +102,24 @@ test('loads pull requests from the last matching project and reports detail fail
   expect(calls.at(-1)).toEqual({ type: 'getPullRequest', cwd: '/last', number: 7 })
   fail = true
   await expect(loadInboxDetail(client, projects, pull, () => true)).rejects.toThrow('offline')
+})
+
+test('repository lookup keeps matching projects in their original order', async () => {
+  const client = {
+    connected: true,
+    request: async ({ operation }: any) => ({
+      type: 'workspace',
+      result: {
+        type: 'gitHubRepo',
+        repo: { owner: operation.cwd === '/other' ? 'other' : 'OWNER', name: 'repo' },
+      },
+    }),
+  } as unknown as WakuClient
+  const repos = await resolveInboxProjects(
+    client,
+    [project('first', '/one'), project('other', '/other'), project('last', '/two')],
+    () => true,
+  )
+  expect(repos.get('owner/repo')?.map((entry) => entry.id)).toEqual(['first', 'last'])
+  expect(repos.get('other/repo')?.map((entry) => entry.id)).toEqual(['other'])
 })
