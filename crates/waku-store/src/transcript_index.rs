@@ -1213,7 +1213,7 @@ pub(crate) fn read_transcript_window(
                     let half = limit / 2;
                     (
                         (seq - half).max(0),
-                        (seq + half).min(head.entry_count),
+                        seq.saturating_add(half.max(1)).min(head.entry_count),
                         false,
                     )
                 }
@@ -2529,6 +2529,18 @@ mod tests {
                 .iter()
                 .all(|entry| entry.entry_id() != target)
         );
+        let single = store
+            .read_transcript_window(
+                id,
+                &TranscriptWindowTarget::Around { entry_id: target },
+                1,
+                4096,
+                None,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(single.entries.len(), 1);
+        assert_eq!(single.entries[0].entry_id(), target);
         let around = store
             .read_transcript_window(
                 id,

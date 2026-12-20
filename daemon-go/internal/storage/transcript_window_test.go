@@ -89,6 +89,13 @@ func TestTranscriptWindowKnownRevisionKeepsCursorAndOmitsEntries(t *testing.T) {
 	if err != nil || full == nil || full.Unchanged || len(full.Entries) != 1 {
 		t.Fatalf("initial window: %+v %v", full, err)
 	}
+	entryID := "00000000-0000-4000-8000-000000000003"
+	limit := uint32(1)
+	byteLimit := uint32(4096)
+	around, err := ReadTranscriptWindow(ctx, conn, TranscriptWindowRequest{SessionID: cols.ID, Target: TranscriptWindowTarget{Kind: "around", EntryID: &entryID}, MaxEntries: &limit, MaxBytes: &byteLimit, DeferNavigation: true})
+	if err != nil || around == nil || around.InvalidCursor || len(around.Entries) != 1 || around.Entries[0].Data.Message["id"] != entryID {
+		t.Fatalf("single-entry around window: %+v %v", around, err)
+	}
 	req.KnownRevision = &full.Revision
 	unchanged, err := ReadTranscriptWindow(ctx, conn, req)
 	if err != nil || unchanged == nil || !unchanged.Unchanged || len(unchanged.Entries) != 0 || unchanged.MessageCount != full.MessageCount {

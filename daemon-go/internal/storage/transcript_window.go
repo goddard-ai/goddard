@@ -313,6 +313,9 @@ func readTranscriptWindow(ctx context.Context, conn *sql.Conn, req TranscriptWin
 				lo = 0
 			}
 			hi = seq + half
+			if half == 0 {
+				hi = seq + 1
+			}
 			if hi > entries {
 				hi = entries
 			}
