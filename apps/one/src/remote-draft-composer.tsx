@@ -175,6 +175,7 @@ export function RemoteDraftComposer({
           draftDirectory={directory}
           draftProjectId={projectId}
           compact={null}
+          fileTarget={client ? { client, task: draft, cwd: path, draft: true, current } : null}
           client={client}
           focusRequest={focus ?? 0}
           onLand={onLand}

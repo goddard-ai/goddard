@@ -8,6 +8,7 @@ import { renameTitle } from './rename-submission'
 import styles from './composer.style'
 import type { AgentSession, MessageAttachment, QueuedMessage, WakuClient } from '@waku/client'
 import { useCommandPicker } from './composer-command-picker'
+import { useFileMentionPicker, type FileMentionTarget } from './composer-file-picker'
 import { compactContext, consumeCompact, hasCompactPath, type CompactTarget } from './compact-context'
 import { consumeLandSubmission } from './landing-submission'
 import { TextArea } from 'one/ui'
@@ -42,6 +43,7 @@ export function Composer({
   task,
   store,
   compact,
+  fileTarget,
   goalState,
   onLand,
   onRename,
@@ -63,6 +65,7 @@ export function Composer({
   draftDirectory: DraftDirectory
   store: Store
   compact: CompactTarget | null
+  fileTarget?: FileMentionTarget | null
   goalState?: AgentSession['thread_goal']
   onRename: (title: string) => Promise<void>
   onLand: (task: AgentSession, client: WakuClient) => void
@@ -216,6 +219,27 @@ export function Composer({
             field.setSelectionRange(replacement.cursor, replacement.cursor)
         }, 0)
       }
+    },
+  )
+  const fileContext = fileTarget === undefined ? compact : fileTarget
+  const filePicker = useFileMentionPicker(
+    editable && !uncertain && !sending && !picking && client?.connected &&
+      fileContext?.client === client && fileContext.task.id === task.id ? fileContext : null,
+    input,
+    slot?.draft.text ?? '',
+    (replacement) => {
+      if (!slot || store.drafts[draftTarget.id]?.version !== slot.version || !fileContext?.current()) return
+      const current = fileContext.current
+      store.edit(draftTarget, replacement.text)
+      const version = store.drafts[draftTarget.id]?.version
+      void store.save(draftTarget).catch(() => {})
+      setTimeout(() => {
+        const field = input.current as HTMLTextAreaElement | null
+        if (current() && store.drafts[draftTarget.id]?.version === version && field && field.value === replacement.text) {
+          field.focus()
+          field.setSelectionRange(replacement.cursor, replacement.cursor)
+        }
+      }, 0)
     },
   )
   async function stopCurrent() {
@@ -501,6 +525,7 @@ export function Composer({
         />
       )}
       {picker.popup}
+      {filePicker.popup}
       <div className={styles.surface}>
         {rich && slot && (
           <div className={styles.annotationChip}>
@@ -585,9 +610,9 @@ export function Composer({
         <TextArea
           ref={input}
           aria-label="Message"
-          onFocus={picker.onFocus}
-          onBlur={picker.onBlur}
-          onSelect={picker.trackCursor}
+          onFocus={() => { picker.onFocus(); filePicker.onFocus() }}
+          onBlur={() => { picker.onBlur(); filePicker.onBlur() }}
+          onSelect={() => { picker.trackCursor(); filePicker.trackCursor() }}
           value={slot?.draft.text ?? ''}
           readOnly={!editable}
           placeholder="Message…"
@@ -604,7 +629,7 @@ export function Composer({
             attachPasted((client, current) => importPastedFiles(client, files, current))
           }}
           onKeyDown={(event) => {
-            if (picker.handleKey(event)) return
+            if (filePicker.handleKey(event) || picker.handleKey(event)) return
             if (
               event.key !== 'Enter' ||
               event.shiftKey ||
