@@ -1041,28 +1041,9 @@ fn read_entry_payloads(
     Ok(payloads)
 }
 
-/// Estimated wire size of one assembled entry, for byte-budget trimming.
-/// `compact` JSON + inline content + a fixed per-descriptor overhead.
-fn entry_wire_bytes(entry: &TranscriptEntry) -> usize {
-    let base = match &entry.data {
-        TranscriptEntryData::Message {
-            message, payloads, ..
-        } => {
-            message.content.len()
-                + message.display_content.as_ref().map_or(0, |d| d.len())
-                + 512
-                + payloads.len() * 96
-        }
-        TranscriptEntryData::Activity { activity, payloads } => {
-            serde_json::to_string(activity).map_or(1024, |json| json.len()) + payloads.len() * 96
-        }
-    };
-    base + 96
-}
-
 // Count using Go's JSON escaping, which is at least as large as serde's and
 // keeps both implementations' decisions aligned for HTML-sensitive text.
-fn anchor_wire_bytes(entry: &TranscriptEntry) -> io::Result<usize> {
+fn entry_json_bytes(entry: &TranscriptEntry) -> io::Result<usize> {
     let json = serde_json::to_vec(entry).map_err(to_io_error)?;
     let mut size = json.len();
     for &byte in &json {
@@ -1106,7 +1087,7 @@ fn fit_anchor_text(
     budget: usize,
 ) -> io::Result<()> {
     set_anchor_text(entry, display, text, total);
-    if anchor_wire_bytes(entry)?.saturating_add(2) <= budget {
+    if entry_json_bytes(entry)?.saturating_add(2) <= budget {
         return Ok(());
     }
     set_anchor_text(entry, display, "", total);
@@ -1118,7 +1099,7 @@ fn fit_anchor_text(
             end -= 1;
         }
         set_anchor_text(entry, display, &text[..end], total);
-        if anchor_wire_bytes(entry)?.saturating_add(2) <= budget {
+        if entry_json_bytes(entry)?.saturating_add(2) <= budget {
             lo = mid;
         } else {
             hi = mid - 1;
@@ -1132,7 +1113,7 @@ fn fit_anchor_text(
 }
 
 fn fit_window_anchor(entry: &mut TranscriptEntry, budget: usize) -> io::Result<()> {
-    if anchor_wire_bytes(entry)?.saturating_add(2) <= budget {
+    if entry_json_bytes(entry)?.saturating_add(2) <= budget {
         return Ok(());
     }
     let TranscriptEntryData::Message {
@@ -1165,7 +1146,7 @@ fn fit_window_anchor(entry: &mut TranscriptEntry, budget: usize) -> io::Result<(
     if display.is_some() {
         set_anchor_text(entry, true, "", total);
     }
-    if anchor_wire_bytes(entry)?.saturating_add(2) > budget {
+    if entry_json_bytes(entry)?.saturating_add(2) > budget {
         return Err(io::Error::other(
             "transcript anchor metadata exceeds the byte budget",
         ));
@@ -1416,23 +1397,11 @@ pub(crate) fn read_transcript_window(
             | TranscriptWindowTarget::Around { .. }
     );
     let assembled = assemble_entries(connection, &sid, &rows)?;
-    let exact_size = matches!(
-        target,
-        TranscriptWindowTarget::Around { .. } | TranscriptWindowTarget::Latest
-    );
     let mut sized: Vec<(usize, TranscriptEntry)> = assembled
         .into_iter()
-        .map(|entry| {
-            let size = if exact_size {
-                anchor_wire_bytes(&entry)?.saturating_add(1)
-            } else {
-                entry_wire_bytes(&entry)
-            };
-            Ok((size, entry))
-        })
+        .map(|entry| Ok((entry_json_bytes(&entry)?.saturating_add(1), entry)))
         .collect::<io::Result<_>>()?;
-    let mut total: usize =
-        sized.iter().map(|(bytes, _)| *bytes).sum::<usize>() + usize::from(exact_size);
+    let mut total: usize = sized.iter().map(|(bytes, _)| *bytes).sum::<usize>() + 1;
     while total > byte_limit && !sized.is_empty() {
         let (bytes, _) = if trim_front {
             sized.remove(0)
@@ -1453,22 +1422,26 @@ pub(crate) fn read_transcript_window(
                 }
                 sized = reassembled
                     .into_iter()
-                    .map(|entry| (entry_wire_bytes(&entry), entry))
-                    .collect();
+                    .map(|entry| Ok((entry_json_bytes(&entry)?.saturating_add(1), entry)))
+                    .collect::<io::Result<_>>()?;
             }
         }
     }
-    if matches!(target, TranscriptWindowTarget::Latest) && sized.is_empty() && !rows.is_empty() {
-        // Keep the newest message and its range descriptors even when its
-        // inline text alone would otherwise empty the latest page.
-        let mut reassembled = assemble_entries(connection, &sid, &rows[rows.len() - 1..])?;
+    if !matches!(target, TranscriptWindowTarget::Around { .. })
+        && sized.is_empty()
+        && !rows.is_empty()
+    {
+        // Retain the entry nearest the requested edge, with descriptors for
+        // text omitted from this page, so pagination can make progress.
+        let index = if trim_front { rows.len() - 1 } else { 0 };
+        let mut reassembled = assemble_entries(connection, &sid, &rows[index..=index])?;
         if let Some(entry) = reassembled.first_mut() {
             fit_window_anchor(entry, byte_limit)?;
         }
         sized = reassembled
             .into_iter()
-            .map(|entry| (entry_wire_bytes(&entry), entry))
-            .collect();
+            .map(|entry| Ok((entry_json_bytes(&entry)?.saturating_add(1), entry)))
+            .collect::<io::Result<_>>()?;
     }
     let entries: Vec<TranscriptEntry> = sized.into_iter().map(|(_, entry)| entry).collect();
     if !entries.is_empty() {
@@ -2606,6 +2579,174 @@ mod tests {
                 );
             }
         }
+        std::fs::remove_dir_all(directory).ok();
+    }
+
+    #[test]
+    fn oversized_message_remains_reachable_from_every_page_direction() {
+        let directory = temporary_directory();
+        let store = store_in(&directory);
+        let mut state = PersistedState::empty();
+        let mut session = session_with_transcript();
+        let content = "🙂\\\"".repeat(12_000);
+        session.messages[2].content = content.clone();
+        let id = session.id;
+        let entry_id = session.messages[2].id;
+        let expected: Vec<_> = (0..3)
+            .flat_map(|turn| {
+                [
+                    session.messages[turn * 2].id,
+                    session.transcript_blocks[turn].activities[0].id,
+                    session.messages[turn * 2 + 1].id,
+                ]
+            })
+            .collect();
+        let targets = [
+            TranscriptWindowTarget::Before {
+                cursor: TranscriptCursor {
+                    seq: 4,
+                    entry_id: session.transcript_blocks[1].activities[0].id,
+                },
+            },
+            TranscriptWindowTarget::After {
+                cursor: TranscriptCursor {
+                    seq: 2,
+                    entry_id: session.messages[1].id,
+                },
+            },
+            TranscriptWindowTarget::Turn {
+                turn_id: session.messages[2].turn_id.unwrap(),
+                after: None,
+            },
+        ];
+        state.push_session(session);
+        store.save(&mut state).unwrap();
+        for target in targets {
+            let page = store
+                .read_transcript_window_with_options(id, &target, 1, 4096, None, true)
+                .unwrap()
+                .unwrap();
+            assert!(!page.invalid_cursor);
+            assert_eq!(page.entries.len(), 1, "page lost its oversized entry");
+            let entry = &page.entries[0];
+            assert_eq!(entry.entry_id(), entry_id);
+            assert!(serde_json::to_vec(entry).unwrap().len() + 2 <= 4096);
+            let TranscriptEntryData::Message { message, .. } = &entry.data else {
+                panic!("expected message");
+            };
+            assert!(content.starts_with(&message.content));
+            let mut recovered = message.content.clone();
+            for _ in 0..4 {
+                if recovered.len() == content.len() {
+                    break;
+                }
+                let rest = store
+                    .read_transcript_payload(
+                        id,
+                        entry_id,
+                        TranscriptPayloadField::Content,
+                        Some(entry.revision),
+                        recovered.len() as u64,
+                        65536,
+                    )
+                    .unwrap()
+                    .unwrap();
+                assert!(!rest.stale && rest.unavailable.is_none());
+                assert_eq!(rest.offset, recovered.len() as u64);
+                assert!(!rest.content.is_empty());
+                recovered.push_str(&rest.content);
+            }
+            assert_eq!(recovered, content);
+            assert_eq!(page.previous.unwrap().entry_id, entry_id);
+            assert_eq!(page.next.unwrap().entry_id, entry_id);
+        }
+        let mut page = store
+            .read_transcript_window(id, &TranscriptWindowTarget::Latest, 2, 4096, None)
+            .unwrap()
+            .unwrap();
+        let mut reverse = Vec::new();
+        for _ in 0..=expected.len() {
+            assert!(
+                !page.invalid_cursor && !page.entries.is_empty(),
+                "backward paging must make progress"
+            );
+            reverse.extend(page.entries.iter().rev().map(TranscriptEntry::entry_id));
+            if !page.has_more_before {
+                break;
+            }
+            page = store
+                .read_transcript_window(
+                    id,
+                    &TranscriptWindowTarget::Before {
+                        cursor: page.previous.unwrap(),
+                    },
+                    2,
+                    4096,
+                    None,
+                )
+                .unwrap()
+                .unwrap();
+        }
+        assert!(!page.has_more_before);
+        reverse.reverse();
+        assert_eq!(reverse, expected);
+        let mut forward = Vec::new();
+        for _ in 0..=expected.len() {
+            assert!(
+                !page.invalid_cursor && !page.entries.is_empty(),
+                "forward paging must make progress"
+            );
+            forward.extend(page.entries.iter().map(TranscriptEntry::entry_id));
+            if !page.has_more_after {
+                break;
+            }
+            page = store
+                .read_transcript_window(
+                    id,
+                    &TranscriptWindowTarget::After {
+                        cursor: page.next.unwrap(),
+                    },
+                    2,
+                    4096,
+                    None,
+                )
+                .unwrap()
+                .unwrap();
+        }
+        assert!(!page.has_more_after);
+        assert_eq!(forward, expected);
+        std::fs::remove_dir_all(directory).ok();
+    }
+
+    #[test]
+    fn oversized_activity_metadata_returns_explicit_error() {
+        let directory = temporary_directory();
+        let store = store_in(&directory);
+        let mut state = PersistedState::empty();
+        let mut session = session_with_transcript();
+        session.transcript_blocks[0].activities[0].title = "large metadata ".repeat(400);
+        let id = session.id;
+        let cursor = TranscriptCursor {
+            seq: 2,
+            entry_id: session.messages[1].id,
+        };
+        state.push_session(session);
+        store.save(&mut state).unwrap();
+        let error = store
+            .read_transcript_window_with_options(
+                id,
+                &TranscriptWindowTarget::Before { cursor },
+                1,
+                4096,
+                None,
+                true,
+            )
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("metadata exceeds the byte budget")
+        );
         std::fs::remove_dir_all(directory).ok();
     }
 

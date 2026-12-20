@@ -17,8 +17,46 @@ type rustMaintenance struct {
 	Pending               []string
 	Before, After, Around *TranscriptWindow
 	LatestBounded         *TranscriptWindow `json:"latestBounded"`
-	Range, Payload        *TranscriptPayload
-	Pruned, Repeated      int
+	Pages                 *struct {
+		Before *TranscriptWindow `json:"before"`
+		After  *TranscriptWindow `json:"after"`
+		Turn   *TranscriptWindow `json:"turn"`
+	} `json:"pages"`
+	Range, Payload   *TranscriptPayload
+	Pruned, Repeated int
+}
+
+func TestRustStoreMatchesGoOversizedDirectionalPages(t *testing.T) {
+	f := newSavedTranscript(t, 2)
+	f.messages[2]["content"] = strings.Repeat("🙂\\\"<&>\u2028", 8000)
+	f.messages[2]["display_content"] = strings.Repeat("文字<&>", 1600)
+	f.save(t)
+	turn := f.turns[1]["id"].(string)
+	_, _, rust := maintainTranscriptCopy(t, f.reader, f.ids[1], f.ids[3], "pages", f.ids[4], f.ids[2], turn)
+	if rust.Pages == nil {
+		t.Fatal("Rust oracle omitted page results")
+	}
+	for _, tc := range []struct {
+		name   string
+		target TranscriptWindowTarget
+		rust   *TranscriptWindow
+	}{
+		{"before", TranscriptWindowTarget{Kind: "before", Cursor: &TranscriptCursor{Seq: 4, EntryID: f.ids[4]}}, rust.Pages.Before},
+		{"after", TranscriptWindowTarget{Kind: "after", Cursor: &TranscriptCursor{Seq: 2, EntryID: f.ids[2]}}, rust.Pages.After},
+		{"turn", TranscriptWindowTarget{Kind: "turn", TurnID: &turn}, rust.Pages.Turn},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			limit, budget := uint32(1), uint32(4096)
+			got := f.window(t, TranscriptWindowRequest{Target: tc.target, MaxEntries: &limit, MaxBytes: &budget, DeferNavigation: true})
+			if tc.rust == nil || len(tc.rust.Entries) != 1 || len(got.Entries) != 1 {
+				t.Fatal("missing oversized entry")
+			}
+			g, r := got.Entries[0], tc.rust.Entries[0]
+			if g.Seq != r.Seq || g.Data.Message["id"] != r.Data.Message["id"] || g.Data.Message["content"] != r.Data.Message["content"] || g.Data.Message["display_content"] != r.Data.Message["display_content"] || !reflect.DeepEqual(g.Data.ContentWindow, r.Data.ContentWindow) || !reflect.DeepEqual(g.Data.Payloads, r.Data.Payloads) || !reflect.DeepEqual(got.Previous, tc.rust.Previous) || !reflect.DeepEqual(got.Next, tc.rust.Next) {
+				t.Fatal("Go and Rust returned different entries or cursors")
+			}
+		})
+	}
 }
 
 func TestRustStoreMatchesGoOversizedAroundAnchor(t *testing.T) {

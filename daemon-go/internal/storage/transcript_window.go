@@ -352,19 +352,13 @@ func readTranscriptWindow(ctx context.Context, conn *sql.Conn, req TranscriptWin
 	if err != nil {
 		return nil, err
 	}
-	total := 0
-	exactSize := req.Target.Kind == "around" || req.Target.Kind == "latest"
-	if exactSize {
-		total = 1 // enclosing array bracket; each row contributes a separator
-	}
+	total := 1 // enclosing array bracket; each row contributes a separator
 	for i := range assembled {
-		if exactSize {
-			encoded, err := json.Marshal(assembled[i])
-			if err != nil {
-				return nil, err
-			}
-			assembled[i].size = len(encoded) + 1
+		encoded, err := json.Marshal(assembled[i])
+		if err != nil {
+			return nil, err
 		}
+		assembled[i].size = len(encoded) + 1
 		total += assembled[i].size
 	}
 	front := req.Target.Kind == "latest" || req.Target.Kind == "before" || req.Target.Kind == "around"
@@ -402,10 +396,14 @@ func readTranscriptWindow(ctx context.Context, conn *sql.Conn, req TranscriptWin
 			}
 		}
 	}
-	if req.Target.Kind == "latest" && len(assembled) == 0 && len(rows) > 0 {
-		// The newest entry is the useful starting point even when its text is
-		// larger than the page budget. Keep its range descriptors for the rest.
-		assembled, err = assembleWindowEntries(ctx, conn, req.SessionID, rows[len(rows)-1:])
+	if req.Target.Kind != "around" && len(assembled) == 0 && len(rows) > 0 {
+		// Keep the entry nearest the requested edge so an oversized message
+		// cannot prevent paging. Its descriptors expose the remaining text.
+		index := 0
+		if front {
+			index = len(rows) - 1
+		}
+		assembled, err = assembleWindowEntries(ctx, conn, req.SessionID, rows[index:index+1])
 		if err != nil {
 			return nil, err
 		}
@@ -704,10 +702,6 @@ func assembleWindowEntries(ctx context.Context, conn *sql.Conn, id string, rows 
 			if m.clipped {
 				e.Data.ContentWindow = map[string]uint64{"offset": 0, "len": uint64(len(m.message["content"].(string))), "total": m.contentBytes}
 			}
-			e.size = len(m.message["content"].(string)) + 512 + len(desc)*96 + 96
-			if display, ok := m.message["display_content"].(string); ok {
-				e.size += len(display)
-			}
 		} else {
 			if r.compact == nil {
 				return nil, errors.New("invalid activity index")
@@ -721,7 +715,6 @@ func assembleWindowEntries(ctx context.Context, conn *sql.Conn, id string, rows 
 				desc = []windowDescriptor{}
 			}
 			e.Data = windowEntryData{Kind: "activity", Activity: activity, Payloads: desc}
-			e.size = len(*r.compact) + len(desc)*96 + 96
 		}
 		out = append(out, e)
 	}

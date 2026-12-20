@@ -194,6 +194,99 @@ func TestLatestOversizedMessageKeepsPreviousCursor(t *testing.T) {
 	}
 }
 
+func TestOversizedMessageRemainsReachableFromEveryPageDirection(t *testing.T) {
+	f := newSavedTranscript(t, 2)
+	content := strings.Repeat("🙂\\\"", 12000)
+	f.messages[2]["content"] = content
+	f.save(t)
+	turn := f.turns[1]["id"].(string)
+	for _, target := range []TranscriptWindowTarget{
+		{Kind: "before", Cursor: &TranscriptCursor{Seq: 4, EntryID: f.ids[4]}},
+		{Kind: "after", Cursor: &TranscriptCursor{Seq: 2, EntryID: f.ids[2]}},
+		{Kind: "turn", TurnID: &turn},
+	} {
+		t.Run(target.Kind, func(t *testing.T) {
+			limit, budget := uint32(1), uint32(4096)
+			page := f.window(t, TranscriptWindowRequest{Target: target, MaxEntries: &limit, MaxBytes: &budget, DeferNavigation: true})
+			if page.InvalidCursor || len(page.Entries) != 1 || page.Entries[0].id != f.ids[3] {
+				t.Fatal("page lost its oversized entry")
+			}
+			entry := page.Entries[0]
+			encoded, err := json.Marshal(entry)
+			if err != nil || len(encoded)+2 > int(budget) {
+				t.Fatalf("entry exceeded the page budget: %d %v", len(encoded)+2, err)
+			}
+			prefix, ok := entry.Data.Message["content"].(string)
+			if !ok || !utf8.ValidString(prefix) || !strings.HasPrefix(content, prefix) {
+				t.Fatal("invalid inline content")
+			}
+			recovered := prefix
+			for chunk := 0; chunk < 4 && len(recovered) < len(content); chunk++ {
+				rest, err := ReadTranscriptPayload(t.Context(), f.reader, TranscriptPayloadRequest{SessionID: transcriptTask, EntryID: f.ids[3], Field: "content", ExpectedRevision: &entry.Revision, Offset: uint64(len(recovered)), Limit: 65536})
+				if err != nil || rest == nil || rest.Stale || rest.Unavailable != nil || rest.Offset != uint64(len(recovered)) || rest.Content == "" {
+					t.Fatalf("could not recover the page content: %v", err)
+				}
+				recovered += rest.Content
+			}
+			if recovered != content {
+				t.Fatal("range reads did not reconstruct the original content")
+			}
+			if page.Previous == nil || page.Next == nil || page.Previous.EntryID != f.ids[3] || page.Next.EntryID != f.ids[3] {
+				t.Fatal("continuation cursors do not point to the retained entry")
+			}
+		})
+	}
+	limit, budget := uint32(2), uint32(4096)
+	request := TranscriptWindowRequest{Target: TranscriptWindowTarget{Kind: "latest"}, MaxEntries: &limit, MaxBytes: &budget, DeferNavigation: true}
+	page := f.window(t, request)
+	var reverse []string
+	for pages := 0; ; pages++ {
+		if pages > len(f.ids) || page.InvalidCursor || len(page.Entries) == 0 {
+			t.Fatal("backward paging did not make progress")
+		}
+		for i := len(page.Entries) - 1; i >= 0; i-- {
+			reverse = append(reverse, page.Entries[i].id)
+		}
+		if !page.HasMoreBefore {
+			break
+		}
+		request.Target = TranscriptWindowTarget{Kind: "before", Cursor: page.Previous}
+		page = f.window(t, request)
+	}
+	slices.Reverse(reverse)
+	if !slices.Equal(reverse, f.ids) {
+		t.Fatalf("backward paging skipped or repeated entries: %v", reverse)
+	}
+	var forward []string
+	for pages := 0; ; pages++ {
+		if pages > len(f.ids) || page.InvalidCursor || len(page.Entries) == 0 {
+			t.Fatal("forward paging did not make progress")
+		}
+		for _, entry := range page.Entries {
+			forward = append(forward, entry.id)
+		}
+		if !page.HasMoreAfter {
+			break
+		}
+		request.Target = TranscriptWindowTarget{Kind: "after", Cursor: page.Next}
+		page = f.window(t, request)
+	}
+	if !slices.Equal(forward, f.ids) {
+		t.Fatalf("forward paging skipped or repeated entries: %v", forward)
+	}
+}
+
+func TestOversizedActivityMetadataReturnsExplicitError(t *testing.T) {
+	f := newSavedTranscript(t, 1)
+	f.activities[0]["title"] = strings.Repeat("large metadata ", 400)
+	f.save(t)
+	limit, budget := uint32(1), uint32(4096)
+	_, err := ReadTranscriptWindow(t.Context(), f.reader, TranscriptWindowRequest{SessionID: transcriptTask, Target: TranscriptWindowTarget{Kind: "before", Cursor: &TranscriptCursor{Seq: 2, EntryID: f.ids[2]}}, MaxEntries: &limit, MaxBytes: &budget, DeferNavigation: true})
+	if err == nil || !strings.Contains(err.Error(), "metadata exceeds the byte budget") {
+		t.Fatalf("oversized activity metadata should fail explicitly: %v", err)
+	}
+}
+
 func TestSavedTranscriptLatestWindow(t *testing.T) {
 	f := newSavedTranscript(t, 3)
 	f.save(t)
