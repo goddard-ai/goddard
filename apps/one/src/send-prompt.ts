@@ -12,6 +12,7 @@ import {
   type WakuClient,
 } from '@waku/client'
 import type { AnnotationSubmission } from './annotation-submission'
+import { expandKnownComposerWorkItems } from './composer-work-items'
 
 export class PromptDeliveryUncertainError extends Error {
   constructor(
@@ -165,6 +166,8 @@ async function submitPrompt(
     task = reconcileSavedSession(task, canonical)
   }
   const cwd = task.workspace?.kind === 'worktree' ? task.workspace.path : project.path
+  const mentionCwd = selected.workspace?.kind === 'newWorktree' ? project.path : cwd
+  const providerPrompt = expandKnownComposerWorkItems(client, mentionCwd, prompt)
   const attached = await client.request({ type: 'attachSession' }, task.id)
   if (attached.type !== 'sessionRuntime') throw new Error('Could not attach to the task.')
   let runtimeId = attached.runtimeId
@@ -209,7 +212,7 @@ async function submitPrompt(
         atoms: queued.atoms ?? [],
         fromDurableQueue: true,
       }
-    : attachments.length || annotations
+    : attachments.length || annotations || providerPrompt !== prompt
       ? {
           content: prompt,
           displayContent: annotations?.bubble ?? text.trim(),
@@ -227,7 +230,7 @@ async function submitPrompt(
         ? {
             type: 'rewindReplacementPrompt',
             configuration,
-            prompt,
+            prompt: providerPrompt,
             turnId,
             messageId,
             attachments,
@@ -242,7 +245,7 @@ async function submitPrompt(
         : {
             type: 'promptWithConfiguration',
             configuration,
-            prompt,
+            prompt: providerPrompt,
             turnId,
             messageId,
             hidden: false,

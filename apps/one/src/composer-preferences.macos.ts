@@ -1,5 +1,6 @@
 import { FileManager, NSURL, ProcessInfo } from 'one/macos/Foundation'
 import { terminalFont } from './terminal-font'
+import { githubReferencesEnabled } from './github-reference-preference'
 
 /** Read existing desktop preferences without changing their settings file. */
 export function readMacDesktopPreferences(): {
@@ -29,8 +30,10 @@ export function readMacDesktopPreferences(): {
   sidebarDraftPreviewColor: 'subtle' | 'accent' | 'loud'
   sidebarPullRequests: boolean
   githubInbox: boolean
+  githubReferences: boolean
   dormantAfterDays: number | null
 } {
+  const development = Boolean(ProcessInfo.processInfo.environment.GODDARD_ONE_DEBUG_VERSION)
   const defaults = {
     syncWithMerge: false,
     enterSteers: false,
@@ -58,6 +61,7 @@ export function readMacDesktopPreferences(): {
     sidebarDraftPreviewColor: 'subtle' as const,
     sidebarPullRequests: false,
     githubInbox: false,
+    githubReferences: development,
     dormantAfterDays: 7 as number | null,
   }
   const home = NSURL.initString(FileManager.default.homeDirectoryForCurrentUser)?.path
@@ -100,6 +104,7 @@ export function readMacDesktopPreferences(): {
       github_task_pull_requests_enabled?: unknown
       github_enabled?: unknown
       github_inbox_enabled?: unknown
+      github_references_enabled?: unknown
       dormant_after_days?: unknown
       sidebar_day_start_hour?: unknown
     }
@@ -152,6 +157,7 @@ export function readMacDesktopPreferences(): {
         typeof value.github_inbox_enabled === 'boolean'
           ? value.github_inbox_enabled
           : value.github_enabled === true,
+      githubReferences: githubReferencesEnabled(value, development),
       sidebarDraftPreviewColor:
         value.sidebar_draft_preview_color === 'accent' ||
         value.sidebar_draft_preview_color === 'loud'

@@ -1,4 +1,4 @@
-import type { IssueSummary, PullRequestSummary, WakuClient } from '@waku/client'
+import type { AgentSession, IssueSummary, PullRequestSummary, WakuClient } from '@waku/client'
 import { fuzzyScore } from '@waku/client/fuzzy-search'
 
 export type ComposerWorkItem = {
@@ -74,7 +74,8 @@ export async function searchComposerWorkItems(
   ])
   if (!active()) return null
   const availability = repo?.type === 'gitHubRepo' ? repo.availability : 'unavailable'
-  if (repo?.type !== 'gitHubRepo' || !repo.repo) return { items: [], availability }
+  if (repo?.type !== 'gitHubRepo' || !repo.repo)
+    return { items: [], known: [], availability, hasRepo: false }
   const listed = [
     ...(issues?.type === 'issues' ? (issues.entries ?? []) : []).map(issueItem),
     ...(pulls?.type === 'pullRequests' ? (pulls.entries ?? []) : []).map(pullItem),
@@ -108,7 +109,68 @@ export async function searchComposerWorkItems(
     return score === null ? [] : [{ item, score, index }]
   })
   ranked.sort((a, b) => b.score - a.score || a.index - b.index)
-  return { items: ranked.slice(0, 64).map(({ item }) => item), availability }
+  return {
+    items: ranked.slice(0, 64).map(({ item }) => item),
+    known: items,
+    availability,
+    hasRepo: true,
+  }
+}
+
+const workspaces = new WeakMap<WakuClient, Map<string, Map<number, ComposerWorkItem>>>()
+const taskWorkspaces = new WeakMap<WakuClient, Map<string, { identity: string; cwd: string }>>()
+
+function taskIdentity(task: AgentSession) {
+  return JSON.stringify([task.project_id, task.workspace ?? null])
+}
+
+export function rememberComposerWorkItems(
+  client: WakuClient,
+  task: AgentSession,
+  cwd: string,
+  items: readonly ComposerWorkItem[],
+) {
+  let paths = workspaces.get(client)
+  if (!paths) workspaces.set(client, (paths = new Map()))
+  let known = paths.get(cwd)
+  if (!known) paths.set(cwd, (known = new Map()))
+  for (const item of items) known.set(item.number, item)
+  let tasks = taskWorkspaces.get(client)
+  if (!tasks) taskWorkspaces.set(client, (tasks = new Map()))
+  tasks.set(task.id, { identity: taskIdentity(task), cwd })
+}
+
+export function expandKnownComposerWorkItems(client: WakuClient, cwd: string, prompt: string) {
+  const known = workspaces.get(client)?.get(cwd)
+  return known ? expandComposerWorkItems(prompt, known) : prompt
+}
+
+export function expandKnownTaskWorkItems(client: WakuClient, task: AgentSession, prompt: string) {
+  const binding = taskWorkspaces.get(client)?.get(task.id)
+  return binding?.identity === taskIdentity(task)
+    ? expandKnownComposerWorkItems(client, binding.cwd, prompt)
+    : prompt
+}
+
+export function workItemMentionTrigger(text: string, cursor: number) {
+  const end = Math.max(0, Math.min(cursor, text.length))
+  const before = text.slice(0, end)
+  const lineStart = before.lastIndexOf('\n') + 1
+  if (text[lineStart] === '/') return null
+  const whitespace = /\s(?=\S*$)/u.exec(before)
+  const start = whitespace ? whitespace.index + whitespace[0].length : 0
+  return text[start] === '#' && end > start
+    ? { start, end, query: text.slice(start + 1, end) }
+    : null
+}
+
+export function insertWorkItemMention(
+  text: string,
+  trigger: NonNullable<ReturnType<typeof workItemMentionTrigger>>,
+  number: number,
+) {
+  const prefix = `${text.slice(0, trigger.start)}#${number} `
+  return { text: prefix + text.slice(trigger.end), cursor: prefix.length }
 }
 
 /** Only known, whitespace-delimited references expand; the display text stays untouched. */
@@ -116,14 +178,25 @@ export function expandComposerWorkItems(
   prompt: string,
   known: ReadonlyMap<number, ComposerWorkItem>,
 ) {
-  return prompt.replace(
-    /(^|\s)#(\d+)(?![\p{L}\p{N}])/gu,
-    (token, boundary: string, digits: string) => {
-      const number = Number(digits)
-      const item = Number.isSafeInteger(number) ? known.get(number) : undefined
-      if (!item) return token
+  let rest = prompt
+  let expanded = ''
+  for (let index = rest.indexOf('#'); index !== -1; index = rest.indexOf('#')) {
+    const previous = Array.from(rest.slice(0, index)).at(-1)
+    const digits = /^\d*/.exec(rest.slice(index + 1))![0]
+    const next = Array.from(rest.slice(index + 1 + digits.length))[0]
+    const number = Number(digits)
+    const item =
+      (!previous || /\s/u.test(previous)) &&
+      digits.length > 0 &&
+      (!next || !/[\p{Alphabetic}\p{Number}]/u.test(next)) &&
+      Number.isSafeInteger(number)
+        ? known.get(number)
+        : undefined
+    if (item) {
       const noun = item.kind === 'issue' ? 'GitHub issue' : 'GitHub pull request'
-      return `${boundary}${noun} #${item.number} "${item.title}" (${item.url})`
-    },
-  )
+      expanded += `${rest.slice(0, index)}${noun} #${item.number} "${item.title}" (${item.url})`
+    } else expanded += rest.slice(0, index + 1 + digits.length)
+    rest = rest.slice(index + 1 + digits.length)
+  }
+  return expanded + rest
 }

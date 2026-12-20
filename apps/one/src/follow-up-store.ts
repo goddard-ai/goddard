@@ -11,6 +11,7 @@ import {
 } from '@waku/client'
 import { proxy, readonly } from 'onyxia/valtio'
 import { sendPrompt } from './send-prompt'
+import { expandKnownTaskWorkItems } from './composer-work-items'
 import { createSteerPreviewIndex } from './steer-preview-index'
 import { createSteerDeliveryLedger } from './steer-delivery-ledger'
 import type { AnnotationSubmission } from './annotation-submission'
@@ -689,7 +690,7 @@ export function createFollowUpStore(
       let result
       try {
         result = await current.request(
-          { type: 'steer', prompt: message.content, hidden: false, queuedMessage: message },
+          { type: 'steer', prompt: expandKnownTaskWorkItems(current, task, message.content), hidden: false, queuedMessage: message },
           taskId,
           attached.runtimeId,
         )

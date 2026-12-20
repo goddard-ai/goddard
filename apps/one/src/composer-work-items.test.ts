@@ -1,6 +1,12 @@
 import { expect, test } from 'bun:test'
 import type { WakuClient } from '@waku/client'
-import { expandComposerWorkItems, searchComposerWorkItems } from './composer-work-items'
+import { githubReferencesEnabled } from './github-reference-preference'
+import {
+  expandComposerWorkItems,
+  insertWorkItemMention,
+  searchComposerWorkItems,
+  workItemMentionTrigger,
+} from './composer-work-items'
 
 const issue = {
   number: 42,
@@ -67,4 +73,28 @@ test('only known standalone numbers expand, without changing the displayed promp
     'Fix GitHub issue #42 "Repair search" (https://github.com/a/b/issues/42), compare #7 and #99; c#42 #42abc GitHub issue #42 "Repair search" (https://github.com/a/b/issues/42)_',
   )
   expect(prompt).toBe('Fix #42, compare #7 and #99; c#42 #42abc #42_')
+  expect(expandComposerWorkItems('##42', known)).toBe(
+    '#GitHub issue #42 "Repair search" (https://github.com/a/b/issues/42)',
+  )
+})
+
+test('completion follows token and command boundaries and preserves text after the caret', () => {
+  expect(workItemMentionTrigger('code#42', 7)).toBeNull()
+  expect(workItemMentionTrigger('/command #42', 12)).toBeNull()
+  const text = '🌱 fix #42/next'
+  const trigger = workItemMentionTrigger(text, '🌱 fix #42'.length)!
+  expect(trigger.query).toBe('42')
+  expect(insertWorkItemMention(text, trigger, 42)).toEqual({
+    text: '🌱 fix #42 /next',
+    cursor: '🌱 fix #42 '.length,
+  })
+})
+
+test('the reference experiment honors explicit and legacy settings before build defaults', () => {
+  expect(
+    githubReferencesEnabled({ github_references_enabled: false, github_enabled: true }, true),
+  ).toBe(false)
+  expect(githubReferencesEnabled({ github_enabled: true }, false)).toBe(true)
+  expect(githubReferencesEnabled({}, false)).toBe(false)
+  expect(githubReferencesEnabled({}, true)).toBe(true)
 })
