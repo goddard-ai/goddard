@@ -1,7 +1,15 @@
 import { ContextMenu, Input } from 'one/ui'
-import { useState, useRef } from 'react'
+import type { WakuClient } from '@waku/client'
+import { useState, useRef, useEffect } from 'react'
 import { TerminalActivity } from './terminal-activity'
+import {
+  terminalCardLocation,
+  watchTerminalPackage,
+  watchTerminalRepository,
+  type TerminalRepository,
+} from './terminal-card'
 import styles from './desktop-home.style'
+import rowStyles from './terminal-sidebar-row.style'
 
 export function TerminalSidebarRow({
   title,
@@ -15,6 +23,9 @@ export function TerminalSidebarRow({
   pin,
   close,
   grouped,
+  client,
+  cwd,
+  projects,
 }: {
   title: string
   selected: boolean
@@ -27,8 +38,33 @@ export function TerminalSidebarRow({
   pin: () => void
   close: () => void
   grouped: boolean
+  client: WakuClient | null
+  cwd: string
+  projects: readonly { path: string; name: string }[]
 }) {
   const [edit, setEdit] = useState<string | null>(null)
+  const [repository, setRepository] = useState<{
+    client: WakuClient
+    cwd: string
+    value: TerminalRepository | null
+  } | null>(null)
+  const [pkg, setPkg] = useState<{ client: WakuClient; cwd: string; value: string | null } | null>(
+    null,
+  )
+  useEffect(() => {
+    if (!client) return
+    return watchTerminalRepository(client, cwd, (value) => setRepository({ client, cwd, value }))
+  }, [client, cwd])
+  useEffect(() => {
+    if (!client) return
+    return watchTerminalPackage(client, cwd, (value) => setPkg({ client, cwd, value }))
+  }, [client, cwd])
+  const repo = repository?.client === client && repository.cwd === cwd ? repository.value : null
+  const packageName = pkg?.client === client && pkg.cwd === cwd ? pkg.value : null
+  const leaf = cwd.split('/').filter(Boolean).at(-1)
+  const worktree = repo?.name && repo.name !== leaf ? repo.name : null
+  const packageLabel = packageName && packageName !== leaf ? packageName : null
+  const detail = repo?.root ? terminalCardLocation(cwd, projects, repo.root) : cwd
   const done = useRef(false)
   function finish(cancel = false) {
     if (done.current) return
@@ -60,27 +96,99 @@ export function TerminalSidebarRow({
       <ContextMenu.Trigger>
         <button
           type="button"
-          className={`task-row ${styles.terminalRow}`}
+          className={`task-row ${rowStyles.row}`}
           aria-current={selected ? 'true' : undefined}
           onClick={select}
         >
-          {pinned && (
+          <span className={rowStyles.top}>
+            {pinned && (
+              <svg
+                width="12"
+                height="12"
+                viewBox="0 0 24 24"
+                stroke="currentColor"
+                strokeWidth="2"
+                fill="none"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-label="Pinned"
+              >
+                <path d="M12 17v5M5 17h14v-2l-3-3V5l2-1V2H6v2l2 1v7l-3 3z" />
+              </svg>
+            )}
+            <span
+              className={rowStyles.title}
+              onDoubleClick={(event) => {
+                event.stopPropagation()
+                done.current = false
+                setEdit(title)
+              }}
+            >
+              {title}
+            </span>
+            <TerminalActivity running={running} lastExit={lastExit} unread={unread} />
+          </span>
+          <span className={rowStyles.detail}>
             <svg
               width="12"
               height="12"
               viewBox="0 0 24 24"
+              fill="none"
               stroke="currentColor"
               strokeWidth="2"
-              fill="none"
-              strokeLinecap="round"
               strokeLinejoin="round"
-              aria-label="Pinned"
+              aria-hidden="true"
             >
-              <path d="M12 17v5M5 17h14v-2l-3-3V5l2-1V2H6v2l2 1v7l-3 3z" />
+              {repo?.root ? (
+                <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2z" />
+              ) : (
+                <>
+                  <path d="m8 9 3 3-3 3m5 0h3" />
+                  <rect x="3" y="4" width="18" height="16" rx="2" />
+                </>
+              )}
             </svg>
-          )}
-          <span className={styles.terminalRowTitle}>{title}</span>
-          <TerminalActivity running={running} lastExit={lastExit} unread={unread} />
+            <span className={rowStyles.location}>{detail}</span>
+            {worktree && (
+              <>
+                <svg
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M6 3v12m12-6a9 9 0 0 1-9 9" />
+                  <circle cx="18" cy="6" r="3" />
+                  <circle cx="6" cy="18" r="3" />
+                </svg>
+                <span className={rowStyles.chip}>{worktree}</span>
+              </>
+            )}
+            {packageLabel && (
+              <>
+                <svg
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z" />
+                  <path d="M12 22V12M3.3 7l7.703 4.734a2 2 0 0 0 1.994 0L20.7 7M7.5 4.27l9 5.15" />
+                </svg>
+                <span className={rowStyles.chip}>{packageLabel}</span>
+              </>
+            )}
+          </span>
         </button>
       </ContextMenu.Trigger>
       <ContextMenu.Popup className={styles.taskMenu}>

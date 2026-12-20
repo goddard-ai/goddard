@@ -78,8 +78,6 @@ export default {
     flex: 'none',
     marginLeft: 'auto',
   }),
-  terminalRow: css({ display: 'flex', alignItems: 'center', gap: '6px' }),
-  terminalRowTitle: css({ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }),
   terminalCompose: css({
     display: 'flex',
     alignItems: 'center',

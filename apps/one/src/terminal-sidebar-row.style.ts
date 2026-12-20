@@ -1,0 +1,55 @@
+import { css } from '../styled-system/css/index.mjs'
+
+export default {
+  row: css({
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'stretch',
+    height: '51px',
+    padding: '7px 8px',
+    borderRadius: '9px',
+    gap: '4px',
+  }),
+  top: css({
+    display: 'flex',
+    alignItems: 'center',
+    gap: '6px',
+    minWidth: 0,
+    height: '18px',
+    lineHeight: '18px',
+  }),
+  title: css({
+    flex: 1,
+    minWidth: 0,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    color: 'var(--text)',
+    fontSize: 'calc(13.5px * var(--ui-font-scale, 1))',
+  }),
+  detail: css({
+    display: 'flex',
+    alignItems: 'center',
+    gap: '5px',
+    minWidth: 0,
+    overflow: 'hidden',
+    height: '15px',
+    lineHeight: '15px',
+    color: 'var(--text-tertiary)',
+    fontSize: 'calc(12px * var(--ui-font-scale, 1))',
+    '& svg': { flexShrink: 0 },
+  }),
+  location: css({
+    minWidth: 0,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  }),
+  chip: css({
+    minWidth: 0,
+    maxWidth: '140px',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  }),
+}

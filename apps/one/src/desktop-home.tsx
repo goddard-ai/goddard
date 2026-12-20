@@ -3532,6 +3532,9 @@ function DesktopWorkspace() {
                   {sidebarTerminals.filter(({ anchor }) => terminalsExpanded || anchor.pinned).map(({ anchor, members, running, lastExit, unread }) => (
                     <TerminalSidebarRow
                       key={anchor.id}
+                      client={terminalClient.current}
+                      cwd={anchor.shell.workingDirectory}
+                      projects={projects}
                       title={anchor.customTitle ?? anchor.title}
                       selected={(!anchor.owner || !!anchor.detached) && members.some(terminalIsVisible)}
                       pinned={!!anchor.pinned}
