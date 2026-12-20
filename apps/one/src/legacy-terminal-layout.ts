@@ -99,6 +99,12 @@ export function importLegacyTerminals(
       owner,
       cwd,
       title: 'Terminal',
+      openedAt:
+        typeof record.opened_at === 'number' &&
+        Number.isFinite(record.opened_at) &&
+        record.opened_at >= 0
+          ? record.opened_at * 1000
+          : undefined,
       customTitle:
         typeof record.custom_title === 'string'
           ? record.custom_title.trim() || undefined

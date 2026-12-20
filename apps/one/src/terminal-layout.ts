@@ -7,6 +7,9 @@ export type DesktopTerminal = {
   id: string
   cwd: string
   title: string
+  /** Unix milliseconds; absent for older saved layouts with no known creation time. */
+  openedAt?: number
+  commandStartedAt?: number
   error: string | null
   exited: boolean
   shell: TerminalShellState
@@ -131,6 +134,7 @@ export function encodeTerminalLayout(layout: Layout, sessions: readonly Owner[])
       owner,
       pinned,
       customTitle,
+      openedAt,
       shell,
       detached,
       deferred,
@@ -143,6 +147,7 @@ export function encodeTerminalLayout(layout: Layout, sessions: readonly Owner[])
       owner,
       pinned,
       customTitle,
+      openedAt,
       directory: shell.workingDirectory,
       scrollbackId: scrollbackId ?? id,
       legacyScrollbackId: resume ? legacyScrollbackId : undefined,
@@ -190,6 +195,10 @@ export function readTerminalLayout(
       owner: item.owner,
       pinned: item.pinned === true,
       customTitle: typeof item.customTitle === 'string' ? item.customTitle : undefined,
+      openedAt:
+        typeof item.openedAt === 'number' && Number.isFinite(item.openedAt) && item.openedAt >= 0
+          ? item.openedAt
+          : undefined,
       detached:
         item.detached === 'workspace-changed' || item.detached === 'task-removed'
           ? item.detached

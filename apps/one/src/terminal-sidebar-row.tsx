@@ -2,6 +2,7 @@ import { ContextMenu, Input } from 'one/ui'
 import type { WakuClient } from '@waku/client'
 import { useState, useRef, useEffect } from 'react'
 import { TerminalActivity } from './terminal-activity'
+import { terminalSidebarAge } from './terminal-sidebar'
 import {
   terminalCardLocation,
   watchTerminalPackage,
@@ -26,6 +27,8 @@ export function TerminalSidebarRow({
   client,
   cwd,
   projects,
+  startedAt,
+  now,
 }: {
   title: string
   selected: boolean
@@ -41,6 +44,8 @@ export function TerminalSidebarRow({
   client: WakuClient | null
   cwd: string
   projects: readonly { path: string; name: string }[]
+  startedAt?: number
+  now: number
 }) {
   const [edit, setEdit] = useState<string | null>(null)
   const [repository, setRepository] = useState<{
@@ -65,6 +70,7 @@ export function TerminalSidebarRow({
   const worktree = repo?.name && repo.name !== leaf ? repo.name : null
   const packageLabel = packageName && packageName !== leaf ? packageName : null
   const detail = repo?.root ? terminalCardLocation(cwd, projects, repo.root) : cwd
+  const age = terminalSidebarAge(startedAt, now)
   const done = useRef(false)
   function finish(cancel = false) {
     if (done.current) return
@@ -94,28 +100,26 @@ export function TerminalSidebarRow({
   return (
     <ContextMenu.Root>
       <ContextMenu.Trigger>
-        <button
-          type="button"
+        <div
+          role="button"
+          tabIndex={0}
           className={`task-row ${rowStyles.row}`}
           aria-current={selected ? 'true' : undefined}
           onClick={select}
+          onKeyDown={(event) => {
+            if (
+              event.target !== event.currentTarget ||
+              event.nativeEvent.isComposing ||
+              event.repeat
+            )
+              return
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault()
+              select()
+            }
+          }}
         >
           <span className={rowStyles.top}>
-            {pinned && (
-              <svg
-                width="12"
-                height="12"
-                viewBox="0 0 24 24"
-                stroke="currentColor"
-                strokeWidth="2"
-                fill="none"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-label="Pinned"
-              >
-                <path d="M12 17v5M5 17h14v-2l-3-3V5l2-1V2H6v2l2 1v7l-3 3z" />
-              </svg>
-            )}
             <span
               className={rowStyles.title}
               onDoubleClick={(event) => {
@@ -126,7 +130,57 @@ export function TerminalSidebarRow({
             >
               {title}
             </span>
-            <TerminalActivity running={running} lastExit={lastExit} unread={unread} />
+            <span className={rowStyles.activity} data-terminal-activity>
+              <TerminalActivity running={running} lastExit={lastExit} unread={unread} />
+            </span>
+            <button
+              type="button"
+              data-terminal-control
+              className={rowStyles.control}
+              aria-label={pinned ? 'Unpin terminal' : 'Pin terminal'}
+              onClick={(event) => {
+                event.stopPropagation()
+                pin()
+              }}
+            >
+              <svg
+                width="12"
+                height="12"
+                viewBox="0 0 24 24"
+                stroke="currentColor"
+                strokeWidth="2"
+                fill={pinned ? 'currentColor' : 'none'}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M12 17v5M5 17h14v-2l-3-3V5l2-1V2H6v2l2 1v7l-3 3z" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              data-terminal-control
+              className={rowStyles.control}
+              aria-label={grouped ? 'Close terminal group' : 'Close terminal'}
+              onClick={(event) => {
+                event.stopPropagation()
+                close()
+              }}
+            >
+              <svg
+                width="12"
+                height="12"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M3 6h18M8 6V4h8v2m3 0-1 14H6L5 6m4 4v6m6-6v6" />
+              </svg>
+            </button>
           </span>
           <span className={rowStyles.detail}>
             <svg
@@ -188,8 +242,9 @@ export function TerminalSidebarRow({
                 <span className={rowStyles.chip}>{packageLabel}</span>
               </>
             )}
+            {age && <span className={rowStyles.age}>{age}</span>}
           </span>
-        </button>
+        </div>
       </ContextMenu.Trigger>
       <ContextMenu.Popup className={styles.taskMenu}>
         <ContextMenu.Item

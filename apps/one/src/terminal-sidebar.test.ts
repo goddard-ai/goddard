@@ -1,5 +1,10 @@
 import { expect, test } from 'bun:test'
-import { confirmedTerminalRow, terminalRows, withoutTerminal } from './terminal-sidebar'
+import {
+  confirmedTerminalRow,
+  terminalRows,
+  terminalSidebarAge,
+  withoutTerminal,
+} from './terminal-sidebar'
 import { splitPane } from './terminal-panes'
 const item = (id: string, pinned = false, running = false, lastExit: number | null = null) => ({
   id,
@@ -7,6 +12,14 @@ const item = (id: string, pinned = false, running = false, lastExit: number | nu
   shell: { running, lastExit },
 })
 const groups = splitPane(splitPane([], 'a', 'b', false), 'a', 'c', true)
+test('terminal age uses desktop thresholds and tolerates unknown or future start times', () => {
+  const start = 1_000_000
+  expect(
+    [0, 60, 3600, 86400].map((seconds) => terminalSidebarAge(start, start + seconds * 1000)),
+  ).toEqual(['just now', '1m', '1h', '1d'])
+  expect(terminalSidebarAge(start, start - 1000)).toBe('just now')
+  expect(terminalSidebarAge(undefined, start)).toBeNull()
+})
 test('one row per group with stable pinned ordering and aggregate shell activity', () => {
   const items = [
     item('x'),

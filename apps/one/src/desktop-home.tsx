@@ -692,13 +692,20 @@ function DesktopWorkspace() {
 
   useEffect(() => {
     const now = Date.now()
-    const delay = sidebarNextUpdateDelay(
+    let delay = sidebarNextUpdateDelay(
       taskState?.sessions ?? [],
       now,
       desktopPreferences.sidebarDayStartHour,
       sidebarOrdering,
       desktopPreferences.dormantAfterDays,
     )
+    for (const terminal of terminals) {
+      const started = terminal.commandStartedAt ?? terminal.openedAt
+      if (started === undefined) continue
+      const elapsed = Math.max(0, now - started)
+      const step = elapsed < 3_600_000 ? 60_000 : elapsed < 86_400_000 ? 3_600_000 : 86_400_000
+      delay = Math.min(delay, Math.max(1, started + (Math.floor(elapsed / step) + 1) * step - now))
+    }
     const refresh = () => setSidebarNow(Date.now())
     const timer = setTimeout(refresh, delay)
     document.addEventListener('visibilitychange', refresh)
@@ -710,6 +717,7 @@ function DesktopWorkspace() {
     }
   }, [
     sidebarNow,
+    terminals,
     taskState,
     sidebarOrdering,
     desktopPreferences.sidebarDayStartHour,
@@ -2994,6 +3002,7 @@ function DesktopWorkspace() {
       cwd,
       owner,
       title: 'Terminal',
+      openedAt: Date.now(),
       error: null,
       exited: false,
       shell: { workingDirectory: cwd, running: false, lastExit: null },
@@ -3280,7 +3289,7 @@ function DesktopWorkspace() {
     }
     const directory = surface.shell.workingDirectory || surface.cwd
     setTerminals((items) => [...items, {
-      id, owner: surface.owner, detached: surface.detached, cwd: surface.cwd,
+      id, owner: surface.owner, detached: surface.detached, cwd: surface.cwd, openedAt: Date.now(),
       launchDirectory: directory, title: 'Terminal', error: null, exited: false,
       shell: { workingDirectory: directory, running: false, lastExit: null },
     }])
@@ -3536,6 +3545,8 @@ function DesktopWorkspace() {
                       cwd={anchor.shell.workingDirectory}
                       projects={projects}
                       title={anchor.customTitle ?? anchor.title}
+                      startedAt={anchor.commandStartedAt ?? anchor.openedAt}
+                      now={sidebarNow}
                       selected={(!anchor.owner || !!anchor.detached) && members.some(terminalIsVisible)}
                       pinned={!!anchor.pinned}
                       running={running}
@@ -4184,24 +4195,29 @@ function DesktopWorkspace() {
                       ),
                     )
                   }
-                  onShellEvent={(event) => setTerminals((current) => {
-                    const source = current.find((item) => item.id === terminal.id)
-                    if (!source) return current
-                    const row = successfulTerminalCompletion(source.shell, event)
-                      ? terminalRows(current, paneGroups).find(({ members }) =>
-                          members.some((item) => item.id === terminal.id),
-                        )
-                      : undefined
-                    const markUnread = row && !row.members.some((item) => visibleIds.includes(item.id))
-                    return current.map((item) => {
-                      const shell = item.id === terminal.id
-                        ? applyTerminalShellEvent(item.shell, event) : item.shell
-                      const unreadCompletion = markUnread && item.id === row.anchor.id
-                        ? true : item.unreadCompletion
-                      return shell !== item.shell || unreadCompletion !== item.unreadCompletion
-                        ? { ...item, shell, unreadCompletion } : item
+                  onShellEvent={(event) => {
+                    const startedAt = event.type === 'begin' ? Date.now() : undefined
+                    setTerminals((current) => {
+                      const source = current.find((item) => item.id === terminal.id)
+                      if (!source) return current
+                      const row = successfulTerminalCompletion(source.shell, event)
+                        ? terminalRows(current, paneGroups).find(({ members }) =>
+                            members.some((item) => item.id === terminal.id),
+                          )
+                        : undefined
+                      const markUnread = row && !row.members.some((item) => visibleIds.includes(item.id))
+                      return current.map((item) => {
+                        const shell = item.id === terminal.id
+                          ? applyTerminalShellEvent(item.shell, event) : item.shell
+                        const unreadCompletion = markUnread && item.id === row.anchor.id
+                          ? true : item.unreadCompletion
+                        const commandStartedAt = item.id === terminal.id && startedAt !== undefined
+                          ? startedAt : item.commandStartedAt
+                        return shell !== item.shell || unreadCompletion !== item.unreadCompletion || commandStartedAt !== item.commandStartedAt
+                          ? { ...item, shell, unreadCompletion, commandStartedAt } : item
+                      })
                     })
-                  })}
+                  }}
                   onExit={() =>
                     setTerminals((current) =>
                       current.map((item) =>

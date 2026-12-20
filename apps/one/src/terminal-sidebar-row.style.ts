@@ -9,6 +9,13 @@ export default {
     padding: '7px 8px',
     borderRadius: '9px',
     gap: '4px',
+    '&:hover [data-terminal-control], &:focus-within [data-terminal-control]': {
+      width: '20px',
+      opacity: 1,
+    },
+    '&:hover [data-terminal-activity], &:focus-within [data-terminal-activity]': {
+      display: 'none',
+    },
   }),
   top: css({
     display: 'flex',
@@ -26,6 +33,24 @@ export default {
     whiteSpace: 'nowrap',
     color: 'var(--text)',
     fontSize: 'calc(13.5px * var(--ui-font-scale, 1))',
+  }),
+  activity: css({ display: 'flex', flex: 'none' }),
+  control: css({
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+    width: 0,
+    height: '18px',
+    padding: 0,
+    overflow: 'hidden',
+    opacity: 0,
+    border: 0,
+    borderRadius: '4px',
+    background: 'transparent',
+    color: 'var(--text-secondary)',
+    _hover: { background: 'var(--selected)' },
+    _focusVisible: { outline: '2px solid var(--accent)' },
   }),
   detail: css({
     display: 'flex',
@@ -51,5 +76,10 @@ export default {
     overflow: 'hidden',
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
+  }),
+  age: css({
+    flex: 'none',
+    marginLeft: 'auto',
+    fontSize: 'calc(12.5px * var(--ui-font-scale, 1))',
   }),
 }

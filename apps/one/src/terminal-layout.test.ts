@@ -80,6 +80,15 @@ test('saved terminals hold their owner and working directories before layout res
   storage.setItem(storage.key(0)!, '{')
   expect(() => savedTerminalLayoutUses(storage, 'local', ['task'], '/worktree')).toThrow()
 })
+test('terminal opening time survives a layout restart without persisting command activity', () => {
+  const { a, save, read } = fixture()
+  a.openedAt = 1_700_000_000_000
+  a.commandStartedAt = 1_700_000_001_000
+  save()
+  const restored = read().terminals[0]!
+  expect(restored.openedAt).toBe(a.openedAt)
+  expect(restored.commandStartedAt).toBeUndefined()
+})
 test('restores scoped terminal identities and nested geometry without saving output or private sessions', () => {
   const { storage, a, b, c, group, layout, save, read } = fixture()
   const hidden = terminal('private')
