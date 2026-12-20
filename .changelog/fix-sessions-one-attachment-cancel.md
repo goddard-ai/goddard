@@ -1,0 +1,1 @@
+- Stop remaining file imports when the composer changes tasks or disconnects.

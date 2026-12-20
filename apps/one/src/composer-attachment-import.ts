@@ -28,14 +28,14 @@ export async function importComposerAttachments(
   store: Store,
   target: Target,
   current: () => boolean,
-  load: (client: WakuClient) => Promise<MessageAttachment[]>,
+  load: (client: WakuClient, current: () => boolean) => Promise<MessageAttachment[]>,
 ) {
   let disconnected = false
   const unsubscribe = client.subscribeConnectionState((status) => {
     if (status !== 'connected') disconnected = true
   })
   try {
-    const attachments = await load(client)
+    const attachments = await load(client, () => current() && !disconnected && client.connected)
     if (!current()) return false
     if (disconnected || !client.connected) throw new Error('The daemon connection changed.')
     if (!attachments.length) return true

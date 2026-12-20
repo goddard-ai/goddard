@@ -1,5 +1,6 @@
 import { MAX_WIRE_MESSAGE_BYTES, type MessageAttachment, type WakuClient } from '@waku/client'
 import { One } from 'one'
+import { requireAttachmentImport, type AttachmentImportCurrent } from './attachment-import-guard'
 
 const maxBytes = Math.min(
   32 * 1024 * 1024,
@@ -11,11 +12,14 @@ export async function importAttachmentBytes(
   name: string,
   mimeType: string | undefined,
   bytes: Uint8Array,
+  current?: AttachmentImportCurrent,
 ): Promise<MessageAttachment> {
+  requireAttachmentImport(current)
   if (bytes.length > maxBytes) throw new Error(`${name} is too large to attach.`)
   let binary = ''
   for (let index = 0; index < bytes.length; index += 32768)
     binary += String.fromCharCode(...bytes.subarray(index, index + 32768))
+  requireAttachmentImport(current)
   return importEncoded(client, name, mimeType, btoa(binary))
 }
 
@@ -49,9 +53,11 @@ async function importEncoded(
 export async function importPastedFiles(
   client: WakuClient,
   files: readonly File[],
+  current?: AttachmentImportCurrent,
 ): Promise<MessageAttachment[]> {
   const attachments: MessageAttachment[] = []
   for (const file of files) {
+    requireAttachmentImport(current)
     const extension = file.type === 'image/jpeg' ? 'jpg' : file.type.split('/')[1] || 'bin'
     const name = file.name || `attachment.${extension.replace(/[^a-z0-9]/gi, '') || 'bin'}`
     if (file.size > maxBytes) throw new Error(`${name} is too large to attach.`)
@@ -61,6 +67,7 @@ export async function importPastedFiles(
         name,
         file.type,
         new Uint8Array(await file.arrayBuffer()),
+        current,
       ),
     )
   }

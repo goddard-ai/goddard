@@ -26,7 +26,7 @@ export function remoteComposerActions(
   current: () => boolean,
   observe: (task: AgentSession) => Promise<void>,
   refresh: () => void,
-  pick: (client: WakuClient) => Promise<MessageAttachment[]>,
+  pick: (client: WakuClient, current?: () => boolean) => Promise<MessageAttachment[]>,
   queue?: RemoteQueue | null,
   requireQueue = false,
 ) {
@@ -36,8 +36,9 @@ export function remoteComposerActions(
   }
   return {
     allowAnnotations: true,
-    async pick() {
-      const files = await pick(active())
+    async pick(visit: () => boolean = () => true) {
+      const owner = active()
+      const files = await pick(owner, () => visit() && current() && owner.connected)
       active()
       return files
     },

@@ -4658,9 +4658,9 @@ function DesktopWorkspace() {
             }
             store={drafts$}
             draftProjectId={draftTask?.id === selectedTask.id ? draftTask.project_id : undefined}
-            pick={async () => {
+            pick={async (current) => {
               if (!connectedClient) throw new Error('The daemon is disconnected.')
-              const attachments = await pickMacAttachments(connectedClient)
+              const attachments = await pickMacAttachments(connectedClient, current)
               if (connectedClientRef.current !== connectedClient)
                 throw new Error('The daemon connection changed. Attach the files again.')
               return attachments

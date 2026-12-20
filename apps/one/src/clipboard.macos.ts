@@ -2,6 +2,7 @@ import { NSPasteboard, NSPasteboard_PasteboardType } from 'one/macos/AppKit'
 import { FileAttributeType, FileManager, NSURL } from 'one/macos/Foundation'
 import { MAX_WIRE_MESSAGE_BYTES, type MessageAttachment, type WakuClient } from '@waku/client'
 import { importAttachmentBytes } from './attachments'
+import { requireAttachmentImport, type AttachmentImportCurrent } from './attachment-import-guard'
 
 const maxBytes = Math.min(
   32 * 1024 * 1024,
@@ -12,15 +13,18 @@ async function importClipboardDirectory(
   client: WakuClient,
   root: string,
   name: string,
+  current?: AttachmentImportCurrent,
 ): Promise<MessageAttachment> {
   const files = FileManager.default
   const pending = ['']
   const entries: Array<{ relativePath: string; dataBase64: string }> = []
   let totalBytes = 0
   while (pending.length) {
+    requireAttachmentImport(current)
     const relative = pending.pop()!
     const directory = relative ? `${root}/${relative}` : root
     for (const child of files.contentsOfDirectoryAtPath(directory)) {
+      requireAttachmentImport(current)
       if (!child || child === '.' || child === '..' || child.includes('/'))
         throw new Error(`Could not read ${name}.`)
       const relativePath = relative ? `${relative}/${child}` : child
@@ -48,6 +52,7 @@ async function importClipboardDirectory(
       entries.push({ relativePath, dataBase64: btoa(binary) })
     }
   }
+  requireAttachmentImport(current)
   const response = await client.request({
     type: 'importAttachment',
     name,
@@ -79,10 +84,12 @@ export function clipboardFilePaths(): string[] {
 export async function importClipboardFiles(
   client: WakuClient,
   paths: string[],
+  current?: AttachmentImportCurrent,
 ): Promise<MessageAttachment[]> {
   const files = FileManager.default
   const attachments: MessageAttachment[] = []
   for (const path of paths) {
+    requireAttachmentImport(current)
     const name = path.split('/').filter(Boolean).at(-1) || 'attachment'
     const info = files.fileExistsAtPathIsDirectory(path)
     if (!info.$ret) throw new Error(`Could not read ${name}.`)
@@ -90,7 +97,7 @@ export async function importClipboardFiles(
     if (kind === FileAttributeType.typeSymbolicLink)
       throw new Error(`Symbolic-link attachments are not supported: ${name}.`)
     if (info.$out.isDirectory) {
-      attachments.push(await importClipboardDirectory(client, path, name))
+      attachments.push(await importClipboardDirectory(client, path, name, current))
       continue
     }
     const size = files.attributesOfItem(path).get('size')
@@ -98,7 +105,7 @@ export async function importClipboardFiles(
       throw new Error(`${name} is too large to attach.`)
     const data = files.contents(path)
     if (!data) throw new Error(`Could not read ${name}.`)
-    attachments.push(await importAttachmentBytes(client, name, undefined, new Uint8Array(data)))
+    attachments.push(await importAttachmentBytes(client, name, undefined, new Uint8Array(data), current))
   }
   return attachments
 }

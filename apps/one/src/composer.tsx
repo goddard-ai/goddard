@@ -79,7 +79,7 @@ export function Composer({
     steerTurnId?: string | null,
   ) => Promise<void>
   stop: (task: AgentSession) => Promise<void>
-  pick: () => Promise<MessageAttachment[]>
+  pick: (current: () => boolean) => Promise<MessageAttachment[]>
   client: WakuClient | null
   draftProjectId?: string
   focusRequest?: number
@@ -459,7 +459,7 @@ export function Composer({
       store.endSend(task.id)
     }
   }
-  function attachPasted(load: (client: WakuClient) => Promise<MessageAttachment[]>) {
+  function attachPasted(load: (client: WakuClient, current: () => boolean) => Promise<MessageAttachment[]>) {
     if (!editable || !client?.connected || picking) return
     const visit = attachmentVisit.capture()
     const current = () => mounted.current && visit() && !transitioningRef.current
@@ -595,13 +595,13 @@ export function Composer({
             const paths = clipboardFilePaths()
             if (paths.length) {
               event.preventDefault()
-              attachPasted((current) => importClipboardFiles(current, paths))
+              attachPasted((client, current) => importClipboardFiles(client, paths, current))
               return
             }
             const files = Array.from(event.clipboardData.files)
             if (!files.length) return
             if (!event.clipboardData.getData('text/plain')) event.preventDefault()
-            attachPasted((current) => importPastedFiles(current, files))
+            attachPasted((client, current) => importPastedFiles(client, files, current))
           }}
           onKeyDown={(event) => {
             if (picker.handleKey(event)) return
@@ -759,7 +759,7 @@ export function Composer({
             disabled={!editable || !client?.connected || picking}
             onClick={() => {
               if (!client?.connected) return
-              attachPasted(() => pick())
+              attachPasted((_client, current) => pick(current))
             }}
           >
             <svg
