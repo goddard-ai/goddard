@@ -1,0 +1,1 @@
+- Recover temporary tasks whose runtime disappears while the daemon remains connected.

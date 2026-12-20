@@ -6,6 +6,7 @@ import {
 } from './incognito-continuity'
 import { stopTaskRecovery } from './recovery-stop'
 import { newTask } from './new-task'
+import { reportMissingRuntime } from './missing-runtime'
 
 type Catalog = Extract<ResponsePayload, { type: 'taskState' }>
 const task = (id: string) =>
@@ -25,6 +26,105 @@ const catalog = (sessions: AgentSession[], project = true) =>
     projectlessRoot: null,
   }) as unknown as Catalog
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+test('a missing private runtime on the same connection settles only the checked turn in memory', async () => {
+  const running = {
+    ...task('private'), status: 'working', history_generation: 2, metadata_revision: 3,
+    turns: [{ id: 'turn', status: 'running', provider_turn_started: false }],
+  } as unknown as AgentSession
+  const settled = { ...running, status: 'idle', turns: [{ ...running.turns[0]!, status: 'interrupted' }] }
+  const commands: string[] = []
+  const client = {
+    connected: true,
+    request: async (command: any) => {
+      commands.push(command.type)
+      if (command.type === 'attachSession') return { type: 'sessionRuntime', runtimeId: null }
+      if (command.type === 'hydrateSession') return { type: 'session', session: running }
+      if (command.type === 'settleLostTurn') return { type: 'session', session: settled }
+      throw new Error(command.type)
+    },
+  } as unknown as WakuClient
+  const continuity = createIncognitoContinuity({ schedule: () => () => {} }, 0)
+  try {
+    await continuity.reconcile(client, catalog([running]), false, () => true)
+    await tick()
+    reportMissingRuntime(client, 'private')
+    const deadline = Date.now() + 500
+    while (!commands.includes('settleLostTurn') && Date.now() < deadline) await tick()
+    expect(commands.filter((command) => command === 'attachSession')).toHaveLength(4)
+    expect(commands.filter((command) => command === 'settleLostTurn')).toHaveLength(1)
+    expect(commands).not.toContain('saveTaskState')
+    expect(commands).not.toContain('resumeLostTurnPrompt')
+  } finally {
+    continuity.disconnect()
+  }
+})
+
+test('background private runtime checks ignore tasks whose privacy changed', async () => {
+  const running = {
+    ...task('private'), status: 'working',
+    turns: [{ id: 'turn', status: 'running', provider_turn_started: false }],
+  } as unknown as AgentSession
+  let hydrateCount = 0
+  let settles = 0
+  const client = {
+    connected: true,
+    request: async (command: any) => {
+      if (command.type === 'attachSession') return { type: 'sessionRuntime', runtimeId: null }
+      if (command.type === 'hydrateSession')
+        return { type: 'session', session: ++hydrateCount === 1 ? running : { ...running, incognito: false } }
+      if (command.type === 'settleLostTurn') { settles++; return { type: 'ack' } }
+      throw new Error(command.type)
+    },
+  } as unknown as WakuClient
+  const continuity = createIncognitoContinuity({ schedule: () => () => {} }, 0, 5)
+  try {
+    await continuity.reconcile(client, catalog([running]), false, () => true)
+    const deadline = Date.now() + 500
+    while (hydrateCount < 2 && Date.now() < deadline) await tick()
+    expect(hydrateCount).toBeGreaterThan(1)
+    expect(settles).toBe(0)
+  } finally {
+    continuity.disconnect()
+  }
+})
+
+test('Stop during same-connection private runtime detection prevents continuation', async () => {
+  const running = {
+    ...task('private'), status: 'working', provider_cursor: { provider: 'codex', threadId: 'thread' },
+    turns: [{ id: 'turn', status: 'running', provider_turn_started: true }],
+  } as unknown as AgentSession
+  let finish!: (value: unknown) => void
+  const commands: any[] = []
+  let attachments = 0
+  const client = {
+    connected: true,
+    request: async (command: any) => {
+      commands.push(command)
+      if (command.type === 'hydrateSession') return { type: 'session', session: running }
+      if (command.type === 'attachSession') {
+        if (++attachments === 1) return await new Promise((resolve) => { finish = resolve })
+        return { type: 'sessionRuntime', runtimeId: null }
+      }
+      if (command.type === 'settleLostTurn') return { type: 'session', session: { ...running, status: 'idle' } }
+      throw new Error(command.type)
+    },
+  } as unknown as WakuClient
+  const continuity = createIncognitoContinuity({ schedule: () => () => {} }, 0)
+  try {
+    await continuity.reconcile(client, catalog([running]), false, () => true)
+    await tick()
+    reportMissingRuntime(client, 'private')
+    expect(stopTaskRecovery(client, 'private')).toBe(true)
+    finish({ type: 'sessionRuntime', runtimeId: null })
+    const deadline = Date.now() + 500
+    while (!commands.some((command) => command.type === 'settleLostTurn') && Date.now() < deadline) await tick()
+    expect(commands.find((command) => command.type === 'settleLostTurn')?.resumePlanned).toBeUndefined()
+    expect(commands.some((command) => command.type === 'resumeLostTurnPrompt')).toBe(false)
+  } finally {
+    continuity.disconnect()
+  }
+})
 
 test('restores a fully hydrated temporary task and its project on a fresh connection', async () => {
   const privateTask = task('private')
@@ -954,11 +1054,15 @@ test.each([false, true])(
     const continuity = createIncognitoContinuity({ schedule: () => () => {} })
     let resident = running
     let prompts = 0
+    let attachments = 0
     let rejectPrompt!: (error: Error) => void
     const warnings: string[] = []
     const client = {
       async request(command: any) {
         switch (command.type) {
+          case 'attachSession':
+            attachments++
+            return { type: 'sessionRuntime', runtimeId: null }
           case 'checkLostTurnRecovery':
             return { type: 'ack' }
           case 'hydrateSession':
@@ -1011,6 +1115,15 @@ test.each([false, true])(
     await tick()
     expect(warnings).toEqual(['private'])
     expect(prompts).toBe(1)
+    if (!disconnected) {
+      resident = running
+      await continuity.reconcile(client, catalog([running]), false, () => true)
+      await tick()
+      reportMissingRuntime(client, 'private')
+      await tick()
+      expect(attachments).toBe(0)
+      expect(prompts).toBe(1)
+    }
     continuity.disconnect()
   },
 )
