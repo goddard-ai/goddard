@@ -238,6 +238,45 @@ test.each(['error', 'wrong-task', 'unexpected-reply'])(
   },
 )
 
+test('a failed discovery retries if the catalog changed while the read was pending', async () => {
+  let release!: () => void
+  let started!: () => void
+  const blocked = new Promise<void>((resolve) => { release = resolve })
+  const reading = new Promise<void>((resolve) => { started = resolve })
+  let reads = 0
+  const remotes = createRemoteDaemons(async () => ({
+    client: {
+      connected: true,
+      transcriptWindowsAvailable: true,
+      async request(command: { type: string }) {
+        if (command.type !== 'readTranscriptWindow') return { type: 'ack' }
+        reads++
+        if (reads === 1) {
+          started()
+          await blocked
+          throw new Error('temporary')
+        }
+        return { type: 'transcriptWindow', window: { sessionId: 'task', queuedMessages: [] } }
+      },
+    } as unknown as WakuClient,
+    load: async () => ({
+      type: 'taskState', projects: [], sessions: [{ id: 'task', status: 'working' }],
+    }) as unknown as Extract<ResponsePayload, { type: 'taskState' }>,
+    close() {},
+    subscribe: () => () => {},
+  }))
+  const catalogs = createDesktopWorkspaceCatalogs(remotes, () => null)
+  remotes.setHosts([{ id: 'host', name: 'host', transport: { kind: 'ssh', destination: 'host' } }])
+  await remotes.connect('host')
+  await reading
+  await remotes.connect('host')
+  release()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(reads).toBe(2)
+  catalogs.dispose()
+  await remotes.stop()
+})
+
 test('new remote tasks are scanned after the initial discovery without rescanning known tasks', async () => {
   const reads: string[] = []
   let release!: () => void
@@ -322,9 +361,14 @@ test('a background queue read is discarded if the task becomes private before it
   await remotes.connect('host')
   privateTask = true
   await remotes.connect('host')
+  // Temporary-task continuity independently hydrates private tasks. A stale
+  // queue discovery must not cause an additional hydration after it returns.
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  const continuityReads = hydrated.length
+  expect(continuityReads).toBeGreaterThan(0)
   release()
   await new Promise((resolve) => setTimeout(resolve, 0))
-  expect(hydrated).toEqual([])
+  expect(hydrated.length).toBe(continuityReads)
   catalogs.dispose()
   await remotes.stop()
 })

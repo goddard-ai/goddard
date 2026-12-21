@@ -51,12 +51,14 @@ export function createRemoteFollowUps(
     let scanning = false
     let newTasksWaiting = false
     const probed = new Map<string, AgentSession['status']>()
+    const failedCatalog = new Map<string, object>()
     let scanIds = new Map<string, AgentSession['status']>()
     let stopped = false
     async function recover(client: WakuClient, tasks: readonly AgentSession[], generation: number) {
       const active = () =>
         !stopped && current() === client && probing === client && scanGeneration === generation
       let retry = false
+      const startedCatalog = remotes.state.hosts[hostId]?.catalog
       for (const task of tasks) {
         if (!active()) return
         if (
@@ -98,10 +100,12 @@ export function createRemoteFollowUps(
           )
             continue
           if (result.type !== 'transcriptWindow' || result.window.sessionId !== task.id) {
+            if (startedCatalog) failedCatalog.set(task.id, startedCatalog)
             retry = true
             continue
           }
           probed.set(task.id, task.status)
+          failedCatalog.delete(task.id)
           if (
             !result.window.queuedMessages.some(
               (item) =>
@@ -116,13 +120,14 @@ export function createRemoteFollowUps(
         } catch {
           // A removed or unreadable task must not block recovery of later tasks.
           // Retry on a later catalog update without spinning on a broken task.
+          if (startedCatalog) failedCatalog.set(task.id, startedCatalog)
           retry = true
         }
       }
       if (!active()) return
       scanning = false
       if (retry || newTasksWaiting) probing = null
-      if (newTasksWaiting) {
+      if (newTasksWaiting || (retry && remotes.state.hosts[hostId]?.catalog !== startedCatalog)) {
         newTasksWaiting = false
         sync()
       }
@@ -138,6 +143,7 @@ export function createRemoteFollowUps(
         scanning = false
         newTasksWaiting = false
         probed.clear()
+        failedCatalog.clear()
         return
       }
       if (!recoveryScope) {
@@ -187,6 +193,7 @@ export function createRemoteFollowUps(
         const candidates = (catalog.sessions as readonly AgentSession[]).filter(
           (task) =>
             probed.get(task.id) !== task.status &&
+            failedCatalog.get(task.id) !== catalog &&
             !tracked.has(task.id) &&
             task.archived_at == null &&
             !task.incognito &&
