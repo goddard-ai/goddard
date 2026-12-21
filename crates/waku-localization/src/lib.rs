@@ -138,6 +138,24 @@ mod tests {
     }
 
     #[test]
+    fn rename_approval_displays_both_task_names_in_every_locale() {
+        for locale in ["en", "ja", "zh-CN"] {
+            let title = rust_i18n::t!(
+                "session.agent_rename_request",
+                locale = locale,
+                title = "Proposed title"
+            );
+            let detail = rust_i18n::t!(
+                "session.agent_rename_request_from",
+                locale = locale,
+                current = "Current title"
+            );
+            assert!(title.contains("Proposed title"), "{locale}: {title}");
+            assert!(detail.contains("Current title"), "{locale}: {detail}");
+        }
+    }
+
+    #[test]
     fn task_creation_copy_uses_task_terminology() {
         assert_eq!(&*rust_i18n::t!("menu.new_task", locale = "en"), "New Task");
         assert_eq!(

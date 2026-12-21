@@ -3682,9 +3682,9 @@ session.agent_archive_request_detail:
 session.agent_archive_request_detail_reason:
   en: "The agent wants to archive %{tasks}.\nReason: %{reason}"
 session.agent_rename_request:
-  en: Rename this task to “{title}”?
+  en: Rename this task to “%{title}”?
 session.agent_rename_request_from:
-  en: The agent wants to rename this task from “{current}”.
+  en: The agent wants to rename this task from “%{current}”.
 session.agent_rename_once:
   en: Rename
 session.agent_rename_always:

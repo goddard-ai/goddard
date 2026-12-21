@@ -1,0 +1,1 @@
+- Fixed agent rename approval requests to show the current and proposed task names.

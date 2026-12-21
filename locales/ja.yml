@@ -1261,8 +1261,8 @@ commands.rename_no_session: 名前を変更するタスクを選択してくだ�
 session.agent_archive_request_many: "%{count} 件のタスクをアーカイブしますか？"
 session.agent_archive_request_detail: "エージェントが %{tasks} をアーカイブしようとしています。"
 session.agent_archive_request_detail_reason: "エージェントが %{tasks} をアーカイブしようとしています。\n理由：%{reason}"
-session.agent_rename_request: このタスクの名前を「{title}」に変更しますか？
-session.agent_rename_request_from: エージェントがこのタスクの名前を「{current}」から変更しようとしています。
+session.agent_rename_request: このタスクの名前を「%{title}」に変更しますか？
+session.agent_rename_request_from: エージェントがこのタスクの名前を「%{current}」から変更しようとしています。
 session.agent_rename_once: 名前を変更
 session.agent_rename_always: 常に許可
 commands.compact_description: 会話のコンテキストを圧縮

@@ -1235,8 +1235,8 @@ commands.rename_no_session: 请选择要重命名的任务
 session.agent_archive_request_many: "归档 %{count} 个任务？"
 session.agent_archive_request_detail: "智能体想要归档 %{tasks}。"
 session.agent_archive_request_detail_reason: "智能体想要归档 %{tasks}。\n原因：%{reason}"
-session.agent_rename_request: 将此任务重命名为“{title}”？
-session.agent_rename_request_from: 智能体想要将此任务从“{current}”重命名。
+session.agent_rename_request: 将此任务重命名为“%{title}”？
+session.agent_rename_request_from: 智能体想要将此任务从“%{current}”重命名。
 session.agent_rename_once: 重命名
 session.agent_rename_always: 始终允许
 commands.compact_description: 压缩会话上下文
