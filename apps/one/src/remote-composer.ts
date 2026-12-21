@@ -110,9 +110,10 @@ export function remoteComposerActions(
       }
       if (['connecting', 'working', 'waiting', 'background'].includes(response.session.status)) {
         if (!queue) throw new Error('The remote queue is unavailable.')
-        return steer
+        const id = steer
           ? await queue.enqueueSteer(response.session, text, attachments, annotations)
           : await queue.enqueue(response.session, text, attachments, annotations)
+        return response.session.incognito ? undefined : id
       }
       if (recovery && task.incognito) throw new Error('Incognito drafts cannot be persisted.')
       let pending: PendingSubmission | undefined

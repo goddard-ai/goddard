@@ -89,6 +89,7 @@ async function submitPrompt(
   annotations?: AnnotationSubmission,
   assertConnection?: () => void,
   beforePrompt?: BeforeRemotePrompt,
+  temporaryQueue = false,
 ) {
   if (rewindReplacement && (!replacementIdentity?.turnId || !replacementIdentity.messageId))
     throw new Error('The replacement message identity is unavailable.')
@@ -124,7 +125,9 @@ async function submitPrompt(
     throw new Error('The new task changed before its prompt was sent.')
   if (
     queued &&
-    (!task.queued_messages?.some((item) => item.id === queued.id && item.durable) ||
+    ((temporaryQueue
+      ? !task.incognito || queued.durable
+      : !task.queued_messages?.some((item) => item.id === queued.id && item.durable)) ||
       task.turns.at(-1)?.status !== 'completed')
   )
     throw new Error('This follow-up is no longer ready to send.')
@@ -211,7 +214,7 @@ async function submitPrompt(
         content: queued.content,
         displayContent: queued.display_content ?? null,
         atoms: queued.atoms ?? [],
-        fromDurableQueue: true,
+        fromDurableQueue: !temporaryQueue,
       }
     : attachments.length || annotations || providerPrompt !== prompt
       ? {
@@ -263,5 +266,12 @@ async function submitPrompt(
       messageId,
     )
   }
-  if (response.type !== 'ack') throw new Error('The daemon did not acknowledge the message.')
+  if (response.type !== 'ack') {
+    if (temporaryQueue)
+      throw new PromptDeliveryUncertainError(
+        'The daemon did not acknowledge the message. It may have been accepted; check the task before sending again.',
+        messageId,
+      )
+    throw new Error('The daemon did not acknowledge the message.')
+  }
 }

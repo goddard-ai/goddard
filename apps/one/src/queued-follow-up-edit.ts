@@ -60,7 +60,7 @@ export async function restoreQueuedFollowUp(
     (existing?.text?.trim() || existing?.attachments?.length || existing?.annotations?.length)
   )
     throw new Error('Clear the composer before editing a queued message.')
-  const savingEnabled = drafts.status === 'ready'
+  const savingEnabled = drafts.status === 'ready' && !task.incognito
   if (!matches) {
     drafts.edit(task, text)
     if (attachments.length) drafts.setAttachments(task, attachments)

@@ -10,7 +10,7 @@ import {
   type WakuClient,
 } from '@waku/client'
 import { proxy, readonly } from 'onyxia/valtio'
-import { sendPrompt } from './send-prompt'
+import { PromptDeliveryUncertainError, sendPrompt } from './send-prompt'
 import { expandKnownTaskWorkItems } from './composer-work-items'
 import { createSteerPreviewIndex } from './steer-preview-index'
 import { createSteerDeliveryLedger } from './steer-delivery-ledger'
@@ -118,6 +118,10 @@ export function createFollowUpStore(
   const steeringRequests = new Set<string>()
   const deferred = new Map<string, { taskId: string; turnId: string | null }>()
   const liveReadiness = new Map<string, string>()
+  // Temporary conversations never write queue contents or identities to disk.
+  const temporaryQueues = new Map<string, QueuedMessage[]>()
+  const temporaryUncertain = new Set<string>()
+  const temporaryInFlight = new Set<string>()
   const state$ = proxy<State>({
     goals: {},
     observeGoal,
@@ -205,7 +209,7 @@ export function createFollowUpStore(
 
   function scan(tasks: readonly AgentSession[]) {
     for (const task of tasks) {
-      if (task.archived_at || task.incognito || task.boss_managed) continue
+      if (task.archived_at || (task.incognito && !temporaryQueues.has(task.id)) || task.boss_managed) continue
       if (['connecting', 'working', 'waiting', 'background'].includes(task.status))
         activeTurns.add(task.id)
       const signature = `${task.status}:${task.updated_at}`
@@ -272,10 +276,25 @@ export function createFollowUpStore(
       if (task.id !== taskId) throw new Error('Could not confirm the queued task.')
       observeGoal(task)
       reconcilePreviews(task)
-      const queue = (task.queued_messages ?? []).filter(
+      const daemonQueue = (task.queued_messages ?? []).filter(
         (entry) =>
           (entry.source === undefined || entry.source === 'user') && !queuedMessageIsManagedGoal(entry),
       )
+      const temporary = temporaryQueues.get(taskId)
+      if (temporary && !task.incognito) {
+        throw new Error('The task is no longer temporary. Its temporary follow-ups were kept in memory.')
+      }
+      const accepted = new Set(task.messages.map((message) => message.id))
+      const remaining = temporary?.filter((message) => !accepted.has(message.id)) ?? []
+      for (const message of temporary ?? []) {
+        if (accepted.has(message.id)) temporaryUncertain.delete(message.id)
+      }
+      if (temporary) {
+        if (remaining.length) temporaryQueues.set(taskId, remaining)
+        else temporaryQueues.delete(taskId)
+      }
+      const daemonIds = new Set(daemonQueue.map((message) => message.id))
+      const queue = [...daemonQueue, ...remaining.filter((message) => !daemonIds.has(message.id))]
       state$.queues[taskId] = queue
       const queuedIds = new Set(queue.map((entry) => entry.id))
       const messageIds = new Set(task.messages.map((message) => message.id))
@@ -355,16 +374,19 @@ export function createFollowUpStore(
         })
       }
       const next = queue[0]
+      if (next && temporaryUncertain.has(next.id))
+        state$.errors[taskId] = 'This follow-up may have been sent. Check the task before continuing.'
       if (
         !next ||
         exclusive.has(taskId) ||
-        !next.durable ||
+        (!next.durable && !(task.incognito && remaining.some((item) => item.id === next.id))) ||
         next.hidden ||
         state$.steering[next.id] ||
         deliveryLedger.has(taskId, next.id) ||
         paused.has(next.id) ||
         task.archived_at ||
-        task.incognito ||
+        temporaryUncertain.has(next.id) ||
+        temporaryInFlight.has(next.id) ||
         task.boss_managed ||
         task.status !== 'idle' ||
         task.turns.at(-1)?.status !== 'completed'
@@ -390,19 +412,42 @@ export function createFollowUpStore(
           throw new Error('The daemon connection changed.')
         checkMutation(taskId)
       }
-      await sendPrompt(
-        current,
-        task,
-        next.content,
-        () => observe(task, current),
-        next,
-        undefined,
-        [],
-        false,
-        undefined,
-        undefined,
-        assertConnection,
-      )
+      if (task.incognito) temporaryInFlight.add(next.id)
+      try {
+        await sendPrompt(
+          current,
+          task,
+          next.content,
+          () => observe(task, current),
+          next,
+          undefined,
+          [],
+          false,
+          undefined,
+          undefined,
+          assertConnection,
+          undefined,
+          !!task.incognito,
+        )
+      } catch (cause) {
+        if (task.incognito && cause instanceof PromptDeliveryUncertainError)
+          temporaryUncertain.add(next.id)
+        throw cause
+      } finally {
+        if (task.incognito) {
+          temporaryInFlight.delete(next.id)
+          if (request !== generation && client) void refresh(taskId)
+        }
+      }
+      if (task.incognito) {
+        if (request !== generation) temporaryUncertain.add(next.id)
+        else {
+          const rest = (temporaryQueues.get(taskId) ?? []).filter((item) => item.id !== next.id)
+          if (rest.length) temporaryQueues.set(taskId, rest)
+          else temporaryQueues.delete(taskId)
+          state$.queues[taskId] = state$.queues[taskId]?.filter((item) => item.id !== next.id) ?? []
+        }
+      }
       if (request !== generation) return
       state$.errors[taskId] = undefined
       onChange()
@@ -468,7 +513,7 @@ export function createFollowUpStore(
     const current = client
     if (!current) throw new Error('The daemon is disconnected.')
     const requestGeneration = generation
-    if (task.incognito || task.boss_managed)
+    if ((task.incognito && asSteer) || task.boss_managed)
       throw new Error('Follow-ups for this task are not available yet.')
     const message: QueuedMessage = {
       id: crypto.randomUUID(),
@@ -478,7 +523,7 @@ export function createFollowUpStore(
       attachments,
       configuration: promptConfigurationForSession(task),
       source: 'user',
-      durable: true,
+      durable: !task.incognito,
       created_at: Math.floor(Date.now() / 1000),
     }
     if (!message.content) throw new Error('Enter a message first.')
@@ -490,6 +535,14 @@ export function createFollowUpStore(
         fingerprint: fingerprint(message),
         draft: JSON.parse(JSON.stringify(annotations.draft)),
       })
+    }
+    if (task.incognito) {
+      const messages = [...(temporaryQueues.get(task.id) ?? []), message]
+      temporaryQueues.set(task.id, messages)
+      state$.queues[task.id] = messages
+      pending.add(task.id)
+      onChange()
+      return message.id
     }
     const activeTurn = task.turns.at(-1)
     const steerTurnId = asSteer
@@ -631,6 +684,20 @@ export function createFollowUpStore(
   async function remove(taskId: string, id: string) {
     const current = client
     if (!current) throw new Error('The daemon is disconnected.')
+    const temporary = temporaryQueues.get(taskId)
+    if (temporary?.some((message) => message.id === id)) {
+      if (temporaryInFlight.has(id))
+        throw new Error('Wait for the follow-up to finish sending before removing it.')
+      const remaining = temporary.filter((message) => message.id !== id)
+      if (remaining.length) temporaryQueues.set(taskId, remaining)
+      else temporaryQueues.delete(taskId)
+      state$.queues[taskId] = (state$.queues[taskId] ?? []).filter((message) => message.id !== id)
+      annotationDrafts.delete(id)
+      temporaryUncertain.delete(id)
+      paused.delete(id)
+      onChange()
+      return
+    }
     const response = await current.request(
       { type: 'setDesktopQueuedPrompt', queuedMessageId: id, message: null },
       taskId,

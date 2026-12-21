@@ -129,6 +129,28 @@ test('editing still works when draft persistence is intentionally disabled', asy
   expect(removals).toBe(1)
 })
 
+test('editing a temporary follow-up restores its draft without saving it', async () => {
+  const commands: string[] = []
+  const client = {
+    request: async (command: { type: string }) => {
+      commands.push(command.type)
+      if (command.type === 'getSettings')
+        return { type: 'settings', settings: { composer_drafts_experiment_enabled: true } }
+      if (command.type === 'loadComposerDrafts') return { type: 'composerDrafts', drafts: {} }
+      throw new Error(`Unexpected ${command.type}`)
+    },
+  } as unknown as WakuClient
+  const drafts = createComposerDraftStore(client)
+  await drafts.load()
+  const task = { id: 'private', incognito: true } as AgentSession
+  const message = { content: 'private queued text', attachments: [] } as unknown as QueuedMessage
+  let removed = false
+  await restoreQueuedFollowUp(drafts, task, message, async () => { removed = true })
+  expect(drafts.drafts.private?.draft.text).toBe('private queued text')
+  expect(removed).toBe(true)
+  expect(commands).toEqual(['getSettings', 'loadComposerDrafts'])
+})
+
 test('legacy attachment suffixes restore without duplicating mentions on resend', () => {
   const message = {
     content: 'review @file @file [session "Other" (task_id: task-2)]',
